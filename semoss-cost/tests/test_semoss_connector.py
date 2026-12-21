@@ -463,13 +463,8 @@ def test_import_history_contains_only_allowed_metadata(tmp_path: Path) -> None:
             assert "synthetic-session-only" not in payload
 
 
-def test_dst_ambiguity_oversized_body_and_invalid_envelopes_are_rejected() -> None:
+def test_oversized_body_and_invalid_envelopes_are_rejected() -> None:
     samples = [
-        (
-            source(timezone="America/New_York"),
-            SyncWindow(start="2026-11-01", end="2026-11-02"),
-            httpx.Response(200, json=envelope([row(TIME="2026-11-01 01:30:00")])),
-        ),
         (source(), WINDOW, httpx.Response(200, content=b"x" * 2_000_001)),
         (source(), WINDOW, httpx.Response(200, json={"pixelReturn": []})),
         (source(), WINDOW, httpx.Response(200, json={"pixelReturn": ["invalid"]})),
@@ -505,3 +500,83 @@ def test_identity_ids_are_not_trimmed_and_explicit_zero_is_known() -> None:
     assert totals.unassigned_application.recorded_cost_usd == Decimal("0")
     assert totals.totals.priced_response_rows == 1
     assert totals.totals.unpriced_response_rows == 0
+
+
+def fetch_in(
+    zone: str, window: SyncWindow, records: list[dict[str, object]], page_size: int = 10
+) -> object:
+    pages = iter([records, []])
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, json=envelope(next(pages), page_size))
+    )
+    return SemossConnector(source(timezone=zone, page_size=page_size), transport=transport).fetch(
+        window, now=NOW
+    )
+
+
+def test_daylight_saving_repeat_and_gap_are_read_at_the_earlier_offset_and_counted() -> None:
+    fall = SyncWindow(start="2026-11-01", end="2026-11-02")
+    result = fetch_in(
+        "America/New_York",
+        fall,
+        [
+            row("RESPONSE", MESSAGE_ID="repeat", TIME="2026-11-01 01:30:00"),
+            row("RESPONSE", MESSAGE_ID="plain", TIME="2026-11-01 12:00:00"),
+        ],
+    )
+    by_id = {item.message_id: item for item in result.rows}  # type: ignore[attr-defined]
+    # 01:30 happens twice that night; the first (daylight) reading is 05:30 UTC.
+    assert by_id["repeat"].occurred_at.isoformat() == "2026-11-01T05:30:00+00:00"
+    assert by_id["plain"].occurred_at.isoformat() == "2026-11-01T17:00:00+00:00"
+    assert result.dst_adjusted == 1  # type: ignore[attr-defined]
+
+    spring = SyncWindow(start="2026-03-08", end="2026-03-09")
+    result = fetch_in(
+        "America/New_York",
+        spring,
+        [
+            row("RESPONSE", MESSAGE_ID="gap", TIME="2026-03-08 02:30:00"),
+            row("RESPONSE", MESSAGE_ID="plain", TIME="2026-03-08 12:00:00"),
+        ],
+    )
+    by_id = {item.message_id: item for item in result.rows}  # type: ignore[attr-defined]
+    # 02:30 never exists that day; it is read with the pre-change (standard) offset.
+    assert by_id["gap"].occurred_at.isoformat() == "2026-03-08T07:30:00+00:00"
+    assert result.dst_adjusted == 1  # type: ignore[attr-defined]
+    # Reading it again gives the identical instant, so a re-sync stays idempotent.
+    again = fetch_in(
+        "America/New_York", spring, [row("RESPONSE", MESSAGE_ID="gap", TIME="2026-03-08 02:30:00")]
+    )
+    assert again.rows[0].occurred_at == by_id["gap"].occurred_at  # type: ignore[attr-defined]
+
+
+def test_ordinary_times_and_utc_sources_report_no_daylight_saving_adjustment() -> None:
+    result = fetch_in(
+        "America/New_York",
+        SyncWindow(start="2026-11-01", end="2026-11-02"),
+        [row("RESPONSE", TIME="2026-11-01 12:00:00")],
+    )
+    assert result.dst_adjusted == 0  # type: ignore[attr-defined]
+    utc = fetch_in("UTC", WINDOW, [row("RESPONSE", TIME="2026-12-01 01:30:00")])
+    assert utc.dst_adjusted == 0  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        "TOKENS",
+        "CACHE_READ_TOKENS",
+        "CACHE_CREATION_TOKENS",
+        "THINKING_TOKENS",
+        "LATENCY_MS",
+        "COST_MICROS",
+    ],
+)
+@pytest.mark.parametrize("bad", [-1, -5, -1_000_000])
+def test_negative_counts_costs_and_latency_fail_the_whole_sync(column: str, bad: int) -> None:
+    records = [row("RESPONSE", MESSAGE_ID="bad", **{column: bad}), row("INPUT", MESSAGE_ID="ok")]
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=envelope(records)))
+    with pytest.raises(ConnectorError) as raised:
+        SemossConnector(source(), transport=transport).fetch(WINDOW, now=NOW)
+    assert raised.value.code == "invalid_response"
+    assert str(bad) not in str(raised.value)

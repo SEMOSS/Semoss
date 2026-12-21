@@ -61,6 +61,8 @@ class NativeUsageRow(Model):
 class FetchedUsage(Model):
     rows: list[NativeUsageRow]
     pages_read: int
+    # Rows whose local time fell in a daylight-saving gap or repeat, read at the earlier offset.
+    dst_adjusted: int = 0
 
 
 class NativeTotals(Model):

@@ -759,7 +759,10 @@ inclusive date convention. It deliberately rejects a window containing the
 current source-local day: this version is not real-time metering.
 Stored timestamps and report date filters are **UTC**. For non-UTC sources, the
 UTC report window may need adjacent dates to include every imported event.
-Ambiguous/nonexistent naive daylight-saving timestamps fail rather than guess.
+A naive timestamp that falls in a daylight-saving gap (a skipped hour) or repeat (an hour that
+occurs twice) is read at the earlier offset, so the same input always gives the same
+instant. The sync result and status line say how many rows were read this way
+(`dst_adjusted`).
 
 Default pagination is 250 rows/page and at most 20 pages, with a 2 MB response
 cap per page. A full final page cannot prove the end was reached and fails:

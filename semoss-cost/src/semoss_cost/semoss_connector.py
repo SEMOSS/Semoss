@@ -131,15 +131,31 @@ def load_semoss_sources() -> dict[str, SemossSource]:
 
 
 def source_timestamp(raw: object, zone: ZoneInfo) -> datetime:
+    """Read a source time in the platform zone.
+
+    A clock time that does not exist (spring forward) or happens twice (fall back) has no
+    single correct reading. It is read at the earlier of the two offsets, so the same
+    input always gives the same instant and the row is kept rather than failing the sync.
+    """
     if not isinstance(raw, str):
         raise ValueError("Missing source timestamp")
     occurred = datetime.fromisoformat(raw)
     if occurred.tzinfo is None:
-        first, second = occurred.replace(tzinfo=zone, fold=0), occurred.replace(tzinfo=zone, fold=1)
-        if first.utcoffset() != second.utcoffset():
-            raise ValueError("Ambiguous or nonexistent source timestamp")
-        occurred = first
+        occurred = occurred.replace(tzinfo=zone, fold=0)
     return occurred.astimezone(UTC)
+
+
+def is_dst_edge(raw: object, zone: ZoneInfo) -> bool:
+    """True when a naive source time falls in a daylight-saving gap or repeat."""
+    if not isinstance(raw, str):
+        return False
+    occurred = datetime.fromisoformat(raw)
+    if occurred.tzinfo is not None:
+        return False
+    return (
+        occurred.replace(tzinfo=zone, fold=0).utcoffset()
+        != occurred.replace(tzinfo=zone, fold=1).utcoffset()
+    )
 
 
 def problem(exc: ValueError | ValidationError) -> str:
@@ -268,6 +284,7 @@ class SemossConnector:
         validate_sync_window(window, now, zone, include_open_day)
         collected: list[NativeUsageRow] = []
         seen: set[str] = set()
+        adjusted = 0
         with httpx.Client(
             transport=self.transport,
             timeout=httpx.Timeout(40, connect=5),
@@ -286,6 +303,10 @@ class SemossConnector:
                 try:
                     raw_rows = _page_rows(payload, self.source.page_size)
                     rows = [_normalize(raw, zone, window) for raw in raw_rows]
+                    adjusted += sum(
+                        isinstance(raw, dict) and is_dst_edge(raw.get("TIME"), zone)
+                        for raw in raw_rows
+                    )
                 except (ValueError, ValidationError) as exc:
                     raise ConnectorError(
                         "invalid_response",
@@ -302,7 +323,7 @@ class SemossConnector:
                     seen.add(row.key)
                     collected.append(row)
                 if len(rows) < self.source.page_size:
-                    return FetchedUsage(rows=collected, pages_read=page + 1)
+                    return FetchedUsage(rows=collected, pages_read=page + 1, dst_adjusted=adjusted)
         raise ConnectorError(
             "window_too_large",
             "Usage exceeds the configured page budget; narrow the window.",

@@ -4,7 +4,7 @@ import os
 import secrets
 import threading
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -22,9 +22,9 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from semoss_cost.alert_delivery import (
+    NOTIFY_KINDS,
     AlertItem,
     AlertNotifier,
-    NOTIFY_KINDS,
     AlertSettings,
     SmtpConnect,
     build_message,
@@ -61,12 +61,12 @@ from semoss_cost.bedrock_reconcile import reconcile
 from semoss_cost.budgets import BudgetAlert, Driver, evaluate_budgets
 from semoss_cost.costing import (
     ControlSettings,
+    CostAccumulator,
     CostedEvent,
     Kind,
     Scope,
     StoredControls,
     model_events,
-    summarize_costs,
     utc_now,
 )
 from semoss_cost.ledger import ImportConflict, MissingEntity
@@ -166,6 +166,17 @@ def autosync_days_from_env() -> int:
     return int(raw)
 
 
+MAX_HEAVY_READS = 64
+HEAVY_READ_WAIT_SECONDS = 10.0
+
+
+def heavy_reads_from_env() -> int:
+    raw = os.environ.get("SEMOSS_COST_MAX_HEAVY_READS", "4").strip()
+    if not raw.isdecimal() or not 1 <= int(raw) <= MAX_HEAVY_READS:
+        raise ValueError(f"SEMOSS_COST_MAX_HEAVY_READS must be 1-{MAX_HEAVY_READS}")
+    return int(raw)
+
+
 def start_thread(job: Callable[[], None]) -> None:
     threading.Thread(target=job, name="semoss-cost-autosync", daemon=True).start()
 
@@ -173,6 +184,7 @@ def start_thread(job: Callable[[], None]) -> None:
 def create_platform_app(
     *,
     autosync_days: int | None = None,
+    max_heavy_reads: int | None = None,
     spawn: Callable[[Callable[[], None]], None] = start_thread,
     enabled: bool | None = None,
     database_path: Path | None = None,
@@ -220,6 +232,25 @@ def create_platform_app(
         smtp=alert_smtp,
     )
     notify_lock = threading.Lock()
+    heavy_limit = heavy_reads_from_env() if max_heavy_reads is None else max_heavy_reads
+    if not 1 <= heavy_limit <= MAX_HEAVY_READS:
+        raise ValueError(f"max_heavy_reads must be 1-{MAX_HEAVY_READS}")
+    heavy_slots = threading.BoundedSemaphore(heavy_limit)
+
+    @contextmanager
+    def heavy_read() -> Iterator[None]:
+        """Cap how many large reads run at once; each can briefly hold a lot of memory."""
+        if not heavy_slots.acquire(timeout=HEAVY_READ_WAIT_SECONDS):
+            raise HTTPException(
+                status_code=503,
+                detail="Too many large reports are running; try again in a few seconds",
+                headers={"Retry-After": "5"},
+            )
+        try:
+            yield
+        finally:
+            heavy_slots.release()
+
     sessions = Sessions(now)
     parent_lifespan = app.router.lifespan_context
     secure_cookie = urlsplit(config.public_url).scheme == "https"
@@ -544,7 +575,11 @@ def create_platform_app(
         if kind == "model":
             # inserted, corrected and unchanged count cost events (one per model call, which
             # SEMOSS logs as an input row and a response row); log_rows is what was read.
-            result = {**result, "log_rows": len(fetched.rows)}
+            result = {
+                **result,
+                "log_rows": len(fetched.rows),
+                "dst_adjusted": fetched.dst_adjusted,
+            }
         return result
 
     @app.post("/platform/sync/{kind}")
@@ -592,11 +627,12 @@ def create_platform_app(
             autosync_state["last_run_at"] = now().isoformat()
             autosync_lock.release()
 
-    def authorized_rows(
+    def authorized_stream(
         body: UsageQuery,
         access: Access,
         scope: AccessScope,
-    ) -> list[CostedEvent]:
+    ) -> Iterator[CostedEvent]:
+        """Checks run now; rows are then produced one at a time, never all at once."""
         permission = scope_for(access, scope)
         if not ledger.sync_status(SOURCE):
             raise HTTPException(
@@ -606,9 +642,9 @@ def create_platform_app(
             assert body.filter.id is not None
             require_application(access, body.filter.id)
         allowed = allowed_applications(access)
-        return [
+        return (
             row
-            for row in ledger.cost_events(SOURCE, body.window, permission)
+            for row in ledger.iter_cost_events(SOURCE, body.window, permission)
             if body.filter.matches(row.event)
             and (body.kind is None or row.event.kind == body.kind)
             and (
@@ -616,7 +652,14 @@ def create_platform_app(
                 or row.event.application_id is None
                 or row.event.application_id in allowed
             )
-        ]
+        )
+
+    def authorized_rows(
+        body: UsageQuery,
+        access: Access,
+        scope: AccessScope,
+    ) -> list[CostedEvent]:
+        return list(authorized_stream(body, access, scope))
 
     @app.post("/platform/workspace")
     def workspace(
@@ -624,62 +667,66 @@ def create_platform_app(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> dict[str, object]:
-        permission = scope_for(access, scope)
-        syncs = ledger.sync_status(SOURCE)
-        controls = ledger.controls()
-        overview = (
-            build_overview(
-                authorized_rows(body, access, scope),
-                body.window,
-                controls,
-                permission,
-                selection=body.filter,
-            )
-            if syncs
-            else None
-        )
-        summaries = []
-        for budget in controls.definition.budgets:
-            if permission is not None and budget.scope != permission:
-                continue
-            rows = ledger.cost_events(SOURCE, budget.window)
-            shares = allocate(
-                controls, budget.window, [row.event for row in rows], aws_extra(budget.window)[0]
-            ).shares
-            summaries.append(summarize_budget(budget, rows, shares, now=now()))
-        driver_groups = named_drivers(access, [item.drivers for item in summaries])
-        progress = [
-            item.model_copy(update={"drivers": group}).model_dump(mode="json")
-            for item, group in zip(summaries, driver_groups, strict=True)
-        ]
-        insights = overview.insights if overview else []
-        return {
-            "names": names_for(
-                access,
-                [],
-                [item.resource_id for item in insights if item.kind in ("model", "database")],
-            ),
-            "usage": overview.model_dump(mode="json") if overview else None,
-            "source": {
-                "state": "imported" if syncs else "not_synced",
-                "syncs": syncs,
-                "completeness": "unknown",
-                "billing": "not_implemented",
-            },
-            "budgets": progress,
-            "commitments": [
-                commitment_summary(item, body.window, now().astimezone(UTC).date()).model_dump(
-                    mode="json"
+        with heavy_read():
+            permission = scope_for(access, scope)
+            syncs = ledger.sync_status(SOURCE)
+            controls = ledger.controls()
+            overview = (
+                build_overview(
+                    authorized_rows(body, access, scope),
+                    body.window,
+                    controls,
+                    permission,
+                    selection=body.filter,
                 )
-                for item in controls.definition.commitments
+                if syncs
+                else None
+            )
+            summaries = []
+            for budget in controls.definition.budgets:
+                if permission is not None and budget.scope != permission:
+                    continue
+                rows = ledger.cost_events(SOURCE, budget.window)
+                shares = allocate(
+                    controls,
+                    budget.window,
+                    [row.event for row in rows],
+                    aws_extra(budget.window)[0],
+                ).shares
+                summaries.append(summarize_budget(budget, rows, shares, now=now()))
+            driver_groups = named_drivers(access, [item.drivers for item in summaries])
+            progress = [
+                item.model_copy(update={"drivers": group}).model_dump(mode="json")
+                for item, group in zip(summaries, driver_groups, strict=True)
             ]
-            if access.principal.is_admin
-            else [],
-            "security": [
-                item.model_dump(mode="json")
-                for item in governance_checks(config.public_url, config.base_url)
-            ],
-        }
+            insights = overview.insights if overview else []
+            return {
+                "names": names_for(
+                    access,
+                    [],
+                    [item.resource_id for item in insights if item.kind in ("model", "database")],
+                ),
+                "usage": overview.model_dump(mode="json") if overview else None,
+                "source": {
+                    "state": "imported" if syncs else "not_synced",
+                    "syncs": syncs,
+                    "completeness": "unknown",
+                    "billing": "not_implemented",
+                },
+                "budgets": progress,
+                "commitments": [
+                    commitment_summary(item, body.window, now().astimezone(UTC).date()).model_dump(
+                        mode="json"
+                    )
+                    for item in controls.definition.commitments
+                ]
+                if access.principal.is_admin
+                else [],
+                "security": [
+                    item.model_dump(mode="json")
+                    for item in governance_checks(config.public_url, config.base_url)
+                ],
+            }
 
     @app.post("/platform/model-comparison")
     def model_comparison(
@@ -687,36 +734,37 @@ def create_platform_app(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> ModelComparison:
-        query = body.model_copy(update={"kind": "model", "issue": None})
-        rows = authorized_rows(query, access, scope)
-        permission = scope_for(access, scope)
-        try:
-            native, _ = ledger.read_semoss_usage(
-                SOURCE,
-                body.window,
-                access.principal.identity if permission is not None else None,
-            )
-        except MissingEntity:
-            native = []
-        allowed = allowed_applications(access)
-        selection = body.filter
-        native = [
-            row
-            for row in native
-            if (allowed is None or row.application_id is None or row.application_id in allowed)
-            and (
-                selection.kind == "deployment"
-                or (
-                    selection.kind == "user"
-                    and (row.user_id, row.user_type) == (selection.id, selection.login_type)
+        with heavy_read():
+            query = body.model_copy(update={"kind": "model", "issue": None})
+            rows = authorized_rows(query, access, scope)
+            permission = scope_for(access, scope)
+            try:
+                native, _ = ledger.read_semoss_usage(
+                    SOURCE,
+                    body.window,
+                    access.principal.identity if permission is not None else None,
                 )
-                or (selection.kind == "application" and row.application_id == selection.id)
-                or (selection.kind == "resource" and row.model_id == selection.id)
-            )
-        ]
-        comparison = compare_models(rows, native)
-        comparison.names = names_for(access, [], [item.model_id for item in comparison.models])
-        return comparison
+            except MissingEntity:
+                native = []
+            allowed = allowed_applications(access)
+            selection = body.filter
+            native = [
+                row
+                for row in native
+                if (allowed is None or row.application_id is None or row.application_id in allowed)
+                and (
+                    selection.kind == "deployment"
+                    or (
+                        selection.kind == "user"
+                        and (row.user_id, row.user_type) == (selection.id, selection.login_type)
+                    )
+                    or (selection.kind == "application" and row.application_id == selection.id)
+                    or (selection.kind == "resource" and row.model_id == selection.id)
+                )
+            ]
+            comparison = compare_models(rows, native)
+            comparison.names = names_for(access, [], [item.model_id for item in comparison.models])
+            return comparison
 
     @app.post("/platform/usage")
     def usage(
@@ -724,38 +772,46 @@ def create_platform_app(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> dict[str, object]:
-        rows = authorized_rows(body, access, scope)
-        if body.issue is not None:
-            rows = [row for row in rows if has_issue(row, body.issue)]
-        groups: dict[tuple[str | None, ...], list[CostedEvent]] = {}
-        for row in rows:
-            event = row.event
-            key = (
-                (event.user_id, event.login_type)
-                if body.group_by == "user"
-                else (event.application_id,)
-                if body.group_by == "application"
-                else (event.resource_id, event.kind)
-                if body.group_by == "resource"
-                else (event.kind,)
-                if body.group_by == "kind"
-                else (event.occurred_at.astimezone(UTC).date().isoformat(),)
-            )
-            groups.setdefault(key, []).append(row)
+        with heavy_read():
+            stream = authorized_stream(body, access, scope)
+            totals = CostAccumulator()
+            groups: dict[tuple[str | None, ...], CostAccumulator] = {}
+            shown: list[CostedEvent] = []
+            applications: set[str | None] = set()
+            resources: set[str | None] = set()
+            matched = 0
+            for row in stream:
+                if body.issue is not None and not has_issue(row, body.issue):
+                    continue
+                event = row.event
+                key = (
+                    (event.user_id, event.login_type)
+                    if body.group_by == "user"
+                    else (event.application_id,)
+                    if body.group_by == "application"
+                    else (event.resource_id, event.kind)
+                    if body.group_by == "resource"
+                    else (event.kind,)
+                    if body.group_by == "kind"
+                    else (event.occurred_at.astimezone(UTC).date().isoformat(),)
+                )
+                totals.add(row)
+                groups.setdefault(key, CostAccumulator()).add(row)
+                if body.offset <= matched < body.offset + body.limit:
+                    shown.append(row)
+                matched += 1
+                applications.add(event.application_id)
+                if event.kind in ("model", "database"):
+                    resources.add(event.resource_id)
         ordered = sorted(groups, key=lambda key: tuple(value or "" for value in key))
-        shown = rows[body.offset : body.offset + body.limit]
-        names = names_for(
-            access,
-            [row.event.application_id for row in rows],
-            [row.event.resource_id for row in rows if row.event.kind in ("model", "database")],
-        )
+        names = names_for(access, list(applications), list(resources))
         by_name = body.group_by in ("application", "resource")
         return {
             "source": SOURCE,
             "names": names,
             "synthetic": False,
             "completeness": "unknown",
-            "totals": summarize_costs(rows).model_dump(mode="json"),
+            "totals": totals.result().model_dump(mode="json"),
             "total_groups": len(groups),
             "groups": [
                 {
@@ -766,13 +822,13 @@ def create_platform_app(
                         for position, value in enumerate(key)
                     ),
                     "key": list(key),
-                    "totals": summarize_costs(groups[key]).model_dump(mode="json"),
+                    "totals": groups[key].result().model_dump(mode="json"),
                 }
                 for key in ordered[: body.limit]
             ],
-            "total_events": len(rows),
+            "total_events": matched,
             "next_offset": (
-                body.offset + body.limit if body.offset + body.limit < len(rows) else None
+                body.offset + body.limit if body.offset + body.limit < matched else None
             ),
             "events": [row.model_dump(mode="json") for row in shown],
             "notes": [
@@ -820,21 +876,24 @@ def create_platform_app(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> dict[str, object]:
-        permission = scope_for(access, scope)
-        controls = ledger.controls()
-        events = [row.event for row in ledger.cost_events(SOURCE, window)]
-        extra, aws_warnings = aws_extra(window)
-        result = allocate(controls, window, events, extra)
-        result.warnings.extend(aws_warnings)
-        run_id = ledger.save_allocation(controls, window, events, result, extra)
-        if permission is not None:
-            return {
-                "shares": [
-                    row.model_dump(mode="json") for row in result.shares if row.scope == permission
-                ],
-                "note": "Only your user-scoped shares. Other users and pool totals are hidden.",
-            }
-        return {**result.model_dump(mode="json"), "run_id": run_id}
+        with heavy_read():
+            permission = scope_for(access, scope)
+            controls = ledger.controls()
+            events = [row.event for row in ledger.cost_events(SOURCE, window)]
+            extra, aws_warnings = aws_extra(window)
+            result = allocate(controls, window, events, extra)
+            result.warnings.extend(aws_warnings)
+            run_id = ledger.save_allocation(controls, window, events, result, extra)
+            if permission is not None:
+                return {
+                    "shares": [
+                        row.model_dump(mode="json")
+                        for row in result.shares
+                        if row.scope == permission
+                    ],
+                    "note": "Only your user-scoped shares. Other users and pool totals are hidden.",
+                }
+            return {**result.model_dump(mode="json"), "run_id": run_id}
 
     @app.get("/platform/allocation-runs/{run_id}")
     def allocation_run(
@@ -948,9 +1007,10 @@ def create_platform_app(
 
     @app.post("/platform/budgets/evaluate")
     def budgets(access: Annotated[Access, Depends(administrator)]) -> list[BudgetAlert]:
-        alerts = evaluate_all()
-        notify(alerts)
-        return alerts
+        with heavy_read():
+            alerts = evaluate_all()
+            notify(alerts)
+            return alerts
 
     @app.get("/platform/alerts")
     def alerts(
@@ -1006,14 +1066,15 @@ def create_platform_app(
         body: WorkloadPlan,
         access: Annotated[Access, Depends(administrator)],
     ) -> dict[str, object]:
-        today = now().astimezone(UTC).date()
-        history = ledger.cost_events(
-            SOURCE, SyncWindow(start=today - timedelta(days=31), end=today)
-        )
-        return {
-            "projection": project_workload(ledger.controls(), body).model_dump(mode="json"),
-            "backtest": backtest(history, "usage_estimate").model_dump(mode="json"),
-        }
+        with heavy_read():
+            today = now().astimezone(UTC).date()
+            history = ledger.cost_events(
+                SOURCE, SyncWindow(start=today - timedelta(days=31), end=today)
+            )
+            return {
+                "projection": project_workload(ledger.controls(), body).model_dump(mode="json"),
+                "backtest": backtest(history, "usage_estimate").model_dump(mode="json"),
+            }
 
     def model_rows(
         access: Access,
@@ -1248,21 +1309,22 @@ def create_platform_app(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> CustomReport:
-        rows, synced_at = model_rows(access, definition, scope)
-        result = build_report(definition, rows)
-        result.last_sync_at = synced_at
-        result.names = names_for(
-            access,
-            [row.application_id for row in rows],
-            [row.model_id for row in rows],
-        )
-        if definition.group_by in ("application", "model"):
-            for group in result.groups:
-                group.label = " / ".join(
-                    result.names.get(value, value) if value is not None else "[unassigned]"
-                    for value in group.key
-                )
-        return result
+        with heavy_read():
+            rows, synced_at = model_rows(access, definition, scope)
+            result = build_report(definition, rows)
+            result.last_sync_at = synced_at
+            result.names = names_for(
+                access,
+                [row.application_id for row in rows],
+                [row.model_id for row in rows],
+            )
+            if definition.group_by in ("application", "model"):
+                for group in result.groups:
+                    group.label = " / ".join(
+                        result.names.get(value, value) if value is not None else "[unassigned]"
+                        for value in group.key
+                    )
+            return result
 
     @app.get("/platform/report-views")
     def views(access: Annotated[Access, Depends(authenticated)]) -> list[StoredReportView]:
