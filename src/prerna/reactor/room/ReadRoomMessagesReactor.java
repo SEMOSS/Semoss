@@ -181,13 +181,13 @@ public class ReadRoomMessagesReactor extends AbstractReactor {
 		return super.getReactorDefinition().description(
 				"Read part of another of the signed in user's chats as numbered turns of their words and the assistant's "
 						+ "replies; tool calls show as one line each and tool results, thinking and media are left out. "
-						+ "Point at a turn with at (a message id from SearchRoomMessages) or turn; with neither it reads "
+						+ "Point at a turn with at (a message id from SearchRoomTranscripts) or turn; with neither it reads "
 						+ "the last turns. Turns come back nearest first until maxChars, and a long turn is cut with a "
 						+ "note saying how to read it alone; prev and next name the turns either side. For a long chat, "
 						+ "toFile=true saves all of it as chat-history/<roomId>.md in the chat this runs in and returns "
 						+ "the path and an outline, to read or search with file tools instead.")
 				.key(ReactorKeysEnum.ROOM_ID, "The chat to read: a roomId the signed in user owns")
-				.key(AT, "Optional. A message id (at) from SearchRoomMessages; the turn holding it is the center")
+				.key(AT, "Optional. A message id (at) from SearchRoomTranscripts; the turn holding it is the center")
 				.key(TURN, key -> key.type(Integer.class).description("Optional. A turn number to center on, from 1"))
 				.key(BEFORE, key -> key.type(Integer.class).description("Turns before the center, 2 by default"))
 				.key(AFTER, key -> key.type(Integer.class).description("Turns after the center, 6 by default"))
