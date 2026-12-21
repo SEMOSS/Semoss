@@ -51,10 +51,15 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
- * SearchRoomTranscripts(search=["budget"]); finds the user's other chats by what
- * was said in them, with a short snippet and a pointer (turn, messageId) that
- * ReadRoomMessages opens. System prompts, thinking and tool results are not
- * searched.
+ * Implements {@code SearchRoomTranscripts}, which backs the Collaboration
+ * assistant's {@code SearchPastChats} tool. It finds candidate rooms in SQL,
+ * then parses their active transcripts to verify matches in the room name or
+ * visible conversation text. Transcript matching excludes system prompts,
+ * thinking and tool payloads. It returns a cursor-paginated result with snippets
+ * and turn or message IDs for {@link ReadRoomMessagesReactor}.
+ *
+ * @see prerna.engine.impl.model.inferencetracking.reactors.SearchRoomMessagesReactor
+ *      for the palette's SQL-only room lookup
  */
 public class SearchRoomTranscriptsReactor extends AbstractReactor {
 
