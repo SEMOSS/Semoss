@@ -1,6 +1,6 @@
 ---
 name: room
-description: Use when writing code in an app that creates, lists, renames, pins, or deletes playground rooms, reads/updates room options (model, system prompt, MCPs, temperature), reads chat history, sends rich chat turns with message ids and threading, closes a client-side tool loop, or polishes chat UX with suggested follow-ups, history compaction, or auto-naming. Covers CreatePlaygroundRoom, GetPlaygroundRooms, GetWorkspaceRooms, RenameRoom, PinRoom, RemoveUserRoom, SetRoomForInsight, GetRoomOptions, UpdateRoomOptions, GetPlaygroundMessages, SearchRoomMessages, ReadRoomMessages, CopyRoomAsset (from another room), AskRoom, AddToolExecution, GenerateFollowUpQuestions, CompactRoomMessages, and GenerateRoomName via @semoss/sdk's runPixel. Do not use for LLM completions (see model), document/vector ingestion (see vector), or an autonomous multi-turn agent loop (see agent-run).
+description: Use when writing code in an app that creates, lists, renames, pins, or deletes playground rooms, reads/updates room options (model, system prompt, MCPs, temperature), reads chat history, sends rich chat turns with message ids and threading, closes a client-side tool loop, or polishes chat UX with suggested follow-ups, history compaction, or auto-naming. Covers CreatePlaygroundRoom, GetPlaygroundRooms, GetWorkspaceRooms, RenameRoom, PinRoom, RemoveUserRoom, SetRoomForInsight, GetRoomOptions, UpdateRoomOptions, GetPlaygroundMessages, SearchRoomTranscripts, ReadRoomMessages, CopyRoomAsset (from another room), AskRoom, AddToolExecution, GenerateFollowUpQuestions, CompactRoomMessages, and GenerateRoomName via @semoss/sdk's runPixel. Do not use for LLM completions (see model), document/vector ingestion (see vector), or an autonomous multi-turn agent loop (see agent-run).
 ---
 
 # Room
@@ -148,12 +148,12 @@ Returns a flat array of `PixelMessage` objects, each with:
 - `tokens`, `dateCreated`, `ornaments.modelName`.
 - `feedback?` on OUTPUT messages - `{ rating, feedbackText, ... }` if the user rated the response.
 
-### Search the user's other chats - `SearchRoomMessages`
+### Search the user's other chats - `SearchRoomTranscripts`
 
 ```
-SearchRoomMessages(search=["<encode>budget review</encode>"], limit=[5]);
-SearchRoomMessages(search=["<encode>\"launch date\" vendor</encode>"], mode=["collaboration"], since=["2026-11-01"]);
-SearchRoomMessages(search=["<encode>budget review</encode>"], cursor=["${next}"]);
+SearchRoomTranscripts(search=["<encode>budget review</encode>"], limit=[5]);
+SearchRoomTranscripts(search=["<encode>\"launch date\" vendor</encode>"], mode=["collaboration"], since=["2026-11-01"]);
+SearchRoomTranscripts(search=["<encode>budget review</encode>"], cursor=["${next}"]);
 ```
 
 Finds the signed-in user's own active rooms (any of their logins) whose visible chat text holds every
@@ -259,7 +259,7 @@ All room pixels follow the standard `runPixel` envelope; the room-specific paylo
 | `GetRoomOptions`       | `{ OPTIONS?: { instructions, mcp, tokenLength, temperature, workspace?, predefinedPrompts } }` |
 | `UpdateRoomOptions`    | success boolean                                                               |
 | `GetPlaygroundMessages`| `PixelMessage[]` (see "Read history" above)                                   |
-| `SearchRoomMessages`   | `{ source, rooms: [{ roomId, name, updated, turns, hits: [{ turn, at, role, snippet }] }], checked, more, next? }` |
+| `SearchRoomTranscripts`| `{ source, rooms: [{ roomId, name, updated, turns, hits: [{ turn, at, role, snippet }] }], checked, more, next? }` |
 | `ReadRoomMessages`     | `{ source, roomId, name, turns, omitted, from, to, messages: [{ turn, at, role, time, text }], prev, next }`, or `{ ..., path, outline }` with `toFile` |
 | `CopyRoomAsset`        | `[{ requestedPath, savedPath, renamed }]`                                     |
 | `AskRoom`              | `{ inputMessage, responseMessage, extraMessages? }` (PixelMessage objects)    |

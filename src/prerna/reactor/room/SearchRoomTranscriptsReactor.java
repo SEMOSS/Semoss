@@ -51,14 +51,14 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
- * SearchRoomMessages(search=["budget"]); finds the user's other chats by what
+ * SearchRoomTranscripts(search=["budget"]); finds the user's other chats by what
  * was said in them, with a short snippet and a pointer (turn, messageId) that
  * ReadRoomMessages opens. System prompts, thinking and tool results are not
  * searched.
  */
-public class SearchRoomMessagesReactor extends AbstractReactor {
+public class SearchRoomTranscriptsReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(SearchRoomMessagesReactor.class);
+	private static final Logger classLogger = LogManager.getLogger(SearchRoomTranscriptsReactor.class);
 
 	private static final String MODE = "mode";
 	private static final String SINCE = "since";
@@ -72,7 +72,7 @@ public class SearchRoomMessagesReactor extends AbstractReactor {
 	private static final long MAX_CHECKED_CHARS = 40L * 1024 * 1024;
 	private static final long MAX_MILLIS = 4000;
 
-	public SearchRoomMessagesReactor() {
+	public SearchRoomTranscriptsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.SEARCH.getKey(), MODE, SINCE, ReactorKeysEnum.LIMIT.getKey(),
 				CURSOR };
 		this.keyRequired = new int[] { 1, 0, 0, 0, 0 };
