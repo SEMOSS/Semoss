@@ -1,3 +1,4 @@
+from functools import partial
 from typing import Any, Dict, TYPE_CHECKING, Optional, Tuple, Union
 
 if TYPE_CHECKING:
@@ -25,7 +26,7 @@ from ..model_engine_exception import (
     ErrorDetails,
     result_or_provider_error,
 )
-from ...utils import azure_openai_client, string_to_bool
+from ...utils import azure_openai_client, azure_openai_v1_url, string_to_bool
 from ...usage_ceiling import (
     PromptCount,
     TextCounter,
@@ -62,6 +63,12 @@ class OpenAiClient(AbstractTextGenerationClient):
 
     # who serves the model: bedrock, google, or empty for an endpoint with an api key
     provider = ""
+
+    # Azure serves Decisions only under its v1 url, which a client for an Azure
+    # resource url does not call: such a client gets one there for Decisions,
+    # made on the first Decisions call
+    _make_azure_v1_client = None
+    _azure_v1_client = None
 
     def __init__(
         self,
@@ -122,8 +129,24 @@ class OpenAiClient(AbstractTextGenerationClient):
             endpoint = kwargs.pop("endpoint", None)
             if endpoint is None:
                 endpoint = kwargs.pop("base_url", None)
-            return azure_openai_client(api_key, endpoint, **kwargs)
+            client = azure_openai_client(api_key, endpoint, **kwargs)
+            if endpoint and isinstance(client, AzureOpenAI):
+                self._make_azure_v1_client = partial(
+                    azure_openai_client,
+                    api_key,
+                    azure_openai_v1_url(endpoint),
+                    **kwargs,
+                )
+            return client
         return OpenAI(api_key=api_key, **kwargs)
+
+    def _decisions_client(self) -> OpenAI:
+        """The client a Decisions call uses."""
+        if self._make_azure_v1_client is None:
+            return self.client
+        if self._azure_v1_client is None:
+            self._azure_v1_client = self._make_azure_v1_client()
+        return self._azure_v1_client
 
     def _get_bedrock_client(self, **kwargs) -> OpenAI:
         from openai.providers import bedrock
@@ -208,9 +231,10 @@ class OpenAiClient(AbstractTextGenerationClient):
         ``max_retries`` overrides the SDK retry policy for this call only.
         The platform's usage ceiling is checked locally and never sent to OpenAI.
         A call the provider fails gives the provider's error response, as the
-        batch methods do.
+        batch methods do. An Azure client sends the call to its resource's v1
+        url, where Azure serves Decisions, whichever endpoint form it has.
         """
-        client = self.client
+        client = self._decisions_client()
         if max_retries is not None:
             if type(max_retries) is not int or max_retries < 0:
                 raise ValueError("max_retries must be a nonnegative integer")
