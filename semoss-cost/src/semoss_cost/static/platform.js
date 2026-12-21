@@ -185,7 +185,8 @@ async function loadCalls() {
     "Seconds apart", "Bedrock request id", "Caller", "Detail"],
   result.calls.map(item => [when(item.occurred_at), item.label, callResult[item.status],
     pairText(item.semoss_input_tokens, item.semoss_output_tokens),
-    pairText(item.bedrock_input_tokens, item.bedrock_output_tokens),
+    pairText(item.bedrock_input_tokens, item.bedrock_output_tokens) + (item.bedrock_cache_tokens
+      ? (item.cache_counted_as_input ? ` (includes ${item.bedrock_cache_tokens} cached)` : ` (+${item.bedrock_cache_tokens} cached)`) : ""),
     item.seconds_apart === null ? "n/a" : item.seconds_apart, item.request_id ?? "n/a", item.caller ?? "n/a",
     item.error_code ?? ""]));
   const c = result.counts;

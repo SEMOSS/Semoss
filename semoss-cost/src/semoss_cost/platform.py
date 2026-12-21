@@ -4,6 +4,7 @@ import os
 import secrets
 import threading
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -178,7 +179,7 @@ def heavy_reads_from_env() -> int:
 
 
 def start_thread(job: Callable[[], None]) -> None:
-    threading.Thread(target=job, name="semoss-cost-autosync", daemon=True).start()
+    threading.Thread(target=job, name="semoss-cost-background", daemon=True).start()
 
 
 def create_platform_app(
@@ -1042,8 +1043,11 @@ def create_platform_app(
     def budgets(access: Annotated[Access, Depends(administrator)]) -> list[BudgetAlert]:
         with heavy_read():
             alerts = evaluate_all()
-            notify(alerts)
-            return alerts
+        # Sending can take as long as a slow receiver allows, so it happens after this
+        # answer is on its way; the Alert delivery panel shows the outcome.
+        if notifier.channels:
+            spawn(lambda: notify(alerts))
+        return alerts
 
     @app.get("/platform/alerts")
     def alerts(
@@ -1076,10 +1080,13 @@ def create_platform_app(
         if not notifier.channels:
             raise HTTPException(status_code=404, detail="Alert delivery is not configured")
         message = probe_message(f"{config.public_url.rstrip('/')}/admin")
-        results = []
         with notify_lock:
-            for channel in notifier.channels:
-                result = notifier.send(channel, message)
+            # One thread per channel, so a dead webhook and a dead mail server cost one
+            # timeout together, not two in a row.
+            with ThreadPoolExecutor(max_workers=len(notifier.channels)) as pool:
+                outcomes = list(pool.map(lambda c: notifier.send(c, message), notifier.channels))
+            results = []
+            for channel, result in zip(notifier.channels, outcomes, strict=True):
                 ledger.record_delivery(channel, [], ok=result.ok, detail=result.detail, at=now())
                 results.append(result.model_dump())
         return {"results": results}

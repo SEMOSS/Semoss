@@ -334,8 +334,13 @@ model call with Bedrock's own record of it. This is optional and off until you s
 - CloudWatch Logs Insights returns at most 10,000 records per query. If a day reaches that, the
   result says so, because calls after the cut are missing and would show as SEMOSS only.
 - Field names follow the invocation-log JSON for streaming Converse calls
-  (`input.inputTokenCount`, `output.outputTokenCount`, `identity.arn`, `errorCode`). The plain
-  Converse and InvokeModel shapes have not been checked against a real log.
+  (`input.inputTokenCount`, `output.outputTokenCount`, `input.cacheReadInputTokenCount`,
+  `input.cacheWriteInputTokenCount`, `identity.arn`, `errorCode`). A plain Converse record has been
+  checked against a real log; the InvokeModel shape has not.
+- Bedrock's `inputTokenCount` leaves out tokens read from or written to the prompt cache, which have
+  their own counts. A cached call is matched on input tokens alone, and if that does not agree, again
+  with its cache tokens added, so it matches whichever way SEMOSS counts cached tokens. The row shows
+  the cached tokens beside the input figure, and a note says which reading applied.
 
 ### Budget alerts, run-out dates and top drivers
 
@@ -371,8 +376,15 @@ point the server at an address. It is off until you set one.
 - A message holds the budget name, known spend against the limit, the run-out date, and the largest
   resources and applications (users only with `SEMOSS_COST_ALERT_INCLUDE_USERS=true`). It never
   holds prompts, replies or credentials. Anything that is not a plain number or a name is stripped
-  of control characters, and webhook text escapes `& < >` so a name cannot become a chat mention or
-  link. The same facts arrive in an `alerts` array for automations.
+  of control characters. In the message text, `@` is followed by an invisible character (so a name
+  cannot ping a channel), square brackets become parentheses (so it cannot hide a link behind a
+  label), asterisks, backticks and tildes are dropped, and webhook text escapes `& < >`. Names are chosen by whoever creates
+  an application, so they are treated as untrusted. The same facts arrive unchanged (control
+  characters aside) in an `alerts` array for automations.
+- Evaluating budgets answers at once and sends the alerts in the background, so a receiver that is
+  down or slow (each attempt waits up to 10 seconds) never holds up the page. The **Alert delivery**
+  panel shows the outcome. **Send a test message** waits for the result, trying every channel at the
+  same time.
 - The webhook URL and the SMTP password are secrets. They are not logged, not returned by any API
   and not put in an error message; the **Alert delivery** panel under **Budgets** shows only the
   host name and the result of the last attempt. Redirects from a webhook are not followed.

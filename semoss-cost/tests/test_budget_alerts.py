@@ -1,6 +1,7 @@
 import json
 import os
 import smtplib
+import time
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -27,6 +28,7 @@ from semoss_cost.alert_delivery import (
 from semoss_cost.budgets import (
     MIN_PACE_SECONDS,
     BudgetAlert,
+    Driver,
     evaluate_budgets,
     observe_budget,
     run_out_sentence,
@@ -699,3 +701,119 @@ def test_without_delivery_configured_nothing_is_sent_and_the_test_is_unavailable
         sync_all(client, admin)
         # No automatic evaluation happens after a sync when nothing would be sent.
         assert client.get("/platform/alerts?scope=shared").json() == []
+
+
+# --- hostile names, slow receivers ---
+
+HOSTILE = "@here [click me](https://evil.example/x) *bold* `code` ~gone~ <b>"
+
+
+def test_names_cannot_ping_a_channel_hide_a_link_or_restyle_the_message() -> None:
+    from semoss_cost.alert_delivery import chat_safe
+
+    safe = chat_safe(HOSTILE)
+    assert "@here" not in safe and "@\u200bhere" in safe
+    assert "[" not in safe and "]" not in safe
+    assert "(click me)(https://evil.example/x)" in safe  # no longer a markdown link
+    assert not any(mark in safe for mark in "*`~")
+    assert chat_safe("snake_case_budget") == "snake_case_budget"
+    assert chat_safe("R&D\nQ4") == "R&D Q4"
+
+    drivers = [
+        Driver(
+            dimension="application",
+            id="app-1",
+            name=HOSTILE,
+            amount_usd=Decimal("2"),
+            share_percent=Decimal("100"),
+        )
+    ]
+    alert = one_alert(drivers=drivers)
+    hook = Hook()
+    notifier = AlertNotifier(AlertSettings(webhook_url=HOOK), transport=httpx.MockTransport(hook))
+    message = build_message(
+        [AlertItem(alert=alert, budget_name=HOSTILE, limit_usd=Decimal("1"))],
+        link="https://cost.example.com/admin",
+        include_users=False,
+    )
+    assert notifier.send("webhook", message).ok
+    text = hook.bodies[0]["text"]
+    assert "@here" not in text and "[click me]" not in text and "*bold*" not in text
+    assert "https://cost.example.com/admin" in text  # our own link stays clickable
+    # The machine-readable copy keeps the name as it is (control characters aside).
+    assert hook.bodies[0]["alerts"][0]["budget_name"] == HOSTILE
+
+
+class Slow:
+    """A receiver that takes a while, so a test can tell who waited for it."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.calls = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        time.sleep(self.seconds)
+        return httpx.Response(200)
+
+
+def test_evaluate_answers_before_a_slow_receiver_and_still_delivers(tmp_path: Path) -> None:
+    upstream = named_usage_upstream()
+    slow = Slow(0.6)
+    jobs: list[Any] = []
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "s.db",
+        settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
+        transport=httpx.MockTransport(upstream),
+        now=lambda: NOW,
+        spawn=jobs.append,
+        alert_settings=AlertSettings(webhook_url=HOOK, include_users=False),
+        alert_transport=httpx.MockTransport(slow),
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        auth = login(client, "alice")
+        assert client.put("/platform/controls", json=two_budgets(), headers=auth).status_code == 200
+        sync_all(client, auth)
+        jobs.clear()  # the checks queued by the sync stay unrun; nothing has been delivered
+        assert slow.calls == 0
+        started = time.monotonic()
+        response = client.post("/platform/budgets/evaluate", headers=auth)
+        assert response.status_code == 200
+        assert time.monotonic() - started < 0.4  # did not wait for the receiver
+        assert slow.calls == 0 and len(jobs) == 1
+        jobs[0]()  # the queued delivery runs in the background and takes its time
+        assert slow.calls == 1
+
+
+def test_the_test_message_tries_every_channel_at_once(tmp_path: Path) -> None:
+    upstream = named_usage_upstream()
+    slow = Slow(0.5)
+
+    def connect(settings: AlertSettings) -> FakeSmtp:
+        time.sleep(0.5)
+        return FakeSmtp(settings)
+
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "p.db",
+        settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
+        transport=httpx.MockTransport(upstream),
+        now=lambda: NOW,
+        spawn=lambda job: job(),
+        alert_settings=AlertSettings(
+            webhook_url=HOOK,
+            smtp_host="smtp.example.com",
+            mail_from="cost@example.com",
+            mail_to=["a@example.com"],
+        ),
+        alert_transport=httpx.MockTransport(slow),
+        alert_smtp=connect,
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        started = time.monotonic()
+        results = client.post("/platform/alerts/delivery/test", headers=admin).json()["results"]
+        elapsed = time.monotonic() - started
+        assert [(r["channel"], r["ok"]) for r in results] == [("webhook", True), ("email", True)]
+        assert elapsed < 0.95  # two half-second waits overlapped, not added
