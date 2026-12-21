@@ -70,7 +70,11 @@ import prerna.util.Constants;
  * the secrets {@link AuditSanitizer#scrubText(String)} finds without knowing
  * their value are replaced: those that can be told by how they are written
  * ({@link SecretShapes}), the values under a secret key
- * ({@link SecretValueFinder}), and JDBC URLs.
+ * ({@link SecretValueFinder}), and JDBC URLs. The identifiers of the cloud
+ * deployment behind a call, such as AWS ARNs and account ids
+ * ({@link CloudIdentifiers}), are replaced too, though they are not secrets: a
+ * provider's refusal names the accounts, users and policies behind a call, and
+ * users have no use for them.
  */
 public final class SecretRedactor {
 
@@ -155,9 +159,10 @@ public final class SecretRedactor {
 	}
 
 	/**
-	 * Removes secrets from error text: every recorded secret value, and the secrets
+	 * Removes secrets from error text: every recorded secret value, the secrets
 	 * {@link AuditSanitizer#scrubErrorText(String)} finds without knowing their
-	 * value. Each is replaced with {@link AuditSanitizer#REDACTED}.
+	 * value, and cloud identifiers such as AWS ARNs. Each is replaced with
+	 * {@link AuditSanitizer#REDACTED}.
 	 *
 	 * @param text the error text
 	 * @return the text without secrets; the same text when it holds none

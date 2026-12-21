@@ -20,7 +20,11 @@ from ...tokenizers.endpoint_tokenizer import EndpointTokenizer
 from smss_thread_local import get_smss_stream
 from .openai_image_client import OpenAiImageClient
 from .openai_audio_client import OpenAiAudioClient
-from ..model_engine_exception import ModelEngineException, ErrorDetails
+from ..model_engine_exception import (
+    ModelEngineException,
+    ErrorDetails,
+    result_or_provider_error,
+)
 from ...utils import azure_openai_client, string_to_bool
 from ...usage_ceiling import (
     PromptCount,
@@ -203,7 +207,8 @@ class OpenAiClient(AbstractTextGenerationClient):
         options pass through directly; chat settings and history do not apply.
         ``max_retries`` overrides the SDK retry policy for this call only.
         The platform's usage ceiling is checked locally and never sent to OpenAI.
-        SDK errors propagate to the caller, as with the batch methods.
+        A call the provider fails gives the provider's error response, as the
+        batch methods do.
         """
         client = self.client
         if max_retries is not None:
@@ -230,13 +235,16 @@ class OpenAiClient(AbstractTextGenerationClient):
                     client=type(self).__name__,
                     model=self.model_settings.model_name,
                 ).parse_error().model_dump()
-        decision = client.decisions.create(
-            model=self.model_settings.model_name,
-            input=input,
-            questions=questions,
-            **kwargs,
+        return result_or_provider_error(
+            lambda: client.decisions.create(
+                model=self.model_settings.model_name,
+                input=input,
+                questions=questions,
+                **kwargs,
+            ).model_dump(mode="json", exclude_unset=True),
+            type(self).__name__,
+            self.model_settings.model_name,
         )
-        return decision.model_dump(mode="json", exclude_unset=True)
 
     def ask_call(
         self, prefix: str = "", **kwargs
@@ -1770,7 +1778,7 @@ class OpenAiClient(AbstractTextGenerationClient):
         if self.provider == "google":
             self._batch_not_supported()
 
-    def submit_batch(
+    def submit_batch_call(
         self,
         requests,
         endpoint: Optional[str] = None,
@@ -1836,7 +1844,7 @@ class OpenAiClient(AbstractTextGenerationClient):
             "raw": batch.model_dump(),
         }
 
-    def get_batch_status(self, provider_batch_id: str, **kwargs):
+    def get_batch_status_call(self, provider_batch_id: str, **kwargs):
         self._ensure_batch_supported()
         batch: Batch = self.client.batches.retrieve(provider_batch_id)
         rc: BatchRequestCounts | None = batch.request_counts
@@ -1856,7 +1864,7 @@ class OpenAiClient(AbstractTextGenerationClient):
             "raw": batch.model_dump(),
         }
 
-    def get_batch_results(self, provider_batch_id: str, **kwargs):
+    def get_batch_results_call(self, provider_batch_id: str, **kwargs):
         self._ensure_batch_supported()
         batch: Batch = self.client.batches.retrieve(provider_batch_id)
         batch_endpoint = batch.endpoint
@@ -1924,7 +1932,7 @@ class OpenAiClient(AbstractTextGenerationClient):
             "raw_jsonl": "\n".join(raw_lines),
         }
 
-    def list_batches(self, limit: int = 20, after: str | None = None, **kwargs):
+    def list_batches_call(self, limit: int = 20, after: str | None = None, **kwargs):
         self._ensure_batch_supported()
         if not after:
             after = kwargs.get("after")
@@ -1949,7 +1957,7 @@ class OpenAiClient(AbstractTextGenerationClient):
             "next_cursor": resp.data[-1].id if resp.data and resp.has_more else None,
         }
 
-    def cancel_batch(self, provider_batch_id: str, **kwargs):
+    def cancel_batch_call(self, provider_batch_id: str, **kwargs):
         self._ensure_batch_supported()
         batch: Batch = self.client.batches.cancel(provider_batch_id)
         return {

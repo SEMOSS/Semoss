@@ -515,10 +515,27 @@ class LocalModelEngine(AbstractModelEngine):
 
     def embeddings(self, param_dict: Optional[Dict] = None, **kwargs) -> Dict:
         # the client takes the parameters as keyword arguments
-        return [self.local_model_engine.embeddings(**(param_dict or {}), **kwargs)]
+        return [
+            self._raise_error_response(
+                self.local_model_engine.embeddings(**(param_dict or {}), **kwargs)
+            )
+        ]
 
     def rerank(self, param_dict: Optional[Dict] = None, **kwargs) -> List[Dict]:
-        return [self.local_model_engine.rerank(**(param_dict or {}), **kwargs)]
+        return [
+            self._raise_error_response(
+                self.local_model_engine.rerank(**(param_dict or {}), **kwargs)
+            )
+        ]
+
+    @staticmethod
+    def _raise_error_response(response: Dict) -> Dict:
+        """The client returns a failed call as an error response; a caller of a
+        local engine gets it raised, as a Tomcat engine raises it, since such a
+        caller reads ``response`` from what comes back."""
+        if isinstance(response, dict) and response.get("messageType") == "ERROR":
+            raise Exception(response.get("message"))
+        return response
 
     def keyword_extraction(self, **kwargs):
         return [self.local_model_engine.keyword_extraction(**kwargs)]

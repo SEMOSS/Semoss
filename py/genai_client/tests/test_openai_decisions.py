@@ -4,7 +4,6 @@ import json
 
 import httpx2
 import pytest
-from openai import APIStatusError, BadRequestError
 
 from genai_client import OpenAiClient
 
@@ -165,7 +164,7 @@ def test_decisions_passes_multimodal_input_and_sdk_options(sdk):
     assert request.extensions["timeout"]["read"] == 12.5
 
 
-def test_decisions_propagates_sdk_api_errors(sdk):
+def test_a_provider_error_gives_its_error_response(sdk):
     create, requests = sdk
     error = {
         "message": "Unsupported decision question.",
@@ -175,11 +174,12 @@ def test_decisions_propagates_sdk_api_errors(sdk):
     }
     client = create(payload={"error": error}, status_code=400)
 
-    with pytest.raises(BadRequestError) as caught:
-        client.decisions(input="Check this.", questions=QUESTIONS)
+    response = client.decisions(input="Check this.", questions=QUESTIONS)
 
-    assert caught.value.status_code == 400
-    assert caught.value.body == error
+    # Java logs the message and shows the user only what the status means
+    assert response["messageType"] == "ERROR"
+    assert response["code"] == 400
+    assert "Unsupported decision question." in response["message"]
     assert len(requests) == 1
 
 
@@ -213,10 +213,10 @@ def test_decisions_overrides_retries_for_one_call_only(status_code):
         assert len(requests) == 3
         assert client.openai_class.client.max_retries == 0
 
-        with pytest.raises(APIStatusError) as caught:
-            client.decisions(input="ticket", questions=QUESTIONS)
+        failed = client.decisions(input="ticket", questions=QUESTIONS)
 
-    assert caught.value.status_code == status_code
+    assert failed["messageType"] == "ERROR"
+    assert failed["code"] == status_code
     assert len(requests) == 4
     assert all(
         body

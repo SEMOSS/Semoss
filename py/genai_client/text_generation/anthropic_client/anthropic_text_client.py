@@ -1522,7 +1522,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             params.update(extra_body)
         return {"custom_id": custom_id, "params": params}
 
-    def submit_batch(self, requests, **kwargs) -> Dict[str, Any]:
+    def submit_batch_call(self, requests, **kwargs) -> Dict[str, Any]:
         """Submit a batch of requests to the Anthropic API."""
         from anthropic.types.message_create_params import (
             MessageCreateParamsNonStreaming,
@@ -1570,7 +1570,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             "raw": batch.model_dump(),
         }
 
-    def get_batch_status(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
+    def get_batch_status_call(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
         """Get the status of a previously submitted batch."""
         self._ensure_native_batch_supported()
         if self.provider == "google":
@@ -1597,7 +1597,9 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             "raw": batch.model_dump(),
         }
 
-    def get_batch_results(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
+    def get_batch_results_call(
+        self, provider_batch_id: str, **kwargs
+    ) -> Dict[str, Any]:
         """Get the results of a previously submitted batch"""
         self._ensure_native_batch_supported()
         if self.provider == "google":
@@ -1647,7 +1649,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             "raw_jsonl": "\n".join(raw_lines),
         }
 
-    def list_batches(self, limit: int = 20, **kwargs) -> Dict[str, Any]:
+    def list_batches_call(self, limit: int = 20, **kwargs) -> Dict[str, Any]:
         """List previously submitted batches."""
         self._ensure_native_batch_supported()
         if self.provider == "google":
@@ -1683,7 +1685,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             )
         return {"batches": batches}
 
-    def cancel_batch(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
+    def cancel_batch_call(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
         """Cancel a previously submitted batch."""
         self._ensure_native_batch_supported()
         if self.provider == "google":

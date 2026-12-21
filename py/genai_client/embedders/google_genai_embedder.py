@@ -18,7 +18,6 @@ from ..clients.google_clients import (
     GoogleClientType,
 )
 from ..text_generation.model_engine_exception import ModelEngineException, ErrorDetails
-from ..usage_ceiling import USAGE_CEILING
 
 
 class GoogleGenAiEmbedder(AbstractEmbedder):
@@ -95,24 +94,8 @@ class GoogleGenAiEmbedder(AbstractEmbedder):
                 error=e, client="google", model=self.model_name
             ).parse_error()
 
-    def multi_modal_embeddings(
-        self,
-        text: Optional[List[str]] = None,
-        image: Optional[List[str]] = None,
-        video: Optional[List[str]] = None,
-        **kwargs: Any,
-    ) -> Dict:
-        # the ceiling is popped so it never reaches the provider; an input that
-        # does not fit is refused before the provider is called
-        refused = self.multi_modal_input_error(
-            kwargs.pop(USAGE_CEILING, None), text, image, video
-        )
-        if refused is not None:
-            return refused
-        response = self.multi_modal_embeddings_call(
-            text=text, image=image, video=video, **kwargs
-        )
-        return response.model_dump()
+    def embeds_multi_modal(self) -> bool:
+        return True
 
     def multi_modal_embeddings_call(
         self,
@@ -205,7 +188,7 @@ class GoogleGenAiEmbedder(AbstractEmbedder):
                         response.metadata.billable_character_count
                     )
             except Exception as e:
-                item.error = str(e)
+                item.error = self._provider_error(e)
         return prompt_tokens, billable_character_count
 
     def _build_image_part(self, img: str) -> types.Part:

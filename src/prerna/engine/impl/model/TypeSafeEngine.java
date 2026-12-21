@@ -57,8 +57,8 @@ public class TypeSafeEngine extends AbstractPythonModelEngine implements ITypeSa
 	private static final Gson GSON = new GsonBuilder().serializeNulls().create();
 
 	@Override
-	public TypeSafeModelEngineResponse evaluate(Object state, Map<String, Object> questions,
-			Map<String, String> images, Insight insight, Map<String, Object> parameters) {
+	public TypeSafeModelEngineResponse evaluate(Object state, Map<String, Object> questions, Map<String, String> images,
+			Insight insight, Map<String, Object> parameters) {
 		if (!(state instanceof String || state instanceof Map || state instanceof List)) {
 			throw new IllegalArgumentException("state must be text, a map, or a list");
 		}
@@ -95,15 +95,15 @@ public class TypeSafeEngine extends AbstractPythonModelEngine implements ITypeSa
 		Object output;
 		try {
 			checkSocketStatus();
-			output = this.pyTranslator.runDirectPyNoCancelTrace(insight, call);
+			output = runClientCall(insight, call);
+		} catch (ModelUsageLimitException e) {
+			// the call is not billed: give back the reservation, and turn a client's
+			// does-not-fit refusal into one that names the limit
+			usageTicket.release();
+			throw e.callDoesNotFit() ? usageTicket.doesNotFit(e) : e;
 		} catch (RuntimeException e) {
 			usageTicket.release();
 			throw e;
-		}
-		if (ModelUsageTicket.callDoesNotFit(output)) {
-			usageTicket.release();
-			throw usageTicket
-					.doesNotFit(ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output)));
 		}
 		TypeSafeModelEngineResponse response;
 		try {
