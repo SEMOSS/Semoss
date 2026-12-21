@@ -382,6 +382,22 @@ class OperationsLedger(Ledger):
                 if scope is None or scope.matches(item.event):
                     yield item
 
+    def count_cost_events(
+        self, source_id: str, window: SyncWindow, scope: Scope | None = None
+    ) -> int:
+        """How many stored events a read of this window may load (an upper bound for scopes
+        that are narrowed after loading). Cheap: it reads an index, not the payloads."""
+        query = (
+            "SELECT COUNT(*) AS n FROM cost_events "
+            "WHERE source_id=? AND usage_date>=? AND usage_date<?"
+        )
+        params = [source_id, window.start.isoformat(), window.end.isoformat()]
+        if scope is not None and scope.kind == "user":
+            query += " AND user_id=? AND login_type=?"
+            params.extend([str(scope.id), str(scope.login_type)])
+        with self._db() as db:
+            return int(db.execute(query, params).fetchone()["n"])
+
     def cost_events(
         self, source_id: str, window: SyncWindow, scope: Scope | None = None
     ) -> list[CostedEvent]:

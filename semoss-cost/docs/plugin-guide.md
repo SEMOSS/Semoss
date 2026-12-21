@@ -146,7 +146,35 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_ALERT_MAIL_FROM`, `SEMOSS_COST_ALERT_MAIL_TO` | Plain `name@domain` addresses | Sender, and up to 20 comma-separated recipients. |
 | `SEMOSS_COST_ALERT_INCLUDE_USERS` | Default `false` | Name the largest **users** in outgoing messages. Off by default so a chat channel does not become a list of who spent what. |
 | `SEMOSS_COST_AUTOSYNC_DAYS` | Default `0` (off), max `90` | When set, a SEMOSS **administrator** sign-in starts a background catch-up that reads model and database metadata for every closed day in that look-back not already covered by a completed sync. It uses the signed-in administrator's own session; no credential is stored, so collection stops when that session ends (15 minutes). Today is never read, and a day read before it closed is re-read. Progress and failures appear under `autosync` in `/platform/status`. |
-| `SEMOSS_COST_MAX_HEAVY_READS` | Default `4`, range `1`-`64` | How many large reads (usage, workspace, model comparison, custom reports, allocations, budget evaluation, forecast) may run at once. Each read can hold tens of megabytes for a month of busy data, so the cap keeps many simultaneous requests from exhausting container memory. A request that cannot get a slot within 10 seconds gets `503` with `Retry-After`. The usage table itself streams rows, so its memory does not grow with the window. |
+| `SEMOSS_COST_MAX_HEAVY_READS` | Default `4`, range `1`-`64` | How many large reads (usage, workspace, model comparison, custom reports, allocations, budget evaluation, forecast) may run at once. A request that cannot get a slot within 10 seconds gets `503` with `Retry-After`. See *Sizing memory* below. |
+| `SEMOSS_COST_READ_MEMORY_MB` | Range `32`-`65536`; default 30% of the container's memory limit, or `384` when no limit is visible | The memory the in-memory reads may reserve between them. See *Sizing memory* below. |
+
+### Sizing memory
+
+Most reads stream from the ledger and use almost no extra memory however large the window is
+(the usage table). A few do not, because they summarise a whole window at once: the workspace
+overview and budget cards, model comparison, custom reports, allocations, budget
+evaluation and the forecast. Before reading, each of these counts the rows it is about to
+load and reserves its estimated size from a shared pool, `SEMOSS_COST_READ_MEMORY_MB`.
+When the pool is spoken for the request waits up to 10 seconds and is then turned away with
+`503` and `Retry-After: 5`, with a message asking the person to try again. A single request larger
+than the whole pool still runs, alone, so a big window is slow to get a turn rather than
+impossible. The check run after each sync waits up to two minutes instead of giving up.
+
+Rule of thumb, measured on a synthetic ledger and rounded up:
+
+| Read | Memory per row |
+|---|---|
+| Priced events: model comparison, allocations, forecast, workspace usage | about 5.5 KB per stored event in the window |
+| Budgets (workspace budget cards, budget evaluation) | about 9.5 KB per stored event in the largest budget window |
+| Custom reports, and the SEMOSS side of model comparison | about 3.5 KB per SEMOSS row (one model call is two rows) |
+
+For example, a budget over a month with 25,000 model calls needs about 240 MB for the one
+request that evaluates it. Plan the container as: the service itself (about 70 MB), plus the
+pool, plus headroom. The default of 30% of the container limit suits most deployments; if
+one request alone is bigger than the pool (a very large budget window), either raise the
+pool or shorten the window. The pool is a safety limit, not a reservation: memory not in
+use stays available to everything else.
 
 URLs outside literal loopback require HTTPS. Local HTTP is allowed for
 `127.0.0.1` and `::1`, not arbitrary hosts. For non-local access, use an approved
