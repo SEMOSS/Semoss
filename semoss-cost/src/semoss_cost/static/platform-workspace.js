@@ -1,5 +1,5 @@
 import { byId } from "./shared.js";
-import { amount, cards, option, paceText, renderDrivers, table, when } from "./platform-ui.js";
+import { amount, cards, option, paceText, readWindow, renderDrivers, table, when } from "./platform-ui.js";
 
 const shownName = (names, id) => names?.[id] ?? id;
 
@@ -279,11 +279,16 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
   for (const id of contextIds) {
     const element = byId(id);
     if (!element || stored[id] === undefined) continue;
+    // A saved empty date would replace the default window and make the first request fail.
+    if ((id === "start" || id === "end") && !stored[id]) continue;
     if (element instanceof HTMLSelectElement && ![...element.options].some(item => item.value === stored[id])) {
       if (id !== "application") continue;
       element.append(option(stored[id], `${stored[id]} (access rechecked)`));
     }
+    const fallback = element.value;
     element.value = stored[id];
+    // A browser clears a date input given a value it cannot read; keep the default then.
+    if (!element.value && fallback) element.value = fallback;
   }
   const filterName = filter => {
     if (filter.kind === "application") {
@@ -625,6 +630,7 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
   }
 
   async function refresh() {
+    readWindow();
     const revision = contextRevision;
     const request = ++requestRevision;
     latest = null;
