@@ -301,6 +301,9 @@ sends **Bedrock model-invocation logging** to CloudWatch Logs, the add-on can pa
 model call with Bedrock's own record of it. This is optional and off until you set
 `SEMOSS_COST_AWS_BEDROCK_LOG_GROUP`; the add-on cannot turn invocation logging on.
 
+- This check reads CloudWatch Logs with `boto3`, so install the add-on with its aws extra
+  (`uv sync --extra aws`, as in the AWS steps above); without it the button reports that the
+  library is missing. A container or image built without the extra needs it added.
 - Set `SEMOSS_COST_AWS_BEDROCK_LOG_GROUP` (and `_LOG_REGION` if it differs), and set
   `SEMOSS_COST_AWS_BEDROCK_CALLER` to the role SEMOSS runs as. Without the caller setting every
   caller in the account is counted, so another team's calls show as **Bedrock only**.
@@ -313,6 +316,11 @@ model call with Bedrock's own record of it. This is optional and off until you s
 - The query selects only the time, request id, model, region, caller identity (shown as the role
   name, never the account id), input and output token counts, and any error code. Prompt and
   reply text is never requested, even though those records contain it.
+- Models are matched by name first. If the SEMOSS engine's display name does not resemble the
+  Bedrock model id, nothing pairs even though every token count agrees. When the add-on sees calls
+  with the same tokens and time but different model names, a note under the results gives the exact
+  `SEMOSS_COST_AWS_BEDROCK_ENGINES=engine-id=bedrock-model-id` setting to use (the same setting the
+  Bedrock check uses; separate pairs with `;`). Set it once and the pairs match.
 - SEMOSS does not store Bedrock's request id, so a pairing is a close match, not a join on the id:
   the same model, the same input and output tokens, and times within the chosen number of seconds
   (default 120, at most 300), nearest first. A pair with the same model and time but different

@@ -11,9 +11,10 @@ the id: the same model, the same input and output tokens and times within a few 
 that pair on model and time but not on tokens are shown as differing, not dropped.
 """
 
+import re
 import time
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
@@ -179,9 +180,7 @@ class InvocationLogReader:
         region = self.settings.bedrock_log_region or (
             self.settings.regions[0] if self.settings.regions else None
         )
-        if self.session is None:
-            self.session = default_session()
-        logs = self.session.client("logs", region_name=region)
+        logs = self._client(region)
         calls: dict[str, BedrockCall] = {}
         truncated: list[date] = []
         skipped = 0
@@ -202,6 +201,24 @@ class InvocationLogReader:
             truncated_days=truncated,
             skipped_records=skipped,
         )
+
+    def _client(self, region: str | None) -> Any:
+        """The CloudWatch Logs client, or a message an operator can act on."""
+        try:
+            if self.session is None:
+                self.session = default_session()
+            return self.session.client("logs", region_name=region)
+        except RuntimeError:
+            raise InvocationLogError(
+                "Reading the invocation log needs the AWS client library (boto3), which is not "
+                "installed. Install the add-on with its aws extra: uv sync --extra aws."
+            ) from None
+        except Exception as exc:
+            # Usually a missing region; the class name is safe to show, the message may not be.
+            raise InvocationLogError(
+                f"Could not start the AWS client for CloudWatch Logs ({type(exc).__name__}). "
+                "Set SEMOSS_COST_AWS_BEDROCK_LOG_REGION or the AWS region for this process."
+            ) from None
 
     def _run(
         self, logs: Any, group: str, start: datetime, end: datetime
@@ -358,6 +375,9 @@ def compare_calls(
             known = event.input_tokens is not None and event.output_tokens is not None
             rows.append(pair_row("tokens_differ" if known else "tokens_unknown", gap, event, call))
 
+    hints = name_hints(
+        events, event_keys, used_events, ok, call_keys, used_calls, tolerance, (start, end)
+    )
     for index, event in enumerate(events):
         if index not in used_events:
             rows.append(
@@ -390,8 +410,74 @@ def compare_calls(
         skipped_records=skipped_records,
         calls_total=len(rows),
         calls=rows[:MAX_SHOWN],
-        notes=notes_for(settings, counts, truncated_days, skipped_records, tolerance_seconds),
+        notes=notes_for(
+            settings, counts, truncated_days, skipped_records, tolerance_seconds, hints
+        ),
     )
+
+
+SAFE_ID = re.compile(r"[A-Za-z0-9._:-]{1,200}")
+
+
+def name_hints(
+    events: Sequence[CostEvent],
+    event_keys: Sequence[str],
+    used_events: set[int],
+    ok: Sequence[BedrockCall],
+    call_keys: Sequence[str],
+    used_calls: set[int],
+    tolerance: timedelta,
+    span: tuple[datetime, datetime],
+) -> list[str]:
+    """Spot calls that look the same but whose model names do not line up.
+
+    Only a diagnostic: nothing here is counted as a match. A SEMOSS call and a Bedrock call with
+    exactly the same tokens at nearly the same time, to models the add-on thinks are different,
+    usually means the engine's display name does not resemble the Bedrock model id. The note
+    names the setting that fixes it, so an operator does not have to work that out.
+    """
+    start, end = span
+    spare_calls: dict[tuple[int | None, int | None], list[int]] = defaultdict(list)
+    for index, call in enumerate(ok):
+        if index not in used_calls and start <= call.occurred_at < end:
+            spare_calls[(call.input_tokens, call.output_tokens)].append(index)
+    spare_events: dict[tuple[int | None, int | None], list[int]] = defaultdict(list)
+    for index, event in enumerate(events):
+        if (
+            index not in used_events
+            and event.input_tokens is not None
+            and event.output_tokens is not None
+        ):
+            spare_events[(event.input_tokens, event.output_tokens)].append(index)
+    seen: Counter[tuple[str, str]] = Counter()
+    taken_events: set[int] = set()
+    taken_calls: set[int] = set()
+    for tokens, event_indexes in spare_events.items():
+        for _, event_index, call_index in _assign(
+            _pairs(
+                [(i, events[i].occurred_at) for i in event_indexes],
+                [(i, ok[i].occurred_at) for i in spare_calls.get(tokens, [])],
+                tolerance,
+            ),
+            taken_events,
+            taken_calls,
+        ):
+            if event_keys[event_index] != call_keys[call_index]:
+                # A model id can be an ARN holding an account id; only its last part is shown.
+                model = ok[call_index].model_id.split("/")[-1]
+                engine = events[event_index].resource_id
+                if SAFE_ID.fullmatch(model) and SAFE_ID.fullmatch(engine):
+                    seen[(engine, model)] += 1
+    if not seen:
+        return []
+    total = sum(seen.values())
+    setting = ";".join(f"{engine}={model}" for (engine, model), _ in seen.most_common(3))
+    return [
+        f"Unmatched SEMOSS calls ({total}) have exactly the same tokens and time as Bedrock "
+        "calls to a model with a different name, so the names probably do not line up. Tell "
+        f"the add-on which Bedrock model each SEMOSS engine uses: "
+        f"SEMOSS_COST_AWS_BEDROCK_ENGINES={setting}"
+    ]
 
 
 def unpaired(call: BedrockCall, status: Status, label: str) -> CallRow:
@@ -414,6 +500,7 @@ def notes_for(
     truncated_days: Sequence[date],
     skipped: int,
     tolerance_seconds: int,
+    hints: Sequence[str] = (),
 ) -> list[str]:
     notes = [
         "SEMOSS does not store Bedrock's request id, so each pairing is a close match: the same "
@@ -432,6 +519,7 @@ def notes_for(
             "Only calls whose caller matches the configured text are counted, so a Bedrock-only "
             "call is one that role made outside SEMOSS or that SEMOSS did not log."
         )
+    notes.extend(hints)
     if counts.get("bedrock_failed"):
         notes.append(
             f"Bedrock logged {counts['bedrock_failed']} failed calls. SEMOSS keeps no usage rows "

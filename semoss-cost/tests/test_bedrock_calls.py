@@ -203,6 +203,32 @@ def test_read_errors_show_a_code_but_never_an_arn_or_account() -> None:
     assert "semoss-task" not in message
 
 
+def test_a_missing_aws_library_is_a_clear_error_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing() -> Any:
+        raise RuntimeError("Install the aws extra: uv sync --extra aws")
+
+    monkeypatch.setattr("semoss_cost.bedrock_calls.default_session", missing)
+    with pytest.raises(InvocationLogError, match="uv sync --extra aws"):
+        InvocationLogReader(SETTINGS).read(WINDOW)
+
+
+def test_a_client_that_cannot_start_names_the_class_and_never_the_message() -> None:
+    class NoRegion(Exception):
+        pass
+
+    class Session:
+        def client(self, service: str, region_name: str | None = None) -> Any:
+            raise NoRegion(f"secret detail {ARN}")
+
+    with pytest.raises(InvocationLogError) as caught:
+        InvocationLogReader(SETTINGS, Session()).read(WINDOW)
+    message = str(caught.value)
+    assert "NoRegion" in message and "SEMOSS_COST_AWS_BEDROCK_LOG_REGION" in message
+    assert "123456789012" not in message and "secret detail" not in message
+
+
 def test_a_query_that_never_finishes_is_stopped_and_one_that_fails_is_reported() -> None:
     logs = FakeLogs({}, running=10**6)
     ticks = iter(range(0, 10**6, 60))
@@ -266,6 +292,68 @@ def test_a_different_model_never_pairs() -> None:
     other = call("r", at(0, 1), model_id="meta.llama3-70b-instruct-v1:0")
     result = compare([event("a", at(0))], [other])
     assert result.counts["semoss_only"] == 1 and result.counts["bedrock_only"] == 1
+
+
+def named_differently(settings: AwsSettings, model: str = SONNET) -> Any:
+    """One SEMOSS call and one Bedrock call that agree on tokens and time, not on the name."""
+    return compare_calls(
+        [event("a", at(0))],
+        [call("r", at(0, 1), model_id=model)],
+        window=WINDOW,
+        names={"engine-1": "Company chat model"},
+        settings=settings,
+        tolerance_seconds=120,
+    )
+
+
+def test_calls_that_agree_except_for_the_model_name_say_which_setting_to_use() -> None:
+    result = named_differently(SETTINGS)
+    assert result.counts["matched"] == 0
+    assert result.counts["semoss_only"] == 1 and result.counts["bedrock_only"] == 1
+    hint = next(note for note in result.notes if "SEMOSS_COST_AWS_BEDROCK_ENGINES" in note)
+    assert f"SEMOSS_COST_AWS_BEDROCK_ENGINES=engine-1={SONNET}" in hint
+    assert hint.startswith("Unmatched SEMOSS calls (1)")
+
+
+def test_the_mapping_the_hint_asks_for_makes_the_calls_match_and_the_hint_go_away() -> None:
+    mapped = AwsSettings(
+        enabled=True,
+        regions=[REGION],
+        bedrock_log_group=GROUP,
+        bedrock_engines={"engine-1": SONNET},
+    )
+    result = named_differently(mapped)
+    assert result.counts["matched"] == 1 and result.counts["bedrock_only"] == 0
+    assert not any("SEMOSS_COST_AWS_BEDROCK_ENGINES" in note for note in result.notes)
+
+
+def test_no_name_hint_when_the_tokens_or_times_do_not_agree() -> None:
+    far = compare_calls(
+        [event("a", at(0))],
+        [call("r", at(30), model_id=SONNET)],
+        window=WINDOW,
+        names={"engine-1": "Company chat model"},
+        settings=SETTINGS,
+        tolerance_seconds=120,
+    )
+    other_tokens = compare_calls(
+        [event("a", at(0), 10, 5)],
+        [call("r", at(0, 1), 11, 5, model_id=SONNET)],
+        window=WINDOW,
+        names={"engine-1": "Company chat model"},
+        settings=SETTINGS,
+        tolerance_seconds=120,
+    )
+    for result in (far, other_tokens):
+        assert not any("SEMOSS_COST_AWS_BEDROCK_ENGINES" in note for note in result.notes)
+
+
+def test_the_name_hint_never_shows_an_account_id_from_a_model_arn() -> None:
+    arn = "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:inference-profile/us-gov.sonnet-v1:0"
+    result = named_differently(SETTINGS, arn)
+    text = " ".join(result.notes)
+    assert "123456789012" not in text
+    assert "engine-1=us-gov.sonnet-v1:0" in text
 
 
 def test_a_failed_call_is_counted_not_paired_and_explained() -> None:
@@ -422,3 +510,19 @@ def test_log_settings_come_from_the_environment_and_are_checked() -> None:
     ):
         with pytest.raises(ValueError):
             AwsSettings.from_env({**env, name: value})
+
+
+def test_endpoint_explains_a_missing_aws_library_instead_of_a_bare_500(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing() -> Any:
+        raise RuntimeError("Install the aws extra: uv sync --extra aws")
+
+    monkeypatch.setattr("semoss_cost.bedrock_calls.default_session", missing)
+    app = app_with(tmp_path, aws=SETTINGS, upstream=semoss_with_one_call())
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        client.post("/platform/sync/model", json={"window": DAY}, headers=admin)
+        response = client.post("/platform/aws/bedrock-calls", json={"window": DAY}, headers=admin)
+    assert response.status_code == 502
+    assert "uv sync --extra aws" in response.json()["detail"]
