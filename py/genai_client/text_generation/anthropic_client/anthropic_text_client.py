@@ -34,6 +34,7 @@ from ..model_engine_exception import (
     AnthropicRefusalError,
 )
 from ...utils import string_to_bool
+from ...request_ids import note_provider_response
 from ...usage_ceiling import (
     PromptCount,
     count_prompt_tokens,
@@ -440,6 +441,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
                 response = self.client.messages.create(
                     **request_config.model_dump(exclude_none=True),
                 )
+            note_provider_response(response, "request-id")
 
             if response.stop_reason == "refusal":
                 raise AnthropicRefusalError(
@@ -749,6 +751,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             stream_kwargs["extra_headers"] = {"anthropic-beta": self.beta_feature_name}
 
         with stream_method(**stream_kwargs) as stream:
+            note_provider_response(stream, "request-id")
             for event in stream:
                 if event.type == "message_start":
                     input_tokens = event.message.usage.input_tokens
