@@ -435,34 +435,48 @@ final class BrainGraphHeaderSource implements BrainMailHeaderSource {
 
 	@Override
 	public List<Map<String, Object>> searchDirectory(User user, String query, int max) {
-		String url = BASE + "/users?$search=" + userSearch(query) + "&$select=" + USER_SELECT
-				+ "&$top=" + Math.min(max * 2, 50);
-		List<Map<String, Object>> out = new ArrayList<>();
 		try {
-			Map<String, String> headers = MicrosoftLoginUtils
-					.getBearerHeader(MicrosoftLoginUtils.getValidAccessToken(user));
-			// $search on users needs eventual consistency
-			headers.put("ConsistencyLevel", "eventual");
-			for (Map<String, Object> row : values(
-					CollaborationDbUtils.parseMap(HttpHelperUtility.getRequest(url, headers, null, null, null, TIMEOUT)))) {
-				String email = address(row);
-				// admin and service accounts have no mailbox
-				if (email == null || row.get("mail") == null || Boolean.FALSE.equals(row.get("accountEnabled"))) {
-					continue;
-				}
-				Map<String, Object> person = new LinkedHashMap<>();
-				person.put("name", row.get("displayName"));
-				person.put("email", email);
-				person.put("title", row.get("jobTitle"));
-				person.put("department", row.get("department"));
-				person.put("guest", "Guest".equalsIgnoreCase(String.valueOf(row.get("userType"))));
-				out.add(person);
-				if (out.size() >= max) {
-					break;
-				}
-			}
+			return readDirectory(user, userSearch(query), max);
 		} catch (Exception e) {
 			classLogger.warn("Directory search failed: {}", e.getMessage());
+			return List.of();
+		}
+	}
+
+	static List<Map<String, Object>> searchRecipientDirectory(User user, String query, int limit) throws Exception {
+		String term = query.replace("\\", "\\\\").replace("\"", "\\\"");
+		String search = "\"displayName:" + term + "\" OR \"mail:" + term + "\" OR \"userPrincipalName:" + term + "\"";
+		return readDirectory(user, encode(search), limit);
+	}
+
+	private static List<Map<String, Object>> readDirectory(User user, String encodedSearch, int max) throws Exception {
+		String url = BASE + "/users?$search=" + encodedSearch + "&$select=" + USER_SELECT
+				+ "&$top=" + Math.min(max * 2, 50);
+		Map<String, String> headers = MicrosoftLoginUtils
+				.getBearerHeader(MicrosoftLoginUtils.getValidAccessToken(user));
+		headers.put("ConsistencyLevel", "eventual");
+		Map<String, Object> response = CollaborationDbUtils.parseMap(
+				HttpHelperUtility.getRequest(url, headers, null, null, null, TIMEOUT));
+		if (!(response.get("value") instanceof List<?>)) {
+			throw new IllegalStateException("Microsoft Graph did not return a directory results page");
+		}
+		List<Map<String, Object>> out = new ArrayList<>();
+		for (Map<String, Object> row : values(response)) {
+			String email = address(row);
+			// Accounts without a mailbox or with disabled sign-in cannot be selected here.
+			if (email == null || row.get("mail") == null || Boolean.FALSE.equals(row.get("accountEnabled"))) {
+				continue;
+			}
+			Map<String, Object> person = new LinkedHashMap<>();
+			person.put("name", row.get("displayName"));
+			person.put("email", email);
+			person.put("title", row.get("jobTitle"));
+			person.put("department", row.get("department"));
+			person.put("guest", "Guest".equalsIgnoreCase(String.valueOf(row.get("userType"))));
+			out.add(person);
+			if (out.size() >= max) {
+				break;
+			}
 		}
 		return out;
 	}

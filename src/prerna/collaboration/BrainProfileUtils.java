@@ -408,10 +408,14 @@ public final class BrainProfileUtils {
 		settings.put("assistantAgent", CollaborationUtils.threadAgent(user));
 		// read-only: whether an admin turned Digital Twin avatars on and set their image model
 		settings.put("avatarGeneration", WorkTwinAvatar.available());
+		settings.put("personaMaxActive", PersonaLimits.maxActive());
+		// Existing characters remain available even when new generation is turned off.
+		settings.put("twinStudio", true);
 		// read-only: whether this deployment's Microsoft sign in asks for the scope a
 		// meeting transcript is read with, so a page offers one only where it can be read
 		settings.put("meetingTranscripts", CollaborationAgentTools.transcriptsRequested());
 		settings.put("webSearchEnabled", Utility.isWebSearchEnabled());
+		settings.put("digitalTwinMcpApps", CollaborationUtils.mainTwinMcpApps(user));
 		// read-only here (WorkSaveMainTwin changes it): the user's own Digital Twin, which is that agent under
 		// the name and picture they chose. The web reads these settings in its first load, where one failed
 		// statement fails all of it, so a twin that cannot be read is left out
@@ -429,7 +433,7 @@ public final class BrainProfileUtils {
 		Map<String, Object> settings = CollaborationDbUtils.queryOne(
 				"SELECT FILE_AT, ASK_AT, VERSION, MEMORY_USE, MEMORY_LEARN, DRAFT_FOLDER_ID, DRAFT_FOLDER_NAME, "
 						+ "DRAFT_FONT, DRAFT_FONT_SIZE, DRAFT_SIGNATURE_HTML, DRAFT_SIGNATURE_ON, "
-						+ "ASSISTANT_SKILLS_JSON, SYNC_EVERY_MINUTES, TOPIC_WATCH_HOURS, WORK_CLOSE_ACROSS, "
+						+ "ASSISTANT_SKILLS_JSON, SYNC_EVERY_MINUTES, TOPIC_WATCH_HOURS, "
 						+ "TWIN_CHECK_HOURS FROM BRAIN_SETTINGS WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
 				rs -> {
 					Map<String, Object> row = new LinkedHashMap<>();
@@ -461,8 +465,6 @@ public final class BrainProfileUtils {
 					// what applies now: the owner's choice, or the instance's until they make one
 					Integer watch = CollaborationDbUtils.getInteger(rs, "TOPIC_WATCH_HOURS");
 					row.put("newTopicsEveryHours", watch == null ? (int) BrainTopicSuggest.instanceEveryHours() : watch.intValue());
-					Boolean across = CollaborationDbUtils.getBoolean(rs, "WORK_CLOSE_ACROSS");
-					row.put("closeAcrossThreads", across == null ? WorkReconcile.instanceClosesAcross() : across);
 					Integer twinCheck = CollaborationDbUtils.getInteger(rs, "TWIN_CHECK_HOURS");
 					row.put("twinCheckEveryHours",
 							twinCheck == null ? WorkTwinUpdates.DEFAULT_EVERY_HOURS : twinCheck.intValue());
@@ -576,12 +578,6 @@ public final class BrainProfileUtils {
 				throw new IllegalArgumentException("twinCheckEveryHours must be one of " + TWIN_CHECK_EVERY_HOURS);
 			}
 			CollaborationDbUtils.addSet(sets, params, "TWIN_CHECK_HOURS", hours);
-		}
-		if (changes.containsKey("closeAcrossThreads")) {
-			if (!(changes.get("closeAcrossThreads") instanceof Boolean across)) {
-				throw new IllegalArgumentException("closeAcrossThreads must be true or false");
-			}
-			CollaborationDbUtils.addSet(sets, params, "WORK_CLOSE_ACROSS", across);
 		}
 		if (changes.containsKey("assistantSkills")) {
 			if (!(changes.get("assistantSkills") instanceof List<?> skills)) {

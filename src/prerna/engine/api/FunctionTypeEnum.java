@@ -39,6 +39,7 @@ import prerna.engine.impl.function.GoogleOCRFunctionEngine;
 import prerna.engine.impl.function.ImageDescriptionFunctionEngine;
 import prerna.engine.impl.function.LocalPythonCustomEmbeddingsFunctionEngine;
 import prerna.engine.impl.function.LocalPythonFunctionEngine;
+import prerna.engine.impl.function.OauthRestFunctionEngine;
 import prerna.engine.impl.function.OpenAITranscribeFunctionEngine;
 import prerna.engine.impl.function.RESTFunctionEngine;
 import prerna.engine.impl.function.StreamRESTFunctionEngine;
@@ -57,6 +58,8 @@ public enum FunctionTypeEnum {
 	REST("REST", RESTFunctionEngine.class.getName()),
 	// streaming rest
 	STREAM_REST("STREAM_REST", StreamRESTFunctionEngine.class.getName()),
+	// rest with an oauth sign in for the bearer token
+	OAUTH_REST("OAUTH_REST", OauthRestFunctionEngine.class.getName()),
 
 	BING_SEARCH("BING_SEARCH", BingSearchFunctionEngine.class.getName()),
 	BRAVE_SEARCH("BRAVE_SEARCH", BraveSearchFunctionEngine.class.getName()),

@@ -207,17 +207,12 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				// hours between looks for new topics in incoming mail (BrainTopicSuggest.watch); 0 is off, null the
 				// instance's COLLAB_TOPIC_WATCH_HOURS
 				Pair.with("TOPIC_WATCH_HOURS", INTEGER_DATATYPE_NAME),
-				// whether a done message on another thread of a topic may finish a step (WorkReconcile); null the
-				// instance's COLLAB_WORK_CLOSE_ACROSS
-				Pair.with("WORK_CLOSE_ACROSS", BOOLEAN_DATATYPE_NAME),
 				// hours between checks of the owner's Digital Twins against what they were copied from
 				// (WorkTwinUpdates.watch); 0 is off, null the default 24
 				Pair.with("TWIN_CHECK_HOURS", INTEGER_DATATYPE_NAME),
 				// when the owner finished setup (Open Work) or skipped the rest of it; null sends them back to it,
 				// unless their import is from before this column (BrainConnection)
 				Pair.with("SETUP_DONE_AT", TIMESTAMP_DATATYPE_NAME),
-				// the first Work build over the imported mail: its state and the threads it has left (WorkPipeline)
-				Pair.with("WORK_BUILD_JSON", CLOB_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 		// the owner's persona, one row per owner (WorkTwinPersona): how they sound, how they decide
 		// and what is left to them, in eight short sections (BRIEF_JSON). The Digital Twins they share
@@ -227,8 +222,10 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 		// persona off for; a twin not listed uses it. ASSISTANT_OFF is true once they switched it off
 		// for their own Digital Twin, which uses it until then. TWIN_NAME and TWIN_IMAGE are what
 		// they call their own Digital Twin and the picture they chose for it, a base64 PNG
-		// (WorkMainTwin); empty means the default name and their Microsoft photo. A data reset
-		// keeps the row and clears the interview
+		// (WorkMainTwin); empty means the default name and their Microsoft photo. The full pictures
+		// and scenes (WorkTwinStudio) are separate from their small thumbnail and from the progress
+		// of the scenes so neither startup nor a poll has to read them. A data reset keeps the row
+		// and clears the interview
 		addTable("BRAIN_PERSONA", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("BRIEF_JSON", CLOB_DATATYPE_NAME),
@@ -237,6 +234,8 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("ASSISTANT_OFF", BOOLEAN_DATATYPE_NAME),
 				Pair.with("TWIN_NAME", VARCHAR_255),
 				Pair.with("TWIN_IMAGE", CLOB_DATATYPE_NAME),
+				Pair.with("TWIN_STUDIO", CLOB_DATATYPE_NAME),
+				Pair.with("TWIN_STUDIO_STATE", VARCHAR_255),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 		// the owner's topic setup at onboarding: one resumable draft per owner, which a topic_map
@@ -453,8 +452,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("MESSAGE_COUNT", INTEGER_DATATYPE_NAME),
 				Pair.with("LAST_MESSAGE_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
-				// the newest message work candidates were pulled from
-				Pair.with("WORK_REF", VARCHAR_255),
 				// sort attempts that failed in a row; a thread is tried again on each sync until it succeeds or
 				// has failed BrainThreadClassifier.SORT_TRIES times
 				Pair.with("SORT_FAILS", INTEGER_DATATYPE_NAME)));
@@ -651,8 +648,8 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("SCANNED_AT", TIMESTAMP_DATATYPE_NAME)));
 
 		// --- Work ---
-		// What needs the owner: queue items raised from threads (WORK_ITEM), and the work items
-		// they drive (WORK_TASK) with their steps (WORK_THREAD_STEP).
+		// What needs the owner: queue items raised from threads (WORK_ITEM) and thread workspace
+		// steps (WORK_THREAD_STEP). Work items themselves are Microsoft To Do tasks (WorkTodo).
 		// one Work queue item: something a thread asks of the owner (ASK_TYPE reply, approve,
 		// attend, review or errand), something they wait on (waiting_on), or an fyi. Brain's
 		// classifier raises it from a thread's newest message, or the owner or the assistant adds
@@ -718,10 +715,9 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("OPENED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("LAST_ACTIVE_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("PINNED", BOOLEAN_DATATYPE_NAME)));
-		// one step: a single thing to do (KIND reply, task, waiting_on, errand or approve) and
-		// whose it is (STEP_OWNER_ID, a BRAIN_PERSON). A step with TASK_ID serves that work item;
-		// one without is a loose step under its topic (LINK_TOPIC_ID). A thread's workspace lists
-		// the steps with its THREAD_ID, and WORK_STEP_EVIDENCE holds the messages behind each step
+		// one step in a thread's workspace: a single thing to do (KIND reply, task, waiting_on,
+		// errand or approve) and whose it is (STEP_OWNER_ID, a BRAIN_PERSON). Work items and their
+		// steps are Microsoft To Do tasks now (WorkTodo), not rows here
 		addTable("WORK_THREAD_STEP", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("STEP_ID", VARCHAR_50),
@@ -739,119 +735,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				// when the owner last changed its status or whose it is: mail older than that does not undo it
 				Pair.with("OWNER_SET_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME),
-				// the work item it serves; null is a loose step under its topic. THREAD_ID is null for one added in chat
-				Pair.with("TASK_ID", VARCHAR_50),
-				// what finished it: owner, or the candidate whose message showed it done
-				Pair.with("CLOSED_BY", VARCHAR_50),
-				Pair.with("STALE_AT", TIMESTAMP_DATATYPE_NAME),
-				// a discussion point's notes and outcome
-				Pair.with("NOTE", CLOB_DATATYPE_NAME)));
-		// a work item: an outcome the owner is driving, such as shipping a release, as opposed to a
-		// single ask (a step). STATUS is active, waiting, blocked, done or dropped. Brain proposes
-		// them from mail (ORIGIN brain, STATE proposed until the owner accepts one), and the owner
-		// and the assistant add their own. Its links and timeline are in the WORK_TASK_* tables
-		addTable("WORK_TASK", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("TASK_ID", VARCHAR_50),
-				Pair.with("KIND", VARCHAR_20),
-				Pair.with("TITLE", VARCHAR_255),
-				Pair.with("DESCRIPTION", CLOB_DATATYPE_NAME),
-				Pair.with("STATUS", VARCHAR_20),
-				// a long-running item with no end date: it stays open when all its steps are finished
-				Pair.with("ONGOING", BOOLEAN_DATATYPE_NAME),
-				Pair.with("NEXT_STEP", CLOB_DATATYPE_NAME),
-				Pair.with("WAITING_ON_PERSON_ID", VARCHAR_50),
-				// the person the item is about, when WorkTaskUtils.saveWork is given a personId;
-				// WorkTaskUtils.listMyWork can filter on it
-				Pair.with("PERSON_ID", VARCHAR_50),
-				Pair.with("DUE_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("PRIORITY", VARCHAR_20),
-				Pair.with("ORIGIN", VARCHAR_20),
-				// proposed until the owner accepts one Brain made
-				Pair.with("STATE", VARCHAR_20),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("CLOSED_AT", TIMESTAMP_DATATYPE_NAME),
-				// the owner's order on the Work page; null sorts after, newest first
-				Pair.with("SORT_ORDER", INTEGER_DATATYPE_NAME),
-				// the chat room the owner works this item in
-				Pair.with("ROOM_ID", VARCHAR_50)));
-		// a work item can sit under several topics: the products and the clients it touches. One
-		// row per work item and topic; IS_PRIMARY marks the topic a new step takes by default
-		addTable("WORK_TASK_TOPIC", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("TASK_ID", VARCHAR_50),
-				Pair.with("TOPIC_ID", VARCHAR_50),
-				Pair.with("IS_PRIMARY", BOOLEAN_DATATYPE_NAME),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// the threads that move a work item, one row per work item and thread: STATE proposed
-		// (Brain's link), accepted or rejected; rejected links stay so they are not proposed again
-		addTable("WORK_TASK_THREAD", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("TASK_ID", VARCHAR_50),
-				Pair.with("THREAD_ID", VARCHAR_50),
-				Pair.with("ORIGIN", VARCHAR_20),
-				Pair.with("STATE", VARCHAR_20),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// the chat rooms a work item is discussed in; many rooms per task; newest first by
-		// CREATED_AT DESC. Each turn, a linked chat's assistant is told of the item (WorkTaskBrief)
-		addTable("WORK_TASK_ROOM", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("TASK_ID", VARCHAR_50),
-				Pair.with("ROOM_ID", VARCHAR_50),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// a work item's timeline: updates, decisions, asks, date and status changes, each with its
-		// source. KIND is update, decision, ask, date, status or note; THREAD_ID and MESSAGE_AT
-		// point at the mail behind a line; ORIGIN says who wrote it, and Brain's start proposed
-		addTable("WORK_TASK_UPDATE", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("UPDATE_ID", VARCHAR_50),
-				Pair.with("TASK_ID", VARCHAR_50),
-				Pair.with("KIND", VARCHAR_20),
-				Pair.with("TEXT", CLOB_DATATYPE_NAME),
-				Pair.with("THREAD_ID", VARCHAR_50),
-				Pair.with("SOURCE_REF", VARCHAR_255),
-				Pair.with("MESSAGE_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("ORIGIN", VARCHAR_20),
-				Pair.with("STATE", VARCHAR_20),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// raw extract output, one row per thing a thread asks, decides or reports; reconcile turns
-		// it into steps. Extract (WorkPipeline) pulls tasks, commitments, decisions, updates and
-		// done claims from a thread's new messages; reconcile (WorkReconcile) reads the pending
-		// rows topic by topic (TOPIC_ID), and RESULT and RESULT_REF record what each became
-		addTable("WORK_CANDIDATE", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("CANDIDATE_ID", VARCHAR_50),
-				Pair.with("THREAD_ID", VARCHAR_50),
-				Pair.with("MESSAGE_REF", VARCHAR_255),
-				Pair.with("MESSAGE_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("KIND", VARCHAR_20),
-				Pair.with("TEXT", CLOB_DATATYPE_NAME),
-				Pair.with("QUOTE", CLOB_DATATYPE_NAME),
-				Pair.with("DUE_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("ASSIGNEE", VARCHAR_50),
-				Pair.with("ASKED_BY", VARCHAR_50),
-				Pair.with("ADDRESSING_JSON", CLOB_DATATYPE_NAME),
-				// only to attend a meeting, call or event on DUE_AT: nothing to do once that day has passed
-				Pair.with("ATTEND", BOOLEAN_DATATYPE_NAME),
-				Pair.with("TOPIC_ID", VARCHAR_50),
-				// evidence, new_step, new_task, closes, waiting_on, update or drop, and what it pointed at
-				Pair.with("RESULT", VARCHAR_20),
-				Pair.with("RESULT_REF", VARCHAR_50),
-				Pair.with("DROP_REASON", VARCHAR_50),
-				Pair.with("EXTRACTED_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("RECONCILED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// every message behind a step: one ask however many threads repeat it. One row per step and
-		// candidate, with the thread and message; ROLE is source, repeat, reassigned or closed
-		addTable("WORK_STEP_EVIDENCE", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("STEP_ID", VARCHAR_50),
-				Pair.with("CANDIDATE_ID", VARCHAR_50),
-				Pair.with("THREAD_ID", VARCHAR_50),
-				Pair.with("MESSAGE_REF", VARCHAR_255),
-				Pair.with("ROLE", VARCHAR_20),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
+				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 		// a fact noted on a thread: its text, who said it (FROM_LABEL, SOURCE_PERSON_ID) and a
 		// STATUS. At startup BrainMemoryMigration moves each row into BRAIN_MEMORY, linked to its
 		// thread, and deletes it here

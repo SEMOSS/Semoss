@@ -56,6 +56,9 @@ class OpenAiClient(AbstractTextGenerationClient):
         "chat_reasoning_mode",
     }
 
+    # who serves the model: bedrock, google, or empty for an endpoint with an api key
+    provider = ""
+
     def __init__(
         self,
         is_azure: bool,
@@ -103,9 +106,11 @@ class OpenAiClient(AbstractTextGenerationClient):
         self.audio_client = OpenAiAudioClient(client=self)
 
     def _get_client(self, is_azure: bool, **kwargs) -> Union[OpenAI, AzureOpenAI]:
-        provider = (kwargs.pop("provider", None) or "").lower()
-        if provider == "bedrock":
+        self.provider = (kwargs.pop("provider", None) or "").lower()
+        if self.provider == "bedrock":
             return self._get_bedrock_client(**kwargs)
+        if self.provider == "google":
+            return self._get_google_client(**kwargs)
         api_key = kwargs.pop("api_key", None)
         if not api_key:
             raise ValueError("api_key is required for OpenAI and Azure OpenAI clients")
@@ -154,6 +159,35 @@ class OpenAiClient(AbstractTextGenerationClient):
             ),
             timeout=kwargs.pop("timeout", 300.0),
         )
+
+    def _get_google_client(self, **kwargs) -> OpenAI:
+        """The client for a partner model Google serves in the OpenAI format, such as
+        Grok. It signs in with a service account, as the other Google clients do.
+        A Mistral model is named by publisher='mistralai', since Google serves it from
+        Mistral's own address."""
+        from ...clients.google_clients import (
+            GoogleClient,
+            GoogleClientConfig,
+            GoogleClientType,
+        )
+
+        publisher = (kwargs.pop("publisher", None) or "").lower()
+        if publisher not in ("", "mistralai"):
+            raise ValueError(
+                f"'{publisher}' is not a publisher OpenAiClient reaches on Google. "
+                "Set 'mistralai' for a Mistral model, and no publisher for any other."
+            )
+
+        config = GoogleClientConfig(
+            type=GoogleClientType.MISTRAL if publisher else GoogleClientType.OPENAI,
+            service_account_credentials=kwargs.pop("service_account_credentials", None),
+            service_account_key_file=kwargs.pop("service_account_key_file", None),
+            region=kwargs.pop("region", None),
+            project=kwargs.pop("project", None),
+            base_url=kwargs.pop("base_url", None),
+        )
+        # what is left are options of the OpenAI client, such as timeout
+        return GoogleClient(config=config).openai_client.with_options(**kwargs)
 
     def decisions(
         self,
@@ -361,6 +395,8 @@ class OpenAiClient(AbstractTextGenerationClient):
         """True for OpenAI and Azure OpenAI endpoints, False for other servers."""
         if self.is_azure:
             return True
+        if self.provider == "google":
+            return False
         endpoint = (getattr(self, "endpoint", None) or "").lower()
         return (
             not endpoint or "openai.com" in endpoint or "openai.azure.com" in endpoint
@@ -882,7 +918,8 @@ class OpenAiClient(AbstractTextGenerationClient):
                     tool_result.append(
                         {
                             "id": tool_call["id"],
-                            "type": tool_call["type"],
+                            # the type is optional in Mistral's answers
+                            "type": tool_call["type"] or "function",
                             "name": tool_call["function"]["name"],
                             "arguments": arguments,
                         }
@@ -1025,7 +1062,8 @@ class OpenAiClient(AbstractTextGenerationClient):
                 tools_result.append(
                     {
                         "id": tool_call.id,
-                        "type": tool_call.type,
+                        # the type is optional in Mistral's answers
+                        "type": tool_call.type or "function",
                         "name": tool_call.function.name,
                         "arguments": arguments,
                     }
@@ -1726,12 +1764,19 @@ class OpenAiClient(AbstractTextGenerationClient):
                         )
         return {"role": "assistant", "content": blocks} if blocks else None
 
+    def _ensure_batch_supported(self) -> None:
+        """Raise for a model served by Google, which has no batches in the OpenAI
+        format."""
+        if self.provider == "google":
+            self._batch_not_supported()
+
     def submit_batch(
         self,
         requests,
         endpoint: Optional[str] = None,
         **kwargs,
     ):
+        self._ensure_batch_supported()
         # completion_window and metadata are read from kwargs since not all
         # providers honor them; OpenAI only allows a 24h completion window.
         metadata = kwargs.get("metadata")
@@ -1792,6 +1837,7 @@ class OpenAiClient(AbstractTextGenerationClient):
         }
 
     def get_batch_status(self, provider_batch_id: str, **kwargs):
+        self._ensure_batch_supported()
         batch: Batch = self.client.batches.retrieve(provider_batch_id)
         rc: BatchRequestCounts | None = batch.request_counts
         counts = {}
@@ -1811,6 +1857,7 @@ class OpenAiClient(AbstractTextGenerationClient):
         }
 
     def get_batch_results(self, provider_batch_id: str, **kwargs):
+        self._ensure_batch_supported()
         batch: Batch = self.client.batches.retrieve(provider_batch_id)
         batch_endpoint = batch.endpoint
         output_file_id = batch.output_file_id
@@ -1878,6 +1925,7 @@ class OpenAiClient(AbstractTextGenerationClient):
         }
 
     def list_batches(self, limit: int = 20, after: str | None = None, **kwargs):
+        self._ensure_batch_supported()
         if not after:
             after = kwargs.get("after")
         resp = self.client.batches.list(
@@ -1902,6 +1950,7 @@ class OpenAiClient(AbstractTextGenerationClient):
         }
 
     def cancel_batch(self, provider_batch_id: str, **kwargs):
+        self._ensure_batch_supported()
         batch: Batch = self.client.batches.cancel(provider_batch_id)
         return {
             "provider_batch_id": batch.id,
