@@ -32,7 +32,6 @@ import java.io.IOException;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -84,6 +83,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractPythonModelEngine.class);
 	private static final String INPUT_MODALITIES_PARAM = "_semoss_input_modalities";
+	private static final String CONTEXT_WINDOW_PARAM = "_semoss_context_window";
 
 	// python server
 	protected String prefix = null;
@@ -284,6 +284,33 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	}
 
 	/**
+	 * Carries the engine's context window to a Python client that keeps the output
+	 * maximum inside it. Like the input modalities, it is an internal parameter the
+	 * client takes out before it builds the provider's request, and only the
+	 * engine's own value is sent.
+	 *
+	 * @param parameters the call's own copy of its parameters, which is changed
+	 */
+	private void putContextWindow(Map<String, Object> parameters) {
+		// A caller's own value is dropped; only the engine's limits set it
+		parameters.remove(CONTEXT_WINDOW_PARAM);
+		// 0 is an engine whose window is not known
+		if (sendsContextWindow() && this.contextWindow > 0) {
+			parameters.put(CONTEXT_WINDOW_PARAM, this.contextWindow);
+		}
+	}
+
+	/**
+	 * Whether the engine's Python client takes the context window with each ask.
+	 * Engines whose client does override this.
+	 *
+	 * @return whether an ask carries the engine's context window, false by default
+	 */
+	protected boolean sendsContextWindow() {
+		return false;
+	}
+
+	/**
 	 * This method checks whether the socket client is instantiated and connected.
 	 */
 	protected void checkSocketStatus() {
@@ -367,8 +394,10 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		checkSocketStatus();
 
 		// A copy of the parameters from here on, so the caller's map is not
-		// changed; it carries the engine's input modalities to the client
+		// changed; it carries the engine's input modalities to the client, and the
+		// context window to a client that takes it
 		parameters = withInputModalities(parameters);
+		putContextWindow(parameters);
 
 		// ride the engine's saved built-in tool selection and max output
 		// tokens along on the request unless the caller supplied their own
@@ -392,18 +421,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		// The Python call: the client object's ask, with each parameter as a
 		// keyword argument written as a Python value
 		StringBuilder callMaker = new StringBuilder(varName + ".ask(");
-		if (parameters != null && !parameters.isEmpty()) {
-			Iterator<Map.Entry<String, Object>> paramEntries = parameters.entrySet().iterator();
-			boolean isFirst = true;
-			while (paramEntries.hasNext()) {
-				Map.Entry<String, Object> entry = paramEntries.next();
-				if (!isFirst) {
-					callMaker.append(", ");
-				}
-				callMaker.append(entry.getKey()).append("=").append(PyUtils.determineStringType(entry.getValue()));
-				isFirst = false;
-			}
-		}
+		appendKwargs(callMaker, parameters, false);
 
 		// The prefix the engine sent the process when it started goes on last
 		if (this.prefix != null) {
@@ -459,15 +477,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			callMaker.append(", prefix='").append(this.prefix).append("'");
 		}
 
-		if (parameters != null && !parameters.isEmpty()) {
-			Iterator<String> paramKeys = parameters.keySet().iterator();
-			while (paramKeys.hasNext()) {
-				String key = paramKeys.next();
-				Object value = parameters.get(key);
-				callMaker.append(",").append(key).append("=").append(PyUtils.determineStringType(value));
-			}
-		}
-
+		appendKwargs(callMaker, parameters, true);
 		callMaker.append(")");
 
 		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
@@ -528,20 +538,12 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 				.append(PyUtils.determineStringType(image)).append(", video = ")
 				.append(PyUtils.determineStringType(video));
 
-		if (callParameters != null && !callParameters.isEmpty()) {
-			Iterator<String> paramKeys = callParameters.keySet().iterator();
-			while (paramKeys.hasNext()) {
-				String key = paramKeys.next();
-				Object value = callParameters.get(key);
-				callMaker.append(",").append(key).append("=").append(PyUtils.determineStringType(value));
-			}
-		}
-
-		callMaker.append(")");
-
 		ZonedDateTime inputTime = ZonedDateTime.now();
 		Object output;
 		try {
+			// a parameter that is refused gives back the reservation too
+			appendKwargs(callMaker, callParameters, true);
+			callMaker.append(")");
 			output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
 		} catch (RuntimeException e) {
 			usageTicket.release();
@@ -584,8 +586,8 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	// plus VERTEX (Anthropic-on-Vertex and Gemini-on-Vertex, both staged
 	// through a GCS storage engine -- see BatchLLMReactor's STORAGE key);
 	// other Python engines inherit these overrides but reject via
-	// supportsBatch(). A future non-batch-capable VERTEX provider would pass
-	// this gate but fail cleanly Python-side via NotImplementedError.
+	// supportsBatch(). A VERTEX engine whose model has no batches, such as Grok,
+	// passes this gate and is refused Python-side with a NotImplementedError.
 	// ------------------------------------------------------------------
 
 	private static final Gson BATCH_GSON = new Gson();
@@ -604,7 +606,17 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		}
 	}
 
-	private void appendKwargs(StringBuilder callMaker, Map<String, Object> parameters, boolean hasPrior) {
+	/**
+	 * Writes parameters as the keyword arguments of a Python call.
+	 *
+	 * @param callMaker  the call being written
+	 * @param parameters the parameters, or null
+	 * @param hasPrior   whether the call already has an argument
+	 * @throws IllegalArgumentException when a parameter's name is not a Python
+	 *                                  name, since it is written into the call as
+	 *                                  it is
+	 */
+	protected static void appendKwargs(StringBuilder callMaker, Map<String, Object> parameters, boolean hasPrior) {
 		if (parameters == null || parameters.isEmpty()) {
 			return;
 		}
@@ -612,6 +624,9 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		for (Map.Entry<String, Object> entry : parameters.entrySet()) {
 			if (entry.getKey() == null) {
 				continue;
+			}
+			if (!PyUtils.isValidPythonVariableName(entry.getKey())) {
+				throw new IllegalArgumentException("Invalid parameter name: " + entry.getKey());
 			}
 			if (prior) {
 				callMaker.append(", ");

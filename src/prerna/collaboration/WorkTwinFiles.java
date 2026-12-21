@@ -77,9 +77,6 @@ public final class WorkTwinFiles {
 
 	private static final Logger classLogger = LogManager.getLogger(WorkTwinFiles.class);
 
-	/** The most the files of one twin may hold in all. */
-	// shortcut: one number for every twin on every server, read it from RDF_Map once a server needs its own
-	static final long MAX_BYTES = 100L * 1024 * 1024;
 	/** Where a file added from a chat lands: the folder the twin's pages put uploads and drive files in. */
 	static final String FOLDER = "files";
 	// FileSystemUtil.createNewAssetDirectory puts this name, with this text, into every folder it makes
@@ -284,8 +281,8 @@ public final class WorkTwinFiles {
 
 	/**
 	 * Refuses files that would take a Digital Twin's own files past
-	 * {@link #MAX_BYTES}. A project that is not a twin has no cap. Hold the
-	 * project's lock where two adds must not both take the last of the room.
+	 * {@link PersonaLimits#maxStorageBytes()}. Other projects have no cap.
+	 * Hold the project's lock where two adds must not both take the last of the room.
 	 *
 	 * @param project the project the files are going into
 	 * @param adding  how many bytes they add to it
@@ -303,13 +300,17 @@ public final class WorkTwinFiles {
 		if (adding <= 0) {
 			return;
 		}
+		long maxBytes = PersonaLimits.maxStorageBytes();
+		if (maxBytes == PersonaLimits.UNLIMITED) {
+			return;
+		}
 		long held = total(counted(folder));
-		if (held + adding > MAX_BYTES) {
+		if (adding > maxBytes - held) {
 			// the room left is rounded down, so what is refused is always larger than the room this names; and
 			// removing files makes no room for what is larger than the cap itself
-			throw new IllegalArgumentException("A persona can hold up to " + FileUtils.byteCountToDisplaySize(MAX_BYTES)
-					+ " of files, and " + (adding > MAX_BYTES ? "this is larger than that."
-							: "this one has " + FileUtils.byteCountToDisplaySize(Math.max(0, MAX_BYTES - held))
+			throw new IllegalArgumentException("A persona can hold up to " + (maxBytes / FileUtils.ONE_MB)
+					+ " MB of files, and " + (adding > maxBytes ? "this is larger than that."
+							: "this one has " + FileUtils.byteCountToDisplaySize(Math.max(0, maxBytes - held))
 									+ " left. Remove files from it to make room."));
 		}
 	}
@@ -320,8 +321,8 @@ public final class WorkTwinFiles {
 	 * {@link #requireRoom} counts. The caller has checked that the project is a
 	 * twin this user may change.
 	 *
-	 * @return {@code used} and {@code max}, in bytes, and {@code files}, the bytes
-	 *         of each file by its path inside the twin's files folder
+	 * @return {@code used} and {@code max} in bytes (-1 for unlimited), and
+	 *         {@code files}, the bytes of each file by its path inside the twin's files folder
 	 */
 	public static Map<String, Object> measure(String twinId) {
 		IProject project = Utility.getProject(twinId);
@@ -333,7 +334,7 @@ public final class WorkTwinFiles {
 
 	static Map<String, Object> measure(Path folder) {
 		Map<String, Long> files = counted(folder);
-		return Map.of("used", total(files), "max", MAX_BYTES, "files", files);
+		return Map.of("used", total(files), "max", PersonaLimits.maxStorageBytes(), "files", files);
 	}
 
 	private static long total(Map<String, Long> files) {
@@ -368,6 +369,18 @@ public final class WorkTwinFiles {
 		if (!canManage(user, twinId)) {
 			throw new IllegalArgumentException("Files can only be removed in your own chat with a persona you share");
 		}
+		return removeDocument(user, twinId, path, "from a chat with the persona");
+	}
+
+	/** Deletes one document selected in the creator's knowledge library without requiring a chat. */
+	public static Map<String, Object> deleteFile(User user, String twinId, String path) {
+		if (!canManage(user, twinId)) {
+			throw new IllegalArgumentException("The persona does not exist or is not yours to change");
+		}
+		return removeDocument(user, twinId, path, "from the persona's knowledge library");
+	}
+
+	private static Map<String, Object> removeDocument(User user, String twinId, String path, String origin) {
 		IProject project = Utility.getProject(twinId);
 		if (project == null) {
 			throw new IllegalArgumentException("The persona could not be opened");
@@ -382,7 +395,7 @@ public final class WorkTwinFiles {
 				List<String> changedAssets = new ArrayList<>();
 				removed = removeSharedCopy(folder, path, changedAssets);
 				record(user, project, folder.getParent(), changedAssets, List.of(removed),
-						"remove: " + removed + " from a chat with the persona");
+						"remove: " + removed + " " + origin);
 			} catch (IOException e) {
 				throw new IllegalStateException("The shared copy could not be removed", e);
 			} finally {
@@ -432,7 +445,14 @@ public final class WorkTwinFiles {
 		Map<Path, String> replacements = new LinkedHashMap<>();
 		if (Files.isRegularFile(sources, LinkOption.NOFOLLOW_LINKS)) {
 			JSONObject entries = new JSONObject(Files.readString(sources));
-			if (entries.remove(asset) != null) {
+			Object source = entries.remove(asset);
+			if (source != null) {
+				// Multiple copies of one item share a single drive lookup.
+				if (source instanceof String key && entries.has(WorkTwinUpdates.DRIVE_ENTRY + key)
+						&& entries.keySet().stream().noneMatch(other -> other.startsWith(Constants.PUBLIC_ASSETS_FOLDER + "/")
+								&& key.equals(entries.get(other)))) {
+					entries.remove(WorkTwinUpdates.DRIVE_ENTRY + key);
+				}
 				replacements.put(sources, entries.toString());
 			}
 		}

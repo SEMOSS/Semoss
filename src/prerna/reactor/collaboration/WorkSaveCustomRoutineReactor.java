@@ -82,7 +82,11 @@ public class WorkSaveCustomRoutineReactor extends AbstractCollaborationReactor {
 		if (getBoolean(ENABLED) != null) {
 			changes.put(ENABLED, getBoolean(ENABLED));
 		}
-		return mapResult(WorkCustomRoutine.save(getUser(), getString(ROUTINE_ID), changes));
+		return mapResult(saveRoutine(getString(ROUTINE_ID), changes));
+	}
+
+	protected Map<String, Object> saveRoutine(String routineId, Map<String, Object> changes) {
+		return WorkCustomRoutine.save(getUser(), routineId, changes);
 	}
 
 	// null when the key is absent; one comma separated value reads as several
@@ -143,9 +147,11 @@ public class WorkSaveCustomRoutineReactor extends AbstractCollaborationReactor {
 								+ "makes attached), teams (a Teams message to themselves, text only), brief (a section of their "
 								+ "daily brief under the routine's name; it runs when the brief runs, so time and days are not "
 								+ "used) or none (kept in Routines). Default email.")
-				.key(SKILLS, key -> key.type(List.class).description(
-						"Ids of the skills the agent loads: the owner's own from ListMySkills, or other skills they can use. "
-								+ "Optional."))
+				.key(SKILLS, key -> key.list(String.class).description(
+						"Optional array of skill ID strings, for example [\"skill-id-1\", \"skill-id-2\"]. Use the id "
+								+ "from ListMySkills or another skill the owner can use; do not pass skill objects, names, "
+								+ "or {id, name, type} entries. This replaces the routine's entire skills list: when "
+								+ "adding a skill, include existing skill IDs from ListRoutines too. Omit to keep them."))
 				.key(AGENT_ID, "Agent to run it, when the owner names one; blank uses their Digital Twin's agent.")
 				.key(TOOLS, key -> key.type(List.class).description(
 						"Tools and knowledge bases the owner added to the routine in Routines, as {id, name, type}. Leave "

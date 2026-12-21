@@ -1,4 +1,4 @@
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 import traceback, re, json
 import openai
 from pydantic import BaseModel
@@ -42,6 +42,18 @@ class ErrorDetails(BaseModel):
     reason: Optional[str] = None
     # which rule set reason, e.g. "code:context_length_exceeded" or "text:prompt is too long"
     reason_detail: Optional[str] = None
+
+
+def usage_limit_error_response(
+    error: UsageLimitDoesNotFitError, client: str, model: Any
+) -> Dict[str, Any]:
+    """The USAGE_LIMIT_DOES_NOT_FIT error response of a call with no output, such as
+    embeddings or reranking. ``response`` repeats the message, so a caller that
+    reads only ``response`` still shows it."""
+    details = ModelEngineException(
+        error=error, client=client, model=str(model)
+    ).parse_error()
+    return {**details.model_dump(), "response": details.message}
 
 
 class ModelEngineException:

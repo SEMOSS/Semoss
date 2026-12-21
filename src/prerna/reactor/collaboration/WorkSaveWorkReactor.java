@@ -28,86 +28,61 @@
 package prerna.reactor.collaboration;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
-import prerna.collaboration.WorkTaskUtils;
+import prerna.collaboration.WorkTodo;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkSaveWork(taskId=["..."], title=["..."], status=["done"], nextStep=["..."], topicIds=["..."], note=["..."]);
-public class WorkSaveWorkReactor extends AbstractWorkTaskReactor {
+// SaveTask / WorkSaveWork(taskId=["..."], title=["..."], description=["..."], status=["done"], due=["2026-12-20"], priority=["high"], note=["..."]);
+public class WorkSaveWorkReactor extends AbstractCollaborationReactor {
 	private static final String TASK_ID = "taskId";
 	private static final String TITLE = "title";
 	private static final String DESCRIPTION = "description";
 	private static final String STATUS = "status";
-	private static final String NEXT_STEP = "nextStep";
-	private static final String WAITING_ON = "waitingOnPersonId";
 	private static final String DUE = "due";
 	private static final String PRIORITY = "priority";
-	private static final String ONGOING = "ongoing";
-	private static final String TOPIC_IDS = "topicIds";
-	private static final String REMOVE_TOPIC_IDS = "removeTopicIds";
-	private static final String THREAD_IDS = "threadIds";
 	private static final String NOTE = "note";
-	private static final String ACCEPT = "accept";
+	private static final String CATEGORIES = "categories";
+	private static final String SOURCE = "source";
+	private static final String CONVERSATION_ID = "conversationId";
+	private static final String WEB_LINK = "webLink";
 
 	public WorkSaveWorkReactor() {
-		this.keysToGet = new String[] { TASK_ID, TITLE, DESCRIPTION, STATUS, NEXT_STEP, WAITING_ON, DUE, PRIORITY,
-				ONGOING, TOPIC_IDS, REMOVE_TOPIC_IDS, THREAD_IDS, NOTE, ACCEPT };
-		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { TASK_ID, TITLE, DESCRIPTION, STATUS, DUE, PRIORITY, NOTE, SOURCE, CONVERSATION_ID, WEB_LINK, CATEGORIES };
+		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		Map<String, Object> args = new LinkedHashMap<>();
 		args.put("id", getString(TASK_ID));
-		for (String key : new String[] { TITLE, DESCRIPTION, STATUS, NEXT_STEP, WAITING_ON, DUE, PRIORITY, NOTE }) {
+		// only the keys passed, so a blank due clears it and a missing one leaves it
+		for (String key : new String[] { TITLE, DESCRIPTION, STATUS, DUE, PRIORITY, NOTE, SOURCE, CONVERSATION_ID, WEB_LINK, CATEGORIES }) {
 			if (this.store.getNoun(key) != null) {
 				args.put(key, getString(key));
 			}
 		}
-		if (getBoolean(ONGOING) != null) {
-			args.put(ONGOING, getBoolean(ONGOING));
-		}
-		if (Boolean.TRUE.equals(getBoolean(ACCEPT))) {
-			args.put(ACCEPT, true);
-		}
-		args.put(TOPIC_IDS, strings(TOPIC_IDS));
-		args.put(REMOVE_TOPIC_IDS, strings(REMOVE_TOPIC_IDS));
-		java.util.List<String> threads = strings(THREAD_IDS);
-		// a new work item made in a thread's chat is about that thread
-		String chatThread = chatThreadId();
-		if (getString(TASK_ID) == null && threads.isEmpty() && chatThread != null) {
-			threads.add(chatThread);
-		}
-		args.put(THREAD_IDS, threads);
-		return mapResult(WorkTaskUtils.saveWork(getUser(), args, origin()));
+		return mapResult(WorkTodo.saveWork(getUser(), args));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Creates or changes one of the owner's work items: an outcome they are driving, such as \"Ship the "
-						+ "6.0.0 release\", not a single ask (add those with AddStep). Leave out taskId to create one with a "
-						+ "title. Pass taskId to rename it, set its status (active, waiting, blocked, done, dropped), next "
-						+ "step, who it waits on, due date, or topics, or add a note to its timeline. Use it when the owner "
-						+ "asks; a work item can sit under several topics")
+				"Creates or changes one of the owner's work items, kept as a task in their Microsoft To Do Tasks "
+						+ "list. Leave out taskId to create one with a title. Pass taskId to rename it, change its notes, "
+						+ "set its status (active, waiting, done, or dropped, which deletes it), due date or priority, or "
+						+ "add a dated note. When creating a task from an email or Teams chat, also pass source and "
+						+ "conversationId so the task links back to it. Use it when the owner asks")
 				.key(TASK_ID, "The work item to change; leave out to create one")
 				.key(TITLE, "Short outcome, e.g. Remediate the container scan findings")
-				.key(DESCRIPTION, "What done looks like").key(STATUS, "active, waiting, blocked, done, or dropped")
-				.key(NEXT_STEP, "The one next thing to do").key(WAITING_ON, "Person id it is waiting on")
-				.key(DUE, "YYYY-MM-DD").key(PRIORITY, "high, medium, or low")
-				.key(ONGOING,
-						key -> key.type(Boolean.class).description("True for a long-running item with no end date"))
-				.key(TOPIC_IDS,
-						key -> key.type(List.class)
-								.description("Topic ids it belongs to (products and clients it touches)"))
-				.key(REMOVE_TOPIC_IDS,
-						key -> key.type(List.class).description(
-								"Topic ids to take it off, when it is not about them; pass topicIds too to move it to another topic"))
-				.key(THREAD_IDS, key -> key.type(List.class).description("Thread ids that move it"))
-				.key(NOTE, "A line for its timeline, e.g. a decision or an update")
-				.key(ACCEPT, key -> key.type(Boolean.class).description("True to accept one Brain proposed"));
+				.key(DESCRIPTION, "Notes; replaces the current notes")
+				.key(STATUS, "active, waiting, done, or dropped (deletes the task)")
+				.key(DUE, "YYYY-MM-DD; blank clears it").key(PRIORITY, "high, medium, or low")
+				.key(NOTE, "A line to add to the notes, dated today")
+				.key(CATEGORIES, "Comma separated Outlook category names; replaces the task's categories, blank clears them")
+				.key(SOURCE, "On create: email (default) or teams, where the task came from")
+				.key(CONVERSATION_ID, "On create: the email conversationId or Teams chatId it came from")
+				.key(WEB_LINK, "On create: optional https link that opens that email or chat");
 	}
 }

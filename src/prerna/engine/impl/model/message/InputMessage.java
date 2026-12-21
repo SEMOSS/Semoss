@@ -46,6 +46,13 @@ import prerna.util.unoserver.UnoserverOfficeConverter;
  */
 public class InputMessage extends AbstractMessage {
 
+	/**
+	 * The ornament on a tool-results message that lists what the person sent while
+	 * the tools ran and the agent read with the results: per message its run id,
+	 * the words to show, and when it was sent and read.
+	 */
+	public static final String AGENT_STEERS = "agentSteers";
+
 	@SerializedName("inputPrompt")
 	@Deprecated
 	private String inputPrompt;
@@ -750,6 +757,10 @@ public class InputMessage extends AbstractMessage {
 	 * @param prompt replacement text sent to the model
 	 */
 	public void setFullInputPrompt(String prompt) {
+		// What getFullInputPrompt hands a guardrail is the message's text when it has
+		// any, so the prompt replaces only that text: the tool results beside it were
+		// not screened, and stay
+		boolean hasText = getInputText() != null;
 		this.inputPrompt = prompt;
 		this.inputUIPrompt = prompt;
 
@@ -760,7 +771,7 @@ public class InputMessage extends AbstractMessage {
 				textPart.setText(prompt);
 				textPart.setUiText(prompt);
 				replacedContent = true;
-			} else if (part instanceof ToolResultMessagePart) {
+			} else if (!hasText && part instanceof ToolResultMessagePart) {
 				ToolResultPart result = ((ToolResultMessagePart) part).getToolResult();
 				if (result != null) {
 					result.setOutput(prompt);

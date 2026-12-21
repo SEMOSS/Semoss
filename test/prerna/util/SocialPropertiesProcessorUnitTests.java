@@ -43,6 +43,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import prerna.auth.AuthProvider;
+import prerna.security.SecretRedactor;
+import prerna.usertracking.AuditSanitizer;
 
 class SocialPropertiesProcessorUnitTests {
 
@@ -157,6 +159,21 @@ class SocialPropertiesProcessorUnitTests {
 		assertEquals(1, providers.size());
 		assertEquals("google", providers.get(0).get("provider"));
 		assertTrue(processor.getLoginsAllowed().get("acme"));
+	}
+
+	@Test
+	void recordsTheSecretsOfTheFileAndOfEveryUpdate() throws Exception {
+		try {
+			SocialPropertiesProcessor processor = processor("ms_secret_key=zq9xwv7kplm2",
+					"ms_client_id=contoso-client");
+			assertEquals("contoso-client sent " + AuditSanitizer.REDACTED,
+					SecretRedactor.redactError("contoso-client sent zq9xwv7kplm2"));
+
+			processor.updateProviderProperties("ms", Map.of("secret_key", "ab3cde9fgh1j"));
+			assertEquals("sent " + AuditSanitizer.REDACTED, SecretRedactor.redactError("sent ab3cde9fgh1j"));
+		} finally {
+			SecretRedactor.forgetSecrets(file().toString());
+		}
 	}
 
 	@Test

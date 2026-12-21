@@ -128,7 +128,7 @@ public class WorkComposeEmailReactor extends AbstractCollaborationReactor {
 		if (!isBlank(forward))
 			out.put(FORWARD, forward.trim());
 		out.put("note", "The email is in the owner's email editor, where they can edit it. Nothing was saved or "
-				+ "sent; SendEmail sends it once they press Send.");
+				+ "sent; they send it by pressing Send in the editor.");
 		return mapResult(out);
 	}
 

@@ -2988,7 +2988,9 @@ public class ModelInferenceLogsUtils {
 	 * @param workspaceName        workspace display name
 	 * @param workspaceDescription workspace description payload
 	 * @param systemPrompt         workspace system prompt payload
-	 * @param isActive             active state
+	 * @param isActive             active state, or null to leave it untouched even
+	 *                             if a persona was activated or deactivated while
+	 *                             its profile was being edited
 	 * @param resources            complete replacement resource list (engines,
 	 *                             projects, prompts, and skills)
 	 * @param configJsonChange     builds the new {@code CONFIG_JSON} from the
@@ -2998,7 +3000,7 @@ public class ModelInferenceLogsUtils {
 	 * @throws Exception if update fails; nothing is saved
 	 */
 	public static void updateWorkspaceEntry(String workspaceId, String workspaceName, String workspaceDescription,
-			String systemPrompt, boolean isActive, List<Map<String, String>> resources,
+			String systemPrompt, Boolean isActive, List<Map<String, String>> resources,
 			UnaryOperator<JSONObject> configJsonChange) throws Exception {
 		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
 		AbstractSqlQueryUtil queryUtil = modelInferenceLogsDb.getQueryUtil();
@@ -3008,13 +3010,16 @@ public class ModelInferenceLogsUtils {
 		try {
 			QueryExecutionUtility.writeRetryingOnDuplicateKey(modelInferenceLogsDb, con -> {
 				QueryExecutionUtility.executeUpdate(con,
-						"UPDATE WORKSPACE SET NAME = ?, DESCRIPTION = ?, SYSTEM_PROMPT = ?, IS_ACTIVE = ?, DATE_UPDATED = ? WHERE WORKSPACE_ID = ?",
+						"UPDATE WORKSPACE SET NAME = ?, DESCRIPTION = ?, SYSTEM_PROMPT = ?, "
+								+ (isActive == null ? "" : "IS_ACTIVE = ?, ") + "DATE_UPDATED = ? WHERE WORKSPACE_ID = ?",
 						ps -> {
 							int index = 1;
 							ps.setString(index++, workspaceName);
 							queryUtil.setNullableLargeText(ps, index++, workspaceDescription);
 							queryUtil.setNullableLargeText(ps, index++, systemPrompt);
-							ps.setBoolean(index++, isActive);
+							if (isActive != null) {
+								ps.setBoolean(index++, isActive);
+							}
 							ps.setTimestamp(index++, now);
 							ps.setString(index++, workspaceId);
 						});

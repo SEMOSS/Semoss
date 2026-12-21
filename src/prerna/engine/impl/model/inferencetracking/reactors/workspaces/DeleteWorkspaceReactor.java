@@ -43,6 +43,7 @@ import prerna.cluster.util.DeleteProjectRunner;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -86,6 +87,7 @@ public class DeleteWorkspaceReactor extends AbstractReactor {
 					+ " does not exist or user does not have permissions to delete the workspace. "
 					+ "User must be the owner to perform this function.");
 		}
+		SecurityProjectUtils.requireNotTwinForDeletion(workspaceId);
 		// The id must name a workspace, so this reactor never deletes another kind of
 		// project the user owns, such as an app or a skill
 		IProject project = null;
@@ -139,5 +141,13 @@ public class DeleteWorkspaceReactor extends AbstractReactor {
 		}
 
 		return true;
+	}
+
+	@Override
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("Deletes a workspace the caller owns. Built-in agents and personas cannot be deleted.")
+				.key(ReactorKeysEnum.WORKSPACE_ID, "The id of the workspace to delete")
+				.output(Boolean.class, "True once the workspace is deleted");
 	}
 }

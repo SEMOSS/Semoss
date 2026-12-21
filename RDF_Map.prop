@@ -323,6 +323,10 @@ COLLAB_MEMORY_PROMPT_CHARS
 COLLAB_ATTACHMENT_MAX_MB
 #active compiled pages in an owner's llm-wiki notes bundle [40]
 COLLAB_WIKI_MAX_PAGES
+#Active personas per creator [5] and total file storage per persona in MB [100].
+#Set either to -1 for unlimited. Leave blank to use the same environment variable or the default.
+COLLAB_PERSONA_MAX_ACTIVE
+COLLAB_PERSONA_MAX_STORAGE_MB
 #files sent with a delegation to a person: how many [10], MB each [25], MB in total [100]
 COLLAB_DELEGATION_MAX_FILES
 COLLAB_DELEGATION_MAX_FILE_MB
@@ -345,14 +349,8 @@ COLLAB_CLASSIFIER_ENGINE_ID
 COLLAB_CLASSIFIER_CUTOFFS
 #classifier context window per engine as JSON, {"<engine id>": <tokens>} [built-in]
 COLLAB_CLASSIFIER_WINDOW
-#how many run at once: thread classifier [8, max 32], work items [3, max 16], work extraction [5, max 16]
+#how many thread classifier runs at once [8, max 32]
 COLLAB_CLASSIFY_PARALLEL
-COLLAB_WORK_ITEMS_PARALLEL
-COLLAB_WORK_EXTRACT_PARALLEL
-#reasoning effort for grouping candidates into work items [the work effort above]
-COLLAB_WORK_GROUP_EFFORT
-#false keeps a done claim to steps of its own thread [true]
-COLLAB_WORK_CLOSE_ACROSS
 #hours between looks for new topics in incoming mail [24, 0 turns it off]
 COLLAB_TOPIC_WATCH_HOURS
 #topic search: words, judged or classified [words]; messages read per question [200], from each conversation [25], and threads reading at once [6]
