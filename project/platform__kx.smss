@@ -1,0 +1,21 @@
+#Base Properties
+PROJECT	kx
+PROJECT_ALIAS	platform
+PROJECT_DISPLAY_NAME	KX
+PROJECT_TYPE	prerna.project.impl.Project
+PROJECT_ENUM_TYPE	CODE
+RDBMS_INSIGHTS	project/@PROJECT@/insights_database
+RDBMS_INSIGHTS_TYPE	H2_DB
+DRIVER	org.h2.Driver
+RDBMS_TYPE	H2_DB
+USERNAME	sa
+PASSWORD
+CONNECTION_URL	jdbc:h2:nio:@BaseFolder@/project/platform__kx/insights_database;query_timeout=180000;cache_size=32768
+PIPELINE	pipeline.json
+# KX settings, read by the KxSearch reactor in this app. Keep real values out of Git.
+# kx_base_url is the address of KX.
+kx_base_url	https://stageai.kx.deloitte/
+# kx_token is the subscription key KX's gateway wants with every call.
+kx_token	f78b6d8e53ec4f688ab921211bfde39f
+# kx_scope is what the user's Microsoft token is traded for (the on-behalf-of flow), such as https://<KX host>/access_as_user.
+kx_scope	https://stageai.kx.deloitte/access_as_user

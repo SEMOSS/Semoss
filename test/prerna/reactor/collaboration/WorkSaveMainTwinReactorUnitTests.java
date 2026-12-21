@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
@@ -43,6 +44,9 @@ import org.mockito.MockedStatic;
 import prerna.auth.User;
 import prerna.collaboration.WorkMainTwin;
 import prerna.om.Insight;
+import prerna.sablecc2.GreedyTranslation;
+import prerna.sablecc2.PixelRunner;
+import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.om.NounStore;
 
 /**
@@ -86,9 +90,9 @@ class WorkSaveMainTwinReactorUnitTests {
 
 	@Test
 	void aKeyLeftOutIsLeftAloneAndAnEmptyOneIsCleared() {
-		twin.when(() -> WorkMainTwin.save(user, "Ops Twin", null)).thenReturn(Map.of("name", "Ops Twin"));
-		twin.when(() -> WorkMainTwin.save(user, null, "aGVsbG8=")).thenReturn(Map.of("name", "A", "image", "cG5n"));
-		twin.when(() -> WorkMainTwin.save(user, "", "")).thenReturn(Map.of("name", "Owner's Digital Twin"));
+		twin.when(() -> WorkMainTwin.save(user, "Ops Twin", null, null)).thenReturn(Map.of("name", "Ops Twin"));
+		twin.when(() -> WorkMainTwin.save(user, null, "aGVsbG8=", null)).thenReturn(Map.of("name", "A", "image", "cG5n"));
+		twin.when(() -> WorkMainTwin.save(user, "", "", null)).thenReturn(Map.of("name", "Owner's Digital Twin"));
 
 		// only the name: the picture is passed on as not given
 		assertEquals(Map.of("name", "Ops Twin"), reactor("Ops Twin", null).execute().getValue());
@@ -99,9 +103,32 @@ class WorkSaveMainTwinReactorUnitTests {
 	}
 
 	@Test
-	void aCallWithNeitherIsRefusedByTheStore() {
-		IllegalArgumentException refusal = new IllegalArgumentException("Give a name or a picture to save.");
-		twin.when(() -> WorkMainTwin.save(user, null, null)).thenThrow(refusal);
+	void pixelDistinguishesAnEmptySkillListFromAnOmittedOne() {
+		List<String> selected = List.of("skill-b", "skill-a");
+		twin.when(() -> WorkMainTwin.save(user, null, null, selected)).thenReturn(Map.of("skills", selected));
+		twin.when(() -> WorkMainTwin.save(user, "Robin", null, null)).thenReturn(Map.of("skills", selected));
+		twin.when(() -> WorkMainTwin.save(user, null, null, List.of())).thenReturn(Map.of("skills", List.of()));
+		PixelRunner runner = new PixelRunner();
+		GreedyTranslation translation = new GreedyTranslation(runner, null) {
+			@Override
+			protected WorkSaveMainTwinReactor getReactor(String reactorId, String nodeString) {
+				return reactor(null, null);
+			}
+		};
+		PixelUtility.addPixelToTranslation(translation,
+				"META | WorkSaveMainTwin(skills=" + PixelUtility.toPixelJson(selected) + ");"
+						+ "META | WorkSaveMainTwin(name=[\"Robin\"]);"
+						+ "META | WorkSaveMainTwin(skills=[]);");
+		assertEquals(3, runner.getResults().size());
+		assertEquals(Map.of("skills", selected), runner.getResults().get(0).getValue());
+		assertEquals(Map.of("skills", selected), runner.getResults().get(1).getValue());
+		assertEquals(Map.of("skills", List.of()), runner.getResults().get(2).getValue());
+	}
+
+	@Test
+	void aCallWithNoChangesIsRefusedByTheStore() {
+		IllegalArgumentException refusal = new IllegalArgumentException("Give a name, picture or list of skills to save.");
+		twin.when(() -> WorkMainTwin.save(user, null, null, null)).thenThrow(refusal);
 		assertSame(refusal, assertThrows(IllegalArgumentException.class, () -> reactor(null, null).execute()));
 	}
 }

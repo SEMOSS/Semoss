@@ -373,10 +373,18 @@ public final class AgentRunner {
 			AgentConfig agentConfig = AgentConfigLoader.load(room, filePath, modelId, params, agentParams, maxTurns,
 					maxReflections, explicitWorkspaceId);
 
+			// Only a root run in its own Collaboration folder may add or retire private twin copies.
+			// A child can share the parent's folder, even when a resume has lost the spawn depth.
+			int spawnDepth = resolveSpawnDepth();
+			boolean ownCollaborationFolder = target.isInsight() && spawnDepth == AgentRunContext.ROOT_SPAWN_DEPTH
+					&& CollaborationUtils.isCollaborationRoom(room)
+					&& room.getOptionsMap().get(AgentSubAgentRegistry.ROOM_OPTION_PARENT_ROOM_ID) == null
+					&& room.getOptionsMap().get(ROOM_OPTION_WORKING_DIR_SOURCE_ROOM) == null;
 			// The agent's skills are copied into the working folder. A skill left out
 			// shows on the stream as a failed step; a failed staging is only logged
 			try {
-				reportSkillsNotLoaded(runId, SkillStager.stage(filePath, agentConfig.getSkills(), insight.getUser()));
+				reportSkillsNotLoaded(runId, SkillStager.stage(filePath, agentConfig.getSkills(), insight.getUser(),
+						ownCollaborationFolder));
 			} catch (Exception e) {
 				classLogger.warn("AgentRunner: skill staging failed for room='{}': {}", roomId, e.getMessage(), e);
 			}
@@ -386,7 +394,7 @@ public final class AgentRunner {
 			AgentRunContext ctx = AgentRunContext.builder().room(room).modelEngine(modelEngine).insight(insight)
 					.userIdAndType(room.getUserIdAndType()).input(input).userText(userText).runId(runId)
 					.sandboxPolicy(sandboxPolicy).mediaInputPaths(mediaInputPaths).mediaUrls(mediaUrls)
-					.spawnDepth(resolveSpawnDepth()).resumeMode(resumeMode).agentTarget(target).agentConfig(agentConfig)
+					.spawnDepth(spawnDepth).resumeMode(resumeMode).agentTarget(target).agentConfig(agentConfig)
 					.build();
 
 			// The harness the caller names, or SemossAgentHarness when none is named;

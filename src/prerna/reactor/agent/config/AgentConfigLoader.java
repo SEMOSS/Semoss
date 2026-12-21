@@ -72,6 +72,7 @@ import prerna.reactor.agent.IToolHook;
 import prerna.reactor.agent.hooks.AgentHookRegistry;
 import prerna.reactor.agent.runtime.AgentsMdLoader;
 import prerna.reactor.agent.skill.SkillProjects;
+import prerna.reactor.agent.skill.SkillStager;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.SystemDefaultEngines;
@@ -236,7 +237,7 @@ public final class AgentConfigLoader {
 		b.mcps(resolveMcps(workspaceId, room, cfgJson, mainTwin ? runUser : null));
 
 		// Skills follow the same layered merge and are staged later by AgentRunner.
-		b.skills(resolveSkills(workspaceId, room, cfgJson, runUser, digitalTwin));
+		b.skills(resolveSkills(workspaceId, room, cfgJson, runUser, digitalTwin, mainTwin));
 
 		// Hooks and subagents currently come from CONFIG_JSON only. resolveHooks
 		// classifies each entry by interface so a hook can land on the run-hook list,
@@ -482,7 +483,7 @@ public final class AgentConfigLoader {
 	 * references retain their pinned version when also present in the defaults.
 	 */
 	private static List<Map<String, String>> resolveSkills(String workspaceId, Room room, JSONObject cfgJson, User user,
-			boolean digitalTwin) {
+			boolean digitalTwin, boolean mainTwin) {
 		List<Map<String, String>> out = new ArrayList<>();
 		Set<String> seen = new LinkedHashSet<>();
 
@@ -570,6 +571,15 @@ public final class AgentConfigLoader {
 			for (String skillId : SystemDefaultEngines.getCollaborationSkills()) {
 				if (seen.add(skillId)) {
 					out.add(skillRef(skillId, null));
+				}
+			}
+			// Only mark skills supplied by the private twin alone. A skill pinned in
+			// this room or already supplied by the agent keeps its original scope.
+			if (mainTwin) {
+				for (String skillId : WorkMainTwin.skills(user)) {
+					if (seen.add(skillId)) {
+						out.add(Map.of("skill_id", skillId, SkillStager.MAIN_TWIN_SKILL, "true"));
+					}
 				}
 			}
 			logger.info("AgentConfigLoader: collaboration skills room={} defaults={} effective={}", room.getId(),

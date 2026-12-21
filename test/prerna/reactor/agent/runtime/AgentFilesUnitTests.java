@@ -37,6 +37,7 @@ import static org.mockito.Mockito.when;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -76,6 +77,24 @@ class AgentFilesUnitTests {
 		when(context.getAgentConfig())
 				.thenReturn(AgentConfig.builder().workingDir(room.toString()).agentFilesDir(agentFilesDir).build());
 		return context;
+	}
+
+	@Test
+	void sharingAParentFolderDoesNotAdvertiseOrLoadItsPrivateTwinSkills() throws Exception {
+		Path skill = Files.createDirectories(room.resolve(".claude/skills/brief"));
+		Files.writeString(skill.resolve(".skill-meta"), "{\"skill_id\":\"personal\",\"main_twin\":true}");
+		Files.writeString(skill.resolve("SKILL.md"), "Use three bullets.");
+		Files.writeString(skill.resolve("notes.md"), "Notes for this twin.");
+		Map<String, Object> request = Map.of("skill_name", "brief");
+		assertFalse(tools.get("ListSkill").execute(Map.of(), ctx).contains("brief"));
+		assertTrue(tools.get("LoadSkill").execute(request, ctx).contains("skill not found"));
+		assertFalse(tools.get("LoadSkill").execute(Map.of("skill_name", "brief/notes.md"), ctx)
+				.contains("Notes for this twin."));
+
+		when(ctx.getAgentConfig()).thenReturn(AgentConfig.builder().workingDir(room.toString())
+				.skills(List.of(Map.of("skill_id", "personal"))).build());
+		assertTrue(tools.get("ListSkill").execute(Map.of(), ctx).contains("brief"));
+		assertTrue(tools.get("LoadSkill").execute(request, ctx).contains("Use three bullets."));
 	}
 
 	@Test

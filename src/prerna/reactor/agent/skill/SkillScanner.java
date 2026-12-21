@@ -123,6 +123,16 @@ public final class SkillScanner {
 	 * @param includeAll     whether to also crawl the rest of each skill folder
 	 */
 	public static List<DiscoveredSkill> scan(String workingDir, boolean includeContent, boolean includeAll) {
+		return scan(workingDir, includeContent, includeAll, null);
+	}
+
+	/** The catalog for the prompt and ListSkill, scoped to this run even in a shared working directory. */
+	public static List<DiscoveredSkill> scanForRun(String workingDir, List<Map<String, String>> skillRefs) {
+		return scan(workingDir, false, false, skillRefs);
+	}
+
+	private static List<DiscoveredSkill> scan(String workingDir, boolean includeContent, boolean includeAll,
+			List<Map<String, String>> skillRefs) {
 		List<DiscoveredSkill> result = new ArrayList<>();
 		if (workingDir == null || workingDir.trim().isEmpty()) {
 			return result;
@@ -146,7 +156,7 @@ public final class SkillScanner {
 						continue;
 					}
 					File skillMd = new File(child, Skill.SKILL_FILE);
-					if (!skillMd.isFile()) {
+					if (!skillMd.isFile() || (skillRefs != null && !SkillStager.availableForRun(child.toPath(), skillRefs))) {
 						continue;
 					}
 					String relPath = toRelative(root, skillMd.getAbsolutePath());

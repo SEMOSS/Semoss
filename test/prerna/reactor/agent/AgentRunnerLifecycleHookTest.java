@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -155,7 +156,7 @@ class AgentRunnerLifecycleHookTest {
 			return harnessResult;
 		});
 
-		skill.when(() -> SkillStager.stage(any(), anyList(), any())).then(inv -> null);
+		skill.when(() -> SkillStager.stage(any(), anyList(), any(), anyBoolean())).thenReturn(List.of());
 	}
 
 	// ---------- ordering ----------

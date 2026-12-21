@@ -40,11 +40,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
@@ -95,6 +95,8 @@ public final class SkillStager {
 	private static final String SKILLS_DIR = "skills";
 	private static final String SKILL_META_FILE = ".skill-meta";
 	private static final String FINGERPRINT_ALGORITHM = "SHA-256";
+	/** Marks a skill supplied only by the owner's private twin, in a run reference and its staged copy. */
+	public static final String MAIN_TWIN_SKILL = "main_twin";
 	/**
 	 * Why a skill the person cannot open, and the agent was not given, is left out
 	 */
@@ -132,19 +134,22 @@ public final class SkillStager {
 	 * @return the skills left out, with why, so the run can show them
 	 */
 	public static List<SkillNotLoaded> stage(String workingDir, List<Map<String, String>> skillRefs, User user) {
-		List<SkillNotLoaded> notLoaded = new ArrayList<>();
-		if (workingDir == null || workingDir.trim().isEmpty()) {
-			return notLoaded;
-		}
-		if (skillRefs == null || skillRefs.isEmpty()) {
-			return notLoaded;
-		}
+		return stage(workingDir, skillRefs, user, false);
+	}
 
+	/**
+	 * In the root run's own Collaboration room, reconcile private twin copies against every skill the run
+	 * staged. Other targets, including projects and shared parent folders, never manage those copies.
+	 */
+	public static List<SkillNotLoaded> stage(String workingDir, List<Map<String, String>> skillRefs, User user,
+			boolean ownCollaborationFolder) {
+		List<SkillNotLoaded> notLoaded = new ArrayList<>();
+		if (workingDir == null || workingDir.isBlank() || skillRefs == null) {
+			return notLoaded;
+		}
 		Path skillsRoot = Paths.get(workingDir, CLAUDE_DIR, SKILLS_DIR);
-		try {
-			Files.createDirectories(skillsRoot);
-		} catch (IOException e) {
-			logger.warn("SkillStager: failed to create skills root '{}': {}", skillsRoot, e.getMessage());
+		if (Files.isSymbolicLink(skillsRoot.getParent()) || Files.isSymbolicLink(skillsRoot)) {
+			logger.warn("SkillStager: refusing linked skills root '{}'", skillsRoot);
 			return notLoaded;
 		}
 
@@ -152,9 +157,13 @@ public final class SkillStager {
 		int skipped = 0;
 		int duplicates = 0;
 		int failed = 0;
-		Set<String> stagedSlugs = new HashSet<>();
+		Map<String, String> stagedSlugs = new HashMap<>();
 		for (Map<String, String> ref : skillRefs) {
 			if (ref == null) {
+				continue;
+			}
+			boolean mainTwin = Boolean.parseBoolean(ref.get(MAIN_TWIN_SKILL));
+			if (mainTwin && !ownCollaborationFolder) {
 				continue;
 			}
 			String skillId = ref.get("skill_id");
@@ -178,7 +187,7 @@ public final class SkillStager {
 					failed++;
 					continue;
 				}
-				if (!stagedSlugs.add(info.slug)) {
+				if (stagedSlugs.containsKey(info.slug)) {
 					// two attached skills resolved to the same slug - first one staged wins,
 					// otherwise the identity mismatch would wipe-and-copy on every run
 					logger.warn("SkillStager: skill '{}' resolves to slug '{}' which is already staged this run; "
@@ -186,7 +195,7 @@ public final class SkillStager {
 					duplicates++;
 					continue;
 				}
-				StageOutcome outcome = stageFromSource(skillsRoot, info.slug, info.skillDir, skillId);
+				StageOutcome outcome = stageFromSource(skillsRoot, info.slug, info.skillDir, skillId, mainTwin);
 				if (outcome == StageOutcome.STAGED) {
 					staged++;
 				} else if (outcome == StageOutcome.CACHED) {
@@ -194,12 +203,20 @@ public final class SkillStager {
 				} else {
 					notLoaded.add(new SkillNotLoaded(skillId, NOT_COPIED));
 					failed++;
+					continue;
 				}
+				stagedSlugs.put(info.slug, skillId);
 			} catch (Exception e) {
 				logger.warn("SkillStager: failed to stage skill '{}': {}", skillId, e.getMessage(), e);
 				notLoaded.add(new SkillNotLoaded(skillId, NOT_COPIED));
 				failed++;
 			}
+		}
+		// Discovery scans the entire folder, including on a turn with no remaining attachments.
+		if (ownCollaborationFolder) {
+			removeManaged(skillsRoot, (slug, meta) -> meta.optBoolean(MAIN_TWIN_SKILL)
+					&& !meta.optString("source_fingerprint").isBlank()
+					&& !meta.optString("skill_id").equals(stagedSlugs.get(slug)));
 		}
 		logger.info("SkillStager: workingDir='{}' total={} staged={} cached={} duplicates={} failed={}", workingDir,
 				skillRefs.size(), staged, skipped, duplicates, failed);
@@ -223,13 +240,31 @@ public final class SkillStager {
 		STAGED, CACHED, FAILED
 	}
 
+	/**
+	 * Sharing a working directory with a parent run does not attach the parent's private skills.
+	 * A child may still have the same skill through its own agent or room configuration.
+	 */
+	public static boolean availableForRun(Path directory, List<Map<String, String>> skillRefs) {
+		JSONObject meta = readMeta(directory);
+		if (meta == null || !meta.optBoolean(MAIN_TWIN_SKILL)) {
+			return true;
+		}
+		String id = meta.optString("skill_id");
+		return skillRefs.stream().anyMatch(ref -> ref != null && id.equals(ref.get("skill_id")));
+	}
+
 	/** Remove only managed copies of a skill that is no longer attached. */
 	public static void unstage(String workingDir, String skillId) {
 		if (workingDir == null || workingDir.isBlank() || skillId == null || skillId.isBlank()) {
 			return;
 		}
-		Path skillsRoot = Paths.get(workingDir, CLAUDE_DIR, SKILLS_DIR);
-		if (!Files.isDirectory(skillsRoot) || Files.isSymbolicLink(skillsRoot)) {
+		removeManaged(Paths.get(workingDir, CLAUDE_DIR, SKILLS_DIR),
+				(slug, meta) -> skillId.equals(meta.optString("skill_id", null)));
+	}
+
+	private static void removeManaged(Path skillsRoot, BiPredicate<String, JSONObject> remove) {
+		if (Files.isSymbolicLink(skillsRoot.getParent()) || Files.isSymbolicLink(skillsRoot)
+				|| !Files.isDirectory(skillsRoot)) {
 			return;
 		}
 		try (Stream<Path> children = Files.list(skillsRoot)) {
@@ -237,15 +272,12 @@ public final class SkillStager {
 				if (!Files.isDirectory(target) || Files.isSymbolicLink(target)) {
 					continue;
 				}
-				Path meta = target.resolve(SKILL_META_FILE);
-				if (!Files.isRegularFile(meta) || Files.isSymbolicLink(meta)) {
-					continue;
-				}
 				try {
-					JSONObject identity = new JSONObject(Files.readString(meta));
-					if (skillId.equals(identity.optString("skill_id", null))) {
+					JSONObject identity = readMeta(target);
+					if (identity != null && remove.test(target.getFileName().toString(), identity)) {
 						deleteTree(target);
-						logger.info("SkillStager: removed detached skill '{}' from '{}'", skillId, target);
+						logger.info("SkillStager: removed detached skill '{}' from '{}'", identity.optString("skill_id"),
+								target);
 					}
 				} catch (Exception e) {
 					logger.warn("SkillStager: could not check/remove detached skill at '{}': {}", target,
@@ -264,11 +296,23 @@ public final class SkillStager {
 	 * sidecar - the skill's project id - so different skills never alias on a
 	 * shared slug.
 	 */
-	private static StageOutcome stageFromSource(Path skillsRoot, String slug, Path sourceDir, String identity)
-			throws IOException {
-		String sourceFingerprint = computeFingerprint(sourceDir);
+	private static StageOutcome stageFromSource(Path skillsRoot, String slug, Path sourceDir, String identity,
+			boolean mainTwin) throws IOException {
 		Path targetDir = skillsRoot.resolve(slug);
-		if (cacheHit(targetDir, identity, sourceFingerprint)) {
+		if (Files.isSymbolicLink(targetDir) || Files.isSymbolicLink(targetDir.resolve(SKILL_META_FILE))) {
+			return StageOutcome.FAILED;
+		}
+		JSONObject meta = readMeta(targetDir);
+		// A personal attachment must never displace a hand-authored skill that happens to share its slug.
+		if (mainTwin && Files.exists(targetDir) && (meta == null || meta.optString("source_fingerprint").isBlank())) {
+			return StageOutcome.FAILED;
+		}
+		String sourceFingerprint = computeFingerprint(sourceDir, mainTwin);
+		if (meta != null && identity.equals(meta.optString("skill_id"))
+				&& sourceFingerprint.equals(meta.optString("source_fingerprint"))) {
+			if (mainTwin && !meta.optBoolean(MAIN_TWIN_SKILL)) {
+				writeMetaSidecar(targetDir, identity, sourceFingerprint, true);
+			}
 			return StageOutcome.CACHED;
 		}
 
@@ -279,7 +323,7 @@ public final class SkillStager {
 		Files.createDirectories(targetDir);
 
 		copyTree(sourceDir, targetDir);
-		writeMetaSidecar(targetDir, identity, sourceFingerprint);
+		writeMetaSidecar(targetDir, identity, sourceFingerprint, mainTwin);
 		logger.info("SkillStager: staged skill '{}' from '{}' into '{}'", identity, sourceDir, targetDir);
 		return StageOutcome.STAGED;
 	}
@@ -293,16 +337,20 @@ public final class SkillStager {
 	 * the same.
 	 *
 	 * @param sourceDir the skill's content folder
+	 * @param mainTwin whether this is a private twin copy, which cannot include linked files
 	 * @return the fingerprint, as lowercase hex
 	 * @throws IOException when the folder or one of its files cannot be read
 	 */
-	private static String computeFingerprint(Path sourceDir) throws IOException {
+	private static String computeFingerprint(Path sourceDir, boolean mainTwin) throws IOException {
 		List<Path> entries;
 		try (Stream<Path> walk = Files.walk(sourceDir)) {
 			entries = walk.sorted().toList();
 		}
 		MessageDigest fingerprint = newDigest();
 		for (Path entry : entries) {
+			if (mainTwin && Files.isSymbolicLink(entry)) {
+				throw new IOException("Cannot stage a symbolic link in a skill");
+			}
 			boolean directory = Files.isDirectory(entry);
 			String line = (directory ? "d" : "f") + '\0' + sourceDir.relativize(entry) + '\0'
 					+ (directory ? "" : contentHash(entry)) + '\0';
@@ -340,27 +388,28 @@ public final class SkillStager {
 		}
 	}
 
-	private static boolean cacheHit(Path targetDir, String skillId, String expectedFingerprint) {
+	private static JSONObject readMeta(Path targetDir) {
 		Path meta = targetDir.resolve(SKILL_META_FILE);
-		if (!Files.exists(meta)) {
-			return false;
+		if (Files.isSymbolicLink(meta) || !Files.isRegularFile(meta)) {
+			return null;
 		}
 		try {
-			String text = new String(Files.readAllBytes(meta), StandardCharsets.UTF_8);
-			JSONObject obj = new JSONObject(text);
-			String metaSkillId = obj.optString("skill_id", null);
-			String metaFingerprint = obj.optString("source_fingerprint", null);
-			return skillId.equals(metaSkillId) && expectedFingerprint.equals(metaFingerprint);
+			JSONObject obj = new JSONObject(Files.readString(meta));
+			return obj.optString("skill_id").isBlank() ? null : obj;
 		} catch (Exception e) {
-			logger.debug("SkillStager: cache miss for skill '{}' - unreadable sidecar: {}", skillId, e.getMessage());
-			return false;
+			logger.debug("SkillStager: unreadable sidecar '{}': {}", meta, e.getMessage());
+			return null;
 		}
 	}
 
-	private static void writeMetaSidecar(Path targetDir, String skillId, String sourceFingerprint) throws IOException {
+	private static void writeMetaSidecar(Path targetDir, String skillId, String sourceFingerprint, boolean mainTwin)
+			throws IOException {
 		JSONObject obj = new JSONObject();
 		obj.put("skill_id", skillId);
 		obj.put("source_fingerprint", sourceFingerprint);
+		if (mainTwin) {
+			obj.put(MAIN_TWIN_SKILL, true);
+		}
 		Files.write(targetDir.resolve(SKILL_META_FILE), obj.toString().getBytes(StandardCharsets.UTF_8));
 	}
 

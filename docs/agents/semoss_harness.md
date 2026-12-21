@@ -93,7 +93,9 @@ An agent's own files are the files in the `public` assets folder of its project,
 
 ### Digital Twins
 
-A Digital Twin answers about its owner to the people it is shared with, so its run is a guest in the chat of whoever asks it. Its instructions, skills and toolboxes are its owner's, not the asker's, and in a Collaboration room the harness therefore leaves out what any other agent there is given:
+In **Digital Twin → Skills**, a person can attach up to ten catalog skills to their private chats with their own twin. `WorkSaveMainTwin(skills=["skill-id"])` replaces the selection. Pass `skills=[]` to clear it or omit the key to keep it. The next message uses the saved selection after checking access again. Removing a selection leaves the skill available if the room, agent or assistant settings also supply it. Routines and shared personas have their own settings.
+
+A shared Digital Twin answers about its owner to the people it is shared with, so its run is a guest in the chat of whoever asks it. Its owner chooses its instructions, skills and toolboxes. In a Collaboration room the harness therefore leaves out what any other agent there is given.
 
 - No Collaboration tools (the asker's mail, calendar, Teams, memory, topics, routines and skills), no person lookup, and no subagent tools, since a subagent with no agent of its own would be handed them in its place. `HarnessToolExecutor.twinRefusal` refuses the same tools when they are called by name.
 - It starts from the general harness prompt, not the Collaboration assistant's. After its own instructions come the twin's rules (`CollaborationPrompts.twinPrompt`) and the name of the person chatting; their profile, memories and routine preferences are left out, and so are their assistant skills.

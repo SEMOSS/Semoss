@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -65,7 +66,9 @@ import org.mockito.MockedStatic;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.reactor.agent.skill.SkillProjects;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
@@ -133,7 +136,8 @@ class WorkMainTwinDbUnitTests {
 		assertNull(WorkMainTwin.defaultName("Reyes,"));
 
 		// with no profile yet, the name they signed in with; reading it writes nothing
-		assertEquals(Map.of("name", "Owner's Digital Twin"), WorkMainTwin.get(user));
+		assertEquals(Map.of("name", "Owner's Digital Twin", "skills", List.of()), WorkMainTwin.get(user));
+		assertEquals(List.of(), WorkMainTwin.skills(user));
 		assertEquals("Owner's Digital Twin", WorkMainTwin.name(user));
 		assertEquals(0, count("BRAIN_PERSONA"));
 		assertEquals(0, count("BRAIN_PROFILE"));
@@ -146,8 +150,67 @@ class WorkMainTwinDbUnitTests {
 
 		// someone with no name at all still has a twin; its prompt is given no name
 		User nameless = user("nameless", null);
-		assertEquals(Map.of("name", "Your Digital Twin"), WorkMainTwin.get(nameless));
+		assertEquals(Map.of("name", "Your Digital Twin", "skills", List.of()), WorkMainTwin.get(nameless));
 		assertNull(WorkMainTwin.name(nameless));
+	}
+
+	@Test
+	void onlyTheOwnersLoginGetsItsSelectionsAndRunsRecheckAccess() throws Exception {
+		User otherLogin = user(ownerId, "Other", AuthProvider.MICROSOFT);
+		try (var projects = mockStatic(SkillProjects.class); var permissions = mockStatic(SecurityProjectUtils.class)) {
+			projects.when(() -> SkillProjects.isSkillProject(anyString())).thenReturn(true);
+			permissions.when(() -> SecurityProjectUtils.userCanViewProject(user, "first")).thenReturn(true);
+			permissions.when(() -> SecurityProjectUtils.userCanViewProject(user, "second")).thenReturn(true);
+			List<String> selected = List.of("second", "first");
+			assertEquals(selected,
+					WorkMainTwin.save(user, null, null, List.of("second", " first ", "second")).get("skills"));
+			assertEquals(selected, WorkMainTwin.skills(user));
+			assertEquals(selected, WorkMainTwin.save(user, "Ops", picture(32, 32)).get("skills"));
+			assertEquals(List.of(), WorkMainTwin.get(otherLogin).get("skills"));
+			WorkMainTwin.save(otherLogin, "Other", null, List.of());
+			assertEquals(2, count("BRAIN_PERSONA"));
+			assertEquals(0, count("BRAIN_SETTINGS"));
+
+			// Losing access prevents use but the owner can still see and remove the saved reference.
+			permissions.when(() -> SecurityProjectUtils.userCanViewProject(user, "second")).thenReturn(false);
+			assertEquals(List.of("first"), WorkMainTwin.skills(user));
+			assertEquals(selected, WorkMainTwin.get(user).get("skills"));
+			assertEquals(List.of("first"), WorkMainTwin.save(user, null, null, List.of("first")).get("skills"));
+			Map<String, Object> cleared = WorkMainTwin.save(user, null, null, List.of());
+			assertEquals(List.of(), cleared.get("skills"));
+			assertEquals(List.of(), WorkMainTwin.skills(user));
+			assertEquals("Ops", cleared.get("name"));
+			assertNotNull(cleared.get("image"));
+		}
+	}
+
+	@Test
+	void refusedSkillsLeaveTheWholeTwinAlone() throws Exception {
+		Map<String, Object> original = WorkMainTwin.save(user, "Ops", picture(32, 32));
+		try (var projects = mockStatic(SkillProjects.class); var permissions = mockStatic(SecurityProjectUtils.class)) {
+			projects.when(() -> SkillProjects.isSkillProject(anyString())).thenReturn(true);
+			projects.when(() -> SkillProjects.isSkillProject("not-a-skill")).thenReturn(false);
+			permissions.when(() -> SecurityProjectUtils.userCanViewProject(user, "not-a-skill")).thenReturn(true);
+			for (String id : List.of("private", "not-a-skill")) {
+				assertThrows(IllegalArgumentException.class,
+						() -> WorkMainTwin.save(user, "New name", "", List.of(id)));
+			}
+			permissions.when(() -> SecurityProjectUtils.userCanViewProject(eq(user), anyString())).thenReturn(true);
+			List<String> tooMany = List.of("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k");
+			assertThrows(IllegalArgumentException.class, () -> WorkMainTwin.save(user, "New name", "", tooMany));
+			assertEquals(original, WorkMainTwin.get(user));
+		}
+	}
+
+	@Test
+	void unreadableSkillsNeverStopAChatOrHideTheIdentity() throws Exception {
+		sql("INSERT INTO BRAIN_PERSONA (OWNER_ID, OWNER_TYPE, TWIN_NAME, TWIN_SKILLS_JSON) VALUES (?, ?, ?, ?)",
+				ownerId, ownerType, "Ops", "not json");
+		assertEquals(Map.of("name", "Ops", "skills", List.of()), WorkMainTwin.get(user));
+		assertEquals(List.of(), WorkMainTwin.skills(user));
+		assertEquals(List.of(), WorkMainTwin.skills(null));
+		sql("DROP TABLE BRAIN_PERSONA");
+		assertEquals(List.of(), WorkMainTwin.skills(user));
 	}
 
 	@Test
@@ -190,7 +253,7 @@ class WorkMainTwinDbUnitTests {
 		// a save of the name alone leaves the picture
 		assertTrue(WorkMainTwin.save(user, "Ops Twin", null).containsKey("image"));
 		// and an empty picture removes it, leaving the name
-		assertEquals(Map.of("name", "Ops Twin"), WorkMainTwin.save(user, null, ""));
+		assertEquals(Map.of("name", "Ops Twin", "skills", List.of()), WorkMainTwin.save(user, null, ""));
 		assertEquals(1, count("BRAIN_PERSONA"));
 	}
 
@@ -201,7 +264,7 @@ class WorkMainTwinDbUnitTests {
 				Base64.getEncoder().encodeToString("plain text, not a picture".getBytes()));
 		assertRefused("That picture is too large. Choose a smaller one.", "New name",
 				"A".repeat(WorkMainTwin.MAX_IMAGE_CHARS + 1));
-		assertRefused("Give a name or a picture to save.", null, null);
+		assertRefused("Give a name, picture or list of skills to save.", null, null);
 		// the name that came with a refused picture was not saved either
 		assertEquals(0, count("BRAIN_PERSONA"));
 		assertEquals("Owner's Digital Twin", WorkMainTwin.get(user).get("name"));
@@ -227,7 +290,8 @@ class WorkMainTwinDbUnitTests {
 		assertEquals(twin, WorkMainTwin.get(user));
 
 		// it is the signed-in person's own: nobody else reads it
-		assertEquals(Map.of("name", "Dana's Digital Twin"), WorkMainTwin.get(user("someone-else", "Dana Smith")));
+		assertEquals(Map.of("name", "Dana's Digital Twin", "skills", List.of()),
+				WorkMainTwin.get(user("someone-else", "Dana Smith")));
 	}
 
 	@Test
@@ -280,12 +344,14 @@ class WorkMainTwinDbUnitTests {
 			assertEquals(-1, BrainProfileUtils.getSettings(user).get("personaMaxActive"));
 			assertEquals(apps, BrainProfileUtils.getSettings(user).get("digitalTwinMcpApps"));
 			assertEquals(true, BrainProfileUtils.getSettings(user).get("twinStudio"));
-			assertEquals(Map.of("name", "Owner's Digital Twin"), BrainProfileUtils.getSettings(user).get("mainTwin"));
-
-			sql("INSERT INTO BRAIN_PERSONA (OWNER_ID, OWNER_TYPE, TWIN_NAME, TWIN_IMAGE) VALUES (?, ?, ?, ?)", ownerId,
-					ownerType, "Ops Twin", "aGVsbG8=");
-			assertEquals(Map.of("name", "Ops Twin", "image", "aGVsbG8="),
+			assertEquals(Map.of("name", "Owner's Digital Twin", "skills", List.of()),
 					BrainProfileUtils.getSettings(user).get("mainTwin"));
+
+			sql("INSERT INTO BRAIN_PERSONA (OWNER_ID, OWNER_TYPE, TWIN_NAME, TWIN_IMAGE, TWIN_SKILLS_JSON) "
+					+ "VALUES (?, ?, ?, ?, ?)", ownerId, ownerType, "Ops Twin", "aGVsbG8=", "[\"summary\"]");
+			assertEquals(Map.of("name", "Ops Twin", "image", "aGVsbG8=", "skills", List.of("summary")),
+					BrainProfileUtils.getSettings(user).get("mainTwin"));
+			assertEquals(List.of(), BrainProfileUtils.getSettings(user).get("assistantSkills"));
 
 			// the web's first load reads these settings: a twin that cannot be read never fails them
 			sql("DROP TABLE BRAIN_PERSONA");
@@ -304,7 +370,8 @@ class WorkMainTwinDbUnitTests {
 		try (var avatar = studioModel((reference, index) -> reference)) {
 			Map<String, Object> saved = WorkTwinStudio.save(user, picture(800, 800), body, "warm", jobs::add);
 			assertEquals(3, jobs.size());
-			assertEquals(3, saved.size());
+			assertEquals(4, saved.size());
+			assertEquals(List.of(), saved.get("skills"));
 			assertEquals(true, saved.get("hasStudio"));
 			assertEquals(192, read(saved.get("image")).getWidth());
 			assertEquals(saved, WorkMainTwin.get(user));
@@ -319,6 +386,7 @@ class WorkMainTwinDbUnitTests {
 					WorkTwinStudio.get(user, revision, "pending,pending,pending"));
 			assertEquals(studio, WorkTwinStudio.get(user, "older", "pending,pending,pending"));
 			assertEquals(saved.get("image"), WorkMainTwin.save(user, "New name", null).get("image"));
+			assertEquals(true, WorkMainTwin.save(user, null, null, List.of()).get("hasStudio"));
 			WorkTwinPersona.delete(user);
 			try (var rooms = mockStatic(WorkRoutineRoom.class); var webhook = mockStatic(BrainMailWebhook.class)) {
 				BrainResetUtils.resetMyData(user);
@@ -326,11 +394,7 @@ class WorkMainTwinDbUnitTests {
 			assertEquals(studio, WorkTwinStudio.get(user, null, null));
 			assertEquals(Map.of(), WorkTwinStudio.get(user("another", "Owner"), null, null));
 
-			AccessToken token = new AccessToken();
-			token.setId(ownerId);
-			token.setProvider(AuthProvider.MICROSOFT);
-			User otherLogin = new User();
-			otherLogin.setAccessToken(token);
+			User otherLogin = user(ownerId, "Other", AuthProvider.MICROSOFT);
 			assertEquals(Map.of(), WorkTwinStudio.get(otherLogin, revision, "pending,pending,pending"));
 			assertThrows(IllegalArgumentException.class, () -> WorkTwinStudio.retry(otherLogin, revision, jobs::add));
 			jobs.get(0).run();
@@ -597,10 +661,14 @@ class WorkMainTwinDbUnitTests {
 	}
 
 	private static User user(String id, String name) {
+		return user(id, name, AuthProvider.NATIVE);
+	}
+
+	private static User user(String id, String name, AuthProvider provider) {
 		AccessToken token = new AccessToken();
 		token.setId(id);
 		token.setName(name);
-		token.setProvider(AuthProvider.NATIVE);
+		token.setProvider(provider);
 		User user = new User();
 		user.setAccessToken(token);
 		return user;

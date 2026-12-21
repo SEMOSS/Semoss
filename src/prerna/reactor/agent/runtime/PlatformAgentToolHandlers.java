@@ -77,6 +77,7 @@ import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.reactor.agent.skill.Skill;
 import prerna.reactor.agent.skill.SkillScanner;
 import prerna.reactor.agent.skill.SkillScanner.DiscoveredSkill;
+import prerna.reactor.agent.skill.SkillStager;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.tcp.client.SocketClient;
 import prerna.util.CmdExecUtil;
@@ -1190,7 +1191,7 @@ final class PlatformAgentToolHandlers {
 	}
 
 	private static String listSkill(Map<String, Object> params, ToolContext tc) {
-		List<DiscoveredSkill> skills = SkillScanner.scan(tc.root);
+		List<DiscoveredSkill> skills = SkillScanner.scanForRun(tc.root, tc.skillRefs());
 		if (skills.isEmpty()) {
 			return """
 					No skills found.
@@ -1250,6 +1251,9 @@ final class PlatformAgentToolHandlers {
 				File candidate = tc.resolve(candidatePath);
 				if (candidate.isFile()) {
 					skillDir = tc.resolve(candidateDir);
+					if (!SkillStager.availableForRun(skillDir.toPath(), tc.skillRefs())) {
+						continue;
+					}
 					skillFile = candidate;
 					break;
 				}
@@ -1767,6 +1771,10 @@ final class PlatformAgentToolHandlers {
 			this.ctx = ctx;
 			this.root = root;
 			this.agentRoot = agentRoot;
+		}
+
+		private List<Map<String, String>> skillRefs() {
+			return ctx.getAgentConfig() == null ? List.of() : ctx.getAgentConfig().getSkills();
 		}
 
 		/**

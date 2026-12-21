@@ -222,7 +222,8 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 		// persona off for; a twin not listed uses it. ASSISTANT_OFF is true once they switched it off
 		// for their own Digital Twin, which uses it until then. TWIN_NAME and TWIN_IMAGE are what
 		// they call their own Digital Twin and the picture they chose for it, a base64 PNG
-		// (WorkMainTwin); empty means the default name and their Microsoft photo. The full pictures
+		// (WorkMainTwin); empty means the default name and their Microsoft photo. TWIN_SKILLS_JSON
+		// lists the catalog skill ids they picked for private chats with their own twin. The full pictures
 		// and scenes (WorkTwinStudio) are separate from their small thumbnail and from the progress
 		// of the scenes so neither startup nor a poll has to read them. A data reset keeps the row
 		// and clears the interview
@@ -234,6 +235,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("ASSISTANT_OFF", BOOLEAN_DATATYPE_NAME),
 				Pair.with("TWIN_NAME", VARCHAR_255),
 				Pair.with("TWIN_IMAGE", CLOB_DATATYPE_NAME),
+				Pair.with("TWIN_SKILLS_JSON", CLOB_DATATYPE_NAME),
 				Pair.with("TWIN_STUDIO", CLOB_DATATYPE_NAME),
 				Pair.with("TWIN_STUDIO_STATE", VARCHAR_255),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
