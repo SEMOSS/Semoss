@@ -375,9 +375,7 @@ def compare_calls(
             known = event.input_tokens is not None and event.output_tokens is not None
             rows.append(pair_row("tokens_differ" if known else "tokens_unknown", gap, event, call))
 
-    hints = name_hints(
-        events, event_keys, used_events, ok, call_keys, used_calls, tolerance, (start, end)
-    )
+    hints = name_hints(events, event_keys, used_events, ok, call_keys, used_calls, tolerance)
     for index, event in enumerate(events):
         if index not in used_events:
             rows.append(
@@ -427,7 +425,6 @@ def name_hints(
     call_keys: Sequence[str],
     used_calls: set[int],
     tolerance: timedelta,
-    span: tuple[datetime, datetime],
 ) -> list[str]:
     """Spot calls that look the same but whose model names do not line up.
 
@@ -436,10 +433,10 @@ def name_hints(
     usually means the engine's display name does not resemble the Bedrock model id. The note
     names the setting that fixes it, so an operator does not have to work that out.
     """
-    start, end = span
+    # Calls just outside the dates stay in, as in the real pairing, which reads past each edge.
     spare_calls: dict[tuple[int | None, int | None], list[int]] = defaultdict(list)
     for index, call in enumerate(ok):
-        if index not in used_calls and start <= call.occurred_at < end:
+        if index not in used_calls:
             spare_calls[(call.input_tokens, call.output_tokens)].append(index)
     spare_events: dict[tuple[int | None, int | None], list[int]] = defaultdict(list)
     for index, event in enumerate(events):
