@@ -222,7 +222,12 @@ def create_platform_app(
     if not 0 <= lookback <= MAX_LOOKBACK_DAYS:
         raise ValueError(f"autosync_days must be 0-{MAX_LOOKBACK_DAYS}")
     path = database_path or Path(os.environ.get("SEMOSS_COST_DB", "data/platform.db"))
-    app = create_app(database_path=path, api_token=secrets.token_urlsafe(32), semoss_sources={})
+    app = create_app(
+        database_path=path,
+        api_token=secrets.token_urlsafe(32),
+        semoss_sources={},
+        interactive_docs=False,
+    )
     app.title = "SEMOSS Cost | Connected control center"
     ledger = OperationsLedger(path)
     aws_config = AwsSettings.from_env() if aws is None else aws
@@ -432,7 +437,9 @@ def create_platform_app(
         retained = False
         try:
             principal = client.login(body.username, body.password)
-            token, entry = sessions.add(client)
+            # A ledger bound to another SEMOSS URL or timezone fails now, not on first use.
+            ledger.check_semoss_binding(SOURCE, config.pixel_url, config.timezone)
+            token, entry = sessions.add(client, principal.owner)
             retained = True
             if lookback and principal.is_admin:
                 spawn(lambda: catch_up(token))
@@ -461,15 +468,20 @@ def create_platform_app(
     @app.delete("/platform/session")
     def logout(request: Request, response: Response) -> dict[str, bool]:
         token = request.cookies.get(COOKIE)
+        upstream = True
         with sessions.use(token) as session:
             require_csrf(request, session)
             try:
                 session.client.logout()
+            except ConnectorError as exc:
+                # The local session ends either way; say that SEMOSS itself did not confirm.
+                upstream = False
+                logger.warning("SEMOSS did not confirm sign-out (%s)", exc.code)
             finally:
                 sessions.forget(token or "")
                 session.client.close()
                 response.delete_cookie(COOKIE, path="/", secure=secure_cookie, samesite="strict")
-        return {"logged_out": True}
+        return {"logged_out": True, "semoss_logout_confirmed": upstream}
 
     @app.get("/platform/status")
     def status(access: Annotated[Access, Depends(authenticated)]) -> dict[str, object]:
@@ -482,7 +494,8 @@ def create_platform_app(
             "completeness": "unknown",
             "notes": [
                 "Real model-response and database-query metadata; no invoice or cloud calls.",
-                "Model windows use the configured source timezone; query timestamps are UTC.",
+                f"Sync days follow the SEMOSS timezone ({config.timezone}); report dates, day "
+                "groups and budget windows are UTC days; query timestamps are UTC.",
                 "Query tracking has no application ID, CPU usage or per-query bill.",
                 "An empty read does not prove logging is enabled or the source is complete.",
                 "Current-day reads are provisional; rerun after the day closes.",
@@ -631,8 +644,12 @@ def create_platform_app(
         body: UsageQuery,
         access: Access,
         scope: AccessScope,
+        hidden: list[int] | None = None,
     ) -> Iterator[CostedEvent]:
-        """Checks run now; rows are then produced one at a time, never all at once."""
+        """Checks run now; rows are then produced one at a time, never all at once.
+
+        `hidden` counts the caller's own events left out because they are in applications
+        the caller can no longer open."""
         permission = scope_for(access, scope)
         if not ledger.sync_status(SOURCE):
             raise HTTPException(
@@ -642,24 +659,35 @@ def create_platform_app(
             assert body.filter.id is not None
             require_application(access, body.filter.id)
         allowed = allowed_applications(access)
-        return (
-            row
-            for row in ledger.iter_cost_events(SOURCE, body.window, permission)
-            if body.filter.matches(row.event)
-            and (body.kind is None or row.event.kind == body.kind)
-            and (
-                allowed is None
-                or row.event.application_id is None
-                or row.event.application_id in allowed
-            )
-        )
+
+        def visible() -> Iterator[CostedEvent]:
+            for row in ledger.iter_cost_events(SOURCE, body.window, permission):
+                if not body.filter.matches(row.event) or (
+                    body.kind is not None and row.event.kind != body.kind
+                ):
+                    continue
+                application = row.event.application_id
+                if allowed is not None and application is not None and application not in allowed:
+                    if hidden is not None:
+                        hidden[0] += 1
+                    continue
+                yield row
+
+        return visible()
 
     def authorized_rows(
         body: UsageQuery,
         access: Access,
         scope: AccessScope,
+        hidden: list[int] | None = None,
     ) -> list[CostedEvent]:
-        return list(authorized_stream(body, access, scope))
+        return list(authorized_stream(body, access, scope, hidden))
+
+    def hidden_note(count: int) -> str:
+        return (
+            f"{count} of your logged operations are in applications you can no longer open. "
+            "They are not shown or counted here."
+        )
 
     @app.post("/platform/workspace")
     def workspace(
@@ -671,9 +699,10 @@ def create_platform_app(
             permission = scope_for(access, scope)
             syncs = ledger.sync_status(SOURCE)
             controls = ledger.controls()
+            hidden = [0]
             overview = (
                 build_overview(
-                    authorized_rows(body, access, scope),
+                    authorized_rows(body, access, scope, hidden),
                     body.window,
                     controls,
                     permission,
@@ -707,6 +736,7 @@ def create_platform_app(
                     [item.resource_id for item in insights if item.kind in ("model", "database")],
                 ),
                 "usage": overview.model_dump(mode="json") if overview else None,
+                "hidden_by_access": hidden[0],
                 "source": {
                     "state": "imported" if syncs else "not_synced",
                     "syncs": syncs,
@@ -773,7 +803,8 @@ def create_platform_app(
         scope: AccessScope = "personal",
     ) -> dict[str, object]:
         with heavy_read():
-            stream = authorized_stream(body, access, scope)
+            hidden = [0]
+            stream = authorized_stream(body, access, scope, hidden)
             totals = CostAccumulator()
             groups: dict[tuple[str | None, ...], CostAccumulator] = {}
             shown: list[CostedEvent] = []
@@ -839,7 +870,9 @@ def create_platform_app(
                 "Missing amounts remain unavailable, not zero. Totals cover all matching events.",
                 "Personal line items require current application access, or no application ID. "
                 "Grants never expose others' line items. Pagination is not a frozen snapshot.",
+                *([hidden_note(hidden[0])] if hidden[0] else []),
             ],
+            "hidden_by_access": hidden[0],
         }
 
     @app.get("/platform/trace/{kind}/{event_id}")

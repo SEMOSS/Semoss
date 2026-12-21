@@ -67,6 +67,7 @@ def create_app(
     personal_cookie: str | None = None,
     semoss_sources: dict[str, SemossSource] | None = None,
     semoss_transport: httpx.BaseTransport | None = None,
+    interactive_docs: bool = True,
 ) -> FastAPI:
     token = api_token if api_token is not None else os.environ.get("SEMOSS_COST_API_TOKEN", "")
     if len(token) < 32 or any(character.isspace() for character in token):
@@ -91,6 +92,9 @@ def create_app(
         title="SEMOSS Cost",
         version="0.1.0",
         lifespan=lifespan,
+        docs_url="/docs" if interactive_docs else None,
+        redoc_url="/redoc" if interactive_docs else None,
+        openapi_url="/openapi.json" if interactive_docs else None,
         description="Fixture billing and read-only SEMOSS usage metadata; not provider billing.",
     )
 

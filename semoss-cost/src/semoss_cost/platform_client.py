@@ -1,10 +1,11 @@
+import re
 from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
-from pydantic import ConfigDict, Field, SecretStr, model_validator
+from pydantic import ConfigDict, Field, SecretStr, ValidationError, model_validator
 
 from semoss_cost.costing import Scope, stable_id
 from semoss_cost.models import Model
@@ -186,15 +187,28 @@ class PlatformClient:
         csrf = self.client.headers.get("X-CSRF-Token")
         if not cookie or not csrf:
             raise ConnectorError("access_denied", "SEMOSS session is unavailable.", 401)
-        return SemossSource(
-            name="Connected SEMOSS",
-            pixel_url=self.settings.pixel_url,
-            session_cookie=SecretStr(cookie),
-            csrf_token=SecretStr(csrf),
-            session_cookie_name=self.settings.session_cookie_name,
-            ca_file=self.settings.ca_file,
-            timezone=self.settings.timezone,
-        )
+        name = self.settings.session_cookie_name
+        if not re.search(r"(?:^|;\s*)" + re.escape(name) + r"=[^;\s]+", cookie):
+            raise ConnectorError(
+                "cookie_name_mismatch",
+                f"SEMOSS signed in, but its session cookie is not named '{name}'. "
+                "Set SEMOSS_COST_PLATFORM_COOKIE_NAME to the name your SEMOSS uses "
+                "(often JSESSIONID or monolith).",
+            )
+        try:
+            return SemossSource(
+                name="Connected SEMOSS",
+                pixel_url=self.settings.pixel_url,
+                session_cookie=SecretStr(cookie),
+                csrf_token=SecretStr(csrf),
+                session_cookie_name=name,
+                ca_file=self.settings.ca_file,
+                timezone=self.settings.timezone,
+            )
+        except ValidationError as exc:
+            raise ConnectorError(
+                "session_unusable", "SEMOSS returned a session this add-on cannot use."
+            ) from exc
 
     def close(self) -> None:
         self.client.close()
