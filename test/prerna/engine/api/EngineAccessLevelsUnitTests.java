@@ -53,10 +53,10 @@ class EngineAccessLevelsUnitTests {
 
 	private static final List<Class<?>> PROXIED = List.of(IEngine.class, IExplorable.class, IDatabaseEngine.class,
 			IRDBMSEngine.class, IEmbeddedRDBMSServerEngine.class, IRDFDatabase.class, IModelEngine.class,
-			IModelRouterEngine.class, ITypeSafeEngine.class, IOpenAIDecisionsEngine.class, IStorageEngine.class,
-			IRCloneStorage.class, IFunctionEngine.class, IReactorFunctionEngine.class,
-			IGuardrailReactorFunctionEngine.class, ICustomEmbeddingsFunctionEngine.class,
-			IVectorDatabaseEngine.class, IVenvEngine.class, IMCP.class, IProject.class);
+			IModelRouterEngine.class, ITypeSafeEngine.class, IOpenAIDecisionsEngine.class, IRerankEngine.class,
+			IStorageEngine.class, IRCloneStorage.class, IFunctionEngine.class, IReactorFunctionEngine.class,
+			IGuardrailReactorFunctionEngine.class, ICustomEmbeddingsFunctionEngine.class, IVectorDatabaseEngine.class,
+			IVenvEngine.class, IMCP.class, IProject.class);
 
 	@Test
 	void everyMethodOfAnEngineOrProjectInterfaceHasALevel() {
@@ -98,8 +98,8 @@ class EngineAccessLevelsUnitTests {
 			"prerna.engine.api.IEngine,getSmssFilePath,OWNER,OWNER",
 			"prerna.engine.api.IEngine,setSmssProp,OWNER,OWNER", "prerna.engine.api.IEngine,open,OWNER,OWNER",
 			"prerna.engine.api.IEngine,delete,OWNER,OWNER", "prerna.engine.api.IEngine,setEngineId,OWNER,OWNER",
-			"prerna.engine.api.IEngine,getEngineId,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IEngine,reload,EDIT,OWNER", "prerna.engine.api.IEngine,updateSetting,EDIT,OWNER",
+			"prerna.engine.api.IEngine,getEngineId,READ_ONLY,READ_ONLY", "prerna.engine.api.IEngine,reload,EDIT,OWNER",
+			"prerna.engine.api.IEngine,updateSetting,EDIT,OWNER",
 			"prerna.engine.api.IEngine,getCatalogSubType,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IEngine,getPipelineFile,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IModelEngine,getModelName,READ_ONLY,READ_ONLY",
@@ -129,6 +129,7 @@ class EngineAccessLevelsUnitTests {
 			"prerna.engine.api.IRDBMSEngine,bulkInsertPreparedStatement,EDIT,EDIT",
 			"prerna.engine.api.IModelEngine,ask,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IModelEngine,embeddings,READ_ONLY,READ_ONLY",
+			"prerna.engine.api.IRerankEngine,rerank,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IModelRouterEngine,updateConfig,EDIT,EDIT",
 			"prerna.engine.api.IStorageEngine,list,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IStorageEngine,copyToLocal,READ_ONLY,READ_ONLY",

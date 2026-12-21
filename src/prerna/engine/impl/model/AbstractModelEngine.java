@@ -40,6 +40,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -62,6 +64,7 @@ import prerna.engine.impl.model.message.MessageInputMedia;
 import prerna.engine.impl.model.message.MessagePart;
 import prerna.engine.impl.model.message.MessageUtils;
 import prerna.engine.impl.model.message.ResponseMessage;
+import prerna.engine.impl.model.responses.AbstractModelEngineResponse;
 import prerna.engine.impl.model.responses.AskErrorModelEngineResponse;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
@@ -973,21 +976,42 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	@Override
 	public EmbeddingsModelEngineResponse embeddings(List<String> stringsToEmbed, Insight insight,
 			Map<String, Object> parameters) {
+		return runCallWithoutOutput("embeddings", stringsToEmbed,
+				() -> ModelUsageRequest.estimateTokens(stringsToEmbed), insight, parameters,
+				callParameters -> embeddingsCall(stringsToEmbed, insight, callParameters));
+	}
+
+	/**
+	 * Runs a call that reads its input and writes no text, such as embeddings or a
+	 * rerank: admits it under the caller's usage limits, makes it, bills it per
+	 * input token and writes it to the inference logs.
+	 *
+	 * @param method     the name of the call in the inference logs
+	 * @param input      what the model reads, for the inference logs
+	 * @param estimate   works out the input's tokens, which happens only when a
+	 *                   token or cost rule applies
+	 * @param insight    the insight the call is made from
+	 * @param parameters the caller's parameters, or null
+	 * @param call       makes the call with the parameters to send
+	 * @return the model's response, with its usage on it
+	 */
+	protected <R extends AbstractModelEngineResponse<?>> R runCallWithoutOutput(String method, List<String> input,
+			LongSupplier estimate, Insight insight, Map<String, Object> parameters,
+			Function<Map<String, Object>, R> call) {
 		// the caller's parameters are left as they are, since they are often reused
 		Map<String, Object> callParameters = parameters == null ? null : new HashMap<>(parameters);
 		Object passedOnCeiling = ModelUsageRestrictionUtility.takeUsageCeiling(callParameters);
-		// the input is estimated only when a token or cost rule applies
 		ModelUsageTicket usageTicket = orNoLimits(ModelUsageRestrictionUtility.admit(insight.getUser(), this,
-				usageRequestFor(ModelUsageRequest.embeddings(() -> ModelUsageRequest.estimateTokens(stringsToEmbed)))));
+				usageRequestFor(ModelUsageRequest.embeddings(estimate))));
 		if (acceptsUsageCeiling()) {
 			callParameters = ModelUsageRestrictionUtility.withUsageCeiling(callParameters, usageTicket,
 					passedOnCeiling);
 		}
 
 		ZonedDateTime inputTime = ZonedDateTime.now();
-		EmbeddingsModelEngineResponse embeddingsResponse;
+		R response;
 		try {
-			embeddingsResponse = embeddingsCall(stringsToEmbed, insight, callParameters);
+			response = call.apply(callParameters);
 		} catch (ModelUsageLimitException e) {
 			// the call never reached the provider: give back the reservation, and
 			// turn a client's does-not-fit refusal into one that names the limit
@@ -998,8 +1022,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 			throw e;
 		}
 		ZonedDateTime outputTime = ZonedDateTime.now();
-		Long costMicros = ModelUsageRestrictionUtility.billEmbeddings(usageTicket, embeddingsResponse, inputTime,
-				outputTime);
+		Long costMicros = ModelUsageRestrictionUtility.billEmbeddings(usageTicket, response, inputTime, outputTime);
 
 		// @formatter:off
 		if (inferenceLogsEnbaled) {
@@ -1007,7 +1030,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 			Thread inferenceRecorder = new Thread(new ModelEngineInferenceLogsWorker (
 					/*messageId*/messageId,
 					/*transactionId*/messageId,
-					/*messageMethod*/inferenceLogMessageMethod("embeddings"),
+					/*messageMethod*/inferenceLogMessageMethod(method),
 					/*engine*/this,
 					/*insightId*/insight.getInsightId(),
 					/*projectContextId*/insight.getContextProjectId(),
@@ -1017,18 +1040,18 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 					/*roomId*/ThreadStore.getInsightId(),
 					/*context*/null,
 					/*prompt*/null,
-					/*fullPrompt*/stringsToEmbed,
-					/*promptTokens*/embeddingsResponse.getNumberOfTokensInPrompt(),
+					/*fullPrompt*/input,
+					/*promptTokens*/response.getNumberOfTokensInPrompt(),
 					/*inputTime*/inputTime,
 					/*response*/"",
-					/*responseTokens*/embeddingsResponse.getNumberOfTokensInResponse(),
+					/*responseTokens*/response.getNumberOfTokensInResponse(),
 					/*outputTime*/outputTime
 					).withBilling(usageTicket.billedTo(), costMicros));
 			inferenceRecorder.start();
 		}
 		// @formatter:on
 
-		return embeddingsResponse;
+		return response;
 	}
 
 	/**

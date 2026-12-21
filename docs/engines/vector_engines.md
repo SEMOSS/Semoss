@@ -28,7 +28,7 @@ This interface outlines the standard functionalities for vector database engines
 
 This abstract class provides a significant amount of common logic for vector database engine implementations:
 
-*   **Embedder Integration**: Manages the configuration and use of an associated `IModelEngine` (specified by the `EMBEDDER_ENGINE_ID` property in the SMSS file) responsible for generating text embeddings. It calls this embedder engine when new documents are added or when a search statement needs to be vectorized.
+*   **Embedder Integration**: Manages the configuration and use of an associated `IModelEngine` (specified by the `EMBEDDER_ENGINE_ID` property in the SMSS file) responsible for generating text embeddings. It calls this embedder engine when new documents are added or when a search statement needs to be vectorized, and tells it which of the two it is with `EmbeddingPurposeEnum`, since some models embed a document and a question differently. The forms that create a vector database offer the models tagged `embeddings`, and a model created with the Embedding capability gets that tag.
 *   **Text Processing Pipeline**:
     *   Often relies on a Python backend (via `prerna.ds.py.PyTranslator` and scripts like `py/vector_database.py`) for text extraction (from PDFs, etc.) and text chunking (splitting large texts into smaller, embeddable segments).
     *   Handles SMSS properties like `CONTENT_LENGTH` (max chunk size in tokens or characters), `CONTENT_OVERLAP` (overlap between chunks), `DEFAULT_CHUNK_UNIT` ('tokens' or 'characters'), and `DEFAULT_CHUNKING_METHOD` (e.g., 'recursive').
@@ -54,6 +54,15 @@ The chunking strategy decides how a document is divided before its text is cut t
 *   A heading with no text of its own, such as a title above the first chapter, stays with the section that follows it.
 *   Audio and video are split at their timestamps with every strategy.
 *   The strategy applies with the `recursive` and `token` chunking methods. The `semantic` method finds its own boundaries in the text.
+
+### Reranking search results
+
+A search compares vectors, which finds many chunks quickly. A [reranking model](../python_genai_client/rerankers_overview.md) reads the question with each chunk, which orders them more precisely. Search for more chunks than needed, then keep the best few with the `Rerank` reactor:
+
+```
+VectorDatabaseQuery(engine = ["<vector engine id>"], command = ["Who wrote the report?"], limit = [50])
+    | Rerank(engine = ["<reranking model id>"], command = ["Who wrote the report?"], limit = [5]);
+```
 
 ### Extending for a New Vector Database
 

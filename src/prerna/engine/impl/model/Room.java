@@ -1904,8 +1904,7 @@ public class Room implements Serializable {
 	 *
 	 * @param engineId                the engine/project UUID
 	 * @param maxLength               maximum allowed tool name length
-	 * @param sanitizeToolNamesForLLM whether the injected engine-id prefix must be
-	 *                                restricted to [a-zA-Z0-9_] (Bedrock/Nova)
+	 * @param sanitizeToolNamesForLLM whether to replace hyphens too (Bedrock/Nova)
 	 * @return list of non-disabled tool definition maps
 	 */
 	private List<Map<String, Object>> getToolJson(String engineId, int maxLength, boolean sanitizeToolNamesForLLM,
@@ -1930,7 +1929,7 @@ public class Room implements Serializable {
 				}
 			}
 			JSONObject updatedToolMap = MCPUtility.appendEngineIdToToolsMethodName(MCPUtility.ROOM_MCP_ID, toolMap,
-					maxLength, sanitizeToolNamesForLLM);
+					maxLength, sanitizeToolNamesForLLM, lookup.keySet());
 			if (updatedToolMap == null || !updatedToolMap.has("tools")) {
 				return new ArrayList<>();
 			}
@@ -2006,7 +2005,7 @@ public class Room implements Serializable {
 		}
 
 		JSONObject updatedToolMap = MCPUtility.appendEngineIdToToolsMethodName(engineId, toolMap, maxLength,
-				sanitizeToolNamesForLLM);
+				sanitizeToolNamesForLLM, lookup.keySet());
 		if (updatedToolMap != null && updatedToolMap.has("tools")) {
 			JSONArray arr = updatedToolMap.getJSONArray("tools");
 			List<Map<String, Object>> result = new ArrayList<>();
@@ -2093,11 +2092,9 @@ public class Room implements Serializable {
 	 *
 	 * <p>
 	 * {@link MCPUtility#appendEngineIdToToolsMethodName(String, JSONObject, int)}
-	 * both prefixes a tool name with its engine id and, for providers that cap tool
-	 * name length, truncates it. Stripping the prefix reverses only the first half;
-	 * the truncation is lossy. This resolves the real name from the same map that
-	 * recorded it, so callers get an exact name back instead of pattern matching a
-	 * shortened one.
+	 * prefixes a tool name with its engine id, replaces unsupported characters and
+	 * may shorten it to fit the provider's limit. The lookup records the exact
+	 * original name before any of those changes.
 	 *
 	 * <p>
 	 * The map is populated by {@link #getAllToolsJsonForRoom(int)} and lives on the

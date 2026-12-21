@@ -59,6 +59,7 @@ import com.google.gson.JsonPrimitive;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -495,7 +496,7 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		// Generate query vector using your embedder engine
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
 		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(Arrays.asList(searchStatement), insight,
-				null);
+				EmbeddingPurposeEnum.QUERY.toParameters());
 		List<Double> vector = embeddingsResponse.getResponse().get(0);
 
 		// Build request body for /QueryVectors

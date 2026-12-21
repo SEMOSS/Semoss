@@ -892,47 +892,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * This method is deprecated. Please do not use and expect an projectId for
-	 * input in your method.
-	 * 
-	 * @return
-	 */
-	@Deprecated
-	public static String testUserProjectIdForAlias(User user, String potentialId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		List<String> ids = new ArrayList<String>();
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTNAME", "==", potentialId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
-		qs.addRelation("PROJECT", "PROJECTPERMISSION", "inner.join");
-
-		ids = QueryExecutionUtility.flushToListString(securityDb, qs);
-		if (ids.isEmpty()) {
-			// query = "SELECT DISTINCT PROJECT.PROJECTID FROM PROJECT WHERE
-			// PROJECT.PROJECTNAME='" + potentialId + "' AND PROJECT.GLOBAL=TRUE";
-
-			qs = new SelectQueryStruct();
-			qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID"));
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTNAME", "==", potentialId));
-			qs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter("PROJECT__GLOBAL", "==", true, PixelDataType.BOOLEAN));
-
-			ids = QueryExecutionUtility.flushToListString(securityDb, qs);
-		}
-
-		if (ids.size() == 1) {
-			potentialId = ids.get(0);
-		} else if (ids.size() > 1) {
-			throw new IllegalArgumentException("There are 2 projects with the name " + potentialId
-					+ ". Please pass in the correct id to know which source you want to load from");
-		}
-
-		return potentialId;
-	}
-
-	/**
 	 * Get the engine alias for a id
 	 *
 	 * @return
@@ -2481,18 +2440,20 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			throw new IllegalArgumentException("The Digital Twin cannot be deleted or replaced.");
 		}
 		if (isDigitalTwin(projectId)) {
-			throw new IllegalArgumentException("Personas cannot be deleted or replaced. Deactivate the persona instead.");
+			throw new IllegalArgumentException(
+					"Personas cannot be deleted or replaced. Deactivate the persona instead.");
 		}
 	}
 
 	/**
-	 * Marks a new project as a Digital Twin. The mark stays with the project
-	 * even when it is deactivated. Recheck the limit under the same account
-	 * lock used by reactivation in case the last slot was taken during creation.
+	 * Marks a new project as a Digital Twin. The mark stays with the project even
+	 * when it is deactivated. Recheck the limit under the same account lock used by
+	 * reactivation in case the last slot was taken during creation.
 	 *
 	 * @param user      the signed in user
 	 * @param projectId the project
-	 * @throws IllegalArgumentException when the user does not own the project or is at the limit
+	 * @throws IllegalArgumentException when the user does not own the project or is
+	 *                                  at the limit
 	 */
 	public static void markDigitalTwin(User user, String projectId) {
 		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.OWNER);
@@ -2923,7 +2884,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 				&& User.getUserIdAndType(user).containsAll(createdBy)
 				&& List.of(AccessPermissionEnum.OWNER.getId()).equals(effectivePermissions);
 		Set<String> inactive = personas || (projectTypes != null && projectTypes.contains("WORKSPACE"))
-				? PersonaWorkspaces.inactiveFor(user) : Set.of();
+				? PersonaWorkspaces.inactiveFor(user)
+				: Set.of();
 		if (!managingPersonas) {
 			if (!inactive.isEmpty()) {
 				qs1.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(projectPrefix + "PROJECTID", "!=",
