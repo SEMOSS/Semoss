@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" class="connected-theme embedded">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SEMOSS Cost | Applications</title>
+  <link rel="stylesheet" href="/demo.css"><link rel="stylesheet" href="/platform.css">
+  <script type="module" src="/platform-embed.js"></script>
+</head>
+<body class="embed-page cost-workspace"><main>
+  <p id="status" role="status" aria-live="polite">Checking your SEMOSS session...</p>
+  <p id="error" role="alert" hidden></p>
+  <section id="sign-in" class="panel pricing-section" hidden>
+    <h2>Sign in with SEMOSS</h2>
+    <form id="login-form" class="toolbar">
+      <label>Native username<input id="username" autocomplete="username" required maxlength="512"></label>
+      <label>Password<input id="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
+      <button type="submit">Sign in</button>
+    </form>
+    <p class="note">The cost view signs in to SEMOSS separately from this page. Passwords are not stored.</p>
+  </section>
+  <div id="view" hidden>
+    <header class="embed-head">
+      <div><h1 id="view-title">Cost by application</h1><p id="view-scope" class="note"></p></div>
+      <nav aria-label="Cost view"><a id="full-link" href="/my-costs" target="_blank" rel="noopener noreferrer">Open the full cost center</a>
+        <button id="logout" type="button">Sign out</button></nav>
+    </header>
+    <form id="filters" class="toolbar">
+      <label>Start date<input id="start" type="date" required></label>
+      <label>End date (exclusive)<input id="end" type="date" required></label>
+      <label>Usage type<select id="kind"><option value="model">AI models</option>
+        <option value="database">Databases</option><option value="">All imported types</option></select></label>
+      <button type="submit">Show usage</button>
+    </form>
+    <div id="totals" class="cost-cards"></div>
+    <div class="report-table"><table id="applications"><caption>Run the report to see usage by application.</caption></table></div>
+    <ul id="notes" class="notes"></ul>
+  </div>
+</main></body>
+</html>
