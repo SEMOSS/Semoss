@@ -234,6 +234,8 @@ public class ModelInferenceLogsUtils {
 				OwlIndex.of("MESSAGE_ROOM_ID_INDEX", "MESSAGE", "ROOM_ID"),
 				OwlIndex.of("MESSAGE_USER_ID_INDEX", "MESSAGE", "USER_ID"),
 				OwlIndex.of("MESSAGE_DATE_CREATED_INDEX", "MESSAGE", "DATE_CREATED"),
+				// a call is looked up by the id its provider gave it
+				OwlIndex.of("MESSAGE_PROVIDER_REQUEST_ID_INDEX", "MESSAGE", "PROVIDER_REQUEST_ID"),
 				// usage limit counters are filled from these
 				OwlIndex.of("MESSAGE_USER_AGENT_DATE_INDEX", "MESSAGE", "USER_ID", "AGENT_ID", "DATE_CREATED"),
 				OwlIndex.of("MESSAGE_BILLED_AGENT_DATE_INDEX", "MESSAGE", "BILLED_SOURCE_TYPE", "BILLED_SUBJECT_ID",
@@ -1220,6 +1222,27 @@ public class ModelInferenceLogsUtils {
 			String agentId, String insightId, String sessionId, String roomId, Pair<String, String> userIdAndType,
 			String userName, String userEmail, String billedSourceType, String billedSubjectId,
 			String billedSubjectType, Long costMicros) {
+		doRecordMessage(messageId, transactionId, messageType, messageData, messageMethod, tokenSize, inputTokens,
+				outputTokens, cacheReadTokens, cacheCreationTokens, thinkingTokens, reponseTime, dateCreated, agentId,
+				insightId, sessionId, roomId, userIdAndType, userName, userEmail, billedSourceType, billedSubjectId,
+				billedSubjectType, costMicros, null);
+	}
+
+	/**
+	 * Records a message row as above, with the id the provider gave the call, for
+	 * matching the call with the provider's own log or invoice. Like the cost, it is
+	 * intended for the RESPONSE row only; pass null for the INPUT row.
+	 *
+	 * @param providerRequestId the provider's id for the call, for
+	 *                          {@code PROVIDER_REQUEST_ID}, or null when the provider
+	 *                          gave none
+	 */
+	public static void doRecordMessage(String messageId, String transactionId, String messageType, String messageData,
+			String messageMethod, Integer tokenSize, Integer inputTokens, Integer outputTokens, Integer cacheReadTokens,
+			Integer cacheCreationTokens, Integer thinkingTokens, Double reponseTime, ZonedDateTime dateCreated,
+			String agentId, String insightId, String sessionId, String roomId, Pair<String, String> userIdAndType,
+			String userName, String userEmail, String billedSourceType, String billedSubjectId,
+			String billedSubjectType, Long costMicros, String providerRequestId) {
 		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
 		// convert the time to UTC
 		ZonedDateTime dateCreatedUTC = Utility.convertZonedDateTimeToUTC(dateCreated);
@@ -1229,8 +1252,8 @@ public class ModelInferenceLogsUtils {
 		String query = "INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_DATA, MESSAGE_METHOD, MESSAGE_TOKENS,"
 				+ " INPUT_TOKENS, OUTPUT_TOKENS, CACHE_READ_TOKENS, CACHE_CREATION_TOKENS, THINKING_TOKENS, RESPONSE_TIME,"
 				+ " DATE_CREATED, AGENT_ID, INSIGHT_ID, ROOM_ID, SESSIONID, USER_ID, USER_NAME, USER_EMAIL_ID,"
-				+ " USER_TYPE, BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, BILLED_SUBJECT_TYPE, COST_MICROS) "
-				+ "	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+				+ " USER_TYPE, BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, BILLED_SUBJECT_TYPE, COST_MICROS, PROVIDER_REQUEST_ID) "
+				+ "	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 		try {
 			QueryExecutionUtility.write(modelInferenceLogsDb, connection -> {
 				QueryExecutionUtility.executeUpdate(connection, query, ps -> {
@@ -1296,6 +1319,7 @@ public class ModelInferenceLogsUtils {
 					} else {
 						ps.setNull(index++, java.sql.Types.BIGINT);
 					}
+					modelInferenceLogsDb.getQueryUtil().setNullableString(ps, index++, providerRequestId);
 				});
 				return null;
 			});

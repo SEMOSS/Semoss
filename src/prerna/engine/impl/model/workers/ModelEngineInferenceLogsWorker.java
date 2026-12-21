@@ -83,6 +83,8 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 	private String billedSubjectType;
 	// the call's cost in millionths of a dollar, on the RESPONSE row only
 	private Long costMicros;
+	// the id the provider gave the call, on the RESPONSE row only
+	private String providerRequestId;
 
 	// @formatter:off
     public ModelEngineInferenceLogsWorker(
@@ -179,6 +181,20 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 		this.billedSubjectId = billedTo == null ? null : billedTo.subjectId();
 		this.billedSubjectType = billedTo == null ? null : billedTo.subjectType();
 		this.costMicros = costMicros;
+		return this;
+	}
+
+	/**
+	 * Sets the id the provider gave the call, which the worker writes on the call's
+	 * {@code RESPONSE} row so the call can be matched with the provider's own log or
+	 * invoice.
+	 *
+	 * @param providerRequestId the provider's id for the call, or null when the
+	 *                          provider gave none
+	 * @return this worker
+	 */
+	public ModelEngineInferenceLogsWorker withProviderRequestId(String providerRequestId) {
+		this.providerRequestId = providerRequestId;
 		return this;
 	}
 
@@ -321,7 +337,8 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 			this.billedSourceType,
 			this.billedSubjectId,
 			this.billedSubjectType,
-			null // cost belongs on the RESPONSE row
+			null, // cost belongs on the RESPONSE row
+			null // the provider's request id belongs on the RESPONSE row
 		);
 		ModelInferenceLogsUtils.doRecordMessage(
 			this.transactionId,
@@ -347,7 +364,8 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 			this.billedSourceType,
 			this.billedSubjectId,
 			this.billedSubjectType,
-			this.costMicros
+			this.costMicros,
+			this.providerRequestId
 		);
 		// @formatter:on
 	}
