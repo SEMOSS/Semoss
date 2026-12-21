@@ -96,6 +96,15 @@ public final class StaticModelMetadataCatalog {
 	 */
 	private static final String GEMINI_API_HOST = "google";
 
+	/**
+	 * What the models that are not chat models do, by their catalog {@code type}.
+	 * The catalog lists these with a text output, so their modalities look like a
+	 * chat model's and only the type tells them apart
+	 */
+	private static final Map<String, ModelCapabilityEnum> CAPABILITY_BY_TYPE = Map.of("embedding",
+			ModelCapabilityEnum.EMBEDDING, "reranking", ModelCapabilityEnum.RERANKING, "transcription",
+			ModelCapabilityEnum.TRANSCRIPTION, "moderation", ModelCapabilityEnum.MODERATION);
+
 	private static final Pattern QUALIFIER_PREFIX_PATTERN = Pattern.compile("^[a-z][a-z-]*\\.(?=.)");
 	private static final Pattern VERSION_SUFFIX_PATTERN = Pattern.compile("-v\\d+(?::\\d+)?$");
 	private static final Pattern DATE_SUFFIX_PATTERN = Pattern.compile("-\\d{4}-?\\d{2}-?\\d{2}$");
@@ -255,7 +264,9 @@ public final class StaticModelMetadataCatalog {
 		putLong(defaults, Constants.CONTEXT_WINDOW, limit, "context", 1);
 		putLong(defaults, Constants.MAX_TOKENS, limit, "output", 2);
 
-		String capability = inferCapability(inputModalities, outputModalities, hasPlaceholderOutputLimit(limit));
+		ModelCapabilityEnum declared = declaredCapability(model);
+		String capability = declared != null ? declared.name()
+				: inferCapability(inputModalities, outputModalities, hasPlaceholderOutputLimit(limit));
 		if (capability != null) {
 			defaults.put(Constants.MODEL_CAPABILITY, capability);
 		}
@@ -298,14 +309,30 @@ public final class StaticModelMetadataCatalog {
 	}
 
 	/**
+	 * What a model does by its catalog {@code type}, for the types whose modalities
+	 * do not say.
+	 *
+	 * @param model the catalog entry
+	 * @return the capability, or null when the type is missing or another one
+	 */
+	private static ModelCapabilityEnum declaredCapability(JsonObject model) {
+		JsonElement type = model.get("type");
+		if (type == null || !type.isJsonPrimitive()) {
+			return null;
+		}
+		return CAPABILITY_BY_TYPE.get(type.getAsString().trim().toLowerCase(Locale.ROOT));
+	}
+
+	/**
 	 * Best-effort capability from the declared modalities, mirroring the inference
 	 * the model import screen makes so a model created through the API lands on the
 	 * same capability as one created through the wizard.
 	 * <p>
-	 * Embedding, reranking, and moderation models all declare a text output in the
-	 * catalog, so a text output alone is not enough to call something a text
-	 * generator. What sets them apart is the placeholder output limit. When nothing
-	 * is conclusive the capability is left for the caller to supply.
+	 * Some embedding, reranking, and moderation models declare a text output and no
+	 * {@code type} in the catalog, so a text output alone is not enough to call
+	 * something a text generator. What sets them apart is the placeholder output
+	 * limit. When nothing is conclusive the capability is left for the caller to
+	 * supply.
 	 */
 	private static String inferCapability(List<String> inputModalities, List<String> outputModalities,
 			boolean placeholderOutputLimit) {
@@ -426,11 +453,13 @@ public final class StaticModelMetadataCatalog {
 	 * created on Vertex AI, so Google's models are the ones Vertex AI serves, and a
 	 * model that only the Gemini API serves is left out.
 	 * <p>
-	 * Only text-output models are returned; image/video/embedding entries are
-	 * curated by hand where they are supported at all. Token limits are dropped
-	 * when the catalog holds a 0/1 placeholder rather than a real value. Entries
-	 * are sorted newest release first. Hosts with no catalog models map to an empty
-	 * list so the caller can tell "no models" from "unknown host".
+	 * Only text-output models are returned. Embedding, reranking, transcription and
+	 * moderation entries are left out by their {@code type}, since each needs a
+	 * form of its own; they are curated by hand, as image and video models are,
+	 * where they are supported at all. Token limits are dropped when the catalog
+	 * holds a 0/1 placeholder rather than a real value. Entries are sorted newest
+	 * release first. Hosts with no catalog models map to an empty list so the
+	 * caller can tell "no models" from "unknown host".
 	 */
 	public static Map<String, List<Map<String, Object>>> listImportableModels(Path metadataFile,
 			Set<String> normalizedHosts) {
@@ -460,7 +489,7 @@ public final class StaticModelMetadataCatalog {
 			JsonObject model = catalogEntry.getValue().getAsJsonObject();
 			JsonObject modalities = getObject(model, "modalities");
 			List<String> outputModalities = getStringList(modalities, "output");
-			if (!outputModalities.contains("text")) {
+			if (!outputModalities.contains("text") || declaredCapability(model) != null) {
 				continue;
 			}
 			JsonObject pricing = getObject(model, "pricing");

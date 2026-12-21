@@ -10,6 +10,7 @@ The `py/gaas_gpt_model.py` module provides classes for interacting with various 
     *   `ask(*args, **kwargs) -> List[Dict]`: For text generation or chat-like interactions. Expected to return a list of dictionaries containing the response and metadata.
     *   `embeddings(*args, **kwargs) -> List[Dict]`: For generating vector embeddings from input strings.
     *   `keyword_extraction(*args, **kwargs) -> List[Any]`: For extracting keywords from text.
+    *   `rerank(*args, **kwargs) -> List[Dict]`: For ordering documents by how well each one answers a query. Optional: the default raises `NotImplementedError`.
     *   `do_call(method_name: str, input: Any, **kwargs) -> Any`: A generic method to call other specific, uniquely named methods on the engine.
     *   `get_model_engine_id() -> str`: Returns the SEMOSS engine ID if applicable.
 
@@ -32,6 +33,9 @@ The `py/gaas_gpt_model.py` module provides classes for interacting with various 
     *   `embeddings(strings_to_embed: List[str], param_dict: Optional[Dict] = None, insight_id: Optional[str] = None) -> List[Dict]`:
         *   Constructs an `Embeddings(engine="<engine_id>", values=<strings_to_embed>, paramValues=[<param_dict>]);` Pixel script.
         *   Executes it via `super().callReactor()`.
+    *   `rerank(query: str, documents: List[str], top_n: Optional[int] = None, param_dict: Optional[Dict] = None, insight_id: Optional[str] = None) -> List[Dict]`:
+        *   Constructs a `RerankDocuments(engine="<engine_id>", command="<query>", values=<documents>, limit=[<top_n>], paramValues=[<param_dict>]);` Pixel script and executes it via `super().callReactor()`.
+        *   Returns one dictionary, whose `response` has the best documents first, each with its `index` in `documents` and its `score`. See [rerankers](../python_genai_client/rerankers_overview.md).
     *   `keyword_extraction(input: List[str], param_dict: Optional[Dict] = None, insight_id: Optional[str] = None)`:
         *   Executes an `EmbedderKeywordExtraction(...)` Pixel command.
     *   `get_model_engine_id() -> str`: Returns the `self.engine_id`.
@@ -59,7 +63,7 @@ The `py/gaas_gpt_model.py` module provides classes for interacting with various 
         1.  Find the SMSS file using `get_model_smss_file()`.
         2.  Read the SMSS properties using `read_smss_file()`.
         3.  Construct and execute a Python command string (from `INIT_MODEL_ENGINE` property in SMSS, with placeholders like `${API_KEY}` substituted) to instantiate the model engine. The instantiated object is expected to be assigned to a variable named by the `VAR_NAME` property in the SMSS.
-*   **Key Methods**: Mostly delegates calls (`get_model_type`, `ask`, `embeddings`, `keyword_extraction`) to the underlying `self.local_model_engine` instance.
+*   **Key Methods**: Mostly delegates calls (`get_model_type`, `ask`, `embeddings`, `rerank`, `keyword_extraction`) to the underlying `self.local_model_engine` instance.
 *   **Static Helper Methods**:
     *   `get_model_smss_file()`: Locates an engine's SMSS file in a SEMOSS model directory.
     *   `read_smss_file()`: Parses an SMSS file into a dictionary.
@@ -72,9 +76,9 @@ The `py/gaas_gpt_model.py` module provides classes for interacting with various 
 *   **Initialization `__init__(self, model_engine_class: Optional[str] = "TOMCAT", **kwargs)`**:
     *   `model_engine_class` (str, default: "TOMCAT"): Determines the type of engine to create. Can be "TOMCAT" or "LOCAL". "HF_PIPELINE" is mentioned but not fully implemented in the constructor logic shown.
     *   `**kwargs`: Passed to the constructor of the chosen model engine class (e.g., `engine_id` for `TomcatModelEngine`).
-*   **Key Methods**: All methods (`get_model_type`, `ask`, `instruct`, `embeddings`, `keyword_extraction`, `do_call`, `get_model_engine_id`, `get_conversation_history`) are wrappers that delegate the call to the underlying `self.model_engine` instance.
+*   **Key Methods**: All methods (`get_model_type`, `ask`, `instruct`, `embeddings`, `rerank`, `keyword_extraction`, `do_call`, `get_model_engine_id`, `get_conversation_history`) are wrappers that delegate the call to the underlying `self.model_engine` instance.
 *   **Langchain Integration**:
-    *   `to_langchain_embedder()`: Wraps the `ModelEngine` to make its `embeddings` method compatible with Langchain's `Embeddings` interface.
+    *   `to_langchain_embedder()`: Wraps the `ModelEngine` to make its `embeddings` method compatible with Langchain's `Embeddings` interface. Documents and queries are embedded for their purpose, for the models that tell them apart.
     *   `to_langchain_chat_model()`: Wraps the `ModelEngine` to make its `ask` and `get_conversation_history` methods compatible with Langchain's `BaseChatModel` interface. This includes converting message formats.
 
 ### Overall Relationship

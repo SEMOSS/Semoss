@@ -38,6 +38,7 @@ import java.util.Set;
 
 import prerna.algorithm.api.SemossDataType;
 import prerna.ds.util.flatfile.CsvFileIterator;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.EmbeddedModelEngine;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
@@ -125,7 +126,8 @@ public class VectorDatabaseCSVTable {
     		}
     	}
     	
-		EmbeddingsModelEngineResponse output = modelEngine.embeddings(stringsToEmbed, insight, null);
+		EmbeddingsModelEngineResponse output = modelEngine.embeddings(stringsToEmbed, insight,
+				EmbeddingPurposeEnum.DOCUMENT.toParameters());
     	
 		List<List<Double>> vectors = output.getResponse();
 		for (int i = 0; i < this.rows.size(); i++) {
