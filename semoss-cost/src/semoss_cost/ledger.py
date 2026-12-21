@@ -327,6 +327,21 @@ class Ledger:
             ]
             return rows, datetime.fromisoformat(sync["latest"])
 
+    def count_semoss_usage(
+        self, source_id: str, window: SyncWindow, identity: SemossIdentity | None = None
+    ) -> int:
+        """How many stored SEMOSS rows a read of this window loads (0 before any sync)."""
+        query = (
+            "SELECT COUNT(*) AS n FROM semoss_usage WHERE source_id=? "
+            "AND usage_date>=? AND usage_date<?"
+        )
+        params = [source_id, window.start.isoformat(), window.end.isoformat()]
+        if identity is not None:
+            query += " AND user_id=? AND user_type=?"
+            params.extend([identity.user_id, identity.login_type])
+        with self._db() as db:
+            return int(db.execute(query, params).fetchone()["n"])
+
     def source_timezone(self, source_id: str) -> str:
         with self._db() as db:
             row = db.execute(

@@ -3,6 +3,7 @@ import logging
 import os
 import secrets
 import threading
+import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
@@ -61,6 +62,7 @@ from semoss_cost.bedrock_calls import (
 from semoss_cost.bedrock_reconcile import reconcile
 from semoss_cost.budgets import BudgetAlert, Driver, evaluate_budgets
 from semoss_cost.costing import (
+    Budget,
     ControlSettings,
     CostAccumulator,
     CostedEvent,
@@ -79,6 +81,14 @@ from semoss_cost.platform_access import ApplicationGrant, MemberPage
 from semoss_cost.platform_client import PlatformClient, PlatformPrincipal, PlatformSettings
 from semoss_cost.platform_sessions import Session, Sessions
 from semoss_cost.query_usage import QueryConnector
+from semoss_cost.read_budget import (
+    BUDGET_EVENT_BYTES,
+    EVENT_LIST_BYTES,
+    NATIVE_ROW_BYTES,
+    ReadBudget,
+    ReadBudgetBusy,
+    read_pool_bytes,
+)
 from semoss_cost.reports import (
     GROUP_LABELS,
     METRIC_LABELS,
@@ -170,6 +180,7 @@ def autosync_days_from_env() -> int:
 
 MAX_HEAVY_READS = 64
 HEAVY_READ_WAIT_SECONDS = 10.0
+BACKGROUND_WAIT_SECONDS = 120.0
 
 
 def heavy_reads_from_env() -> int:
@@ -187,6 +198,7 @@ def create_platform_app(
     *,
     autosync_days: int | None = None,
     max_heavy_reads: int | None = None,
+    read_memory_mb: int | None = None,
     spawn: Callable[[Callable[[], None]], None] = start_thread,
     enabled: bool | None = None,
     database_path: Path | None = None,
@@ -245,20 +257,46 @@ def create_platform_app(
     if not 1 <= heavy_limit <= MAX_HEAVY_READS:
         raise ValueError(f"max_heavy_reads must be 1-{MAX_HEAVY_READS}")
     heavy_slots = threading.BoundedSemaphore(heavy_limit)
+    read_pool = ReadBudget(read_pool_bytes(read_memory_mb))
 
     @contextmanager
-    def heavy_read() -> Iterator[None]:
-        """Cap how many large reads run at once; each can briefly hold a lot of memory."""
-        if not heavy_slots.acquire(timeout=HEAVY_READ_WAIT_SECONDS):
-            raise HTTPException(
-                status_code=503,
-                detail="Too many large reports are running; try again in a few seconds",
-                headers={"Retry-After": "5"},
-            )
+    def heavy_read(estimate: int = 0, wait: float | None = None) -> Iterator[None]:
+        """Cap large reads two ways: how many run at once, and how much memory they may
+        reserve between them (`estimate` bytes, from a quick row count).
+
+        A request that cannot get a slot and its memory within `wait` seconds is turned
+        away with a retry-later answer rather than risking the whole service."""
+        seconds = HEAVY_READ_WAIT_SECONDS if wait is None else wait
+        deadline = time.monotonic() + seconds
+        turned_away = HTTPException(
+            status_code=503,
+            detail="Too many large reports are running; try again in a few seconds",
+            headers={"Retry-After": "5"},
+        )
+        if not heavy_slots.acquire(timeout=seconds):
+            raise turned_away
+        reserved = 0
+        try:
+            if estimate > 0:
+                reserved = read_pool.acquire(estimate, max(0.0, deadline - time.monotonic()))
+        except ReadBudgetBusy:
+            heavy_slots.release()
+            raise turned_away from None
         try:
             yield
         finally:
+            read_pool.release(reserved)
             heavy_slots.release()
+
+    def events_bytes(window: SyncWindow, per_event: int, scope: Scope | None = None) -> int:
+        return ledger.count_cost_events(SOURCE, window, scope) * per_event
+
+    def native_bytes(window: SyncWindow, identity: SemossIdentity | None) -> int:
+        return ledger.count_semoss_usage(SOURCE, window, identity) * NATIVE_ROW_BYTES
+
+    def budgets_bytes(budgets: Iterable[Budget]) -> int:
+        """Budgets are read one after another, so the biggest one sets the need."""
+        return max((events_bytes(item.window, BUDGET_EVENT_BYTES) for item in budgets), default=0)
 
     sessions = Sessions(now)
     parent_lifespan = app.router.lifespan_context
@@ -701,10 +739,18 @@ def create_platform_app(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> dict[str, object]:
-        with heavy_read():
-            permission = scope_for(access, scope)
+        permission = scope_for(access, scope)
+        controls = ledger.controls()
+        applicable = [
+            item
+            for item in controls.definition.budgets
+            if permission is None or item.scope == permission
+        ]
+        needed = max(
+            events_bytes(body.window, EVENT_LIST_BYTES, permission), budgets_bytes(applicable)
+        )
+        with heavy_read(needed):
             syncs = ledger.sync_status(SOURCE)
-            controls = ledger.controls()
             hidden = [0]
             overview = (
                 build_overview(
@@ -719,9 +765,7 @@ def create_platform_app(
                 else None
             )
             summaries = []
-            for budget in controls.definition.budgets:
-                if permission is not None and budget.scope != permission:
-                    continue
+            for budget in applicable:
                 rows = ledger.cost_events(SOURCE, budget.window)
                 shares = allocate(
                     controls,
@@ -772,16 +816,16 @@ def create_platform_app(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> ModelComparison:
-        with heavy_read():
+        permission = scope_for(access, scope)
+        identity = access.principal.identity if permission is not None else None
+        needed = events_bytes(body.window, EVENT_LIST_BYTES, permission) + native_bytes(
+            body.window, identity
+        )
+        with heavy_read(needed):
             query = body.model_copy(update={"kind": "model", "issue": None})
             rows = authorized_rows(query, access, scope)
-            permission = scope_for(access, scope)
             try:
-                native, _ = ledger.read_semoss_usage(
-                    SOURCE,
-                    body.window,
-                    access.principal.identity if permission is not None else None,
-                )
+                native, _ = ledger.read_semoss_usage(SOURCE, body.window, identity)
             except MissingEntity:
                 native = []
             allowed = allowed_applications(access)
@@ -917,7 +961,7 @@ def create_platform_app(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> dict[str, object]:
-        with heavy_read():
+        with heavy_read(events_bytes(window, EVENT_LIST_BYTES)):
             permission = scope_for(access, scope)
             controls = ledger.controls()
             events = [row.event for row in ledger.cost_events(SOURCE, window)]
@@ -1044,7 +1088,12 @@ def create_platform_app(
 
         def job() -> None:
             try:
-                notify(evaluate_all())
+                # Nobody is waiting on this, so it may queue behind people's own reports.
+                with heavy_read(
+                    budgets_bytes(ledger.controls().definition.budgets), BACKGROUND_WAIT_SECONDS
+                ):
+                    alerts = evaluate_all()
+                notify(alerts)
             except Exception as exc:
                 logger.warning("Budget check after sync stopped (%s)", type(exc).__name__)
 
@@ -1052,7 +1101,7 @@ def create_platform_app(
 
     @app.post("/platform/budgets/evaluate")
     def budgets(access: Annotated[Access, Depends(administrator)]) -> list[BudgetAlert]:
-        with heavy_read():
+        with heavy_read(budgets_bytes(ledger.controls().definition.budgets)):
             alerts = evaluate_all()
         # Sending can take as long as a slow receiver allows, so it happens after this
         # answer is on its way; the Alert delivery panel shows the outcome.
@@ -1117,11 +1166,10 @@ def create_platform_app(
         body: WorkloadPlan,
         access: Annotated[Access, Depends(administrator)],
     ) -> dict[str, object]:
-        with heavy_read():
-            today = local_day(now(), day_zone)
-            history = ledger.cost_events(
-                SOURCE, SyncWindow(start=today - timedelta(days=31), end=today)
-            )
+        today = local_day(now(), day_zone)
+        recent = SyncWindow(start=today - timedelta(days=31), end=today)
+        with heavy_read(events_bytes(recent, EVENT_LIST_BYTES)):
+            history = ledger.cost_events(SOURCE, recent)
             return {
                 "projection": project_workload(ledger.controls(), body).model_dump(mode="json"),
                 "backtest": backtest(history, "usage_estimate", day_zone).model_dump(mode="json"),
@@ -1377,7 +1425,9 @@ def create_platform_app(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> CustomReport:
-        with heavy_read():
+        permission = scope_for(access, scope)
+        identity = access.principal.identity if permission is not None else None
+        with heavy_read(native_bytes(definition.window, identity)):
             rows, synced_at = model_rows(access, definition, scope)
             result = build_report(definition, rows, zone=day_zone)
             result.last_sync_at = synced_at
