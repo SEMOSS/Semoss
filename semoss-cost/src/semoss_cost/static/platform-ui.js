@@ -1,11 +1,32 @@
 import { byId, fetchJSON, money } from "./shared.js";
 
 export const ms = value => value === null || value === undefined ? "Unavailable" : String(Math.round(Number(value) * 100) / 100);
+// Reports count calendar days in the SEMOSS timezone; the server says which one at sign-in.
+let reportZone = "UTC";
+export const setReportZone = value => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    reportZone = value || "UTC";
+  } catch { reportZone = "UTC"; }
+  document.body.dataset.zone = reportZone;
+};
+export const zoneName = () => reportZone;
 export const when = value => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? String(value)
-    : `${new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(date)} UTC`;
+    : `${new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: reportZone }).format(date)} ${reportZone}`;
 };
+// Today, and the usual date ranges, as calendar days in the report timezone ("YYYY-MM-DD").
+export function defaultDays() {
+  const [year, month, day] = new Intl.DateTimeFormat("en-CA", {
+    timeZone: reportZone, year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date()).split("-").map(Number);
+  const iso = (y, m, d) => new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10);
+  return {
+    today: iso(year, month, day), monthStart: iso(year, month, 1),
+    tomorrow: iso(year, month, day + 1), nextMonth: iso(year, month + 1, 1),
+  };
+}
 export const amount = value => value === null || value === undefined ? "Unavailable" : money(value, 6);
 // Show a SEMOSS name when one is known, keeping the raw ID as hover text.
 export function named(names, id, none = "Unassigned (not inferred)") {
@@ -140,7 +161,7 @@ export function renderUsage(result, explain, showUser = false) {
     result.groups.map(row => [groupLabel(row), row.totals.events, amount(row.totals.recorded_usd),
       amount(row.totals.estimated_usd), ms(row.totals.query_ms),
       row.totals.failures, row.totals.unpriced_events]));
-  table("events", ["Time (UTC)", ...(showUser ? ["User / login type"] : []),
+  table("events", [`Time (${reportZone})`, ...(showUser ? ["User / login type"] : []),
     "Application", "Type / resource", "Input tokens", "Output tokens", "Elapsed ms",
     "Status", "Cost basis", "Known USD", "Trace"], result.events.map(row => {
     const event = row.event;
@@ -188,7 +209,7 @@ export function paceText(budget) {
     const early = budget.days_early >= 1
       ? `${budget.days_early} day${budget.days_early === 1 ? "" : "s"} before the window ends`
       : "on the last day of the window";
-    return `At this pace the budget runs out on ${budget.runs_out_on} (UTC), ${early}.`;
+    return `At this pace the budget runs out on ${budget.runs_out_on} (${reportZone}), ${early}.`;
   }
   if (budget.pace === "on_pace") return `On pace to finish at about ${amount(budget.projected_usd)} of ${amount(budget.limit_usd)}.`;
   return "Pace is not available yet: it needs at least a day of fully priced usage.";

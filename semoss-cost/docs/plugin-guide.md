@@ -125,7 +125,7 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_PLATFORM_URL` | Required when enabled | SEMOSS Monolith base URL, including its context path. |
 | `SEMOSS_COST_PUBLIC_URL` | `http://127.0.0.1:8767` | Exact browser origin used for host, origin, and cookie checks. No path, query, credentials, or fragment. |
 | `SEMOSS_COST_PLATFORM_CA` | Optional | Trusted CA file for the upstream SEMOSS TLS connection; otherwise normal certificate trust is used. |
-| `SEMOSS_COST_PLATFORM_TIMEZONE` | `UTC` | IANA timezone of source timestamps. Match the SEMOSS source, not a viewer's preferred display timezone. |
+| `SEMOSS_COST_PLATFORM_TIMEZONE` | `UTC` | IANA timezone of source timestamps. Match the SEMOSS source, not a viewer's preferred display timezone. Every report counts calendar days in this timezone (sync windows, report dates, day groups, budget windows, run-out dates). The ledger is bound to it: changing it later needs a new ledger. |
 | `SEMOSS_COST_PLATFORM_COOKIE_NAME` | `monolith` | Upstream SEMOSS session-cookie name; change only when the instance uses another name. A wrong name makes a sync fail with a 502 that names this setting. |
 | `SEMOSS_COST_DB` | `data/platform.db` | Persistent SQLite ledger path, relative to the process working directory unless absolute. The file is created readable by its owner only (mode 0600); an older, more open file is tightened at startup. |
 | `SEMOSS_COST_AWS_ENABLED` | Default `false` | Turns on AWS usage estimates (see the AWS section). Needs the `aws` extra. |
@@ -665,7 +665,7 @@ SQLite ledger: operation + saved pricing snapshot
 
 The plugin connects to the configured SEMOSS instance, not directly to AWS,
 Azure, or GCP. Administrators explicitly sync model or query metadata for a
-UTC date window of at most 31 days. Start dates are inclusive and end dates exclusive.
+date window of at most 31 calendar days in the SEMOSS timezone. Start dates are inclusive and end dates exclusive.
 Current-day imports require opt-in and remain provisional.
 
 - **Models:** logged responses, model IDs, native identity, timestamps, token
@@ -802,7 +802,7 @@ than a successful empty or zero-cost result.
 2. In **Integrations**, configure **Managed pricing** for relevant resource/model
    IDs, with a meaningful assumption or price-source note. Configure
    non-overlapping infrastructure pools in **Cost Explorer** if needed.
-3. In **Integrations**, choose a completed UTC date window and use **Sync model
+3. In **Integrations**, choose a completed date window (days in the SEMOSS timezone) and use **Sync model
    metadata** and/or **Sync query metadata**. For an initial closed-period import,
    set the exclusive end date no later than today and uncheck **Allow today's
    provisional metadata**.

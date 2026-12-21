@@ -1,4 +1,4 @@
-from datetime import UTC, date, timedelta
+from datetime import UTC, date, timedelta, tzinfo
 from decimal import Decimal, localcontext
 from typing import Annotated, Literal, Self
 
@@ -6,6 +6,7 @@ from pydantic import BeforeValidator, Field, model_validator
 
 from semoss_cost.allocation import prorate_monthly
 from semoss_cost.costing import MICRO, Basis, CostedEvent, Kind, StoredControls
+from semoss_cost.days import local_day
 from semoss_cost.forecasting import ForecastUnavailable
 from semoss_cost.models import Identifier, Model, require_decimal_string
 from semoss_cost.semoss_usage import SourceID
@@ -135,11 +136,11 @@ class Backtest(Model):
     )
 
 
-def backtest(events: list[CostedEvent], basis: Basis) -> Backtest:
+def backtest(events: list[CostedEvent], basis: Basis, zone: tzinfo = UTC) -> Backtest:
     relevant = [row for row in events if row.valuation.basis in (basis, "unavailable")]
     daily: dict[date, Decimal] = {}
     for row in relevant:
-        day = row.event.occurred_at.astimezone(UTC).date()
+        day = local_day(row.event.occurred_at, zone)
         if row.valuation.amount_usd is None:
             return Backtest(status="incomplete_history")
         daily[day] = daily.get(day, Decimal(0)) + row.valuation.amount_usd

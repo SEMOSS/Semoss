@@ -1,5 +1,5 @@
 import { byId } from "./shared.js";
-import { amount, applicationOptions, callPlatform, cards, option, readWindow, renderAlerts, renderUsage, table, when, withFeedback } from "./platform-ui.js";
+import { amount, applicationOptions, callPlatform, cards, defaultDays, option, readWindow, renderAlerts, renderUsage, setReportZone, table, when, withFeedback } from "./platform-ui.js";
 import { mountWorkspace, usageQuery } from "./platform-workspace.js";
 
 let principal = null;
@@ -384,6 +384,13 @@ async function enter(session) {
   if (!session.is_admin) { location.replace("/my-costs"); return; }
   principal = session;
   csrf = session.csrf;
+  setReportZone(session.timezone);
+  const days = defaultDays();
+  byId("start").value = days.monthStart;
+  byId("end").value = days.tomorrow;
+  byId("budget-start").value = days.monthStart;
+  byId("budget-end").value = days.nextMonth;
+  byId("forecast-start").value = days.today;
   byId("identity").textContent = `${session.identity.user_id} / ${session.identity.login_type} - ${
     session.is_admin ? "SEMOSS administrator" : "personal usage only"}`;
   byId("budget-subject").value = session.identity.user_id;
@@ -470,7 +477,7 @@ for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener(
   if (byId("aws").dataset.off === "false") await loadAws(true);
   const read = result.log_rows === undefined ? "" : ` (${result.log_rows} log rows read)`;
   const dst = result.dst_adjusted
-    ? ` ${result.dst_adjusted} log time${result.dst_adjusted === 1 ? "" : "s"} fell in a daylight-saving change and ${
+    ? ` ${result.dst_adjusted} log row${result.dst_adjusted === 1 ? "" : "s"} (a call has an input and a response row) fell in a daylight-saving change and ${
       result.dst_adjusted === 1 ? "was" : "were"} read as the earlier time.` : "";
   byId("status").textContent = `${kind}: ${result.inserted} events inserted, ${result.updated} corrected, ${
     result.unchanged} unchanged${read}.${dst} Current-day data and source completeness remain provisional.`;
@@ -606,14 +613,6 @@ byId("save-settings").addEventListener("click", () => act(async () => {
   await saveControls(JSON.parse(byId("settings-json").value));
 }));
 
-const today = new Date();
-const iso = date => date.toISOString().slice(0, 10);
-const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
-byId("start").value = iso(monthStart);
-byId("end").value = iso(new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1)));
-byId("budget-start").value = iso(monthStart);
-byId("budget-end").value = iso(new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1)));
-byId("forecast-start").value = iso(today);
 accessControls();
 act(async () => {
   await enter(await api("session"));

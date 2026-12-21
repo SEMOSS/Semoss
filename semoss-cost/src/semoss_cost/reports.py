@@ -1,9 +1,10 @@
-from datetime import UTC
+from datetime import UTC, tzinfo
 from decimal import Decimal
 from typing import Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from semoss_cost.days import local_day
 from semoss_cost.models import Identifier, Model, Text
 from semoss_cost.semoss_usage import (
     NativeTotals,
@@ -130,11 +131,12 @@ def build_report(
     rows: list[NativeUsageRow],
     *,
     synthetic: bool = False,
+    zone: tzinfo = UTC,
 ) -> CustomReport:
     included = [
         row
         for row in rows
-        if definition.window.start <= row.occurred_at.astimezone(UTC).date() < definition.window.end
+        if definition.window.start <= local_day(row.occurred_at, zone) < definition.window.end
         and (not definition.application_ids or row.application_id in definition.application_ids)
         and (not definition.model_ids or row.model_id in definition.model_ids)
         and (
@@ -151,7 +153,7 @@ def build_report(
             if definition.group_by == "model"
             else (row.user_id, row.user_type)
             if definition.group_by == "user"
-            else (row.occurred_at.astimezone(UTC).date().isoformat(),)
+            else (local_day(row.occurred_at, zone).isoformat(),)
         )
         grouped.setdefault(key, []).append(row)
     groups = [

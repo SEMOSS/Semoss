@@ -184,7 +184,7 @@ function render(result) {
   appendRow(foot, ["All matching groups", ...columns.map(key => display(key, result.totals[key]))]);
   table.append(foot);
   byId("result-title").textContent = result.definition.name;
-  byId("result-summary").textContent = `${result.matched_rows} message rows / ${result.groups.length} of ${result.total_groups} groups shown / UTC window`;
+  byId("result-summary").textContent = `${result.matched_rows} message rows / ${result.groups.length} of ${result.total_groups} groups shown / ${document.body.dataset.zone || "UTC"} window`;
   const coverage = result.coverage;
   byId("coverage").textContent = `${coverage.unpriced_response_rows} unpriced responses / ${coverage.unattributed_rows} rows without full identity / completeness unknown. Missing token counts: input ${coverage.missing_input_token_rows}, output ${coverage.missing_output_token_rows}, cache read ${coverage.missing_cache_read_input_rows}, cache write ${coverage.missing_cache_creation_input_rows}, thinking ${coverage.missing_thinking_output_rows}.`;
   byId("status").textContent = "Report updated. Totals cover all matching groups, not only the displayed rows.";

@@ -1,12 +1,16 @@
 import contextlib
+import json
 import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
+from semoss_cost.days import local_day
 from semoss_cost.models import (
     BillingBatch,
     BillingRecord,
@@ -144,8 +148,49 @@ class Ledger:
                     owner TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
                     definition TEXT NOT NULL, PRIMARY KEY (owner, id)
                 );
+                CREATE TABLE IF NOT EXISTS ledger_meta (
+                    key TEXT PRIMARY KEY, value TEXT NOT NULL
+                );
                 """
             )
+        self._localize_days()
+
+    # Stored day for each usage table: where the moment sits in the payload JSON.
+    DAY_TABLES = (("semoss_usage", ("occurred_at",)), ("cost_events", ("event", "occurred_at")))
+
+    def _localize_days(self) -> None:
+        """One time: days were stored as UTC dates; reports now use the SEMOSS timezone.
+
+        Rewrites the stored day of each row to the day in its source's bound timezone. A
+        ledger whose SEMOSS timezone is UTC is unchanged. Runs once per table (a marker)."""
+        with self._db() as db:
+            for table, path in self.DAY_TABLES:
+                marker = f"day_basis:{table}"
+                if (
+                    db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                    ).fetchone()
+                    is None
+                    or db.execute("SELECT 1 FROM ledger_meta WHERE key=?", (marker,)).fetchone()
+                ):
+                    continue
+                for source in db.execute(
+                    "SELECT id, timezone FROM semoss_sources WHERE timezone<>'UTC'"
+                ).fetchall():
+                    zone = ZoneInfo(source["timezone"])
+                    changes = []
+                    for row in db.execute(
+                        f"SELECT rowid AS id, usage_date, payload FROM {table} WHERE source_id=?",
+                        (source["id"],),
+                    ):
+                        moment: Any = json.loads(row["payload"])
+                        for part in path:
+                            moment = moment[part]
+                        day = local_day(datetime.fromisoformat(moment), zone).isoformat()
+                        if day != row["usage_date"]:
+                            changes.append((day, row["id"]))
+                    db.executemany(f"UPDATE {table} SET usage_date=? WHERE rowid=?", changes)
+                db.execute("INSERT INTO ledger_meta VALUES (?, 'local')", (marker,))
 
     @staticmethod
     def _check_semoss_binding(
@@ -235,7 +280,7 @@ class Ledger:
                     (
                         source_id,
                         row.key,
-                        row.occurred_at.astimezone(UTC).date().isoformat(),
+                        local_day(row.occurred_at, ZoneInfo(timezone)).isoformat(),
                         row.user_id,
                         row.user_type,
                         row.model_dump_json(),
@@ -282,11 +327,19 @@ class Ledger:
             ]
             return rows, datetime.fromisoformat(sync["latest"])
 
+    def source_timezone(self, source_id: str) -> str:
+        with self._db() as db:
+            row = db.execute(
+                "SELECT timezone FROM semoss_sources WHERE id=?", (source_id,)
+            ).fetchone()
+        return "UTC" if row is None else str(row["timezone"])
+
     def semoss_report(
         self, source_id: str, window: SyncWindow, identity: SemossIdentity | None = None
     ) -> NativeUsageReport:
         rows, synced_at = self.read_semoss_usage(source_id, window, identity)
         report = summarize_native_usage(source_id, window, rows)
+        report.timezone = self.source_timezone(source_id)
         report.last_sync_at = synced_at
         return report
 

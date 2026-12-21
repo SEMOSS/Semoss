@@ -88,7 +88,8 @@ class NativeUsageReport(Model):
     source_id: str
     start: date
     end: date
-    timezone: Literal["UTC"] = "UTC"
+    # The SEMOSS timezone whose calendar days start and end the window.
+    timezone: str = "UTC"
     synthetic: Literal[False] = False
     cost_basis: Literal["semoss_recorded_model_cost"] = "semoss_recorded_model_cost"
     totals: NativeTotals

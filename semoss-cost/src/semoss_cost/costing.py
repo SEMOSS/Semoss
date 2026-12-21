@@ -1,11 +1,12 @@
 import hashlib
 from collections.abc import Iterable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, tzinfo
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BeforeValidator, Field, PlainSerializer, model_validator
 
+from semoss_cost.days import local_day
 from semoss_cost.models import Identifier, Model, Money, Text, require_decimal_string
 from semoss_cost.semoss_usage import Count, NativeUsageRow, SourceID, SyncWindow
 from semoss_cost.usage import Rate
@@ -416,8 +417,8 @@ def model_events(rows: list[NativeUsageRow]) -> list[CostEvent]:
     return results
 
 
-def event_in_window(event: CostEvent, window: SyncWindow) -> bool:
-    return window.start <= event.occurred_at.astimezone(UTC).date() < window.end
+def event_in_window(event: CostEvent, window: SyncWindow, zone: tzinfo = UTC) -> bool:
+    return window.start <= local_day(event.occurred_at, zone) < window.end
 
 
 def stable_id(*parts: str) -> str:
