@@ -12,16 +12,25 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 SameSite = Literal["strict", "lax", "none"]
-EMBED_PREFIX = "/embed/"
-LOOPBACK = {"127.0.0.1", "[::1]"}
+# The only pages that may be framed. An exact list, so an unknown path under /embed/
+# (a 404, a traversal attempt) is never given a framing policy.
+EMBED_PAGES = frozenset({"/embed/applications"})
+# Chrome does not accept an IPv6 literal in frame-ancestors, so [::1] could never work.
+LOOPBACK = {"127.0.0.1"}
 MAX_ANCESTORS = 8
 
 
 def checked_origin(value: str) -> str:
-    """An HTTPS origin, or HTTP to a literal loopback address, with nothing after the port."""
+    """An HTTPS origin, or HTTP to 127.0.0.1, with nothing after the port."""
     parts = urlsplit(value)
     host = f"[{parts.hostname}]" if parts.hostname and ":" in parts.hostname else parts.hostname
     loopback_http = parts.scheme == "http" and host in LOOPBACK
+    if parts.scheme == "http" and host in {"localhost", "[::1]"}:
+        raise ValueError(
+            "SEMOSS_COST_FRAME_ANCESTORS: for local use open SEMOSS and the add-on as "
+            "http://127.0.0.1:<port>. localhost counts as a different site from 127.0.0.1, "
+            "so the sign-in cookie would not reach the frame, and browsers ignore [::1] here"
+        )
     if (
         (parts.scheme != "https" and not loopback_http)
         or not parts.hostname
@@ -33,7 +42,7 @@ def checked_origin(value: str) -> str:
     ):
         raise ValueError(
             "SEMOSS_COST_FRAME_ANCESTORS entries must be HTTPS origins "
-            "(or loopback HTTP), with no path, query or fragment"
+            "(or http://127.0.0.1), with no path, query or fragment"
         )
     return f"{parts.scheme}://{parts.netloc}"
 
@@ -59,8 +68,8 @@ def cookie_samesite(public_url: str, raw: str | None = None) -> SameSite:
 
 
 def content_security_policy(path: str, ancestors: tuple[str, ...]) -> str:
-    """The page policy; only /embed/ pages may be framed, and only by the named origins."""
-    framing = " ".join(ancestors) if ancestors and path.startswith(EMBED_PREFIX) else "'none'"
+    """The page policy; only the embed pages may be framed, and only by the named origins."""
+    framing = " ".join(ancestors) if ancestors and path in EMBED_PAGES else "'none'"
     return (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
         f"img-src 'self' data:; connect-src 'self'; frame-ancestors {framing}; "

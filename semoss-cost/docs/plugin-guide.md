@@ -150,7 +150,7 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_MAX_HEAVY_READS` | Default `4`, range `1`-`64` | How many large reads (usage, workspace, model comparison, custom reports, allocations, budget evaluation, forecast) may run at once. A request that cannot get a slot within 10 seconds gets `503` with `Retry-After`. See *Sizing memory* below. |
 | `SEMOSS_COST_READ_MEMORY_MB` | Range `32`-`65536`; default 30% of the container's memory limit, or `384` when no limit is visible | The memory the in-memory reads may reserve between them. See *Sizing memory* below. |
 | `SEMOSS_COST_MALLOC_ARENAS` | Default `2`, range `0`-`64` | On Linux with glibc, caps the number of malloc arenas at startup and returns freed memory to the system shortly after each large read. `0` leaves the allocator alone. Ignored where glibc is not in use. An explicit `MALLOC_ARENA_MAX` in the environment is respected instead of this cap. See *Sizing memory* below. |
-| `SEMOSS_COST_FRAME_ANCESTORS` | Default empty (no page may be framed). Up to 8 origins, comma or space separated; each an `https://` origin or `http://127.0.0.1` / `http://[::1]` with no path | The sites allowed to show the **embedded usage-by-application page** (`/embed/applications`) in a frame, for example the SEMOSS address. Only that page can be framed; every other page keeps `frame-ancestors 'none'`. A malformed value stops startup with a message naming this setting. See *Show usage by application inside SEMOSS*. |
+| `SEMOSS_COST_FRAME_ANCESTORS` | Default empty (no page may be framed). Up to 8 origins, comma or space separated; each an `https://` origin or `http://127.0.0.1` with no path (`localhost` and `[::1]` are refused, see below) | The sites allowed to show the **embedded usage-by-application page** (`/embed/applications`) in a frame, for example the SEMOSS address. Only that page can be framed; every other page keeps `frame-ancestors 'none'`. A malformed value stops startup with a message naming this setting. See *Show usage by application inside SEMOSS*. |
 | `SEMOSS_COST_COOKIE_SAMESITE` | `strict` (default), `lax` or `none` | The `SameSite` attribute of the sign-in cookie. Keep `strict` when the add-on and SEMOSS share a site. `none` is for a frame on a different site, needs an `https://` `SEMOSS_COST_PUBLIC_URL`, and is blocked by browsers that refuse third-party cookies. |
 
 ### Sizing memory
@@ -740,6 +740,11 @@ username and password inside the frame. Nothing is shared with the SEMOSS page.
 
 For a local trial, serve both on `127.0.0.1` (ports are ignored when deciding whether
 two addresses are one site) and set `SEMOSS_COST_FRAME_ANCESTORS=http://127.0.0.1:<SEMOSS port>`.
+
+Open SEMOSS as `http://127.0.0.1:<port>`, not `http://localhost:<port>`. Browsers treat
+`localhost` and `127.0.0.1` as different sites, so the sign-in cookie would not reach the
+frame, and the add-on refuses `localhost` for that reason. It also refuses `[::1]`, which
+browsers ignore in a framing policy.
 
 ### The endpoint behind it
 

@@ -443,3 +443,5 @@ summary { cursor: pointer; font-weight: 700; }
 .embed-page .link-button:hover { background: transparent; text-decoration: underline; }
 .embed-page td { vertical-align: middle; }
 .embed-page td table { margin: 4px 0 4px 14px; width: calc(100% - 14px); }
+.embed-page .cost-cards { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.embed-page .cost-card strong { overflow-wrap: normal; white-space: nowrap; }

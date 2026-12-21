@@ -30,10 +30,8 @@ def test_only_https_or_loopback_origins_may_frame_the_page() -> None:
     assert checked_origin("https://semoss.example.com/") == SEMOSS_UI
     assert checked_origin("https://semoss.example.com:8443") == "https://semoss.example.com:8443"
     assert checked_origin("http://127.0.0.1:5173") == "http://127.0.0.1:5173"
-    assert checked_origin("http://[::1]:5173") == "http://[::1]:5173"
     for bad in (
         "http://semoss.example.com",
-        "http://localhost:5173",
         "https://user:pw@semoss.example.com",
         "https://semoss.example.com/app",
         "https://semoss.example.com?x=1",
@@ -44,6 +42,14 @@ def test_only_https_or_loopback_origins_may_frame_the_page() -> None:
     ):
         with pytest.raises(ValueError, match="SEMOSS_COST_FRAME_ANCESTORS"):
             checked_origin(bad)
+
+
+def test_localhost_and_ipv6_loopback_are_refused_with_the_reason() -> None:
+    with pytest.raises(ValueError, match="http://127.0.0.1:<port>.*different site"):
+        checked_origin("http://localhost:5173")
+    with pytest.raises(ValueError, match="browsers ignore"):
+        checked_origin("http://[::1]:5173")
+    assert checked_origin("https://localhost:5173") == "https://localhost:5173"
 
 
 def test_the_setting_lists_origins_without_repeats_and_has_a_limit(
@@ -82,6 +88,14 @@ def test_only_embed_pages_can_be_framed_and_only_by_named_origins() -> None:
     framed = content_security_policy("/embed/applications", (SEMOSS_UI, "https://b.example"))
     assert f"frame-ancestors {SEMOSS_UI} https://b.example;" in framed
     assert "script-src 'self'" in framed and "default-src 'self'" in framed
+    for unknown in (
+        "/embed/",
+        "/embed/other",
+        "/embed/../admin",
+        "/embed/%2e%2e/admin",
+        "/Embed/applications",
+    ):
+        assert "frame-ancestors 'none'" in content_security_policy(unknown, (SEMOSS_UI,))
 
 
 def build(path: Path, **more: Any) -> Any:
