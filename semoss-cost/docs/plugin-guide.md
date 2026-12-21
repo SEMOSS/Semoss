@@ -13,6 +13,7 @@ costs. It does **not** collect or reconcile cloud invoices.
 - [Enable the connected service](#enable-the-connected-service)
 - [Required permissions](#required-permissions)
 - [Add the native SEMOSS menu](#add-the-native-semoss-menu)
+- [Show usage by application inside SEMOSS](#show-usage-by-application-inside-semoss)
 - [How it works](#how-it-works)
 - [Navigate the cost workspace](#navigate-the-cost-workspace)
 - [Administrator and user workflows](#administrator-and-user-workflows)
@@ -149,6 +150,8 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_MAX_HEAVY_READS` | Default `4`, range `1`-`64` | How many large reads (usage, workspace, model comparison, custom reports, allocations, budget evaluation, forecast) may run at once. A request that cannot get a slot within 10 seconds gets `503` with `Retry-After`. See *Sizing memory* below. |
 | `SEMOSS_COST_READ_MEMORY_MB` | Range `32`-`65536`; default 30% of the container's memory limit, or `384` when no limit is visible | The memory the in-memory reads may reserve between them. See *Sizing memory* below. |
 | `SEMOSS_COST_MALLOC_ARENAS` | Default `2`, range `0`-`64` | On Linux with glibc, caps the number of malloc arenas at startup and returns freed memory to the system shortly after each large read. `0` leaves the allocator alone. Ignored where glibc is not in use. An explicit `MALLOC_ARENA_MAX` in the environment is respected instead of this cap. See *Sizing memory* below. |
+| `SEMOSS_COST_FRAME_ANCESTORS` | Default empty (no page may be framed). Up to 8 origins, comma or space separated; each an `https://` origin or `http://127.0.0.1` / `http://[::1]` with no path | The sites allowed to show the **embedded usage-by-application page** (`/embed/applications`) in a frame, for example the SEMOSS address. Only that page can be framed; every other page keeps `frame-ancestors 'none'`. A malformed value stops startup with a message naming this setting. See *Show usage by application inside SEMOSS*. |
+| `SEMOSS_COST_COOKIE_SAMESITE` | `strict` (default), `lax` or `none` | The `SameSite` attribute of the sign-in cookie. Keep `strict` when the add-on and SEMOSS share a site. `none` is for a frame on a different site, needs an `https://` `SEMOSS_COST_PUBLIC_URL`, and is blocked by browsers that refuse third-party cookies. |
 
 ### Sizing memory
 
@@ -683,6 +686,64 @@ rebuilding the frontend. The Compose recipe uses `--force-recreate` so its
 file-backed configuration mount is refreshed. Missing or invalid configuration
 hides the link and logs a browser error. A valid disabled configuration does not
 contact the cost service.
+
+## Show usage by application inside SEMOSS
+
+A system owner can see cost by application, with every application's users beneath it,
+in the **Cost** tab of SEMOSS **Settings > Enterprise Usage**. The tab frames this
+add-on's page `/embed/applications`; it does not read SEMOSS data itself. It needs a
+SEMOSS UI that has the Cost tab (SEMOSS UI `dev`, which adds it to the existing
+admin-only Enterprise Usage page).
+
+What the page shows, for the dates chosen (this month by default) and for model
+calls, database queries or both:
+
+- A row per application, largest first, with recorded and estimated cost in USD,
+  operations, unpriced operations, failures and the number of users.
+- Open a row to see each user of that application, their cost and their share of it.
+  Usage with no application shows as **[unassigned]**.
+- A system owner (a SEMOSS administrator) sees **all applications and all users**.
+  Anyone else who opens the page directly sees only their own usage, as on
+  *My costs*. The framed page cannot be reached from the Cost tab by non-administrators,
+  because Enterprise Usage is an administrator page.
+
+The page uses the add-on's own sign-in, so the first time it asks for a SEMOSS
+username and password inside the frame. Nothing is shared with the SEMOSS page.
+
+### Turn it on
+
+1. **Let SEMOSS frame the page.** Set `SEMOSS_COST_FRAME_ANCESTORS` on the add-on to the
+   exact address people use for SEMOSS, for example
+   `SEMOSS_COST_FRAME_ANCESTORS=https://semoss.example.com`, and restart it.
+2. **Point the SEMOSS UI at the add-on.** The Cost tab reads `cost-plugin.json` beside the
+   built client's `index.html`, the same file and format as the sidebar menu above:
+
+   ```json
+   { "enabled": true, "url": "https://costs.example.com" }
+   ```
+
+   `local/configure_navigation.py` writes it. It is read when the page opens, so
+   changing it does not need a rebuild. With `"enabled": false`, or no file, the tab
+   says Cost is not turned on and frames nothing.
+3. **Keep both on one site.** The sign-in cookie is `SameSite=Strict`. A frame works
+   with it when SEMOSS and the add-on share a registrable domain
+   (`semoss.example.com` and `costs.example.com`), and that is the recommended layout.
+   For different sites, set `SEMOSS_COST_COOKIE_SAMESITE=none` with an HTTPS add-on
+   address; browsers that block third-party cookies will still not keep the sign-in,
+   and the page then offers the link to open it in its own tab instead.
+
+For a local trial, serve both on `127.0.0.1` (ports are ignored when deciding whether
+two addresses are one site) and set `SEMOSS_COST_FRAME_ANCESTORS=http://127.0.0.1:<SEMOSS port>`.
+
+### The endpoint behind it
+
+`POST /platform/usage/applications?scope=shared|personal` returns the same figures as
+JSON for your own tooling. The body takes `window`, `kind` (`model`, `database` or
+`all`), `limit` (applications, up to 500) and `users_per_application` (up to 500).
+`scope=shared` needs a SEMOSS administrator and otherwise returns `403`. It uses the
+large-read limits above, answers `409` until a sync has run, and answers `422` when
+one report would hold more than 100,000 application and user combinations; choose a
+shorter range.
 
 ## How it works
 

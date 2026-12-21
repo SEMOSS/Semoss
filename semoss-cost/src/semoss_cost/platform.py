@@ -4,9 +4,9 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Generator, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -66,6 +66,7 @@ from semoss_cost.costing import (
     ControlSettings,
     CostAccumulator,
     CostedEvent,
+    CostSummary,
     Kind,
     Scope,
     StoredControls,
@@ -73,6 +74,12 @@ from semoss_cost.costing import (
     utc_now,
 )
 from semoss_cost.days import local_day
+from semoss_cost.embedding import (
+    SameSite,
+    content_security_policy,
+    cookie_samesite,
+    frame_ancestors,
+)
 from semoss_cost.ledger import ImportConflict, MissingEntity
 from semoss_cost.malloc_tuning import arenas_from_env, checked_arenas, tune_malloc
 from semoss_cost.model_comparison import ModelComparison, compare_models
@@ -148,6 +155,13 @@ def has_issue(row: CostedEvent, issue: Issue) -> bool:
     return row.event.application_id is None
 
 
+class ApplicationUsageQuery(Model):
+    window: SyncWindow
+    kind: Kind | None = "model"
+    limit: Annotated[int, Field(ge=1, le=500, strict=True)] = 100
+    users_per_application: Annotated[int, Field(ge=1, le=500, strict=True)] = 50
+
+
 class UsageQuery(Model):
     window: SyncWindow
     filter: Scope = Field(default_factory=Scope)
@@ -180,6 +194,8 @@ def autosync_days_from_env() -> int:
 
 
 MAX_HEAVY_READS = 64
+# Application x user combinations one by-application report keeps in memory (about 1 KB each).
+MAX_APPLICATION_USER_PAIRS = 100_000
 HEAVY_READ_WAIT_SECONDS = 10.0
 BACKGROUND_WAIT_SECONDS = 120.0
 
@@ -202,6 +218,8 @@ def create_platform_app(
     read_memory_mb: int | None = None,
     malloc_arenas: int | None = None,
     malloc_libc: object | None = None,
+    embed_origins: tuple[str, ...] | None = None,
+    cookie_same_site: SameSite | None = None,
     spawn: Callable[[Callable[[], None]], None] = start_thread,
     enabled: bool | None = None,
     database_path: Path | None = None,
@@ -261,6 +279,7 @@ def create_platform_app(
         raise ValueError(f"max_heavy_reads must be 1-{MAX_HEAVY_READS}")
     heavy_slots = threading.BoundedSemaphore(heavy_limit)
     read_pool = ReadBudget(read_pool_bytes(read_memory_mb))
+    embed_from = frame_ancestors() if embed_origins is None else embed_origins
     arena_cap, trimmer = tune_malloc(
         arenas_from_env() if malloc_arenas is None else checked_arenas(malloc_arenas),
         malloc_libc,
@@ -310,6 +329,7 @@ def create_platform_app(
     sessions = Sessions(now)
     parent_lifespan = app.router.lifespan_context
     secure_cookie = urlsplit(config.public_url).scheme == "https"
+    same_site = cookie_samesite(config.public_url, cookie_same_site)
     host = urlsplit(config.public_url).hostname
     assert host is not None
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[host])
@@ -345,10 +365,8 @@ def create_platform_app(
         response.headers["Vary"] = "Cookie"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self'; "
-            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
-            "base-uri 'none'; form-action 'self'"
+        response.headers["Content-Security-Policy"] = content_security_policy(
+            request.url.path, embed_from
         )
         return response
 
@@ -499,7 +517,7 @@ def create_platform_app(
                 token,
                 httponly=True,
                 secure=secure_cookie,
-                samesite="strict",
+                samesite=same_site,
                 max_age=900,
                 path="/",
             )
@@ -532,7 +550,7 @@ def create_platform_app(
             finally:
                 sessions.forget(token or "")
                 session.client.close()
-                response.delete_cookie(COOKIE, path="/", secure=secure_cookie, samesite="strict")
+                response.delete_cookie(COOKIE, path="/", secure=secure_cookie, samesite=same_site)
         return {"logged_out": True, "semoss_logout_confirmed": upstream}
 
     @app.get("/platform/status")
@@ -703,7 +721,7 @@ def create_platform_app(
         access: Access,
         scope: AccessScope,
         hidden: list[int] | None = None,
-    ) -> Iterator[CostedEvent]:
+    ) -> Generator[CostedEvent, None, None]:
         """Checks run now; rows are then produced one at a time, never all at once.
 
         `hidden` counts the caller's own events left out because they are in applications
@@ -718,7 +736,7 @@ def create_platform_app(
             require_application(access, body.filter.id)
         allowed = allowed_applications(access)
 
-        def visible() -> Iterator[CostedEvent]:
+        def visible() -> Generator[CostedEvent, None, None]:
             for row in ledger.iter_cost_events(SOURCE, body.window, permission):
                 if not body.filter.matches(row.event) or (
                     body.kind is not None and row.event.kind != body.kind
@@ -936,6 +954,91 @@ def create_platform_app(
                 "Missing amounts remain unavailable, not zero. Totals cover all matching events.",
                 "Personal line items require current application access, or no application ID. "
                 "Grants never expose others' line items. Pagination is not a frozen snapshot.",
+                *([hidden_note(hidden[0])] if hidden[0] else []),
+            ],
+            "hidden_by_access": hidden[0],
+        }
+
+    @app.post("/platform/usage/applications")
+    def application_usage(
+        body: ApplicationUsageQuery,
+        access: Annotated[Access, Depends(authenticated)],
+        scope: AccessScope = "personal",
+    ) -> dict[str, object]:
+        """Usage by application, each with the users behind it.
+
+        A SEMOSS administrator asking for the shared scope sees every application and every
+        user; anyone else sees only their own usage in applications they can still open."""
+        query = UsageQuery(window=body.window, kind=body.kind, group_by="application")
+        with heavy_read():
+            hidden = [0]
+            totals = CostAccumulator()
+            per_application: dict[str | None, CostAccumulator] = {}
+            per_user: dict[tuple[str | None, str | None, str | None], CostAccumulator] = {}
+            # closing() ends the database cursor here, in this thread, if a report is refused midway
+            with closing(authorized_stream(query, access, scope, hidden)) as rows:
+                for row in rows:
+                    event = row.event
+                    totals.add(row)
+                    per_application.setdefault(event.application_id, CostAccumulator()).add(row)
+                    key = (event.application_id, event.user_id, event.login_type)
+                    found = per_user.get(key)
+                    if found is None:
+                        if len(per_user) >= MAX_APPLICATION_USER_PAIRS:
+                            raise HTTPException(
+                                status_code=422,
+                                detail="Too many application and user combinations for one report; "
+                                "choose a shorter date range",
+                            )
+                        found = per_user[key] = CostAccumulator()
+                    found.add(row)
+        summaries = {key: value.result() for key, value in per_application.items()}
+        people: dict[str | None, list[tuple[tuple[str | None, str | None], CostSummary]]] = {}
+        for (application, user, login), accumulator in per_user.items():
+            people.setdefault(application, []).append(((user, login), accumulator.result()))
+
+        def spend(summary: CostSummary) -> Decimal:
+            return max(summary.recorded_usd or Decimal(0), summary.estimated_usd or Decimal(0))
+
+        ranked = sorted(summaries, key=lambda key: (-spend(summaries[key]), key or ""))
+        shown = ranked[: body.limit]
+        names = names_for(access, [key for key in shown if key is not None], [])
+        return {
+            "source": SOURCE,
+            "scope": scope,
+            "timezone": config.timezone,
+            "kind": body.kind,
+            "synthetic": False,
+            "completeness": "unknown",
+            "totals": totals.result().model_dump(mode="json"),
+            "total_applications": len(summaries),
+            "total_users": len({(user, login) for (_, user, login) in per_user}),
+            "applications": [
+                {
+                    "application_id": key,
+                    "label": names.get(key, key) if key is not None else "[unassigned]",
+                    "totals": summaries[key].model_dump(mode="json"),
+                    "total_users": len(people[key]),
+                    "users": [
+                        {
+                            "user_id": user,
+                            "login_type": login,
+                            "totals": summary.model_dump(mode="json"),
+                        }
+                        for (user, login), summary in sorted(
+                            people[key],
+                            key=lambda item: (-spend(item[1]), item[0][0] or "", item[0][1] or ""),
+                        )[: body.users_per_application]
+                    ],
+                }
+                for key in shown
+            ],
+            "names": names,
+            "notes": [
+                "Applications and users are sorted by the larger of recorded cost and usage "
+                "estimate; the two are separate views and are never added together.",
+                "Missing amounts remain unavailable, not zero. Totals cover every matching event.",
+                "No SQL text, prompt or response content is collected.",
                 *([hidden_note(hidden[0])] if hidden[0] else []),
             ],
             "hidden_by_access": hidden[0],
@@ -1504,6 +1607,11 @@ def create_platform_app(
     def personal_page(access: Annotated[Access, Depends(authenticated)]) -> FileResponse:
         return FileResponse(STATIC / "platform-user.html")
 
+    @app.get("/embed/applications", include_in_schema=False)
+    def embedded_applications() -> FileResponse:
+        # The page signs in and loads data itself, so the cost view can sit in a frame.
+        return FileResponse(STATIC / "platform-embed.html")
+
     @app.get("/native-reports", include_in_schema=False)
     def reports(access: Annotated[Access, Depends(authenticated)]) -> FileResponse:
         return FileResponse(STATIC / "reports.html")
@@ -1520,6 +1628,7 @@ def create_platform_app(
             "platform-user.js",
             "platform-ui.js",
             "platform-workspace.js",
+            "platform-embed.js",
         }:
             raise HTTPException(status_code=404, detail="Not found")
         return FileResponse(STATIC / asset)

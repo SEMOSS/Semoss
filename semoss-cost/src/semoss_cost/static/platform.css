@@ -428,3 +428,18 @@ summary { cursor: pointer; font-weight: 700; }
 .alert-card .driver-row { color: inherit; }
 #alert-delivery { margin-top: 18px; }
 #alert-delivery p { margin: 4px 0; }
+
+/* The compact cost view shown inside the SEMOSS web client. */
+.embed-page.cost-workspace { display: block; min-height: 0; }
+.embed-page.cost-workspace main { grid-column: auto; max-width: none; padding: 16px 20px; }
+.embed-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.embed-head h1 { font-size: 22px; margin: 0 0 4px; }
+.embed-head nav { display: flex; align-items: center; gap: 14px; }
+.embed-page .cost-cards { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 14px 0; }
+.embed-page .link-button {
+  background: transparent; color: #0a0a0a; border: 0; padding: 2px 0; font-size: 13px; font-weight: 700;
+  text-align: left; white-space: normal;
+}
+.embed-page .link-button:hover { background: transparent; text-decoration: underline; }
+.embed-page td { vertical-align: middle; }
+.embed-page td table { margin: 4px 0 4px 14px; width: calc(100% - 14px); }
