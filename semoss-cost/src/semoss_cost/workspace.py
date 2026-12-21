@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, tzinfo
 from decimal import Decimal
 from typing import Literal
 from urllib.parse import urlsplit
@@ -24,6 +24,7 @@ from semoss_cost.costing import (
     stable_id,
     summarize_costs,
 )
+from semoss_cost.days import local_day
 from semoss_cost.models import Model
 from semoss_cost.semoss_usage import SyncWindow
 
@@ -60,11 +61,12 @@ def build_overview(
     permission: Scope | None,
     *,
     selection: Scope | None = None,
+    zone: tzinfo = UTC,
 ) -> UsageOverview:
     days: dict[date, list[CostedEvent]] = {}
     resources: dict[tuple[str, Kind], list[CostedEvent]] = {}
     for row in rows:
-        days.setdefault(row.event.occurred_at.astimezone(UTC).date(), []).append(row)
+        days.setdefault(local_day(row.event.occurred_at, zone), []).append(row)
         resources.setdefault((row.event.resource_id, row.event.kind), []).append(row)
     decisions = {review.id: review for review in controls.definition.reviews}
     insights = []
@@ -181,8 +183,9 @@ def summarize_budget(
     shares: list[AllocationShare],
     *,
     now: datetime,
+    zone: tzinfo = UTC,
 ) -> BudgetProgress:
-    observation = observe_budget(budget, rows, shares, now=now)
+    observation = observe_budget(budget, rows, shares, now=now, zone=zone)
     actual = observation.actual
     percentage = actual / budget.amount_usd * 100 if actual is not None else None
     state = (
@@ -220,13 +223,13 @@ def summarize_budget(
             else "unknown"
         ),
         projected_usd=observation.projection,
-        runs_out_on=observation.exhausts_at.date() if observation.exhausts_at else None,
+        runs_out_on=local_day(observation.exhausts_at, zone) if observation.exhausts_at else None,
         days_early=(
-            days_early(observation.exhausts_at, budget.window.end)
+            days_early(observation.exhausts_at, budget.window.end, zone)
             if observation.exhausts_at
             else None
         ),
-        drivers=top_drivers(budget, rows, now=now),
+        drivers=top_drivers(budget, rows, now=now, zone=zone),
     )
 
 

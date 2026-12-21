@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from decimal import Decimal
 from typing import Literal
 
@@ -6,6 +6,7 @@ from pydantic import AwareDatetime, Field
 
 from semoss_cost.allocation import AllocationShare
 from semoss_cost.costing import MICRO, Budget, CostedEvent, Scope, StoredControls, stable_id
+from semoss_cost.days import day_start, local_day, zone_label
 from semoss_cost.models import Model
 
 # A pace needs at least a day of data: the first hours of a window say little about the rest.
@@ -55,9 +56,11 @@ class BudgetObservation(Model):
     started: bool = False
 
 
-def included_events(budget: Budget, events: list[CostedEvent], now: datetime) -> list[CostedEvent]:
-    start = datetime.combine(budget.window.start, time.min, UTC)
-    end = datetime.combine(budget.window.end, time.min, UTC)
+def included_events(
+    budget: Budget, events: list[CostedEvent], now: datetime, zone: tzinfo = UTC
+) -> list[CostedEvent]:
+    start = day_start(budget.window.start, zone)
+    end = day_start(budget.window.end, zone)
     return [
         row
         for row in events
@@ -74,12 +77,13 @@ def observe_budget(
     shares: list[AllocationShare],
     *,
     now: datetime,
+    zone: tzinfo = UTC,
 ) -> BudgetObservation:
-    start = datetime.combine(budget.window.start, time.min, UTC)
-    end = datetime.combine(budget.window.end, time.min, UTC)
+    start = day_start(budget.window.start, zone)
+    end = day_start(budget.window.end, zone)
     if now <= start:
         return BudgetObservation()
-    included = included_events(budget, events, now)
+    included = included_events(budget, events, now, zone)
     unknown = 0
     if budget.basis == "allocated_infrastructure":
         amounts = [
@@ -116,19 +120,20 @@ def observe_budget(
     )
 
 
-def days_early(exhausts_at: datetime, window_end: date) -> int:
+def days_early(exhausts_at: datetime, window_end: date, zone: tzinfo = UTC) -> int:
     """Whole days between the run-out moment and the (exclusive) end of the window."""
-    return (datetime.combine(window_end, time.min, UTC) - exhausts_at).days
+    return (day_start(window_end, zone) - exhausts_at).days
 
 
-def run_out_sentence(exhausts_at: datetime, window_end: date) -> str:
-    early = days_early(exhausts_at, window_end)
+def run_out_sentence(exhausts_at: datetime, window_end: date, zone: tzinfo = UTC) -> str:
+    early = days_early(exhausts_at, window_end, zone)
     when = (
         f"{early} day{'s' if early != 1 else ''} before the window ends"
         if early >= 1
         else "on the last day of the window"
     )
-    return f"At this pace the budget runs out on {exhausts_at.date().isoformat()} (UTC), {when}."
+    day = local_day(exhausts_at, zone).isoformat()
+    return f"At this pace the budget runs out on {day} ({zone_label(zone)}), {when}."
 
 
 def top_drivers(
@@ -137,6 +142,7 @@ def top_drivers(
     *,
     now: datetime,
     limit: int = DRIVER_LIMIT,
+    zone: tzinfo = UTC,
 ) -> list[Driver]:
     """Largest known contributors per dimension, never the dimension the scope fixes.
 
@@ -147,7 +153,7 @@ def top_drivers(
         return []
     rows = [
         row
-        for row in included_events(budget, events, now)
+        for row in included_events(budget, events, now, zone)
         if row.valuation.basis == budget.basis and row.valuation.amount_usd is not None
     ]
     total = sum((row.valuation.amount_usd or Decimal(0) for row in rows), Decimal(0))
@@ -195,11 +201,12 @@ def evaluate_budgets(
     shares: list[AllocationShare],
     *,
     now: datetime,
+    zone: tzinfo = UTC,
 ) -> list[BudgetAlert]:
     results: list[BudgetAlert] = []
     for budget in controls.definition.budgets:
-        end = datetime.combine(budget.window.end, time.min, UTC)
-        observation = observe_budget(budget, events, shares, now=now)
+        end = day_start(budget.window.end, zone)
+        observation = observe_budget(budget, events, shares, now=now, zone=zone)
         if not observation.started:
             continue
         actual, projection, unknown = (
@@ -226,10 +233,10 @@ def evaluate_budgets(
         if projection is not None and projection > budget.amount_usd and now < end:
             message = OVERRUN_MESSAGE
             if observation.exhausts_at is not None:
-                message += " " + run_out_sentence(observation.exhausts_at, budget.window.end)
+                message += " " + run_out_sentence(observation.exhausts_at, budget.window.end, zone)
             findings.append(("projected_overrun", message))
-        drivers = top_drivers(budget, events, now=now) if findings else []
-        runs_out_on = observation.exhausts_at.date() if observation.exhausts_at else None
+        drivers = top_drivers(budget, events, now=now, zone=zone) if findings else []
+        runs_out_on = local_day(observation.exhausts_at, zone) if observation.exhausts_at else None
         for kind, message in findings:
             results.append(
                 BudgetAlert(

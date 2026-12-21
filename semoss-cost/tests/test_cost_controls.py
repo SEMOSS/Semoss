@@ -386,7 +386,7 @@ def test_unreported_cache_and_thinking_counts_are_excluded_but_real_ones_are_not
         assert valuation(**counts).amount_usd is None
 
 
-def test_source_local_import_dates_do_not_discard_utc_boundary_events(tmp_path: Path) -> None:
+def test_events_are_filed_under_the_day_in_the_source_timezone(tmp_path: Path) -> None:
     ledger = OperationsLedger(tmp_path / "ledger.db")
     ledger.initialize()
     local_window = SyncWindow(start="2026-12-01", end="2026-12-02")
@@ -401,7 +401,9 @@ def test_source_local_import_dates_do_not_discard_utc_boundary_events(tmp_path: 
         controls(),
     )
     assert result["inserted"] == 1
-    assert len(ledger.cost_events("local", SyncWindow(start="2026-12-02", end="2026-12-03"))) == 1
+    # 01:00 UTC on 2 December is the evening of 1 December in Los Angeles.
+    assert len(ledger.cost_events("local", local_window)) == 1
+    assert ledger.cost_events("local", SyncWindow(start="2026-12-02", end="2026-12-03")) == []
 
 
 @pytest.mark.parametrize("unit,kind", [("query_second", "database"), ("tokens", "model")])

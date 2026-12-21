@@ -7,6 +7,7 @@ import httpx
 from pydantic import ValidationError
 
 from semoss_cost.costing import CostEvent
+from semoss_cost.days import day_start, local_day
 from semoss_cost.semoss_connector import (
     ConnectorError,
     SemossConnector,
@@ -30,7 +31,12 @@ QUERY_FIELDS = (
 )
 
 
-def _query_rows(payload: object, window: SyncWindow, limit: int) -> list[CostEvent]:
+UTC_ZONE = ZoneInfo("UTC")
+
+
+def _query_rows(
+    payload: object, window: SyncWindow, limit: int, zone: ZoneInfo = UTC_ZONE
+) -> list[CostEvent]:
     output = pixel_output(payload)
     if not isinstance(output, dict) or not isinstance(output.get("data"), dict):
         raise ValueError("Missing query metadata")
@@ -57,7 +63,7 @@ def _query_rows(payload: object, window: SyncWindow, limit: int) -> list[CostEve
         ):
             raise ValueError("Invalid query duration")
         occurred = source_timestamp(raw["START_TIME"], ZoneInfo("UTC"))
-        if not window.start <= occurred.date() < window.end:
+        if not window.start <= local_day(occurred, zone) < window.end:
             raise ValueError("Query metadata outside requested window")
         rows.append(
             CostEvent.model_validate(
@@ -85,7 +91,12 @@ class QueryConnector(SemossConnector):
     def fetch_queries(
         self, window: SyncWindow, *, now: datetime, include_open_day: bool = False
     ) -> list[CostEvent]:
-        validate_sync_window(window, now, ZoneInfo("UTC"), include_open_day)
+        zone = ZoneInfo(self.source.timezone)
+        validate_sync_window(window, now, zone, include_open_day)
+        # Query times are UTC; the window is days in the SEMOSS timezone, so ask for the
+        # UTC moments those days begin and end.
+        begin = day_start(window.start, zone).strftime("%Y-%m-%d %H:%M:%S")
+        finish = day_start(window.end, zone).strftime("%Y-%m-%d %H:%M:%S")
         collected: list[CostEvent] = []
         seen: set[str] = set()
         with httpx.Client(
@@ -98,8 +109,8 @@ class QueryConnector(SemossConnector):
             for page in range(self.source.max_pages):
                 sql = (
                     f"SELECT {', '.join(QUERY_FIELDS)} FROM QUERY_TRACKING "
-                    f"WHERE START_TIME >= TIMESTAMP '{window.start.isoformat()} 00:00:00' "
-                    f"AND START_TIME < TIMESTAMP '{window.end.isoformat()} 00:00:00' "
+                    f"WHERE START_TIME >= TIMESTAMP '{begin}' "
+                    f"AND START_TIME < TIMESTAMP '{finish}' "
                     f"ORDER BY START_TIME, ID LIMIT {self.source.page_size} "
                     f"OFFSET {page * self.source.page_size}"
                 )
@@ -109,7 +120,7 @@ class QueryConnector(SemossConnector):
                 )
                 try:
                     rows = _query_rows(
-                        self._request(client, expression), window, self.source.page_size
+                        self._request(client, expression), window, self.source.page_size, zone
                     )
                 except (ValueError, ValidationError) as exc:
                     raise ConnectorError(

@@ -1,6 +1,6 @@
 import calendar
 from collections.abc import Sequence
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta, tzinfo
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, localcontext
 
 from pydantic import Field
@@ -61,6 +61,7 @@ def allocate(
     window: SyncWindow,
     events: list[CostEvent],
     extra: Sequence[ExtraPool] = (),
+    zone: tzinfo = UTC,
 ) -> AllocationResult:
     """Split declared pools, plus ``extra`` pools whose window amount is already known."""
     result = AllocationResult()
@@ -77,7 +78,7 @@ def allocate(
             candidates = [
                 event
                 for event in events
-                if event_in_window(event, window)
+                if event_in_window(event, window, zone)
                 and pool.scope.matches(event)
                 and (pool.method != "query_ms" or event.kind == "database")
             ]

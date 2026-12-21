@@ -1,5 +1,5 @@
 import { byId } from "./shared.js";
-import { amount, applicationOptions, callPlatform, option, readWindow, renderAlerts, renderUsage, table, withFeedback } from "./platform-ui.js";
+import { amount, applicationOptions, callPlatform, defaultDays, option, readWindow, renderAlerts, renderUsage, setReportZone, table, withFeedback } from "./platform-ui.js";
 import { mountWorkspace, usageQuery } from "./platform-workspace.js";
 
 let csrf = "";
@@ -107,12 +107,13 @@ byId("logout").addEventListener("click", () => act(async () => {
   finally { clearPrivate(); }
   location.replace("/");
 }));
-const today = new Date();
-byId("start").value = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)).toISOString().slice(0, 10);
-byId("end").value = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1)).toISOString().slice(0, 10);
 act(async () => {
   const session = await api("session");
   csrf = session.csrf;
+  setReportZone(session.timezone);
+  const days = defaultDays();
+  byId("start").value = days.monthStart;
+  byId("end").value = days.tomorrow;
   byId("identity").textContent = `${session.identity.user_id} / ${session.identity.login_type}`;
   byId("admin-link").hidden = !session.is_admin;
   await applications();

@@ -18,6 +18,7 @@ from semoss_cost.costing import (
     price_event,
     stable_id,
 )
+from semoss_cost.days import local_day
 from semoss_cost.ledger import ImportConflict, Ledger, MissingEntity
 from semoss_cost.semoss_usage import SyncWindow
 
@@ -85,6 +86,7 @@ class OperationsLedger(Ledger):
                     window TEXT NOT NULL, input_digest TEXT NOT NULL, result TEXT NOT NULL
                 );
             """)
+        self._localize_days()
 
     def controls(self, version: int | None = None) -> StoredControls:
         with self._db() as db:
@@ -273,7 +275,7 @@ class OperationsLedger(Ledger):
         *,
         expected_revision: str | None = None,
     ) -> dict[str, int | str]:
-        zone = ZoneInfo(timezone if kind == "model" else "UTC")
+        zone = ZoneInfo(timezone)
         if (
             len(events) > 10_000
             or len({event.event_id for event in events}) != len(events)
@@ -343,7 +345,7 @@ class OperationsLedger(Ledger):
                         source_id,
                         kind,
                         event.event_id,
-                        event.occurred_at.astimezone(UTC).date().isoformat(),
+                        local_day(event.occurred_at, zone).isoformat(),
                         event.user_id,
                         event.login_type,
                         priced.model_dump_json(),

@@ -367,7 +367,7 @@ connected workspace but are a separate, synthetic surface without its sidebar.
    when configuring multiple model rates.
 9. Open **Report workspace** at **http://127.0.0.1:8766/reports**. Select Alice
    or Bob, filter applications/models/users, select columns, group by application,
-   model, user/login type or UTC day, and choose sorting and a group limit.
+   model, user/login type or day, and choose sorting and a group limit.
    Save a personal view, or enable the explicitly public synthetic admin to
    publish a shared preset or inspect all sample users.
 
@@ -649,7 +649,8 @@ Example body for either report-run endpoint or a saved-view PUT:
 }
 ```
 
-- Dates are UTC, inclusive start/exclusive end, spanning 1-31 days.
+- Dates are calendar days in the SEMOSS timezone (`SEMOSS_COST_PLATFORM_TIMEZONE`; the synthetic
+  demo uses UTC), inclusive start/exclusive end, spanning 1-31 days.
 - Empty filter lists mean all **authorized** values. Entries within one list
   are OR; applications, models, identities and dates combine with AND.
   Identity entries use `{"user_id":"opaque-id","login_type":"NATIVE"}`.
@@ -757,8 +758,15 @@ Sync dates mean **source-local completed days**, inclusive start/exclusive end,
 for 1-31 days. The connector translates the exclusive end to the upstream
 inclusive date convention. It deliberately rejects a window containing the
 current source-local day: this version is not real-time metering.
-Stored timestamps and report date filters are **UTC**. For non-UTC sources, the
-UTC report window may need adjacent dates to include every imported event.
+**Days are SEMOSS-local.** Sync windows, report dates, day groups, budget windows, run-out dates,
+forecast history and the default dates all count calendar days in the SEMOSS timezone the ledger
+is bound to, so a day in the cost center is the same day people see in SEMOSS. Instants (event
+times) are stored in UTC and shown in that timezone. Two things stay on UTC days because their
+source is bucketed that way: AWS usage estimates (CloudWatch daily statistics) and the Bedrock
+checks, where SEMOSS usage is counted by UTC day so both sides cover the same hours. A ledger
+created by an earlier version that stored UTC dates is converted once at startup (nothing is
+re-read from SEMOSS). Database-query days from before the change were read by UTC day, so after
+upgrading a non-UTC deployment, sync the first and last day again to fill the edge hours.
 A naive timestamp that falls in a daylight-saving gap (a skipped hour) or repeat (an hour that
 occurs twice) is read at the earlier offset, so the same input always gives the same
 instant. The sync result and status line say how many rows were read this way

@@ -70,6 +70,7 @@ from semoss_cost.costing import (
     model_events,
     utc_now,
 )
+from semoss_cost.days import local_day
 from semoss_cost.ledger import ImportConflict, MissingEntity
 from semoss_cost.model_comparison import ModelComparison, compare_models
 from semoss_cost.models import Identifier, Model, Text
@@ -231,6 +232,8 @@ def create_platform_app(
     )
     app.title = "SEMOSS Cost | Connected control center"
     ledger = OperationsLedger(path)
+    # Reports count days in the SEMOSS timezone (the one the ledger is bound to).
+    day_zone = ZoneInfo(config.timezone)
     aws_config = AwsSettings.from_env() if aws is None else aws
     notifier = AlertNotifier(
         AlertSettings.from_env() if alert_settings is None else alert_settings,
@@ -464,6 +467,7 @@ def create_platform_app(
             **access.principal.model_dump(mode="json"),
             "csrf": access.session.csrf,
             "semoss_url": config.base_url,
+            "timezone": config.timezone,
         }
 
     @app.delete("/platform/session")
@@ -488,6 +492,7 @@ def create_platform_app(
     def status(access: Annotated[Access, Depends(authenticated)]) -> dict[str, object]:
         return {
             "source": SOURCE,
+            "timezone": config.timezone,
             "connection": "authenticated",
             "synthetic": False,
             "syncs": ledger.sync_status(SOURCE),
@@ -495,8 +500,8 @@ def create_platform_app(
             "completeness": "unknown",
             "notes": [
                 "Real model-response and database-query metadata; no invoice or cloud calls.",
-                f"Sync days follow the SEMOSS timezone ({config.timezone}); report dates, day "
-                "groups and budget windows are UTC days; query timestamps are UTC.",
+                f"Days, report dates, day groups and budget windows are calendar days in the "
+                f"SEMOSS timezone ({config.timezone}). AWS estimates are bucketed by UTC day.",
                 "Query tracking has no application ID, CPU usage or per-query bill.",
                 "An empty read does not prove logging is enabled or the source is complete.",
                 "Current-day reads are provisional; rerun after the day closes.",
@@ -708,6 +713,7 @@ def create_platform_app(
                     controls,
                     permission,
                     selection=body.filter,
+                    zone=day_zone,
                 )
                 if syncs
                 else None
@@ -722,8 +728,9 @@ def create_platform_app(
                     budget.window,
                     [row.event for row in rows],
                     aws_extra(budget.window)[0],
+                    day_zone,
                 ).shares
-                summaries.append(summarize_budget(budget, rows, shares, now=now()))
+                summaries.append(summarize_budget(budget, rows, shares, now=now(), zone=day_zone))
             driver_groups = named_drivers(access, [item.drivers for item in summaries])
             progress = [
                 item.model_copy(update={"drivers": group}).model_dump(mode="json")
@@ -746,7 +753,7 @@ def create_platform_app(
                 },
                 "budgets": progress,
                 "commitments": [
-                    commitment_summary(item, body.window, now().astimezone(UTC).date()).model_dump(
+                    commitment_summary(item, body.window, local_day(now(), day_zone)).model_dump(
                         mode="json"
                     )
                     for item in controls.definition.commitments
@@ -825,7 +832,7 @@ def create_platform_app(
                     if body.group_by == "resource"
                     else (event.kind,)
                     if body.group_by == "kind"
-                    else (event.occurred_at.astimezone(UTC).date().isoformat(),)
+                    else (local_day(event.occurred_at, day_zone).isoformat(),)
                 )
                 totals.add(row)
                 groups.setdefault(key, CostAccumulator()).add(row)
@@ -915,7 +922,7 @@ def create_platform_app(
             controls = ledger.controls()
             events = [row.event for row in ledger.cost_events(SOURCE, window)]
             extra, aws_warnings = aws_extra(window)
-            result = allocate(controls, window, events, extra)
+            result = allocate(controls, window, events, extra, day_zone)
             result.warnings.extend(aws_warnings)
             run_id = ledger.save_allocation(controls, window, events, result, extra)
             if permission is not None:
@@ -964,12 +971,16 @@ def create_platform_app(
         for budget in controls.definition.budgets:
             rows = ledger.cost_events(SOURCE, budget.window)
             shares = allocate(
-                controls, budget.window, [row.event for row in rows], aws_extra(budget.window)[0]
+                controls,
+                budget.window,
+                [row.event for row in rows],
+                aws_extra(budget.window)[0],
+                day_zone,
             ).shares
             one = controls.model_copy(
                 update={"definition": controls.definition.model_copy(update={"budgets": [budget]})}
             )
-            alerts.extend(evaluate_budgets(one, rows, shares, now=now()))
+            alerts.extend(evaluate_budgets(one, rows, shares, now=now(), zone=day_zone))
         ledger.save_alerts(alerts, evaluated_version=controls.version)
         return alerts
 
@@ -1107,13 +1118,13 @@ def create_platform_app(
         access: Annotated[Access, Depends(administrator)],
     ) -> dict[str, object]:
         with heavy_read():
-            today = now().astimezone(UTC).date()
+            today = local_day(now(), day_zone)
             history = ledger.cost_events(
                 SOURCE, SyncWindow(start=today - timedelta(days=31), end=today)
             )
             return {
                 "projection": project_workload(ledger.controls(), body).model_dump(mode="json"),
-                "backtest": backtest(history, "usage_estimate").model_dump(mode="json"),
+                "backtest": backtest(history, "usage_estimate", day_zone).model_dump(mode="json"),
             }
 
     def model_rows(
@@ -1253,6 +1264,23 @@ def create_platform_app(
             ],
         }
 
+    def semoss_rows_by_utc_day(window: SyncWindow) -> list[NativeUsageRow]:
+        """SEMOSS rows whose UTC date is in the window.
+
+        Bedrock's token metrics and invocation log are bucketed by UTC day, so comparing
+        them with SEMOSS means counting SEMOSS by UTC day too, whatever zone reports use.
+        Raises MissingEntity when nothing has been synced."""
+        before = SyncWindow(start=window.start - timedelta(days=1), end=window.start)
+        after = SyncWindow(start=window.end, end=window.end + timedelta(days=1))
+        rows: list[NativeUsageRow] = []
+        for part in (before, window, after):
+            rows.extend(ledger.read_semoss_usage(SOURCE, part, None)[0])
+        return [
+            row
+            for row in rows
+            if window.start <= row.occurred_at.astimezone(UTC).date() < window.end
+        ]
+
     @app.post("/platform/aws/bedrock-reconciliation")
     def bedrock_reconciliation(
         body: ReconcileRequest, access: Annotated[Access, Depends(administrator)]
@@ -1260,7 +1288,7 @@ def create_platform_app(
         if not aws_config.enabled:
             raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
         try:
-            rows, _ = ledger.read_semoss_usage(SOURCE, body.window, None)
+            rows = semoss_rows_by_utc_day(body.window)
         except MissingEntity:
             raise HTTPException(
                 status_code=409,
@@ -1286,7 +1314,7 @@ def create_platform_app(
                 status_code=404, detail="Bedrock invocation-log matching is not configured"
             )
         try:
-            rows, _ = ledger.read_semoss_usage(SOURCE, body.window, None)
+            rows = semoss_rows_by_utc_day(body.window)
         except MissingEntity:
             raise HTTPException(
                 status_code=409,
@@ -1314,7 +1342,7 @@ def create_platform_app(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> dict[str, object]:
-        today = now().astimezone(UTC).date()
+        today = local_day(now(), day_zone)
         definition = ReportDefinition(
             name="My native AI usage" if scope == "personal" else "Native AI usage, all users",
             source_id=SOURCE,
@@ -1322,7 +1350,7 @@ def create_platform_app(
         )
         rows, _ = model_rows(access, definition, scope)
         return {
-            "groups": GROUP_LABELS,
+            "groups": {**GROUP_LABELS, "day": f"Day ({config.timezone})"},
             "metrics": METRIC_LABELS,
             "default": definition.model_dump(mode="json"),
             "names": names_for(
@@ -1351,7 +1379,7 @@ def create_platform_app(
     ) -> CustomReport:
         with heavy_read():
             rows, synced_at = model_rows(access, definition, scope)
-            result = build_report(definition, rows)
+            result = build_report(definition, rows, zone=day_zone)
             result.last_sync_at = synced_at
             result.names = names_for(
                 access,

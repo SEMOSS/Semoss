@@ -1,5 +1,5 @@
 import { byId } from "./shared.js";
-import { amount, cards, option, paceText, readWindow, renderDrivers, table, when } from "./platform-ui.js";
+import { amount, cards, option, paceText, readWindow, renderDrivers, setReportZone, table, when, zoneName } from "./platform-ui.js";
 
 const shownName = (names, id) => names?.[id] ?? id;
 
@@ -74,6 +74,7 @@ export function usageQuery() {
 }
 
 export function mountShell(session, { reports = false, logout } = {}) {
+  setReportZone(session.timezone);
   document.documentElement.classList.add("connected-theme");
   document.body.classList.add("cost-workspace");
   const admin = session.is_admin && (reports || location.pathname === "/admin");
@@ -300,7 +301,7 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
   const updateContext = () => {
     byId("context-scope").textContent = byId("scope")?.value === "shared" ? "All users / administrator" : "My usage only";
     const query = usageQuery();
-    byId("context-summary").textContent = `${query.window.start} to ${query.window.end} (exclusive, UTC) / ${
+    byId("context-summary").textContent = `${query.window.start} to ${query.window.end} (exclusive, ${zoneName()}) / ${
       byId("kind").selectedOptions[0].textContent}${
       byId("issue").value ? ` / ${byId("issue").selectedOptions[0].textContent}` : ""} / ${
       query.filter.kind === "deployment" ? "All authorized resources" : `${query.filter.kind}: ${filterName(query.filter)}`}`;
@@ -338,7 +339,7 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 920 240");
     svg.setAttribute("role", "group");
-    svg.setAttribute("aria-label", `${title} by UTC day. Missing days are unavailable. Daily values are also in the table.`);
+    svg.setAttribute("aria-label", `${title} by ${zoneName()} day. Missing days are unavailable. Daily values are also in the table.`);
     const max = Math.max(...known.map(point => Number(point.value))) || 1;
     const step = 820 / days.length;
     const svgNode = (tag, attributes, value) => {
@@ -649,7 +650,7 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
     }
     const totals = result.usage?.totals;
     byId("home-coverage").textContent = totals
-      ? `${byId("start").value} to ${byId("end").value} (exclusive, UTC). Imported metadata; source completeness unknown. Not a provider invoice.`
+      ? `${byId("start").value} to ${byId("end").value} (exclusive, ${zoneName()}). Imported metadata; source completeness unknown. Not a provider invoice.`
       : "No successful metadata sync yet. An administrator can import data in Integrations. Costs are unavailable, not zero.";
     if (totals && result.hidden_by_access) {
       byId("home-coverage").textContent += ` ${result.hidden_by_access} of your logged operations are in applications you can no longer open; they are not shown or counted.`;
@@ -661,7 +662,7 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
       ["Unpriced operations", totals ? String(totals.unpriced_events) : "Unavailable",
         totals?.unpriced_events && (() => openExplorer({ issue: "unpriced" }))],
     ]);
-    table("timeline-table", ["UTC day", "Operations", "Recorded USD", "Estimated USD", "Unpriced"],
+    table("timeline-table", [`${zoneName()} day`, "Operations", "Recorded USD", "Estimated USD", "Unpriced"],
       (result.usage?.timeline ?? []).map(point => [point.day, point.totals.events,
         amount(point.totals.recorded_usd), amount(point.totals.estimated_usd), point.totals.unpriced_events]));
     renderChart();
