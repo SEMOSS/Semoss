@@ -31,7 +31,7 @@ This interface defines the primary operations supported by model engines:
 
 *   `rerank(String query, List<String> documents, Integer topN, Insight insight, Map<String, Object> parameters)`: Returns a `RerankModelEngineResponse` with the best documents first, each by its position in `documents` with its score.
 
-`Utility.getModel` returns a proxy that carries the interface when the engine does, so a caller tells a reranking model from any other with `instanceof IRerankEngine`. A model with an operation of its own follows the same shape: an interface that extends `IModelEngine`, an engine class that implements it, and a `ModelTypeEnum` value that selects the class.
+`Utility.getModel` returns a proxy that carries the interface when the engine does, so a caller tells a reranking model from any other with `instanceof IRerankEngine`. A model with an operation of its own follows the same shape: an interface that extends `IModelEngine`, an engine class that implements it, and a `ModelTypeEnum` value that selects the class. `EngineProxyFactory.createGuardedModelEngine` adds each such interface to the proxy, and [EngineProxyFactoryUnitTests](../../test/prerna/engine/impl/pipeline/EngineProxyFactoryUnitTests.java) fails when the proxy does not carry one of the interfaces in `prerna.engine.api` that extend `IModelEngine`.
 
 ### `prerna.engine.impl.model.AbstractModelEngine` Class
 
@@ -80,6 +80,8 @@ To create a new `MODEL` engine for a different provider or a new type of local m
 ### `prerna.engine.impl.model.OpenAiEngine`
 
 [OpenAiEngine](../../src/prerna/engine/impl/model/OpenAiEngine.java) extends [AbstractPythonModelEngine](../../src/prerna/engine/impl/model/AbstractPythonModelEngine.java). The shared Java implementation invokes a configured Python client; request formatting and provider SDK calls live in `py/genai_client`. `INIT_MODEL_ENGINE` initializes that client, using properties substituted from the engine configuration. Credentials, model names, endpoints, and supported operations depend on the selected client and template. See the [GenAI client documentation](../python_genai_client/README.md).
+
+`OpenAiEngine` and [AzureOpenAiEngine](../../src/prerna/engine/impl/model/AzureOpenAiEngine.java) implement [IOpenAIDecisionsEngine](../../src/prerna/engine/api/IOpenAIDecisionsEngine.java) for the [`OpenAIDecisions` reactor](../how-to-guides/using_openai_decisions.md). Both run the call through [OpenAIDecisionsHelper](../../src/prerna/engine/impl/model/OpenAIDecisionsHelper.java), which checks the input, holds the call to the user's model usage limits, bills it, and records it in the inference logs.
 
 An engine runs each call to its client with `AbstractPythonModelEngine.runClientCall`, which gives back the client's result and throws the usage limit refusal or the [provider error](../platform_services/secret_settings.md#model-provider-errors) a client gives in its place. The ask call returns the error response instead, for `AbstractModelEngine.askRoom` to throw, and keyword extraction runs a local model that raises when it fails. [PythonModelEngineClientCallsUnitTests](../../test/prerna/engine/impl/model/PythonModelEngineClientCallsUnitTests.java) fails when any other method of a Python model engine reads its client's output itself.
 

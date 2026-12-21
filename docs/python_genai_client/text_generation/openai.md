@@ -45,6 +45,13 @@ engine shows the user as described in
 
 For a compatible server, set `endpoint="http://localhost:8080/v1"`, its API key,
 and a model name served there. Endpoint capabilities and limits still apply.
+
+`genai_client.AzureOpenAiClient` offers the same `decisions` method, with the
+deployment name as `model_name`. It sends the call to the resource's v1 url,
+`https://<resource>.openai.azure.com/openai/v1/decisions`, where Azure serves
+Decisions, for a resource endpoint and for Foundry's v1 url alike. A client for a
+resource endpoint makes its v1 client on the first Decisions call, with the same
+API key and options.
 This method requires OpenAI Python SDK 3.26.0 or newer; the project's pinned
 version satisfies that requirement.
 
@@ -52,8 +59,9 @@ This is a direct Python client operation, separate from `ask()`: chat history,
 templates, and generation defaults are not applied. It is also available through
 the platform's
 [`OpenAIDecisions` Pixel reactor](../../how-to-guides/using_openai_decisions.md),
-which uses a registered OpenAI engine's credentials, access checks, usage limits,
-and inference logging. The platform's `usage_ceiling` is checked locally against
+which uses a registered OpenAI or Azure OpenAI engine's credentials, access
+checks, usage limits, and inference logging. The platform's `usage_ceiling` is
+checked locally against
 the input token and cost budget before calling the provider; it is never sent to
 OpenAI. A request that does not fit becomes a platform usage-limit error.
 The platform returns a SEMOSS response envelope around

@@ -5,7 +5,7 @@ import json
 import httpx2
 import pytest
 
-from genai_client import OpenAiClient
+from genai_client import AzureOpenAiClient, OpenAiClient
 
 
 QUESTIONS = [
@@ -119,6 +119,51 @@ def test_decisions_preserves_native_answers_and_uses_configured_model(sdk):
         "input": "Please fix my invoice.",
         "questions": QUESTIONS,
     }
+
+
+@pytest.mark.parametrize(
+    "endpoint, url",
+    [
+        # a resource url's Decisions route is under v1, with no api-version
+        (
+            "https://x.openai.azure.com/",
+            "https://x.openai.azure.com/openai/v1/decisions",
+        ),
+        # Foundry's v1 url, or a route under it
+        (
+            "https://x.services.ai.azure.com/openai/v1",
+            "https://x.services.ai.azure.com/openai/v1/decisions",
+        ),
+        (
+            "https://x.services.ai.azure.com/openai/v1/responses/",
+            "https://x.services.ai.azure.com/openai/v1/decisions",
+        ),
+    ],
+)
+def test_an_azure_client_sends_decisions_to_its_v1_url(endpoint, url):
+    requests = []
+
+    def handle(request):
+        requests.append((request, json.loads(request.content)))
+        return httpx2.Response(200, json=DECISION)
+
+    with httpx2.Client(transport=httpx2.MockTransport(handle)) as http_client:
+        client = AzureOpenAiClient(
+            model_name="decisions-deployment",
+            api_key="fixture-key",
+            endpoint=endpoint,
+            api_version="2025-04-01-preview",
+            http_client=http_client,
+            max_retries=0,
+        )
+        result = client.decisions(input="Please fix my invoice.", questions=QUESTIONS)
+
+    assert result == DECISION
+    request, body = requests[0]
+    assert str(request.url) == url
+    assert request.headers["authorization"] == "Bearer fixture-key"
+    # Azure reads the deployment from the model field
+    assert body["model"] == "decisions-deployment"
 
 
 def test_decisions_passes_multimodal_input_and_sdk_options(sdk):

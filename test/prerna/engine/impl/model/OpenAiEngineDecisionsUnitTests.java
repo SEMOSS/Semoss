@@ -364,17 +364,35 @@ class OpenAiEngineDecisionsUnitTests {
 	}
 
 	@Test
-	void guardedOpenAiEngineRetainsOnlyItsSupportedCapability() {
-		OpenAiEngine openAi = mock(OpenAiEngine.class);
-		configureProxy(openAi);
-		IModelEngine guarded = EngineProxyFactory.createGuardedModelEngine(openAi);
-		assertTrue(Proxy.isProxyClass(guarded.getClass()));
-		assertTrue(guarded instanceof IOpenAIDecisionsEngine);
-		assertFalse(guarded instanceof ITypeSafeEngine);
-		assertFalse(guarded instanceof OpenAiEngine);
-		AzureOpenAiEngine azure = mock(AzureOpenAiEngine.class);
-		configureProxy(azure);
-		assertFalse(EngineProxyFactory.createGuardedModelEngine(azure) instanceof IOpenAIDecisionsEngine);
+	void anAzureEngineRunsTheSameDecisionsCall() {
+		TestAzureEngine engine = new TestAzureEngine();
+		Insight insight = insight();
+		Map<String, Object> output = output();
+		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenReturn(output);
+		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), same(engine), any()))
+					.thenReturn(ModelUsageTicket.none());
+			OpenAIDecisionsModelEngineResponse response = engine.decisions("ticket", questions(), insight, null);
+			assertEquals(output, response.getResponse());
+			assertTrue(engine.socketChecked);
+			usage.verify(
+					() -> ModelUsageRestrictionUtility.bill(any(ModelUsageTicket.class), same(response), any(), any()));
+		}
+		Map<?, ?> request = pythonRequest(engine, insight);
+		assertEquals("ticket", request.get("input"));
+		assertEquals(questions(), request.get("questions"));
+	}
+
+	@Test
+	void guardedOpenAiAndAzureEnginesRetainOnlyTheirSupportedCapability() {
+		for (IModelEngine engine : List.of(mock(OpenAiEngine.class), mock(AzureOpenAiEngine.class))) {
+			configureProxy(engine);
+			IModelEngine guarded = EngineProxyFactory.createGuardedModelEngine(engine);
+			assertTrue(Proxy.isProxyClass(guarded.getClass()));
+			assertTrue(guarded instanceof IOpenAIDecisionsEngine);
+			assertFalse(guarded instanceof ITypeSafeEngine);
+			assertFalse(guarded instanceof AbstractPythonModelEngine);
+		}
 	}
 
 	private static void configureProxy(IModelEngine engine) {
@@ -385,7 +403,7 @@ class OpenAiEngineDecisionsUnitTests {
 		when(engine.getCatalogSubType()).thenReturn("OPEN_AI");
 	}
 
-	private static Map<?, ?> pythonRequest(TestEngine engine, Insight insight) {
+	private static Map<?, ?> pythonRequest(AbstractPythonModelEngine engine, Insight insight) {
 		ArgumentCaptor<String> command = ArgumentCaptor.forClass(String.class);
 		verify(engine.pyTranslator).runDirectPyNoCancelTrace(eq(insight), command.capture());
 		String prefix = "test_model.decisions(**__import__('json').loads(";
@@ -420,14 +438,31 @@ class OpenAiEngineDecisionsUnitTests {
 				"future_metadata", Map.of("preserved", true)));
 	}
 
+	private static void configureEngine(AbstractPythonModelEngine engine) {
+		engine.varName = "test_model";
+		engine.setEngineId("engine");
+		engine.pyTranslator = mock(PyTranslator.class);
+		engine.inferenceLogsEnbaled = false;
+	}
+
 	private static class TestEngine extends OpenAiEngine {
 		boolean socketChecked;
 
 		TestEngine() {
-			this.varName = "test_model";
-			this.engineId = "engine";
-			this.pyTranslator = mock(PyTranslator.class);
-			this.inferenceLogsEnbaled = false;
+			configureEngine(this);
+		}
+
+		@Override
+		protected void checkSocketStatus() {
+			this.socketChecked = true;
+		}
+	}
+
+	private static class TestAzureEngine extends AzureOpenAiEngine {
+		boolean socketChecked;
+
+		TestAzureEngine() {
+			configureEngine(this);
 		}
 
 		@Override
