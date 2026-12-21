@@ -410,9 +410,10 @@ point the server at an address. It is off until you set one.
   an application, so they are treated as untrusted. The same facts arrive unchanged (control
   characters aside) in an `alerts` array for automations.
 - Evaluating budgets answers at once and sends the alerts in the background, so a receiver that is
-  down or slow (each attempt waits up to 10 seconds) never holds up the page. The **Alert delivery**
-  panel shows the outcome. **Send a test message** waits for the result, trying every channel at the
-  same time.
+  down or slow never holds up the page. Each channel's whole attempt (connecting, greeting, STARTTLS,
+  login and sending together) is given up on after 10 seconds and shown as failed. The **Alert
+  delivery** panel shows the outcome. **Send a test message** waits for the result, trying every
+  channel at the same time, so it takes at most about 10 seconds.
 - The webhook URL and the SMTP password are secrets. They are not logged, not returned by any API
   and not put in an error message; the **Alert delivery** panel under **Budgets** shows only the
   host name and the result of the last attempt. Redirects from a webhook are not followed.

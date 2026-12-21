@@ -1,6 +1,7 @@
 import json
 import os
 import smtplib
+import threading
 import time
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 from test_cost_controls import START, USER, WINDOW, controls, event, rate
 from test_platform_api import NOW, ORIGIN, FakeSemoss, login, named_usage_upstream
 
+from semoss_cost import alert_delivery
 from semoss_cost.alert_delivery import (
     AlertItem,
     AlertNotifier,
@@ -24,6 +26,7 @@ from semoss_cost.alert_delivery import (
     delivery_key,
     due,
     money,
+    probe_message,
 )
 from semoss_cost.budgets import (
     MIN_PACE_SECONDS,
@@ -429,6 +432,9 @@ class FakeSmtp:
         self.calls.append("send")
         self.message = message
 
+    def close(self) -> None:
+        self.calls.append("close")
+
 
 def email_settings(**changes: object) -> AlertSettings:
     return AlertSettings.model_validate(
@@ -817,3 +823,102 @@ def test_the_test_message_tries_every_channel_at_once(tmp_path: Path) -> None:
         elapsed = time.monotonic() - started
         assert [(r["channel"], r["ok"]) for r in results] == [("webhook", True), ("email", True)]
         assert elapsed < 0.95  # two half-second waits overlapped, not added
+
+
+class StallingSmtp(FakeSmtp):
+    """Answers every step, but each one takes a while: no single step is slow enough to hit a
+    per-step timeout, yet together they are."""
+
+    def __init__(self, settings: AlertSettings, step: float) -> None:
+        super().__init__(settings)
+        self.step = step
+        self.closed = threading.Event()
+
+    def starttls(self, *, context: object) -> None:
+        time.sleep(self.step)
+
+    def login(self, user: str, password: str) -> None:
+        time.sleep(self.step)
+
+    def send_message(self, message: Any) -> None:
+        time.sleep(self.step)
+        self.calls.append("send")
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+def test_one_channels_whole_attempt_is_bounded_not_each_of_its_steps() -> None:
+    settings = email_settings(smtp_user="user", smtp_password="pw")
+    stalling = StallingSmtp(settings, 0.3)
+    notifier = AlertNotifier(settings, smtp=lambda _: stalling, deadline=0.4)  # type: ignore[arg-type, return-value]
+    started = time.monotonic()
+    result = notifier.send("email", probe_message("https://cost.example.com/admin"))
+    assert time.monotonic() - started < 0.7  # three 0.3 s steps would be 0.9 s
+    assert not result.ok and result.detail == "Failed (TimeoutError)"
+    assert stalling.closed.wait(2)  # the abandoned connection was closed
+    # A server that is quick enough is unaffected.
+    quick = StallingSmtp(settings, 0.01)
+    fine = AlertNotifier(settings, smtp=lambda _: quick, deadline=0.4)  # type: ignore[arg-type, return-value]
+    assert fine.send("email", probe_message("https://cost.example.com/admin")).ok
+
+
+def test_a_webhook_that_never_answers_is_given_up_on_at_the_deadline() -> None:
+    release = threading.Event()
+
+    def hang(request: httpx.Request) -> httpx.Response:
+        release.wait(5)
+        return httpx.Response(200)
+
+    notifier = AlertNotifier(
+        AlertSettings(webhook_url=HOOK), transport=httpx.MockTransport(hang), deadline=0.3
+    )
+    started = time.monotonic()
+    result = notifier.send("webhook", probe_message("https://cost.example.com/admin"))
+    assert time.monotonic() - started < 0.8
+    assert not result.ok and result.detail == "Failed (TimeoutError)"
+    assert HOOK not in result.detail and SECRET_PATH not in result.detail
+    release.set()
+
+
+def test_the_test_message_with_both_channels_hanging_costs_one_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(alert_delivery, "DEADLINE_SECONDS", 0.4)
+    release = threading.Event()
+
+    def hang(request: httpx.Request) -> httpx.Response:
+        release.wait(5)
+        return httpx.Response(200)
+
+    def connect(settings: AlertSettings) -> FakeSmtp:
+        return StallingSmtp(settings, 0.3)
+
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "h.db",
+        settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
+        transport=httpx.MockTransport(named_usage_upstream()),
+        now=lambda: NOW,
+        spawn=lambda job: job(),
+        alert_settings=AlertSettings(
+            webhook_url=HOOK,
+            smtp_host="smtp.example.com",
+            mail_from="cost@example.com",
+            mail_to=["a@example.com"],
+            smtp_user="user",
+            smtp_password="pw",
+        ),
+        alert_transport=httpx.MockTransport(hang),
+        alert_smtp=connect,
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        started = time.monotonic()
+        results = client.post("/platform/alerts/delivery/test", headers=admin).json()["results"]
+        assert time.monotonic() - started < 0.9
+        assert [(r["channel"], r["ok"], r["detail"]) for r in results] == [
+            ("webhook", False, "Failed (TimeoutError)"),
+            ("email", False, "Failed (TimeoutError)"),
+        ]
+        release.set()
