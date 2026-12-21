@@ -41,6 +41,15 @@ public abstract class AbstractModelEngineResponse<T> implements Serializable {
 	public static final String NUMBER_OF_CACHE_READ_TOKENS = "numberOfCacheReadTokens";
 	public static final String NUMBER_OF_CACHE_CREATION_TOKENS = "numberOfCacheCreationTokens";
 	public static final String NUMBER_OF_THINKING_TOKENS = "numberOfThinkingTokens";
+	/**
+	 * The id the provider gave the call (a Bedrock request id, an OpenAI or Anthropic
+	 * request id, and so on). A Python client sets it so the call can be matched with
+	 * the provider's own log or invoice. It is recorded in the inference logs and is
+	 * not sent on to the caller.
+	 */
+	public static final String PROVIDER_REQUEST_ID = "providerRequestId";
+	/** The longest provider request id kept, the width of the log column */
+	public static final int MAX_PROVIDER_REQUEST_ID_LENGTH = 255;
 	public static final String USAGE_RESTRICTION_KEY = "usageRestriction";
 	public static final String USAGE_RESTRICTION_MODE = "restrictedBy";
 	public static final String USAGE_RESTRICTION_CURRENT_VALUE = "currentValue";
@@ -58,6 +67,7 @@ public abstract class AbstractModelEngineResponse<T> implements Serializable {
 	protected Integer numberOfCacheReadTokens;
 	protected Integer numberOfCacheCreationTokens;
 	protected Integer numberOfThinkingTokens;
+	protected String providerRequestId;
 	protected Map<String, Object> usageRestriction = null;
 	protected Map<String, Object> usageLimits = null;
 	protected boolean usageCapped = false;
@@ -114,6 +124,27 @@ public abstract class AbstractModelEngineResponse<T> implements Serializable {
 
 	public void setNumberOfThinkingTokens(Integer numberOfThinkingTokens) {
 		this.numberOfThinkingTokens = numberOfThinkingTokens;
+	}
+
+	public String getProviderRequestId() {
+		return providerRequestId;
+	}
+
+	/**
+	 * Sets the id the provider gave the call. Blank is kept as null, and an id longer
+	 * than the log column is cut to fit rather than lost.
+	 *
+	 * @param providerRequestId the provider's id for the call, or null
+	 */
+	public void setProviderRequestId(String providerRequestId) {
+		if (providerRequestId == null || providerRequestId.isBlank()) {
+			this.providerRequestId = null;
+			return;
+		}
+		String trimmed = providerRequestId.trim();
+		this.providerRequestId = trimmed.length() > MAX_PROVIDER_REQUEST_ID_LENGTH
+				? trimmed.substring(0, MAX_PROVIDER_REQUEST_ID_LENGTH)
+				: trimmed;
 	}
 
 	public Map<String, Object> getUsageRestriction() {
