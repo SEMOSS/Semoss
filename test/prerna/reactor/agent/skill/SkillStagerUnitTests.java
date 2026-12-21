@@ -57,6 +57,8 @@ class SkillStagerUnitTests {
 
 	private static final String SKILL_ID = "myskill";
 	private static final String SLUG = "my-skill";
+	private static final Map<String, String> TWIN_REF = Map.of("skill_id", SKILL_ID, SkillStager.MAIN_TWIN_SKILL,
+			"true");
 	private static final FileTime OLDER = FileTime.fromMillis(1_700_000_000_000L);
 	private static final FileTime NEWER = FileTime.fromMillis(1_700_000_100_000L);
 
@@ -103,6 +105,59 @@ class SkillStagerUnitTests {
 		stageMySkill();
 
 		assertTrue(Files.exists(marker));
+	}
+
+	@Test
+	void detachingTheLastTwinSkillRemovesOnlyItsManagedCopyFromDiscovery() throws IOException {
+		writeSkill();
+		stageMySkill();
+		Path local = workingDir.resolve(".claude/skills/local/SKILL.md");
+		Files.createDirectories(local.getParent());
+		Files.writeString(local, "My own skill");
+		assertEquals(List.of(), stageSkill(TWIN_REF, SLUG, true));
+		assertEquals(2, SkillScanner.scan(workingDir.toString()).size());
+
+		// A child sharing the folder cannot remove the parent's private copy.
+		SkillStager.stage(workingDir.toString(), List.of(), null, false);
+		assertTrue(Files.exists(staged("SKILL.md")));
+		SkillStager.stage(workingDir.toString(), List.of(), null, true);
+		assertFalse(Files.exists(staged("SKILL.md")));
+		assertEquals("My own skill", Files.readString(local));
+		assertEquals(List.of("local"), SkillScanner.scan(workingDir.toString()).stream()
+				.map(SkillScanner.DiscoveredSkill::getName).toList());
+	}
+
+	@Test
+	void aChangedSlugLeavesNoOldCopyAndAnExplicitRoomAttachmentKeepsTheNewOne() throws IOException {
+		writeSkill();
+		assertEquals(List.of(), stageSkill(TWIN_REF, SLUG, true));
+		assertEquals(List.of(), stageSkill(TWIN_REF, "renamed", true));
+		assertFalse(Files.exists(staged("SKILL.md")));
+		Path renamed = workingDir.resolve(".claude/skills/renamed/SKILL.md");
+		assertEquals(List.of(), stageSkill(Map.of("skill_id", SKILL_ID), "renamed", true));
+		assertTrue(Files.exists(renamed));
+	}
+
+	@Test
+	void privateSkillsNeverStageOutsideTheRoomOrReplaceHandWrittenFiles() throws IOException {
+		writeSkill();
+		assertEquals(List.of(), stageSkill(TWIN_REF, SLUG, false));
+		assertFalse(Files.exists(workingDir.resolve(".claude")));
+		Files.createDirectories(staged("SKILL.md").getParent());
+		Files.writeString(staged("SKILL.md"), "Original");
+		assertEquals(List.of(new SkillStager.SkillNotLoaded(SKILL_ID, SkillStager.NOT_COPIED)),
+				stageSkill(TWIN_REF, SLUG, true));
+		assertEquals("Original", Files.readString(staged("SKILL.md")));
+	}
+
+	@Test
+	void cleanupDoesNotFollowLinksToAnotherFolder() throws IOException {
+		writeSkill();
+		assertEquals(List.of(), stageSkill(TWIN_REF, SLUG, true));
+		Path linked = Files.createDirectory(workingDir.resolve("linked"));
+		Files.createSymbolicLink(linked.resolve(".claude"), workingDir.resolve(".claude"));
+		SkillStager.stage(linked.toString(), List.of(), null, true);
+		assertTrue(Files.exists(staged("SKILL.md")));
 	}
 
 	@Test
@@ -175,17 +230,17 @@ class SkillStagerUnitTests {
 	 * out.
 	 */
 	private void stageMySkill() {
+		assertEquals(List.of(), stageSkill(Map.of("skill_id", SKILL_ID), SLUG, false));
+	}
+
+	private List<SkillStager.SkillNotLoaded> stageSkill(Map<String, String> ref, String slug, boolean roomLocal) {
 		User person = mock(User.class);
 		try (MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class);
 				MockedStatic<SkillProjects> skills = mockStatic(SkillProjects.class)) {
 			security.when(() -> SecurityProjectUtils.userCanViewProject(person, SKILL_ID)).thenReturn(true);
 			skills.when(() -> SkillProjects.resolve(SKILL_ID))
-					.thenReturn(new SkillProjects.SkillInfo(SKILL_ID, SLUG, SLUG, null, SLUG, skillSource, true));
-
-			List<SkillStager.SkillNotLoaded> notLoaded = SkillStager.stage(workingDir.toString(),
-					List.of(Map.of("skill_id", SKILL_ID)), person);
-
-			assertEquals(List.of(), notLoaded);
+					.thenReturn(new SkillProjects.SkillInfo(SKILL_ID, slug, slug, null, slug, skillSource, true));
+			return SkillStager.stage(workingDir.toString(), List.of(ref), person, roomLocal);
 		}
 	}
 

@@ -64,8 +64,11 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomSystemPrompt;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
+import prerna.reactor.agent.skill.SkillProjects;
+import prerna.reactor.agent.skill.SkillStager;
 import prerna.reactor.agent.subagent.AgentSubAgentRegistry;
 import prerna.util.Constants;
+import prerna.util.SystemDefaultEngines;
 import prerna.util.Utility;
 
 class AgentPromptCompositionUnitTests {
@@ -447,6 +450,35 @@ class AgentPromptCompositionUnitTests {
 	}
 
 	@Test
+	void privateTwinSkillsFollowTheNextRunWithoutReplacingPinnedSkillsOrChangingRoomOptions() {
+		Room room = room(null, null);
+		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
+		User owner = room.getInsight().getUser();
+		String agent = Constants.AGENT_COLLABORATION;
+		Map<String, String> pinned = Map.of("skill_id", "minutes", "pinned_version", "v1");
+		room.setOptionsMap(Map.of("skills", List.of(pinned)));
+		try (var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var security = mockStatic(SecurityProjectUtils.class);
+				var profile = mockStatic(BrainProfileUtils.class);
+				var projects = mockStatic(SkillProjects.class);
+				var defaults = mockStatic(SystemDefaultEngines.class);
+				var twin = mockStatic(WorkMainTwin.class)) {
+			projects.when(() -> SkillProjects.isSkillProject("minutes")).thenReturn(true);
+			security.when(() -> SecurityProjectUtils.userCanViewProject(owner, agent)).thenReturn(true);
+			security.when(() -> SecurityProjectUtils.userCanViewProject(owner, "minutes")).thenReturn(true);
+			defaults.when(SystemDefaultEngines::getCollaborationSkills).thenReturn(List.of("standard"));
+			twin.when(() -> WorkMainTwin.skills(owner)).thenReturn(List.of("minutes", "brief", "standard"));
+			Map<String, String> standard = Map.of("skill_id", "standard");
+			Map<String, String> personal = Map.of("skill_id", "brief", SkillStager.MAIN_TWIN_SKILL, "true");
+			assertEquals(List.of(pinned, standard, personal), load(room, agent).getSkills());
+			assertEquals(List.of(pinned, standard, personal), load(room, null).getSkills());
+			twin.when(() -> WorkMainTwin.skills(owner)).thenReturn(List.of());
+			assertEquals(List.of(pinned, standard), load(room, agent).getSkills());
+			assertEquals(Map.of("skills", List.of(pinned)), room.getOptionsMap());
+		}
+	}
+
+	@Test
 	void onlyTheCollaborationAgentInItsOwnersChatIsToldItIsTheirOwnTwin() {
 		Room room = room(null, null);
 		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
@@ -492,6 +524,8 @@ class AgentPromptCompositionUnitTests {
 			when(room.getInsight().getUser()).thenReturn(null);
 			assertNull(load(room, Constants.AGENT_COLLABORATION).getMainTwinPrompt());
 			twin.verify(() -> WorkMainTwin.promptBlock(any()), times(2));
+			// The same two root chats are the only runs that may read the owner's catalog attachments.
+			twin.verify(() -> WorkMainTwin.skills(owner), times(2));
 		}
 	}
 

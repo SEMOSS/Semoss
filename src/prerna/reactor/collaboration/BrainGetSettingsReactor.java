@@ -49,8 +49,8 @@ public class BrainGetSettingsReactor extends AbstractCollaborationReactor {
 				"The signed-in user's Brain settings: classifier, filing bands, sources, memory, background sync interval, "
 						+ "version, assistant agent, digitalTwinMcpApps available in private chats, twinStudio support, "
 						+ "personaMaxActive (the active persona limit per creator, -1 for unlimited), "
-						+ "whether avatars can be generated, and mainTwin: the name "
-						+ "of the user's own Digital Twin and its picture (a base64 PNG) when they chose one")
+						+ "whether avatars can be generated, and mainTwin, which includes the user's own Digital "
+						+ "Twin name, skills (saved catalog skill ids), and optional picture (a base64 PNG)")
 				.noKeys();
 	}
 }

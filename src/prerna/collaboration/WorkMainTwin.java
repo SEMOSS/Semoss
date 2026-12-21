@@ -30,6 +30,7 @@ package prerna.collaboration;
 import java.sql.Timestamp;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
@@ -40,8 +41,8 @@ import prerna.auth.AccessToken;
 import prerna.auth.User;
 
 /**
- * A person's own Digital Twin: the Collaboration Agent as that person sees it in their own chats, under a name and a
- * picture of their choice (BRAIN_PERSONA.TWIN_NAME and TWIN_IMAGE, one row per owner). It is not a project, carries
+ * A person's own Digital Twin: the Collaboration Agent as that person sees it in their own chats, with a name,
+ * picture and catalog skills of their choice (BRAIN_PERSONA, one row per owner). It is not a project, carries
  * no Digital Twin mark and cannot be shared: the twins a person shares with others are separate agents
  * (SecurityProjectUtils.isDigitalTwin). Only the signed-in person reads or changes their own here.
  */
@@ -64,29 +65,66 @@ public final class WorkMainTwin {
 	private WorkMainTwin() {
 	}
 
+	private record Saved(String name, String image, boolean hasStudio, List<String> skills) {
+	}
+
 	/**
 	 * The signed-in person's own Digital Twin. Nothing is written by reading it.
 	 *
-	 * @return {@code name}, what it is called now; and {@code image}, the picture they chose as a base64 PNG with no
-	 *         prefix, left out when they chose none. Only a saved studio character includes {@code hasStudio} true
+	 * @return {@code name}, {@code skills} in saved order, and {@code image} as a base64 PNG when set.
+	 *         A saved studio character includes {@code hasStudio} true. Skills the owner can no longer use
+	 *         stay on the list so they can remove them.
 	 */
 	public static Map<String, Object> get(User user) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
-		String[] saved = CollaborationDbUtils.queryOne(
-				"SELECT TWIN_NAME, TWIN_IMAGE, TWIN_STUDIO_STATE FROM BRAIN_PERSONA WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
-				rs -> new String[] { CollaborationDbUtils.getString(rs, "TWIN_NAME"),
-						CollaborationDbUtils.getString(rs, "TWIN_IMAGE"), rs.getString("TWIN_STUDIO_STATE") },
+		Saved saved = CollaborationDbUtils.queryOne(
+				"SELECT TWIN_NAME, TWIN_IMAGE, TWIN_STUDIO_STATE, TWIN_SKILLS_JSON FROM BRAIN_PERSONA "
+						+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
+				rs -> new Saved(CollaborationDbUtils.getString(rs, "TWIN_NAME"),
+						CollaborationDbUtils.getString(rs, "TWIN_IMAGE"), rs.getString("TWIN_STUDIO_STATE") != null,
+						skillIds(CollaborationDbUtils.getString(rs, "TWIN_SKILLS_JSON"))),
 				owner.getValue0(), owner.getValue1());
-		String name = named(user, owner, saved == null ? null : saved[0]);
+		String name = named(user, owner, saved == null ? null : saved.name());
 		Map<String, Object> twin = new LinkedHashMap<>();
 		twin.put("name", name == null ? UNNAMED : name);
-		if (saved != null && saved[1] != null && !saved[1].isBlank()) {
-			twin.put("image", saved[1]);
+		twin.put("skills", saved == null ? List.of() : saved.skills());
+		if (saved != null && saved.image() != null && !saved.image().isBlank()) {
+			twin.put("image", saved.image());
 		}
-		if (saved != null && saved[2] != null) {
+		if (saved != null && saved.hasStudio()) {
 			twin.put("hasStudio", true);
 		}
 		return twin;
+	}
+
+	/** The owner's selections still accessible for this run, without fetching the twin's pictures. */
+	public static List<String> skills(User user) {
+		try {
+			if (user == null || !CollaborationDbUtils.isInitalized()) {
+				return List.of();
+			}
+			Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
+			String json = CollaborationDbUtils.queryOne(
+					"SELECT TWIN_SKILLS_JSON FROM BRAIN_PERSONA WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
+					rs -> CollaborationDbUtils.getString(rs, "TWIN_SKILLS_JSON"), owner.getValue0(), owner.getValue1());
+			return CollaborationSkills.keepUsable(user, skillIds(json));
+		} catch (Exception e) {
+			classLogger.warn("Could not read the Digital Twin's catalog skills. This chat will run without them.", e);
+			return List.of();
+		}
+	}
+
+	private static List<String> skillIds(String json) {
+		if (json == null || json.isBlank()) {
+			return List.of();
+		}
+		try {
+			return CollaborationDbUtils.toStringList(CollaborationDbUtils.parseList(json));
+		} catch (RuntimeException e) {
+			// A malformed list must not hide the twin or prevent the owner from replacing it.
+			classLogger.warn("Could not parse the Digital Twin's saved skills", e);
+			return List.of();
+		}
 	}
 
 	/**
@@ -112,25 +150,31 @@ public final class WorkMainTwin {
 		}
 	}
 
+	/** Changes the owner's twin identity while keeping its catalog skills. */
+	public static Map<String, Object> save(User user, String name, String image) {
+		return save(user, name, image, null);
+	}
+
 	/**
-	 * Changes the name, the picture or both of the signed-in person's own Digital Twin. A value that is null stays
-	 * as it is.
+	 * Changes the signed-in person's own Digital Twin. A value that is null stays as it is.
 	 *
 	 * @param name  what to call it, as one line; blank goes back to the default, which follows their own name
 	 * @param image the picture as base64, in any format ImageIO reads and of at most MAX_IMAGE_CHARS characters;
 	 *              it is kept as a PNG no larger than IMAGE_SIDE. Blank removes the picture
+	 * @param skills the complete list of catalog skill ids for this twin. An empty list removes all selections
 	 * @return the twin as it now is, as {@link #get} gives it
-	 * @throws IllegalArgumentException when both are null, and for a picture that cannot be read or is too large;
-	 *                                  nothing is written then
+	 * @throws IllegalArgumentException when all are null, the picture is invalid or a skill cannot be used
 	 */
-	public static Map<String, Object> save(User user, String name, String image) {
-		if (name == null && image == null) {
-			throw new IllegalArgumentException("Give a name or a picture to save.");
+	public static Map<String, Object> save(User user, String name, String image, List<String> skills) {
+		if (name == null && image == null && skills == null) {
+			throw new IllegalArgumentException("Give a name, picture or list of skills to save.");
 		}
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
-		// checked before anything is written, so a refused picture leaves the name alone too
+		// Validate all inputs before writing any part of a combined change.
+		String skillJson = skills == null ? null
+				: CollaborationDbUtils.toJson(CollaborationSkills.requireUsable(user, skills));
 		String picture = image == null || image.isBlank() ? null : picture(image);
 		synchronized (CollaborationDbUtils.ownerLock(WorkTwinPersona.LOCK, ownerId, ownerType)) {
 			if (name != null) {
@@ -141,6 +185,9 @@ public final class WorkMainTwin {
 			}
 			if (image != null) {
 				writePicture(owner, picture, null, null);
+			}
+			if (skills != null) {
+				WorkTwinPersona.write(ownerId, ownerType, "TWIN_SKILLS_JSON", skillJson);
 			}
 		}
 		return get(user);

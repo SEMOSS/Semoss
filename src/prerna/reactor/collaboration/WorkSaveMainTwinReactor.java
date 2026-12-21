@@ -27,43 +27,46 @@
  *******************************************************************************/
 package prerna.reactor.collaboration;
 
+import java.util.List;
 import java.util.Map;
 
 import prerna.collaboration.WorkMainTwin;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkSaveMainTwin(name=["Robin's Digital Twin"], image=["<base64 picture>"]);
+// WorkSaveMainTwin(name=["Robin's Digital Twin"], image=["<base64 picture>"], skills=["<skill id>"]);
 public class WorkSaveMainTwinReactor extends AbstractCollaborationReactor {
 
 	private static final String NAME = "name";
 	private static final String IMAGE = "image";
+	private static final String SKILLS = "skills";
 
 	public WorkSaveMainTwinReactor() {
-		this.keysToGet = new String[] { NAME, IMAGE };
-		this.keyRequired = new int[] { 0, 0 };
+		this.keysToGet = new String[] { NAME, IMAGE, SKILLS };
+		this.keyRequired = new int[] { 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
-		// the twin is the signed-in person's own, so there is nothing else to check. A key left out reads as
-		// null and stays as it is; one passed empty reads as "" and is cleared
-		return mapResult(WorkMainTwin.save(getUser(), getString(NAME), getString(IMAGE)));
+		// An explicit skills=[] clears the selection. Leaving the key out preserves it.
+		List<String> skills = getGenRowStruct(SKILLS) == null ? null : getNounAsStringList(SKILLS);
+		return mapResult(WorkMainTwin.save(getUser(), getString(NAME), getString(IMAGE), skills));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Changes the name, the picture or both of the signed-in user's own Digital Twin: the Collaboration "
-						+ "Agent as they see it in their own chats. Pass at least one key; a key left out stays as it "
-						+ "is. The Digital Twins they share with other people are not affected")
+				"Changes the signed-in user's own Digital Twin in their private chats. Pass at least one key. "
+						+ "Omitted fields and shared personas remain unchanged.")
 				.key(NAME, "What to call it, as one line of up to 80 characters. Empty goes back to the default, "
 						+ "which is made from the user's first name")
 				.key(IMAGE, "The picture as base64 with no data: prefix, in any common image format, up to 1,400,000 "
 						+ "characters (about 1 MB of picture; an option from WorkGenerateTwinAvatar fits). It is kept "
 						+ "as a PNG of at most 192 pixels. Empty removes the picture. Passing image also removes "
 						+ "any full-body character and scenes")
-				.output(Map.class, "name as it now is, image (a base64 PNG) when a picture is set, and hasStudio "
+				.key(SKILLS, key -> key.list(String.class).description("Replace the catalog skills for this twin "
+						+ "with up to 10 skill ids the user can view. Pass an empty list to clear the selection."))
+				.output(Map.class, "name, skills (saved catalog skill ids), image (a base64 PNG) when set, and hasStudio "
 						+ "when a full-body character is saved");
 	}
 }

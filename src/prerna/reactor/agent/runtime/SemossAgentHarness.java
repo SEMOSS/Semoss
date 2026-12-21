@@ -359,7 +359,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		// a toolbox replaces the built-in tools: LoadSkill is a built-in
 		// tool, and that toolbox brings its own way to find skills.
 		String availableSkillsBlock = emailReview || PlatformAgentTools.defaultToolsReplaced() ? ""
-				: buildAvailableSkillsPromptBlock(agentConfig.getWorkingDir());
+				: buildAvailableSkillsPromptBlock(agentConfig.getWorkingDir(), agentConfig.getSkills());
 		if (!availableSkillsBlock.isEmpty()) {
 			composed.append("\n\n").append(availableSkillsBlock);
 		}
@@ -2029,7 +2029,7 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * empty block.
 	 *
 	 * <p>
-	 * Discovery is delegated to {@link SkillScanner#scan(String)} -- the same logic
+	 * Discovery is delegated to {@link SkillScanner#scanForRun} -- the same logic
 	 * the {@code ListSkill} tool uses -- so the prompt and the tool agree on what's
 	 * available. The {@code <location>} of each skill is its working-dir-relative
 	 * folder (e.g. {@code .claude/skills/pdf}).
@@ -2042,9 +2042,9 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * domain-neutral and names no tools, and it ships only when at least one skill
 	 * is present.
 	 */
-	private static String buildAvailableSkillsPromptBlock(String workingDir) {
+	private static String buildAvailableSkillsPromptBlock(String workingDir, List<Map<String, String>> skillRefs) {
 		// The same discovery the ListSkill tool uses
-		List<DiscoveredSkill> skills = SkillScanner.scan(workingDir);
+		List<DiscoveredSkill> skills = SkillScanner.scanForRun(workingDir, skillRefs);
 		logger.info("SemossAgentHarness: discovered {} skill(s) for available_skills block workingDir={}",
 				skills.size(), workingDir);
 		// No skills: no block
