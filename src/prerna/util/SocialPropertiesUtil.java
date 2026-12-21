@@ -183,6 +183,64 @@ public final class SocialPropertiesUtil {
 	}
 
 	/**
+	 * Returns one of a provider's settings, read under each key the provider's
+	 * settings may use until one has a value, such as {@code microsoft_} then
+	 * {@code ms_}.
+	 *
+	 * @param providerKey the provider's name or alias, such as {@code microsoft} or
+	 *                    {@code ms}, or a configured provider's own key
+	 * @param key         the setting's name after the provider key, such as
+	 *                    {@code userinfo_url}
+	 * @return the value, or {@code null} when no key has one
+	 * @see SocialPropertiesProcessor#getProviderProperty(String, String)
+	 */
+	public String getProviderProperty(String providerKey, String key) {
+		return SocialPropertiesUtil.processor.getProviderProperty(providerKey, key);
+	}
+
+	/**
+	 * Returns one of a provider's settings, read under each key the provider's
+	 * settings may use, or a default when no key has a value.
+	 *
+	 * @param providerKey  the provider's name or alias, or a configured provider's
+	 *                     own key
+	 * @param key          the setting's name after the provider key
+	 * @param defaultValue the value when no key has one
+	 * @return the configured value or {@code defaultValue}
+	 */
+	public String getProviderProperty(String providerKey, String key, String defaultValue) {
+		return SocialPropertiesUtil.processor.getProviderProperty(providerKey, key, defaultValue);
+	}
+
+	/**
+	 * Returns one of a known provider's settings, read under each key the
+	 * provider's settings may use until one has a value, such as {@code microsoft_}
+	 * then {@code ms_}.
+	 *
+	 * @param provider the provider the setting belongs to
+	 * @param key      the setting's name after the provider key, such as
+	 *                 {@code userinfo_url}
+	 * @return the value, or {@code null} when no key has one
+	 * @see SocialPropertiesProcessor#getProviderProperty(String, String)
+	 */
+	public String getProviderProperty(AuthProvider provider, String key) {
+		return SocialPropertiesUtil.processor.getProviderProperty(provider, key);
+	}
+
+	/**
+	 * Returns one of a known provider's settings, read under each key the
+	 * provider's settings may use, or a default when no key has a value.
+	 *
+	 * @param provider     the provider the setting belongs to
+	 * @param key          the setting's name after the provider key
+	 * @param defaultValue the value when no key has one
+	 * @return the configured value or {@code defaultValue}
+	 */
+	public String getProviderProperty(AuthProvider provider, String key, String defaultValue) {
+		return SocialPropertiesUtil.processor.getProviderProperty(provider, key, defaultValue);
+	}
+
+	/**
 	 * Handles the get operation.
 	 */
 	public Object get(Object key) {

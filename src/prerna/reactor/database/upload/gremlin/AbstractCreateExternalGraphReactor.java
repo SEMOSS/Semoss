@@ -42,6 +42,9 @@ import org.apache.logging.log4j.Logger;
 import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -84,7 +87,9 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyDatabaseAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding databases is kept for admins, a user who is not an admin is
+		// refused
+		if (CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -92,6 +97,8 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 
 		this.classLogger = getLogger(this.getClass().getName());
 		this.newDatabaseId = UUID.randomUUID().toString();
+		// Each run of whitespace in the name becomes an underscore; the name also
+		// names the database folder and smss file
 		this.newDatabaseName = this.keyValue.get(ReactorKeysEnum.DATABASE.getKey()).trim().replaceAll("\\s+", "_");
 
 		boolean error = false;
@@ -106,6 +113,8 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 			// synchronize the engine metadata
 			InternalUtility.synchronizeEngineMetadata(this.newDatabaseId);
 
+			// updateMetadata in generateNewDatabase adds the security row; this gives
+			// the user the owner rows on it
 			SecurityEngineUtils.addEngineOwner(user, this.newDatabaseId);
 
 			ClusterUtil.pushEngine(this.newDatabaseId);
@@ -173,6 +182,8 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 		String nodeType = this.keyValue.get(ReactorKeysEnum.GRAPH_TYPE_ID.getKey());
 		String nodeName = this.keyValue.get(ReactorKeysEnum.GRAPH_NAME_ID.getKey());
 		boolean useLabel = useLabel();
+		// Without labels, a node's type is read from the property the graph type
+		// id names, so that key is required
 		if (!useLabel && nodeType == null) {
 			SemossPixelException exception = new SemossPixelException(new NounMetadata(
 					"Requires graph type id to save.", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
@@ -256,6 +267,8 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 				Map<String, Object> propMap = (Map<String, Object>) nodes.get(concept);
 				// add properties
 				for (String prop : propMap.keySet()) {
+					// The type and name properties go into the smss type and name
+					// maps instead, so they are not added as properties
 					if (!prop.equals(nodeType) && !prop.equals(nodeName)) {
 						String propType = propMap.get(prop).toString();
 						owlEngine.addProp(concept, prop, propType);
@@ -264,6 +277,7 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 			}
 			// add relationships
 			for (String label : edgeLabels) {
+				// Each edge label maps to its start node and end node, in that order
 				List<String> rels = (List<String>) edges.get(label);
 				owlEngine.addRelation(rels.get(0), rels.get(1), label);
 			}

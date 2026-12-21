@@ -37,6 +37,7 @@ import static org.mockito.Mockito.when;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -66,7 +67,8 @@ class AgentRunServiceRoomTreeUnitTests {
 				+ "WORKSPACE_ID VARCHAR, MODEL_ID VARCHAR, HARNESS_TYPE VARCHAR, JOB_ID VARCHAR, STATUS VARCHAR, "
 				+ "INPUT CLOB, REQUEST_JSON CLOB, INPUT_MESSAGE_ID VARCHAR, FINAL_OUTPUT CLOB, "
 				+ "FINAL_OUTPUT_MESSAGE_ID VARCHAR, ERROR_MESSAGE CLOB, PROGRESS_JSON CLOB, DATE_CREATED TIMESTAMP, "
-				+ "STARTED_AT TIMESTAMP, COMPLETED_AT TIMESTAMP, USER_ID VARCHAR, USER_TYPE VARCHAR)",
+				+ "STARTED_AT TIMESTAMP, COMPLETED_AT TIMESTAMP, USER_ID VARCHAR, USER_TYPE VARCHAR, "
+				+ "QUEUE_STATE VARCHAR)",
 				"CREATE TABLE ROOM (ROOM_ID VARCHAR, USER_ID VARCHAR, ROOM_NAME VARCHAR, IS_ACTIVE BOOLEAN)",
 				"INSERT INTO ROOM VALUES ('r1', 'alice', 'Quarterly report', TRUE)");
 		run("run1", null, "r1", "COMPLETED", "10:00", "alice");
@@ -123,7 +125,7 @@ class AgentRunServiceRoomTreeUnitTests {
 
 		assertEquals(List.of("grandchild", "continuation", "child", "person", "run1", "run2"), runIds(tree));
 		assertEquals(List.of("r1", "r1-sub", "r1-sub-sub"), List.copyOf(tree.rooms().keySet()));
-		assertEquals("alice", tree.rooms().get("r1-sub-sub"));
+		assertEquals(Pair.with("alice", null), tree.rooms().get("r1-sub-sub"));
 	}
 
 	@Test
@@ -131,7 +133,7 @@ class AgentRunServiceRoomTreeUnitTests {
 		AgentRunService.RoomTree tree = AgentRunService.roomTree("r1", "bob", null);
 
 		assertEquals(List.of("bob-run"), runIds(tree));
-		assertEquals(Map.of("r1", "bob"), tree.rooms());
+		assertEquals(Map.of("r1", Pair.with("bob", null)), tree.rooms());
 	}
 
 	@Test

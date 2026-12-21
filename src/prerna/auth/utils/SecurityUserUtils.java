@@ -28,8 +28,10 @@
 package prerna.auth.utils;
 
 import java.sql.PreparedStatement;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -56,10 +58,35 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 
 public class SecurityUserUtils extends AbstractSecurityUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(SecurityUserUtils.class);
+
+	// ids looked up per query when reading login types
+	private static final int LOGIN_TYPE_BATCH_SIZE = 500;
+
+	/**
+	 * One account in SMSS_USER.
+	 *
+	 * @param id      the user id
+	 * @param type    the login type, such as NATIVE; empty or null for an account
+	 *                kept with none, such as the initial admin's before they first
+	 *                sign in
+	 * @param created when the account was made, or null when it is not recorded
+	 */
+	record Account(String id, String type, Timestamp created) {
+
+		/**
+		 * Whether the account has a login type.
+		 *
+		 * @return true when its type is not empty
+		 */
+		boolean hasLoginType() {
+			return !ValueUtils.isBlank(this.type);
+		}
+	}
 
 	/**
 	 * Get the metadata for a specific user
@@ -181,6 +208,8 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// Both columns are written, so a name or email left out of userInfo is
+		// saved as an empty string
 		String[] whereCol = { "ID", "TYPE" };
 		String[] columnsToUpdate = new String[] { "EMAIL", "NAME" };
 		String editUserQuery = securityDb.getQueryUtil().createUpdatePreparedStatementString("SMSS_USER",
@@ -288,6 +317,8 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			QueryExecutionUtility.write(securityDb, connection -> {
 				String userId = token.getId();
 				String userType = token.getProvider().getLabel();
+				// Replace the key's values in one transaction: delete the login's rows
+				// for the key, then insert each value with its position as METAORDER
 				String deleteQ = "DELETE FROM USERMETA WHERE USERID=? AND TYPE=? AND METAKEY=?";
 
 				QueryExecutionUtility.executeUpdate(connection, deleteQ, ps -> {
@@ -301,6 +332,7 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 						new String[] { "USERID", "TYPE", "METAKEY", "METAVALUE", "METAORDER" });
 
 				QueryExecutionUtility.executeBatch(connection, query, ps -> {
+					// A collection saves one row per value, and any other value one row
 					List<Object> values = new ArrayList<>();
 					if (val instanceof Collection) {
 						values.addAll((Collection<Object>) val);
@@ -395,6 +427,8 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			QueryExecutionUtility.write(securityDb, connection -> {
 				String userId = token.getId();
 				String userType = token.getProvider().getLabel();
+				// Replace the values of every key given, in one transaction; keys not
+				// in the map keep their values
 				String deleteQ = "DELETE FROM USERMETA WHERE USERID=? AND TYPE=? AND METAKEY=?";
 
 				QueryExecutionUtility.executeBatch(connection, deleteQ, metadata.keySet(), (ps, metaKey) -> {
@@ -433,27 +467,15 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the userName and user email by using userId
-	 * 
-	 * @param userId
-	 * @return userType
-	 */
-	public static List<Map<String, Object>> getUserNameEmailByUserId(String userId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "userName"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "userEmail"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userId));
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	/**
 	 * The name and email of each user, by id and login type. A user's name falls
-	 * back to their username when they have none.
+	 * back to their username when they have none. A user with a login type is the
+	 * account with that id and type, or else the account with the id and no login
+	 * type. A user with no login type is the account with the id, the first one
+	 * read when the id has several.
 	 *
-	 * @param users each user's id and login type
-	 * @return each user's name and email, in that order, keyed by the user; a user
-	 *         with no login is left out
+	 * @param users each user's id and login type, the type null when not known
+	 * @return each user's name and email, in that order, keyed by the user as
+	 *         given; a user with no account is left out
 	 */
 	public static Map<Pair<String, String>, String[]> getNamesAndEmails(Collection<Pair<String, String>> users) {
 		Map<Pair<String, String>, String[]> found = new HashMap<>();
@@ -466,6 +488,8 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			ids.add(user.getValue0());
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// Look the ids up 500 at a time, then match each row to the users asked for,
+		// since one id can have rows for several login types
 		for (List<String> batch : Lists.partition(new ArrayList<>(ids), 500)) {
 			SelectQueryStruct qs = new SelectQueryStruct();
 			qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
@@ -478,10 +502,27 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 				for (String[] row : QueryExecutionUtility.queryList(securityDb, qs,
 						rs -> new String[] { rs.getString("ID"), rs.getString("TYPE"), rs.getString("NAME"),
 								rs.getString("USERNAME"), rs.getString("EMAIL") })) {
-					Pair<String, String> user = Pair.with(row[0], row[1]);
-					if (wanted.contains(user)) {
-						String name = row[2] != null && !row[2].isBlank() ? row[2] : row[3];
-						found.put(user, new String[] { name, row[4] });
+					String id = row[0];
+					String type = ValueUtils.trimToNull(row[1]);
+					String name = row[2] != null && !row[2].isBlank() ? row[2] : row[3];
+					String[] nameAndEmail = new String[] { name, row[4] };
+					if (type == null) {
+						// an account with no login type stands for its id under any login type,
+						// unless the id's account with that type is read
+						for (Pair<String, String> user : wanted) {
+							if (id.equals(user.getValue0())) {
+								found.putIfAbsent(user, nameAndEmail);
+							}
+						}
+						continue;
+					}
+					Pair<String, String> exact = Pair.with(id, type);
+					if (wanted.contains(exact)) {
+						found.put(exact, nameAndEmail);
+					}
+					Pair<String, String> untyped = Pair.with(id, null);
+					if (wanted.contains(untyped)) {
+						found.putIfAbsent(untyped, nameAndEmail);
 					}
 				}
 			} catch (Exception e) {
@@ -492,29 +533,53 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * 
-	 * @param userIds
-	 * @return
+	 * The login types each id has in SMSS_USER, such as NATIVE and MICROSOFT for an
+	 * id two providers issued.
+	 *
+	 * @param userIds the ids to look up
+	 * @return each id that has a login, with its login types; an id with no login
+	 *         is left out
 	 */
-	public static Map<String, String> getUserNamesByIds(Collection<String> userIds) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		Map<String, String> userMap = new HashMap<>();
-		if (userIds == null || userIds.isEmpty()) {
-			return userMap;
-		}
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID", "id"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userIds));
-
-		List<Map<String, Object>> resultList = QueryExecutionUtility.flushRsToMap(securityDb, qs);
-		if (resultList != null) {
-			for (Map<String, Object> row : resultList) {
-				userMap.put(String.valueOf(row.get("id")), String.valueOf(row.get("name")));
+	public static Map<String, Set<String>> getLoginTypes(Collection<String> userIds) {
+		Map<String, Set<String>> typesById = new HashMap<>();
+		for (Account account : readAccounts(userIds)) {
+			if (account.hasLoginType()) {
+				typesById.computeIfAbsent(account.id(), id -> new HashSet<>()).add(account.type());
 			}
 		}
-		return userMap;
+		return typesById;
+	}
+
+	/**
+	 * Reads the accounts of each id in SMSS_USER, those kept with no login type
+	 * included.
+	 *
+	 * @param userIds the ids to look up
+	 * @return their accounts, in no set order; an id with no account has none
+	 * @throws IllegalStateException when the security database cannot be read
+	 */
+	static List<Account> readAccounts(Collection<String> userIds) {
+		List<Account> accounts = new ArrayList<>();
+		if (userIds == null || userIds.isEmpty()) {
+			return accounts;
+		}
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		for (List<String> batch : Lists.partition(new ArrayList<>(new LinkedHashSet<>(userIds)),
+				LOGIN_TYPE_BATCH_SIZE)) {
+			String placeholders = String.join(", ", Collections.nCopies(batch.size(), "?"));
+			try {
+				QueryExecutionUtility.queryList(securityDb,
+						"SELECT ID, TYPE, DATECREATED FROM SMSS_USER WHERE ID IN (" + placeholders + ")", ps -> {
+							int index = 1;
+							for (String id : batch) {
+								ps.setString(index++, id);
+							}
+						}, rs -> new Account(rs.getString(1), rs.getString(2), rs.getTimestamp(3)), accounts);
+			} catch (Exception e) {
+				throw new IllegalStateException("Failed to read the login types of the users", e);
+			}
+		}
+		return accounts;
 	}
 
 }

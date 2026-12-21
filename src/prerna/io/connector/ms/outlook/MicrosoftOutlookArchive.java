@@ -110,11 +110,17 @@ public final class MicrosoftOutlookArchive {
 			if (this.mailbox == null || message == null) {
 				return message;
 			}
-			Map<String, Object> marked = new LinkedHashMap<>(message);
-			marked.computeIfPresent("id", (key, id) -> ID_PREFIX + id);
+			Map<String, Object> marked = markId(message);
 			marked.remove("conversationId");
 			return marked;
 		}
+	}
+
+	/** Copy an archive folder or message with the id that routes later reads to this mailbox. */
+	static Map<String, Object> markId(Map<String, Object> item) {
+		Map<String, Object> marked = new LinkedHashMap<>(item);
+		marked.computeIfPresent("id", (key, id) -> ID_PREFIX + id);
+		return marked;
 	}
 
 	/**
@@ -170,14 +176,18 @@ public final class MicrosoftOutlookArchive {
 	 * marked.
 	 *
 	 * @param accessToken the signed in user's token
+	 * @param max         the most folders to list, the archive itself among them
 	 * @return the folders, none when the user has no archive or it cannot be read,
 	 *         so the main mailbox is still listed
 	 */
-	static List<FolderNode> folders(String accessToken) {
+	static List<FolderNode> folders(String accessToken, int max) {
 		List<FolderNode> folders = new ArrayList<>();
 		try {
 			String mailbox = BETA.archiveMailboxId(accessToken);
-			List<FolderNode> tree = mailbox == null ? List.of() : BETA.listFolderTree(accessToken, mailbox);
+			// the archive is found through its first folder, so one is read even when
+			// only the archive itself is asked for
+			List<FolderNode> tree = mailbox == null ? List.of()
+					: BETA.listFolderTree(accessToken, mailbox, Math.max(1, max - 1));
 			// every folder at the top sits in the archive's root, which holds the mail
 			// filed on the archive itself
 			if (tree.isEmpty() || !(tree.get(0).folder().get("parentFolderId") instanceof String rootId)) {
@@ -186,8 +196,7 @@ public final class MicrosoftOutlookArchive {
 			String root = ID_PREFIX + rootId;
 			folders.add(new FolderNode(Map.of("id", root, "displayName", NAME), null, NAME, 0));
 			for (FolderNode node : tree) {
-				Map<String, Object> folder = new LinkedHashMap<>(node.folder());
-				folder.computeIfPresent("id", (key, id) -> ID_PREFIX + id);
+				Map<String, Object> folder = markId(node.folder());
 				folders.add(new FolderNode(folder, node.parentId() == null ? root : ID_PREFIX + node.parentId(),
 						NAME + "/" + node.path(), node.depth() + 1));
 			}

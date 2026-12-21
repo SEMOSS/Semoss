@@ -62,6 +62,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -88,9 +89,11 @@ import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.project.api.IProject;
 import prerna.project.impl.Project;
+import prerna.security.SecretRedactor;
 import prerna.tcp.PayloadStruct;
 import prerna.tcp.SocketServerHandler;
 import prerna.tcp.workers.EngineSocketWrapper;
+import prerna.usertracking.AuditSanitizer;
 
 /**
  * What InternalUtility does to this server's registrations, settings and files.
@@ -171,6 +174,19 @@ class InternalUtilityUnitTests {
 		assertEquals(rdfMap.toString(), InternalUtility.getRDFMapFileLocation());
 		assertEquals("/semoss", Utility.getDIHelperProperty(Constants.BASE_FOLDER));
 		assertEquals("on", Utility.getDIHelperProperty("SOME_SETTING"));
+	}
+
+	@Test
+	void loadCorePropRecordsTheSecretsOfTheFile() throws IOException {
+		Path rdfMap = writeFile("RDF_Map.prop", "REDIS_PASSWORD\tzq9xwv7kplm2", "REDIS_HOST\tredis-host-1");
+		try {
+			InternalUtility.loadCoreProp(rdfMap.toString());
+
+			assertEquals("redis-host-1 refused " + AuditSanitizer.REDACTED,
+					SecretRedactor.redactError("redis-host-1 refused zq9xwv7kplm2"));
+		} finally {
+			SecretRedactor.forgetSecrets(rdfMap.toString());
+		}
 	}
 
 	@Test
@@ -389,6 +405,9 @@ class InternalUtilityUnitTests {
 		InternalUtility.setLoadedProject(PROJECT_ID, project);
 
 		assertSame(project, this.helper.getProjectProperty(PROJECT_ID));
+		assertTrue(InternalUtility.isLoadedProject(PROJECT_ID, project));
+		assertFalse(InternalUtility.isLoadedProject(PROJECT_ID, mock(IProject.class)));
+		assertFalse(InternalUtility.isLoadedProject(OTHER_PROJECT_ID, project));
 		assertNull(InternalUtility.getProjectSmssPath(PROJECT_ID));
 		assertNull(InternalUtility.getProjectIds());
 	}
@@ -711,6 +730,35 @@ class InternalUtilityUnitTests {
 	}
 
 	@Test
+	void changePropertiesFileValueWritesAValueThatReadsBackExactlyAndAddsNoKey() throws IOException {
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_DISPLAY_NAME\tSales",
+				"CONNECTION_URL\tjdbc:h2:mem:sales");
+		// A name that tries to end its line and set the connection of its own
+		String displayName = "Caf\u00e9 \\ Sales\nCONNECTION_URL\tjdbc:h2:mem:other";
+
+		InternalUtility.changePropertiesFileValue(file.toString(), "ENGINE_DISPLAY_NAME", displayName);
+
+		Properties read = Utility.loadProperties(file.toFile());
+		assertEquals(displayName, read.getProperty("ENGINE_DISPLAY_NAME"));
+		assertEquals("jdbc:h2:mem:sales", read.getProperty("CONNECTION_URL"));
+		assertEquals(3, read.size());
+		assertEquals(3, Files.readAllLines(file).size());
+	}
+
+	@Test
+	void addKeysAtLocationIntoPropertiesFileWritesAValueThatReadsBackExactly() throws IOException {
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1");
+		String owl = "C:\\semoss\\db\\Sales.owl\nENGINE\tengine-2";
+
+		InternalUtility.addKeysAtLocationIntoPropertiesFile(file.toString(), "ENGINE", Map.of("OWL", owl));
+
+		Properties read = Utility.loadProperties(file.toFile());
+		assertEquals(owl, read.getProperty("OWL"));
+		assertEquals("engine-1", read.getProperty("ENGINE"));
+		assertEquals(2, read.size());
+	}
+
+	@Test
 	void changePropertiesFileValueThrowsForAFileThatIsNotThere() {
 		Path missing = this.directory.resolve("missing.smss");
 
@@ -738,6 +786,60 @@ class InternalUtilityUnitTests {
 
 		assertEquals(List.of("ENGINE\tengine-1", "ENGINE_ALIAS\tSales", "", "OWL\tSales.owl"),
 				Files.readAllLines(file));
+	}
+
+	@Test
+	void changePropertiesFileValueLeavesOnlyTheFileInItsFolder() throws IOException {
+		Path file = writeFile("props/engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
+
+		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl");
+
+		try (Stream<Path> files = Files.list(file.getParent())) {
+			assertEquals(List.of(file), files.toList());
+		}
+	}
+
+	@Test
+	void changePropertiesFileValueKeepsTheFilePermissions() throws IOException {
+		assumeTrue(isUnixLike());
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
+		Set<PosixFilePermission> ownerWriteGroupRead = PosixFilePermissions.fromString("rw-r-----");
+		Files.setPosixFilePermissions(file, ownerWriteGroupRead);
+
+		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl");
+
+		assertEquals(ownerWriteGroupRead, Files.getPosixFilePermissions(file));
+	}
+
+	@Test
+	void changePropertiesFileValueThroughASymbolicLinkChangesTheFileItPointsTo() throws IOException {
+		assumeTrue(isUnixLike());
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
+		Path link = Files.createSymbolicLink(this.directory.resolve("link.smss"), file);
+
+		InternalUtility.changePropertiesFileValue(link.toString(), "OWL", "Sales.owl");
+
+		assertTrue(Files.isSymbolicLink(link));
+		assertEquals(List.of("ENGINE\tengine-1", "OWL\tSales.owl"), Files.readAllLines(file));
+	}
+
+	@Test
+	void changePropertiesFileValueLeavesTheFileAsItWasWhenItCannotBeReplaced() throws IOException {
+		assumeTrue(isUnixLike());
+		Path file = writeFile("props/engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
+		Path folder = file.getParent();
+		// A folder that takes no new files stops the replacement
+		Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"));
+		try {
+			// A user that ignores permissions, such as root, can still write there
+			assumeTrue(!Files.isWritable(folder));
+
+			assertThrows(IOException.class,
+					() -> InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl"));
+			assertEquals(List.of("ENGINE\tengine-1", "OWL\told.owl"), Files.readAllLines(file));
+		} finally {
+			Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"));
+		}
 	}
 
 	@Test

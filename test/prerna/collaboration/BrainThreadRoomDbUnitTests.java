@@ -70,11 +70,15 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
-/** A chat's email threads against an in-memory H2 Collaboration schema: seeding, links, new counts, lookups. */
+/**
+ * A chat's email threads against an in-memory H2 Collaboration schema: seeding,
+ * links, new counts, lookups.
+ */
 class BrainThreadRoomDbUnitTests {
 
 	private Connection connection;
@@ -105,7 +109,8 @@ class BrainThreadRoomDbUnitTests {
 				for (Pair<String, String> column : table.getValue1()) {
 					// quoted as the server quotes them: H2 2.x reserves words such as VALUE
 					String name = column.getValue0();
-					columns.add((queryUtil.isSelectorKeyword(name) ? queryUtil.getEscapeKeyword(name) : name) + " " + column.getValue1());
+					columns.add((queryUtil.isSelectorKeyword(name) ? queryUtil.getEscapeKeyword(name) : name) + " "
+							+ column.getValue1());
 				}
 				statement.execute("CREATE TABLE " + table.getValue0() + " (" + String.join(", ", columns) + ")");
 			}
@@ -123,7 +128,7 @@ class BrainThreadRoomDbUnitTests {
 		ownerId = owner.getValue0();
 		ownerType = owner.getValue1();
 		logs = mockStatic(ModelInferenceLogsUtils.class);
-		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(eq(userId), anyList())).thenAnswer(call -> {
+		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(eq(owner), anyList())).thenAnswer(call -> {
 			List<Map<String, Object>> found = new ArrayList<>();
 			for (Object roomId : (List<?>) call.getArgument(1)) {
 				if (rooms.containsKey(roomId)) {
@@ -132,7 +137,8 @@ class BrainThreadRoomDbUnitTests {
 			}
 			return found;
 		});
-		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomOptions(userId, CollaborationUtils.COLLABORATION_PROJECT_ID))
+		logs.when(
+				() -> ModelInferenceLogsUtils.getActiveRoomOptions(owner, CollaborationUtils.COLLABORATION_PROJECT_ID))
 				.thenAnswer(call -> new ArrayList<>(rooms.values()));
 
 		thread("th-1", "2026-10-01 12:00:00");
@@ -250,13 +256,14 @@ class BrainThreadRoomDbUnitTests {
 		// a closed chat drops out, and older chats are seeded only once
 		rooms.remove("room-2");
 		assertEquals(2, items(BrainThreadRoomUtils.listThreadRooms(user, "th-1")).size());
-		logs.verify(() -> ModelInferenceLogsUtils.getActiveRoomOptions(userId,
+		logs.verify(() -> ModelInferenceLogsUtils.getActiveRoomOptions(Pair.with(ownerId, ownerType),
 				CollaborationUtils.COLLABORATION_PROJECT_ID), times(1));
 	}
 
 	@Test
 	void newCountComparesTimesNotText() {
-		// Instant.toString drops a zero fraction, so as text "12:00:00Z" sorts after "12:00:00.500Z"
+		// Instant.toString drops a zero fraction, so as
+		// text "12:00:00Z" sorts after "12:00:00.500Z"
 		List<Shown> shown = List.of(new Shown("g3", "2026-10-01T12:00:00.500Z"),
 				new Shown("g2", "2026-10-01T12:00:00Z"));
 		assertEquals(1, BrainThreadRoomUtils.newCount(shown, "2026-10-01T12:00:00Z"));
@@ -266,9 +273,8 @@ class BrainThreadRoomDbUnitTests {
 	@Test
 	void composeFindsAnOwnedEmailWithoutImportingItIntoAChat() throws Exception {
 		BrainMessageSource messages = mock(BrainMessageSource.class);
-		when(messages.fetch(user, "email", "conv-th-1", "g3")).thenReturn(Map.of(
-				"subject", "Current subject", "body", Map.of("content", "Body stays private", "contentType", "text"),
-				"conversationId", "conv-th-1"));
+		when(messages.fetch(user, "email", "conv-th-1", "g3")).thenReturn(Map.of("subject", "Current subject", "body",
+				Map.of("content", "Body stays private", "contentType", "text"), "conversationId", "conv-th-1"));
 		assertEquals(Map.of("id", "g3", "subject", "Current subject", "threadId", "th-1"), compose("g3", messages));
 		verify(messages).fetch(user, "email", "conv-th-1", "g3");
 		when(messages.fetch(user, "email", "conv-th-1", "g3")).thenReturn(Map.of());
@@ -277,8 +283,8 @@ class BrainThreadRoomDbUnitTests {
 
 	@Test
 	void composeResolvesTheStableReferenceReturnedByReadThread() {
-		BrainMessageSource messages = (owner, channel, conversation, id) -> Map.of(
-				"subject", "Message " + id, "conversationId", conversation);
+		BrainMessageSource messages = (owner, channel, conversation, id) -> Map.of("subject", "Message " + id,
+				"conversationId", conversation);
 		try (MockedStatic<BrainMessageSource> source = mockStatic(BrainMessageSource.class)) {
 			source.when(BrainMessageSource::current).thenReturn(messages);
 			List<?> read = (List<?>) BrainThreadMessages.read(user, "th-1", 20).get("messages");
@@ -322,16 +328,16 @@ class BrainThreadRoomDbUnitTests {
 
 	@Test
 	void composeRechecksLiveSenderAndKeywordRules() throws Exception {
-		sql("INSERT INTO BRAIN_RULE (OWNER_ID, OWNER_TYPE, RULE_ID, KIND, " + BrainRuleUtils.valueColumn() + ", CREATED_AT) "
-				+ "VALUES (?, ?, 'r-1', 'never_sender', 'blocked@test.com', CURRENT_TIMESTAMP)", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_RULE (OWNER_ID, OWNER_TYPE, RULE_ID, KIND, " + BrainRuleUtils.valueColumn()
+				+ ", CREATED_AT) " + "VALUES (?, ?, 'r-1', 'never_sender', 'blocked@test.com', CURRENT_TIMESTAMP)",
+				ownerId, ownerType);
 		BrainMessageSource messages = mock(BrainMessageSource.class);
-		when(messages.fetch(user, "email", "conv-th-1", "g3")).thenReturn(
-				Map.of("from", Map.of("emailAddress", Map.of("address", "blocked@test.com"))));
+		when(messages.fetch(user, "email", "conv-th-1", "g3"))
+				.thenReturn(Map.of("from", Map.of("emailAddress", Map.of("address", "blocked@test.com"))));
 		assertNull(compose("g3", messages));
 		sql("UPDATE BRAIN_RULE SET KIND = 'never_keyword', " + BrainRuleUtils.valueColumn()
 				+ " = 'Confidential' WHERE RULE_ID = 'r-1'");
-		when(messages.fetch(user, "email", "conv-th-1", "g3"))
-				.thenReturn(Map.of("subject", "Confidential details"));
+		when(messages.fetch(user, "email", "conv-th-1", "g3")).thenReturn(Map.of("subject", "Confidential details"));
 		assertNull(compose("g3", messages));
 		verify(messages, times(2)).fetch(user, "email", "conv-th-1", "g3");
 	}
@@ -356,7 +362,8 @@ class BrainThreadRoomDbUnitTests {
 		assertSame(login, assertThrows(SemossPixelException.class, () -> compose("g3", messages)));
 		RuntimeException failure = new RuntimeException("Outlook unavailable");
 		doThrow(failure).when(messages).fetch(user, "email", "conv-th-1", "g3");
-		assertSame(failure, assertThrows(IllegalStateException.class, () -> compose("email:key-g3", messages)).getCause());
+		assertSame(failure,
+				assertThrows(IllegalStateException.class, () -> compose("email:key-g3", messages)).getCause());
 	}
 
 	private Map<String, Object> compose(String graphId, BrainMessageSource messages) {
@@ -366,14 +373,12 @@ class BrainThreadRoomDbUnitTests {
 		}
 	}
 
-	@SuppressWarnings("unchecked")
 	private static List<Map<String, Object>> threads(Map<String, Object> list) {
-		return (List<Map<String, Object>>) list.get("threads");
+		return ValueUtils.toStringKeyMaps(list.get("threads"));
 	}
 
-	@SuppressWarnings("unchecked")
 	private static List<Map<String, Object>> items(Map<String, Object> page) {
-		return (List<Map<String, Object>>) page.get("items");
+		return ValueUtils.toStringKeyMaps(page.get("items"));
 	}
 
 	private static List<Object> ids(List<Map<String, Object>> threads) {
@@ -414,8 +419,8 @@ class BrainThreadRoomDbUnitTests {
 
 	private void email(String threadId, String graphId, String receivedAt, String personId) throws Exception {
 		sql("INSERT INTO BRAIN_MESSAGE (OWNER_ID, OWNER_TYPE, MESSAGE_KEY, THREAD_ID, GRAPH_ID, SENDER_PERSON_ID, "
-				+ "FOLDER, RECEIVED_AT, DECISION) VALUES (?, ?, ?, ?, ?, ?, 'inbox', ?, 'include')", ownerId,
-				ownerType, "key-" + graphId, threadId, graphId, personId, Timestamp.valueOf(receivedAt));
+				+ "FOLDER, RECEIVED_AT, DECISION) VALUES (?, ?, ?, ?, ?, ?, 'inbox', ?, 'include')", ownerId, ownerType,
+				"key-" + graphId, threadId, graphId, personId, Timestamp.valueOf(receivedAt));
 	}
 
 	private void sql(String sql, Object... params) throws Exception {

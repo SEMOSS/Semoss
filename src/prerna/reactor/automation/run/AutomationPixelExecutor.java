@@ -83,11 +83,11 @@ final class AutomationPixelExecutor {
 	}
 
 	private NounMetadata executeResult(String expression) {
-		if (expression == null || expression.isBlank()) {
+		if (expression == null || (expression = expression.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Automation Pixel expression must not be blank.");
 		}
-		if (!expression.trim().endsWith(";")) {
-			throw new IllegalArgumentException("Automation Pixel expression must end with ';'.");
+		if (!expression.endsWith(";")) {
+			expression = expression + ";";
 		}
 		PixelRunner runner = insight.getPixelRunner();
 		Runnable cancellationSignal = runner::cancelRequest;

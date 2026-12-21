@@ -58,10 +58,8 @@ import prerna.security.HttpHelperUtility;
  * <p>
  * Admits one single conversation into {@code BRAIN_THREAD}, {@code BRAIN_MESSAGE}
  * (headers only), {@code BRAIN_PERSON}, and {@code BRAIN_THREAD_PARTICIPANT} on
- * demand when the owner tracks a Work item, links a thread to a room, or saves
- * a step against a live conversation. Never instantiates {@code BrainMailImport.Run},
- * never scans the owner's Brain, and runs no classifier, topic matching, or
- * background WorkPipeline.
+ * demand for a single live conversation. Never instantiates {@code BrainMailImport.Run},
+ * never scans the owner's Brain, and runs no classifier or topic matching.
  * </p>
  */
 public final class BrainAdmit {

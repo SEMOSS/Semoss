@@ -44,6 +44,11 @@ Below is a list of available guides. We will be expanding this section over time
     *   Evaluating Choice, Score, and Noul questions from Pixel or Python.
     *   Structured responses and model usage tracking.
 
+7.  **[Authenticating with an Access Key and Secret Key](./authenticating_with_access_keys.md)**
+    *   Signing in from an external service with HTTP Basic auth.
+    *   Running a test Pixel command through the REST API.
+    *   Examples in curl, Python, and Java.
+
 ## Build agents and reusable skills
 
 - [Create and configure an agent workspace](../agents/agent_configuration.md).

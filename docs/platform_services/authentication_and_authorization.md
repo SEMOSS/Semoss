@@ -16,6 +16,21 @@ SEMOSS authenticates requests through the configured Monolith web layer and enfo
 
 The enabled providers and filters depend on `social.properties`, Monolith configuration, and deployment settings. See [configuration](../development_guides/configuration_and_environment.md) and [Monolith integration](../integrations/monolith_interaction.md).
 
+## Accounts and the first sign in
+
+Each account is one `SMSS_USER` row, named by its user id and login type together. A person makes their own account by signing in with a provider for the first time or by signing up with a native login. Someone else can make it for them: an admin adding a member (`admin/user/registerUser`), uploading a file of users (`AdminUploadUsers`) or loading users from LDAP (`AdminLoadLdapUsers`), a person sharing with someone from the Microsoft directory, or a person creating an API user (`createAPIUser`). Such an account names its creator in `CREATEDBY` and `CREATEDBYTYPE`. The first admin of a new instance is added under the id alone (`SecurityUpdateUtils.registerInitialAdmin`).
+
+Every account awaits its first sign in (`AWAITINGFIRSTLOGIN`) until its owner signs in. The sign in check, `SecurityUpdateUtils.validateUserLogin`, ends the wait, records the time as `FIRSTLOGIN`, and records a `USER_FIRST_LOGIN` audit event that names who made the account. Admins see these values in the member list (`created_by`, `created_by_type`, `awaiting_first_login` and `first_login`).
+
+While an account awaits its first sign in, the login it was made for can claim it, so an admin can add a person by email before knowing the id their provider signs them in with:
+
+- **Provider sign in** (`SecurityUpdateUtils.addOAuthUser`). The login's own account, under its id and login type, is filled in from the login. Otherwise an account under the login's email with the same login type, or the first admin's account under the login's id or email, is claimed: it takes the login's id, login type, name, username and email, keeping its own name, username and email where the login has none, and the permissions and model usage limits set on it move with it, in one transaction. A login whose own account was signed in to before claims no other account. A directory add or an LDAP load claims the same way, and the account keeps awaiting its owner's first sign in.
+- **Native sign up** (`SecurityNativeUserUtils.addNativeUser`). The first admin's account, or a native account an admin added with no password, under the person's id or email, takes their details, login type and password. A native account an admin set an initial password for is signed in to with that password.
+
+A claim that changes the account's id or login type is recorded as a `USER_UPDATE` audit event with the old and the new id and login type.
+
+At startup, `SecurityUpdateUtils.fillAwaitingFirstLogin` gives every account with no value one. An account awaits its first sign in when it was never signed in to, when its last sign in is the time it was made, or when it carries the `ADMIN_ADDED_USER` placeholder as its name or username and is not a native login; every other account was signed in to. The placeholder is then cleared, so the account shows no name or username until its first sign in fills them.
+
 ## Request handling
 
 Monolith establishes the configured session or integration identity. REST resources resolve the user's execution context. Reactors and service methods then validate the specific operation, such as viewing an engine, editing a target project, or changing ownership settings.
@@ -28,7 +43,9 @@ Monolith serves a project's portal under `public_home/<projectId>/portals/` thro
 
 ## Session ids
 
-A session id is all a browser needs to act as its user, so the platform writes its hash, never the id, everywhere people or other processes can read it: the insight cache folder of the session, the log4j `sessionId` context and the `AUDIT_LOGS` and `SERVER_LOGS` rows written from it, `USER_TRACKING`, the user audit trail, the inference logs, an agent room's insight id, and the OpenShell sandbox leases. [SessionIds](../../src/prerna/security/SessionIds.java) makes the hash: an HMAC-SHA256 keyed by the RDF_Map setting `LOG_HASH_SALT`, as 64 hex characters, so the same session has the same hash in every folder, log and table. Every server of a cluster has the same `LOG_HASH_SALT`, so a session's hash is the same on each of them; without the setting, the hash is a plain SHA-256 of the id.
+A session id is all a browser needs to act as its user, so the platform writes its hash, never the id, everywhere people or other processes can read it: the insight cache folder of the session, the log4j `sessionId` context and the `AUDIT_LOGS` and `SERVER_LOGS` rows written from it, `USER_TRACKING`, the user audit trail, the inference logs, the `session` field of Tomcat's access log, an agent room's insight id, and the OpenShell sandbox leases. [SessionIds](../../src/prerna/security/SessionIds.java) makes the hash: an HMAC-SHA256 keyed by the RDF_Map setting `LOG_HASH_SALT`, as 64 hex characters, so the same session has the same hash in every folder, log and table. Every server of a cluster has the same `LOG_HASH_SALT`, so a session's hash is the same on each of them; without the setting, the hash is a plain SHA-256 of the id.
+
+A browser gets its session id only in the cookie, never in an address, so the browser history and the access log do not keep it.
 
 The id itself stays with the parts that find or become the live session: the HTTP session and its cookie, the headless browser cookie an export sets, the `InsightStore` and `ThreadStore` session lookups, a share-session token, which becomes the browser's cookie when it is used, and the user's own Python process, which hands the id back on its calls. A share token that only signs its holder in keeps no session id.
 
@@ -72,6 +89,7 @@ Filesystem containment, restricted built-in commands, and optional process sandb
 
 ## Related guides
 
+- [Authenticating with an access key and secret key](../how-to-guides/authenticating_with_access_keys.md)
 - [Agent configuration](../agents/agent_configuration.md)
 - [Approval and input pauses](../agents/agent_runs.md#approval-and-input-pauses)
 - [Skill content and access](../agents/skills/skills_doc.md)

@@ -54,8 +54,8 @@ public class SqlQueryBase64Reactor extends AbstractSqlQueryReactor {
 		return super.getReactorDefinition().key("commit", key -> key.type(Boolean.class).description(
 				"When true, commits after each statement that changes data; defaults to false. It is not used with transaction=true, which commits the whole script once."))
 				.key(ReactorKeysEnum.LIMIT, key -> key.type(Integer.class))
-				.key("timeout", key -> key.type(Integer.class)).key("transaction", key -> key.type(Boolean.class))
-				.key(ReactorKeysEnum.QUERY_KEY,
+				.key(ReactorKeysEnum.TIMEOUT, key -> key.type(Integer.class))
+				.key(ReactorKeysEnum.TRANSACTION, key -> key.type(Boolean.class)).key(ReactorKeysEnum.QUERY_KEY,
 						"One or more SQL statements to execute, passed as a base64-encoded UTF-8 string");
 	}
 }

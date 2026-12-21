@@ -28,41 +28,44 @@
 package prerna.poi.main.helper;
 
 import java.io.IOException;
-import java.nio.file.Paths;
-import java.time.Instant;
-import java.time.LocalDate;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.hadoop.conf.Configuration;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.apache.parquet.column.ColumnDescriptor;
-import org.apache.parquet.example.data.Group;
-import org.apache.parquet.hadoop.ParquetFileReader;
-import org.apache.parquet.hadoop.ParquetReader;
-import org.apache.parquet.hadoop.example.GroupReadSupport;
-import org.apache.parquet.io.LocalInputFile;
-import org.apache.parquet.schema.LogicalTypeAnnotation;
-import org.apache.parquet.schema.MessageType;
-import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
-import org.apache.parquet.schema.Type;
 
+import dev.hardwood.HardwoodContext;
+import dev.hardwood.InputFile;
+import dev.hardwood.metadata.LogicalType;
+import dev.hardwood.reader.ParquetFileReader;
+import dev.hardwood.reader.RowReader;
+import dev.hardwood.schema.ColumnSchema;
+import dev.hardwood.schema.FileSchema;
 import prerna.algorithm.api.SemossDataType;
 import prerna.om.HeadersException;
 
+/**
+ * Reads a parquet file row by row with Hardwood, for loading it into a frame,
+ * and predicts the SEMOSS data type of each column. Only flat files, where
+ * every column is a single value, are supported.
+ */
 public class ParquetFileHelper {
 
 	private static final Logger classLogger = LogManager.getLogger(ParquetFileHelper.class);
 
+	private static final String COMPLEX_TYPES_NOT_SUPPORTED = "Complex types not supported.";
+
 	private String fileLocation = null;
-	private ParquetReader<Group> reader = null;
-	private MessageType schema = null;
+	private ParquetFileReader fileReader = null;
+	private RowReader rowReader = null;
+	private FileSchema schema = null;
+	// how each column is read, in file order
+	private ParquetColumnType[] columnTypes = null;
 	// we need to keep two sets of headers
 	// we will keep the headers as is within the physical file
 	private String[] allParquetHeaders = null;
@@ -87,10 +90,104 @@ public class ParquetFileHelper {
 	 */
 	private boolean propFileExists = false;
 
+	/**
+	 * Holds the Hardwood context every parquet read shares, with its pool of decode
+	 * threads. It is created the first time a parquet file is read, and its threads
+	 * are daemon threads.
+	 */
+	private static final class SharedHardwoodContext {
+		private static final HardwoodContext INSTANCE = HardwoodContext.create();
+	}
+
+	/**
+	 * How the values of one parquet column are read, and the SEMOSS data type they
+	 * load as. It is decided once per column from the column's physical and logical
+	 * type.
+	 */
+	private enum ParquetColumnType {
+		BOOLEAN(SemossDataType.BOOLEAN), INT(SemossDataType.INT), LONG(SemossDataType.INT),
+		FLOAT(SemossDataType.DOUBLE), DOUBLE(SemossDataType.DOUBLE), DECIMAL(SemossDataType.DOUBLE),
+		DATE(SemossDataType.DATE), UTC_TIMESTAMP(SemossDataType.TIMESTAMP), LOCAL_TIMESTAMP(SemossDataType.TIMESTAMP),
+		UUID(SemossDataType.STRING), STRING(SemossDataType.STRING);
+
+		private final SemossDataType semossType;
+
+		ParquetColumnType(SemossDataType semossType) {
+			this.semossType = semossType;
+		}
+
+		/**
+		 * Picks how a column is read from its physical type and its logical type
+		 * annotation.
+		 *
+		 * @param column The column's schema
+		 * @return How the column's values are read
+		 */
+		static ParquetColumnType of(ColumnSchema column) {
+			LogicalType logicalType = column.logicalType();
+			// a decimal can be stored as INT32, INT64
+			// or bytes and reads the same way from each
+			if (logicalType instanceof LogicalType.DecimalType) {
+				return DECIMAL;
+			}
+			return switch (column.type()) {
+			case BOOLEAN -> BOOLEAN;
+			case INT32 -> logicalType instanceof LogicalType.DateType ? DATE : INT;
+			case INT64 -> {
+				if (logicalType instanceof LogicalType.TimestampType timestamp) {
+					yield timestamp.isAdjustedToUTC() ? UTC_TIMESTAMP : LOCAL_TIMESTAMP;
+				}
+				yield LONG;
+			}
+			// INT96 holds the UTC timestamps that Spark, Hive and Impala write by default
+			case INT96 -> UTC_TIMESTAMP;
+			case FLOAT -> FLOAT;
+			case DOUBLE -> DOUBLE;
+			case BYTE_ARRAY, FIXED_LEN_BYTE_ARRAY -> logicalType instanceof LogicalType.UuidType ? UUID : STRING;
+			};
+		}
+
+		/**
+		 * Reads this column's value from the row the reader is on.
+		 *
+		 * @param row         The row reader, positioned on a row
+		 * @param columnIndex The column's index in the file
+		 * @return The value, or null when the row holds none
+		 */
+		Object read(RowReader row, int columnIndex) {
+			if (row.isNull(columnIndex)) {
+				return null;
+			}
+			return switch (this) {
+			case BOOLEAN -> row.getBoolean(columnIndex);
+			case INT -> row.getInt(columnIndex);
+			case LONG -> row.getLong(columnIndex);
+			case FLOAT -> row.getFloat(columnIndex);
+			case DOUBLE -> row.getDouble(columnIndex);
+			case DECIMAL -> row.getDecimal(columnIndex).doubleValue();
+			case DATE -> row.getDate(columnIndex);
+			// UTC instants load as their UTC wall clock time
+			case UTC_TIMESTAMP -> LocalDateTime.ofInstant(row.getTimestamp(columnIndex), ZoneOffset.UTC);
+			case LOCAL_TIMESTAMP -> row.getLocalTimestamp(columnIndex);
+			case UUID -> row.getUuid(columnIndex).toString();
+			case STRING -> row.getString(columnIndex);
+			};
+		}
+	}
+
+	/**
+	 * Creates a helper with no file open. Call parse to open one.
+	 */
 	public ParquetFileHelper() {
 
 	}
 
+	/**
+	 * Returns whether the path names a parquet file, by its extension.
+	 *
+	 * @param filePath The path of the file
+	 * @return true when the path ends in .parquet, in any case
+	 */
 	public static boolean isParquetFile(String filePath) {
 		String file = filePath.toLowerCase();
 		if (file.endsWith(".parquet")) {
@@ -100,9 +197,10 @@ public class ParquetFileHelper {
 	}
 
 	/**
-	 * Parse the new file passed
-	 * 
-	 * @param fileLocation The String location of the fileName
+	 * Opens a parquet file and collects its headers.
+	 *
+	 * @param fileLocation The path of the parquet file
+	 * @throws UnsupportedOperationException for nested or repeated columns
 	 */
 	public void parse(String fileLocation) {
 		this.fileLocation = fileLocation;
@@ -111,9 +209,10 @@ public class ParquetFileHelper {
 	}
 
 	/**
-	 * Return the headers for parquet file
-	 * 
-	 * @return
+	 * Returns the current headers, the ones getNextRow reads, collecting them from
+	 * the file first when needed.
+	 *
+	 * @return The headers, in the order getNextRow returns their values
 	 */
 	public String[] getHeaders() {
 		if (this.currHeaders == null) {
@@ -124,35 +223,45 @@ public class ParquetFileHelper {
 	}
 
 	/**
-	 * 
+	 * Opens the file, reads its schema, and creates a row reader positioned before
+	 * the first row.
+	 *
+	 * @throws UnsupportedOperationException for nested or repeated columns
 	 */
 	private void createReader() {
 		try {
-			GroupReadSupport readSupport = new GroupReadSupport();
-			this.reader = ParquetReader.builder(readSupport, new org.apache.hadoop.fs.Path(this.fileLocation))
-					.withConf(new Configuration()).build();
-			// read the schema
-			try (ParquetFileReader fileReader = ParquetFileReader.open(new LocalInputFile(Paths.get(fileLocation)))) {
-				this.schema = fileReader.getFooter().getFileMetaData().getSchema();
+			this.fileReader = ParquetFileReader.open(InputFile.of(Path.of(this.fileLocation)),
+					SharedHardwoodContext.INSTANCE);
+			this.schema = this.fileReader.getFileSchema();
+			if (!this.schema.isFlatSchema()) {
+				clear();
+				throw new UnsupportedOperationException(COMPLEX_TYPES_NOT_SUPPORTED);
 			}
+			this.columnTypes = new ParquetColumnType[this.schema.getColumnCount()];
+			for (int i = 0; i < this.columnTypes.length; i++) {
+				this.columnTypes[i] = ParquetColumnType.of(this.schema.getColumn(i));
+			}
+			this.rowReader = this.fileReader.rowReader();
 		} catch (IOException e) {
 			classLogger.error("Failed to create parquet reader: {}", e.getMessage(), e);
 		}
 	}
 
 	/**
-	 * 
+	 * Reads the column names from the file and makes each one a unique, trimmed
+	 * header, which also become the current headers. Does nothing once the headers
+	 * are collected.
 	 */
 	public void collectHeaders() {
 		if (allParquetHeaders == null) {
-			if (this.reader == null) {
+			if (this.fileReader == null) {
 				createReader();
 			}
 
-			int numCols = schema.getFieldCount();
+			int numCols = this.schema.getColumnCount();
 			String[] cols = new String[numCols];
-			for (int i = 0; i < schema.getFieldCount(); ++i) {
-				cols[i] = schema.getFields().get(i).getName();
+			for (int i = 0; i < numCols; ++i) {
+				cols[i] = this.schema.getColumn(i).name();
 			}
 			allParquetHeaders = cols;
 
@@ -197,6 +306,12 @@ public class ParquetFileHelper {
 		}
 	}
 
+	/**
+	 * Renames headers. A column that already has one of the new names is renamed to
+	 * a placeholder, so every header stays unique.
+	 *
+	 * @param thisFileHeaderChanges New header to the header it replaces
+	 */
 	public void modifyCleanedHeaders(Map<String, String> thisFileHeaderChanges) {
 		// iterate through all sets of oldHeader -> newHeader
 		collectHeaders();
@@ -222,9 +337,10 @@ public class ParquetFileHelper {
 	}
 
 	/**
-	 * Set a limit on which columns you want to be parsed
-	 * 
-	 * @param columns The String[] containing the headers you want
+	 * Limits each row getNextRow returns to the values of these headers, in this
+	 * order.
+	 *
+	 * @param columns The headers to read
 	 */
 	public void parseColumns(String[] columns) {
 		// map it back to clean columns
@@ -240,96 +356,26 @@ public class ParquetFileHelper {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Reads the next row, holding the values of the current headers in their order.
+	 *
+	 * @return The row's values, or null once every row has been read
 	 */
 	public Object[] getNextRow() {
-		try {
-			Group group = this.reader.read();
-			if (group == null) {
-				return null;
-			}
-
-			Object[] row = new Object[this.currHeaders.length];
-			for (int i = 0; i < this.currHeaders.length; i++) {
-				String header = this.currHeaders[i];
-				int headerIndex = this.newUniqueParquetHeaders.indexOf(header);
-
-				if (group.getFieldRepetitionCount(headerIndex) > 0) {
-					Type t = this.schema.getFields().get(headerIndex);
-					PrimitiveTypeName parquetType = t.asPrimitiveType().getPrimitiveTypeName();
-					LogicalTypeAnnotation logicalType = t.getLogicalTypeAnnotation();
-
-					switch (parquetType) {
-					case BOOLEAN:
-						row[i] = group.getBoolean(headerIndex, 0);
-						break;
-
-					case INT32:
-						if (logicalType instanceof LogicalTypeAnnotation.DateLogicalTypeAnnotation) {
-							int days = group.getInteger(headerIndex, 0);
-							row[i] = LocalDate.ofEpochDay(days);
-						} else {
-							row[i] = group.getInteger(headerIndex, 0);
-						}
-						break;
-
-					case INT64:
-						if (logicalType instanceof LogicalTypeAnnotation.TimestampLogicalTypeAnnotation) {
-							LogicalTypeAnnotation.TimestampLogicalTypeAnnotation ts = (LogicalTypeAnnotation.TimestampLogicalTypeAnnotation) logicalType;
-							long raw = group.getLong(headerIndex, 0);
-							Instant instant;
-
-							switch (ts.getUnit()) {
-							case MICROS:
-								instant = Instant.ofEpochMilli(raw / 1000); // micros -> millis
-								break;
-							case MILLIS:
-							default:
-								instant = Instant.ofEpochMilli(raw);
-								break;
-							}
-
-							row[i] = LocalDateTime.ofInstant(instant, ZoneOffset.UTC); // LocalDateTime
-						} else {
-							row[i] = group.getLong(headerIndex, 0);
-						}
-						break;
-
-					case FLOAT:
-						row[i] = group.getFloat(headerIndex, 0);
-						break;
-
-					case DOUBLE:
-						row[i] = group.getDouble(headerIndex, 0);
-						break;
-
-					case BINARY:
-						row[i] = group.getBinary(headerIndex, 0).toStringUsingUTF8();
-						break;
-
-					case FIXED_LEN_BYTE_ARRAY:
-						// often DECIMAL - leaving as string for now
-						row[i] = group.getValueToString(headerIndex, 0);
-						break;
-
-					default:
-						row[i] = group.getValueToString(headerIndex, 0);
-						break;
-					}
-				} else {
-					row[i] = null;
-				}
-			}
-			return row;
-		} catch (IOException e) {
-			classLogger.error("Failed to read next parquet row: {}", e.getMessage(), e);
+		if (!this.rowReader.hasNext()) {
+			return null;
 		}
-		return null;
+		this.rowReader.next();
+
+		Object[] row = new Object[this.currHeaders.length];
+		for (int i = 0; i < this.currHeaders.length; i++) {
+			int columnIndex = this.newUniqueParquetHeaders.indexOf(this.currHeaders[i]);
+			row[i] = this.columnTypes[columnIndex].read(this.rowReader, columnIndex);
+		}
+		return row;
 	}
 
 	/**
-	 * 
+	 * Closes the file and opens it again, so the next row read is the first row.
 	 */
 	public void reset() {
 		clear();
@@ -337,114 +383,46 @@ public class ParquetFileHelper {
 	}
 
 	/**
-	 * 
+	 * Closes the row reader and the file. The shared Hardwood context stays open
+	 * for other reads.
 	 */
 	public void clear() {
-		if (this.reader != null) {
+		if (this.rowReader != null) {
+			this.rowReader.close();
+			this.rowReader = null;
+		}
+		if (this.fileReader != null) {
 			try {
-				this.reader.close();
+				this.fileReader.close();
 			} catch (IOException e) {
 				classLogger.error("Failed to close parquet reader: {}", e.getMessage(), e);
 			}
+			this.fileReader = null;
 		}
 	}
 
 	/**
-	 * Return the headers and data valid types of the parquet file
-	 * 
-	 * @return
-	 * @throws IOException
+	 * Returns the headers of the parquet file, each with the SEMOSS data type its
+	 * values load as. Only the file's footer is read.
+	 *
+	 * @param fileLocation The path of the parquet file
+	 * @return Each header with its data type, in file order
+	 * @throws IOException                   when the file cannot be read
+	 * @throws UnsupportedOperationException for nested or repeated columns
 	 */
 	public static Map<String, SemossDataType> getHeadersAndDataTypes(String fileLocation) throws IOException {
-		Map<String, SemossDataType> headersPlusDataTypes = new LinkedHashMap<>();
-
-		ParquetFileReader reader = null;
-		try {
-			reader = ParquetFileReader.open(new LocalInputFile(Paths.get(fileLocation)));
-			MessageType schema = reader.getFooter().getFileMetaData().getSchema();
-
-			int numCols = schema.getFieldCount();
-			List<ColumnDescriptor> columns = schema.getColumns();
-			List<String[]> paths = schema.getPaths();
-			boolean[] missingColumns = new boolean[numCols];
-
-			for (int i = 0; i < schema.getFieldCount(); ++i) {
-				Type t = schema.getFields().get(i);
-
-				if (!t.isPrimitive() || t.isRepetition(Type.Repetition.REPEATED)) {
-					throw new UnsupportedOperationException("Complex types not supported.");
-				}
-
-				String colName = t.getName();
-				PrimitiveTypeName primitiveType = t.asPrimitiveType().getPrimitiveTypeName();
-				LogicalTypeAnnotation logicalType = t.getLogicalTypeAnnotation();
-
-				SemossDataType dtype;
-				switch (primitiveType) {
-				case BOOLEAN:
-					dtype = SemossDataType.BOOLEAN;
-					break;
-
-				case INT32:
-					if (logicalType instanceof LogicalTypeAnnotation.DateLogicalTypeAnnotation) {
-						dtype = SemossDataType.DATE;
-					} else {
-						dtype = SemossDataType.INT;
-					}
-					break;
-
-				case INT64:
-					if (logicalType instanceof LogicalTypeAnnotation.TimestampLogicalTypeAnnotation) {
-						dtype = SemossDataType.TIMESTAMP;
-					} else {
-						dtype = SemossDataType.INT;
-					}
-					break;
-
-				case FLOAT:
-				case DOUBLE:
-					dtype = SemossDataType.DOUBLE;
-					break;
-
-				case FIXED_LEN_BYTE_ARRAY:
-				case BINARY:
-					if (logicalType instanceof LogicalTypeAnnotation.DecimalLogicalTypeAnnotation) {
-						dtype = SemossDataType.DOUBLE;
-					} else {
-						dtype = SemossDataType.STRING;
-					}
-					break;
-
-				default:
-					dtype = SemossDataType.STRING;
-				}
-
-				String[] colPath = paths.get(i);
-				if (schema.containsPath(colPath)) {
-					ColumnDescriptor fd = schema.getColumnDescription(colPath);
-					if (!fd.equals(columns.get(i))) {
-						throw new UnsupportedOperationException("Schema evolution not supported.");
-					}
-				} else {
-					if (columns.get(i).getMaxDefinitionLevel() == 0) {
-						throw new IOException(
-								"Required column is missing in data file. Col: " + Arrays.toString(colPath));
-					}
-					missingColumns[i] = true;
-				}
-
-				headersPlusDataTypes.put(colName, dtype);
+		try (ParquetFileReader reader = ParquetFileReader.open(InputFile.of(Path.of(fileLocation)),
+				SharedHardwoodContext.INSTANCE)) {
+			FileSchema fileSchema = reader.getFileSchema();
+			if (!fileSchema.isFlatSchema()) {
+				throw new UnsupportedOperationException(COMPLEX_TYPES_NOT_SUPPORTED);
 			}
 
+			Map<String, SemossDataType> headersPlusDataTypes = new LinkedHashMap<>();
+			for (ColumnSchema column : fileSchema.getColumns()) {
+				headersPlusDataTypes.put(column.name(), ParquetColumnType.of(column).semossType);
+			}
 			return headersPlusDataTypes;
-		} finally {
-			if (reader != null) {
-				try {
-					reader.close();
-				} catch (IOException e) {
-					classLogger.error(e.toString());
-				}
-			}
 		}
 	}
 

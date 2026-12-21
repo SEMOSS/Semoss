@@ -30,7 +30,6 @@ package prerna.engine.impl.function;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
@@ -46,6 +45,7 @@ import com.google.gson.reflect.TypeToken;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.impl.AbstractEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 
 public abstract class AbstractFunctionEngine extends AbstractEngine implements IFunctionEngine {
 
@@ -59,8 +59,8 @@ public abstract class AbstractFunctionEngine extends AbstractEngine implements I
 	protected List<String> requiredParameters;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		if (!smssProp.containsKey(IFunctionEngine.NAME_KEY)) {
 			throw new IllegalArgumentException("Must have key " + IFunctionEngine.NAME_KEY + " in SMSS");
@@ -79,7 +79,7 @@ public abstract class AbstractFunctionEngine extends AbstractEngine implements I
 						}.getType());
 			} catch (Exception e) {
 				classLogger.error("Invalid json format for {} key, value used {}", IFunctionEngine.PARAMETER_KEY,
-						smssProp.getProperty(IFunctionEngine.PARAMETER_KEY));
+						smssProp.getProperty(IFunctionEngine.PARAMETER_KEY), e);
 			}
 		}
 
@@ -91,7 +91,7 @@ public abstract class AbstractFunctionEngine extends AbstractEngine implements I
 			} catch (Exception e) {
 				classLogger.error("Invalid json format for {} key, value used {}",
 						IFunctionEngine.REQUIRED_PARAMETER_KEY,
-						smssProp.getProperty(IFunctionEngine.REQUIRED_PARAMETER_KEY));
+						smssProp.getProperty(IFunctionEngine.REQUIRED_PARAMETER_KEY), e);
 			}
 		}
 	}

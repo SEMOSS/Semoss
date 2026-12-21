@@ -31,6 +31,7 @@ import java.util.Map;
 
 import org.apache.commons.lang3.StringUtils;
 
+import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.run.AgentRunActionStore;
@@ -61,11 +62,8 @@ public class GetAgentRunActionReactor extends AbstractReactor {
 		if (actionId == null) {
 			throw new IllegalArgumentException("actionId is required");
 		}
-		String userId = this.insight != null ? this.insight.getUserId() : null;
-		if (userId == null || userId.trim().isEmpty() || "-1".equals(userId)) {
-			throw new SecurityException("Must be logged in to look up an agent action");
-		}
-		Map<String, Object> action = AgentRunActionStore.getPendingActionById(actionId, userId);
+		Map<String, Object> action = AgentRunActionStore.getPendingActionById(actionId,
+				User.getPrimaryUserIdAndTypePair(requireUser()));
 		if (action == null || HumanDelegationService.isDelegationAction(action)) {
 			throw new IllegalArgumentException("No pending agent action found for actionId=" + actionId);
 		}

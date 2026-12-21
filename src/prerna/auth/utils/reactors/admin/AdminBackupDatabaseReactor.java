@@ -103,12 +103,16 @@ public class AdminBackupDatabaseReactor extends AbstractReactor {
 		DateFormat dateFormat = new SimpleDateFormat(BACKUP_DATE_FORMAT);
 		String todayDate = dateFormat.format(new Date());
 
+		// An H2 database keeps its data in database.mv.db in its engine folder,
+		// and any other RDBMS has no such file, so copyFile refuses it as
+		// unsupported
 		if (dbType == IDatabaseEngine.DATABASE_TYPE.RDBMS) {
 			File originalFile = new File(dbDir + DIR_SEPARATOR + "database.mv.db");
 			File newFile = new File(
 					dbDir + DIR_SEPARATOR + BACKUP_FOLDER + DIR_SEPARATOR + "database_" + todayDate + ".mv.db");
 			copyFile(databaseId, originalFile, newFile);
 		} else if (dbType == IDatabaseEngine.DATABASE_TYPE.SESAME) {
+			// An RDF database keeps its data in a journal file named after its id
 			File originalFile = new File(dbDir + DIR_SEPARATOR + databaseId + ".jnl");
 			File newFile = new File(
 					dbDir + DIR_SEPARATOR + BACKUP_FOLDER + DIR_SEPARATOR + databaseId + "_" + todayDate + ".jnl");
@@ -131,6 +135,7 @@ public class AdminBackupDatabaseReactor extends AbstractReactor {
 			throw new IllegalArgumentException(UNSUPPORTED_DATABASE_MESSAGE);
 		}
 		try {
+			// FileUtils.copyFile makes the backup folder when it does not exist yet
 			FileUtils.copyFile(originalFile, newFile);
 		} catch (IOException e) {
 			classLogger.error("Failed to back up database {} to {}", Utility.cleanLogString(databaseId), newFile, e);

@@ -46,11 +46,11 @@ public class ListStaticModelCatalogReactor extends AbstractReactor {
 
 	/**
 	 * Serving hosts the Add Model page has an import form for, in normalized form.
-	 * Azure is deliberately absent - the catalog's pricing never lists it as a host
-	 * and Azure imports are deployment-name based anyway.
+	 * Azure is deliberately absent - an Azure model is called by the name of its
+	 * deployment, which the catalog does not hold.
 	 */
 	private static final Set<String> DEFAULT_SERVING_PROVIDERS = new LinkedHashSet<>(
-			List.of("openai", "anthropic", "google", "bedrock", "nvidia", "perplexity"));
+			List.of("openai", "anthropic", "google", "bedrock", "nvidia", "perplexity", "xai"));
 
 	public ListStaticModelCatalogReactor() {
 		this.keysToGet = new String[] { SERVING_PROVIDER_KEY };
@@ -84,7 +84,7 @@ public class ListStaticModelCatalogReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Lists the meta/model.json catalog models importable through each connectable serving provider, "
-						+ "keyed by normalized provider (openai, anthropic, google, bedrock, nvidia, perplexity)")
+						+ "keyed by normalized provider (openai, anthropic, google, bedrock, nvidia, perplexity, xai)")
 				.key(SERVING_PROVIDER_KEY,
 						"Optional serving provider to list models for; omit to list all connectable providers");
 	}

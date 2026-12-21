@@ -352,6 +352,23 @@ class MicrosoftOneDriveHelperUnitTests {
 	}
 
 	/**
+	 * HttpHelperUtility quotes the link with its secrets already redacted, and the
+	 * failure still names the link by what it is.
+	 */
+	@Test
+	void aFailureThatQuotesTheLinkRedactedStillNamesItByWhatItIs() {
+		String link = "https://files.example/download?tempauth=secret";
+		http.when(() -> HttpHelperUtility.getRequestFileDownload(eq(link), any(), isNull(), isNull(), isNull(),
+				anyString(), anyString()))
+				.thenThrow(new IllegalArgumentException(
+						"GET request to https://files.example/download?tempauth=[REDACTED] returned HTTP 503"));
+		File deck = folder.resolve("Deck.pptx").toFile();
+
+		assertEquals("GET request to the download link returned HTTP 503", assertThrows(IllegalArgumentException.class,
+				() -> MicrosoftOneDriveHelper.download(link, null, deck, "Deck.pptx")).getMessage());
+	}
+
+	/**
 	 * Fetched with no headers, the link is all it takes to read the file, so a
 	 * failure does not quote it. The owner's token is only ever sent to a Graph
 	 * address, where a failure names the address like any other.

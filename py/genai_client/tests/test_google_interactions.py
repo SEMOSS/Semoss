@@ -842,3 +842,357 @@ def test_builtin_steps_are_retained_without_becoming_client_tool_calls():
     assert response.messageType == "CHAT"
     assert not any(p["type"] == "TOOL_CALL" for p in response.parts)
     assert response.metadata["google_interactions"]["steps"] == steps
+
+
+def test_function_call_alongside_builtin_tool_with_completed_status_hands_off_tool(
+    monkeypatch,
+):
+    mixed_steps = [
+        {"type": "thought", "signature": "sig-1"},
+        {
+            "type": "function_call",
+            "id": "call-folder",
+            "name": "folder_list",
+            "arguments": {"depth": 2},
+        },
+        {
+            "type": "code_execution_call",
+            "id": "call-code",
+            "signature": "sig-code",
+            "arguments": {"language": "python", "code": "print(1)"},
+        },
+        {
+            "type": "code_execution_result",
+            "call_id": "call-code",
+            "signature": "sig-res",
+            "result": "1\n",
+            "is_error": False,
+        },
+    ]
+    obj = client()
+    obj.google_client.interactions.create.return_value = interaction(
+        mixed_steps, "completed"
+    )
+    monkeypatch.setattr(adapter, "get_smss_stream", lambda: None)
+
+    result = adapter.ask_interactions(obj, messages(stream=False))
+    assert result.messageType == "TOOL"
+    assert result.response == [
+        {
+            "id": "call-folder",
+            "type": "function",
+            "name": "folder_list",
+            "arguments": {"depth": 2},
+        }
+    ]
+    assert result.metadata["interaction_status"] == "completed"
+    assert result.metadata["google_interactions"]["steps"] == mixed_steps
+
+    # Turn 2 replays all Turn 1 steps (including built-in tool steps) plus function_result.
+    turn2 = request(
+        [
+            USER,
+            {
+                "type": "RESPONSE_TOOL",
+                "io": "OUTPUT",
+                "google_interactions": result.metadata["google_interactions"],
+            },
+            {
+                "type": "INPUT_TOOL_EXEC",
+                "io": "INPUT",
+                "tool_call_id": "call-folder",
+                "content": "[]",
+            },
+        ]
+    )
+    assert turn2["input"][1:5] == mixed_steps
+    assert turn2["input"][5] == {
+        "type": "function_result",
+        "call_id": "call-folder",
+        "name": "folder_list",
+        "result": "[]",
+        "is_error": False,
+    }
+
+
+def test_resolved_function_call_in_steps_is_not_rehanded_off_and_incomplete_tools_fail():
+    resolved_steps = [
+        {"type": "thought", "signature": "sig-1"},
+        {
+            "type": "function_call",
+            "id": "call-done",
+            "name": "internal_tool",
+            "arguments": {},
+        },
+        {
+            "type": "function_result",
+            "call_id": "call-done",
+            "name": "internal_tool",
+            "result": "ok",
+        },
+        {"type": "model_output", "content": [{"type": "text", "text": "Done."}]},
+    ]
+    response, _, finish = adapter._normalize(
+        client(), interaction(resolved_steps, "completed"), request(), True
+    )
+    assert response.messageType == "CHAT"
+    assert response.response == "Done."
+    assert finish == "stop"
+
+    with pytest.raises(ValueError, match="without an action handoff"):
+        adapter._normalize(
+            client(), interaction(STEPS, "incomplete"), request(), True
+        )
+
+
+def test_grounded_stream_accepts_citations_after_step_stop():
+    accumulator = adapter.InteractionStream(None)
+    citation = {
+        "type": "url_citation",
+        "url": "https://example.com/news",
+        "title": "example.com",
+        "start_index": 0,
+        "end_index": 6,
+    }
+    events = [
+        {"event_type": "interaction.created", "interaction": {"status": "in_progress"}},
+        {"event_type": "step.start", "index": 0, "step": {"type": "thought"}},
+        {
+            "event_type": "step.delta",
+            "index": 0,
+            "delta": {"type": "thought_signature", "signature": "sig-0"},
+        },
+        {"event_type": "step.stop", "index": 0},
+        {"event_type": "step.start", "index": 1, "step": {"type": "model_output"}},
+        {
+            "event_type": "step.delta",
+            "index": 1,
+            "delta": {"type": "text", "text": "Answer"},
+        },
+        {"event_type": "step.stop", "index": 1},
+        {
+            "event_type": "step.start",
+            "index": 2,
+            "step": {
+                "type": "google_search_call",
+                "id": "s1",
+                "signature": "sig-s1",
+                "arguments": {},
+            },
+        },
+        {
+            "event_type": "step.delta",
+            "index": 2,
+            "delta": {
+                "type": "google_search_call",
+                "arguments": {"queries": ["monkey news"]},
+            },
+        },
+        {"event_type": "step.stop", "index": 2},
+        {
+            "event_type": "step.start",
+            "index": 3,
+            "step": {
+                "type": "google_search_result",
+                "call_id": "s1",
+                "signature": "sig-r1",
+                "result": [],
+            },
+        },
+        {
+            "event_type": "step.delta",
+            "index": 3,
+            "delta": {
+                "type": "google_search_result",
+                "is_error": False,
+                "result": [{"search_suggestions": "<div>chips</div>"}],
+            },
+        },
+        # Vertex AI emits grounding citations for the already-stopped model_output step.
+        {
+            "event_type": "step.delta",
+            "index": 1,
+            "delta": {"type": "text_annotation_delta", "annotations": [citation]},
+        },
+        {"event_type": "step.stop", "index": 3},
+        {
+            "event_type": "interaction.completed",
+            "interaction": {
+                "status": "completed",
+                "usage": interaction()["usage"],
+            },
+        },
+    ]
+    for event in events:
+        accumulator.accept(event)
+    result = accumulator.result()
+    block = result["steps"][1]["content"][0]
+    assert block == {"type": "text", "text": "Answer", "annotations": [citation]}
+    assert result["steps"][2]["signature"] == "sig-s1"
+    assert result["steps"][3]["signature"] == "sig-r1"
+
+    normalized, _, finish = adapter._normalize(client(), result, request(), True)
+    assert normalized.messageType == "CHAT"
+    assert normalized.response == "Answer [example.com](https://example.com/news)"
+    assert finish == "stop"
+
+    # Non-annotation deltas on a stopped step are still rejected.
+    bad = adapter.InteractionStream(None)
+    bad.accept({"event_type": "step.start", "index": 0, "step": {"type": "model_output"}})
+    bad.accept({"event_type": "step.stop", "index": 0})
+    with pytest.raises(ValueError, match="no open step"):
+        bad.accept(
+            {
+                "event_type": "step.delta",
+                "index": 0,
+                "delta": {"type": "text", "text": "late text"},
+            }
+        )
+
+
+def test_interactions_client_init_is_thread_safe_and_never_closes_in_flight_client(
+    monkeypatch,
+):
+    import threading
+    import time
+
+    created = []
+
+    class FakeGenAIClient:
+        def __init__(self):
+            self.closed = False
+            self.interactions = SimpleNamespace(create=self._create)
+
+        def _create(self, **kwargs):
+            time.sleep(0.02)
+            if self.closed:
+                raise RuntimeError("Cannot send a request, as the client has been closed.")
+            return interaction(STEPS[:2], "completed")
+
+        def __del__(self):
+            self.closed = True
+
+    class FakeGoogleClient:
+        def __init__(self, config, api_version=None):
+            time.sleep(0.02)
+            self.genai_client = FakeGenAIClient()
+            created.append(self.genai_client)
+
+    monkeypatch.setattr(adapter, "GoogleClient", FakeGoogleClient)
+    obj = client()
+    obj._interactions_client = None
+    obj._interactions_client_lock = threading.Lock()
+
+    barrier = threading.Barrier(4)
+    results = []
+    errors = []
+
+    def worker():
+        try:
+            barrier.wait()
+            results.append(adapter.ask_interactions(obj, messages(stream=False)))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors
+    assert len(created) == 1
+    assert len(results) == 4
+    assert all(r.messageType == "CHAT" and r.response == "Checking." for r in results)
+
+
+def test_incomplete_at_max_output_tokens_normalizes_as_length_stop_and_caps_ceiling(
+    monkeypatch,
+):
+    from genai_client.usage_ceiling import UsageCeiling, usage_ceiling_scope
+
+    # Case 1: Vertex AI hits max_output_tokens with thinking tokens and no incomplete_details.
+    obj = client()
+    thought_only = {
+        "status": "incomplete",
+        "steps": [{"type": "thought", "summary": [{"type": "text", "text": "Thinking..."}]}],
+        "usage": {
+            "total_input_tokens": 60,
+            "total_output_tokens": 0,
+            "total_thought_tokens": 300,
+        },
+    }
+    obj.google_client.interactions.create.return_value = thought_only
+    result = adapter.ask_interactions(
+        obj, messages(stream=False, max_completion_tokens=300)
+    )
+    assert result.messageType == "CHAT"
+    assert result.response == ""
+    assert result.response_tokens == 300
+    assert result.thinking_tokens == 300
+    assert result.metadata["interaction_status"] == "incomplete"
+
+    # Case 2: Streaming length stop emits finish_reason="length" and marks usage_capped.
+    from genai_client.text_generation.abstract_text_generation_client import (
+        AbstractTextGenerationClient,
+    )
+
+    frames = []
+    monkeypatch.setattr(
+        adapter, "get_smss_stream", lambda: lambda data, **kw: frames.append((data, kw))
+    )
+    obj.fit_output_to_usage_ceiling = (
+        AbstractTextGenerationClient.fit_output_to_usage_ceiling.__get__(obj)
+    )
+    obj.google_client.models.count_tokens.return_value.total_tokens = 100
+    stream_events = [
+        {"event_type": "step.start", "index": 0, "step": STEPS[1]},
+        {"event_type": "step.stop", "index": 0},
+        {
+            "event_type": "interaction.completed",
+            "interaction": {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "usage": {
+                    "total_input_tokens": 100,
+                    "total_output_tokens": 450,
+                    "total_thought_tokens": 0,
+                },
+            },
+        },
+    ]
+    obj.google_client.interactions.create.return_value = iter(stream_events)
+    with usage_ceiling_scope(UsageCeiling(tokens=600)) as ceiling_call:
+        streamed = adapter.ask_interactions(obj, messages(stream=True))
+        assert ceiling_call.capped(streamed.response_tokens) is True
+    assert streamed.messageType == "CHAT"
+    assert streamed.response == "Checking."
+    assert any(
+        data.get("finish_reason") == "length" and kw.get("interim") is False
+        for data, kw in frames
+    )
+
+
+def test_combined_builtin_and_function_tools_use_validated_tool_choice():
+    built_in = {
+        "web_search": {
+            "alias": "google_search",
+            "params": [{"alias": "google_search", "default": {}}],
+        }
+    }
+    fn_tool = [{"name": "folder_list", "inputSchema": {"type": "object", "properties": {}}}]
+
+    combined = request(tools=fn_tool, built_in_tools=built_in)
+    assert combined["generation_config"]["tool_choice"] == "validated"
+
+    fn_only = request(tools=fn_tool)
+    assert fn_only["generation_config"]["tool_choice"] == "auto"
+
+    forced = request(
+        tools=fn_tool,
+        built_in_tools=built_in,
+        tool_choice={"type": "forced", "name": "folder_list"},
+    )
+    assert forced["generation_config"]["tool_choice"] == {
+        "allowed_tools": {"mode": "any", "tools": ["folder_list"]}
+    }

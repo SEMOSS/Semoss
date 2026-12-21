@@ -82,7 +82,7 @@ class EnterpriseUsageUtilsUnitTests {
 		connection = DriverManager.getConnection("jdbc:h2:mem:usage_" + java.util.UUID.randomUUID());
 		org.h2.tools.RunScript.execute(connection, new java.io.StringReader(
 				"""
-						CREATE TABLE MESSAGE (MESSAGE_ID VARCHAR, TRANSACTION_ID VARCHAR, MESSAGE_TYPE VARCHAR, MESSAGE_DATA BLOB, MESSAGE_TOKENS INT, CACHE_READ_TOKENS INT, CACHE_CREATION_TOKENS INT, THINKING_TOKENS INT, MESSAGE_METHOD VARCHAR, RESPONSE_TIME DOUBLE, DATE_CREATED TIMESTAMP, AGENT_ID VARCHAR, ROOM_ID VARCHAR, USER_ID VARCHAR, USER_NAME VARCHAR, USER_TYPE VARCHAR, BILLED_SOURCE_TYPE VARCHAR, BILLED_SUBJECT_ID VARCHAR, BILLED_SUBJECT_TYPE VARCHAR, COST_MICROS BIGINT);
+						CREATE TABLE MESSAGE (MESSAGE_ID VARCHAR, TRANSACTION_ID VARCHAR, MESSAGE_TYPE VARCHAR, MESSAGE_DATA BLOB, MESSAGE_TOKENS INT, CACHE_READ_TOKENS INT, CACHE_CREATION_TOKENS INT, THINKING_TOKENS INT, MESSAGE_METHOD VARCHAR, RESPONSE_TIME DOUBLE, DATE_CREATED TIMESTAMP, AGENT_ID VARCHAR, ROOM_ID VARCHAR, USER_ID VARCHAR, USER_NAME VARCHAR, USER_TYPE VARCHAR, BILLED_SOURCE_TYPE VARCHAR, BILLED_SUBJECT_ID VARCHAR, BILLED_SUBJECT_TYPE VARCHAR, COST_MICROS BIGINT, LOGGED_BEFORE_COST BOOLEAN);
 						CREATE TABLE SMSS_USER (ID VARCHAR, NAME VARCHAR, USERNAME VARCHAR, TYPE VARCHAR);
 						CREATE TABLE PROJECT (PROJECTID VARCHAR, PROJECTNAME VARCHAR, PROJECTDISPLAYNAME VARCHAR);
 						CREATE TABLE ENGINE (ENGINEID VARCHAR, ENGINENAME VARCHAR, ENGINEDISPLAYNAME VARCHAR, ENGINETYPE VARCHAR, ENGINESUBTYPE VARCHAR);
@@ -92,7 +92,7 @@ class EnterpriseUsageUtilsUnitTests {
 						CREATE TABLE ROOM (ROOM_ID VARCHAR, PROJECT_ID VARCHAR, PROJECT_NAME VARCHAR);
 						CREATE TABLE AGENT (AGENT_ID VARCHAR, AGENT_NAME VARCHAR);
 						CREATE TABLE FEEDBACK (MESSAGE_ID VARCHAR, MESSAGE_TYPE VARCHAR, RATING BOOLEAN);
-						CREATE TABLE AUDIT_LOGS (LOG_ID VARCHAR, REQUEST_ID VARCHAR, USER_ID VARCHAR, USER_NAME VARCHAR, PROJECT_ID VARCHAR, PROJECT_NAME VARCHAR, ENGINE_ID VARCHAR, ENGINE_NAME VARCHAR, ENGINE_TYPE VARCHAR, ROOM_ID VARCHAR, METHOD_NAME VARCHAR, IS_SUCCESS BOOLEAN, LOG_LEVEL VARCHAR, LOG_TIMESTAMP TIMESTAMP, MESSAGE CLOB, REQUEST CLOB, RESPONSE CLOB);
+						CREATE TABLE AUDIT_LOGS (LOG_ID VARCHAR, REQUEST_ID VARCHAR, USER_ID VARCHAR, USER_NAME VARCHAR, USER_TYPE VARCHAR, PROJECT_ID VARCHAR, PROJECT_NAME VARCHAR, ENGINE_ID VARCHAR, ENGINE_NAME VARCHAR, ENGINE_TYPE VARCHAR, ROOM_ID VARCHAR, METHOD_NAME VARCHAR, IS_SUCCESS BOOLEAN, LOG_LEVEL VARCHAR, LOG_TIMESTAMP TIMESTAMP, MESSAGE CLOB, REQUEST CLOB, RESPONSE CLOB);
 						INSERT INTO ROOM VALUES ('room-1','app-1','Finance'), ('room-1','app-1','Finance');
 						INSERT INTO AGENT VALUES ('model-1','Model One'), ('model-1','Model One');
 						INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_TOKENS, MESSAGE_METHOD, RESPONSE_TIME, DATE_CREATED, AGENT_ID, ROOM_ID, USER_ID, USER_NAME) VALUES
@@ -104,11 +104,11 @@ class EnterpriseUsageUtilsUnitTests {
 						 ('outside','tx-out','INPUT',999,'ask',500,'2024-04-01 00:00:00','model-1','room-1','u-1','O''Brien'),
 						 ('vector','tx-v','INPUT',999,'nearestNeighbor',500,'2024-03-02 00:00:00','vector-1',NULL,'u-1','O''Brien');
 						INSERT INTO FEEDBACK VALUES ('r-1','RESPONSE',TRUE), ('r-1','RESPONSE',TRUE), ('r-2','RESPONSE',FALSE), ('i-1','INPUT',TRUE);
-						INSERT INTO AUDIT_LOGS (LOG_ID, USER_ID, PROJECT_ID, ENGINE_ID, ENGINE_TYPE, IS_SUCCESS, LOG_TIMESTAMP) VALUES
-						 ('log-1','u-1','app-1','model-1','MODEL',TRUE,'2024-03-01 00:00:00'),
-						 ('log-2','u-1','app-1','model-1','MODEL',FALSE,'2024-03-31 23:59:59'),
-						 ('log-3','u-2',NULL,'function-1','FUNCTION',NULL,'2024-03-02 00:00:00'),
-						 ('log-out','u-1','app-1','model-1','MODEL',TRUE,'2024-04-01 00:00:00');
+						INSERT INTO AUDIT_LOGS (LOG_ID, USER_ID, USER_TYPE, PROJECT_ID, ENGINE_ID, ENGINE_TYPE, IS_SUCCESS, LOG_TIMESTAMP) VALUES
+						 ('log-1','u-1','NATIVE','app-1','model-1','MODEL',TRUE,'2024-03-01 00:00:00'),
+						 ('log-2','u-1','SAML','app-1','model-1','MODEL',FALSE,'2024-03-31 23:59:59'),
+						 ('log-3','u-2',NULL,NULL,'function-1','FUNCTION',NULL,'2024-03-02 00:00:00'),
+						 ('log-out','u-1','NATIVE','app-1','model-1','MODEL',TRUE,'2024-04-01 00:00:00');
 						"""));
 	}
 
@@ -600,6 +600,44 @@ class EnterpriseUsageUtilsUnitTests {
 			assertEquals("Ops", row.get("BILLED_SUBJECT_ID"));
 			assertEquals("CUSTOM", row.get("BILLED_SUBJECT_TYPE"));
 		}
+	}
+
+	@Test
+	void activityEventsNameTheLoginTypeOfTheirUser() throws Exception {
+		var types = new LinkedHashMap<Object, Object>();
+		for (var row : rows(query(Source.ACTIVITY, View.LOGS, "", "", null, 25, 0))) {
+			types.put(row.get("LOG_ID"), row.get("USER_TYPE"));
+		}
+		assertEquals(3, types.size());
+		assertEquals("NATIVE", types.get("log-1"));
+		assertEquals("SAML", types.get("log-2"));
+		assertNull(types.get("log-3"));
+	}
+
+	@Test
+	void rankedUsersNameTheirLoginTypeOnlyWhenTheIdHasOne() throws Exception {
+		recordCostedCall();
+		assertEquals("NATIVE", rankedLoginTypes().get("u-1"));
+		// no message of u-2 recorded a login type
+		assertNull(rankedLoginTypes().get("u-2"));
+		org.h2.tools.RunScript.execute(connection, new java.io.StringReader(
+				"""
+						INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_TOKENS, MESSAGE_METHOD, DATE_CREATED, AGENT_ID, ROOM_ID, USER_ID, USER_NAME, USER_TYPE) VALUES
+						 ('i-saml','tx-saml','INPUT',10,'ask','2024-03-16 00:00:00','model-1','room-1','u-1','O''Brien','SAML');
+						"""));
+		var types = rankedLoginTypes();
+		assertEquals(2, types.size());
+		assertNull(types.get("u-1"));
+		assertFalse(rows(query(Source.MODEL, View.RANKING, "", "", "model", 20, 0)).get(0).containsKey("ENTITY_TYPE"));
+	}
+
+	/** The login type of each user in the user ranking, by their id. */
+	private Map<Object, Object> rankedLoginTypes() throws Exception {
+		var types = new LinkedHashMap<Object, Object>();
+		for (var row : rows(query(Source.MODEL, View.RANKING, "", "", "user", 20, 0))) {
+			types.put(row.get("ENTITY_ID"), row.get("ENTITY_TYPE"));
+		}
+		return types;
 	}
 
 	@Test

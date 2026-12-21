@@ -7,7 +7,7 @@ description: Use when exploring or analyzing SQL, RDF/SPARQL, or graph data, ins
 
 Identify the engine's actual type before querying. Read [Data analysis and exploration](references/exploration.md) when choosing an analytical approach or working with an unfamiliar database route. Use the provided query tools and their generated engine-specific capability descriptions. Consult reactor-help to resolve a concrete uncertainty and use its answer in the next step of the analysis.
 
-The examples below cover SQL from an app using `runPixel` from `@semoss/sdk`. Use `SqlQuery` only for simple, static SQL that is safe to embed in a Pixel string. Use `SqlQueryBase64` for dynamic SQL, especially inserts, updates, and deletes containing quotes, Unicode, or newlines. RDF uses `SparqlQuery`; Tinker/JanusGraph/DataStax graph engines use structured Pixel translated to Gremlin, with no raw `GremlinQuery` reactor.
+The examples below cover SQL from an app using `runPixel` from `@semoss/sdk`. Use `SqlQuery` only for simple, static SQL that is safe to embed in a Pixel string. Use `SqlQueryBase64` for dynamic SQL, especially inserts, updates, and deletes containing quotes, Unicode, or newlines. RDF uses `SparqlQuery`; Tinker graph engines use structured Pixel translated to Gremlin, with no raw `GremlinQuery` reactor.
 
 ## Usage
 

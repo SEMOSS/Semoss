@@ -70,6 +70,8 @@ public class AdminRemoveDuplicatesReactor extends AbstractReactor {
 
 		IRDBMSEngine app = (IRDBMSEngine) Utility.getDatabase(appId);
 		AbstractSqlQueryUtil queryUtil = app.getQueryUtil();
+		// The old table's name carries the time, with every character that is
+		// not a letter or digit turned into an underscore
 		String oldTableName = "OLD_" + tableName + "_" + Utility.getLocalDateTimeUTC(LocalDateTime.now());
 		oldTableName = oldTableName.replaceAll("[^A-Za-z0-9]", "_");
 
@@ -78,6 +80,8 @@ public class AdminRemoveDuplicatesReactor extends AbstractReactor {
 
 		// make a new table temp with all the same data
 		String query1 = "CREATE TABLE " + temp + " AS SELECT DISTINCT * FROM " + tableName;
+		// The original table is renamed out of the way and the copy takes its
+		// name; the original is dropped only when drop is true
 		String query2 = queryUtil.alterTableName(tableName, oldTableName);
 		String query3 = queryUtil.alterTableName(temp, tableName);
 		String query4 = queryUtil.dropTable(oldTableName);

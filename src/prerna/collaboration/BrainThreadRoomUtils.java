@@ -48,15 +48,18 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 
 /**
- * The email threads a chat includes (BRAIN_THREAD_ROOM). A chat opened from a thread includes it; the owner adds and
- * removes others, and a removed thread stays out until the owner adds it again. SEEN_REF is the newest email of the
- * thread the chat's assistant has been given, so the emails after it are new to the chat.
+ * The email threads a chat includes (BRAIN_THREAD_ROOM). A chat opened from a
+ * thread includes it; the owner adds and removes others, and a removed thread
+ * stays out until the owner adds it again. SEEN_REF is the newest email of the
+ * thread the chat's assistant has been given, so the emails after it are new to
+ * the chat.
  */
 public final class BrainThreadRoomUtils {
 
 	public static final String LINKED = "linked";
 	public static final String REMOVED = "removed";
-	// origin of the thread a chat was opened from; a thread the owner added is BrainProfileUtils.YOU
+	// origin of the thread a chat was opened from; a
+	// thread the owner added is BrainProfileUtils.YOU
 	static final String THREAD = "thread";
 
 	private static final String LOCK = "thread-room";
@@ -70,9 +73,10 @@ public final class BrainThreadRoomUtils {
 	// ---- reading ----
 
 	/**
-	 * The chat's threads, most recent mail first, each with how many of its emails are new to the chat's assistant
-	 * (all of them for a thread it has not been given yet). withIds adds the ids of the emails the chat shows, the
-	 * ones a reply can answer.
+	 * The chat's threads, most recent mail first, each with how many of its emails
+	 * are new to the chat's assistant (all of them for a thread it has not been
+	 * given yet). withIds adds the ids of the emails the chat shows, the ones a
+	 * reply can answer.
 	 */
 	public static Map<String, Object> listRoomThreads(User user, String roomId, boolean withIds) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -97,8 +101,8 @@ public final class BrainThreadRoomUtils {
 	}
 
 	/**
-	 * The chats that include a thread, most recently active first; closed chats are left out. Origin "thread" marks a
-	 * chat that was opened from it.
+	 * The chats that include a thread, most recently active first; closed chats are
+	 * left out. Origin "thread" marks a chat that was opened from it.
 	 */
 	public static Map<String, Object> listThreadRooms(User user, String threadId) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -107,11 +111,13 @@ public final class BrainThreadRoomUtils {
 		requireThreadId(ownerId, ownerType, threadId);
 		seedOlderChats(user, ownerId, ownerType);
 		Map<String, String> origins = new HashMap<>();
-		CollaborationDbUtils.query("SELECT ROOM_ID, ORIGIN FROM BRAIN_THREAD_ROOM WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
-				+ "AND THREAD_ID = ? AND STATE = ?", rs -> origins.put(rs.getString("ROOM_ID"), rs.getString("ORIGIN")),
-				ownerId, ownerType, threadId, LINKED);
-		List<Map<String, Object>> rooms = new ArrayList<>(
-				ModelInferenceLogsUtils.getActiveRoomSummaries(userId(user), new ArrayList<>(origins.keySet())));
+		CollaborationDbUtils.query(
+				"SELECT ROOM_ID, ORIGIN FROM BRAIN_THREAD_ROOM WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
+						+ "AND THREAD_ID = ? AND STATE = ?",
+				rs -> origins.put(rs.getString("ROOM_ID"), rs.getString("ORIGIN")), ownerId, ownerType, threadId,
+				LINKED);
+		List<Map<String, Object>> rooms = new ArrayList<>(ModelInferenceLogsUtils
+				.getActiveRoomSummaries(User.getPrimaryUserIdAndTypePair(user), new ArrayList<>(origins.keySet())));
 		rooms.removeIf(room -> !CollaborationUtils.COLLABORATION_PROJECT_ID.equals(room.get("PROJECT_ID")));
 		rooms.sort(Comparator
 				.comparing((Map<String, Object> room) -> (Timestamp) room.get("UPDATED_AT"),
@@ -136,8 +142,9 @@ public final class BrainThreadRoomUtils {
 	// ---- changing ----
 
 	/**
-	 * The owner adds a thread to the chat or removes one. A thread new to the chat has no SEEN_REF, so the assistant
-	 * gets its latest emails once; a thread added back picks up where the chat left it.
+	 * The owner adds a thread to the chat or removes one. A thread new to the chat
+	 * has no SEEN_REF, so the assistant gets its latest emails once; a thread added
+	 * back picks up where the chat left it.
 	 */
 	public static Map<String, Object> linkRoomThread(User user, String roomId, String threadId, boolean remove) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -160,9 +167,9 @@ public final class BrainThreadRoomUtils {
 		synchronized (CollaborationDbUtils.ownerLock(LOCK, ownerId, ownerType)) {
 			// first, so removing the thread the chat was opened from sticks
 			seedFromSource(ownerId, ownerType, chat.roomId(), chat.options());
-			int updated = CollaborationDbUtils.update("UPDATE BRAIN_THREAD_ROOM SET STATE = ?, CHANGED_AT = ?"
-					+ OWNED_ROOM + " AND THREAD_ID = ?", state, CollaborationDbUtils.now(), ownerId, ownerType,
-					chat.roomId(), threadId);
+			int updated = CollaborationDbUtils.update(
+					"UPDATE BRAIN_THREAD_ROOM SET STATE = ?, CHANGED_AT = ?" + OWNED_ROOM + " AND THREAD_ID = ?", state,
+					CollaborationDbUtils.now(), ownerId, ownerType, chat.roomId(), threadId);
 			if (updated == 0) {
 				insert(ownerId, ownerType, chat.roomId(), threadId, state,
 						threadId.equals(chat.threadId()) ? THREAD : BrainProfileUtils.YOU, null, null);
@@ -172,8 +179,9 @@ public final class BrainThreadRoomUtils {
 	}
 
 	/**
-	 * The threads of the owner's own assistant chat, as listRoomThreads gives them before counting: threadId, subject,
-	 * channel, origin, messageCount, lastMessageAt, seenAt. Empty for any other room.
+	 * The threads of the owner's own assistant chat, as listRoomThreads gives them
+	 * before counting: threadId, subject, channel, origin, messageCount,
+	 * lastMessageAt, seenAt. Empty for any other room.
 	 */
 	static List<Map<String, Object>> chatThreads(User user, Room room) {
 		if (user == null || !CollaborationUtils.isAssistantRoom(room)) {
@@ -184,12 +192,14 @@ public final class BrainThreadRoomUtils {
 		return linkedThreads(owner.getValue0(), owner.getValue1(), room.getId());
 	}
 
-	// the chat's assistant has been given the thread up to this email and time; never moves back
+	// the chat's assistant has been given the thread
+	// up to this email and time; never moves back
 	static void markSeen(String ownerId, String ownerType, String roomId, String threadId, String graphId,
 			Timestamp at) {
-		CollaborationDbUtils.update("UPDATE BRAIN_THREAD_ROOM SET SEEN_REF = COALESCE(?, SEEN_REF), SEEN_AT = ?"
-				+ OWNED_ROOM + " AND THREAD_ID = ? AND (SEEN_AT IS NULL OR SEEN_AT <= ?)", graphId, at, ownerId,
-				ownerType, roomId, threadId, at);
+		CollaborationDbUtils.update(
+				"UPDATE BRAIN_THREAD_ROOM SET SEEN_REF = COALESCE(?, SEEN_REF), SEEN_AT = ?" + OWNED_ROOM
+						+ " AND THREAD_ID = ? AND (SEEN_AT IS NULL OR SEEN_AT <= ?)",
+				graphId, at, ownerId, ownerType, roomId, threadId, at);
 	}
 
 	// ---- helpers ----
@@ -212,7 +222,8 @@ public final class BrainThreadRoomUtils {
 				}, ownerId, ownerType, roomId, LINKED);
 	}
 
-	// shown emails (newest first) after the newest one the assistant was given; all of them when it was given none
+	// shown emails (newest first) after the newest one the assistant was given; all
+	// of them when it was given none
 	static int newCount(List<Shown> shown, String seenAt) {
 		if (seenAt == null) {
 			return shown.size();
@@ -228,7 +239,8 @@ public final class BrainThreadRoomUtils {
 		return count;
 	}
 
-	// a chat opened from a thread includes it, given up to the newest email its import held
+	// a chat opened from a thread includes it,
+	// given up to the newest email its import held
 	static void seedFromSource(String ownerId, String ownerType, String roomId, Map<String, Object> options) {
 		String threadId = CollaborationUtils.threadIdOf(options);
 		String linkSql = "SELECT 1 FROM BRAIN_THREAD_ROOM" + OWNED_ROOM + " AND THREAD_ID = ?";
@@ -239,18 +251,21 @@ public final class BrainThreadRoomUtils {
 			if (CollaborationDbUtils.exists(linkSql, ownerId, ownerType, roomId, threadId)) {
 				return;
 			}
-			// not a Brain thread (an Outlook email or a calendar event opened as a chat): nothing to follow
-			if (!CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_THREAD WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
-					+ "AND THREAD_ID = ?", ownerId, ownerType, threadId)) {
+			// not a Brain thread (an Outlook email or a calendar
+			// event opened as a chat): nothing to follow
+			if (!CollaborationDbUtils.exists(
+					"SELECT 1 FROM BRAIN_THREAD WHERE OWNER_ID = ? AND OWNER_TYPE = ? " + "AND THREAD_ID = ?", ownerId,
+					ownerType, threadId)) {
 				return;
 			}
 			Set<String> imported = importedIds(options);
 			String seenRef = null;
 			Timestamp seenAt = null;
 			if (!imported.isEmpty()) {
-				for (Object[] email : CollaborationDbUtils.query("SELECT GRAPH_ID, RECEIVED_AT FROM BRAIN_MESSAGE "
-						+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ? AND GRAPH_ID IS NOT NULL "
-						+ "ORDER BY RECEIVED_AT DESC, MESSAGE_KEY",
+				for (Object[] email : CollaborationDbUtils.query(
+						"SELECT GRAPH_ID, RECEIVED_AT FROM BRAIN_MESSAGE "
+								+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ? AND GRAPH_ID IS NOT NULL "
+								+ "ORDER BY RECEIVED_AT DESC, MESSAGE_KEY",
 						rs -> new Object[] { rs.getString("GRAPH_ID"), rs.getTimestamp("RECEIVED_AT") }, ownerId,
 						ownerType, threadId)) {
 					if (imported.contains(email[0])) {
@@ -278,21 +293,23 @@ public final class BrainThreadRoomUtils {
 		return ids;
 	}
 
-	// chats opened from a thread before BRAIN_THREAD_ROOM existed, once per owner on this server
+	// chats opened from a thread before BRAIN_THREAD_ROOM
+	// existed, once per owner on this server
 	private static void seedOlderChats(User user, String ownerId, String ownerType) {
 		String key = ownerType + ":" + ownerId;
 		if (SEEDED_OWNERS.contains(key)) {
 			return;
 		}
-		for (Map<String, Object> room : ModelInferenceLogsUtils.getActiveRoomOptions(userId(user),
-				CollaborationUtils.COLLABORATION_PROJECT_ID)) {
+		for (Map<String, Object> room : ModelInferenceLogsUtils.getActiveRoomOptions(
+				User.getPrimaryUserIdAndTypePair(user), CollaborationUtils.COLLABORATION_PROJECT_ID)) {
 			Map<String, Object> options;
 			try {
 				options = CollaborationDbUtils.parseMap((String) room.get("OPTIONS"));
 			} catch (RuntimeException e) {
 				continue;
 			}
-			Object delegation = options == null ? null : options.get(CollaborationUtils.ROOM_OPTION_DELEGATION_ACTION_ID);
+			Object delegation = options == null ? null
+					: options.get(CollaborationUtils.ROOM_OPTION_DELEGATION_ACTION_ID);
 			if (options != null && (delegation == null || String.valueOf(delegation).isBlank())) {
 				seedFromSource(ownerId, ownerType, (String) room.get("ROOM_ID"), options);
 			}
@@ -309,12 +326,9 @@ public final class BrainThreadRoomUtils {
 
 	private static void insert(String ownerId, String ownerType, String roomId, String threadId, String state,
 			String origin, String seenRef, Timestamp seenAt) {
-		CollaborationDbUtils.update("INSERT INTO BRAIN_THREAD_ROOM (OWNER_ID, OWNER_TYPE, ROOM_ID, THREAD_ID, STATE, "
-				+ "ORIGIN, SEEN_REF, SEEN_AT, CHANGED_AT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", ownerId, ownerType, roomId,
-				threadId, state, origin, seenRef, seenAt, CollaborationDbUtils.now());
-	}
-
-	private static String userId(User user) {
-		return user.getPrimaryLoginToken().getId();
+		CollaborationDbUtils.update(
+				"INSERT INTO BRAIN_THREAD_ROOM (OWNER_ID, OWNER_TYPE, ROOM_ID, THREAD_ID, STATE, "
+						+ "ORIGIN, SEEN_REF, SEEN_AT, CHANGED_AT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				ownerId, ownerType, roomId, threadId, state, origin, seenRef, seenAt, CollaborationDbUtils.now());
 	}
 }

@@ -32,7 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,19 +43,128 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
 import com.google.gson.Gson;
 
+import prerna.auth.User;
+import prerna.collaboration.CollaborationUtils;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.om.Insight;
+import prerna.project.api.IProject;
 import prerna.reactor.agent.mcp.MCPUtility;
+import prerna.reactor.agent.subagent.AgentSubAgentRegistry;
+import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 class RoomMCPTest {
 
 	@TempDir
 	Path tempDir;
+
+	@Test
+	void webSearchFollowsTheDeploymentAndTheMainTwinWithoutChangingRoomOptions() {
+		Room room = new Room();
+		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
+		IProject images = mock(IProject.class);
+		IProject web = mock(IProject.class);
+		when(images.getMCPTools()).thenAnswer(call -> new JSONObject("""
+				{"tools":[{"name":"image_search"}]}
+				"""));
+		when(web.getMCPTools()).thenAnswer(call -> new JSONObject("""
+				{"tools":[{"name":"web_search"},{"name":"web_fetch"}]}
+				"""));
+		try (var utility = mockStatic(Utility.class); var workspaces = mockStatic(ModelInferenceLogsUtils.class)) {
+			utility.when(() -> Utility.getEngine(Constants.MCP_PIXABAY)).thenReturn(images);
+			utility.when(() -> Utility.getEngine(Constants.MCP_WEB_SEARCH)).thenReturn(web);
+			// An existing chat can use the default agent without a stored workspace.
+			List<String> ordinary = List.of("image_search");
+			List<String> withWeb = List.of("image_search", "web_search", "web_fetch");
+			assertEquals(ordinary, toolNames(room));
+			utility.when(Utility::isWebSearchEnabled).thenReturn(true);
+			assertEquals(withWeb, toolNames(room));
+			assertTrue(room.getOptionsMap().isEmpty());
+
+			room.getOptionsMap().put("workspace", Map.of("workspace_id", Constants.AGENT_COLLABORATION));
+			assertEquals(withWeb, toolNames(room));
+			room.getOptionsMap().put("mcp", List.of(Map.of("id", Constants.MCP_WEB_SEARCH)));
+			assertEquals(List.of("web_search", "web_fetch", "image_search"), toolNames(room));
+			utility.when(Utility::isWebSearchEnabled).thenReturn(false);
+			assertEquals(ordinary, toolNames(room));
+			utility.when(Utility::isWebSearchEnabled).thenReturn(true);
+			room.getOptionsMap().remove("mcp");
+
+			room.getOptionsMap().put(CollaborationUtils.ROOM_OPTION_ROUTINE, true);
+			assertEquals(ordinary, toolNames(room));
+			room.getOptionsMap().put(CollaborationUtils.ROOM_OPTION_ROUTINE_HANDED_OVER, true);
+			assertEquals(withWeb, toolNames(room));
+			room.getOptionsMap().put(AgentSubAgentRegistry.ROOM_OPTION_PARENT_ROOM_ID, "parent");
+			assertEquals(ordinary, toolNames(room));
+			room.getOptionsMap().clear();
+			room.getOptionsMap().put("workspace", Map.of("workspace_id", "shared-twin"));
+			assertEquals(ordinary, toolNames(room));
+			room.getOptionsMap().put("workspace", "other-agent");
+			assertEquals(ordinary, toolNames(room));
+		}
+	}
+
+	@Test
+	void onlyTheMainTwinLoadsThemeAppToolsWithoutSavingThemOnTheRoom() {
+		Room room = new Room();
+		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
+		Insight insight = mock(Insight.class);
+		User owner = mock(User.class);
+		when(insight.getUser()).thenReturn(owner);
+		room.setInsight(insight);
+		IProject images = mock(IProject.class);
+		IProject app = mock(IProject.class);
+		when(images.getMCPTools()).thenAnswer(call -> new JSONObject("""
+				{"tools":[{"name":"image_search"}]}
+				"""));
+		when(app.getMCPTools()).thenAnswer(call -> new JSONObject("""
+				{"tools":[{"name":"find_invoice"}]}
+				"""));
+		try (var utility = mockStatic(Utility.class); var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var collaboration = mockStatic(CollaborationUtils.class, CALLS_REAL_METHODS)) {
+			utility.when(() -> Utility.getEngine(Constants.MCP_PIXABAY)).thenReturn(images);
+			utility.when(() -> Utility.getEngine("billing-app")).thenReturn(app);
+			collaboration.when(() -> CollaborationUtils.mainTwinMcpApps(owner))
+					.thenReturn(List.of(Map.of("id", "billing-app", "name", "Billing", "type", "PROJECT")));
+
+			List<String> ordinary = List.of("image_search");
+			List<String> withApp = List.of("image_search", "find_invoice");
+			assertEquals(withApp, toolNames(room));
+			assertTrue(room.getOptionsMap().isEmpty());
+			room.getOptionsMap().put("workspace", Map.of("workspace_id", Constants.AGENT_COLLABORATION));
+			room.getOptionsMap().put("mcp", List.of(Map.of("id", "billing-app")));
+			assertEquals(List.of("find_invoice", "image_search"), toolNames(room));
+			room.getOptionsMap().remove("mcp");
+
+			room.getOptionsMap().put(CollaborationUtils.ROOM_OPTION_ROUTINE, true);
+			assertEquals(ordinary, toolNames(room));
+			room.getOptionsMap().put(CollaborationUtils.ROOM_OPTION_ROUTINE_HANDED_OVER, true);
+			assertEquals(withApp, toolNames(room));
+			room.getOptionsMap().put(AgentSubAgentRegistry.ROOM_OPTION_PARENT_ROOM_ID, "parent");
+			assertEquals(ordinary, toolNames(room));
+			room.getOptionsMap().clear();
+			room.getOptionsMap().put("workspace", Map.of("workspace_id", "shared-twin"));
+			assertEquals(ordinary, toolNames(room));
+
+			// Removing the app from the theme takes effect in the same chat.
+			room.getOptionsMap().clear();
+			collaboration.when(() -> CollaborationUtils.mainTwinMcpApps(owner)).thenReturn(List.of());
+			assertEquals(ordinary, toolNames(room));
+		}
+	}
+
+	private List<String> toolNames(Room room) {
+		return room.getAllToolsJsonForRoom().stream()
+				.map(tool -> room.resolveOriginalToolName((String) tool.get("name"))).toList();
+	}
 
 	/**
 	 * A room playback tool executes against the room's own virtual toolbox while
@@ -62,7 +173,6 @@ class RoomMCPTest {
 	 * project id has to be stamped onto the tool to build an iframe URL.
 	 */
 	@Test
-	@SuppressWarnings("unchecked")
 	void enrichesRoomToolWithInsightExecutionAndSystemAppUi() throws Exception {
 		String roomId = "room-mcp-test";
 		Path roomFolder = tempDir.resolve("room").resolve(roomId);
@@ -94,7 +204,7 @@ class RoomMCPTest {
 		Room room;
 		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 			utility.when(Utility::getBaseFolder).thenReturn(tempDir.toString());
-			room = new Room(roomId, "user", "Room", null, null, null, true, now, now, "[]", false,
+			room = new Room(roomId, "user", "NATIVE", "Room", null, null, null, true, now, now, "[]", false,
 					new Gson().toJson(options), null, null);
 		}
 
@@ -103,7 +213,7 @@ class RoomMCPTest {
 		String llmName = String.valueOf(tools.get(0).get("name"));
 		Map<String, Object> lookup = room.getToolLookupByLLMName().get(llmName);
 		assertTrue(lookup.containsKey("_meta"));
-		Map<String, Object> meta = (Map<String, Object>) lookup.get("_meta");
+		Map<String, Object> meta = ValueUtils.toStringKeyMap(lookup.get("_meta"));
 
 		// The fixture declares a wrong SMSS_ENGINE_ID on purpose: the room replaces it,
 		// so a generator never has to write it.
@@ -114,7 +224,7 @@ class RoomMCPTest {
 		assertNull(meta.get(MCPUtility.SMSS_PROJECT_ID));
 
 		// the system app URI survives the engine/tool meta merge intact
-		Map<String, Object> ui = (Map<String, Object>) meta.get(MCPUtility.SMSS_MCP_UI);
+		Map<String, Object> ui = ValueUtils.toStringKeyMap(meta.get(MCPUtility.SMSS_MCP_UI));
 		assertEquals("system://browser-automation/", ui.get(MCPUtility.UI_RESOURCE_URI));
 	}
 
@@ -145,7 +255,7 @@ class RoomMCPTest {
 		Room room;
 		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 			utility.when(Utility::getBaseFolder).thenReturn(tempDir.toString());
-			room = new Room(roomId, "user", "Room", null, null, null, true, now, now, "[]", false,
+			room = new Room(roomId, "user", "NATIVE", "Room", null, null, null, true, now, now, "[]", false,
 					new Gson().toJson(options), null, null);
 		}
 
@@ -174,7 +284,7 @@ class RoomMCPTest {
 		Room room;
 		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 			utility.when(Utility::getBaseFolder).thenReturn(tempDir.toString());
-			room = new Room(roomId, "user", "Room", null, null, null, true, now, now, "[]", false,
+			room = new Room(roomId, "user", "NATIVE", "Room", null, null, null, true, now, now, "[]", false,
 					new Gson().toJson(Map.of()), null, null);
 		}
 

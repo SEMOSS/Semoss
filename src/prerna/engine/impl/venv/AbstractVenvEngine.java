@@ -37,7 +37,10 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IVenvEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
+import prerna.io.connector.secrets.SecretsUtility;
+import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.UploadUtilities;
@@ -50,20 +53,51 @@ public abstract class AbstractVenvEngine implements IVenvEngine {
 	protected String engineId = null;
 	protected String engineName = null;
 
-	protected Properties smssProp = null;
+	protected CaseInsensitiveProperties smssProp = null;
 	protected String smssFilePath = null;
 
 	@Override
 	public void open(String smssFilePath) throws Exception {
 		setSmssFilePath(smssFilePath);
-		this.open(Utility.loadProperties(smssFilePath));
+		this.open(new CaseInsensitiveProperties(Utility.loadProperties(smssFilePath)));
 	}
 
+	/**
+	 * Opens this engine with the given settings. They are made case-insensitive and
+	 * become the engine's own before {@link #openEngine} receives them.
+	 *
+	 * @param smssProp the settings
+	 * @throws Exception if the engine cannot be opened
+	 */
 	@Override
 	public void open(Properties smssProp) throws Exception {
-		this.smssProp = smssProp;
+		openEngine(wrapAndSet(smssProp));
+	}
+
+	/**
+	 * Sets the engine's settings and returns them, so the argument of
+	 * {@link #openEngine} and the engine's own settings are one object.
+	 *
+	 * @param smssProp the settings as they were passed in
+	 * @return the engine's settings
+	 */
+	private CaseInsensitiveProperties wrapAndSet(Properties smssProp) {
+		setSmssProp(smssProp);
+		return this.smssProp;
+	}
+
+	/**
+	 * Does the work of opening this engine. An engine with steps of its own
+	 * overrides this, and calls it on its parent first.
+	 *
+	 * @param smssProp the engine's settings, the same object as the one it holds
+	 * @throws Exception if the engine cannot be opened
+	 */
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		this.engineId = smssProp.getProperty(Constants.ENGINE);
 		this.engineName = smssProp.getProperty(Constants.ENGINE_ALIAS);
+		this.smssProp.putAll(SecretsUtility.getEngineSettings(getCatalogType(), this.engineId, this.engineName));
+		SecretRedactor.recordSecrets(this.engineId, this.smssProp);
 	}
 
 	@Override
@@ -98,7 +132,7 @@ public abstract class AbstractVenvEngine implements IVenvEngine {
 
 	@Override
 	public void setSmssProp(Properties smssProp) {
-		this.smssProp = smssProp;
+		this.smssProp = CaseInsensitiveProperties.of(smssProp);
 	}
 
 	@Override
@@ -127,7 +161,8 @@ public abstract class AbstractVenvEngine implements IVenvEngine {
 		try {
 			this.close();
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to close venv engine {} during delete",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 		}
 
 		File engineFolder = new File(
@@ -137,7 +172,7 @@ public abstract class AbstractVenvEngine implements IVenvEngine {
 			try {
 				FileUtils.deleteDirectory(engineFolder);
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to delete venv engine folder {}", engineFolder, e);
 			}
 		} else {
 			classLogger.info("Model engine folder " + engineFolder + " does not exist");
@@ -148,7 +183,7 @@ public abstract class AbstractVenvEngine implements IVenvEngine {
 		try {
 			FileUtils.forceDelete(smssFile);
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to delete venv engine smss {}", smssFile, e);
 		}
 
 		// remove from DIHelper

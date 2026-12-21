@@ -165,6 +165,8 @@ public class EffectivePermissionUtils extends AbstractSecurityUtils {
 					"Only this " + noun + "'s editors and owners can see who can use it in the end");
 		}
 
+		// People are keyed by id and login type, so a person's direct access and the
+		// access their teams give them gather on one row
 		Map<String, Person> people = new LinkedHashMap<>();
 		PermissionTargetResource resource = new PermissionTargetResource(target.getResourceType(), id, null);
 		List<Map<String, Object>> direct = PermissionBatchUtils.readPeople(user, resource, null, asAdmin);
@@ -186,6 +188,8 @@ public class EffectivePermissionUtils extends AbstractSecurityUtils {
 			if (hasEnded(group.get("ENDDATE"))) {
 				continue;
 			}
+			// Only a registered custom team has its members in the security database;
+			// any other team with access is listed apart, without its members
 			if (!CUSTOM.equals(groupType) || !groupUtils.isCustomGroup(groupId)) {
 				Map<String, Object> team = new LinkedHashMap<>();
 				team.put("id", groupId);
@@ -274,6 +278,7 @@ public class EffectivePermissionUtils extends AbstractSecurityUtils {
 		usage.put("unlimited", billed != null && billed.isUnlimited());
 		usage.put("rules", billed == null ? List.of() : ruleMaps(billed.getLimit()));
 
+		// Every step after the one billed; with no step billed the sublist is empty
 		List<Map<String, Object>> nextTeams = new ArrayList<>();
 		for (Step team : order.subList(Math.min(1, order.size()), order.size())) {
 			Map<String, Object> next = new LinkedHashMap<>();
@@ -290,6 +295,9 @@ public class EffectivePermissionUtils extends AbstractSecurityUtils {
 			if (!step.isDefined() || order.contains(step)) {
 				continue;
 			}
+			// In a stored person's path, the one step skipped with a limit defined is
+			// public use on a model that is not public; any other defined step outside
+			// the billing order is passed over for the source billed
 			NotAppliedReason reason = step.getState() == State.SKIPPED ? NotAppliedReason.NOT_PUBLIC : winsOver(billed);
 			if (reason == null) {
 				continue;
@@ -382,6 +390,8 @@ public class EffectivePermissionUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__GROUPID", "==", groupId));
+		// Joined on the id and the login type together, so each member gets their
+		// own account's name and email; a member with no account is left out
 		qs.addRelation("CUSTOMGROUPASSIGNMENT__USERID", "SMSS_USER__ID", "inner.join");
 		qs.addRelation("CUSTOMGROUPASSIGNMENT__TYPE", "SMSS_USER__TYPE", "inner.join");
 		List<Map<String, Object>> members = new ArrayList<>();
@@ -434,6 +444,8 @@ public class EffectivePermissionUtils extends AbstractSecurityUtils {
 		}
 
 		Map<String, Object> toRow() {
+			// The highest level, which is the lowest id, comes first, so the first
+			// source gives the person's level
 			sources.sort(Comparator.comparingInt(
 					source -> AccessPermissionEnum.getIdByPermission(String.valueOf(source.get("level")))));
 			Map<String, Object> row = new LinkedHashMap<>();

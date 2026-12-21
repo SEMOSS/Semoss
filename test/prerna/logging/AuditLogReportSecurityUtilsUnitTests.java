@@ -29,6 +29,7 @@ package prerna.logging;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -50,6 +51,7 @@ import prerna.om.Insight;
 class AuditLogReportSecurityUtilsUnitTests extends AbstractReactorPermissionUnitTestsSetup {
 
 	private static final String SOMEONE = "someoneid";
+	private static final String SOMEONES_TYPE = "MICROSOFT";
 
 	@Test
 	void aPersonWithNoAccessIsRefused() {
@@ -64,10 +66,21 @@ class AuditLogReportSecurityUtilsUnitTests extends AbstractReactorPermissionUnit
 		AuditLogAccess asOwner = authorize(anOwnerWhoIsNotAnAdmin(), PROJECT, null);
 		assertTrue(asOwner.isOwner());
 		assertEquals(SOMEONE, asOwner.getFilterUserId());
+		assertEquals(SOMEONES_TYPE, asOwner.getFilterUserType());
 
 		AuditLogAccess asEditor = authorize(anEditorWhoIsNotAnAdmin(), null, ENGINE);
 		assertFalse(asEditor.isOwner());
 		assertEquals("editorid", asEditor.getFilterUserId());
+		assertEquals("NATIVE", asEditor.getFilterUserType());
+	}
+
+	@Test
+	void anOwnerWhoGivesNoLoginTypeFiltersOnTheIdAlone() {
+		Insight insight = mock(Insight.class);
+		when(insight.getUser()).thenReturn(anOwnerWhoIsNotAnAdmin());
+		AuditLogAccess asOwner = AuditLogReportSecurityUtils.authorize(insight, PROJECT, null, null, SOMEONE, " ");
+		assertEquals(SOMEONE, asOwner.getFilterUserId());
+		assertNull(asOwner.getFilterUserType());
 	}
 
 	@Test
@@ -85,6 +98,7 @@ class AuditLogReportSecurityUtilsUnitTests extends AbstractReactorPermissionUnit
 		AuditLogAccess onEngine = authorize(this.requester, null, ENGINE);
 		assertFalse(onEngine.isOwner());
 		assertEquals(REQUESTER_ID, onEngine.getFilterUserId());
+		assertEquals("NATIVE", onEngine.getFilterUserType());
 	}
 
 	/**
@@ -110,6 +124,6 @@ class AuditLogReportSecurityUtilsUnitTests extends AbstractReactorPermissionUnit
 	private static AuditLogAccess authorize(User user, String projectId, String engineId) {
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
-		return AuditLogReportSecurityUtils.authorize(insight, projectId, engineId, null, SOMEONE);
+		return AuditLogReportSecurityUtils.authorize(insight, projectId, engineId, null, SOMEONE, SOMEONES_TYPE);
 	}
 }

@@ -35,7 +35,7 @@ import java.util.Map;
 
 import prerna.engine.api.IDatabaseEngine;
 import prerna.masterdatabase.utility.MetamodelVertex;
-import prerna.reactor.masterdatabase.util.GenerateMetamodelLayout;
+import prerna.reactor.masterdatabase.GenerateMetamodelLayout;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
