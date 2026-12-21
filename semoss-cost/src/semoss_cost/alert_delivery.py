@@ -9,11 +9,13 @@ Messages carry budget names, amounts, run-out dates and the largest resources an
 applications. User names are left out unless the deployer opts in.
 """
 
+import contextlib
 import ipaddress
 import os
 import re
 import smtplib
 import ssl
+import threading
 from collections.abc import Callable
 from decimal import Decimal
 from email.message import EmailMessage
@@ -34,7 +36,10 @@ KIND_LABELS = {
     "over_budget": "is over its limit",
     "projected_overrun": "is on pace to run out",
 }
-TIMEOUT_SECONDS = 10.0
+TIMEOUT_SECONDS = 10.0  # for one network step
+# One channel's whole attempt: connecting, greeting, STARTTLS, login and sending add up, so a
+# server that answers some steps and stalls on another could otherwise cost several timeouts.
+DEADLINE_SECONDS = 10.0
 MAX_RECIPIENTS = 20
 MAX_NAME = 80
 EMAIL = re.compile(r"^[^@\s,;<>\"']+@[^@\s,;<>\"']+\.[^@\s,;<>\"']+$")
@@ -296,6 +301,7 @@ class SmtpConnection(Protocol):
     def starttls(self, *, context: ssl.SSLContext) -> object: ...
     def login(self, user: str, password: str) -> object: ...
     def send_message(self, message: EmailMessage) -> object: ...
+    def close(self) -> None: ...
 
 
 SmtpConnect = Callable[[AlertSettings], SmtpConnection]
@@ -322,10 +328,12 @@ class AlertNotifier:
         *,
         transport: httpx.BaseTransport | None = None,
         smtp: SmtpConnect = connect_smtp,
+        deadline: float | None = None,
     ) -> None:
         self.settings = settings
         self._transport = transport
         self._smtp = smtp
+        self._deadline = DEADLINE_SECONDS if deadline is None else deadline
 
     @property
     def channels(self) -> list[Channel]:
@@ -344,17 +352,40 @@ class AlertNotifier:
         return found
 
     def send(self, channel: Channel, message: AlertMessage) -> DeliveryResult:
-        try:
-            if channel == "webhook":
-                return self._webhook(message)
-            return self._email(message)
-        except Exception as exc:
+        """Send to one channel, giving up on the whole attempt after the deadline.
+
+        The work runs in its own thread so the caller is released on time; when the deadline
+        passes the connection is closed, which also unblocks and ends that thread."""
+        abort: list[Callable[[], object]] = []
+        outcome: list[DeliveryResult | Exception] = []
+
+        def attempt() -> None:
+            try:
+                outcome.append(
+                    self._webhook(message, abort)
+                    if channel == "webhook"
+                    else self._email(message, abort)
+                )
+            except Exception as exc:
+                outcome.append(exc)
+
+        worker = threading.Thread(target=attempt, daemon=True)
+        worker.start()
+        worker.join(self._deadline)
+        if worker.is_alive():
+            for close in abort:
+                with contextlib.suppress(Exception):  # best effort; the attempt is abandoned
+                    close()
+            return DeliveryResult(channel=channel, ok=False, detail="Failed (TimeoutError)")
+        result = outcome[0]
+        if isinstance(result, Exception):
             # The exception text can include a URL or host; the class name is enough.
             return DeliveryResult(
-                channel=channel, ok=False, detail=f"Failed ({type(exc).__name__})"
+                channel=channel, ok=False, detail=f"Failed ({type(result).__name__})"
             )
+        return result
 
-    def _webhook(self, message: AlertMessage) -> DeliveryResult:
+    def _webhook(self, message: AlertMessage, abort: list[Callable[[], object]]) -> DeliveryResult:
         assert self.settings.webhook_url is not None
         body: dict[str, object] = {"text": escape_chat(message.text)}
         if message.alerts:
@@ -362,6 +393,7 @@ class AlertNotifier:
         with httpx.Client(
             transport=self._transport, timeout=TIMEOUT_SECONDS, follow_redirects=False
         ) as client:
+            abort.append(client.close)
             response = client.post(self.settings.webhook_url.get_secret_value(), json=body)
         ok = 200 <= response.status_code < 300
         return DeliveryResult(
@@ -372,7 +404,7 @@ class AlertNotifier:
             else f"Rejected (HTTP {response.status_code})",
         )
 
-    def _email(self, message: AlertMessage) -> DeliveryResult:
+    def _email(self, message: AlertMessage, abort: list[Callable[[], object]]) -> DeliveryResult:
         settings = self.settings
         assert settings.mail_from is not None
         mail = EmailMessage()
@@ -381,6 +413,7 @@ class AlertNotifier:
         mail["To"] = ", ".join(settings.mail_to)
         mail.set_content(message.text)
         with self._smtp(settings) as smtp:
+            abort.append(smtp.close)
             if settings.smtp_security == "starttls":
                 smtp.starttls(context=ssl.create_default_context())
             if settings.smtp_user is not None and settings.smtp_password is not None:
