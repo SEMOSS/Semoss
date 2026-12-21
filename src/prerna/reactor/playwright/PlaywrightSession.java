@@ -63,7 +63,12 @@ public class PlaywrightSession {
 	private final Map<String, NetworkTracker> tabNetworkTrackers = new ConcurrentHashMap<>();
 
 	/** Serializes commands and event processing on this Playwright connection. */
-	private final ReentrantLock operationLock = new ReentrantLock(true);
+	private static final ReentrantLock VIEWER_LOCK = new ReentrantLock(true);
+	private final ReentrantLock operationLock;
+
+	public static ReentrantLock getViewerLock() {
+		return VIEWER_LOCK;
+	}
 
 	private Map<String, List<String>> parentChildMap = new HashMap<>();
 
@@ -108,6 +113,7 @@ public class PlaywrightSession {
 	}
 
 	private PlaywrightSession(BrowserContext ctx, Page page, long expiryMinutes, boolean scheduleExpiry) {
+		this.operationLock = scheduleExpiry ? new ReentrantLock(true) : VIEWER_LOCK;
 		this.CTX = ctx;
 		tabPages.put("tab-1", page);
 		history.steps().put("tab-1", new ArrayList<List<PlaywrightStep>>());

@@ -75,11 +75,13 @@ public class RemoteBrowserRecordingService {
 		if (isRecordingControl(event)) {
 			Boolean enabled = event.getRecording() != null ? event.getRecording() : event.getRecord();
 			if (enabled != null) {
+				session.clearPendingTypeStep();
 				session.setRecordingEnabled(enabled.booleanValue());
 				if (enabled.booleanValue()) {
-					session.getPlaywrightSession().endReplayTabBinding();
-					session.clearRecordingBuffer();
-					recordCurrentNavigation(session);
+					if (!Boolean.FALSE.equals(event.getDiscard()) || !session.hasRecordedSteps()) {
+						session.clearRecordingBuffer();
+						recordCurrentNavigation(session);
+					}
 				} else if (Boolean.TRUE.equals(event.getDiscard())) {
 					session.clearRecordingBuffer();
 				}
@@ -87,7 +89,15 @@ public class RemoteBrowserRecordingService {
 			return;
 		}
 
-		if (!shouldRecord(session, event)) {
+		if (session.recordingLimitReached() && session.isRecordingEnabled()) {
+			session.setRecordingEnabled(false);
+			var sender = session.getRemoteBrowserFrameSender();
+			if (sender != null) {
+				sender.send("{\"type\":\"recording-limit\"}");
+			}
+			return;
+		}
+		if (!shouldRecord(session, event) || session.recordingLimitReached()) {
 			session.clearPendingTypeStep();
 			return;
 		}
