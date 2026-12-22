@@ -27,34 +27,28 @@
  *******************************************************************************/
 package prerna.reactor.agent.screenshot;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Tracks, for one agent run, whether the app's UI was changed after the last
- * look at it, so the harness can ask the model to take a screenshot before the
- * run ends.
- *
- * <p>
- * A successful write to a UI file or a successful {@code BuildAndPublishApp}
- * marks the UI as changed; any {@code ScreenshotApp} call marks it as seen.
- * Calls arrive from the tool pool's threads, so every method is synchronized.
- */
-public final class AppScreenshotVerification {
+/** A run owns one preview and its two viewport checks. */
+public final class AppScreenshotVerification implements AutoCloseable {
 
-	/** What the model is told when it is asked to look at its work. */
 	public static final String PROMPT = """
-			You changed the app's UI and have not looked at the result yet. Call ScreenshotApp now, once for the \
-			desktop viewport and once with viewport=mobile, to check the published page. If a result says the \
-			source is newer than the build, run BuildAndPublishApp first and call ScreenshotApp again. Fix any \
-			console errors, failed requests, blank page or layout problems you see, then give your final answer. \
-			If ScreenshotApp cannot run, say so in your answer.""";
+			Before publishing UI changes, call ScreenshotApp for desktop and mobile. It builds a private preview \
+			automatically. Review both images and diagnostics, fix problems and repeat both checks after edits. \
+			Only then call BuildAndPublishApp for client source or PublishProject(release=true) for plain HTML \
+			in a separate turn. Check the publish result. If images are unavailable, report that and do not publish.""";
 
 	private static final Set<String> EDIT_TOOLS = Set.of("WriteFile", "EditFile", "MultiEdit");
 	private static final Set<String> UI_EXTENSIONS = Set.of("html", "htm", "css", "scss", "sass", "less", "js", "jsx",
 			"ts", "tsx", "vue", "svelte", "svg");
 
+	private final AppScreenshotPreview preview = new AppScreenshotPreview();
+	private boolean desktop;
+	private boolean mobile;
 	private boolean uiChangePending;
 	private int rounds;
 
@@ -66,20 +60,71 @@ public final class AppScreenshotVerification {
 	 * @param success  whether the tool succeeded
 	 */
 	public synchronized void observe(String toolName, Map<String, Object> params, boolean success) {
-		String name = baseName(toolName);
-		if (AppScreenshotTool.NAME.equals(name)) {
+		if (success && EDIT_TOOLS.contains(baseName(toolName)) && params != null
+				&& params.get("path") instanceof String path && isUiPath(path)) {
+			invalidate();
+		}
+	}
+
+	private void invalidate() {
+		uiChangePending = true;
+		desktop = mobile = false;
+		preview.close();
+	}
+
+	synchronized Path prepare(Path assets, String projectId) throws IOException {
+		Path previous = preview.root();
+		Path prepared = preview.prepare(assets, projectId);
+		if (!prepared.equals(previous)) {
+			desktop = mobile = false;
+		}
+		return prepared;
+	}
+
+	synchronized boolean current() throws IOException {
+		if (preview.current()) {
+			return true;
+		}
+		invalidate();
+		return false;
+	}
+
+	synchronized void captured(AppScreenshotCapture capture, boolean saved) {
+		boolean usable = saved && !capture.blank && !capture.waitForTimedOut && capture.httpStatus == 200;
+		if ("desktop".equals(capture.viewportLabel)) {
+			desktop = usable;
+		} else if ("mobile".equals(capture.viewportLabel)) {
+			mobile = usable;
+		}
+		if (desktop && mobile) {
 			uiChangePending = false;
-			return;
 		}
-		if (!success) {
-			return;
-		}
-		if ("BuildAndPublishApp".equals(name)) {
+	}
+
+	public static boolean publishes(String toolName) {
+		String name = baseName(toolName);
+		return "BuildAndPublishApp".equals(name) || "PublishProject".equals(name);
+	}
+
+	public synchronized boolean readyToPublish(String toolName) {
+		if (!desktop || !mobile) {
 			uiChangePending = true;
-		} else if (EDIT_TOOLS.contains(name) && params != null && params.get("path") instanceof String path
-				&& isUiPath(path)) {
-			uiChangePending = true;
+			return false;
 		}
+		try {
+			if (preview.current()) {
+				return preview.requiresBuild() == "BuildAndPublishApp".equals(baseName(toolName));
+			}
+		} catch (IOException ignored) {
+			// The next capture reports the source error to the model.
+		}
+		invalidate();
+		return false;
+	}
+
+	@Override
+	public synchronized void close() {
+		preview.close();
 	}
 
 	/**

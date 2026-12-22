@@ -40,7 +40,6 @@ import prerna.collaboration.CollaborationDriveFiles;
 import prerna.collaboration.CollaborationUtils;
 import prerna.engine.impl.model.Room;
 import prerna.reactor.agent.AgentHarnessResult;
-import prerna.reactor.agent.screenshot.AppScreenshotVerification;
 import prerna.util.RuntimeTimeContext;
 
 /**
@@ -180,9 +179,6 @@ public final class AgentLoopState {
     /** Ordered record of every tool call executed. */
     private final List<AgentHarnessResult.ToolCallRecord> toolCallRecords = new ArrayList<>();
 
-    /** Whether the app's UI changed since the run last took a screenshot of it. */
-    private final AppScreenshotVerification screenshotVerification = new AppScreenshotVerification();
-
     /** A state with no PPTX workflow, before {@link #initializeProgress} runs. */
     AgentLoopState() {}
     /** A state with its PPTX workflow already set. */
@@ -199,11 +195,6 @@ public final class AgentLoopState {
         iterations++;
         // The progress record shows the same count
         progress.completedTurn(iterations);
-    }
-
-    /** The run's record of UI changes not yet seen in a screenshot. */
-    public AppScreenshotVerification screenshotVerification() {
-        return screenshotVerification;
     }
 
     // Reflection counter

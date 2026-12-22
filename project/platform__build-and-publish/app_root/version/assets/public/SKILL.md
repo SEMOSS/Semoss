@@ -7,6 +7,10 @@ description: Use when compiling, building, or publishing the React app after mak
 
 After making changes to source files in the React app, compile and publish by invoking the `BuildAndPublishApp` tool. This is the only supported compilation path - node, npm, pnpm, and other JS build tooling are not available in the sandbox.
 
+## Before publishing
+
+When ScreenshotApp is available, call it for desktop and mobile before either publishing tool. It automatically builds a private preview for client apps and reads the working files for HTML apps. Inspect both images, console errors and failed requests. After fixes, repeat both checks. If the images are unavailable, report that and leave the app unpublished. Once reviewed, call the appropriate publishing tool alone and check its result.
+
 ## When to build
 
 Build at the end of any turn that modified files in the client source tree. Do not build for read-only operations (viewing files, answering questions about the code, searching the codebase).
@@ -20,10 +24,6 @@ BuildAndPublishApp(project="<PROJECT_ID>")
 ```
 
 The project id is provided in the system prompt. On success, the built output is written to `assets/portals/` and the project is published automatically.
-
-## After a successful build
-
-If a `ScreenshotApp` tool is available, call it before your final answer whenever you changed the UI: once for desktop and once with `viewport=mobile`. Read the console errors and failed requests before the image, fix a blank page or errors first, and do not call it after every edit.
 
 ## When to publish without building
 

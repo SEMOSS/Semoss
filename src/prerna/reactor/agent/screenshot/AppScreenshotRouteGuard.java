@@ -140,7 +140,7 @@ public final class AppScreenshotRouteGuard {
 		return bytes.length == 4 && (bytes[0] & 0xff) == 100 && (bytes[1] & 0xc0) == 0x40;
 	}
 
-	private static int effectivePort(String scheme, int port) {
+	static int effectivePort(String scheme, int port) {
 		if (port >= 0) {
 			return port;
 		}

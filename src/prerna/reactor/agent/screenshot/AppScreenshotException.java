@@ -35,7 +35,7 @@ public final class AppScreenshotException extends Exception {
 	/** Why the call failed. The name is the code the model reads. */
 	public enum Code {
 		DISABLED, NO_PROJECT, NOT_PUBLISHED, AUTH_REQUIRED, TIMEOUT, BUSY, UNAVAILABLE, LIMIT_REACHED, BAD_ARGUMENT,
-		CAPTURE_FAILED
+		CAPTURE_FAILED, PREVIEW_FAILED
 	}
 
 	private final Code code;
