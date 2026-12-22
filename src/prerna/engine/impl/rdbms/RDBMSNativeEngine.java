@@ -81,6 +81,7 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.DatabricksQueryTags;
 import prerna.util.sql.H2QueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
+import prerna.util.sql.SnowflakeQueryTags;
 import prerna.util.sql.SqlQueryUtilFactory;
 
 public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSEngine {
@@ -1035,14 +1036,19 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				stmt.setQueryTimeout(queryTimeout);
 			}
 			rs = null;
-			// label a Databricks statement with its tracking id for the time it is submitted
-			boolean tagged = DatabricksQueryTags.tag(this.getDbType(), this.dataSource != null, conn,
-					ActiveQueryTrackingId.take());
+			// label a Databricks or Snowflake statement with its tracking id for the time it is submitted
+			String trackingId = ActiveQueryTrackingId.take();
+			boolean pooled = this.dataSource != null;
+			boolean tagged = DatabricksQueryTags.tag(this.getDbType(), pooled, conn, trackingId);
+			boolean snowflakeTagged = SnowflakeQueryTags.tag(this.getDbType(), pooled, conn, trackingId);
 			try {
 				rs = stmt.executeQuery(query);
 			} finally {
 				if (tagged) {
 					DatabricksQueryTags.untag(conn);
+				}
+				if (snowflakeTagged) {
+					SnowflakeQueryTags.untag(conn);
 				}
 			}
 			if (this.fetchSize > 0) {
