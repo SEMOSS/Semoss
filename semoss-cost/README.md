@@ -274,6 +274,7 @@ Settings:
   infrastructure and Bedrock cost from read-only inventory and CloudWatch metrics when Cost Explorer
   and billing are unavailable. Install with `uv sync --extra aws`. Estimates are at list price and are
   not invoices. A Bedrock check compares them with the usage SEMOSS recorded per model. See [AWS usage estimates](docs/plugin-guide.md#aws-usage-estimates-no-cost-explorer-or-billing-access).
+- `SEMOSS_COST_SNOWFLAKE_ENABLED` (default `false`) and related `SEMOSS_COST_SNOWFLAKE_*` settings read Snowflake credits per warehouse-day and, for tagged statements, per query, from the account usage views through the SQL API. Dollars need a price per credit you state. Not an invoice. See [Snowflake credit estimates](docs/plugin-guide.md#snowflake-credit-estimates).
 - `SEMOSS_COST_DATABRICKS_ENABLED` (default `false`) and related `SEMOSS_COST_DATABRICKS_*` settings estimate Databricks DBU cost at list price from the account's billing system tables, through a SQL warehouse and a dedicated service-principal token. Not an invoice. See [Databricks usage estimates](docs/plugin-guide.md#databricks-usage-estimates-dbus).
 - `SEMOSS_COST_PUBLIC_URL`: exact browser origin, default `http://127.0.0.1:8767`.
   Host and write-origin checks use this value.
@@ -318,6 +319,7 @@ All `/platform` routes except login require a native session. Writes also requir
 | `POST /platform/budgets/evaluate`; `GET /platform/alerts`; `POST /platform/alerts/{id}/acknowledge` | Evaluate (and announce new alerts to a configured webhook or email), inspect, and acknowledge alerts |
 | `GET /platform/alerts/delivery`; `POST /platform/alerts/delivery/test` | Admin-only delivery status (host and last result only) and a test message |
 | `POST /platform/forecast` | Admin-only workload scenarios and historical-baseline backtest |
+| `GET /platform/snowflake/status`; `POST /platform/snowflake/sync`, `/estimates`, `/queries` | Admin-only Snowflake credit estimates (404 unless enabled) |
 | `GET /platform/databricks/status`; `POST /platform/databricks/sync`, `/estimates`, `/queries` | Admin-only Databricks DBU estimates (404 unless enabled) |
 | `POST /platform/forecast/series` | Admin-only forecast of each cost series from its own past, with a range and a rolling backtest ([how](docs/plugin-guide.md#forecast-from-past-usage)) |
 | `/platform/report-options`, `/platform/reports/run`, `/platform/report-views` | Native AI report options, execution, and saved definitions |
@@ -427,6 +429,7 @@ the ordinary operator-protected API, never the public demo dashboard.
 | [budgets.py](src/semoss_cost/budgets.py) | Scoped budget evaluation, run-out date, top drivers and notification-only alert contracts |
 | [alert_delivery.py](src/semoss_cost/alert_delivery.py) | Optional webhook and email delivery of budget alerts; settings, message building, no secrets in output |
 | [workload_forecast.py](src/semoss_cost/workload_forecast.py) | Fixed/variable workload scenarios and observed-history backtesting |
+| [snowflake_usage.py](src/semoss_cost/snowflake_usage.py) | Snowflake credits per warehouse-day and per tagged query, via the SQL API |
 | [databricks_history.py](src/semoss_cost/databricks_history.py) | Matches SEMOSS database queries to Databricks statements by query tag, with a time-share cost |
 | [databricks_usage.py](src/semoss_cost/databricks_usage.py) | Databricks DBUs at list price from the billing system tables, via the SQL Statement API |
 | [series_forecast.py](src/semoss_cost/series_forecast.py) | Per-series forecast with a range, chosen and scored by rolling-origin backtest |
