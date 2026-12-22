@@ -897,3 +897,64 @@ def test_redshift_node_prices_are_read_by_node_type() -> None:
         "ra3.xlplus",
         Decimal("1.086"),
     )
+
+
+def test_aurora_prices_separate_io_optimized_and_skip_unused_capacity() -> None:
+    def instance(usage: str) -> dict[str, Any]:
+        return product(
+            "Database Instance",
+            usagetype=usage,
+            instanceType="db.r6g.large",
+            databaseEngine="Aurora PostgreSQL",
+            deploymentOption="Single-AZ",
+        )
+
+    document = offer(
+        {
+            "std": instance("UGW1-InstanceUsage:db.r6g.large"),
+            "io": instance("UGW1-InstanceUsageIOOptimized:db.r6g.large"),
+            "unused": instance("UGW1-UnusedBox:db.r6g.large"),
+            "acu": product(
+                "ServerlessV2",
+                usagetype="UGW1-Aurora:ServerlessV2Usage",
+                databaseEngine="Aurora PostgreSQL",
+            ),
+            "acu-io": product(
+                "ServerlessV2",
+                usagetype="UGW1-Aurora:ServerlessV2IOOptimizedUsage",
+                databaseEngine="Aurora PostgreSQL",
+            ),
+            "st": product(
+                "Database Storage", usagetype="UGW1-Aurora:StorageUsage", databaseEngine="Any"
+            ),
+            "st-pg": product(
+                "Database Storage",
+                usagetype="UGW1-Aurora:StorageUsage",
+                databaseEngine="Aurora PostgreSQL",
+            ),
+            "st-io": product(
+                "Database Storage",
+                usagetype="UGW1-Aurora:IO-OptimizedStorageUsage",
+                databaseEngine="Aurora PostgreSQL",
+            ),
+        },
+        {
+            "std": term(("Hrs", "0", "Inf", "0.313")),
+            "io": term(("Hrs", "0", "Inf", "0.407")),
+            "unused": term(("Hrs", "0", "Inf", "0.313")),
+            "acu": term(("ACU-Hr", "0", "Inf", "0.14")),
+            "acu-io": term(("ACU-Hr", "0", "Inf", "0.19")),
+            "st": term(("GB-Mo", "0", "Inf", "0.13")),
+            "st-pg": term(("GB-Mo", "0", "Inf", "0.13")),
+            "st-io": term(("GB-Mo", "0", "Inf", "0.293")),
+        },
+    )
+    found = {(e.service, e.key): e.tiers[0].usd for e in parse_offer("AmazonRDS", document).entries}
+    assert found == {
+        ("rds", "db.r6g.large|aurora-postgresql|single-az"): Decimal("0.313"),
+        ("rds", "db.r6g.large|aurora-postgresql|single-az|io-optimized"): Decimal("0.407"),
+        ("aurora_acu", "aurora-postgresql|standard"): Decimal("0.14"),
+        ("aurora_acu", "aurora-postgresql|io-optimized"): Decimal("0.19"),
+        ("aurora_storage", "standard"): Decimal("0.13"),
+        ("aurora_storage", "io-optimized"): Decimal("0.293"),
+    }

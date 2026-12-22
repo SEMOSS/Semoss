@@ -1104,6 +1104,82 @@ class AwsCollector:
                 )
         return lines
 
+    def _hourly_totals(
+        self, cw: Any, namespace: str, metric: str, dimension: str, value: str, window: SyncWindow
+    ) -> dict[date, Decimal]:
+        """Each hour's average of a metric, added up per UTC day (a capacity metric becomes
+        capacity-hours)."""
+        start, end = _bounds(window)
+        response = cw.get_metric_statistics(
+            Namespace=namespace,
+            MetricName=metric,
+            Dimensions=[{"Name": dimension, "Value": value}],
+            StartTime=start,
+            EndTime=end,
+            Period=3600,
+            Statistics=["Average"],
+        )
+        totals: dict[date, Decimal] = {}
+        for point in response.get("Datapoints", []):
+            stamp = _as_date(point.get("Timestamp"))
+            if stamp is not None and "Average" in point:
+                totals[stamp] = totals.get(stamp, Decimal(0)) + Decimal(str(point["Average"]))
+        return totals
+
+    def _note_aurora(self) -> None:
+        note = (
+            "Aurora Serverless v2 capacity is each hour's average ACUs from CloudWatch, added "
+            "up per day. Aurora storage is the cluster volume's used size; I/O requests "
+            "(standard storage), backups beyond the free allowance and snapshots are excluded."
+        )
+        if note not in self._step_notes:
+            self._step_notes.append(note)
+
+    def _aurora_storage(
+        self, rds: Any, cw: Any, region: str, window: SyncWindow
+    ) -> list[AwsDayLine]:
+        """Aurora bills the volume's used size (not an allocated size), so it comes from the
+        cluster's VolumeBytesUsed metric."""
+        lines: list[AwsDayLine] = []
+        for cluster in _pages(rds, "describe_db_clusters", "DBClusters"):
+            if not str(cluster.get("Engine", "")).lower().startswith("aurora"):
+                continue
+            if not self._tag_ok(cluster.get("TagList", [])):
+                continue
+            identifier = str(cluster["DBClusterIdentifier"])
+            tier = "io-optimized" if cluster.get("StorageType") == "aurora-iopt1" else "standard"
+            entry, missing = self._price("aurora_storage", tier, region)
+            used = self._daily_sums(
+                cw,
+                "AWS/RDS",
+                "VolumeBytesUsed",
+                [{"Name": "DBClusterIdentifier", "Value": identifier}],
+                window,
+                "Average",
+            )
+            for day in days_in(window):
+                if day not in used:
+                    continue
+                self._note_aurora()
+                size = (used[day] / GIB).quantize(Decimal("0.0001"))
+                lines.append(
+                    self._line(
+                        day,
+                        "rds",
+                        f"Aurora storage ({tier})",
+                        identifier,
+                        None,
+                        region,
+                        size,
+                        "GB",
+                        entry,
+                        missing,
+                        f"{size} GB / {_month_days(day)} days of a month",
+                        daily_fraction=Decimal(1) / _month_days(day),
+                    )
+                )
+        return lines
+
     def _rds(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
         rds, cw = self._client("rds", region), self._client("cloudwatch", region)
         lines: list[AwsDayLine] = []
@@ -1118,7 +1194,14 @@ class AwsCollector:
             engine = str(db.get("Engine", "unknown")).lower()
             option = "multi-az" if db.get("MultiAZ") else "single-az"
             klass = str(db.get("DBInstanceClass", "unknown"))
-            entry, missing = self._price("rds", f"{klass}|{engine}|{option}", region)
+            io_optimized = db.get("StorageType") == "aurora-iopt1"
+            if klass == "db.serverless":
+                lines.extend(
+                    self._aurora_capacity(cw, identifier, engine, io_optimized, region, window)
+                )
+                continue
+            suffix = "|io-optimized" if io_optimized else ""
+            entry, missing = self._price("rds", f"{klass}|{engine}|{option}{suffix}", region)
             hours = self._hourly(
                 cw, "AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", identifier, window
             )
@@ -1127,7 +1210,9 @@ class AwsCollector:
             storage, storage_missing = self._price(
                 "rds_storage", f"{storage_kind}|{engine}|{option}", region
             )
-            size = Decimal(int(db.get("AllocatedStorage", 0)))
+            # an Aurora instance reports an allocated size of 1 GB; its storage is billed by
+            # the cluster volume's used size, which is read below
+            size = Decimal(0 if engine.startswith("aurora") else int(db.get("AllocatedStorage", 0)))
             for day in days_in(window):
                 count = Decimal(hours.get(day, 0))
                 if count:
@@ -1163,7 +1248,41 @@ class AwsCollector:
                             daily_fraction=Decimal(1) / _month_days(day),
                         )
                     )
+        lines.extend(self._aurora_storage(rds, cw, region, window))
         return lines
+
+    def _aurora_capacity(
+        self,
+        cw: Any,
+        identifier: str,
+        engine: str,
+        io_optimized: bool,
+        region: str,
+        window: SyncWindow,
+    ) -> list[AwsDayLine]:
+        tier = "io-optimized" if io_optimized else "standard"
+        entry, missing = self._price("aurora_acu", f"{engine}|{tier}", region)
+        self._note_aurora()
+        capacity = self._hourly_totals(
+            cw, "AWS/RDS", "ServerlessDatabaseCapacity", "DBInstanceIdentifier", identifier, window
+        )
+        return [
+            self._line(
+                day,
+                "rds",
+                f"Aurora Serverless v2 {engine} ({tier})",
+                identifier,
+                None,
+                region,
+                capacity[day].quantize(Decimal("0.0001")),
+                "ACU-hours",
+                entry,
+                missing,
+                f"{capacity[day].quantize(Decimal('0.0001'))} ACU-hours (each hour's average)",
+            )
+            for day in days_in(window)
+            if day in capacity
+        ]
 
     def _s3(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
         s3, cw = self._client("s3", region), self._client("cloudwatch", region)

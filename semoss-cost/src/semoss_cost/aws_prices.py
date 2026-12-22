@@ -473,6 +473,38 @@ def _classify(
             }
     elif offer == "AmazonRDS":
         engine = _RDS_ENGINES.sub("-", _text(attributes, "databaseEngine").lower()).strip("-")
+        # Aurora products are matched by exact usage type. Its provisioned instances list a
+        # second, IO-optimized price under the same engine and class (a key of its own), and
+        # an unused-capacity product that is not a running instance.
+        if family == "ServerlessV2":
+            found = _AURORA_ACU.match(usage)
+            if found and engine.startswith("aurora"):
+                tier = "io-optimized" if found["io"] else "standard"
+                return {
+                    "service": "aurora_acu",
+                    "key": f"{engine}|{tier}",
+                    "region": region,
+                    "unit": "acu_hour",
+                }
+            return None
+        if family == "Database Storage":
+            found = _AURORA_STORAGE.match(usage)
+            if found:
+                # the same price is listed under each Aurora engine and under "Any"
+                tier = "io-optimized" if found["io"] else "standard"
+                return {
+                    "service": "aurora_storage",
+                    "key": tier,
+                    "region": region,
+                    "unit": "gb_month",
+                }
+        if family == "Database Instance" and engine.startswith("aurora"):
+            found = _AURORA_INSTANCE.match(usage)
+            if not found:
+                return None
+            suffix = "|io-optimized" if found["io"] else ""
+            key = f"{_text(attributes, 'instanceType')}|{engine}|single-az{suffix}"
+            return {"service": "rds", "key": key, "region": region, "unit": "hour"}
         option = "multi-az" if _text(attributes, "deploymentOption") == "Multi-AZ" else "single-az"
         if _text(attributes, "deploymentOption") not in ("Single-AZ", "Multi-AZ"):
             return None
@@ -719,6 +751,7 @@ _API_FILTERS: dict[str, list[list[tuple[str, str]]]] = {
     "AmazonRDS": [
         [("productFamily", "Database Instance")],
         [("productFamily", "Database Storage")],
+        [("productFamily", "ServerlessV2")],
     ],
     "AmazonS3": [[("productFamily", "Storage")]],
     "AmazonECS": [[("productFamily", "Compute")]],
