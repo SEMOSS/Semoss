@@ -133,6 +133,8 @@ class EngineAccessLevelsUnitTests {
 			"prerna.engine.api.IModelRouterEngine,updateConfig,EDIT,EDIT",
 			"prerna.engine.api.IStorageEngine,list,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IStorageEngine,copyToLocal,READ_ONLY,READ_ONLY",
+			"prerna.engine.api.IStorageEngine,copyToLocalRequireAllFiles,READ_ONLY,READ_ONLY",
+			"prerna.engine.api.IStorageEngine,syncStorageToLocalRequireAllFiles,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IStorageEngine,copyToStorage,EDIT,EDIT",
 			"prerna.engine.api.IStorageEngine,deleteFromStorage,EDIT,EDIT",
 			"prerna.engine.api.IVectorDatabaseEngine,nearestNeighbor,READ_ONLY,READ_ONLY",
