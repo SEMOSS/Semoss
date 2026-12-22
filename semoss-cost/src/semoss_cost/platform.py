@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import os
@@ -256,6 +257,8 @@ def create_platform_app(
         ),
         timezone=os.environ.get("SEMOSS_COST_PLATFORM_TIMEZONE", "UTC"),
         session_cookie_name=os.environ.get("SEMOSS_COST_PLATFORM_COOKIE_NAME", "monolith"),
+        use_semoss_session=os.environ.get("SEMOSS_COST_USE_SEMOSS_SESSION", "true").lower()
+        not in ("0", "false", "no", "off"),
     )
     lookback = autosync_days_from_env() if autosync_days is None else autosync_days
     if not 0 <= lookback <= MAX_LOOKBACK_DAYS:
@@ -359,6 +362,17 @@ def create_platform_app(
                     status_code=403, content={"detail": "Same-origin requests required"}
                 )
         response = await call_next(request)
+        adopted = getattr(request.state, "adopted_token", None)
+        if adopted:
+            response.set_cookie(
+                COOKIE,
+                adopted,
+                httponly=True,
+                secure=secure_cookie,
+                samesite=same_site,
+                max_age=900,
+                path="/",
+            )
         if response.status_code == 401 and request.url.path in {
             "/admin",
             "/my-costs",
@@ -394,8 +408,64 @@ def create_platform_app(
                     status_code=403, detail="Valid cost-workspace CSRF token required"
                 )
 
+    refused_cookies: dict[str, datetime] = {}
+
+    def adopt_semoss_login(cookie: str, digest: str) -> str | None:
+        """Start a local session from the SEMOSS login the browser already holds, so the
+        user is not asked to sign in a second time. Returns its token, or None when
+        SEMOSS does not accept the cookie."""
+        existing = sessions.find_adopted(digest)
+        if existing is not None:
+            return existing
+        moment = now()
+        if refused_cookies.get(digest, moment) > moment:
+            return None
+        if len(cookie) > 4096 or any(ord(c) < 33 or ord(c) > 126 or c in ";," for c in cookie):
+            return None
+        client = PlatformClient(config, transport=transport)
+        retained = False
+        try:
+            try:
+                principal = client.adopt(cookie)
+            except ConnectorError as exc:
+                if exc.code != "access_denied":
+                    raise
+                # Remember a refusal briefly so stray cookies cannot make us hammer SEMOSS.
+                refused_cookies[digest] = moment + timedelta(seconds=30)
+                if len(refused_cookies) > 1024:
+                    for stale in [k for k, until in refused_cookies.items() if until <= moment]:
+                        del refused_cookies[stale]
+                    while len(refused_cookies) > 1024:
+                        refused_cookies.pop(next(iter(refused_cookies)))
+                return None
+            ledger.check_semoss_binding(SOURCE, config.pixel_url, config.timezone)
+            token, _ = sessions.add(client, principal.owner, adopted_digest=digest)
+            retained = True
+            if lookback and principal.is_admin:
+                spawn(lambda: catch_up(token))
+            return token
+        finally:
+            if not retained:
+                client.close()
+
     def authenticated(request: Request) -> Iterator[Access]:
         token = request.cookies.get(COOKIE)
+        cookie = request.cookies.get(config.session_cookie_name) or ""
+        digest = hashlib.sha256(cookie.encode()).hexdigest() if cookie else ""
+        bound = sessions.adopted_digest(token)
+        if bound and bound != digest:
+            # The user signed out of SEMOSS or into another account since we adopted it.
+            sessions.remove(token or "")
+            token, bound = None, None
+        if (
+            bound is None
+            and digest
+            and config.use_semoss_session
+            and request.method in ("GET", "HEAD")
+        ):
+            adopted = adopt_semoss_login(cookie, digest)
+            if adopted is not None:
+                token = request.state.adopted_token = adopted
         with sessions.use(token) as session:
             require_csrf(request, session)
             principal = session.client.principal()
@@ -535,6 +605,7 @@ def create_platform_app(
         return {
             **access.principal.model_dump(mode="json"),
             "csrf": access.session.csrf,
+            "shared_login": bool(access.session.adopted_digest),
             "semoss_url": config.base_url,
             "timezone": config.timezone,
         }
@@ -546,7 +617,10 @@ def create_platform_app(
         with sessions.use(token) as session:
             require_csrf(request, session)
             try:
-                session.client.logout()
+                # A session adopted from the browser's SEMOSS login ends only here: signing
+                # the user out of SEMOSS itself is SEMOSS's own button.
+                if not session.adopted_digest:
+                    session.client.logout()
             except ConnectorError as exc:
                 # The local session ends either way; say that SEMOSS itself did not confirm.
                 upstream = False

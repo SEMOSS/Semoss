@@ -107,7 +107,7 @@ export function mountShell(session, { reports = false, logout } = {}) {
   if (legacyNav) {
     foot.append(...legacyNav.childNodes);
     legacyNav.remove();
-  } else if (logout) {
+  } else if (logout && !session.shared_login) {
     const button = text("button", "Sign out");
     button.id = "logout";
     button.type = "button";
@@ -116,6 +116,8 @@ export function mountShell(session, { reports = false, logout } = {}) {
   }
   foot.append(text("p", "Metadata, not a cloud bill.", "note"));
   sidebar.append(brand, nav, foot);
+  // The user signed in to SEMOSS, not to this add-on, so SEMOSS owns the sign-out.
+  if (session.shared_login) foot.querySelector("#logout")?.remove();
   document.querySelector("main").before(sidebar);
   const heading = document.querySelector("header h1");
   heading.id = "page-title";

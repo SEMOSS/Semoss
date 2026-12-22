@@ -20,6 +20,8 @@ class Session:
     expires_at: datetime
     owner: str = ""
     lock: Lock = field(default_factory=Lock)
+    # Digest of the SEMOSS cookie this session was adopted from; empty for a password sign-in.
+    adopted_digest: str = ""
 
 
 class Sessions:
@@ -28,7 +30,9 @@ class Sessions:
         self._entries: dict[str, Session] = {}
         self._lock = Lock()
 
-    def add(self, client: PlatformClient, owner: str = "") -> tuple[str, Session]:
+    def add(
+        self, client: PlatformClient, owner: str = "", adopted_digest: str = ""
+    ) -> tuple[str, Session]:
         """Store a session. One user can hold PER_OWNER_LIMIT; a new sign-in beyond that
         replaces that user's own oldest session, so nobody can crowd out other people."""
         with self._lock:
@@ -46,7 +50,11 @@ class Sessions:
                 raise HTTPException(status_code=429, detail="Local session capacity reached")
             token = secrets.token_urlsafe(32)
             entry = Session(
-                client, secrets.token_urlsafe(32), self.now() + timedelta(minutes=15), owner
+                client,
+                secrets.token_urlsafe(32),
+                self.now() + timedelta(minutes=15),
+                owner,
+                adopted_digest=adopted_digest,
             )
             self._entries[token] = entry
             return token, entry
@@ -67,6 +75,21 @@ class Sessions:
                     status_code=401, detail="SEMOSS Cost session expired; sign in again"
                 )
             yield entry
+
+    def adopted_digest(self, token: str | None) -> str | None:
+        """The SEMOSS-cookie digest of a live session, or None when there is no such session."""
+        with self._lock:
+            entry = self._entries.get(token or "")
+        return None if entry is None else entry.adopted_digest
+
+    def find_adopted(self, digest: str) -> str | None:
+        """The live session already adopted from this SEMOSS cookie, so parallel page loads
+        share one session instead of each signing in to SEMOSS again."""
+        with self._lock:
+            for token, entry in self._entries.items():
+                if entry.adopted_digest == digest and entry.expires_at > self.now():
+                    return token
+        return None
 
     def forget(self, token: str) -> Session | None:
         with self._lock:

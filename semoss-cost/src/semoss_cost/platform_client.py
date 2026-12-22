@@ -37,6 +37,7 @@ class PlatformSettings(Model):
     ca_file: Path | None = Field(default=None, exclude=True)
     timezone: str = "UTC"
     session_cookie_name: str = Field(default="monolith", pattern=r"^[A-Za-z0-9_-]{1,100}$")
+    use_semoss_session: bool = True
 
     @model_validator(mode="after")
     def safe_urls(self) -> Self:
@@ -136,18 +137,35 @@ class PlatformClient:
         self._fetch_csrf()
         return self.principal()
 
+    def adopt(self, cookie_value: str) -> PlatformPrincipal:
+        """Use the SEMOSS session the browser already holds instead of asking for a password."""
+        host = urlsplit(self.settings.base_url).hostname or ""
+        self.client.cookies.set(
+            self.settings.session_cookie_name, cookie_value, domain=host, path="/"
+        )
+        self._fetch_csrf()
+        return self.principal()
+
     def principal(self) -> PlatformPrincipal:
         profile = self.pixel("GetUserInfo();")
-        if not isinstance(profile, dict) or not isinstance(profile.get("NATIVE"), dict):
-            raise ConnectorError("access_denied", "An active SEMOSS native login is required.", 401)
-        user_id = profile["NATIVE"].get("id")
-        if not isinstance(user_id, str) or not user_id or user_id == "null":
+        if not isinstance(profile, dict):
+            raise ConnectorError("access_denied", "An active SEMOSS login is required.", 401)
+        # Prefer the native login; otherwise use whichever provider the user signed in with.
+        providers = ["NATIVE"] if "NATIVE" in profile else sorted(map(str, profile))
+        login_type, user_id = "", None
+        for provider in providers:
+            entry = profile.get(provider)
+            candidate = entry.get("id") if isinstance(entry, dict) else None
+            if isinstance(candidate, str) and candidate and candidate != "null":
+                login_type, user_id = provider, candidate
+                break
+        if user_id is None:
             raise ConnectorError("access_denied", "SEMOSS did not return a valid identity.", 401)
         admin = self._request("GET", "/api/auth/admin/user/isAdminUser")
         if not isinstance(admin, bool):
             raise ConnectorError("invalid_response", "SEMOSS did not return a valid permission.")
         return PlatformPrincipal(
-            identity=SemossIdentity(user_id=user_id, login_type="NATIVE"), is_admin=admin
+            identity=SemossIdentity(user_id=user_id, login_type=login_type), is_admin=admin
         )
 
     def pixel(self, expression: str) -> object:
