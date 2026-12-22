@@ -5,6 +5,7 @@ import io
 import json
 
 import pytest
+from botocore.exceptions import ClientError
 
 from genai_client.embedders.bedrock_embedder import BedrockEmbedder
 from genai_client.usage_ceiling import USAGE_LIMIT_DOES_NOT_FIT
@@ -37,6 +38,24 @@ class FakeRuntime:
             "body": io.BytesIO(json.dumps(self.reply).encode()),
             "ResponseMetadata": {"HTTPHeaders": self.headers},
         }
+
+
+class DenyingRuntime:
+    """Refuses every InvokeModel call the way a service control policy does, with
+    AWS's example account id."""
+
+    def invoke_model(self, modelId, body):
+        raise ClientError(
+            {
+                "Error": {
+                    "Code": "AccessDeniedException",
+                    "Message": "User: arn:aws:iam::111122223333:user/ExampleUser is not "
+                    "authorized to perform: bedrock:InvokeModel with an explicit deny",
+                },
+                "ResponseMetadata": {"HTTPStatusCode": 403},
+            },
+            "InvokeModel",
+        )
 
 
 def embedder(model, reply, headers=None, **kwargs):
@@ -153,12 +172,57 @@ def test_cohere_input_type(settings, purpose, input_type):
 
 
 def test_bad_input_is_refused():
-    with pytest.raises(ValueError, match="Unsupported model name"):
-        embedder("amazon.unknown-model", TITAN_REPLY).embeddings(["hi"])
     with pytest.raises(ValueError, match="embedding_purpose must be one of"):
         embedder(COHERE, COHERE_REPLY).embeddings(["hi"], embedding_purpose="other")
-    with pytest.raises(ValueError, match="No embedding returned"):
-        embedder(COHERE, {}).embeddings(["hi"])
+
+
+@pytest.mark.parametrize(
+    "model, reply, message",
+    [
+        ("amazon.unknown-model", TITAN_REPLY, "Unsupported model name"),
+        (COHERE, {}, "No embedding returned"),
+    ],
+)
+def test_a_call_that_fails_gives_an_error_response(model, reply, message):
+    response = embedder(model, reply).embeddings(["hi"])
+
+    assert response["messageType"] == "ERROR"
+    assert message in response["message"]
+
+
+def test_a_multi_modal_call_that_fails_gives_an_error_response():
+    response = embedder("amazon.unknown-model", TITAN_REPLY).multi_modal_embeddings(
+        ["a cat"]
+    )
+
+    assert response["messageType"] == "ERROR"
+    assert "Unsupported model name" in response["message"]
+
+
+def test_a_provider_refusal_gives_an_error_response_with_its_status():
+    client = embedder(TITAN_TEXT, TITAN_REPLY)
+    client.client = DenyingRuntime()
+
+    response = client.embeddings(["hi"])
+
+    # Java logs the message and shows the user only what the status means
+    assert response["messageType"] == "ERROR"
+    assert response["code"] == 403
+    assert "not authorized" in response["message"]
+
+
+def test_an_input_the_provider_refuses_carries_the_error_response():
+    client = embedder(NOVA, NOVA_REPLY)
+    client.client = DenyingRuntime()
+
+    response = client.multi_modal_embeddings(["a cat"], [BMP])
+
+    # Java logs the provider's error and gives the input the message a user sees
+    assert response["text"][0]["embedding"] is None
+    assert response["text"][0]["error"]["messageType"] == "ERROR"
+    assert response["text"][0]["error"]["code"] == 403
+    # an input that cannot be read keeps its reason as text
+    assert "image/bmp" in response["image"][0]["error"]
 
 
 def test_input_over_the_usage_ceiling_is_refused_before_the_call():

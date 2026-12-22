@@ -39,9 +39,7 @@ import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.engine.impl.model.responses.MultiModalEmbeddingsModelEngineResponse;
 import prerna.engine.impl.model.responses.RerankModelEngineResponse;
-import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.model.usage.ModelUsageRequest;
-import prerna.engine.impl.model.usage.ModelUsageTicket;
 import prerna.om.Insight;
 import prerna.util.ValueUtils;
 
@@ -108,13 +106,7 @@ public class RerankEngine extends AbstractPythonModelEngine implements IRerankEn
 		appendKwargs(callMaker, parameters, true);
 		callMaker.append(")");
 
-		Object output = this.pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-		// the client refused the call because the query and documents do not fit in
-		// what is left of the usage limit
-		if (ModelUsageTicket.callDoesNotFit(output)) {
-			throw ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output));
-		}
-		return RerankModelEngineResponse.fromObject(output);
+		return RerankModelEngineResponse.fromObject(runClientCall(callMaker.toString()));
 	}
 
 	@Override

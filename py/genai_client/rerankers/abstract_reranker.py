@@ -3,7 +3,10 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from ..constants import RerankModelEngineResponse, RerankResult
-from ..text_generation.model_engine_exception import usage_limit_error_response
+from ..text_generation.model_engine_exception import (
+    provider_error_response,
+    usage_limit_error_response,
+)
 from ..usage_ceiling import (
     USAGE_CEILING,
     PromptCount,
@@ -59,7 +62,8 @@ class AbstractReranker(ABC):
         all of them without a ``top_n``.
 
         Each result has the document's ``index`` in ``documents`` and its ``score``.
-        A blank document matches nothing, so it is never in the results.
+        A blank document matches nothing, so it is never in the results. A request
+        the provider fails gives its error response in place of the results.
         """
         ceiling = UsageCeiling.from_value(kwargs.pop(USAGE_CEILING, None))
         self._check_input(query, documents, top_n)
@@ -82,7 +86,12 @@ class AbstractReranker(ABC):
         # several requests make one ranking
         for start in range(0, len(ranked), self.MAX_DOCUMENTS_PER_CALL):
             batch = ranked[start : start + self.MAX_DOCUMENTS_PER_CALL]
-            reply = self.rerank_call(query, batch, min(wanted, len(batch)), **kwargs)
+            try:
+                reply = self.rerank_call(
+                    query, batch, min(wanted, len(batch)), **kwargs
+                )
+            except Exception as e:
+                return self._provider_error(e)
             for result in reply.results:
                 if not 0 <= result.index < len(batch):
                     raise ValueError(
@@ -104,6 +113,11 @@ class AbstractReranker(ABC):
         return RerankModelEngineResponse(
             response=results[:wanted], prompt_tokens=prompt_tokens
         ).model_dump()
+
+    def _provider_error(self, error: Exception) -> Dict:
+        """The error response of a request the provider failed. The error is read
+        by its kind, or by the HTTP status it carries."""
+        return provider_error_response(error, type(self).__name__, self.model_name)
 
     def count_rerank_tokens(self, query: str, documents: List[str]) -> PromptCount:
         """Estimate the input. The model reads the query with each document, so the

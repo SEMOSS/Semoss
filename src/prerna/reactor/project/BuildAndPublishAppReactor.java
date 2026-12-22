@@ -32,11 +32,8 @@ import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
-import java.net.HttpURLConnection;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -51,6 +48,14 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.entity.mime.HttpMultipartMode;
+import org.apache.hc.client5.http.entity.mime.MultipartEntityBuilder;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.util.Timeout;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -65,9 +70,11 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.security.HttpHelperUtility;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Pixel call: BuildAndPublishApp( project=['<projectId>'] );
@@ -76,11 +83,25 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(BuildAndPublishAppReactor.class);
 
+	/** Key in RDF_Map.prop that holds the base URL of the build service. */
+	public static final String NODE_SERVER_ENDPOINT = "NODE_SERVER_ENDPOINT";
+
 	private static final String PROJECT_ID = ReactorKeysEnum.PROJECT.getKey();
 	private static final String CLIENT_DIR = "client";
-	private static final String NODE_SERVER_ENDPOINT = "NODE_SERVER_ENDPOINT";
 	private static final String BUILD_CMD = "pnpm install --no-frozen-lockfile && pnpm run build";
 	private static final String INDEX_HTML = "index.html";
+
+	/**
+	 * Longest wait to open a connection to the build service, and to get a
+	 * connection from the client.
+	 */
+	private static final Timeout CONNECT_TIMEOUT = Timeout.ofSeconds(15);
+
+	/**
+	 * Longest wait for the build service's answer. The service builds before it
+	 * answers, so this covers the whole build.
+	 */
+	private static final Timeout BUILD_TIMEOUT = Timeout.ofMinutes(10);
 
 	/**
 	 * Matches a {@code src="/..."} or {@code href="/..."} pointing at a script or
@@ -123,8 +144,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 	NounMetadata buildAndPublish(IProject project) {
 		String projectId = project.getProjectId();
 
-		String buildSvcUrl = Utility.getDIHelperProperty(NODE_SERVER_ENDPOINT);
-		String endpointBase = normalizeBuildServiceUrl(buildSvcUrl);
+		String endpointBase = normalizeBuildServiceUrl(findConfiguredUrl());
 
 		Path projectAssetsDir = Paths
 				.get(AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId()))
@@ -202,35 +222,48 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 		}
 	}
 
-	private void postMultipart(String url, Path zipFile, Path destFile) throws IOException, URISyntaxException {
-		String boundary = "----SemossBuild" + Long.toHexString(System.currentTimeMillis());
-		HttpURLConnection conn = (HttpURLConnection) new URI(url).toURL().openConnection();
-		conn.setRequestMethod("POST");
-		conn.setDoOutput(true);
-		conn.setConnectTimeout(15_000);
-		conn.setReadTimeout(600_000); // up to 10 min for slow builds
-		conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+	/**
+	 * Sends the zipped client source to the build service as the {@code source}
+	 * part of a multipart request, and saves the zip of built files the service
+	 * answers with. The request goes through
+	 * {@link HttpHelperUtility#getPlatformClient}, so the build service set in
+	 * {@code NODE_SERVER_ENDPOINT} is reached whatever the admin's request lists,
+	 * {@code BLACK_LIST_DOMAINS} and {@code WHITE_LIST_DOMAINS}, say.
+	 *
+	 * @param url      the build service's build URL, with its query
+	 * @param zipFile  the zipped client source to send
+	 * @param destFile where the zip the service answers with is saved
+	 * @throws IOException when the service cannot be reached, or answers with
+	 *                     anything other than HTTP 200 and a body
+	 */
+	static void postMultipart(String url, Path zipFile, Path destFile) throws IOException {
+		HttpPost request = new HttpPost(url);
+		// The limit on opening a connection belongs to the client; the request
+		// carries the wait for the answer, which is as long as the build takes
+		request.setConfig(RequestConfig.custom().setConnectionRequestTimeout(CONNECT_TIMEOUT)
+				.setResponseTimeout(BUILD_TIMEOUT).build());
+		request.setEntity(MultipartEntityBuilder.create().setMode(HttpMultipartMode.EXTENDED)
+				.addBinaryBody("source", zipFile.toFile(), ContentType.create("application/zip"), "client.zip")
+				.build());
 
-		try (OutputStream out = new BufferedOutputStream(conn.getOutputStream())) {
-			String partHeader = "--" + boundary + "\r\n"
-					+ "Content-Disposition: form-data; name=\"source\"; filename=\"client.zip\"\r\n"
-					+ "Content-Type: application/zip\r\n\r\n";
-			out.write(partHeader.getBytes("UTF-8"));
-			Files.copy(zipFile, out);
-			out.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
-		}
-
-		int status = conn.getResponseCode();
-		if (status != 200) {
-			String body;
-			try (InputStream es = conn.getErrorStream()) {
-				body = (es == null) ? "(no body)" : new String(es.readAllBytes(), "UTF-8");
-			}
-			throw new IOException("Build service returned HTTP " + status + ": " + body);
-		}
-
-		try (InputStream in = conn.getInputStream()) {
-			Files.copy(in, destFile, StandardCopyOption.REPLACE_EXISTING);
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getPlatformClient(null, null, null, null,
+				CONNECT_TIMEOUT)) {
+			httpClient.execute(request, response -> {
+				int status = response.getCode();
+				HttpEntity entity = response.getEntity();
+				if (status != 200) {
+					String body = entity == null ? "(no body)"
+							: new String(entity.getContent().readAllBytes(), StandardCharsets.UTF_8);
+					throw new IOException("Build service returned HTTP " + status + ": " + body);
+				}
+				if (entity == null) {
+					throw new IOException("Build service returned HTTP 200 with no body");
+				}
+				try (InputStream in = entity.getContent()) {
+					Files.copy(in, destFile, StandardCopyOption.REPLACE_EXISTING);
+				}
+				return null;
+			});
 		}
 	}
 
@@ -307,6 +340,24 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Must input a project id");
 		}
 		return projectId;
+	}
+
+	/**
+	 * Returns the build service's base URL, {@code NODE_SERVER_ENDPOINT} in
+	 * RDF_Map.prop, without a trailing slash.
+	 *
+	 * @return the base URL, or null when it is not set
+	 */
+	public static String findConfiguredUrl() {
+		String url = ValueUtils.trimToNull(Utility.getDIHelperProperty(NODE_SERVER_ENDPOINT));
+		if (url == null) {
+			return null;
+		}
+		// drop any trailing slash so the build path can be appended
+		while (url.endsWith("/")) {
+			url = url.substring(0, url.length() - 1);
+		}
+		return url;
 	}
 
 	private String normalizeBuildServiceUrl(String rawUrl) {

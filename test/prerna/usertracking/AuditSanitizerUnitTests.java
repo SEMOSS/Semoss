@@ -45,6 +45,12 @@ class AuditSanitizerUnitTests {
 
 	private static final String REDACTED = AuditSanitizer.REDACTED;
 	private static final String JWT = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.c2lnbmF0dXJl";
+	// a Bedrock refusal, with the example account id of the AWS documentation
+	private static final String DENIED = "User: arn:aws:iam::111122223333:user/ExampleUser is not authorized to "
+			+ "perform: bedrock:InvokeModel on resource: "
+			+ "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-text-v2:0 with an explicit deny in a "
+			+ "service control policy: arn:aws:organizations::111122223333:policy/o-a1b2c3d4e5/"
+			+ "service_control_policy/p-a1b2c3d4";
 
 	@Test
 	void auditTextWithASecretInNestedJsonIsLeftOutWhole() {
@@ -99,6 +105,40 @@ class AuditSanitizerUnitTests {
 	}
 
 	@Test
+	void errorTextLeavesOutTheAwsUsersResourcesAndPolicies() {
+		assertEquals(
+				"User: " + REDACTED + " is not authorized to perform: bedrock:InvokeModel on resource: " + REDACTED
+						+ " with an explicit deny in a service control policy: " + REDACTED,
+				AuditSanitizer.scrubErrorText(DENIED));
+	}
+
+	@Test
+	void theAuditTrailKeepsTheCloudIdentifiers() {
+		assertEquals(DENIED, AuditSanitizer.scrubText(DENIED));
+	}
+
+	@Test
+	void anAccountIdAndAnArnOfAnyPartitionAreLeftOutOfErrorText() {
+		assertEquals("account " + REDACTED + " has no access",
+				AuditSanitizer.scrubErrorText("account 111122223333 has no access"));
+		assertEquals("assume " + REDACTED + ", then retry",
+				AuditSanitizer.scrubErrorText("assume arn:aws-us-gov:iam::111122223333:role/Admin, then retry"));
+	}
+
+	@Test
+	void anArnInEscapedJsonEndsAtTheEscapedQuote() {
+		assertEquals("failed: {\\\"message\\\":\\\"denied for " + REDACTED + "\\\"}", AuditSanitizer
+				.scrubErrorText("failed: {\\\"message\\\":\\\"denied for arn:aws:iam::111122223333:user/A\\\"}"));
+	}
+
+	@Test
+	void numbersThatAreNotAccountIdsStayInErrorText() {
+		String text = "request 0193f5d2-7c1a-7b3e-9f00-123456789012 took 1734567890123 ms for 11112222333 rows";
+
+		assertEquals(text, AuditSanitizer.scrubErrorText(text));
+	}
+
+	@Test
 	void aMessageStopsAtTheFirstStackFrame() {
 		assertEquals("failed to open", AuditSanitizer
 				.sanitizeMessage("failed\nto open\r\n\n\tat prerna.Engine.open(Engine.java:1)\n\tat prerna.Main"));
@@ -108,7 +148,7 @@ class AuditSanitizerUnitTests {
 	void textOfAnySizeIsReadInFull() {
 		int size = 1_000_000;
 		List<String> repeated = List.of("a", "a-", "\\", "\n", "eyJ-", "eyJaaaaaaaa.", "a://b:",
-				"-----BEGIN PRIVATE KEY-----", "bearer ", "jdbc:oracle:a:");
+				"-----BEGIN PRIVATE KEY-----", "bearer ", "jdbc:oracle:a:", "arn:aws:", "1");
 
 		assertTimeout(Duration.ofSeconds(20), () -> {
 			for (String part : repeated) {

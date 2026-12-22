@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -58,6 +59,7 @@ import prerna.engine.impl.model.responses.RerankModelEngineResponse.Result;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.om.Insight;
+import prerna.sablecc2.om.execptions.SemossModelEngineException;
 
 /**
  * How a reranking engine works: what it checks before the call, the Python call
@@ -125,6 +127,28 @@ class RerankEngineUnitTests {
 
 		assertThrows(ModelUsageLimitException.class,
 				() -> engine.rerank("Who wrote it?", DOCUMENTS, 1, this.insight, null));
+	}
+
+	@Test
+	void aProviderErrorReachesTheUserAsItsMeaningAndAReference() {
+		TestEngine engine = new TestEngine();
+		Map<String, Object> denied = new LinkedHashMap<>();
+		denied.put("messageType", "ERROR");
+		denied.put("message",
+				"User: arn:aws:iam::111122223333:user/ExampleUser is not authorized to perform: " + "bedrock:Rerank");
+		denied.put("error_type", "Accessdeniedexception");
+		denied.put("code", 403);
+		denied.put("client", "BedrockReranker");
+		denied.put("model", "cohere.rerank-v3-5:0");
+		denied.put("traceback", "");
+		when(engine.pyTranslator.runDirectPyNoCancelTrace(anyString())).thenReturn(denied);
+
+		SemossModelEngineException e = assertThrows(SemossModelEngineException.class,
+				() -> engine.rerank("Who wrote it?", DOCUMENTS, 1, this.insight, null));
+
+		assertTrue(e.getMessage().startsWith("Error code: 403. The model provider denied access. Reference: "),
+				e.getMessage());
+		assertFalse(e.getMessage().contains("111122223333"), e.getMessage());
 	}
 
 	@Test

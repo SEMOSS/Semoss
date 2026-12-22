@@ -23,9 +23,8 @@ curl http://localhost:8082/health       # {"ok":true} once LibreOffice is up
 docker compose -f semoss-unoserver.yml down
 ```
 
-The image is published for `linux/amd64` only, so the compose file sets
-`platform: linux/amd64`. On Apple Silicon it runs under emulation, so startup and
-conversions are slower.
+The image is published for `linux/amd64` and `linux/arm64`, so Docker runs the
+native build for the machine, Apple Silicon included.
 
 ## API
 
@@ -37,7 +36,9 @@ conversions are slower.
 ## Pointing SEMOSS at it
 
 SEMOSS reads `UNOSERVER` from RDF_Map.prop and falls back to an environment
-variable of the same name.
+variable of the same name. Conversion calls to this host are outside the request
+lists, `BLACK_LIST_DOMAINS` and `WHITE_LIST_DOMAINS`, so a list that closes the
+internal network leaves conversions running.
 
 | Where SEMOSS runs | Setting |
 |-------------------|---------|
@@ -45,5 +46,26 @@ variable of the same name.
 | on your host | `UNOSERVER	http://localhost:8082` in RDF_Map.prop |
 
 `UNOSERVER_TIMEOUT_SECONDS` (RDF_Map.prop or environment) bounds how long SEMOSS
-waits for a health check or conversion response: default `180`, allowed `1` to
+waits for a health check or conversion response: default `600`, allowed `1` to
 `1800`.
+
+## Settings
+
+Optional, set as an environment variable on the `unoserver` service:
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `CONVERSION_TIMEOUT_SECONDS` | `600` | longest one conversion may run, 10 minutes; keep it at least as long as `UNOSERVER_TIMEOUT_SECONDS` |
+
+## Limits and security
+
+The compose file runs the container the way the Kubernetes manifest does: as
+the image's non-root user (uid `1001`, group `0`), with every Linux capability
+dropped, `no-new-privileges` set, a 1 GB memory limit (`mem_limit`) and 256 MB
+of shared memory.
+
+Conversions that arrive together run one after another, and `/health` keeps
+answering while they wait. A conversion that runs past
+`CONVERSION_TIMEOUT_SECONDS`, or needs more memory than the limit, fails with
+HTTP 500; the container then starts LibreOffice again by itself and `/health`
+returns HTTP 503 until it is back.

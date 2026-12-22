@@ -239,6 +239,32 @@ public final class CollaborationUtils {
 		return threadIdOf(room.getOptionsMap());
 	}
 
+	/**
+	 * Whether a Collaboration room's stored options make it one of the owner's own
+	 * chats to search: not a delegation room (it quotes another person's request),
+	 * not notes setup, not a subagent's room, and not opened from an email thread,
+	 * which mail search already covers with its keep-out rules.
+	 */
+	public static boolean isSearchableChat(String optionsJson) {
+		Map<String, Object> options = new HashMap<>();
+		if (optionsJson != null && !optionsJson.isBlank()) {
+			try {
+				options = new JSONObject(optionsJson).toMap();
+			} catch (RuntimeException e) {
+				// unreadable options: treat it as a plain chat
+			}
+		}
+		Object delegation = options.get(ROOM_OPTION_DELEGATION_ACTION_ID);
+		if (delegation != null && !String.valueOf(delegation).isBlank()) {
+			return false;
+		}
+		if (Boolean.TRUE.equals(options.get(ROOM_OPTION_NOTES_SETUP))
+				|| options.get(AgentSubAgentRegistry.ROOM_OPTION_PARENT_ROOM_ID) != null) {
+			return false;
+		}
+		return threadIdOf(options) == null;
+	}
+
 	// the same, from an assistant room's stored options
 	static String threadIdOf(Map<String, Object> options) {
 		if (options == null) {
