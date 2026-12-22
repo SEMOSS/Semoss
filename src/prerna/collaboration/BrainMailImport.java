@@ -98,13 +98,13 @@ public final class BrainMailImport {
 	}
 
 	/**
-	 * Dismisses the open Work Brain raised from routine results before imports kept them out: the generated steps,
-	 * the asks, and the work items left with nothing to do, on a thread under a routine's subject that no one but its
-	 * owner is on. Returns how many steps, asks and work items. Re-runnable; once done, nothing matches.
+	 * Dismisses the open Work Brain raised from routine results before imports kept them out: the generated steps
+	 * and the asks, on a thread under a routine's subject that no one but its owner is on. Returns how many steps and
+	 * asks. Re-runnable; once done, nothing matches.
 	 */
 	static int[] dismissRoutineResultWork() {
 		if (!CollaborationUtils.brainEnabled()) {
-			return new int[] { 0, 0, 0 };
+			return new int[] { 0, 0 };
 		}
 		Map<String, String[]> threads = new LinkedHashMap<>();
 		String thread = "SELECT t.OWNER_ID, t.OWNER_TYPE, t.THREAD_ID, t.SUBJECT FROM BRAIN_THREAD t JOIN ";
@@ -118,15 +118,9 @@ public final class BrainMailImport {
 				WorkItemUtils.BRAIN, WorkItemUtils.OPEN, WorkItemUtils.WAITING);
 		CollaborationDbUtils.query(thread + "WORK_ITEM w" + on + "w.ORIGIN = ? AND w.STATUS IN (?, ?, ?)", row,
 				WorkItemUtils.BRAIN, WorkItemUtils.OPEN, WorkItemUtils.WAITING, WorkItemUtils.SNOOZED);
-		// work items Brain made from such steps, also those a cleanup before this one left open
-		CollaborationDbUtils.query(thread + "WORK_THREAD_STEP w" + on + "w.ORIGIN = ? AND w.TASK_ID IN (SELECT "
-				+ "k.TASK_ID FROM WORK_TASK k WHERE k.OWNER_ID = w.OWNER_ID AND k.OWNER_TYPE = w.OWNER_TYPE AND "
-				+ "k.ORIGIN = ? AND k.STATUS IN (?, ?, ?))", row, WorkItemUtils.BRAIN, WorkItemUtils.BRAIN,
-				WorkTaskUtils.ACTIVE, WorkTaskUtils.WAITING, WorkTaskUtils.BLOCKED);
 		Map<String, Set<String>> names = new HashMap<>();
 		int steps = 0;
 		int items = 0;
-		int tasks = 0;
 		for (String[] t : threads.values()) {
 			String subject = t[3] == null ? "" : t[3].trim();
 			if (!ROUTINE_SUBJECT.matcher(subject).matches()
@@ -146,21 +140,11 @@ public final class BrainMailImport {
 					WorkWorkspaceUtils.DISMISSED, CollaborationDbUtils.now(), t[0], t[1], t[2], WorkItemUtils.BRAIN,
 					WorkItemUtils.OPEN, WorkItemUtils.WAITING);
 			items += WorkItemUtils.dismissForRoutineResult(t[0], t[1], t[2]).size();
-			// and a work item Brain grouped them under, once nothing on it is left to do
-			Timestamp now = CollaborationDbUtils.now();
-			tasks += CollaborationDbUtils.update("UPDATE WORK_TASK SET STATUS = ?, CLOSED_AT = ?, UPDATED_AT = ? WHERE "
-					+ "OWNER_ID = ? AND OWNER_TYPE = ? AND ORIGIN = ? AND STATUS IN (?, ?, ?) AND TASK_ID IN (SELECT "
-					+ "TASK_ID FROM WORK_THREAD_STEP WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ?) AND TASK_ID "
-					+ "NOT IN (SELECT TASK_ID FROM WORK_THREAD_STEP WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TASK_ID IS "
-					+ "NOT NULL AND STATUS IN (?, ?, ?, ?))", WorkTaskUtils.DROPPED, now, now, t[0], t[1],
-					WorkItemUtils.BRAIN, WorkTaskUtils.ACTIVE, WorkTaskUtils.WAITING, WorkTaskUtils.BLOCKED, t[0], t[1],
-					t[2], t[0], t[1], WorkItemUtils.OPEN, WorkItemUtils.WAITING, "suggested", "draft_ready");
 		}
-		if (steps + items + tasks > 0) {
-			classLogger.info("Dismissed {} steps, {} asks and {} work items raised from routine results", steps, items,
-					tasks);
+		if (steps + items > 0) {
+			classLogger.info("Dismissed {} steps and {} asks raised from routine results", steps, items);
 		}
-		return new int[] { steps, items, tasks };
+		return new int[] { steps, items };
 	}
 	// BRAIN_PERSON.DISPLAY_NAME is VARCHAR(255)
 	private static final int DISPLAY_NAME_CHARS = 255;
@@ -571,9 +555,6 @@ public final class BrainMailImport {
 		// [threadId, sent time] of each owed message (new, or pending from a run cut off) the owner sent, so a sync can
 		// close answered work
 		final List<String[]> ownerSent = new ArrayList<>();
-		// [messageKey, threadId, subject] of each owed message to the owner, from someone else or a note they sent
-		// themselves, for the routines mail sets off
-		final List<String[]> inbound = new ArrayList<>();
 		// a sync, a chat's pull or the webhook, whose messages are owed the after-import steps (not the onboarding
 		// import): each is marked SYNC_PENDING with its import, until BrainSync takes it
 		final boolean followUps;
@@ -672,7 +653,7 @@ public final class BrainMailImport {
 		 */
 		void importIsolated(Connection conn, Map<String, Object> header) throws SQLException {
 			Savepoint savepoint = conn.setSavepoint();
-			int[] sizes = { ownerSent.size(), inbound.size(), owed.size(), threads.size(), refiled.size() };
+			int[] sizes = { ownerSent.size(), owed.size(), threads.size(), refiled.size() };
 			int[] counts = { imported, skipped, keptOut, meetings, newPeople };
 			try {
 				importOne(header);
@@ -685,10 +666,9 @@ public final class BrainMailImport {
 				classLogger.warn("Skipped message {}: it could not be saved, and the rest of its batch was kept",
 						messageId(header), e);
 				ownerSent.subList(sizes[0], ownerSent.size()).clear();
-				inbound.subList(sizes[1], inbound.size()).clear();
-				owed.subList(sizes[2], owed.size()).clear();
-				keepFirst(threads, sizes[3]);
-				keepFirst(refiled, sizes[4]);
+				owed.subList(sizes[1], owed.size()).clear();
+				keepFirst(threads, sizes[2]);
+				keepFirst(refiled, sizes[3]);
 				imported = counts[0];
 				skipped = counts[1];
 				keptOut = counts[2];
@@ -730,23 +710,6 @@ public final class BrainMailImport {
 		}
 
 		// mail read before: its folder (and Graph id, which a move changes), categories and flag as Outlook has them now
-		// mail older than what Work already read on its thread (a late webhook, mail moved out of Junk) moves the
-		// thread's WORK_REF back to just before it; WorkPipeline.extract reads what is after WORK_REF
-		private void lowerWorkRef(String threadId, String receivedAt) {
-			Instant at;
-			try {
-				at = receivedAt == null ? null : Instant.parse(receivedAt);
-			} catch (java.time.format.DateTimeParseException e) {
-				return;
-			}
-			if (at != null) {
-				// WORK_REF is a message's RECEIVED_AT as CollaborationDbUtils.toIso writes it, compared as text
-				CollaborationDbUtils.update("UPDATE BRAIN_THREAD SET WORK_REF = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
-						+ "AND THREAD_ID = ? AND WORK_REF >= ?", at.minusSeconds(1).toString(), ownerId, ownerType,
-						threadId, at.toString());
-			}
-		}
-
 		private void refresh(String messageKey, String threadId, Map<String, Object> header) {
 			String[] stored = mailbox.get(messageKey);
 			String folder = header.get("parentFolderId") instanceof String f ? f : null;
@@ -799,9 +762,7 @@ public final class BrainMailImport {
 				skipped++;
 				// imported by a run cut off before its after-import steps: this run owes them instead
 				if (followUps && pending.remove(messageKey)) {
-					Map<String, String> names = new HashMap<>();
-					Map<String, Set<String>> roles = roles(header, names);
-					owe(messageKey, (String) prior.get("threadId"), header, isSelf(from), toMe(roles));
+					owe(messageKey, (String) prior.get("threadId"), header, isSelf(from));
 				}
 				return;
 			}
@@ -884,13 +845,12 @@ public final class BrainMailImport {
 					BrainMailFolders.categories(header), BrainMailFolders.flagged(header),
 					BrainMailFolders.importance(header), BrainMailFolders.attachments(header),
 					followUps ? Boolean.TRUE : null, ownerId, ownerType, messageKey);
-			lowerWorkRef(threadId, (String) header.get("receivedDateTime"));
 			mailbox.put(messageKey, new String[] { (String) header.get("parentFolderId"),
 					BrainMailFolders.categories(header), String.valueOf(BrainMailFolders.flagged(header)),
 					(String) header.get("id") });
 			messages.put(messageKey, BrainRulesGate.result((String) decision.get("decision"),
 					(String) decision.get("ruleId"), threadId, senderId));
-			owe(messageKey, threadId, header, fromMe, toMe);
+			owe(messageKey, threadId, header, fromMe);
 			imported++;
 			if (meeting(header)) {
 				meetings++;
@@ -938,18 +898,14 @@ public final class BrainMailImport {
 			return false;
 		}
 
-		// what a message brings to the after-import steps: its thread, the owner's reply, mail to the owner
-		private void owe(String messageKey, String threadId, Map<String, Object> header, boolean fromMe,
-				boolean toMe) {
+		// what a message brings to the after-import steps: its thread, the owner's reply
+		private void owe(String messageKey, String threadId, Map<String, Object> header, boolean fromMe) {
 			threads.add(threadId);
 			if (followUps) {
 				owed.add(messageKey);
 			}
 			if (fromMe) {
 				ownerSent.add(new String[] { threadId, (String) header.get("receivedDateTime") });
-			}
-			if (!fromMe || toMe) {
-				inbound.add(new String[] { messageKey, threadId, (String) header.get("subject") });
 			}
 		}
 

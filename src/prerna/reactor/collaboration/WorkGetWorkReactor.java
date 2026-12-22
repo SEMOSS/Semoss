@@ -27,12 +27,12 @@
  *******************************************************************************/
 package prerna.reactor.collaboration;
 
-import prerna.collaboration.WorkTaskUtils;
+import prerna.collaboration.WorkTodo;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 // WorkGetWork(taskId=["..."]);
-public class WorkGetWorkReactor extends AbstractWorkTaskReactor {
+public class WorkGetWorkReactor extends AbstractCollaborationReactor {
 	private static final String TASK_ID = "taskId";
 
 	public WorkGetWorkReactor() {
@@ -42,15 +42,14 @@ public class WorkGetWorkReactor extends AbstractWorkTaskReactor {
 
 	@Override
 	public NounMetadata execute() {
-		return mapResult(WorkTaskUtils.getWork(getUser(), getString(TASK_ID)));
+		return mapResult(WorkTodo.getWork(getUser(), getString(TASK_ID)));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
-				.description(
-						"One of the owner's work items in full: every step and its status, the timeline of updates and "
-								+ "decisions, the threads that moved it, and its topics")
-				.key(TASK_ID, "The work item's id, from ListMyWork");
+				.description("One of the owner's work items (a Microsoft To Do task) in full: notes, status, due "
+						+ "date, priority, and every step")
+				.key(TASK_ID, "The work item's id, from ListTasks");
 	}
 }

@@ -2,7 +2,7 @@ name: semoss-with-postgres
 
 services:
   semoss:
-    image: quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu22-latest
+    image: quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu24-latest
     container_name: semoss
     pull_policy: always
     user: "1001:1001"
@@ -120,7 +120,6 @@ services:
   db:
     image: postgres:18
     container_name: postgres
-    restart: always
     environment:
       POSTGRES_USER: myuser
       POSTGRES_PASSWORD: mypassword

@@ -101,41 +101,46 @@ class GoogleGmailMessageMapperUnitTests {
 	@Test
 	void labelsGmailKeepsReadAsFoldersByName() {
 		assertEquals("Inbox", GoogleGmailMessageMapper
-				.toMailFolder(Map.of("id", "INBOX", "name", "INBOX", "type", "system"), null, null, 0).name());
+				.toMailFolder(Map.of("id", "INBOX", "name", "INBOX", "type", "system"), null, null, 0, null).name());
 		assertEquals("Drafts", GoogleGmailMessageMapper
-				.toMailFolder(Map.of("id", "DRAFT", "name", "DRAFT", "type", "system"), null, null, 0).name());
+				.toMailFolder(Map.of("id", "DRAFT", "name", "DRAFT", "type", "system"), null, null, 0, null).name());
 		assertFalse(GoogleGmailMessageMapper.isFiled(Map.of("id", "UNREAD", "type", "system")));
 		assertTrue(GoogleGmailMessageMapper.isFiled(Map.of("id", "Label_1", "type", "user")));
 	}
 
 	@Test
 	void onlyTheInboxGoesByTheWellKnownName() {
-		assertEquals(MailFolder.INBOX, GoogleGmailMessageMapper
-				.toMailFolder(Map.of("id", "INBOX", "name", "INBOX", "type", "system"), null, null, 0).wellKnownName());
+		assertEquals(MailFolder.INBOX,
+				GoogleGmailMessageMapper
+						.toMailFolder(Map.of("id", "INBOX", "name", "INBOX", "type", "system"), null, null, 0, null)
+						.wellKnownName());
 		assertNull(GoogleGmailMessageMapper
-				.toMailFolder(Map.of("id", "DRAFT", "name", "DRAFT", "type", "system"), null, null, 0).wellKnownName());
+				.toMailFolder(Map.of("id", "DRAFT", "name", "DRAFT", "type", "system"), null, null, 0, null)
+				.wellKnownName());
 		assertNull(GoogleGmailMessageMapper
-				.toMailFolder(Map.of("id", "Label_1", "name", "INBOX", "type", "user"), null, null, 0).wellKnownName());
+				.toMailFolder(Map.of("id", "Label_1", "name", "INBOX", "type", "user"), null, null, 0, null)
+				.wellKnownName());
 		assertEquals("inbox",
 				GoogleGmailMessageMapper
-						.toMailFolder(Map.of("id", "INBOX", "name", "INBOX", "type", "system"), null, null, 0).toMap()
-						.get("wellKnownName"));
+						.toMailFolder(Map.of("id", "INBOX", "name", "INBOX", "type", "system"), null, null, 0, null)
+						.toMap().get("wellKnownName"));
 		assertFalse(GoogleGmailMessageMapper
-				.toMailFolder(Map.of("id", "Label_1", "name", "Clients", "type", "user"), null, null, 0).toMap()
+				.toMailFolder(Map.of("id", "Label_1", "name", "Clients", "type", "user"), null, null, 0, null).toMap()
 				.containsKey("wellKnownName"));
 	}
 
 	@Test
 	void nestedLabelIsNamedAfterTheLabelItSitsUnder() {
 		MailFolder nested = GoogleGmailMessageMapper.toMailFolder(
-				Map.of("id", "Label_2", "name", "Projects/Alpha/Specs", "type", "user"), "Label_1", "Projects", 1);
+				Map.of("id", "Label_2", "name", "Projects/Alpha/Specs", "type", "user"), "Label_1", "Projects", 1, 0L);
 		assertEquals("Alpha/Specs", nested.name());
 		assertEquals("Projects/Alpha/Specs", nested.path());
 		assertEquals("Label_1", nested.parentId());
 		assertEquals(1, nested.depth());
+		assertEquals(0L, nested.childFolderCount());
 
 		MailFolder top = GoogleGmailMessageMapper
-				.toMailFolder(Map.of("id", "Label_1", "name", "Projects", "type", "user"), null, null, 0);
+				.toMailFolder(Map.of("id", "Label_1", "name", "Projects", "type", "user"), null, null, 0, null);
 		assertEquals("Projects", top.name());
 		assertEquals("Projects", top.path());
 		assertNull(top.parentId());

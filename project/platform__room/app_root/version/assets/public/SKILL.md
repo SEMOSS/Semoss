@@ -1,6 +1,6 @@
 ---
 name: room
-description: Use when writing code in an app that creates, lists, renames, pins, or deletes playground rooms, reads/updates room options (model, system prompt, MCPs, temperature), reads chat history, sends rich chat turns with message ids and threading, closes a client-side tool loop, or polishes chat UX with suggested follow-ups, history compaction, or auto-naming. Covers CreatePlaygroundRoom, GetPlaygroundRooms, GetWorkspaceRooms, RenameRoom, PinRoom, RemoveUserRoom, SetRoomForInsight, GetRoomOptions, UpdateRoomOptions, GetPlaygroundMessages, AskRoom, AddToolExecution, GenerateFollowUpQuestions, CompactRoomMessages, and GenerateRoomName via @semoss/sdk's runPixel. Do not use for LLM completions (see model), document/vector ingestion (see vector), or an autonomous multi-turn agent loop (see agent-run).
+description: Use when writing code in an app that creates, lists, renames, pins, or deletes playground rooms, reads/updates room options (model, system prompt, MCPs, temperature), reads chat history, sends rich chat turns with message ids and threading, closes a client-side tool loop, or polishes chat UX with suggested follow-ups, history compaction, or auto-naming. Covers CreatePlaygroundRoom, GetPlaygroundRooms, GetWorkspaceRooms, RenameRoom, PinRoom, RemoveUserRoom, SetRoomForInsight, GetRoomOptions, UpdateRoomOptions, GetPlaygroundMessages, SearchRoomTranscripts, ReadRoomMessages, CopyRoomAsset (from another room), AskRoom, AddToolExecution, GenerateFollowUpQuestions, CompactRoomMessages, and GenerateRoomName via @semoss/sdk's runPixel. Do not use for LLM completions (see model), document/vector ingestion (see vector), or an autonomous multi-turn agent loop (see agent-run).
 ---
 
 # Room
@@ -148,6 +148,47 @@ Returns a flat array of `PixelMessage` objects, each with:
 - `tokens`, `dateCreated`, `ornaments.modelName`.
 - `feedback?` on OUTPUT messages - `{ rating, feedbackText, ... }` if the user rated the response.
 
+### Search the user's other chats - `SearchRoomTranscripts`
+
+```
+SearchRoomTranscripts(search=["<encode>budget review</encode>"], limit=[5]);
+SearchRoomTranscripts(search=["<encode>\"launch date\" vendor</encode>"], mode=["collaboration"], since=["2026-11-01"]);
+SearchRoomTranscripts(search=["<encode>budget review</encode>"], cursor=["${next}"]);
+```
+
+Finds the signed-in user's own active rooms (any of their logins) whose visible chat text holds every
+term; quoted phrases count as one term. The system prompt, thinking, tool arguments and tool results
+are not searched. The room the insight is bound to is left out. `mode` picks the project the same way
+`GetPlaygroundRooms` does (left out: playground rooms). `limit` is 5 by default, 10 at most. When
+`more` is true, pass `next` back as `cursor` for the next page.
+
+### Read another chat by turn - `ReadRoomMessages`
+
+```
+ReadRoomMessages(roomId=["${roomId}"]);                                   // the last turns
+ReadRoomMessages(roomId=["${roomId}"], at=["${hit.at}"], before=[2], after=[6]);
+ReadRoomMessages(roomId=["${roomId}"], turn=[12], before=[0], after=[0]);  // one turn in full
+ReadRoomMessages(roomId=["${roomId}"], toFile=[true]);                    // whole chat as a file
+```
+
+Returns cleaned turns of a room the user owns: user and assistant text only, tool calls and attachments
+as short markers, numbered along the room's active branch. Center on a message id (`at`, from a search
+hit) or a turn number; `maxChars` (default 8000, at most 16000) caps the text, and a cut turn says how
+to read the rest. `prev` / `next` are the turn numbers to page to. `toFile=[true]` writes the whole
+transcript to `chat-history/<roomId>.md` in the insight's room and returns its `path` and an outline
+instead of the turns.
+
+### Copy a file from another room - `CopyRoomAsset` with `sourceRoomId`
+
+```
+CopyRoomAsset(roomId=["${currentRoomId}"], sourceRoomId=["${otherRoomId}"], filePath=["report.xlsx"]);
+```
+
+Copies one regular file (no folder, no link, at most 10 MB) from a room the user owns into `roomId`.
+`newValue` defaults to the file's own name; when that name is taken, `override` decides between
+replacing it and writing a numbered copy. List the other room's files first with
+`BrowseRoomAssets(roomId=["${otherRoomId}"])`.
+
 ### Send a chat turn
 
 For a simple conversational message, call `LLM(...)` with the room's `roomId`:
@@ -218,6 +259,9 @@ All room pixels follow the standard `runPixel` envelope; the room-specific paylo
 | `GetRoomOptions`       | `{ OPTIONS?: { instructions, mcp, tokenLength, temperature, workspace?, predefinedPrompts } }` |
 | `UpdateRoomOptions`    | success boolean                                                               |
 | `GetPlaygroundMessages`| `PixelMessage[]` (see "Read history" above)                                   |
+| `SearchRoomTranscripts`| `{ source, rooms: [{ roomId, name, updated, turns, hits: [{ turn, at, role, snippet }] }], checked, more, next? }` |
+| `ReadRoomMessages`     | `{ source, roomId, name, turns, omitted, from, to, messages: [{ turn, at, role, time, text }], prev, next }`, or `{ ..., path, outline }` with `toFile` |
+| `CopyRoomAsset`        | `[{ requestedPath, savedPath, renamed }]`                                     |
 | `AskRoom`              | `{ inputMessage, responseMessage, extraMessages? }` (PixelMessage objects)    |
 | `AddToolExecution`     | model follow-up response, or a "more tool responses needed" string            |
 | `GenerateFollowUpQuestions` | `{ suggestions: string[] }`                                              |

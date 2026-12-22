@@ -18,19 +18,27 @@ This interface defines the primary operations supported by model engines:
 
 *   `askRoom(InputMessage inputMessage, Room room, Map<String, Object> parameters)`: Runs a model turn in a persistent room and returns an `AskModelEngineResponse`. Use this entry point for conversation and tool-result continuation.
 *   `ask(String question, String context, Insight insight, Map<String, Object> parameters)`: Deprecated compatibility entry point for older callers.
-*   `embeddings(List<String> stringsToEmbed, Insight insight, Map<String, Object> parameters)`: Generates numerical vector embeddings for a list of input texts. Returns an `EmbeddingsModelEngineResponse`.
+*   `embeddings(List<String> stringsToEmbed, Insight insight, Map<String, Object> parameters)`: Generates numerical vector embeddings for a list of input texts. Returns an `EmbeddingsModelEngineResponse`. `EmbeddingPurposeEnum.toParameters()` gives the parameters that say whether the texts are documents to store or a query that searches them, which some models embed differently.
 *   `multiModalEmbeddings(text, image, video, insight, parameters)`: Optional text, image, and video embedding support. The default returns a response indicating that the operation is not implemented.
-*   `getModelType()`: Returns a [ModelTypeEnum](../../src/prerna/engine/api/ModelTypeEnum.java), such as `OPEN_AI`, `BEDROCK`, `VERTEX`, `EMBEDDED`, `TEXT_EMBEDDINGS`, or `MODEL_ROUTER`.
+*   `getModelType()`: Returns a [ModelTypeEnum](../../src/prerna/engine/api/ModelTypeEnum.java), such as `OPEN_AI`, `BEDROCK`, `VERTEX`, `EMBEDDED`, `TEXT_EMBEDDINGS`, `RERANK`, or `MODEL_ROUTER`.
 *   `getContextWindow()` and `keepsConversationHistory()`: Expose context sizing and the configured conversation-history behavior.
 *   `validateInputModalities(...)`: Validates outbound media where the implementation enforces configured input capabilities.
 *   `supportsBatch()` and the batch submission/status/results operations: Optional native provider batch support. Check the capability before using these methods.
+
+### `prerna.engine.api.IRerankEngine` Interface
+
+[IRerankEngine](../../src/prerna/engine/api/IRerankEngine.java) extends `IModelEngine` for models that order documents by how well each one answers a query:
+
+*   `rerank(String query, List<String> documents, Integer topN, Insight insight, Map<String, Object> parameters)`: Returns a `RerankModelEngineResponse` with the best documents first, each by its position in `documents` with its score.
+
+`Utility.getModel` returns a proxy that carries the interface when the engine does, so a caller tells a reranking model from any other with `instanceof IRerankEngine`. A model with an operation of its own follows the same shape: an interface that extends `IModelEngine`, an engine class that implements it, and a `ModelTypeEnum` value that selects the class. `EngineProxyFactory.createGuardedModelEngine` adds each such interface to the proxy, and [EngineProxyFactoryUnitTests](../../test/prerna/engine/impl/pipeline/EngineProxyFactoryUnitTests.java) fails when the proxy does not carry one of the interfaces in `prerna.engine.api` that extend `IModelEngine`.
 
 ### `prerna.engine.impl.model.AbstractModelEngine` Class
 
 This abstract class provides a common foundation for most model engine implementations.
 
 *   **Lifecycle and Configuration**:
-    *   Handles the `open(Properties smssProp)` method to load SMSS properties.
+    *   Loads the SMSS properties in `openEngine(CaseInsensitiveProperties smssProp)`. An engine with opening steps of its own overrides it and calls `super.openEngine(smssProp)` first. The argument and `this.smssProp` are the same object.
     *   Integrates with `prerna.io.connector.secrets.SecretsFactory` and `ISecrets` to securely retrieve API keys or other sensitive credentials defined in the SMSS file or an external secret store.
 *   **Usage Tracking and Logging**:
     *   Reads `KEEP_CONVERSATION_HISTORY`; the shared engine base also reads `KEEP_INPUT_OUTPUT`. Persistent room messages and inference usage records are distinct stores; see [internal databases](../platform_services/internal_databases.md#model-inference-database).
@@ -65,13 +73,17 @@ To create a new `MODEL` engine for a different provider or a new type of local m
         *   Package the parsed response into the appropriate `prerna.engine.impl.model.responses.*ModelEngineResponse` object (e.g., `AskModelEngineResponse`, `EmbeddingsModelEngineResponse`), including details like the actual response content and token counts if available.
 4.  **Define `ModelTypeEnum`**: If it's a new category of model, add a corresponding value to `prerna.engine.api.ModelTypeEnum`. The `getModelType()` method in your new engine should return this enum.
 5.  **SMSS Configuration**: Define the necessary properties that users will need to set in the `.smss` file for your engine (e.g., API endpoint URL, API key property name, default model variant).
-6.  **Verify Agent Compatibility**: For generation engines used by the harness, verify room history, tool-call IDs and results, configured modalities, context sizing, and cancellation/error handling. Register accurate model capabilities so an embedding-only engine is not selected for an agent run.
+6.  **Verify Agent Compatibility**: For generation engines used by the harness, verify room history, tool-call IDs and results, configured modalities, context sizing, and cancellation/error handling. Register accurate model capabilities so an embedding-only engine is not selected for an agent run. The model pickers of chats, agents, and automations offer the models tagged `text-generation`, and a model created with the Text Generation capability gets that tag.
 
 ## Example Implementations
 
 ### `prerna.engine.impl.model.OpenAiEngine`
 
 [OpenAiEngine](../../src/prerna/engine/impl/model/OpenAiEngine.java) extends [AbstractPythonModelEngine](../../src/prerna/engine/impl/model/AbstractPythonModelEngine.java). The shared Java implementation invokes a configured Python client; request formatting and provider SDK calls live in `py/genai_client`. `INIT_MODEL_ENGINE` initializes that client, using properties substituted from the engine configuration. Credentials, model names, endpoints, and supported operations depend on the selected client and template. See the [GenAI client documentation](../python_genai_client/README.md).
+
+`OpenAiEngine` and [AzureOpenAiEngine](../../src/prerna/engine/impl/model/AzureOpenAiEngine.java) implement [IOpenAIDecisionsEngine](../../src/prerna/engine/api/IOpenAIDecisionsEngine.java) for the [`OpenAIDecisions` reactor](../how-to-guides/using_openai_decisions.md). Both run the call through [OpenAIDecisionsHelper](../../src/prerna/engine/impl/model/OpenAIDecisionsHelper.java), which checks the input, holds the call to the user's model usage limits, bills it, and records it in the inference logs.
+
+An engine runs each call to its client with `AbstractPythonModelEngine.runClientCall`, which gives back the client's result and throws the usage limit refusal or the [provider error](../platform_services/secret_settings.md#model-provider-errors) a client gives in its place. The ask call returns the error response instead, for `AbstractModelEngine.askRoom` to throw, and keyword extraction runs a local model that raises when it fails. [PythonModelEngineClientCallsUnitTests](../../test/prerna/engine/impl/model/PythonModelEngineClientCallsUnitTests.java) fails when any other method of a Python model engine reads its client's output itself.
 
 ### `prerna.engine.impl.model.BedrockEngine`
 
@@ -117,3 +129,23 @@ Credentials resolution follows the standard boto3 default chain when `AWS_ACCESS
 ### `prerna.engine.impl.model.TextEmbeddingsEngine`
 
 [TextEmbeddingsEngine](../../src/prerna/engine/impl/model/TextEmbeddingsEngine.java) extends `AbstractRESTModelEngine`. It requires `ENDPOINT` and accepts `BATCH_SIZE` (default `32`). The engine sends batches of text as JSON containing `inputs` and `truncate: true`, then parses a list of embedding vectors. It does not support text generation and should not be selected as an agent's generation model.
+
+### `prerna.engine.impl.model.RerankEngine`
+
+[RerankEngine](../../src/prerna/engine/impl/model/RerankEngine.java) extends `AbstractPythonModelEngine` and implements `IRerankEngine`. `MODEL_TYPE` `RERANK` selects it for every provider, and `INIT_MODEL_ENGINE` makes the provider's client. It orders documents and does not chat or embed, so it should not be selected as an agent's generation model. See the [rerankers](../python_genai_client/rerankers_overview.md).
+
+*   **Example SMSS** (Amazon Rerank on Bedrock):
+
+    ```
+    #Base Properties
+    ENGINE_TYPE         prerna.engine.impl.model.RerankEngine
+    NAME                Amazon Rerank
+    MODEL_TYPE          RERANK
+    MODEL               amazon.rerank-v1:0
+    AWS_REGION          us-west-2
+    AWS_ACCESS_KEY      <access-key>
+    AWS_SECRET_KEY      <secret-key>
+    VAR_NAME            rerankModel
+
+    INIT_MODEL_ENGINE   import genai_client;${VAR_NAME} = genai_client.BedrockReranker(modelId='${MODEL}', access_key='${AWS_ACCESS_KEY}', secret_key='${AWS_SECRET_KEY}', region='${AWS_REGION}')
+    ```

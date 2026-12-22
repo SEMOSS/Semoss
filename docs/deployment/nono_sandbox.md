@@ -158,25 +158,85 @@ Requirements and limits:
   no network. Each active user costs one proxy process of roughly 16 MB.
 - `nono` 0.80.0 and 0.82.0 behave the same for everything above.
 
+## Installing nono
+
+SEMOSS needs `nono` `>= 0.80.0` on the machine or container that runs Tomcat.
+
+**SEMOSS container images** (`docker/Dockerfile.*`) ship it at `/usr/local/bin/nono`: the latest release at
+build time, or the one named by the `NONO_VERSION` build arg (for example
+`--build-arg NONO_VERSION=v0.83.0`).
+
+**macOS** (Homebrew):
+
+```bash
+brew install nono
+```
+
+**Linux**:
+
+```bash
+curl -fsSL https://nono.sh/install.sh | NONO_INSTALL_DIR=/usr/local/bin sh
+```
+
+The script downloads the latest release, verifies its SHA-256 checksum and installs the binary, asking for
+`sudo` when the folder needs it. To pin a release, set `NONO_VERSION` next to `NONO_INSTALL_DIR` (for example
+`NONO_VERSION=v0.83.0`).
+
+**Linux x86_64 with glibc older than 2.34** (for example RHEL 8; check with `ldd --version`): install the
+static build, which runs on any glibc version.
+
+```bash
+v=v0.83.0
+f="nono-$v-x86_64-unknown-linux-musl.tar.gz"
+url="https://github.com/nolabs-ai/nono/releases/download/$v"
+cd "$(mktemp -d)" \
+	&& curl -fsSLO "$url/$f" -O "$url/SHA256SUMS.txt" \
+	&& grep " $f\$" SHA256SUMS.txt | sha256sum -c - \
+	&& tar -xzf "$f" nono \
+	&& sudo install -m 0755 nono /usr/local/bin/nono
+```
+
+Check the result, and where it was installed:
+
+```bash
+nono --version
+command -v nono
+```
+
+SEMOSS runs `nono` from the `PATH` Tomcat was started with. If that `PATH` does not include the install
+folder, set `NONO_CLI` to the full path that `command -v nono` prints.
+
+On Linux the jail is Landlock, so the kernel (5.13 or newer) and the container's seccomp profile must allow
+the `landlock_*` system calls. It is not available on GKE Autopilot.
+
 ## Configuration
 
-Prerequisites: install `nono` (`>= 0.80.0`) on the server host/container (default binary `nono` on
-`PATH`, or set `NONO_CLI`). The SEMOSS container images (`docker/Dockerfile.*`) ship it at
-`/usr/local/bin/nono`: the latest release at build time, or the one named by the `NONO_VERSION` build arg
-(for example `--build-arg NONO_VERSION=v0.83.0`). On Linux the jail is Landlock, so the kernel (5.13 or
-newer) and the container's seccomp profile must allow the `landlock_*` system calls. It is not available on
-GKE Autopilot.
-
-Example `RDF_Map.prop`:
+Example `RDF_Map.prop` for **Linux** and the SEMOSS container images:
 
 ```properties
 CHROOT_ENABLE	true
 SANDBOX_MODE	NONO
-NONO_CLI	/usr/bin/nono
+NONO_CLI	/usr/local/bin/nono
 NONO_ALLOW_DOMAINS	api.openweathermap.org,pypi.org
 NONO_SCRUB_ENV	true
 NONO_PHANTOM_SECRETS	true
 ```
+
+Example `RDF_Map.prop` for **macOS** with nono installed by Homebrew:
+
+```properties
+CHROOT_ENABLE	true
+SANDBOX_MODE	NONO
+NONO_CLI	/opt/homebrew/bin/nono
+NONO_ROOT_DIR	/Users/<you>/.n1
+NONO_READ_PATHS	/Users/<you>/.local/share/uv/python
+NONO_ALLOW_DOMAINS	api.openweathermap.org,pypi.org
+NONO_SCRUB_ENV	true
+NONO_PHANTOM_SECRETS	false
+```
+
+`/opt/homebrew` is the Homebrew folder on Apple silicon; on an Intel Mac, `NONO_CLI` is
+`/usr/local/bin/nono`. [Running on macOS](#running-on-macos) explains the other macOS values.
 
 See [sandbox_configuration.md](sandbox_configuration.md#nono) for the full list of `NONO_*` keys.
 
@@ -199,8 +259,8 @@ Settings are read from `RDF_Map.prop` when Tomcat starts, so restart after chang
 
 ### Running on macOS
 
-Seatbelt works, but a local setup needs three things beyond the example above. Each one makes the
-worker fail closed (`Unable to connect to user server`):
+On macOS the jail is Seatbelt. The macOS example above sets `NONO_READ_PATHS` and `NONO_ROOT_DIR` to meet
+three requirements. When one is not met, the worker fails closed (`Unable to connect to user server`):
 
 1. **Interpreter symlink.** If the worker python is a venv (for example `~/.globalvenv`) whose
    `bin/python3` links into a `uv` or Homebrew install, add that install directory to
@@ -218,18 +278,6 @@ Python call, or the worker never receives them. `NONO_PHANTOM_SECRETS=false` avo
 value is written to a read-only file when the project loads, so load order does not matter, at the
 cost of the value being readable by user code and the declared `hosts` not being enforced. Pair it
 with `NONO_ALLOW_DOMAINS` (or `NONO_ALLOW_ALL_NETWORK=true`) so the code can reach the host.
-
-Example for a local Mac:
-
-```properties
-CHROOT_ENABLE	true
-SANDBOX_MODE	NONO
-NONO_CLI	/opt/homebrew/bin/nono
-NONO_ROOT_DIR	/Users/<you>/.n1
-NONO_READ_PATHS	/Users/<you>/.local/share/uv/python
-NONO_PHANTOM_SECRETS	false
-NONO_ALLOW_DOMAINS	eutils.ncbi.nlm.nih.gov
-```
 
 ## Security hardening
 

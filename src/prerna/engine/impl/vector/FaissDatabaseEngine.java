@@ -45,7 +45,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 
 import org.apache.commons.io.FileUtils;
@@ -58,6 +57,7 @@ import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.VectorDatabaseTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
 import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.BetweenQueryFilter;
@@ -82,8 +82,8 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 	private String vectorDatabaseSearcher = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		// if we've already opened don't automatically drop the searcher variable
 		if (this.vectorDatabaseSearcher == null

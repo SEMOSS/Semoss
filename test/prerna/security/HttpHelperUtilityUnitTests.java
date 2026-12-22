@@ -59,12 +59,15 @@ import javax.net.ssl.SSLContext;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.config.Configurable;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.util.Timeout;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -72,12 +75,21 @@ import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 
 import prerna.auth.AccessToken;
+import prerna.reactor.project.BuildAndPublishAppReactor;
+import prerna.usertracking.AuditSanitizer;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
+import prerna.util.unoserver.Unoserver;
 
 class HttpHelperUtilityUnitTests {
 
 	private static final Duration LIMIT = Duration.ofSeconds(10);
+	/**
+	 * An unsigned JSON web token, shaped like the Microsoft access token of a user.
+	 */
+	private static final String USER_TOKEN = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.";
+
+	private static final String LONG_TOKEN = "A".repeat(100_000);
 
 	private final AtomicInteger requests = new AtomicInteger();
 	private HttpServer server;
@@ -109,10 +121,13 @@ class HttpHelperUtilityUnitTests {
 				exchange -> reply(exchange, 200, exchange.getRequestHeaders().getFirst("Content-Type") + "|"
 						+ new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
 		server.createContext("/busy", exchange -> reply(exchange, 429, "slow down"));
+		server.createContext("/health", exchange -> reply(exchange, 200, "{\"ok\": true}"));
 		server.createContext("/count", exchange -> {
 			requests.incrementAndGet();
 			reply(exchange, 200, "counted");
 		});
+		server.createContext("/token",
+				exchange -> reply(exchange, 200, "{\"access_token\":\"" + LONG_TOKEN + "\",\"expires_in\":3600}"));
 		server.createContext("/redirect", exchange -> {
 			exchange.getResponseHeaders().add("Location", "http://blocked.invalid/next");
 			exchange.sendResponseHeaders(302, -1);
@@ -197,6 +212,74 @@ class HttpHelperUtilityUnitTests {
 	}
 
 	@Test
+	void aFailedUploadToASignedSharePointUrlDoesNotQuoteItsSignature() {
+		String signature = "v1.c2hhcmVwb2ludC1zaWduYXR1cmU";
+		HttpStatusException failed = assertThrows(HttpStatusException.class,
+				() -> HttpHelperUtility.putRequestBytesBody(baseUrl + "/busy?tempauth=" + signature + "&chunk=1", null,
+						new byte[] { 1 }, ContentType.APPLICATION_OCTET_STREAM, null, null, null));
+
+		assertFalse(failed.getMessage().contains(signature), failed.getMessage());
+		assertTrue(failed.getMessage().contains("/busy?tempauth=" + AuditSanitizer.REDACTED + "&chunk=1"),
+				failed.getMessage());
+		assertTrue(failed.getMessage().contains("returned HTTP 429"), failed.getMessage());
+	}
+
+	@Test
+	void aFailedUploadToAnOutlookSessionDoesNotQuoteTheUsersToken() {
+		HttpStatusException failed = assertThrows(HttpStatusException.class,
+				() -> HttpHelperUtility.putRequestBytesBody(baseUrl + "/busy?authtoken=" + USER_TOKEN, null,
+						new byte[] { 1 }, ContentType.APPLICATION_OCTET_STREAM, null, null, null));
+
+		assertFalse(failed.getMessage().contains(USER_TOKEN), failed.getMessage());
+	}
+
+	@Test
+	void aResponseBodyThatEchoesTheTokenIsRedacted() {
+		server.createContext("/denied",
+				exchange -> reply(exchange, 401, "{\"error\":\"invalid token " + USER_TOKEN + "\"}"));
+
+		HttpStatusException failed = assertThrows(HttpStatusException.class,
+				() -> HttpHelperUtility.getRequest(baseUrl + "/denied", null, LIMIT));
+
+		assertFalse(failed.getMessage().contains(USER_TOKEN), failed.getMessage());
+		assertTrue(failed.getMessage().contains("invalid token " + AuditSanitizer.REDACTED), failed.getMessage());
+	}
+
+	@Test
+	void aSignedUrlThatIsNotAValidUriDoesNotQuoteItsQueryString() {
+		// the space keeps the url from parsing, and the signature has one in it
+		IllegalArgumentException failed = assertThrows(IllegalArgumentException.class, () -> HttpHelperUtility
+				.getRequest(baseUrl + "/download?tempauth=SECRET SIGNATURE&chunk=1", null, LIMIT));
+
+		assertFalse(failed.getMessage().contains("SECRET"), failed.getMessage());
+		assertFalse(failed.getMessage().contains("SIGNATURE"), failed.getMessage());
+		assertFalse(failed.getCause() != null && String.valueOf(failed.getCause().getMessage()).contains("SECRET"));
+		assertTrue(failed.getMessage().contains("/download?[query omitted]"), failed.getMessage());
+	}
+
+	@Test
+	void aConnectionFailureToASignedUrlDoesNotQuoteItsSignature() throws IOException {
+		int closedPort;
+		try (java.net.ServerSocket socket = new java.net.ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+			closedPort = socket.getLocalPort();
+		}
+		String signedUrl = "http://127.0.0.1:" + closedPort + "/download?tempauth=v1.c2lnbmF0dXJlLXZhbHVl";
+
+		IllegalArgumentException failed = assertThrows(IllegalArgumentException.class,
+				() -> HttpHelperUtility.getRequest(signedUrl, null, LIMIT));
+
+		assertFalse(failed.getMessage().contains("c2lnbmF0dXJlLXZhbHVl"), failed.getMessage());
+		assertTrue(failed.getMessage().contains("/download?tempauth=" + AuditSanitizer.REDACTED), failed.getMessage());
+	}
+
+	@Test
+	void aUrlWithoutSecretsIsQuotedAsIs() {
+		String url = "https://graph.microsoft.com/v1.0/me/messages?$select=id,subject&$top=10";
+
+		assertEquals(url, HttpHelperUtility.forMessage(url));
+	}
+
+	@Test
 	void aSilentServerFailsOnceTheDurationPasses() {
 		IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
 				() -> HttpHelperUtility.getRequest(baseUrl + "/slow", null, Duration.ofMillis(300)));
@@ -259,22 +342,50 @@ class HttpHelperUtilityUnitTests {
 		assertEquals(1, requests.get());
 	}
 
-	@Test
-	void theSchedulerReachesItsOwnEndpointWhenTheListsCloseLocalhost() throws Exception {
-		this.rdfMap.setProperty(Constants.SCHEDULER_ENDPOINT, namedUrl + "/Monolith/api");
+	@ParameterizedTest
+	@ValueSource(strings = { Constants.SCHEDULER_ENDPOINT, Unoserver.UNOSERVER,
+			BuildAndPublishAppReactor.NODE_SERVER_ENDPOINT })
+	void thePlatformReachesItsOwnServicesWhenTheListsCloseTheirHost(String setting) throws Exception {
+		this.rdfMap.setProperty(Constants.SCHEDULER_ENDPOINT, "http://scheduler.invalid/Monolith/api");
+		this.rdfMap.setProperty(Unoserver.UNOSERVER, "http://unoserver.invalid");
+		this.rdfMap.setProperty(BuildAndPublishAppReactor.NODE_SERVER_ENDPOINT, "http://node-builder.invalid");
+		this.rdfMap.setProperty(setting, namedUrl + "/api");
 		this.rdfMap.setProperty(Constants.BLACK_LIST_DOMAINS, "localhost, 127.0.0.0/8, ::1");
 		this.rdfMap.setProperty(Constants.WHITE_LIST_DOMAINS, "example.com");
 
-		try (CloseableHttpClient scheduler = HttpHelperUtility.getSchedulerClient(null, null, null, null);
+		try (CloseableHttpClient platform = HttpHelperUtility.getPlatformClient(null, null, null, null);
 				CloseableHttpClient other = HttpHelperUtility.getCustomClient(null, null, null, null)) {
-			assertEquals("counted", scheduler.execute(new HttpGet(namedUrl + "/count"),
+			assertEquals("counted", platform.execute(new HttpGet(namedUrl + "/count"),
 					response -> EntityUtils.toString(response.getEntity())));
-			assertThrows(IllegalArgumentException.class, () -> scheduler.execute(new HttpGet(baseUrl + "/count"),
+			assertThrows(IllegalArgumentException.class, () -> platform.execute(new HttpGet(baseUrl + "/count"),
 					response -> EntityUtils.toString(response.getEntity())));
 			assertThrows(IllegalArgumentException.class, () -> other.execute(new HttpGet(namedUrl + "/count"),
 					response -> EntityUtils.toString(response.getEntity())));
 		}
 		assertEquals(1, requests.get());
+	}
+
+	@Test
+	void thePlatformClientFollowsTheListsForAHostThatIsNotOneOfItsServices() throws Exception {
+		// RDF_Map wins over a UNOSERVER environment variable on the machine that runs
+		// the test
+		this.rdfMap.setProperty(Unoserver.UNOSERVER, "http://unoserver.invalid");
+		this.rdfMap.setProperty(Constants.BLACK_LIST_DOMAINS, "localhost, 127.0.0.0/8, ::1");
+
+		try (CloseableHttpClient platform = HttpHelperUtility.getPlatformClient(null, null, null, null)) {
+			assertThrows(IllegalArgumentException.class, () -> platform.execute(new HttpGet(namedUrl + "/count"),
+					response -> EntityUtils.toString(response.getEntity())));
+		}
+		assertEquals(0, requests.get());
+	}
+
+	@Test
+	void unoserverIsReachedWhenTheListsCloseItsHost() {
+		this.rdfMap.setProperty(Unoserver.UNOSERVER, namedUrl);
+		this.rdfMap.setProperty(Constants.BLACK_LIST_DOMAINS, "localhost, 127.0.0.0/8, ::1");
+		this.rdfMap.setProperty(Constants.WHITE_LIST_DOMAINS, "example.com");
+
+		assertTrue(new Unoserver().isHealthy());
 	}
 
 	@Test
@@ -420,6 +531,13 @@ class HttpHelperUtilityUnitTests {
 		assertEquals("access", form.getAccess_token());
 		assertEquals("a/b", form.getRefresh_token());
 		assertNull(form.getMeta());
+	}
+
+	@Test
+	void anAccessTokenOfAnySizeIsReturnedWhole() {
+		AccessToken token = HttpHelperUtility.getAccessToken(namedUrl + "/token", Map.of("code", "abc"), true, true);
+
+		assertEquals(LONG_TOKEN, token.getAccess_token());
 	}
 
 	private static void reply(HttpExchange exchange, int status, String body) throws IOException {

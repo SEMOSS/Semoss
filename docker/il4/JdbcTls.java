@@ -13,7 +13,7 @@ public final class JdbcTls {
         SQL_SERVER("com.microsoft.sqlserver.jdbc.SQLServerDriver", 13, 6, 1433,
                 Map.of("encrypt", "true", "trustServerCertificate", "false",
                        "fips", "true", "trustStoreType", "BCFKS")),
-        MARIA_DB("org.mariadb.jdbc.Driver", 3, 5, 3306,
+        MARIA_DB("org.mariadb.jdbc.Driver", 4, 0, 3306,
                 Map.of("sslMode", "verify-full", "trustStoreType", "BCFKS",
                        "allowLocalInfile", "false"));
 

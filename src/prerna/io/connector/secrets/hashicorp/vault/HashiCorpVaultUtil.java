@@ -168,8 +168,8 @@ public final class HashiCorpVaultUtil extends AbstractSecrets {
 			io.github.jopenlibs.vault.json.JsonObject jsonObject = this.vault.logical()
 					.read(getInsightPath(secretPath, insightId + "/" + ISecrets.INSIGHT_ENCRYPTION_NAME))
 					.getDataObject();
-			String secret = jsonObject.getString(ISecrets.SECRET);
-			String salt = jsonObject.getString(ISecrets.SALT);
+			String secret = jsonObject.getString(ISecrets.SECRET, null);
+			String salt = jsonObject.getString(ISecrets.SALT, null);
 			Iterator<JsonValue> ivIterator = jsonObject.get(ISecrets.IV).asArray().iterator();
 			List<Byte> iv = new ArrayList<>();
 			while (ivIterator.hasNext()) {

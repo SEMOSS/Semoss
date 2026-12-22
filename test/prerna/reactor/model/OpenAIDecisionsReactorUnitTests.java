@@ -61,7 +61,8 @@ class OpenAIDecisionsReactorUnitTests {
 	private Insight insight;
 	private User user;
 	private IOpenAIDecisionsEngine engine;
-	private final Map<String, Object> question = Map.of("name", "urgent", "type", "predicate", "instructions", "Urgent?");
+	private final Map<String, Object> question = Map.of("name", "urgent", "type", "predicate", "instructions",
+			"Urgent?");
 	private final Map<String, Object> message = Map.of("role", "user", "content", "Please fix my invoice.");
 	private final Map<String, Object> nativeResponse = Map.of("model", "decision-model", "answers",
 			List.of(Map.of("name", "urgent", "type", "refusal")), "usage",
@@ -76,9 +77,9 @@ class OpenAIDecisionsReactorUnitTests {
 		engine = mock(IOpenAIDecisionsEngine.class);
 		when(insight.getUser()).thenReturn(user);
 		reactor.setInsight(insight);
-		reactor.getNounStore().makeNoun("engine").addLiteral("model-id");
-		reactor.getNounStore().makeNoun("input").addLiteral("ticket");
-		reactor.getNounStore().makeNoun("questions").add(question, PixelDataType.MAP);
+		reactor.getNounStore().makeGenRowStruct("engine").addLiteral("model-id");
+		reactor.getNounStore().makeGenRowStruct("input").addLiteral("ticket");
+		reactor.getNounStore().makeGenRowStruct("questions").add(question, PixelDataType.MAP);
 		when(engine.decisions(any(), anyList(), same(insight), anyMap()))
 				.thenReturn(OpenAIDecisionsModelEngineResponse.fromObject(nativeResponse));
 	}
@@ -97,7 +98,8 @@ class OpenAIDecisionsReactorUnitTests {
 		assertTrue(Proxy.isProxyClass(guarded.getClass()));
 		assertInstanceOf(IOpenAIDecisionsEngine.class, guarded);
 
-		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility();
+		try (MockedStatic<SecurityEngineUtils> security = security();
+				MockedStatic<Utility> utility = utility();
 				MockedStatic<ThreadStore> threadStore = mockStatic(ThreadStore.class)) {
 			utility.when(() -> Utility.getModel("model-id")).thenReturn(guarded);
 			reactor.execute();
@@ -124,11 +126,12 @@ class OpenAIDecisionsReactorUnitTests {
 				List.of(Map.of("value", "billing", "description", "Payments"),
 						Map.of("value", "technical", "description", "Bugs")));
 		Map<String, Object> parameters = Map.of("timeout", 30, "max_retries", 2);
-		reactor.getNounStore().makeNoun("questions").add(secondQuestion, PixelDataType.MAP);
-		reactor.getNounStore().makeNoun("paramValues").add(parameters, PixelDataType.MAP);
+		reactor.getNounStore().makeGenRowStruct("questions").add(secondQuestion, PixelDataType.MAP);
+		reactor.getNounStore().makeGenRowStruct("paramValues").add(parameters, PixelDataType.MAP);
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
 			reactor.execute();
-			verify(engine).decisions(eq("ticket"), eq(List.of(question, secondQuestion)), same(insight), same(parameters));
+			verify(engine).decisions(eq("ticket"), eq(List.of(question, secondQuestion)), same(insight),
+					same(parameters));
 		}
 	}
 
@@ -147,17 +150,18 @@ class OpenAIDecisionsReactorUnitTests {
 				List.of(Map.of("type", "input_text", "text", "Read the invoice"),
 						Map.of("type", "input_image", "image_url", "data:image/png;base64,fixture")));
 		replaceInput(message, PixelDataType.MAP);
-		reactor.getNounStore().makeNoun("input").add(imageMessage, PixelDataType.MAP);
+		reactor.getNounStore().makeGenRowStruct("input").add(imageMessage, PixelDataType.MAP);
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
 			reactor.execute();
-			verify(engine).decisions(eq(List.of(message, imageMessage)), eq(List.of(question)), same(insight), eq(Map.of()));
+			verify(engine).decisions(eq(List.of(message, imageMessage)), eq(List.of(question)), same(insight),
+					eq(Map.of()));
 		}
 	}
 
 	@Test
 	void preservesNestedListsFromVariables() {
 		replaceInput(List.of(message), PixelDataType.VECTOR);
-		GenRowStruct questions = reactor.getNounStore().makeNoun("questions");
+		GenRowStruct questions = reactor.getNounStore().makeGenRowStruct("questions");
 		questions.clear();
 		questions.add(List.of(question), PixelDataType.VECTOR);
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
@@ -206,7 +210,8 @@ class OpenAIDecisionsReactorUnitTests {
 	void rejectsEnginesWithoutTheDecisionsCapability() {
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
 			utility.when(() -> Utility.getModel("model-id")).thenReturn(mock(IModelEngine.class));
-			assertTrue(assertThrows(IllegalArgumentException.class, reactor::execute).getMessage().contains("OpenAIDecisions"));
+			assertTrue(assertThrows(IllegalArgumentException.class, reactor::execute).getMessage()
+					.contains("OpenAIDecisions"));
 			verifyNoInteractions(engine);
 		}
 	}
@@ -216,7 +221,8 @@ class OpenAIDecisionsReactorUnitTests {
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
 			for (Object invalid : List.of(Map.of("ticket", "help"), 42, true, List.of(), List.of("first", "second"))) {
 				replaceInput(invalid, PixelDataType.VECTOR);
-				assertTrue(assertThrows(IllegalArgumentException.class, reactor::execute).getMessage().contains("input"));
+				assertTrue(
+						assertThrows(IllegalArgumentException.class, reactor::execute).getMessage().contains("input"));
 			}
 			verifyNoInteractions(engine);
 		}
@@ -225,19 +231,21 @@ class OpenAIDecisionsReactorUnitTests {
 	@Test
 	void rejectsMalformedQuestionListsAndParameterMaps() {
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
-			GenRowStruct questions = reactor.getNounStore().makeNoun("questions");
+			GenRowStruct questions = reactor.getNounStore().makeGenRowStruct("questions");
 			for (Object invalid : List.of(List.of(), "not a question", Map.of(), Map.of(1, "value"))) {
 				questions.clear();
 				questions.add(invalid, PixelDataType.VECTOR);
-				assertTrue(assertThrows(IllegalArgumentException.class, reactor::execute).getMessage().contains("questions"));
+				assertTrue(assertThrows(IllegalArgumentException.class, reactor::execute).getMessage()
+						.contains("questions"));
 			}
 			questions.clear();
 			questions.add(question, PixelDataType.MAP);
-			GenRowStruct parameters = reactor.getNounStore().makeNoun("paramValues");
+			GenRowStruct parameters = reactor.getNounStore().makeGenRowStruct("paramValues");
 			for (Object invalid : List.of("not a map", Map.of(1, "value"), List.of(Map.of(), Map.of()))) {
 				parameters.clear();
 				parameters.add(invalid, PixelDataType.VECTOR);
-				assertTrue(assertThrows(IllegalArgumentException.class, reactor::execute).getMessage().contains("paramValues"));
+				assertTrue(assertThrows(IllegalArgumentException.class, reactor::execute).getMessage()
+						.contains("paramValues"));
 			}
 			verifyNoInteractions(engine);
 		}
@@ -254,7 +262,7 @@ class OpenAIDecisionsReactorUnitTests {
 	}
 
 	private void replaceInput(Object value, PixelDataType type) {
-		GenRowStruct input = reactor.getNounStore().makeNoun("input");
+		GenRowStruct input = reactor.getNounStore().makeGenRowStruct("input");
 		input.clear();
 		input.add(value, type);
 	}

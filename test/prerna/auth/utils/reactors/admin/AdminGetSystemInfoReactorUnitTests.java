@@ -44,6 +44,7 @@ import org.mockito.Mockito;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.om.Insight;
+import prerna.reactor.cluster.VersionReactor;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -94,6 +95,25 @@ public class AdminGetSystemInfoReactorUnitTests {
 			assertTrue(map.containsKey("isClusterScheduler"));
 			assertTrue(map.containsKey("clusterContainerIp"));
 			assertTrue(map.containsKey("isClusterSync"));
+			assertTrue(map.containsKey("semossVersion"));
+			assertTrue(map.containsKey("buildDate"));
+			assertTrue(map.containsKey("buildCommit"));
+		}
+	}
+
+	@Test
+	void testReportsUnknownWithoutABuildFile() {
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+				MockedStatic<VersionReactor> versions = Mockito.mockStatic(VersionReactor.class)) {
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(mock(SecurityAdminUtils.class));
+			versions.when(() -> VersionReactor.getVersionMap(false)).thenReturn(Map.of());
+			versions.when(VersionReactor::getBuildCommit).thenReturn(null);
+
+			Map<?, ?> map = (Map<?, ?>) reactor.execute().getValue();
+
+			assertEquals("unknown", map.get("semossVersion"));
+			assertEquals("unknown", map.get("buildDate"));
+			assertEquals("unknown", map.get("buildCommit"));
 		}
 	}
 

@@ -64,6 +64,7 @@ import prerna.sablecc2.om.task.ITask;
 import prerna.sablecc2.om.task.TaskUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.sandbox.SandboxPaths;
 
 public class CollectPivotReactor extends TaskBuilderReactor {
 
@@ -191,7 +192,7 @@ public class CollectPivotReactor extends TaskBuilderReactor {
 
 			// generate the script
 			makePivotFrame = PandasSyntaxHelper.getCsvFileRead(PandasFrame.PANDAS_IMPORT_VAR,
-					PandasFrame.NUMPY_IMPORT_VAR, outputFile, pivotFrameName, ",", "\"", "\\\\", null, typesMap, -1);
+					PandasFrame.NUMPY_IMPORT_VAR, SandboxPaths.toWorkerPath(insight.getUser(), outputFile, true), pivotFrameName, ",", "\"", "\\\\", null, typesMap, -1);
 		}
 
 		// so this is going to come in as vectors

@@ -52,6 +52,11 @@ agent operating on a cloned app.
 - Keep secrets out of source, `.env`, and generated portal assets. Do not add
   access keys to client-side variables.
 - Prefer a small, task-specific UI and only add dependencies that it imports.
+- Put dependency overrides and other pnpm settings in
+  `client/pnpm-workspace.yaml`, never in a `pnpm` field of `package.json`. The
+  build receives only `client/` and runs pnpm 11, which reads them from that
+  file. Keep the `overrides` list in the top-level `pnpm-workspace.yaml` the
+  same as the one in `client/pnpm-workspace.yaml`.
 - If the request needs a model, database, vector engine, storage, or a new
   backend tool, first inspect the app's configured resources and ask for
   direction when no approved resource exists.

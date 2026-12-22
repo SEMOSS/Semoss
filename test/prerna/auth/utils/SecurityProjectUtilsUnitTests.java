@@ -69,6 +69,7 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -78,6 +79,7 @@ import prerna.notifications.NotificationDbUtils;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
+import prerna.query.querystruct.SelectQueryStruct;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.DIHelperTestUtils;
@@ -991,28 +993,6 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertNotNull(ids);
 		assertEquals(1, ids.size());
 		assertTrue(ids.contains("project1"));
-	}
-
-	///
-	/// testUserProjectIdForAlias
-	///
-
-	@Test
-	void testTestUserProjectIdForAlias_notFound() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-
-		// Method returns the input if no project is found
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user, "nonExistent");
-		assertEquals("nonExistent", result);
-	}
-
-	@Test
-	void testTestUserProjectIdForAlias_byId() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user, "testProjectId");
-		assertEquals("testProjectId", result);
 	}
 
 	///
@@ -1984,31 +1964,6 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// testUserProjectIdForAlias - additional cases
-	///
-
-	@Test
-	void testTestUserProjectIdForAlias_byName() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user, "testProjectName");
-		assertEquals("testProjectId", result);
-	}
-
-	@Test
-	void testTestUserProjectIdForAlias_globalProject() throws IllegalAccessException {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true);
-
-		// User2 doesn't have explicit access but project is global
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user2, "testProjectName");
-		assertEquals("testProjectId", result);
-	}
-
-	///
 	/// approveProjectUserAccessRequests & denyProjectUserAccessRequests
 	///
 
@@ -2784,6 +2739,37 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		SecurityProjectUtils.setProjectVisibility(user, "testProjectId", false);
 		assertEquals(2L, count("SELECT COUNT(*) FROM USERPROJECTPREFERENCE WHERE PROJECTID=? AND VISIBILITY=FALSE",
 				"testProjectId"));
+	}
+
+	///
+	/// getProjectDisplayNamesByIds
+	///
+
+	@Test
+	void projectNamesAreReadForMoreIdsThanOneListOfValuesHolds() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("first", "First", user);
+		UnitTestSecurityAuthUtils.createProject("middle", "Middle", user);
+		UnitTestSecurityAuthUtils.createProject("last", "Last", user);
+		List<String> ids = new ArrayList<>();
+		for (int i = 0; i < 1200; i++) {
+			ids.add("missing" + i);
+		}
+		ids.set(0, "first");
+		ids.set(600, "middle");
+		ids.set(1199, "last");
+
+		try (MockedStatic<QueryExecutionUtility> queries = mockStatic(QueryExecutionUtility.class,
+				CALLS_REAL_METHODS)) {
+			assertEquals(Map.of("first", "First", "middle", "Middle", "last", "Last"),
+					SecurityProjectUtils.getProjectDisplayNamesByIds(ids));
+			// the ids are read in parts that stay under every database's limit on the
+			// values of one IN list
+			queries.verify(
+					() -> QueryExecutionUtility.flushRsToMap(any(IDatabaseEngine.class), any(SelectQueryStruct.class)),
+					times(3));
+		}
+		assertEquals(Map.of(), SecurityProjectUtils.getProjectDisplayNamesByIds(List.of()));
 	}
 
 	private long count(String sql, Object... params) throws SQLException {

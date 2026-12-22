@@ -32,11 +32,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -52,50 +50,58 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
+import prerna.security.SecretValueFinder.SecretValue;
 import prerna.usertracking.AuditSanitizer;
 import prerna.util.Constants;
 
 /**
- * Keeps secrets out of the error text sent to users. Error text is built from
- * internal state, such as a provider's error body, a Python traceback or a
+ * Keeps secrets out of the error text sent to users, and holds the secret
+ * values that error text and the logs are checked against. Error text is built
+ * from internal state, such as a provider's error body, a Python traceback or a
  * failed HTTP call that names its URL, so it can carry secrets the user never
  * asked for and has no right to see. Normal results are never passed through
  * here.
  * <p>
  * Two checks run on error text. First, every engine and project records the
- * values of its secret settings when it opens ({@link #recordSecrets}), and any
- * recorded value in the text is replaced. These are the exact strings the
- * engine loaded, from its smss or the secret store, so nothing is guessed.
- * Second, the shapes {@link AuditSanitizer#scrubText(String)} knows are
- * replaced: bearer tokens, {@code key=value} pairs with a secret key, JDBC
- * URLs, credentials in a URL, and private keys.
+ * values of its secret settings when it opens, and the platform those of the
+ * RDF_Map and social.properties when it loads them ({@link #recordSecrets}).
+ * Any recorded value in the text is replaced. These are the exact strings that
+ * were loaded, from a file or the secret store, so nothing is guessed. Second,
+ * the secrets {@link AuditSanitizer#scrubText(String)} finds without knowing
+ * their value are replaced: those that can be told by how they are written
+ * ({@link SecretShapes}), the values under a secret key
+ * ({@link SecretValueFinder}), and JDBC URLs. The identifiers of the cloud
+ * deployment behind a call, such as AWS ARNs and account ids
+ * ({@link CloudIdentifiers}), are replaced too, though they are not secrets: a
+ * provider's refusal names the accounts, users and policies behind a call, and
+ * users have no use for them.
  */
 public final class SecretRedactor {
 
-	/** Shorter values match ordinary words too often to be replaced on sight. */
-	private static final int MIN_SECRET_LENGTH = 8;
 	private static final String BEARER_PREFIX = "Bearer ";
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 
 	private static final Map<String, Set<String>> SECRETS_BY_OWNER = new ConcurrentHashMap<>();
-	private static volatile List<String> secretsLongestFirst = List.of();
+	private static volatile RecordedSecrets recordedSecrets = RecordedSecrets.NONE;
 
 	private SecretRedactor() {
 
 	}
 
 	/**
-	 * Records the secret values an engine or project loaded, so error text that
-	 * contains them can be redacted. A value is secret when its key is
-	 * ({@link SensitiveKeys#isSensitiveKey(String)}). Besides each value as is,
-	 * this records its JSON escaped and URL encoded forms, the token after
-	 * {@code Bearer }, and, for a JSON value, the values under its secret keys.
-	 * Values are added to what the owner already recorded, so the connections of
-	 * one engine, or several engines that share a key, never drop each other's
-	 * values.
+	 * Records the secret values an engine, a project or the platform loaded, so
+	 * they can be found in error text, the audit trail and the logs. A value is
+	 * secret when its key is ({@link SensitiveKeys#isSensitiveKey(String)}).
+	 * Besides each value as is, this records its JSON escaped and URL encoded
+	 * forms, the token after {@code Bearer }, and, for a JSON value, the values
+	 * under its secret keys. Of any other setting, this records the password in a
+	 * URL, such as {@code https://user:password@host}. Values are added to what the
+	 * owner already recorded, so the connections of one engine, or several engines
+	 * that share a key, never drop each other's values.
 	 *
-	 * @param ownerId    the engine or project id
-	 * @param properties its smss values, including those from the secret store
+	 * @param ownerId    the engine or project id, or the path of a platform
+	 *                   settings file
+	 * @param properties the settings, including those from the secret store
 	 */
 	public static void recordSecrets(String ownerId, Properties properties) {
 		if (properties == null || properties.isEmpty()) {
@@ -107,16 +113,24 @@ public final class SecretRedactor {
 		}
 		Set<String> found = new HashSet<>();
 		for (Map.Entry<Object, Object> entry : entries.entrySet()) {
-			if (entry.getKey() != null && SensitiveKeys.isSensitiveKey(entry.getKey().toString())) {
+			if (entry.getKey() == null || entry.getValue() == null) {
+				continue;
+			}
+			if (SensitiveKeys.isSensitiveKey(entry.getKey().toString())) {
 				addSecret(found, entry.getValue());
+			} else {
+				SecretShapes.findUrlPasswords(entry.getValue().toString())
+						.forEach(password -> addSecret(found, password));
 			}
 		}
 		if (found.isEmpty()) {
 			return;
 		}
 		synchronized (SECRETS_BY_OWNER) {
-			SECRETS_BY_OWNER.computeIfAbsent(ownerKey(ownerId), key -> ConcurrentHashMap.newKeySet()).addAll(found);
-			rebuildLongestFirst();
+			if (SECRETS_BY_OWNER.computeIfAbsent(ownerKey(ownerId), key -> ConcurrentHashMap.newKeySet())
+					.addAll(found)) {
+				updateRecordedSecrets();
+			}
 		}
 	}
 
@@ -129,15 +143,26 @@ public final class SecretRedactor {
 	public static void forgetSecrets(String ownerId) {
 		synchronized (SECRETS_BY_OWNER) {
 			if (SECRETS_BY_OWNER.remove(ownerKey(ownerId)) != null) {
-				rebuildLongestFirst();
+				updateRecordedSecrets();
 			}
 		}
 	}
 
 	/**
-	 * Removes secrets from error text: every recorded secret value, then the secret
-	 * shapes {@link AuditSanitizer#scrubErrorText(String)} finds. Each is replaced
-	 * with {@link AuditSanitizer#REDACTED}.
+	 * Finds every recorded secret value in a text.
+	 *
+	 * @param text the text
+	 * @return the values, in order
+	 */
+	public static List<SecretValue> findRecordedSecrets(String text) {
+		return recordedSecrets.find(text);
+	}
+
+	/**
+	 * Removes secrets from error text: every recorded secret value, the secrets
+	 * {@link AuditSanitizer#scrubErrorText(String)} finds without knowing their
+	 * value, and cloud identifiers such as AWS ARNs. Each is replaced with
+	 * {@link AuditSanitizer#REDACTED}.
 	 *
 	 * @param text the error text
 	 * @return the text without secrets; the same text when it holds none
@@ -146,13 +171,7 @@ public final class SecretRedactor {
 		if (text == null || text.isEmpty()) {
 			return text;
 		}
-		String redacted = text;
-		for (String secret : secretsLongestFirst) {
-			if (redacted.contains(secret)) {
-				redacted = redacted.replace(secret, AuditSanitizer.REDACTED);
-			}
-		}
-		redacted = AuditSanitizer.scrubErrorText(redacted);
+		String redacted = AuditSanitizer.scrubErrorText(text);
 		return redacted.equals(text) ? text : redacted;
 	}
 
@@ -249,7 +268,7 @@ public final class SecretRedactor {
 			return;
 		}
 		String value = rawValue.toString().trim();
-		if (value.length() < MIN_SECRET_LENGTH || Constants.SENSITIVE_INFO_MASK.equals(value)) {
+		if (value.length() < RecordedSecrets.MIN_LENGTH || Constants.SENSITIVE_INFO_MASK.equals(value)) {
 			return;
 		}
 		addWithEncodings(found, value);
@@ -308,7 +327,7 @@ public final class SecretRedactor {
 	}
 
 	private static void addWithEncodings(Set<String> found, String value) {
-		if (value.length() < MIN_SECRET_LENGTH) {
+		if (value.length() < RecordedSecrets.MIN_LENGTH) {
 			return;
 		}
 		found.add(value);
@@ -317,14 +336,12 @@ public final class SecretRedactor {
 		found.add(URLEncoder.encode(value, StandardCharsets.UTF_8));
 	}
 
-	private static void rebuildLongestFirst() {
-		Set<String> all = new LinkedHashSet<>();
+	private static void updateRecordedSecrets() {
+		Set<String> all = new HashSet<>();
 		for (Set<String> secrets : SECRETS_BY_OWNER.values()) {
 			all.addAll(secrets);
 		}
-		List<String> sorted = new ArrayList<>(all);
-		sorted.sort(Comparator.comparingInt(String::length).reversed());
-		secretsLongestFirst = List.copyOf(sorted);
+		recordedSecrets = new RecordedSecrets(all);
 	}
 
 	private static String ownerKey(String ownerId) {

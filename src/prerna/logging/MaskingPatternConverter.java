@@ -27,6 +27,9 @@
  *******************************************************************************/
 package prerna.logging;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -37,56 +40,112 @@ import org.apache.logging.log4j.core.pattern.ConverterKeys;
 import org.apache.logging.log4j.core.pattern.LogEventPatternConverter;
 import org.apache.logging.log4j.core.pattern.PatternConverter;
 
-import prerna.security.SensitiveKeys;
+import prerna.security.SecretRedactor;
+import prerna.security.SecretShapes;
+import prerna.security.SecretValueFinder;
+import prerna.security.SecretValueFinder.SecretValue;
 import prerna.util.Constants;
 
 /**
- * The {@code %maskMsg} log pattern: the log message with the values of secret
- * keys masked. A value is masked in a URL query ({@code ?key=value}), a JSON
- * string property ({@code "key":"value"}) or an assignment ({@code key=value})
- * when {@link SensitiveKeys#isSensitiveKey(String)} says its key is secret.
+ * The {@code %maskMsg} log pattern: the log message and the stack trace of its
+ * exception, with every secret masked. A pattern that has it needs no pattern
+ * for the exception, such as {@code %ex}, which would write the stack trace
+ * again without the masks. The appenders that store a message without a pattern
+ * layout call {@link #mask(String)} themselves.
  */
 @Plugin(name = "MaskMsg", category = PatternConverter.CATEGORY)
 @ConverterKeys({ "maskMsg" })
 public class MaskingPatternConverter extends LogEventPatternConverter {
 
-	private static final Pattern QUERY_PARAMETER = Pattern.compile("([?&])([A-Za-z0-9_.-]+)=[^&\\s\"']+");
-	private static final Pattern JSON_PROPERTY = Pattern.compile("(\"\\s*([A-Za-z0-9_.-]+)\\s*\"\\s*:\\s*\")[^\"]*\"");
-	private static final Pattern ASSIGNMENT = Pattern
-			.compile("(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)(\\s*=\\s*)[^,&\\s]+");
+	private static final Pattern TWIN_CALL = Pattern
+			.compile("\\bWork(?:GenerateTwinAvatar|SaveTwinStudio|SaveMainTwin)\\s*\\(");
+	private static final Pattern TWIN_PICTURE = Pattern.compile(
+			"[(,]\\s*(?:reference|headshot|body|image)\\s*=\\s*(?:\\[\\s*)?[\"']?([A-Za-z0-9+/]++={0,2})[\"']?");
 
 	protected MaskingPatternConverter() {
 		super("maskMsg", "maskMsg");
 	}
 
+	/**
+	 * Tells Log4j that this writes the exception of a log event. Log4j adds the
+	 * stack trace by itself, with the secrets in it, to a pattern where nothing
+	 * does.
+	 */
+	@Override
+	public boolean handlesThrowable() {
+		return true;
+	}
+
 	@Override
 	public void format(LogEvent event, StringBuilder toAppendTo) {
 		toAppendTo.append(mask(event.getMessage().getFormattedMessage()));
+		if (event.getThrown() != null) {
+			StringWriter stackTrace = new StringWriter();
+			MaskedThrowable.of(event.getThrown()).printStackTrace(new PrintWriter(stackTrace));
+			toAppendTo.append(System.lineSeparator()).append(stackTrace.toString().stripTrailing());
+		}
 	}
 
 	/**
-	 * Masks the values of secret keys in a log message.
+	 * Masks the secrets in a log message: the values that engines and projects
+	 * recorded ({@link SecretRedactor#recordSecrets}), the secrets that can be told
+	 * by how they are written ({@link SecretShapes}), and the values of secret keys
+	 * ({@link SecretValueFinder#findInLogMessage(String)}). Digital Twin picture
+	 * arguments are masked only inside their avatar calls.
 	 *
 	 * @param message the formatted log message
-	 * @return the message with secret values replaced by
+	 * @return the message with each secret replaced by
 	 *         {@link Constants#SENSITIVE_INFO_MASK}
 	 */
 	static String mask(String message) {
 		if (message == null || message.isEmpty()) {
 			return message;
 		}
-		String masked = QUERY_PARAMETER.matcher(message)
-				.replaceAll(m -> Matcher.quoteReplacement(SensitiveKeys.isSensitiveKey(m.group(2))
-						? m.group(1) + m.group(2) + "=" + Constants.SENSITIVE_INFO_MASK
-						: m.group()));
-		masked = JSON_PROPERTY.matcher(masked)
-				.replaceAll(m -> Matcher.quoteReplacement(
-						SensitiveKeys.isSensitiveKey(m.group(2)) ? m.group(1) + Constants.SENSITIVE_INFO_MASK + "\""
-								: m.group()));
-		return ASSIGNMENT.matcher(masked)
-				.replaceAll(m -> Matcher.quoteReplacement(SensitiveKeys.isSensitiveKey(m.group(1))
-						? m.group(1) + m.group(2) + Constants.SENSITIVE_INFO_MASK
-						: m.group()));
+		String text = maskTwinPictures(message);
+		List<SecretValue> secrets = SecretValueFinder.combine(List.of(SecretRedactor.findRecordedSecrets(text),
+				SecretShapes.find(text), SecretValueFinder.findInLogMessage(text)));
+		return SecretValueFinder.replace(text, secrets, Constants.SENSITIVE_INFO_MASK);
+	}
+
+	// META omits the statement from an insight's recipe, but the log
+	// still gets the complete Pixel. Strip pictures first, so the
+	// search for secrets never reads megabytes of base64. Quoted
+	// names and descriptions can contain commas, parentheses and
+	// escaped quotes. Stop at the end of each call, even in a batch.
+	private static String maskTwinPictures(String message) {
+		if (!message.contains("Work")) {
+			return message;
+		}
+		Matcher call = TWIN_CALL.matcher(message);
+		Matcher picture = TWIN_PICTURE.matcher(message);
+		StringBuilder masked = null;
+		int copied = 0;
+		int i = 0;
+		while (i < message.length() && call.find(i)) {
+			char quote = 0;
+			for (i = call.end() - 1; i < message.length(); i++) {
+				char c = message.charAt(i);
+				if (quote != 0) {
+					if (c == '\\') {
+						i++;
+					} else if (c == quote) {
+						quote = 0;
+					}
+				} else if (c == '"' || c == '\'') {
+					quote = c;
+				} else if (c == ')') {
+					break;
+				} else if ((c == '(' || c == ',') && picture.region(i, message.length()).lookingAt()) {
+					if (masked == null) {
+						masked = new StringBuilder();
+					}
+					masked.append(message, copied, picture.start(1)).append(Constants.SENSITIVE_INFO_MASK);
+					copied = picture.end(1);
+					i = picture.end() - 1;
+				}
+			}
+		}
+		return masked == null ? message : masked.append(message, copied, message.length()).toString();
 	}
 
 	@PluginFactory

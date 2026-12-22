@@ -132,13 +132,14 @@ jobs:
       - name: Clone Monolith dev-HEAD source
         working-directory: .
         env:
-          MONOLITH_COMMIT: 623a13209aa9768087c64dd9d5916a3490f08a28
+          MONOLITH_COMMIT: 74479ccb27c1e25945086eb262a2233b7fd33557
         run: |
           set -euo pipefail
           git clone --no-checkout https://github.com/SEMOSS/Monolith.git \
             "$RUNNER_TEMP/monolith-src"
           git -C "$RUNNER_TEMP/monolith-src" checkout "$MONOLITH_COMMIT"
           echo "MONOLITH_SRC=$RUNNER_TEMP/monolith-src" >> "$GITHUB_ENV"
+          echo "MONOLITH_COMMIT=$MONOLITH_COMMIT" >> "$GITHUB_ENV"
 
       - name: Build dev-HEAD Monolith/semosshome artifacts
         working-directory: .
@@ -152,19 +153,14 @@ jobs:
           fi
           docker buildx build --builder default \
             --build-arg "MAVEN_IMAGE=$MAVEN_IMAGE" \
+            --build-arg "SEMOSS_COMMIT=$GITHUB_SHA" \
+            --build-arg "MONOLITH_COMMIT=$MONOLITH_COMMIT" \
             --build-context "monolith-src=$MONOLITH_SRC" \
             --target artifacts \
             --output "type=local,dest=docker/il4/dev-build-artifacts" \
             "${secrets[@]}" \
             -f docker/il4/build-dev-artifacts.Dockerfile .
           ls -la docker/il4/dev-build-artifacts/
-
-      - name: Patch the vendored Jackson and lz4 copies
-        run: |
-          set -euo pipefail
-          # gremlin-shaded and databricks-jdbc bundle old Jackson/lz4 under private package names; replace them
-          # with pinned, checksum-verified releases relocated to the same names (see README "Vendored jars").
-          python3 patch_vendor_jars.py patch dev-build-artifacts/monolith-0.0.1-SNAPSHOT-libraries.tar.gz
 
       - name: Build and load candidate
         id: build

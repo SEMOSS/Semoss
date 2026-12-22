@@ -16,7 +16,7 @@ BUILDSPEC_CODE = "\n".join(l for l in BUILDSPEC.splitlines() if not l.lstrip().s
 SHARED = [
     "python3 -m unittest discover -s tests -v",
     "sh -n entrypoint.sh conf/setenv.sh python-dependencies/install.sh",
-    "python3 patch_vendor_jars.py patch dev-build-artifacts/monolith-0.0.1-SNAPSHOT-libraries.tar.gz",
+    '--build-arg "MONOLITH_COMMIT=$MONOLITH_COMMIT"',
     "--target artifacts",
     "-f docker/il4/build-dev-artifacts.Dockerfile .",
     "--platform linux/amd64 --load --provenance=false --pull --no-cache",

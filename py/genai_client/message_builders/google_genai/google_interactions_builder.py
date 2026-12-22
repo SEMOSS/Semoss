@@ -389,7 +389,7 @@ class GoogleInteractionsMessageBuilder:
         choice = params.get("tool_choice") or {}
         if tools:
             mode = choice.get("type", "auto")
-            if mode not in {"auto", "required", "forced", "none"}:
+            if mode not in {"auto", "required", "forced", "none", "validated"}:
                 raise ValueError(f"Unsupported tool choice: {mode}")
             name = choice.get("name")
             if mode == "forced" and not name:
@@ -401,7 +401,12 @@ class GoogleInteractionsMessageBuilder:
                     "allowed_tools": {"mode": "any", "tools": [name]}
                 }
             else:
-                config["tool_choice"] = "any" if mode == "required" else mode
+                has_functions = any(t["type"] == "function" for t in tools)
+                has_builtins = any(t["type"] != "function" for t in tools)
+                if mode == "auto" and has_functions and has_builtins:
+                    config["tool_choice"] = "validated"
+                else:
+                    config["tool_choice"] = "any" if mode == "required" else mode
         formats = [{"type": m.lower()} for m in settings.modalities or ["text"]]
         schema = params.get("schema")
         text_config = params.get("text") or {}

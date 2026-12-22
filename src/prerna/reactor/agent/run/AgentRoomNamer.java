@@ -169,6 +169,8 @@ public final class AgentRoomNamer {
 
 				Map<String, Object> paramMap = new HashMap<>();
 				paramMap.put("use_history", false);
+				// a title needs none of the room's tools
+				paramMap.put(Room.WITHOUT_ROOM_TOOLS_PARAM, true);
 
 				InputMessage inputMsg = InputMessage.builder(detached)
 						.withText(TITLE_INSTRUCTION + "\n\n" + truncate(input, PROMPT_CHAR_LIMIT))

@@ -69,6 +69,7 @@ import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.notifications.NotificationDbUtils;
 import prerna.util.ConnectionUtils;
@@ -1020,6 +1021,18 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		assertTrue(SecurityModelUsageLimitUtils.getEngineLimits("testId").isEmpty());
 		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct("otherId", "adminid", null)));
+	}
+
+	@Test
+	void testDeleteEngine_dropsTheModelsCachedPrices() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", IEngine.CATALOG_TYPE.MODEL, user);
+
+		try (MockedStatic<ModelUsageCost> cost = mockStatic(ModelUsageCost.class)) {
+			SecurityEngineUtils.deleteEngine(user, "testId");
+
+			cost.verify(() -> ModelUsageCost.clearCache("testId"));
+		}
 	}
 
 	/**

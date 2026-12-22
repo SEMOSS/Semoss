@@ -57,6 +57,7 @@ import org.json.JSONObject;
 
 import prerna.security.HttpHelperUtility;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Client for the unoserver microservice that converts documents from one format
@@ -71,44 +72,89 @@ import prerna.util.Utility;
  * <li>{@code POST /convert?to=<format>} - accepts a multipart {@code file} part
  * and returns the converted document as raw bytes.</li>
  * </ul>
+ * <p>
+ * Requests to the configured service do not go through the admin's request
+ * lists, {@code BLACK_LIST_DOMAINS} and {@code WHITE_LIST_DOMAINS}; see
+ * {@link HttpHelperUtility#getPlatformClient}.
  */
 public class Unoserver {
 
 	private static final Logger classLogger = LogManager.getLogger(Unoserver.class);
 
 	/**
-	 * Key holding the base URL of the deployed unoserver microservice. Resolved first
-	 * from RDF_Map.prop and then, as a fallback, from an environment variable of the
-	 * same name.
+	 * Key holding the base URL of the deployed unoserver microservice. Resolved
+	 * first from RDF_Map.prop and then, as a fallback, from an environment variable
+	 * of the same name.
 	 */
 	public static final String UNOSERVER = "UNOSERVER";
 
-	/** Target format used when the caller does not specify one (mirrors the service default). */
+	/**
+	 * Target format used when the caller does not specify one (mirrors the service
+	 * default).
+	 */
 	public static final String DEFAULT_TARGET_FORMAT = "pdf";
 
 	private static final String HEALTH_PATH = "/health";
 	private static final String CONVERT_PATH = "/convert";
 
+	/**
+	 * Longest wait to open a connection to unoserver, and to get a connection from
+	 * the client.
+	 */
+	private static final Timeout CONNECT_TIMEOUT = Timeout.ofSeconds(10);
+
 	/** Base URL of the unoserver microservice with any trailing slash stripped. */
 	private final String baseUrl;
+	/**
+	 * Limits every request carries: the wait for a connection from the client and
+	 * the wait for the response.
+	 */
 	private final RequestConfig requestConfig;
 
 	/**
-	 * Reads and validates the {@code UNOSERVER} URL from the RDF map, falling back to
-	 * the {@code UNOSERVER} environment variable.
+	 * Reads and validates the {@code UNOSERVER} URL from the RDF map, falling back
+	 * to the {@code UNOSERVER} environment variable.
 	 *
-	 * @throws IllegalArgumentException if the {@code UNOSERVER} property is not defined
-	 *                                  in the RDF_Map.prop file or as an environment
-	 *                                  variable
+	 * @throws IllegalArgumentException if the {@code UNOSERVER} property is not
+	 *                                  defined in the RDF_Map.prop file or as an
+	 *                                  environment variable
 	 */
 	public Unoserver() {
 		this.baseUrl = getConfiguredUrl();
 		String configuredTimeout = Utility.getDIHelperProperty("UNOSERVER_TIMEOUT_SECONDS");
-		if (configuredTimeout == null || configuredTimeout.isBlank()) configuredTimeout = System.getenv("UNOSERVER_TIMEOUT_SECONDS");
-		int seconds = configuredTimeout == null || configuredTimeout.isBlank() ? 180 : Integer.parseInt(configuredTimeout.trim());
-		if (seconds < 1 || seconds > 1800) throw new IllegalArgumentException("UNOSERVER_TIMEOUT_SECONDS must be between 1 and 1800");
-		this.requestConfig = RequestConfig.custom().setConnectionRequestTimeout(Timeout.ofSeconds(10))
-				.setConnectTimeout(Timeout.ofSeconds(10)).setResponseTimeout(Timeout.ofSeconds(seconds)).build();
+		if (configuredTimeout == null || configuredTimeout.isBlank())
+			configuredTimeout = System.getenv("UNOSERVER_TIMEOUT_SECONDS");
+		int seconds = configuredTimeout == null || configuredTimeout.isBlank() ? 600
+				: Integer.parseInt(configuredTimeout.trim());
+		if (seconds < 1 || seconds > 1800)
+			throw new IllegalArgumentException("UNOSERVER_TIMEOUT_SECONDS must be between 1 and 1800");
+		// The limit on opening a connection belongs to the client, which checkHealth
+		// and convert create with CONNECT_TIMEOUT
+		this.requestConfig = RequestConfig.custom().setConnectionRequestTimeout(CONNECT_TIMEOUT)
+				.setResponseTimeout(Timeout.ofSeconds(seconds)).build();
+	}
+
+	/**
+	 * Returns the {@code UNOSERVER} base URL from RDF_Map.prop, or else from the
+	 * environment variable of the same name, without a trailing slash.
+	 *
+	 * @return the base URL, or null when neither sets one
+	 */
+	public static String findConfiguredUrl() {
+		String url = ValueUtils.trimToNull(Utility.getDIHelperProperty(UNOSERVER));
+		if (url == null) {
+			// getDIHelperProperty only looks at the RDF
+			// map, so check the environment ourselves
+			url = ValueUtils.trimToNull(System.getenv(UNOSERVER));
+		}
+		if (url == null) {
+			return null;
+		}
+		// drop any trailing slash so we can safely append the endpoint paths
+		while (url.endsWith("/")) {
+			url = url.substring(0, url.length() - 1);
+		}
+		return url;
 	}
 
 	/**
@@ -117,20 +163,12 @@ public class Unoserver {
 	 * {@code UNOSERVER} environment variable.
 	 */
 	private static String getConfiguredUrl() {
-		String url = Utility.getDIHelperProperty(UNOSERVER);
-		if (url == null || url.trim().isEmpty()) {
-			// getDIHelperProperty only looks at the RDF map, so check the environment ourselves
-			url = System.getenv(UNOSERVER);
-		}
-		if (url == null || (url = url.trim()).isEmpty()) {
-			throw new IllegalArgumentException("The \"" + UNOSERVER
-					+ "\" property is not defined in the RDF_Map.prop file or as a \"" + UNOSERVER
-					+ "\" environment variable. Add it pointing to the deployed "
-					+ "unoserver microservice (e.g. " + UNOSERVER + "\thttps://your-unoserver-host).");
-		}
-		// drop any trailing slash so we can safely append the endpoint paths
-		while (url.endsWith("/")) {
-			url = url.substring(0, url.length() - 1);
+		String url = findConfiguredUrl();
+		if (url == null) {
+			throw new IllegalArgumentException(
+					"The \"" + UNOSERVER + "\" property is not defined in the RDF_Map.prop file or as a \"" + UNOSERVER
+							+ "\" environment variable. Add it pointing to the deployed "
+							+ "unoserver microservice (e.g. " + UNOSERVER + "\thttps://your-unoserver-host).");
 		}
 		return url;
 	}
@@ -163,20 +201,26 @@ public class Unoserver {
 	 * Hits {@code GET /health} and throws if unoserver is not reachable or reports
 	 * that it is not ready.
 	 *
-	 * @throws IllegalStateException if the service cannot be reached or is not ready
+	 * @throws IllegalStateException if the service cannot be reached or is not
+	 *                               ready
 	 */
 	public void checkHealth() {
 		String url = this.baseUrl + HEALTH_PATH;
 		String response;
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, null, null, null)) {
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getPlatformClient(null, null, null, null,
+				CONNECT_TIMEOUT)) {
 			HttpGet request = new HttpGet(url);
 			request.setConfig(this.requestConfig);
 			request.setHeader("accept", "application/json");
 			response = httpClient.execute(request, result -> {
-				if (result.getCode() < 200 || result.getCode() >= 300) throw new IOException("HTTP " + result.getCode());
+				if (result.getCode() < 200 || result.getCode() >= 300)
+					throw new IOException("HTTP " + result.getCode());
 				try {
-					return result.getEntity() == null ? "" : EntityUtils.toString(result.getEntity(), StandardCharsets.UTF_8);
-				} catch (ParseException e) { throw new IOException("Invalid health response", e); }
+					return result.getEntity() == null ? ""
+							: EntityUtils.toString(result.getEntity(), StandardCharsets.UTF_8);
+				} catch (ParseException e) {
+					throw new IOException("Invalid health response", e);
+				}
 			});
 		} catch (IOException | RuntimeException e) {
 			throw new IllegalStateException("unoserver health check failed at " + url + ": " + e.getMessage(), e);
@@ -188,13 +232,15 @@ public class Unoserver {
 			try {
 				ok = new JSONObject(response).optBoolean("ok", false);
 			} catch (RuntimeException e) {
-				// 2xx but an unexpected body - treat the service as up rather than failing the call
+				// 2xx but an unexpected body - treat the
+				// service as up rather than failing the call
 				classLogger.warn("unoserver /health returned an unexpected body: " + response);
 				ok = true;
 			}
 		}
 		if (!ok) {
-			throw new IllegalStateException("unoserver at " + url + " reported it is not ready (response: " + response + ")");
+			throw new IllegalStateException(
+					"unoserver at " + url + " reported it is not ready (response: " + response + ")");
 		}
 	}
 
@@ -229,10 +275,10 @@ public class Unoserver {
 	 * Converts the contents of an input stream to the requested format.
 	 *
 	 * @param source       stream of the source document
-	 * @param fileName      original file name (must include the extension so
-	 *                      unoserver can detect the source format)
-	 * @param targetFormat  the format to convert to; defaults to
-	 *                      {@link #DEFAULT_TARGET_FORMAT} when blank
+	 * @param fileName     original file name (must include the extension so
+	 *                     unoserver can detect the source format)
+	 * @param targetFormat the format to convert to; defaults to
+	 *                     {@link #DEFAULT_TARGET_FORMAT} when blank
 	 * @return the converted document as bytes
 	 */
 	public byte[] convert(InputStream source, String fileName, String targetFormat) {
@@ -290,7 +336,8 @@ public class Unoserver {
 		}
 		final String url = uri.toString();
 
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, null, null, null)) {
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getPlatformClient(null, null, null, null,
+				CONNECT_TIMEOUT)) {
 			HttpPost httpPost = new HttpPost(uri);
 			httpPost.setConfig(this.requestConfig);
 
@@ -336,16 +383,35 @@ public class Unoserver {
 	 * @return the written output file
 	 */
 	public File convertToFile(File source, String targetFormat, String outputFilePath) {
-		byte[] converted = convert(source, targetFormat);
-		File out = new File(outputFilePath);
-		try {
-			FileUtils.writeByteArrayToFile(out, converted);
-		} catch (IOException e) {
-			classLogger.error("Failed to write converted file to " + outputFilePath, e);
-			throw new IllegalArgumentException(
-					"Converted '" + source.getName() + "' but failed to save it to " + outputFilePath, e);
+		if (outputFilePath == null || outputFilePath.isBlank()) {
+			throw new IllegalArgumentException("An output file path is required to save the converted document");
 		}
-		return out;
+		return convertToFile(source, targetFormat, new File(outputFilePath));
+	}
+
+	/**
+	 * Converts the source file and writes the converted bytes to the given output
+	 * file, creating parent directories as needed. Project code passes its own File
+	 * here, so the sandbox checks the file that is written.
+	 *
+	 * @param source       the source document to convert
+	 * @param targetFormat the format to convert to
+	 * @param output       where to write the converted document
+	 * @return the written output file
+	 */
+	public File convertToFile(File source, String targetFormat, File output) {
+		if (output == null) {
+			throw new IllegalArgumentException("An output file is required to save the converted document");
+		}
+		byte[] converted = convert(source, targetFormat);
+		try {
+			FileUtils.writeByteArrayToFile(output, converted);
+		} catch (IOException e) {
+			classLogger.error("Failed to write converted file to " + output.getAbsolutePath(), e);
+			throw new IllegalArgumentException(
+					"Converted '" + source.getName() + "' but failed to save it to " + output.getAbsolutePath(), e);
+		}
+		return output;
 	}
 
 }

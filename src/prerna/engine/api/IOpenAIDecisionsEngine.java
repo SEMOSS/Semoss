@@ -37,7 +37,18 @@ import prerna.om.Insight;
 /** Native OpenAI Decisions exposed through the guarded model engine proxy. */
 public interface IOpenAIDecisionsEngine extends IModelEngine {
 
+	/**
+	 * Asks the model the questions about the input through the provider's Decisions
+	 * API and gives back its native answers, in question order, with the call's
+	 * token usage.
+	 *
+	 * @param input      text, or a nonempty list of native OpenAI input items
+	 * @param questions  the native predicate, choice and score question maps
+	 * @param insight    the insight of the call, whose user's usage limits apply
+	 * @param parameters native Decisions SDK options, or null
+	 * @return the provider's native response
+	 */
 	@EngineAccess(AccessPermissionEnum.READ_ONLY)
-	OpenAIDecisionsModelEngineResponse decisions(Object input, List<Map<String, Object>> questions,
-			Insight insight, Map<String, Object> parameters);
+	OpenAIDecisionsModelEngineResponse decisions(Object input, List<Map<String, Object>> questions, Insight insight,
+			Map<String, Object> parameters);
 }

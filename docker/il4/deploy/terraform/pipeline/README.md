@@ -33,10 +33,9 @@ the 25,600-character inline limit does not apply. Steps, in the workflow's order
 5. Clone Monolith at the commit pinned in the workflow file of the checkout (one source of truth).
 6. Run the `docker/il4` unit tests and the `sh -n` checks.
 7. Stage 1: build the Monolith/semosshome artifacts.
-8. `patch_vendor_jars.py patch ...` on the libraries archive.
-9. Stage 2: build the image (`--pull --no-cache`) with source, revision, Monolith commit and base-image labels.
-10. Offline checks with a read-only root, no capabilities, no network; the Bedrock checks; the in-image smoke test.
-11. Push, then record the digest.
+8. Stage 2: build the image (`--pull --no-cache`) with source, revision, Monolith commit and base-image labels.
+9. Offline checks with a read-only root, no capabilities, no network; the Bedrock checks; the in-image smoke test.
+10. Push, then record the digest.
 
 The offline `docker run` checks omit `--pids-limit`, `--memory` and `--cpus`. CodeBuild's nested Docker uses cgroup v2 in
 threaded mode and rejects them. Everything else about the restrictions is the same as in the workflow.
@@ -56,7 +55,7 @@ python3 -I -m unittest discover -s docker/il4/deploy/terraform/pipeline/tests -v
 ## Prerequisites
 
 - **Outbound internet through a NAT gateway.** The build, inside its VPC, must reach: `github.com` (source, Monolith,
-  the optional Trivy release), `repo1.maven.org` (Maven and the pinned jars for `patch_vendor_jars.py`), `registry1.dso.mil`
+  the optional Trivy release), `repo1.maven.org` (Maven), `registry1.dso.mil`
   (Iron Bank), the UBI, PyPI, PyTorch CPU and NLTK sources named in `docker/il4/README.md`, and AWS APIs (ECR, Secrets
   Manager, CloudWatch Logs). Interface endpoints can replace the AWS ones, but nothing replaces the third-party hosts. If
   github.com or the package sources are not reachable, mirror them and change `source_repo_url` / `monolith_repo_url`

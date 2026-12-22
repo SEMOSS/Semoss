@@ -32,10 +32,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -233,13 +231,12 @@ public final class BrainSync {
 		}
 		outcomes(job, ownerId, ownerType, touched, verdicts, startedAt);
 
-		// summaries and action items for the threads with new mail, on their own pool: the sync does not wait
+		// summaries for the threads with new mail, on their own pool: the sync does not wait
 		Set<String> summarize = new LinkedHashSet<>(touched);
 		summarize.removeIf(id -> AUTOMATED.equals(verdicts.get(id)) || "skipped".equals(verdicts.get(id)));
-		// not during setup: onboarding needs the model, and its Work step builds work items on purpose
+		// not during setup: onboarding needs the model
 		if (!setupDone(ownerId, ownerType)) summarize.clear();
 		WorkThreadInsights.queue(user, ownerId, ownerType, summarize);
-		WorkPipeline.queue(user, ownerId, ownerType, summarize);
 		job.count("summarizing", summarize.size());
 		// a new project or event in the mail no topic holds: looked for at most once a day, on its own job
 		try {
@@ -390,35 +387,16 @@ public final class BrainSync {
 		return run.threads;
 	}
 
-	/**
-	 * The last after-import step, since it is the one that must not run twice: the run takes its messages off the
-	 * pending list one at a time, so a sync and a webhook holding the same message cannot both act on it, then an
-	 * approval request among those it took starts the owner's expense review. A run cut off before this leaves its
-	 * messages pending; the next sync reads them again and runs every step once more, the others being safe to repeat.
-	 */
-	// shortcut: a server stopped between the take and the trigger loses that review; add a trigger outbox if it matters
+	/** A sync cut off before this commit leaves its after-import work for the next sync. */
 	static void finishFollowUps(String ownerId, String ownerType, BrainMailImport.Run run) {
-		Set<String> taken = take(ownerId, ownerType, run.owed);
-		List<String[]> requests = new ArrayList<>(run.inbound);
-		requests.removeIf(message -> !taken.contains(message[0]));
-		WorkExpenseRoutine.onNewMail(ownerId, ownerType, requests);
-	}
-
-	// clears SYNC_PENDING on each key still marked, in one commit; returns the keys this call cleared
-	static Set<String> take(String ownerId, String ownerType, Collection<String> keys) {
-		Set<String> taken = new HashSet<>();
-		if (keys.isEmpty()) {
-			return taken;
-		}
-		CollaborationDbUtils.batch(conn -> {
-			for (String key : keys) {
-				if (CollaborationDbUtils.update(conn, "UPDATE BRAIN_MESSAGE SET SYNC_PENDING = NULL WHERE OWNER_ID = ? "
-						+ "AND OWNER_TYPE = ? AND MESSAGE_KEY = ? AND SYNC_PENDING = ?", ownerId, ownerType, key, true) > 0) {
-					taken.add(key);
+		if (!run.owed.isEmpty()) {
+			CollaborationDbUtils.batch(conn -> {
+				for (String key : run.owed) {
+					CollaborationDbUtils.update(conn, "UPDATE BRAIN_MESSAGE SET SYNC_PENDING = NULL WHERE OWNER_ID = ? "
+							+ "AND OWNER_TYPE = ? AND MESSAGE_KEY = ? AND SYNC_PENDING = ?", ownerId, ownerType, key, true);
 				}
-			}
-		});
-		return taken;
+			});
+		}
 	}
 
 	// ---- schedule ----

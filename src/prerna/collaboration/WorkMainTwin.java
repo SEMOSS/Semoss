@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.collaboration;
 
+import java.sql.Timestamp;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -67,20 +68,23 @@ public final class WorkMainTwin {
 	 * The signed-in person's own Digital Twin. Nothing is written by reading it.
 	 *
 	 * @return {@code name}, what it is called now; and {@code image}, the picture they chose as a base64 PNG with no
-	 *         prefix, left out when they chose none
+	 *         prefix, left out when they chose none. Only a saved studio character includes {@code hasStudio} true
 	 */
 	public static Map<String, Object> get(User user) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		String[] saved = CollaborationDbUtils.queryOne(
-				"SELECT TWIN_NAME, TWIN_IMAGE FROM BRAIN_PERSONA WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
+				"SELECT TWIN_NAME, TWIN_IMAGE, TWIN_STUDIO_STATE FROM BRAIN_PERSONA WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
 				rs -> new String[] { CollaborationDbUtils.getString(rs, "TWIN_NAME"),
-						CollaborationDbUtils.getString(rs, "TWIN_IMAGE") },
+						CollaborationDbUtils.getString(rs, "TWIN_IMAGE"), rs.getString("TWIN_STUDIO_STATE") },
 				owner.getValue0(), owner.getValue1());
 		String name = named(user, owner, saved == null ? null : saved[0]);
 		Map<String, Object> twin = new LinkedHashMap<>();
 		twin.put("name", name == null ? UNNAMED : name);
 		if (saved != null && saved[1] != null && !saved[1].isBlank()) {
 			twin.put("image", saved[1]);
+		}
+		if (saved != null && saved[2] != null) {
+			twin.put("hasStudio", true);
 		}
 		return twin;
 	}
@@ -136,7 +140,7 @@ public final class WorkMainTwin {
 						label.isEmpty() || label.equals(defaultName(user, owner)) ? null : label);
 			}
 			if (image != null) {
-				WorkTwinPersona.write(ownerId, ownerType, "TWIN_IMAGE", picture);
+				writePicture(owner, picture, null, null);
 			}
 		}
 		return get(user);
@@ -148,7 +152,7 @@ public final class WorkMainTwin {
 	 * is left out.
 	 */
 	public static String promptBlock(User user) {
-		String identity = CollaborationPrompts.mainTwin(name(user));
+		String identity = CollaborationPrompts.mainTwin(name(user)) + "\n\n" + CollaborationPrompts.MAIN_TWIN_CHATS;
 		String thinking = WorkTwinPersona.forMainTwin(user);
 		return thinking == null ? identity : identity + "\n\n" + thinking;
 	}
@@ -187,21 +191,26 @@ public final class WorkMainTwin {
 		return name;
 	}
 
+	// A picture upload or reset replaces the whole character. Save the thumbnail and the studio in a single
+	// write, so a failed save can never leave a previous character's scenes under a new face.
+	static void writePicture(Pair<String, String> owner, String thumbnail, String studio, String state) {
+		String ownerId = owner.getValue0();
+		String ownerType = owner.getValue1();
+		synchronized (CollaborationDbUtils.ownerLock(WorkTwinPersona.LOCK, ownerId, ownerType)) {
+			Timestamp now = CollaborationDbUtils.now();
+			int count = CollaborationDbUtils.update(
+					"UPDATE BRAIN_PERSONA SET TWIN_IMAGE = ?, TWIN_STUDIO = ?, TWIN_STUDIO_STATE = ?, UPDATED_AT = ? "
+							+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ?", thumbnail, studio, state, now, ownerId, ownerType);
+			if (count == 0) {
+				CollaborationDbUtils.update("INSERT INTO BRAIN_PERSONA (OWNER_ID, OWNER_TYPE, TWIN_IMAGE, TWIN_STUDIO, "
+						+ "TWIN_STUDIO_STATE, CREATED_AT, UPDATED_AT) VALUES (?, ?, ?, ?, ?, ?, ?)", ownerId, ownerType,
+						thumbnail, studio, state, now, now);
+			}
+		}
+	}
+
 	// the picture that was sent, as the base64 of a PNG no larger than IMAGE_SIDE
-	private static String picture(String image) {
-		if (image.length() > MAX_IMAGE_CHARS) {
-			throw new IllegalArgumentException("That picture is too large. Choose a smaller one.");
-		}
-		byte[] png;
-		try {
-			png = WorkTwinAvatar.png(Base64.getDecoder().decode(image.trim()), IMAGE_SIDE);
-		} catch (IllegalArgumentException e) {
-			// not base64
-			png = null;
-		}
-		if (png == null) {
-			throw new IllegalArgumentException("That picture could not be read. Choose another one.");
-		}
-		return Base64.getEncoder().encodeToString(png);
+	static String picture(String image) {
+		return Base64.getEncoder().encodeToString(WorkTwinAvatar.reference(image.trim(), IMAGE_SIDE, MAX_IMAGE_CHARS));
 	}
 }

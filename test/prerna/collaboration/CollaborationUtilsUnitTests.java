@@ -35,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 
@@ -46,11 +47,16 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import com.google.gson.Gson;
+
+import prerna.auth.User;
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.message.AgentRunMessageContext;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.playground.PlaygroundUtils;
+import prerna.theme.AdminThemeUtils;
 
 class CollaborationUtilsUnitTests {
 
@@ -63,6 +69,61 @@ class CollaborationUtilsUnitTests {
 
 	private static Room collaboration(Map<String, Object> options) {
 		return room(CollaborationUtils.COLLABORATION_PROJECT_ID, options);
+	}
+
+	@Test
+	void theThemeCachesOnlyAppIdsAndResolvesVisibleMcpAppsForEachUserInOrder() {
+		String theme = """
+				{"collaboration":{"name":"DWork","digitalTwinMcpAppIds":[
+				  " travel ",null,12,true,{},["nested"],"","travel","__room__",
+				  "web-search","pixabay","reactor-help","hidden","billing"
+				]}}
+				""";
+		User owner = mock(User.class);
+		User other = mock(User.class);
+		List<String> ids = List.of("travel", "hidden", "billing");
+		CollaborationBrand.refresh();
+		try (var themes = mockStatic(AdminThemeUtils.class); var projects = mockStatic(SecurityProjectUtils.class)) {
+			themes.when(AdminThemeUtils::getActiveAdminTheme)
+					.thenReturn(Map.of("ADMIN_THEME__THEME_MAP", new Gson().toJson(theme)));
+			assertEquals(ids, CollaborationBrand.digitalTwinMcpAppIds());
+			assertEquals("DWork", CollaborationBrand.name());
+			assertFalse(CollaborationBrand.asInputs().containsKey("digitalTwinMcpAppIds"));
+			projects.when(() -> SecurityProjectUtils.getUserProjectList(owner, List.of("CODE", "BLOCKS"), ids, false,
+					Map.of("tag", List.of("MCP")), null, null, null, null))
+					.thenReturn(List.of(Map.of("project_id", "billing", "project_name", "Billing"),
+							Map.of("project_id", "travel", "project_name", "Trips", "project_display_name", "Travel desk")));
+			assertEquals(List.of(Map.of("id", "travel", "name", "Travel desk", "type", "PROJECT"),
+					Map.of("id", "billing", "name", "Billing", "type", "PROJECT")),
+					CollaborationUtils.mainTwinMcpApps(owner));
+			assertTrue(CollaborationUtils.mainTwinMcpApps(other).isEmpty());
+			assertTrue(CollaborationUtils.mainTwinMcpApps(null).isEmpty());
+			projects.when(() -> SecurityProjectUtils.getUserProjectList(owner, List.of("CODE", "BLOCKS"), ids, false,
+					Map.of("tag", List.of("MCP")), null, null, null, null))
+					.thenThrow(new IllegalStateException("Catalog unavailable"));
+			assertTrue(CollaborationUtils.mainTwinMcpApps(owner).isEmpty());
+		} finally {
+			CollaborationBrand.refresh();
+		}
+	}
+
+	@Test
+	void emptyOrMalformedDefaultsNeverQueryTheWholeCatalog() {
+		User user = mock(User.class);
+		try (var themes = mockStatic(AdminThemeUtils.class); var projects = mockStatic(SecurityProjectUtils.class)) {
+			for (String theme : List.of("{}", "broken", """
+					{"collaboration":{"digitalTwinMcpAppIds":"billing"}}
+					""", """
+					{"collaboration":{"digitalTwinMcpAppIds":[]}}
+					""")) {
+				themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", theme));
+				CollaborationBrand.refresh();
+				assertTrue(CollaborationUtils.mainTwinMcpApps(user).isEmpty());
+			}
+			projects.verifyNoInteractions();
+		} finally {
+			CollaborationBrand.refresh();
+		}
 	}
 
 	@Test

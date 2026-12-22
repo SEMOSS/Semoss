@@ -91,7 +91,7 @@ public final class CollaborationSkills {
 	/** Deletes one of the user's own skills; routines and the assistant drop it on their next run. */
 	public static void delete(User user, String skillId) {
 		if (!isMine(user, skillId)) {
-			throw new IllegalArgumentException("Pick one of your own Teamwork skills; " + skillId
+			throw new IllegalArgumentException("Pick one of your own " + CollaborationBrand.name() + " skills; " + skillId
 					+ " is not one of them");
 		}
 		if (CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.DELETE)
@@ -147,9 +147,11 @@ public final class CollaborationSkills {
 		}
 	}
 
+	static final int MAX_SKILLS = 10;
+
 	/** Keeps the ids the user owns and tagged, in order and without repeats; throws on any other. */
 	public static List<String> requireMine(User user, Collection<?> skillIds) {
-		return require(skillIds, skillId -> isMine(user, skillId), "Pick one of your own Teamwork skills; ");
+		return require(skillIds, skillId -> isMine(user, skillId), "Pick one of your own " + CollaborationBrand.name() + " skills; ");
 	}
 
 	/** Drops the ids the user no longer owns or untagged; used at run time, when nobody can be asked. */
@@ -178,8 +180,8 @@ public final class CollaborationSkills {
 				ids.add(skillId);
 			}
 		}
-		if (ids.size() > 10) {
-			throw new IllegalArgumentException("Use at most 10 skills");
+		if (ids.size() > MAX_SKILLS) {
+			throw new IllegalArgumentException("Use at most " + MAX_SKILLS + " skills");
 		}
 		return new ArrayList<>(ids);
 	}

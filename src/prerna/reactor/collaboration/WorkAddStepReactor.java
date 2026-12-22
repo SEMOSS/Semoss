@@ -30,22 +30,19 @@ package prerna.reactor.collaboration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import prerna.collaboration.WorkTaskUtils;
+import prerna.collaboration.WorkTodo;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkAddStep(text=["..."], taskId=["..."], topicId=["..."], threadId=["..."], due=["2026-11-07"], assigneeId=["..."]);
-public class WorkAddStepReactor extends AbstractWorkTaskReactor {
+// WorkAddStep(text=["..."], taskId=["..."], due=["2026-11-07"]);
+public class WorkAddStepReactor extends AbstractCollaborationReactor {
 	private static final String TEXT = "text";
 	private static final String TASK_ID = "taskId";
-	private static final String TOPIC_ID = "topicId";
-	private static final String THREAD_ID = "threadId";
 	private static final String DUE = "due";
-	private static final String ASSIGNEE_ID = "assigneeId";
 
 	public WorkAddStepReactor() {
-		this.keysToGet = new String[] { TEXT, TASK_ID, TOPIC_ID, THREAD_ID, DUE, ASSIGNEE_ID };
-		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { TEXT, TASK_ID, DUE };
+		this.keyRequired = new int[] { 1, 0, 0 };
 	}
 
 	@Override
@@ -53,25 +50,20 @@ public class WorkAddStepReactor extends AbstractWorkTaskReactor {
 		Map<String, Object> args = new LinkedHashMap<>();
 		args.put("text", getString(TEXT));
 		args.put("taskId", getString(TASK_ID));
-		args.put("topicId", getString(TOPIC_ID));
-		String thread = getString(THREAD_ID);
-		args.put("threadId", thread != null ? thread : chatThreadId());
-		args.put("due", getString(DUE));
-		args.put("assigneeId", getString(ASSIGNEE_ID));
-		return mapResult(WorkTaskUtils.addStep(getUser(), args, origin()));
+		if (this.store.getNoun(DUE) != null) {
+			args.put("due", getString(DUE));
+		}
+		return mapResult(WorkTodo.addStep(getUser(), args));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Adds a to-do to the owner's list when they ask (\"add X to my list\", \"remind me to Y by "
-						+ "Friday\"): under a work item when it serves one, otherwise loose under a topic. A step for "
-						+ "someone else (assigneeId) is something the owner is waiting on. In a thread's chat it is linked "
-						+ "to that thread")
-				.key(TEXT, "One short imperative line, e.g. Send Kira the revised budget")
-				.key(TASK_ID, "The work item it serves, from ListMyWork")
-				.key(TOPIC_ID, "The topic it belongs to when it has no work item")
-				.key(THREAD_ID, "The thread it came from; defaults to this chat's thread").key(DUE, "YYYY-MM-DD")
-				.key(ASSIGNEE_ID, "Person id when someone else has to do it; leave out for the owner");
+				"Adds a to-do to the owner's Microsoft To Do list when they ask (\"add X to my list\", \"remind me "
+						+ "to Y by Friday\"). With taskId it is a step (checklist item) under that work item; without "
+						+ "one it becomes a task of its own")
+				.key(TEXT, "One short imperative line, e.g. Send the revised budget")
+				.key(TASK_ID, "The work item it serves, from ListTasks")
+				.key(DUE, "YYYY-MM-DD; only used when it becomes a task of its own");
 	}
 }

@@ -29,8 +29,6 @@ package prerna.reactor.room.fs;
 
 import java.io.File;
 
-import org.javatuples.Pair;
-
 import prerna.auth.User;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.model.Room;
@@ -76,8 +74,18 @@ public abstract class AbstractRoomAssetsReactor extends AbstractReactor {
 	 *                                  or belongs to someone else
 	 */
 	protected String getRoomFolder(User user) {
-		String roomId = getRoomId();
-		if (!ownsActiveRoom(user, roomId)) {
+		return roomFolder(user, getRoomId());
+	}
+
+	/**
+	 * The folder of any room the signed in user owns and that is active, pulled
+	 * from cloud storage first when this session has not loaded it.
+	 *
+	 * @throws IllegalArgumentException if the room does not exist, is not active,
+	 *                                  or belongs to someone else
+	 */
+	public static String roomFolder(User user, String roomId) {
+		if (!ModelInferenceLogsUtils.userOwnsActiveRoom(user, roomId)) {
 			throw new IllegalArgumentException(
 					"Room " + roomId + " does not exist, is not active, or the user is not its owner");
 		}
@@ -95,22 +103,6 @@ public abstract class AbstractRoomAssetsReactor extends AbstractReactor {
 	 */
 	protected void pushRoom() {
 		ClusterUtil.pushRoomAsync(getRoomId());
-	}
-
-	/**
-	 * Whether any of the user's logins owns the room and the room is active.
-	 *
-	 * @param user   the signed in user
-	 * @param roomId the room id
-	 * @return true when one of the user's logins owns the active room
-	 */
-	private static boolean ownsActiveRoom(User user, String roomId) {
-		for (Pair<String, String> login : User.getUserIdAndType(user)) {
-			if (!ModelInferenceLogsUtils.getUserActiveRooms(roomId, login).isEmpty()) {
-				return true;
-			}
-		}
-		return false;
 	}
 
 	@Override

@@ -39,6 +39,7 @@ import java.util.Properties;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.AbstractFunctionEngine;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.engine.impl.function.mail.config.MailProperties;
@@ -95,8 +96,8 @@ public abstract class AbstractSendMailFunctionEngine extends AbstractFunctionEng
 	private SendMailPolicy sendPolicy;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 		this.sendPolicy = SendMailPolicy.from(smssProp);
 		setDefaultFunctionMetadata();
 	}
