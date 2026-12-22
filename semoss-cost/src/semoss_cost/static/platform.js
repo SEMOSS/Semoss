@@ -74,6 +74,7 @@ function clearPrivateWorkspace() {
   for (const id of ["snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
+  for (const name of ["aws", "databricks", "snowflake"]) byId(`${name}-more`).hidden = true;
   byId("settings-json").value = "";
   byId("trace").textContent = "";
   byId("identity").textContent = "";
@@ -83,7 +84,14 @@ function clearPrivateWorkspace() {
   accessControls();
 }
 
-async function loadAws(refresh = false) {
+// Every list of estimate lines is a page of the whole; a button reads the next page.
+const linePages = { aws: 0, databricks: 0, snowflake: 0 };
+function showPageNote(name, result) {
+  byId(`${name}-more`).hidden = !result.truncated;
+  linePages[name] = result.next_offset ?? 0;
+  return result.page_note ? [result.page_note] : [];
+}
+async function loadAws(refresh = false, offset = 0) {
   const info = await api("aws/status");
   const panel = byId("aws");
   if (!info.enabled) { panel.dataset.off = "true"; return; }
@@ -107,7 +115,7 @@ async function loadAws(refresh = false) {
     textContent: `${path.name}: ${reach[path.reachable]}${path.in_this_add_on ? "" : "; this add-on does not read it yet"}. ${path.detail}`,
   })));
   if (!refresh) return;
-  const result = await api("aws/estimates", "POST", windowValue());
+  const result = await api("aws/estimates", "POST", { ...windowValue(), offset });
   table("aws-totals", ["Service", "Known estimate USD", "Lines without a price"],
     Object.entries(result.totals).map(([service, item]) => [service, amount(item.known_usd), item.unpriced_lines]));
   table("aws-lines", ["Day", "Service", "Resource", "Quantity", "Unit price", "Estimate USD", "How it was calculated"],
@@ -115,7 +123,7 @@ async function loadAws(refresh = false) {
       line.resource_name ? `${line.resource_name} (${line.resource_id})` : line.resource_id,
       `${Number(line.quantity).toLocaleString(undefined, { maximumFractionDigits: 3 })} ${line.unit}`,
       amount(line.unit_usd), amount(line.amount_usd), line.note ? `${line.formula}. ${line.note}` : line.formula]));
-  byId("aws-notes").replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
+  byId("aws-notes").replaceChildren(...[...showPageNote("aws", result), ...result.notes].map(note => Object.assign(document.createElement("li"), { textContent: note })));
   await loadBedrock();
 }
 const count = value => value === null || value === undefined ? "Unknown"
@@ -215,7 +223,7 @@ byId("aws-sync").addEventListener("click", () => act(async () => {
     result.unpriced_lines} without a price.${result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
 }));
 
-async function loadDatabricks(refresh = false) {
+async function loadDatabricks(refresh = false, offset = 0) {
   const info = await api("databricks/status");
   const panel = byId("databricks");
   if (!info.enabled) { panel.dataset.off = "true"; return; }
@@ -227,7 +235,7 @@ async function loadDatabricks(refresh = false) {
     info.workspace_filter.length ? `; only workspaces ${info.workspace_filter.join(", ")}` : ""}. ${
     info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet."}`;
   if (!refresh) return;
-  const result = await api("databricks/estimates", "POST", windowValue());
+  const result = await api("databricks/estimates", "POST", { ...windowValue(), offset });
   table("databricks-totals", ["Product", "DBUs", "Known estimate USD", "Lines without a price"],
     Object.entries(result.totals).map(([product, item]) =>
       [product, Number(item.dbus).toLocaleString(undefined, { maximumFractionDigits: 3 }), amount(item.known_usd), item.unpriced_lines]));
@@ -235,7 +243,7 @@ async function loadDatabricks(refresh = false) {
     result.lines.map(line => [line.day, line.product, line.workspace_id, line.warehouse_id || line.endpoint_name || "",
       line.sku_name, `${Number(line.quantity).toLocaleString(undefined, { maximumFractionDigits: 3 })} ${line.unit}`,
       amount(line.amount_usd), line.note ? `${line.formula}. ${line.note}` : line.formula]));
-  byId("databricks-notes").replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
+  byId("databricks-notes").replaceChildren(...[...showPageNote("databricks", result), ...result.notes].map(note => Object.assign(document.createElement("li"), { textContent: note })));
 }
 byId("databricks-sync").addEventListener("click", () => act(async () => {
   const result = await api("databricks/sync", "POST", {
@@ -264,7 +272,7 @@ byId("databricks-match").addEventListener("click", () => act(async () => {
     Object.assign(document.createElement("li"), { textContent: note })));
 }));
 
-async function loadSnowflake(refresh = false) {
+async function loadSnowflake(refresh = false, offset = 0) {
   const info = await api("snowflake/status");
   const panel = byId("snowflake");
   if (!info.enabled) { panel.dataset.off = "true"; return; }
@@ -276,7 +284,7 @@ async function loadSnowflake(refresh = false) {
     info.credit_price_set ? "A price per credit is set." : "No price per credit is set, so dollars are unavailable."} ${
     info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet."}`;
   if (!refresh) return;
-  const result = await api("snowflake/estimates", "POST", windowValue());
+  const result = await api("snowflake/estimates", "POST", { ...windowValue(), offset });
   table("snowflake-totals", ["Warehouse", "Credits", "Known estimate USD", "Hours metered"],
     Object.entries(result.totals).map(([name, item]) =>
       [name, Number(item.credits).toLocaleString(undefined, { maximumFractionDigits: 4 }),
@@ -284,7 +292,7 @@ async function loadSnowflake(refresh = false) {
   table("snowflake-lines", ["Day", "Warehouse", "Compute credits", "Cloud services credits", "Estimate USD", "How it was calculated"],
     result.lines.map(line => [line.day, line.warehouse, line.credits_compute, line.credits_cloud_services,
       line.amount_usd === null ? "Unavailable" : amount(line.amount_usd), line.note ? `${line.formula}. ${line.note}` : line.formula]));
-  byId("snowflake-notes").replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
+  byId("snowflake-notes").replaceChildren(...[...showPageNote("snowflake", result), ...result.notes].map(note => Object.assign(document.createElement("li"), { textContent: note })));
 }
 byId("snowflake-sync").addEventListener("click", () => act(async () => {
   const result = await api("snowflake/sync", "POST", {
@@ -749,3 +757,6 @@ accessControls();
 act(async () => {
   await enter(await api("session"));
 });
+
+for (const [name, load] of [["aws", loadAws], ["databricks", loadDatabricks], ["snowflake", loadSnowflake]])
+  byId(`${name}-more`).addEventListener("click", () => act(() => load(true, linePages[name])));

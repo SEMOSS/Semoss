@@ -115,7 +115,14 @@ def test_sync_estimate_and_allocate_aws_usage_across_users(tmp_path: Path) -> No
         assert status["prices"]["entries"] == 1 and status["last_sync_at"] is None
         synced = client.post("/platform/aws/sync", json={"window": WINDOW}, headers=admin)
         assert synced.status_code == 200, synced.text
-        assert synced.json() == {"lines": 1, "priced_lines": 1, "unpriced_lines": 0, "notes": []}
+        assert synced.json() == {
+            "lines": 1,
+            "priced_lines": 1,
+            "unpriced_lines": 0,
+            "complete": True,
+            "not_reached": [],
+            "notes": [],
+        }
         estimate = client.post("/platform/aws/estimates", json=WINDOW, headers=admin).json()
         assert estimate["totals"] == {"ec2": {"known_usd": "6.000000", "unpriced_lines": 0}}
         assert estimate["days_with_estimates"] == 1 and estimate["days_in_window"] == 1
@@ -257,3 +264,62 @@ def test_unreachable_price_api_keeps_the_stored_catalog(tmp_path: Path) -> None:
         synced = client.post("/platform/aws/sync", json={"window": WINDOW}, headers=admin).json()
         assert synced["notes"] == ["Price List API unavailable: RuntimeError"]
         assert synced["priced_lines"] == 1
+
+
+def many_instances(count: int) -> FakeSession:
+    instances = [{"InstanceId": f"i-{n:04d}", "InstanceType": "m5.large"} for n in range(count)]
+    return FakeSession(
+        ec2=FakeClient(
+            describe_instances=[{"Reservations": [{"Instances": instances}]}], describe_volumes=[]
+        ),
+        cloudwatch=FakeClient(
+            get_metric_statistics=lambda **request: {"Datapoints": hourly(utc(2026, 12, 1), 24)}
+        ),
+    )
+
+
+def test_a_long_list_of_lines_says_it_was_cut_and_the_next_page_can_be_read(
+    tmp_path: Path,
+) -> None:
+    app = app_with(tmp_path, aws=enabled(tmp_path), session=many_instances(620))
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        assert (
+            client.post("/platform/aws/sync", json={"window": WINDOW}, headers=admin).json()[
+                "lines"
+            ]
+            == 620
+        )
+        first = client.post("/platform/aws/estimates", json=WINDOW, headers=admin).json()
+        assert (first["total_lines"], first["returned_lines"], first["offset"]) == (620, 500, 0)
+        assert first["truncated"] is True and first["next_offset"] == 500
+        assert "lines 1-500 of 620" in first["page_note"]
+        assert first["totals"]["ec2"]["known_usd"] == "3720.000000"  # all 620, not the first 500
+        second = client.post(
+            "/platform/aws/estimates", json={**WINDOW, "offset": 500}, headers=admin
+        ).json()
+        assert (second["returned_lines"], second["truncated"], second["next_offset"]) == (
+            120,
+            False,
+            None,
+        )
+        assert "lines 501-620 of 620" in second["page_note"]
+        assert {line["resource_id"] for line in first["lines"] + second["lines"]} == {
+            f"i-{n:04d}" for n in range(620)
+        }
+        assert (
+            client.post(
+                "/platform/aws/estimates", json={**WINDOW, "offset": -1}, headers=admin
+            ).status_code
+            == 422
+        )
+
+
+def test_a_short_list_of_lines_is_not_marked_cut(tmp_path: Path) -> None:
+    app = app_with(tmp_path, aws=enabled(tmp_path), session=aws_session())
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        client.post("/platform/aws/sync", json={"window": WINDOW}, headers=admin)
+        reply = client.post("/platform/aws/estimates", json=WINDOW, headers=admin).json()
+        assert (reply["truncated"], reply["next_offset"], reply["page_note"]) == (False, None, None)
+        assert (reply["total_lines"], reply["returned_lines"]) == (1, 1)

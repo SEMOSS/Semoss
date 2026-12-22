@@ -197,9 +197,12 @@ class OperationsLedger(Ledger):
         """Replace the stored lines for the window's days with a fresh estimate."""
         sync_id = stable_id(window.model_dump_json(), datetime.now(UTC).isoformat(), uuid4().hex)
         with self._db() as db:
+            # a service the sync ran out of time for keeps its earlier lines
+            kept = collection.kept_services
             db.execute(
-                "DELETE FROM aws_lines WHERE day >= ? AND day < ?",
-                (window.start.isoformat(), window.end.isoformat()),
+                "DELETE FROM aws_lines WHERE day >= ? AND day < ?"
+                + (f" AND service NOT IN ({','.join('?' * len(kept))})" if kept else ""),
+                (window.start.isoformat(), window.end.isoformat(), *kept),
             )
             db.executemany(
                 "INSERT OR REPLACE INTO aws_lines VALUES (?,?,?,?,?,?)",
@@ -212,7 +215,11 @@ class OperationsLedger(Ledger):
                     datetime.now(UTC).isoformat(),
                     window.model_dump_json(),
                     json.dumps(
-                        {"lines": len(collection.lines), "notes": cap_notes(collection.notes)}
+                        {
+                            "lines": len(collection.lines),
+                            "complete": collection.complete,
+                            "notes": cap_notes(collection.notes),
+                        }
                     ),
                 ),
             )
