@@ -55,6 +55,7 @@ import com.google.gson.reflect.TypeToken;
 import prerna.auth.User;
 import prerna.collaboration.CollaborationAgentTools;
 import prerna.collaboration.CollaborationRunMode;
+import prerna.collaboration.CollaborationUtils;
 import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.model.IRoomWriteGuard;
@@ -765,6 +766,13 @@ final class HarnessToolExecutor {
 				&& CollaborationAgentTools.routineOnly(tc.rawToolName)) {
 			return new ToolExecOutcome(tc.rawToolName + " is only for scheduled routines. Write the email with "
 					+ "ComposeEmail instead. Nothing was run.", false);
+		}
+		// another chat's history and files: the root run of the owner's main assistant chat only
+		if (CollaborationAgentTools.isChatHistoryTool(tc.rawToolName) && CollaborationAgentTools.appliesTo(ctx.getRoom())
+				&& (ctx.getSpawnDepth() != AgentRunContext.ROOT_SPAWN_DEPTH || !CollaborationUtils
+						.isMainTwinChat(ctx.getRoom(), ctx.getAgentConfig().getWorkspaceId()))) {
+			return new ToolExecOutcome(tc.rawToolName + " is only available in the owner's main assistant chat. "
+					+ "Nothing was run. Do not retry it.", false);
 		}
 		// SearchTools and LoadTools find and load the room's deferred tools, whose
 		// schemas the model gets on its next call

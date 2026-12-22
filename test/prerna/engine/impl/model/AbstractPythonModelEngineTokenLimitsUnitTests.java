@@ -28,6 +28,8 @@
 package prerna.engine.impl.model;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 import java.util.HashMap;
@@ -36,10 +38,14 @@ import java.util.Properties;
 
 import org.apache.commons.text.StringSubstitutor;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import prerna.auth.utils.SecurityModelMetadataUtils;
+import prerna.ds.py.PyTranslator;
 import prerna.engine.api.ModelTypeEnum;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.om.Insight;
 import prerna.util.Constants;
 import prerna.util.Settings;
 
@@ -73,10 +79,86 @@ class AbstractPythonModelEngineTokenLimitsUnitTests {
 		}
 	}
 
+	@Test
+	void aBedrockAskCarriesTheEnginesContextWindowBesideItsMaximum() {
+		TestBedrockEngine engine = new TestBedrockEngine(500_000, 500_000L);
+
+		String command = ask(engine, engine.python(), Map.of("message_json", "[]"));
+
+		assertTrue(command.contains("_semoss_context_window=500000"), command);
+		assertTrue(command.contains("max_tokens=500000"), command);
+	}
+
+	@Test
+	void aCallersOwnContextWindowIsDropped() {
+		TestBedrockEngine engine = new TestBedrockEngine(500_000, null);
+		Map<String, Object> parameters = Map.of("message_json", "[]", "_semoss_context_window", 1);
+
+		String command = ask(engine, engine.python(), parameters);
+
+		assertTrue(command.contains("_semoss_context_window=500000"), command);
+		assertEquals(1, parameters.get("_semoss_context_window"));
+	}
+
+	@Test
+	void noContextWindowIsSentWhenItIsNotKnown() {
+		TestBedrockEngine engine = new TestBedrockEngine(0, null);
+
+		assertFalse(
+				ask(engine, engine.python(), Map.of("_semoss_context_window", 1)).contains("_semoss_context_window"));
+	}
+
+	@Test
+	void otherEnginesDoNotSendTheirContextWindow() {
+		TestPythonModelEngine engine = new TestPythonModelEngine();
+		engine.contextWindow = 500_000;
+		engine.varName = "test_model";
+		engine.pyTranslator = mock(PyTranslator.class);
+
+		assertFalse(ask(engine, engine.pyTranslator, Map.of("_semoss_context_window", 1))
+				.contains("_semoss_context_window"));
+	}
+
+	/** The Python command an ask with these parameters runs. */
+	private static String ask(AbstractPythonModelEngine engine, PyTranslator python, Map<String, Object> parameters) {
+		Insight insight = mock(Insight.class);
+		when(python.runDirectPyNoCancelTrace(eq(insight), anyString()))
+				.thenReturn(Map.of("response", "ok", "prompt_tokens", 0, "response_tokens", 0));
+		try (MockedStatic<ModelInferenceLogsUtils> logs = mockStatic(ModelInferenceLogsUtils.class)) {
+			engine.askCall(null, insight, "room-test", parameters);
+		}
+		ArgumentCaptor<String> command = ArgumentCaptor.forClass(String.class);
+		verify(python).runDirectPyNoCancelTrace(eq(insight), command.capture());
+		return command.getValue();
+	}
+
+	private static class TestBedrockEngine extends BedrockEngine {
+		TestBedrockEngine(int contextWindow, Long maxTokens) {
+			this.contextWindow = contextWindow;
+			this.maxTokens = maxTokens;
+			this.varName = "test_model";
+			this.pyTranslator = mock(PyTranslator.class);
+		}
+
+		PyTranslator python() {
+			return this.pyTranslator;
+		}
+
+		@Override
+		protected void checkSocketStatus() {
+			// no Python process runs in these tests
+		}
+	}
+
 	private static class TestPythonModelEngine extends AbstractPythonModelEngine {
 		String initScript() {
 			return new StringSubstitutor(vars)
 					.replace("build_model(context_window=${CONTEXT_WINDOW}, max_tokens=${MAX_TOKENS})");
+		}
+
+		@Override
+		protected void checkSocketStatus() {
+			// no Python process runs in these tests
 		}
 
 		@Override

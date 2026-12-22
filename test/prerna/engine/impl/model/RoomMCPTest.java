@@ -50,8 +50,10 @@ import org.mockito.MockedStatic;
 
 import com.google.gson.Gson;
 
+import prerna.auth.User;
 import prerna.collaboration.CollaborationUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.subagent.AgentSubAgentRegistry;
@@ -106,6 +108,55 @@ class RoomMCPTest {
 			room.getOptionsMap().put("workspace", Map.of("workspace_id", "shared-twin"));
 			assertEquals(ordinary, toolNames(room));
 			room.getOptionsMap().put("workspace", "other-agent");
+			assertEquals(ordinary, toolNames(room));
+		}
+	}
+
+	@Test
+	void onlyTheMainTwinLoadsThemeAppToolsWithoutSavingThemOnTheRoom() {
+		Room room = new Room();
+		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
+		Insight insight = mock(Insight.class);
+		User owner = mock(User.class);
+		when(insight.getUser()).thenReturn(owner);
+		room.setInsight(insight);
+		IProject images = mock(IProject.class);
+		IProject app = mock(IProject.class);
+		when(images.getMCPTools()).thenAnswer(call -> new JSONObject("""
+				{"tools":[{"name":"image_search"}]}
+				"""));
+		when(app.getMCPTools()).thenAnswer(call -> new JSONObject("""
+				{"tools":[{"name":"find_invoice"}]}
+				"""));
+		try (var utility = mockStatic(Utility.class); var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var collaboration = mockStatic(CollaborationUtils.class, CALLS_REAL_METHODS)) {
+			utility.when(() -> Utility.getEngine(Constants.MCP_PIXABAY)).thenReturn(images);
+			utility.when(() -> Utility.getEngine("billing-app")).thenReturn(app);
+			collaboration.when(() -> CollaborationUtils.mainTwinMcpApps(owner))
+					.thenReturn(List.of(Map.of("id", "billing-app", "name", "Billing", "type", "PROJECT")));
+
+			List<String> ordinary = List.of("image_search");
+			List<String> withApp = List.of("image_search", "find_invoice");
+			assertEquals(withApp, toolNames(room));
+			assertTrue(room.getOptionsMap().isEmpty());
+			room.getOptionsMap().put("workspace", Map.of("workspace_id", Constants.AGENT_COLLABORATION));
+			room.getOptionsMap().put("mcp", List.of(Map.of("id", "billing-app")));
+			assertEquals(List.of("find_invoice", "image_search"), toolNames(room));
+			room.getOptionsMap().remove("mcp");
+
+			room.getOptionsMap().put(CollaborationUtils.ROOM_OPTION_ROUTINE, true);
+			assertEquals(ordinary, toolNames(room));
+			room.getOptionsMap().put(CollaborationUtils.ROOM_OPTION_ROUTINE_HANDED_OVER, true);
+			assertEquals(withApp, toolNames(room));
+			room.getOptionsMap().put(AgentSubAgentRegistry.ROOM_OPTION_PARENT_ROOM_ID, "parent");
+			assertEquals(ordinary, toolNames(room));
+			room.getOptionsMap().clear();
+			room.getOptionsMap().put("workspace", Map.of("workspace_id", "shared-twin"));
+			assertEquals(ordinary, toolNames(room));
+
+			// Removing the app from the theme takes effect in the same chat.
+			room.getOptionsMap().clear();
+			collaboration.when(() -> CollaborationUtils.mainTwinMcpApps(owner)).thenReturn(List.of());
 			assertEquals(ordinary, toolNames(room));
 		}
 	}

@@ -40,6 +40,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -62,6 +64,7 @@ import prerna.engine.impl.model.message.MessageInputMedia;
 import prerna.engine.impl.model.message.MessagePart;
 import prerna.engine.impl.model.message.MessageUtils;
 import prerna.engine.impl.model.message.ResponseMessage;
+import prerna.engine.impl.model.responses.AbstractModelEngineResponse;
 import prerna.engine.impl.model.responses.AskErrorModelEngineResponse;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
@@ -658,21 +661,11 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 				// a failed call is billed what the provider reported, which is usually
 				// nothing
 				usageTicket.bill(ModelUsageReport.of(errorDetails, 0));
-				// The full error is logged under a reference id; the user's message names
-				// only the status code, what it means and the reference
-				String reference = GUID.v7().toUUID().toString();
-				classLogger.error(
-						"Model error {}: an error occurred in the {} client with status code {} for model {}. ERROR: {} TRACEBACK: {}",
-						reference, errorDetails.getClient(), errorDetails.getCode(), errorDetails.getModel(),
-						errorDetails.getStringResponse(), errorDetails.getTraceback());
-
 				// The error response gets a message id and the room's id, and goes up
 				// inside the exception
 				askModelResponse.setMessageId(GUID.v7().toUUID().toString());
 				askModelResponse.setRoomId(room.getId());
-
-				throw new SemossModelEngineException(askModelResponse, SemossModelEngineException
-						.providerErrorMessage(errorDetails.getCode(), errorDetails.getReason(), reference));
+				throw providerError(errorDetails);
 			}
 
 			// The reply gets its own message id, which the inference log records as
@@ -973,21 +966,42 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	@Override
 	public EmbeddingsModelEngineResponse embeddings(List<String> stringsToEmbed, Insight insight,
 			Map<String, Object> parameters) {
+		return runCallWithoutOutput("embeddings", stringsToEmbed,
+				() -> ModelUsageRequest.estimateTokens(stringsToEmbed), insight, parameters,
+				callParameters -> embeddingsCall(stringsToEmbed, insight, callParameters));
+	}
+
+	/**
+	 * Runs a call that reads its input and writes no text, such as embeddings or a
+	 * rerank: admits it under the caller's usage limits, makes it, bills it per
+	 * input token and writes it to the inference logs.
+	 *
+	 * @param method     the name of the call in the inference logs
+	 * @param input      what the model reads, for the inference logs
+	 * @param estimate   works out the input's tokens, which happens only when a
+	 *                   token or cost rule applies
+	 * @param insight    the insight the call is made from
+	 * @param parameters the caller's parameters, or null
+	 * @param call       makes the call with the parameters to send
+	 * @return the model's response, with its usage on it
+	 */
+	protected <R extends AbstractModelEngineResponse<?>> R runCallWithoutOutput(String method, List<String> input,
+			LongSupplier estimate, Insight insight, Map<String, Object> parameters,
+			Function<Map<String, Object>, R> call) {
 		// the caller's parameters are left as they are, since they are often reused
 		Map<String, Object> callParameters = parameters == null ? null : new HashMap<>(parameters);
 		Object passedOnCeiling = ModelUsageRestrictionUtility.takeUsageCeiling(callParameters);
-		// the input is estimated only when a token or cost rule applies
 		ModelUsageTicket usageTicket = orNoLimits(ModelUsageRestrictionUtility.admit(insight.getUser(), this,
-				usageRequestFor(ModelUsageRequest.embeddings(() -> ModelUsageRequest.estimateTokens(stringsToEmbed)))));
+				usageRequestFor(ModelUsageRequest.embeddings(estimate))));
 		if (acceptsUsageCeiling()) {
 			callParameters = ModelUsageRestrictionUtility.withUsageCeiling(callParameters, usageTicket,
 					passedOnCeiling);
 		}
 
 		ZonedDateTime inputTime = ZonedDateTime.now();
-		EmbeddingsModelEngineResponse embeddingsResponse;
+		R response;
 		try {
-			embeddingsResponse = embeddingsCall(stringsToEmbed, insight, callParameters);
+			response = call.apply(callParameters);
 		} catch (ModelUsageLimitException e) {
 			// the call never reached the provider: give back the reservation, and
 			// turn a client's does-not-fit refusal into one that names the limit
@@ -998,8 +1012,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 			throw e;
 		}
 		ZonedDateTime outputTime = ZonedDateTime.now();
-		Long costMicros = ModelUsageRestrictionUtility.billEmbeddings(usageTicket, embeddingsResponse, inputTime,
-				outputTime);
+		Long costMicros = ModelUsageRestrictionUtility.billEmbeddings(usageTicket, response, inputTime, outputTime);
 
 		// @formatter:off
 		if (inferenceLogsEnbaled) {
@@ -1007,7 +1020,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 			Thread inferenceRecorder = new Thread(new ModelEngineInferenceLogsWorker (
 					/*messageId*/messageId,
 					/*transactionId*/messageId,
-					/*messageMethod*/inferenceLogMessageMethod("embeddings"),
+					/*messageMethod*/inferenceLogMessageMethod(method),
 					/*engine*/this,
 					/*insightId*/insight.getInsightId(),
 					/*projectContextId*/insight.getContextProjectId(),
@@ -1017,18 +1030,18 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 					/*roomId*/ThreadStore.getInsightId(),
 					/*context*/null,
 					/*prompt*/null,
-					/*fullPrompt*/stringsToEmbed,
-					/*promptTokens*/embeddingsResponse.getNumberOfTokensInPrompt(),
+					/*fullPrompt*/input,
+					/*promptTokens*/response.getNumberOfTokensInPrompt(),
 					/*inputTime*/inputTime,
 					/*response*/"",
-					/*responseTokens*/embeddingsResponse.getNumberOfTokensInResponse(),
+					/*responseTokens*/response.getNumberOfTokensInResponse(),
 					/*outputTime*/outputTime
 					).withBilling(usageTicket.billedTo(), costMicros));
 			inferenceRecorder.start();
 		}
 		// @formatter:on
 
-		return embeddingsResponse;
+		return response;
 	}
 
 	/**
@@ -1086,6 +1099,59 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	protected static ModelUsageTicket orNoLimits(ModelUsageTicket ticket) {
 		// So a caller can release or bill the ticket without a null check
 		return ticket == null ? ModelUsageTicket.none() : ticket;
+	}
+
+	/**
+	 * The exception for an error the model's client returned in place of a reply,
+	 * in a call of any kind. Its message is the one a user sees
+	 * ({@link #providerErrorMessage(AskErrorModelEngineResponse)}), and it carries
+	 * the error response.
+	 *
+	 * @param errorDetails the client's error response
+	 * @return the exception to throw
+	 */
+	protected static SemossModelEngineException providerError(AskErrorModelEngineResponse errorDetails) {
+		return new SemossModelEngineException(errorDetails, providerErrorMessage(errorDetails));
+	}
+
+	/**
+	 * Logs an error the model's client returned under a new reference id, and gives
+	 * the message a user sees for it: the status code, what it means and the
+	 * reference ({@link SemossModelEngineException#providerErrorMessage}). The
+	 * provider's own text stays in the log, because it can name accounts, users,
+	 * resources and the policies that refused the call.
+	 *
+	 * @param errorDetails the client's error response
+	 * @return the message for the user
+	 */
+	protected static String providerErrorMessage(AskErrorModelEngineResponse errorDetails) {
+		String reference = GUID.v7().toUUID().toString();
+		classLogger.error(
+				"Model error {}: an error occurred in the {} client with status code {} for model {}. ERROR: {} TRACEBACK: {}",
+				reference, errorDetails.getClient(), errorDetails.getCode(), errorDetails.getModel(),
+				errorDetails.getStringResponse(), errorDetails.getTraceback());
+		return SemossModelEngineException.providerErrorMessage(errorDetails.getCode(), errorDetails.getReason(),
+				reference);
+	}
+
+	/**
+	 * Throws when a Python client returned an error response in place of the result
+	 * of a call: a refusal of a call that does not fit in what is left of the usage
+	 * limit, or an error the provider returned, which the user sees as
+	 * {@link #providerError(AskErrorModelEngineResponse)} gives it.
+	 *
+	 * @param output what the client returned
+	 * @throws ModelUsageLimitException   when the call does not fit
+	 * @throws SemossModelEngineException when the provider failed the call
+	 */
+	protected static void requireResult(Object output) {
+		if (ModelUsageTicket.callDoesNotFit(output)) {
+			throw ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output));
+		}
+		AskErrorModelEngineResponse error = AskErrorModelEngineResponse.fromOutput(output);
+		if (error != null) {
+			throw providerError(error);
+		}
 	}
 
 	/**

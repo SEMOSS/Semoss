@@ -66,6 +66,8 @@ public final class BrainThreadClassifier {
 	private static final Logger classLogger = LogManager.getLogger(BrainThreadClassifier.class);
 
 	// threads classified at once; RDF_Map COLLAB_CLASSIFY_PARALLEL raises it for a model that keeps up
+	// first words of an ask's reason when its sender looks like someone imitating a known org
+	static final String SENDER_WARNING = "Check the sender: ";
 	private static final int PARALLEL = 8;
 	private static final int MAX_PARALLEL = 32;
 	// what one model call reads by default: the newest message and up to nine before it, 12,000 characters in
@@ -203,8 +205,6 @@ public final class BrainThreadClassifier {
 					for (String key : new String[] { "classifier", "threads", "topics", "errors" }) {
 						job.count(key, summary.get(key));
 					}
-					// the backlog's work items, now that its threads have topics
-					WorkPipeline.firstBuild(user);
 				});
 	}
 
@@ -579,7 +579,7 @@ public final class BrainThreadClassifier {
 		String fromDomain = BrainMailImport.domain((String) newest.get("fromAddress"));
 		String imitated = BrainOrgDomains.lookalike(fromDomain, ctx.knownOrgs());
 		if (imitated != null) {
-			reasons.add(0, WorkTaskUtils.SENDER_WARNING + BrainOrgDomains.org(fromDomain) + " is not " + imitated);
+			reasons.add(0, SENDER_WARNING + BrainOrgDomains.org(fromDomain) + " is not " + imitated);
 			urgency = Math.min(urgency, 1);
 		}
 		long age = ageDays((String) newest.get("at"));

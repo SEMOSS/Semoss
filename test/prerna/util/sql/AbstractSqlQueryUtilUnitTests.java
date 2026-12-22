@@ -46,6 +46,7 @@ import java.sql.Types;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
@@ -68,6 +69,8 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.query.interpreters.sql.ParameterizedSqlInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
+import prerna.security.SecretRedactor;
+import prerna.util.Constants;
 import prerna.util.gson.GsonUtility;
 
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -138,23 +141,59 @@ class AbstractSqlQueryUtilUnitTests {
 	}
 
 	@Test
-	void aFailedConnectionsCredentialsStayOutOfTheLog() throws Exception {
+	void aFailedConnectionsPasswordStaysOutOfTheLog() throws Exception {
 		String secret = "wJalrXUtnFEMI";
-		String url = "jdbc:failing://AwsRegion=us-east-1;User=AKIA'EXAMPLE;Password=" + secret + ";Schema=default";
+		String url = "jdbc:failing://AwsRegion=us-east-1;User=bob;Password=" + secret;
 		var failure = new SQLException("cannot connect to " + url, new IOException(secret + " was refused"));
-		Driver driver = Mockito.mock(Driver.class);
-		Mockito.when(driver.connect(Mockito.eq(url), Mockito.any())).thenThrow(failure);
+		Properties settings = new Properties();
+		settings.setProperty("PASSWORD", secret);
+		SecretRedactor.recordSecrets("failing-database", settings);
 
 		String log;
-		// the other methods stay real, so a driver that loads meanwhile is registered
-		try (var drivers = Mockito.mockStatic(DriverManager.class,
-				call -> call.getMethod().getName().equals("getDriver") ? driver : call.callRealMethod())) {
-			log = logOfFailedConnection(RdbmsTypeEnum.H2_DB, url, "AKIA'EXAMPLE", secret);
+		try {
+			log = logOfFailedConnection(url, secret, failure);
+		} finally {
+			SecretRedactor.forgetSecrets("failing-database");
 		}
 
-		Assertions.assertTrue(log.contains("cannot connect to ") && log.contains(" was refused"), log);
+		Assertions.assertTrue(log.contains("cannot connect to jdbc:failing://AwsRegion=us-east-1;User=bob;Password="
+				+ Constants.SENSITIVE_INFO_MASK), log);
+		Assertions.assertTrue(log.contains(Constants.SENSITIVE_INFO_MASK + " was refused"), log);
 		Assertions.assertFalse(log.contains(secret), log);
-		Assertions.assertFalse(log.contains("AKIA"), log);
+	}
+
+	@Test
+	void thePasswordInTheUrlOfAConnectionThatIsNotAnEngineStaysOutOfTheLog() throws Exception {
+		for (String url : List.of("jdbc:failing://db;user=bob;password=wJalrXUtnFEMI",
+				"jdbc:failing://bob:wJalrXUtnFEMI@db/sales")) {
+			String log = logOfFailedConnection(url, null, new SQLException("cannot connect to " + url));
+
+			Assertions.assertTrue(log.contains("cannot connect to jdbc:failing://"), log);
+			Assertions.assertFalse(log.contains("wJalrXUtnFEMI"), log);
+		}
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "jdbc:failing://bob:wJalrXUtnFEMI@db/sales, Incorrect port value : wJalrXUtnFEMI@db",
+			"jdbc:failing://bob:tiger@db/sales, The host tiger@db is unknown",
+			"jdbc:failing://bob:p@ss/w0rd@db/sales, The host p@ss/w0rd@db is unknown",
+			"jdbc:failing://bob:p@ss/w0rd@db/sales, The port p@ss is not a number",
+			"jdbc:failing://bob:12345@db/sales, The host 12345@db is unknown" })
+	void aPasswordThatTheDriverReadsAsTheAddressStaysOutOfTheLog(String url, String message) throws Exception {
+		String log = logOfFailedConnection(url, null, new SQLException(message, new IOException(message)));
+
+		for (String secret : List.of("wJalrXUtnFEMI", "tiger", "p@ss", "w0rd", "12345")) {
+			Assertions.assertFalse(log.contains(secret), log);
+		}
+		Assertions.assertTrue(log.contains(Constants.SENSITIVE_INFO_MASK), log);
+	}
+
+	@Test
+	void anAtSignAfterTheAddressOfAUrlLeavesTheErrorReadable() throws Exception {
+		String log = logOfFailedConnection("jdbc:failing://db:5432/sales?user=bob@example.com", null,
+				new SQLException("Connection to db:5432 refused for bob@example.com"));
+
+		Assertions.assertTrue(log.contains("Connection to db:5432 refused for bob@example.com"), log);
 	}
 
 	@ParameterizedTest
@@ -164,7 +203,7 @@ class AbstractSqlQueryUtilUnitTests {
 		String log = logOfFailedConnection(type, url, "user", "a-password");
 
 		Assertions.assertTrue(log.contains(reason), log);
-		Assertions.assertFalse(log.contains(url) || log.contains("[REDACTED]"), log);
+		Assertions.assertFalse(log.contains(url) || log.contains(Constants.SENSITIVE_INFO_MASK), log);
 	}
 
 	@Test
@@ -176,6 +215,20 @@ class AbstractSqlQueryUtilUnitTests {
 	}
 
 	/**
+	 * Opens a connection whose driver fails with an exception, and returns
+	 * everything the failure writes to the log.
+	 */
+	private static String logOfFailedConnection(String url, String password, SQLException failure) throws Exception {
+		Driver driver = Mockito.mock(Driver.class);
+		Mockito.when(driver.connect(Mockito.eq(url), Mockito.any())).thenThrow(failure);
+		// the other methods stay real, so a driver that loads meanwhile is registered
+		try (var drivers = Mockito.mockStatic(DriverManager.class,
+				call -> call.getMethod().getName().equals("getDriver") ? driver : call.callRealMethod())) {
+			return logOfFailedConnection(RdbmsTypeEnum.H2_DB, url, "bob", password);
+		}
+	}
+
+	/**
 	 * Opens a connection that must fail, and returns everything the failure writes
 	 * to the log.
 	 */
@@ -183,7 +236,7 @@ class AbstractSqlQueryUtilUnitTests {
 		Logger logger = (Logger) LogManager.getLogger(AbstractSqlQueryUtil.class);
 		StringWriter logged = new StringWriter();
 		WriterAppender capture = WriterAppender.newBuilder().setName("connection-failures").setTarget(logged)
-				.setLayout(PatternLayout.newBuilder().withPattern("%m%n%ex").build()).build();
+				.setLayout(PatternLayout.newBuilder().setPattern("%maskMsg%n").build()).build();
 		capture.start();
 		logger.addAppender(capture);
 		try {

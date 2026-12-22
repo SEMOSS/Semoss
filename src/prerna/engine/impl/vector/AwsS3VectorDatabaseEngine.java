@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.engine.impl.vector;
 
-import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
@@ -40,10 +39,12 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.hc.core5.http.ContentType;
@@ -58,6 +59,7 @@ import com.google.gson.JsonPrimitive;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -70,10 +72,11 @@ import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.signer.Aws4Signer;
-import software.amazon.awssdk.auth.signer.params.Aws4SignerParams;
-import software.amazon.awssdk.http.SdkHttpFullRequest;
+import software.amazon.awssdk.http.ContentStreamProvider;
 import software.amazon.awssdk.http.SdkHttpMethod;
+import software.amazon.awssdk.http.SdkHttpRequest;
+import software.amazon.awssdk.http.auth.aws.signer.AwsV4HttpSigner;
+import software.amazon.awssdk.http.auth.spi.signer.SignedRequest;
 import software.amazon.awssdk.regions.Region;
 
 public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
@@ -88,8 +91,17 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	private static final String API_KEY = "API_KEY";
 	private static final String SECRET_KEY = "SECRET_KEY";
+	private static final String REGION = "REGION";
 	private static final String VECTOR_BUCKET_NAME = "VECTOR_BUCKET_NAME";
 	private static final String NON_FILTERABLE_KEYS = "NON_FILTERABLE_KEYS";
+
+	/**
+	 * The region in an S3 Vectors host name, such as
+	 * {@code s3vectors.us-west-2.api.aws} or, for a VPC endpoint,
+	 * {@code vpce-1a2b.s3vectors.us-west-2.vpce.amazonaws.com}
+	 */
+	private static final Pattern REGION_IN_URL = Pattern
+			.compile("[/.]s3vectors(?:-fips)?\\.([a-z]+(?:-[a-z]+)+-\\d+)\\.");
 
 	private static final String CREATE_INDEX_ENDPOINT = "/CreateIndex";
 	private static final String GET_INDEX_ENDPOINT = "/GetIndex";
@@ -100,6 +112,9 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	// the most vectors S3 adds or deletes in one request
 	private static final int MAX_VECTORS_PER_REQUEST = 500;
+	// S3 takes requests of up to 20 MiB; the rest is for the fields around the
+	// vectors
+	private static final int MAX_VECTOR_BYTES_PER_REQUEST = 19 * 1024 * 1024;
 
 	private String apiKey = null;
 	private String secretKey = null;
@@ -109,11 +124,19 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 	private String dataType = "float32";
 	private int dimension = 1024;
 	private String awsS3VectorUrl = null;
+	/** The region requests are signed for, which is the one the bucket is in */
+	private String region = null;
+	/** The metadata a new index stores and returns but does not filter on */
+	private Set<String> nonFilterableKeys = Set.of();
 
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		super.openEngine(smssProp);
 		this.awsS3VectorUrl = this.smssProp.getProperty(Constants.HOSTNAME);
+		this.region = ValueUtils.trimToNull(smssProp.getProperty(REGION));
+		if (this.region == null) {
+			this.region = regionOf(this.awsS3VectorUrl);
+		}
 
 		this.apiKey = smssProp.getProperty(API_KEY);
 		if (this.apiKey == null || (this.apiKey = this.apiKey.trim()).isEmpty()) {
@@ -160,12 +183,10 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			throw new IllegalArgumentException("S3 Vector Bucket name is required");
 		}
 
-		// Optional: metadataConfiguration.nonFilterableMetadataKeys
-		String metadataKeys = smssProp.getProperty(NON_FILTERABLE_KEYS);
-		List<String> nonFilterableKeys = new ArrayList<>();
-		if (metadataKeys != null && !metadataKeys.trim().isEmpty()) {
-			nonFilterableKeys = Arrays.stream(metadataKeys.split(",")).map(String::trim).collect(Collectors.toList());
-		}
+		// a filterable value is at most 2 KB, and the text of a chunk can be longer
+		this.nonFilterableKeys = new LinkedHashSet<>();
+		this.nonFilterableKeys.add(VectorDatabaseCSVTable.CONTENT);
+		this.nonFilterableKeys.addAll(ValueUtils.splitValues(smssProp.getProperty(NON_FILTERABLE_KEYS), true));
 		// If index doesn't exist, we create it
 		getOrCreateIndexIfNotExists();
 	}
@@ -224,8 +245,9 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		Map<String, Integer> insertedCountMap = new HashMap<>();
 		int insertedCount = 0;
 		Exception failure = null;
-		for (int start = 0; start < vectorList.size() && failure == null; start += MAX_VECTORS_PER_REQUEST) {
-			int end = Math.min(start + MAX_VECTORS_PER_REQUEST, vectorList.size());
+		int end = 0;
+		for (int start = 0; start < vectorList.size() && failure == null; start = end) {
+			end = endOfRequest(vectorList, start);
 			try {
 				if (putVectors(vectorList.subList(start, end))) {
 					for (VectorDatabaseCSVRow row : rows.subList(start, end)) {
@@ -269,6 +291,27 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		classLogger.info("Inserted {} of {} vectors into AWS S3 vector index {}", insertedCount, vectorList.size(),
 				this.indexName);
 		return fileStatusList;
+	}
+
+	/**
+	 * Where the request that starts at a vector ends, so that it holds as many
+	 * vectors as S3 takes at a time, by their number and by their size.
+	 *
+	 * @param vectors the vectors to store
+	 * @param start   the index of the first vector of the request
+	 * @return the index after its last vector; a request has at least one
+	 */
+	private static int endOfRequest(List<JsonObject> vectors, int start) {
+		int last = Math.min(start + MAX_VECTORS_PER_REQUEST, vectors.size());
+		long bytes = 0;
+		for (int end = start; end < last; end++) {
+			// one more for the comma between vectors
+			bytes += vectors.get(end).toString().getBytes(StandardCharsets.UTF_8).length + 1;
+			if (bytes > MAX_VECTOR_BYTES_PER_REQUEST && end > start) {
+				return end;
+			}
+		}
+		return last;
 	}
 
 	/**
@@ -453,7 +496,7 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		// Generate query vector using your embedder engine
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
 		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(Arrays.asList(searchStatement), insight,
-				null);
+				EmbeddingPurposeEnum.QUERY.toParameters());
 		List<Double> vector = embeddingsResponse.getResponse().get(0);
 
 		// Build request body for /QueryVectors
@@ -657,8 +700,11 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 	}
 
 	/**
-	 * 
-	 * @throws Exception
+	 * Creates the index. The text of a chunk and the keys in the
+	 * {@code NON_FILTERABLE_KEYS} setting are kept out of what it filters on, which
+	 * S3 fixes for the life of an index.
+	 *
+	 * @throws Exception if S3 does not create it
 	 */
 	private void createIndexInAwsS3() throws Exception {
 		JsonObject request = new JsonObject();
@@ -669,9 +715,9 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		request.addProperty("dimension", this.dimension);
 
 		JsonObject metadataConfig = new JsonObject();
-		JsonArray nonFilterableKey = new JsonArray();
-		nonFilterableKey.add("string");
-		metadataConfig.add("nonFilterableMetadataKeys", nonFilterableKey);
+		JsonArray nonFilterableMetadataKeys = new JsonArray();
+		this.nonFilterableKeys.forEach(nonFilterableMetadataKeys::add);
+		metadataConfig.add("nonFilterableMetadataKeys", nonFilterableMetadataKeys);
 
 		request.add("metadataConfiguration", metadataConfig);
 
@@ -680,12 +726,13 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		HttpHelperUtility.postRequestStringBody(url, generateHeaders(request.toString(), CREATE_INDEX_ENDPOINT),
 				request.toString(), ContentType.APPLICATION_JSON, null, null, null);
 
-		classLogger.info("Created index in AWS S3 Vector DB: " + this.indexName);
+		classLogger.info("Created index {} in AWS S3 Vectors", this.indexName);
 	}
 
 	/**
-	 * 
-	 * @throws Exception
+	 * Creates the index unless S3 already has it.
+	 *
+	 * @throws Exception if the index cannot be read or created
 	 */
 	private void getOrCreateIndexIfNotExists() throws Exception {
 		String url = this.awsS3VectorUrl + GET_INDEX_ENDPOINT;
@@ -694,42 +741,81 @@ public class AwsS3VectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		getRequest.addProperty("indexName", this.indexName);
 		getRequest.addProperty("vectorBucketName", this.vectorBucketName);
 
+		String existingIndex;
 		try {
-			HttpHelperUtility.postRequestStringBody(url, generateHeaders(getRequest.toString(), GET_INDEX_ENDPOINT),
-					getRequest.toString(), ContentType.APPLICATION_JSON, null, null, null);
-			classLogger.info("Index already exists: " + this.indexName);
+			existingIndex = HttpHelperUtility.postRequestStringBody(url,
+					generateHeaders(getRequest.toString(), GET_INDEX_ENDPOINT), getRequest.toString(),
+					ContentType.APPLICATION_JSON, null, null, null);
+			classLogger.info("Index {} already exists", this.indexName);
 		} catch (Exception e) {
 			// If index doesn't exist, we create it
 			classLogger.warn("Could not get index {}, creating it", this.indexName, e);
 			createIndexInAwsS3();
+			return;
+		}
+		if (filtersOnChunkText(existingIndex)) {
+			classLogger.warn(
+					"Index {} of vector database {} filters on {}, so S3 refuses a chunk with more than 2 KB of text. "
+							+ "To store longer chunks, set INDEX_NAME to a new index and add the documents again",
+					this.indexName, this.engineId, VectorDatabaseCSVTable.CONTENT);
 		}
 	}
 
 	/**
-	 * Generates AWS SigV4 signed headers for making a POST request to a custom AWS
-	 * S3-compatible vector endpoint.
-	 * 
-	 * @param body
-	 * @param AWS_S3_ENDPOINT
-	 * @return
+	 * Whether an index filters on the text of a chunk, which it does unless the
+	 * text was made non-filterable when the index was created.
+	 *
+	 * @param getIndexResponse what S3 answered when asked for the index
+	 * @return true when the answer describes an index that filters on the text
+	 */
+	private static boolean filtersOnChunkText(String getIndexResponse) {
+		if (ValueUtils.isBlank(getIndexResponse)) {
+			return false;
+		}
+		if (!(JsonParser.parseString(getIndexResponse).getAsJsonObject().get("index") instanceof JsonObject index)) {
+			return false;
+		}
+		return !(index.get("metadataConfiguration") instanceof JsonObject metadataConfig
+				&& metadataConfig.get("nonFilterableMetadataKeys") instanceof JsonArray keys
+				&& keys.contains(new JsonPrimitive(VectorDatabaseCSVTable.CONTENT)));
+	}
+
+	/**
+	 * The region S3 expects in the signature of a request, read from the host name
+	 * the request goes to.
+	 *
+	 * @param url the URL of the S3 Vectors endpoint
+	 * @return the region in the host name, or {@code us-east-1} for a host name
+	 *         without one, such as a proxy's
+	 */
+	private static String regionOf(String url) {
+		Matcher host = REGION_IN_URL.matcher(ValueUtils.trimToEmpty(url));
+		return host.find() ? host.group(1) : Region.US_EAST_1.id();
+	}
+
+	/**
+	 * Signs a request to S3 Vectors with AWS Signature Version 4.
+	 *
+	 * @param body            the JSON the request sends
+	 * @param AWS_S3_ENDPOINT the path of the operation, such as {@code /PutVectors}
+	 * @return the headers to send with the request, including its signature
 	 */
 	private Map<String, String> generateHeaders(String body, String AWS_S3_ENDPOINT) {
 		AwsBasicCredentials awsCreds = AwsBasicCredentials.create(this.apiKey, this.secretKey);
-		Aws4Signer signer = Aws4Signer.create();
 
-		URI uri = URI.create(this.awsS3VectorUrl + AWS_S3_ENDPOINT);
+		// the signer adds the Host header, with the port when the URL names one
+		SdkHttpRequest unsignedRequest = SdkHttpRequest.builder().method(SdkHttpMethod.POST)
+				.uri(URI.create(this.awsS3VectorUrl + AWS_S3_ENDPOINT)).encodedPath(AWS_S3_ENDPOINT)
+				.putHeader("Content-Type", "application/json").build();
 
-		SdkHttpFullRequest unsignedRequest = SdkHttpFullRequest.builder().method(SdkHttpMethod.POST).uri(uri)
-				.encodedPath(AWS_S3_ENDPOINT).putHeader("Content-Type", "application/json")
-				.putHeader("Host", uri.getHost())
-				.contentStreamProvider(() -> new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))).build();
-
-		SdkHttpFullRequest signedRequest = signer.sign(unsignedRequest,
-				Aws4SignerParams.builder().awsCredentials(awsCreds).signingName("s3vectors") // AWS service name
-						.signingRegion(Region.US_EAST_1).build());
+		SignedRequest signedRequest = AwsV4HttpSigner.create()
+				.sign(request -> request.identity(awsCreds).request(unsignedRequest)
+						.payload(ContentStreamProvider.fromUtf8String(body))
+						.putProperty(AwsV4HttpSigner.SERVICE_SIGNING_NAME, "s3vectors")
+						.putProperty(AwsV4HttpSigner.REGION_NAME, this.region));
 
 		Map<String, String> headers = new HashMap<>();
-		signedRequest.headers().forEach((key, value) -> headers.put(key, String.join(",", value)));
+		signedRequest.request().headers().forEach((key, value) -> headers.put(key, String.join(",", value)));
 		return headers;
 	}
 

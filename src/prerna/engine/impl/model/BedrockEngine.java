@@ -36,4 +36,14 @@ public class BedrockEngine extends AbstractPythonModelEngine {
 		return ModelTypeEnum.BEDROCK;
 	}
 
+	/**
+	 * The Bedrock client takes the context window, since some Bedrock models share
+	 * it between the prompt and the output: an output maximum as large as the
+	 * window leaves nothing for the prompt, so the client does not send one.
+	 */
+	@Override
+	protected boolean sendsContextWindow() {
+		return true;
+	}
+
 }
