@@ -18,6 +18,7 @@ from pydantic import Field
 
 from semoss_cost.aws_usage import AwsDayLine
 from semoss_cost.costing import CostedEvent, Kind
+from semoss_cost.databricks_usage import DatabricksDayLine
 from semoss_cost.days import local_day
 from semoss_cost.models import Model
 
@@ -292,11 +293,14 @@ def forecast_series(daily: Daily, horizon: int) -> SeriesForecast:
 
 # --- building the daily series from stored usage (still no IO: callers pass rows in) ---
 
-SeriesBasis = Literal["semoss_recorded", "usage_estimate", "aws_usage_estimate"]
+SeriesBasis = Literal[
+    "semoss_recorded", "usage_estimate", "aws_usage_estimate", "databricks_usage_estimate"
+]
 BASIS_TEXT: dict[SeriesBasis, str] = {
     "semoss_recorded": "The cost SEMOSS itself recorded for each model call.",
     "usage_estimate": "Usage priced with the resource rates set in this add-on; an estimate.",
     "aws_usage_estimate": "AWS usage at on-demand list price; an estimate, not an invoice.",
+    "databricks_usage_estimate": ("Databricks DBUs at list price; an estimate, not an invoice."),
 }
 
 
@@ -349,16 +353,30 @@ def fill_covered_days(totals: Totals, covered: set[date]) -> None:
             per_day.setdefault(day, Decimal(0))
 
 
-def aws_day_series(lines: Iterable[AwsDayLine]) -> tuple[dict[str, dict[date, Decimal]], int]:
-    """Daily estimate per AWS service. A day with any unpriced line is left out, not zeroed."""
+def _day_sums(
+    items: Iterable[tuple[str, date, Decimal | None]],
+) -> tuple[dict[str, dict[date, Decimal]], int]:
+    """Daily totals per name. A day with any unpriced item is left out, not zeroed."""
     totals: dict[str, dict[date, Decimal]] = {}
     holes: set[tuple[str, date]] = set()
-    for line in lines:
-        if line.amount_usd is None:
-            holes.add((line.service, line.day))
+    for name, day, amount in items:
+        if amount is None:
+            holes.add((name, day))
             continue
-        per_day = totals.setdefault(line.service, {})
-        per_day[line.day] = per_day.get(line.day, Decimal(0)) + line.amount_usd
-    for service, day in holes:
-        totals.get(service, {}).pop(day, None)
+        per_day = totals.setdefault(name, {})
+        per_day[day] = per_day.get(day, Decimal(0)) + amount
+    for name, day in holes:
+        totals.get(name, {}).pop(day, None)
     return totals, len(holes)
+
+
+def aws_day_series(lines: Iterable[AwsDayLine]) -> tuple[dict[str, dict[date, Decimal]], int]:
+    """Daily estimate per AWS service. A day with any unpriced line is left out, not zeroed."""
+    return _day_sums((line.service, line.day, line.amount_usd) for line in lines)
+
+
+def databricks_day_series(
+    lines: Iterable[DatabricksDayLine],
+) -> tuple[dict[str, dict[date, Decimal]], int]:
+    """Daily estimate per Databricks product, with the same treatment of unpriced days."""
+    return _day_sums((line.product, line.day, line.amount_usd) for line in lines)

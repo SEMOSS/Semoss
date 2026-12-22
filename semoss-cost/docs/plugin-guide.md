@@ -170,6 +170,12 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_AWS_BEDROCK_MODELS` | Optional `id=Name;id=Name` | Map Bedrock model IDs to price-list model names. When a model has no price, the note suggests the price-list name with the same version (for example `gpt-6.3-astra` and "OpenAI GPT-6.3 Astra"); when no name has that version it lists the other versions without a ready-made setting, because they can be priced differently. Check it is the same model before using one. |
 | `SEMOSS_COST_AWS_BEDROCK_ENGINES` | Optional `engine-id=bedrock-model-id;...` | Pair a SEMOSS model engine with a Bedrock model when their names do not match, for the Bedrock check. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_GROUP` | Optional CloudWatch log group name | The log group that receives Bedrock model-invocation logging. Turns on the call-by-call check. |
+| `SEMOSS_COST_DATABRICKS_ENABLED` | Default `false` | Turns on Databricks DBU estimates (see the Databricks section). Needs no extra package. |
+| `SEMOSS_COST_DATABRICKS_HOST` | Required when enabled | The workspace URL, `https://...`, with no path or credentials. |
+| `SEMOSS_COST_DATABRICKS_WAREHOUSE_ID` | Required when enabled | The SQL warehouse that runs the billing query. |
+| `SEMOSS_COST_DATABRICKS_TOKEN` or `SEMOSS_COST_DATABRICKS_TOKEN_FILE` | One required when enabled | The access token of a dedicated service principal. Prefer the file form so the secret is not in the process environment listing. Set only one. |
+| `SEMOSS_COST_DATABRICKS_WORKSPACE_IDS` | Optional, comma-separated numbers | Count only these workspaces. Empty means everything the token can see in the account. |
+| `SEMOSS_COST_DATABRICKS_CA` | Optional | Trusted CA file for the Databricks TLS connection. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
 | `SEMOSS_COST_AWS_BEDROCK_CALLER` | Optional text, such as the role name | Count only invocation-log records whose caller identity contains this text. Set it to the role SEMOSS runs as, so other callers in a shared account are left out. |
 | `SEMOSS_COST_ALERT_WEBHOOK_URL` | Optional `https` URL | Send budget alerts to a chat or automation webhook (Slack, Teams incoming webhook, or anything that accepts a JSON POST). Treated as a secret: never shown by the API or logs. `http` is allowed only for a literal loopback address. |
@@ -492,6 +498,37 @@ service. There is no grand total, because those are different kinds of number.
 * **Not enough history.** Under 14 consecutive days there is no forecast. From 14 to about 29 days
   there is a flat 14-day average with no range and no backtest, and the response says so.
 
+### Databricks usage estimates (DBUs)
+
+Databricks bills compute in DBUs, at the account level. SEMOSS does not see them, so the add-on
+reads them from Databricks. It is off by default.
+
+**How.** One read-only query joins `system.billing.usage` to `system.billing.list_prices` and runs
+through the SQL Statement Execution API on the SQL warehouse you name. The add-on sends the token only
+as a bearer header to the configured host, never follows a redirect with it, and keeps it out of
+every response, log line and error message. Create a dedicated service principal and give it only
+`CAN USE` on that warehouse and `SELECT` on the `system.billing` schema (a metastore admin grants
+the schema). Billing tables cover the whole account, so use `SEMOSS_COST_DATABRICKS_WORKSPACE_IDS`
+to narrow them. The warehouse runs the query, so it uses a little compute of its own.
+
+**What you get.** Per day: workspace, product (SQL, JOBS, MODEL_SERVING and so on, from
+`billing_origin_product`), SKU, SQL warehouse or serving endpoint, DBUs, and DBUs times the list price
+in force when they were used. Admins sync a date range from **Integrations**, then see totals by
+product and the lines. Each product also becomes its own series in **Forecast from past usage**.
+
+**What it is not.** A usage estimate at list price, kept apart from the SEMOSS and AWS figures and
+never added to them. Negotiated discounts, commitments, promotions and the cloud provider's own
+charges for the machines and storage under classic compute are not in it. A usage line with no
+matching list price, with more than one matching price, or priced in another currency is
+unavailable, not zero, and is left out of totals. Databricks posts billing data hours late and may
+correct it, so corrections are summed in and a recent day should be synced again to refresh it.
+The query is limited to 20,000 result rows; a larger one is refused instead of kept partly.
+
+**Not verified against a live workspace.** The query and its columns follow Databricks'
+documented billing tables, and the add-on is tested against a stand-in for the API. Run one sync
+for a day you can check in Databricks' own usage page before relying on it. Cost per user is not
+available from billing tables: they identify the warehouse or endpoint, not the SEMOSS user.
+
 ### Budget alerts, run-out dates and top drivers
 
 Each budget card shows where it is heading and what is driving it:
@@ -720,6 +757,13 @@ needs no Bedrock permission to read the result.
 
 **Not needed:** `logs:DescribeLogGroups`, `ce:*`, `aws-portal:*`, `bedrock:*`, any `Put`, `Create`,
 `Update`, `Delete` or `Tag` action, `sts:*`, and any permission on S3 objects.
+
+### 4. Databricks: a dedicated service principal, only if Databricks usage is on
+
+Unlike AWS, Databricks has no ambient credential, so the add-on needs a token. Use a service
+principal that exists only for this: `CAN USE` on the one SQL warehouse, and `USE CATALOG` on
+`system`, `USE SCHEMA` on `system.billing` and `SELECT` on `system.billing.usage` and
+`system.billing.list_prices`. It never needs write access to anything.
 
 ## Add the native SEMOSS menu
 

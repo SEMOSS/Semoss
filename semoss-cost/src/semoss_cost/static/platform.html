@@ -162,6 +162,19 @@
         <ul id="calls-notes" class="notes"></ul>
       </div>
     </section>
+    <section id="databricks" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>Databricks usage estimates</h2>
+      <p class="note">Databricks bills compute in DBUs at the account level, and SEMOSS never sees them, so this reads
+        them from Databricks' own billing tables. Each figure is DBUs times the published list price in force when
+        they were used. It is an estimate, not an invoice: discounts, commitments, promotions and the cloud
+        provider's own charges for the machines and storage underneath are excluded, and a line with no price is
+        unavailable, not zero. It is kept apart from the SEMOSS and AWS figures and is not added to them.</p>
+      <p id="databricks-status" class="note"></p>
+      <div class="toolbar"><button type="button" id="databricks-sync">Sync Databricks usage for the selected dates</button></div>
+      <div class="report-table"><table id="databricks-totals"><caption>Estimate by product</caption></table></div>
+      <div class="report-table"><table id="databricks-lines"><caption>Usage lines (first 500 for the dates)</caption></table></div>
+      <ul id="databricks-notes" class="notes"></ul>
+    </section>
     <section id="allocation" class="panel pricing-section" data-page="explorer">
       <h2>Allocate shared infrastructure</h2>
       <p class="note">A pool redistributes an existing infrastructure expense; it is not an extra charge.

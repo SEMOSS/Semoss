@@ -79,6 +79,13 @@ from semoss_cost.costing import (
     model_events,
     utc_now,
 )
+from semoss_cost.databricks_usage import (
+    DatabricksCollector,
+    DatabricksError,
+    DatabricksSettings,
+    SqlStatementClient,
+    totals_by_product,
+)
 from semoss_cost.days import local_day
 from semoss_cost.embedding import (
     SameSite,
@@ -122,6 +129,7 @@ from semoss_cost.series_forecast import (
     SeriesResult,
     add_events,
     aws_day_series,
+    databricks_day_series,
     fill_covered_days,
     forecast_series,
 )
@@ -245,6 +253,8 @@ def create_platform_app(
     now: Callable[[], datetime] = utc_now,
     aws: AwsSettings | None = None,
     aws_session: AwsSession | None = None,
+    databricks: DatabricksSettings | None = None,
+    databricks_transport: httpx.BaseTransport | None = None,
     alert_settings: AlertSettings | None = None,
     alert_transport: httpx.BaseTransport | None = None,
     alert_smtp: SmtpConnect = connect_smtp,
@@ -287,6 +297,7 @@ def create_platform_app(
     # Reports count days in the SEMOSS timezone (the one the ledger is bound to).
     day_zone = ZoneInfo(config.timezone)
     aws_config = AwsSettings.from_env() if aws is None else aws
+    databricks_config = DatabricksSettings.from_env() if databricks is None else databricks
     notifier = AlertNotifier(
         AlertSettings.from_env() if alert_settings is None else alert_settings,
         transport=alert_transport,
@@ -1471,6 +1482,25 @@ def create_platform_app(
                     f"{holes} AWS service-days had a line without a price and are left out of "
                     "their series, not counted as zero."
                 )
+        if databricks_config.enabled:
+            by_product, dbx_holes = databricks_day_series(
+                [line for piece in pieces for line in ledger.databricks_lines(piece)]
+            )
+            for product, daily in sorted(by_product.items()):
+                results.append(
+                    SeriesResult(
+                        id=f"databricks:{product}",
+                        label=f"Databricks {product}",
+                        basis="databricks_usage_estimate",
+                        basis_text=BASIS_TEXT["databricks_usage_estimate"],
+                        forecast=forecast_series(daily, body.horizon_days),
+                    )
+                )
+            if dbx_holes:
+                notes.append(
+                    f"{dbx_holes} Databricks product-days had a line without a price and are "
+                    "left out of their series, not counted as zero."
+                )
         if not results:
             notes.append("No synced usage yet, so there is nothing to forecast.")
         notes.append(
@@ -1625,6 +1655,72 @@ def create_platform_app(
             "priced_lines": priced,
             "unpriced_lines": len(collection.lines) - priced,
             "notes": cap_notes(collection.notes),
+        }
+
+    def databricks_required() -> None:
+        if not databricks_config.enabled:
+            raise HTTPException(status_code=404, detail="Databricks usage is not enabled")
+
+    @app.get("/platform/databricks/status")
+    def databricks_status(
+        access: Annotated[Access, Depends(administrator)],
+    ) -> dict[str, object]:
+        if not databricks_config.enabled:
+            return {"enabled": False}
+        return {
+            "enabled": True,
+            "host": urlsplit(databricks_config.base_url).hostname,
+            "workspace_filter": databricks_config.workspace_ids,
+            **ledger.databricks_status(),
+            "basis": (
+                "Databricks DBUs at list price from the account's billing system tables; "
+                "not an invoice."
+            ),
+        }
+
+    @app.post("/platform/databricks/sync")
+    def databricks_sync(
+        body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        databricks_required()
+        validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
+        client = SqlStatementClient(databricks_config, databricks_transport)
+        try:
+            collection = DatabricksCollector(databricks_config, client).collect(body.window)
+        except DatabricksError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+        finally:
+            client.close()
+        ledger.save_databricks_lines(body.window, collection)
+        priced = sum(line.amount_usd is not None for line in collection.lines)
+        return {
+            "lines": len(collection.lines),
+            "priced_lines": priced,
+            "unpriced_lines": len(collection.lines) - priced,
+            "notes": cap_notes(collection.notes),
+        }
+
+    @app.post("/platform/databricks/estimates")
+    def databricks_estimates(
+        window: SyncWindow, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        databricks_required()
+        lines = ledger.databricks_lines(window)
+        return {
+            "totals": {
+                product: {"known_usd": str(amount), "dbus": str(dbus), "unpriced_lines": unpriced}
+                for product, (amount, dbus, unpriced) in totals_by_product(lines).items()
+            },
+            "total_lines": len(lines),
+            "lines": [line.model_dump(mode="json") for line in lines[:500]],
+            "days_with_usage": len({line.day for line in lines}),
+            "days_in_window": len(days_in(window)),
+            "notes": [
+                "Databricks DBUs at list price: not an invoice and not billed cost.",
+                "Discounts, commitments, promotions and the cloud provider's own charges for "
+                "the machines and storage underneath are excluded.",
+                "A line with no price is unavailable, not zero, and is left out of totals.",
+            ],
         }
 
     @app.post("/platform/aws/estimates")
