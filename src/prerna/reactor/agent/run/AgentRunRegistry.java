@@ -202,10 +202,18 @@ final class AgentRunRegistry {
 		/**
 		 * Attaches the cluster turn lease this run holds, so {@link #close()} releases
 		 * it. Call it as soon as the turn is granted, so a cancel arriving before the
-		 * thread starts still closes the lease.
+		 * thread starts still closes the lease. When this claim was already released,
+		 * for example by a cancel that came while the turn was being granted, the lease
+		 * is closed here, because no later {@link #close()} would do it.
 		 */
 		void attachLease(RoomTurnLease lease) {
 			this.lease = lease;
+			// close() sets released before it reads the lease, so either it sees this lease
+			// or this check sees the release. Both may close it: the release deletes the key only
+			// while it holds this lease's token
+			if (released.get()) {
+				lease.close();
+			}
 		}
 
 		/**
