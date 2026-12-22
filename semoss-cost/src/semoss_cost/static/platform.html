@@ -186,6 +186,31 @@
       <div class="report-table"><table id="databricks-match-table"><caption>Queries that need a look first (up to 200)</caption></table></div>
       <ul id="databricks-match-notes" class="notes"></ul>
     </section>
+    <section id="snowflake" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>Snowflake usage estimates</h2>
+      <p class="note">Snowflake meters compute in credits, and SEMOSS never sees them, so this reads them from the
+        account's own usage views. Credits are exact. Dollars are credits times the price per credit you set for the
+        add-on, because that price depends on your edition, region and contract: with none set, only credits are shown.
+        Storage, data transfer and serverless features are excluded. It is an estimate, not an invoice, and is kept
+        apart from the SEMOSS, AWS and Databricks figures.</p>
+      <p id="snowflake-status" class="note"></p>
+      <div class="toolbar"><button type="button" id="snowflake-sync">Sync Snowflake usage for the selected dates</button></div>
+      <div class="report-table"><table id="snowflake-totals"><caption>Credits by warehouse</caption></table></div>
+      <div class="report-table"><table id="snowflake-lines"><caption>Usage lines (first 500 for the dates)</caption></table></div>
+      <ul id="snowflake-notes" class="notes"></ul>
+      <h3>Match SEMOSS queries with Snowflake</h3>
+      <p class="note">When SEMOSS tags each Snowflake statement with its query id, every SEMOSS database query can be
+        matched to the statement that ran it. Unlike Databricks, Snowflake attributes compute credits to each query
+        itself, so a matched query shows Snowflake's own figure, not a share the add-on works out. It leaves out warehouse
+        idle time, cloud services and very short queries, and posts up to 8 hours late.</p>
+      <div class="toolbar">
+        <label>Flag start gaps above <input id="snowflake-tolerance" type="number" min="1" max="3600" value="120"> seconds</label>
+        <button type="button" id="snowflake-match">Match queries for the selected dates</button>
+      </div>
+      <p id="snowflake-match-summary" class="note"></p>
+      <div class="report-table"><table id="snowflake-match-table"><caption>Queries that need a look first (up to 200)</caption></table></div>
+      <ul id="snowflake-match-notes" class="notes"></ul>
+    </section>
     <section id="allocation" class="panel pricing-section" data-page="explorer">
       <h2>Allocate shared infrastructure</h2>
       <p class="note">A pool redistributes an existing infrastructure expense; it is not an extra charge.

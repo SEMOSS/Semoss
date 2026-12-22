@@ -71,7 +71,7 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
   byId("settings-json").value = "";
@@ -261,6 +261,56 @@ byId("databricks-match").addEventListener("click", () => act(async () => {
       item.start_gap_seconds === null ? "" : Number(item.start_gap_seconds).toFixed(1),
       item.allocated_usd === null ? "Unavailable" : amount(item.allocated_usd), item.detail]));
   byId("databricks-match-notes").replaceChildren(...result.notes.map(note =>
+    Object.assign(document.createElement("li"), { textContent: note })));
+}));
+
+async function loadSnowflake(refresh = false) {
+  const info = await api("snowflake/status");
+  const panel = byId("snowflake");
+  if (!info.enabled) { panel.dataset.off = "true"; return; }
+  if (panel.dataset.off === "true") {
+    panel.dataset.off = "false";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }
+  byId("snowflake-status").textContent = `Account host: ${info.host}. ${
+    info.credit_price_set ? "A price per credit is set." : "No price per credit is set, so dollars are unavailable."} ${
+    info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet."}`;
+  if (!refresh) return;
+  const result = await api("snowflake/estimates", "POST", windowValue());
+  table("snowflake-totals", ["Warehouse", "Credits", "Known estimate USD", "Hours metered"],
+    Object.entries(result.totals).map(([name, item]) =>
+      [name, Number(item.credits).toLocaleString(undefined, { maximumFractionDigits: 4 }),
+        item.known_usd === null ? "Unavailable" : amount(item.known_usd), item.hours_metered]));
+  table("snowflake-lines", ["Day", "Warehouse", "Compute credits", "Cloud services credits", "Estimate USD", "How it was calculated"],
+    result.lines.map(line => [line.day, line.warehouse, line.credits_compute, line.credits_cloud_services,
+      line.amount_usd === null ? "Unavailable" : amount(line.amount_usd), line.note ? `${line.formula}. ${line.note}` : line.formula]));
+  byId("snowflake-notes").replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
+}
+byId("snowflake-sync").addEventListener("click", () => act(async () => {
+  const result = await api("snowflake/sync", "POST", {
+    window: windowValue(), include_open_day: byId("open-day").checked,
+  });
+  await loadSnowflake(true);
+  byId("status").textContent = `Snowflake: ${result.lines} usage lines, ${result.priced_lines} priced, ${
+    result.unpriced_lines} without a price.${result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
+}));
+
+byId("snowflake-match").addEventListener("click", () => act(async () => {
+  const result = await api("snowflake/queries", "POST", {
+    window: windowValue(), tolerance_seconds: Number(byId("snowflake-tolerance").value),
+  });
+  const labels = { matched: "matched", differs: "differs", semoss_only: "no Snowflake statement",
+    snowflake_only: "no SEMOSS query", duplicate_tag: "tag on several statements" };
+  byId("snowflake-match-summary").textContent = Object.entries(result.summary)
+    .map(([status, count]) => `${count} ${labels[status]}`).join("; ") || "No queries to compare.";
+  table("snowflake-match-table",
+    ["Result", "SEMOSS query", "Database", "SEMOSS started", "Snowflake query", "Warehouse", "Start gap (s)", "Credits (Snowflake's figure)", "USD at your price", "Detail"],
+    result.rows.map(item => [labels[item.status], item.semoss_query_id || "", item.database_id || "",
+      item.semoss_started_at ? when(item.semoss_started_at) : "", item.query_id || "", item.warehouse || "",
+      item.start_gap_seconds === null ? "" : Number(item.start_gap_seconds).toFixed(1),
+      item.credits === null ? "Not posted yet" : Number(item.credits).toLocaleString(undefined, { maximumFractionDigits: 6 }),
+      item.amount_usd === null ? "Unavailable" : amount(item.amount_usd), item.detail]));
+  byId("snowflake-match-notes").replaceChildren(...result.notes.map(note =>
     Object.assign(document.createElement("li"), { textContent: note })));
 }));
 
@@ -456,6 +506,7 @@ async function enter(session) {
   await loadStatus();
   await loadAws(true).catch(() => { byId("aws").dataset.off = "true"; });
   await loadDatabricks(true).catch(() => { byId("databricks").dataset.off = "true"; });
+  await loadSnowflake(true).catch(() => { byId("snowflake").dataset.off = "true"; });
   if (session.is_admin) await loadControls();
   await loadApplications();
   await loadUsers();
@@ -534,6 +585,7 @@ for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener(
   await workspace.refresh();
   if (byId("aws").dataset.off === "false") await loadAws(true);
   if (byId("databricks").dataset.off === "false") await loadDatabricks(true);
+  if (byId("snowflake").dataset.off === "false") await loadSnowflake(true);
   const read = result.log_rows === undefined ? "" : ` (${result.log_rows} log rows read)`;
   const dst = result.dst_adjusted
     ? ` ${result.dst_adjusted} log row${result.dst_adjusted === 1 ? "" : "s"} (a call has an input and a response row) fell in a daylight-saving change and ${

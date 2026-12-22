@@ -138,7 +138,16 @@ from semoss_cost.series_forecast import (
     databricks_day_series,
     fill_covered_days,
     forecast_series,
+    snowflake_day_series,
 )
+from semoss_cost.snowflake_usage import (
+    SnowflakeCollector,
+    SnowflakeError,
+    SnowflakeSettings,
+    SqlApiClient,
+    totals_by_warehouse,
+)
+from semoss_cost.snowflake_usage import compare_queries as compare_snowflake_queries
 from semoss_cost.workload_forecast import WorkloadPlan, backtest, project_workload
 from semoss_cost.workspace import (
     build_overview,
@@ -266,6 +275,8 @@ def create_platform_app(
     aws_session: AwsSession | None = None,
     databricks: DatabricksSettings | None = None,
     databricks_transport: httpx.BaseTransport | None = None,
+    snowflake: SnowflakeSettings | None = None,
+    snowflake_transport: httpx.BaseTransport | None = None,
     alert_settings: AlertSettings | None = None,
     alert_transport: httpx.BaseTransport | None = None,
     alert_smtp: SmtpConnect = connect_smtp,
@@ -309,6 +320,7 @@ def create_platform_app(
     day_zone = ZoneInfo(config.timezone)
     aws_config = AwsSettings.from_env() if aws is None else aws
     databricks_config = DatabricksSettings.from_env() if databricks is None else databricks
+    snowflake_config = SnowflakeSettings.from_env() if snowflake is None else snowflake
     notifier = AlertNotifier(
         AlertSettings.from_env() if alert_settings is None else alert_settings,
         transport=alert_transport,
@@ -1512,6 +1524,25 @@ def create_platform_app(
                     f"{dbx_holes} Databricks product-days had a line without a price and are "
                     "left out of their series, not counted as zero."
                 )
+        if snowflake_config.enabled:
+            by_warehouse, sf_holes = snowflake_day_series(
+                [line for piece in pieces for line in ledger.snowflake_lines(piece)]
+            )
+            for warehouse_name, daily in sorted(by_warehouse.items()):
+                results.append(
+                    SeriesResult(
+                        id=f"snowflake:{warehouse_name}",
+                        label=f"Snowflake {warehouse_name}",
+                        basis="snowflake_usage_estimate",
+                        basis_text=BASIS_TEXT["snowflake_usage_estimate"],
+                        forecast=forecast_series(daily, body.horizon_days),
+                    )
+                )
+            if sf_holes:
+                notes.append(
+                    f"{sf_holes} Snowflake warehouse-days have no dollar figure (no price per "
+                    "credit is set) and are left out of their series, not counted as zero."
+                )
         if not results:
             notes.append("No synced usage yet, so there is nothing to forecast.")
         notes.append(
@@ -1745,6 +1776,122 @@ def create_platform_app(
             engine_ids=set(databricks_config.engine_ids),
             costs=costs,
             tolerance_seconds=body.tolerance_seconds,
+        )
+        if not events:
+            result.notes.append(
+                "No SEMOSS database queries are synced for these dates. Sync database queries "
+                "first to compare."
+            )
+        return result.model_dump(mode="json")
+
+    def snowflake_required() -> None:
+        if not snowflake_config.enabled:
+            raise HTTPException(status_code=404, detail="Snowflake usage is not enabled")
+
+    @app.get("/platform/snowflake/status")
+    def snowflake_status(
+        access: Annotated[Access, Depends(administrator)],
+    ) -> dict[str, object]:
+        if not snowflake_config.enabled:
+            return {"enabled": False}
+        return {
+            "enabled": True,
+            "host": urlsplit(snowflake_config.base_url).hostname,
+            "warehouse": snowflake_config.warehouse,
+            "credit_price_set": snowflake_config.credit_usd is not None,
+            **ledger.snowflake_status(),
+            "basis": (
+                "Snowflake credits from the account usage views, in dollars at the price per "
+                "credit you set; not an invoice."
+            ),
+        }
+
+    @app.post("/platform/snowflake/sync")
+    def snowflake_sync(
+        body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        snowflake_required()
+        validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
+        client = SqlApiClient(snowflake_config, snowflake_transport)
+        try:
+            collection = SnowflakeCollector(snowflake_config, client).collect(body.window)
+        except SnowflakeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+        finally:
+            client.close()
+        ledger.save_snowflake_lines(body.window, collection)
+        priced = sum(line.amount_usd is not None for line in collection.lines)
+        return {
+            "lines": len(collection.lines),
+            "priced_lines": priced,
+            "unpriced_lines": len(collection.lines) - priced,
+            "notes": cap_notes(collection.notes),
+        }
+
+    @app.post("/platform/snowflake/estimates")
+    def snowflake_estimates(
+        window: SyncWindow, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        snowflake_required()
+        lines = ledger.snowflake_lines(window)
+        return {
+            "totals": {
+                name: {
+                    "credits": str(credits),
+                    "known_usd": None if usd is None else str(usd),
+                    "hours_metered": hours,
+                }
+                for name, (credits, usd, hours) in totals_by_warehouse(lines).items()
+            },
+            "total_lines": len(lines),
+            "lines": [line.model_dump(mode="json") for line in lines[:500]],
+            "days_with_usage": len({line.day for line in lines}),
+            "days_in_window": len(days_in(window)),
+            "notes": [
+                "Snowflake credits are metered by Snowflake. Dollars are credits times the "
+                "price per credit you set: not an invoice.",
+                "Storage, data transfer and serverless features are not included.",
+                *(
+                    []
+                    if snowflake_config.credit_usd is not None
+                    else ["No price per credit is set, so dollars are unavailable, not zero."]
+                ),
+            ],
+        }
+
+    @app.post("/platform/snowflake/queries")
+    def snowflake_queries(
+        body: QueryCompareRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        """Match each SEMOSS database query to the Snowflake statement tagged with its id."""
+        snowflake_required()
+        before = SyncWindow(start=body.window.start - timedelta(days=1), end=body.window.start)
+        after = SyncWindow(start=body.window.end, end=body.window.end + timedelta(days=1))
+        events: list[CostEvent] = []
+        for piece in (before, body.window, after):
+            with heavy_read(events_bytes(piece, EVENT_LIST_BYTES)):
+                events.extend(
+                    item.event
+                    for item in ledger.iter_cost_events(SOURCE, piece)
+                    if item.event.kind == "database"
+                )
+        client = SqlApiClient(snowflake_config, snowflake_transport)
+        try:
+            statements, fetch_notes = SnowflakeCollector(snowflake_config, client).statements(
+                body.window
+            )
+        except SnowflakeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+        finally:
+            client.close()
+        result = compare_snowflake_queries(
+            events,
+            statements,
+            window=body.window,
+            engine_ids=set(snowflake_config.engine_ids),
+            credit_usd=snowflake_config.credit_usd,
+            tolerance_seconds=body.tolerance_seconds,
+            notes=fetch_notes,
         )
         if not events:
             result.notes.append(

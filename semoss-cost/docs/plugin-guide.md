@@ -176,6 +176,15 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_DATABRICKS_TOKEN` or `SEMOSS_COST_DATABRICKS_TOKEN_FILE` | One required when enabled | The access token of a dedicated service principal. Prefer the file form so the secret is not in the process environment listing. Set only one. |
 | `SEMOSS_COST_DATABRICKS_WORKSPACE_IDS` | Optional, comma-separated numbers | Count only these workspaces. Empty means everything the token can see in the account. |
 | `SEMOSS_COST_DATABRICKS_CA` | Optional | Trusted CA file for the Databricks TLS connection. |
+| `SEMOSS_COST_SNOWFLAKE_ENABLED` | Default `false` | Turns on Snowflake credit estimates (see the Snowflake section). Needs no extra package. |
+| `SEMOSS_COST_SNOWFLAKE_ACCOUNT` | Required when enabled | The account identifier used in the host name, such as `myorg-myaccount`. The add-on calls `https://<account>.snowflakecomputing.com`. |
+| `SEMOSS_COST_SNOWFLAKE_WAREHOUSE` | Required when enabled | The warehouse that runs the usage queries. |
+| `SEMOSS_COST_SNOWFLAKE_TOKEN` or `SEMOSS_COST_SNOWFLAKE_TOKEN_FILE` | One required when enabled | A programmatic access token (or OAuth token) of a dedicated user. Prefer the file form. Set only one. |
+| `SEMOSS_COST_SNOWFLAKE_TOKEN_TYPE` | `PROGRAMMATIC_ACCESS_TOKEN` (default) or `OAUTH` | How Snowflake should read the token. |
+| `SEMOSS_COST_SNOWFLAKE_ROLE` | Optional | The role to run the queries as. |
+| `SEMOSS_COST_SNOWFLAKE_CREDIT_USD` | Optional, a number above 0 | What one credit costs you. Without it only credits are shown and dollars are unavailable. |
+| `SEMOSS_COST_SNOWFLAKE_ENGINE_IDS` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at Snowflake, so a query that left no tagged statement is reported. |
+| `SEMOSS_COST_SNOWFLAKE_CA` | Optional | Trusted CA file for the Snowflake TLS connection. |
 | `SEMOSS_COST_DATABRICKS_ENGINE_IDS` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at Databricks. With them, a SEMOSS query that left no tagged Databricks statement is reported; without them only tagged statements are compared. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
 | `SEMOSS_COST_AWS_BEDROCK_CALLER` | Optional text, such as the role name | Count only invocation-log records whose caller identity contains this text. Set it to the role SEMOSS runs as, so other callers in a shared account are left out. |
@@ -558,6 +567,41 @@ query-tracking row (the query tag `semoss_query_id`). Databricks keeps the tag i
   Databricks' documentation, and that the JDBC driver reports a session tag in the history was not
   confirmed. Run one tagged query and check the row before relying on the match.
 
+### Snowflake credit estimates
+
+Snowflake meters compute in credits. SEMOSS does not see them, so the add-on reads them from the
+account's own usage views through the SQL API. It is off by default.
+
+**How.** Two read-only queries run on the warehouse you name, with a token you provide (sent only as
+a bearer header to the configured host, never to a redirect, and kept out of every response, log
+line and error). `SNOWFLAKE.ACCOUNT_USAGE.WAREHOUSE_METERING_HISTORY` gives credits per warehouse per
+hour, which become day lines. `QUERY_HISTORY` joined to `QUERY_ATTRIBUTION_HISTORY` gives, for each
+statement SEMOSS tagged, the credits Snowflake attributes to that one query. Create a dedicated user
+and role that can read those views and use the one warehouse, nothing else.
+
+**What you get.** Per warehouse and day: compute credits, cloud services credits and hours metered.
+Credits are Snowflake's own figures. Dollars are credits times `SEMOSS_COST_SNOWFLAKE_CREDIT_USD`,
+because the price per credit depends on your edition, region and contract, and an ordinary account
+cannot read it. With no price set the dollar figure is unavailable, never guessed or zero. Each
+warehouse becomes its own series in **Forecast from past usage**, kept apart from the other bases.
+
+**What it is not.** Not an invoice. Storage, data transfer, serverless features and contract
+discounts are not in it. Snowflake posts usage hours late (cloud services credits up to six), so
+sync a recent day again to refresh it. A result of more than 20,000 rows is refused, not kept partly.
+
+**Matching SEMOSS queries.** Unlike Databricks, Snowflake attributes compute credits to individual
+queries, so a matched query shows Snowflake's own figure rather than a share the add-on works out.
+It leaves out warehouse idle time, cloud services and very short queries, and posts up to eight hours
+late, so a query can show no credits yet (reported as "not posted yet", not zero). SEMOSS labels a
+statement with the query tag `semoss:<query id>`; the add-on reads `QUERY_TAG`, status and timings,
+never statement text or user names. Statuses are `matched`, `differs`, `semoss_only`,
+`snowflake_only` and `duplicate_tag`, as for Databricks (`POST /platform/snowflake/queries`).
+
+**Not verified against a live account.** The queries and columns follow Snowflake's documented
+views and the add-on is tested against a stand-in for the SQL API. Run one sync for a day you can
+check in Snowflake's own usage page before relying on it. The SEMOSS side that sets the query tag
+for Snowflake is a separate SEMOSS change.
+
 ### Budget alerts, run-out dates and top drivers
 
 Each budget card shows where it is heading and what is driving it:
@@ -794,6 +838,14 @@ principal that exists only for this: `CAN USE` on the one SQL warehouse, and `US
 `system`, `USE SCHEMA` on `system.billing` and `SELECT` on `system.billing.usage` and
 `system.billing.list_prices`, and `SELECT` on `system.query.history` to match queries. It never needs write
 access to anything.
+
+### 5. Snowflake: a dedicated user and role, only if Snowflake usage is on
+
+The add-on needs a token for a user that exists only for this. Give its role `USAGE` on the one
+warehouse and read access to the `SNOWFLAKE.ACCOUNT_USAGE` views it uses (`WAREHOUSE_METERING_HISTORY`,
+`QUERY_HISTORY`, `QUERY_ATTRIBUTION_HISTORY`), for example through the `SNOWFLAKE` database roles
+Snowflake provides for usage and governance views (confirm which roles cover these three views in
+Snowflake's documentation for your account). It never needs write access to anything.
 
 ## Add the native SEMOSS menu
 

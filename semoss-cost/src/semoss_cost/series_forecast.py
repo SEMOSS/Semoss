@@ -21,6 +21,7 @@ from semoss_cost.costing import CostedEvent, Kind
 from semoss_cost.databricks_usage import DatabricksDayLine
 from semoss_cost.days import local_day
 from semoss_cost.models import Model
+from semoss_cost.snowflake_usage import SnowflakeDayLine
 
 Method = Literal["flat-7", "flat-14", "weekday-profile", "damped-trend"]
 MIN_HISTORY_DAYS = 14
@@ -294,13 +295,20 @@ def forecast_series(daily: Daily, horizon: int) -> SeriesForecast:
 # --- building the daily series from stored usage (still no IO: callers pass rows in) ---
 
 SeriesBasis = Literal[
-    "semoss_recorded", "usage_estimate", "aws_usage_estimate", "databricks_usage_estimate"
+    "semoss_recorded",
+    "usage_estimate",
+    "aws_usage_estimate",
+    "databricks_usage_estimate",
+    "snowflake_usage_estimate",
 ]
 BASIS_TEXT: dict[SeriesBasis, str] = {
     "semoss_recorded": "The cost SEMOSS itself recorded for each model call.",
     "usage_estimate": "Usage priced with the resource rates set in this add-on; an estimate.",
     "aws_usage_estimate": "AWS usage at on-demand list price; an estimate, not an invoice.",
     "databricks_usage_estimate": ("Databricks DBUs at list price; an estimate, not an invoice."),
+    "snowflake_usage_estimate": (
+        "Snowflake credits at the price per credit you set; an estimate, not an invoice."
+    ),
 }
 
 
@@ -380,3 +388,10 @@ def databricks_day_series(
 ) -> tuple[dict[str, dict[date, Decimal]], int]:
     """Daily estimate per Databricks product, with the same treatment of unpriced days."""
     return _day_sums((line.product, line.day, line.amount_usd) for line in lines)
+
+
+def snowflake_day_series(
+    lines: Iterable[SnowflakeDayLine],
+) -> tuple[dict[str, dict[date, Decimal]], int]:
+    """Daily dollars per warehouse. Without a price per credit a day is unavailable, not zero."""
+    return _day_sums((line.warehouse, line.day, line.amount_usd) for line in lines)

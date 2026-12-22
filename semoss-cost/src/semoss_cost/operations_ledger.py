@@ -22,6 +22,7 @@ from semoss_cost.databricks_usage import DatabricksCollection, DatabricksDayLine
 from semoss_cost.days import local_day
 from semoss_cost.ledger import ImportConflict, Ledger, MissingEntity
 from semoss_cost.semoss_usage import SyncWindow
+from semoss_cost.snowflake_usage import SnowflakeCollection, SnowflakeDayLine
 
 
 class OperationsLedger(Ledger):
@@ -89,6 +90,14 @@ class OperationsLedger(Ledger):
                     PRIMARY KEY (day, workspace_id, sku_name, product, warehouse_id, endpoint_name)
                 );
                 CREATE TABLE IF NOT EXISTS databricks_syncs (
+                    id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
+                    result TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS snowflake_lines (
+                    day TEXT NOT NULL, warehouse TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (day, warehouse)
+                );
+                CREATE TABLE IF NOT EXISTS snowflake_syncs (
                     id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
                     result TEXT NOT NULL
                 );
@@ -260,6 +269,56 @@ class OperationsLedger(Ledger):
             ).fetchone()
             span = db.execute(
                 "SELECT MIN(day) AS first, MAX(day) AS last FROM databricks_lines"
+            ).fetchone()
+        return {
+            "last_sync_at": last["completed_at"] if last else None,
+            "last_window": json.loads(last["window"]) if last else None,
+            "last_result": json.loads(last["result"]) if last else None,
+            "days_covered": [span["first"], span["last"]] if span and span["first"] else None,
+        }
+
+    def save_snowflake_lines(self, window: SyncWindow, collection: SnowflakeCollection) -> str:
+        """Replace the stored lines for the window's days with a fresh read."""
+        sync_id = stable_id(window.model_dump_json(), datetime.now(UTC).isoformat(), uuid4().hex)
+        with self._db() as db:
+            db.execute(
+                "DELETE FROM snowflake_lines WHERE day >= ? AND day < ?",
+                (window.start.isoformat(), window.end.isoformat()),
+            )
+            db.executemany(
+                "INSERT OR REPLACE INTO snowflake_lines VALUES (?,?,?)",
+                [(*line.key, line.model_dump_json()) for line in collection.lines],
+            )
+            db.execute(
+                "INSERT INTO snowflake_syncs VALUES (?,?,?,?)",
+                (
+                    sync_id,
+                    datetime.now(UTC).isoformat(),
+                    window.model_dump_json(),
+                    json.dumps(
+                        {"lines": len(collection.lines), "notes": cap_notes(collection.notes)}
+                    ),
+                ),
+            )
+        return sync_id
+
+    def snowflake_lines(self, window: SyncWindow) -> list[SnowflakeDayLine]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT payload FROM snowflake_lines WHERE day >= ? AND day < ? "
+                "ORDER BY day, warehouse",
+                (window.start.isoformat(), window.end.isoformat()),
+            ).fetchall()
+        return [SnowflakeDayLine.model_validate_json(row["payload"]) for row in rows]
+
+    def snowflake_status(self) -> dict[str, object]:
+        with self._db() as db:
+            last = db.execute(
+                "SELECT completed_at, window, result FROM snowflake_syncs "
+                "ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+            span = db.execute(
+                "SELECT MIN(day) AS first, MAX(day) AS last FROM snowflake_lines"
             ).fetchone()
         return {
             "last_sync_at": last["completed_at"] if last else None,
