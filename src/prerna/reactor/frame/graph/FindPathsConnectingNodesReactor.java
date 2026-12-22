@@ -52,11 +52,11 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class FindPathsConnectingNodesReactor extends AbstractFrameReactor {
 
 	private static final String DEGREE_SEPERATION = "deg";
-	private static final String REFRESH_FITLERS = "refresh";
+	private static final String REFRESH_FILTERS = "refresh";
 
 	public FindPathsConnectingNodesReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FRAME.getKey(), ReactorKeysEnum.COLUMN.getKey(),
-				ReactorKeysEnum.VALUES.getKey(), DEGREE_SEPERATION, REFRESH_FITLERS };
+				ReactorKeysEnum.VALUES.getKey(), DEGREE_SEPERATION, REFRESH_FILTERS };
 	}
 
 	@Override

@@ -229,6 +229,22 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * The first file that cannot be copied stops the sync with its own exception,
+	 * so a sync that returns has copied every file.
+	 */
+	@Override
+	public void syncStorageToLocalRequireAllFiles(String storagePath, String localPath) throws Exception {
+		if (!Files.exists(resolveStoragePath(storagePath))) {
+			Files.createDirectories(Paths.get(localPath));
+			classLogger.debug("No files found to sync for: {}", storagePath);
+			return;
+		}
+		syncStorageToLocal(storagePath, localPath);
+	}
+
+	/**
 	 * Make destination an exact mirror of source. Files are copied when missing or
 	 * when size / lastModifiedTime differ; files present in destination but absent
 	 * from source are removed.
@@ -379,6 +395,22 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 		} else {
 			Files.copy(source, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
 		}
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * The first file that cannot be copied stops the copy with its own exception,
+	 * so a copy that returns has copied every file.
+	 */
+	@Override
+	public void copyToLocalRequireAllFiles(String storageFilePath, String localFolderPath) throws Exception {
+		if (!Files.exists(resolveStoragePath(storageFilePath))) {
+			Files.createDirectories(Paths.get(localFolderPath));
+			classLogger.debug("No files found to copy for: {}", storageFilePath);
+			return;
+		}
+		copyToLocal(storageFilePath, localFolderPath);
 	}
 
 	private void copyDirectory(Path source, Path destination) throws Exception {
