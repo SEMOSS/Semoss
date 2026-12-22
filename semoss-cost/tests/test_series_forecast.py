@@ -198,3 +198,25 @@ def test_aws_totals_drop_a_day_with_any_unpriced_line_instead_of_zeroing_it() ->
         "s3": {date(2026, 12, 3): Decimal("0.10")},
     }
     assert holes == 2
+
+
+def test_the_forecast_is_never_outside_the_range_it_is_shown_with() -> None:
+    # a steadily growing series: every method under-forecasts nearly every backtest, so the
+    # spread of its errors sits wholly above the forecast
+    for growth in (2, 3, 5):
+        result = forecast_series(days([100 + growth * i for i in range(45)]), 14)
+        assert result.low_usd is not None and result.high_usd is not None
+        assert result.low_usd <= result.total_usd <= result.high_usd
+    exponential = forecast_series(
+        days([str(Decimal(100) * Decimal("1.04") ** i) for i in range(45)]), 14
+    )
+    assert exponential.low_usd == exponential.total_usd < exponential.high_usd
+    assert any("likely below what will be observed" in note for note in exponential.notes)
+
+
+def test_a_falling_series_stops_the_range_at_the_forecast_on_the_high_side() -> None:
+    falling = forecast_series(
+        days([str(Decimal(500) * Decimal("0.96") ** i) for i in range(45)]), 14
+    )
+    assert falling.low_usd is not None and falling.high_usd is not None
+    assert falling.low_usd <= falling.total_usd <= falling.high_usd

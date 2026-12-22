@@ -8,6 +8,7 @@ invoice. Every amount is a list-price usage estimate; a missing price is unavail
 
 import calendar
 import os
+import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import UTC, date, datetime, timedelta
@@ -15,7 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from semoss_cost.aws_prices import (
     IndexedCatalog,
@@ -116,6 +117,26 @@ class AwsSettings(Model):
         )
 
 
+_ARN = re.compile(r"arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:[0-9]*:([^\s,;'\"]+)")
+_TYPE_PREFIXES = ("service/", "application-inference-profile/", "inference-profile/")
+
+
+def scrub_arns(text: str) -> str:
+    """Replace every ARN with its resource part, so an account id is never kept or returned.
+
+    ``arn:aws:ecs:us-east-1:123456789012:service/cluster/web`` becomes ``cluster/web``. A
+    value without an ARN comes back unchanged."""
+
+    def resource(match: re.Match[str]) -> str:
+        part = match.group(1)
+        for prefix in _TYPE_PREFIXES:
+            if part.startswith(prefix):
+                return part[len(prefix) :]
+        return part
+
+    return _ARN.sub(resource, text)
+
+
 class AwsDayLine(Model):
     day: date
     service: AwsService
@@ -130,6 +151,13 @@ class AwsDayLine(Model):
     formula: str = Field(max_length=1024)
     note: str | None = Field(default=None, max_length=512)
 
+    @field_validator("resource_id", "resource_name", "formula", "note", mode="before")
+    @classmethod
+    def _without_arns(cls, value: object) -> object:
+        # Also runs when a stored row is read back, so rows saved before this existed are
+        # returned without the account id too.
+        return scrub_arns(value) if isinstance(value, str) else value
+
     @property
     def key(self) -> tuple[str, str, str, str, str]:
         return (self.day.isoformat(), self.service, self.component, self.resource_id, self.region)
@@ -138,6 +166,13 @@ class AwsDayLine(Model):
 class AwsCollection(Model):
     lines: list[AwsDayLine] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def _notes_without_arns(cls, value: object) -> object:
+        if isinstance(value, list):
+            return [scrub_arns(item) if isinstance(item, str) else item for item in value]
+        return value
 
 
 class Paginator(Protocol):
@@ -549,8 +584,10 @@ class AwsCollector:
         vcpu = Decimal(int(task.get("cpu", 0))) / 1024
         memory = Decimal(int(task.get("memory", 0))) / 1024
         created = _as_date(service.get("createdAt"))
-        resource = str(service["serviceArn"])
         name = str(service.get("serviceName", ""))
+        # the cluster and service names say which service it is; the ARN would add the account id
+        cluster = scrub_arns(str(service.get("clusterArn", ""))).removeprefix("cluster/")
+        resource = f"{cluster}/{name}" if cluster else scrub_arns(str(service["serviceArn"]))
         cpu_price, cpu_missing = self._price("fargate_vcpu", arch, region)
         gb_price, gb_missing = self._price("fargate_gb", arch, region)
         assumption = f"{running} running tasks now, assumed constant for the day"

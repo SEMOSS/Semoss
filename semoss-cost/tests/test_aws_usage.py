@@ -8,11 +8,13 @@ from aws_fakes import REGION, FakeClient, FakeSession, hourly, utc
 from semoss_cost.aws_prices import IndexedCatalog, PriceCatalog
 from semoss_cost.aws_usage import (
     NOTE_LIMIT,
+    AwsCollection,
     AwsCollector,
     AwsDayLine,
     AwsSettings,
     cap_notes,
     estimate_pools,
+    scrub_arns,
     service_notes,
     totals_by_service,
     unpriced_models_note,
@@ -532,3 +534,61 @@ def test_a_long_list_of_notes_says_how_many_are_left_out() -> None:
     capped = cap_notes([*notes, "one more", "and another"])
     assert len(capped) == NOTE_LIMIT and capped[: NOTE_LIMIT - 1] == notes[: NOTE_LIMIT - 1]
     assert capped[-1] == "3 more notes are not shown."
+
+
+def test_fargate_lines_name_the_cluster_and_service_never_the_arn() -> None:
+    prices = catalog(
+        entry("fargate_vcpu", "arm", "vcpu_hour", ("0", "0.04")),
+        entry("fargate_gb", "arm", "gb_hour", ("0", "0.005")),
+    )
+    ecs = fargate_client(clusterArn="arn:aws-us-gov:ecs:us-gov-west-1:123456789012:cluster/prod")
+    result = collector(None, prices, ecs=ecs).collect(WINDOW)
+    assert {line.resource_id for line in result.lines} == {"prod/web"}
+    assert "123456789012" not in result.model_dump_json()
+
+
+def test_fargate_without_a_cluster_arn_falls_back_to_the_scrubbed_service_arn() -> None:
+    prices = catalog(entry("fargate_vcpu", "arm", "vcpu_hour", ("0", "0.04")))
+    result = collector(None, prices, ecs=fargate_client()).collect(WINDOW)
+    assert {line.resource_id for line in result.lines} == {"c/web"}
+
+
+@pytest.mark.parametrize(
+    ("raw", "clean"),
+    [
+        ("arn:aws:ecs:us-east-1:123456789012:service/prod/web", "prod/web"),
+        ("arn:aws-us-gov:ecs:us-gov-west-1:123456789012:service/web", "web"),
+        ("arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:inference-profile/us.m", "us.m"),
+        ("arn:aws:s3:::bucket", "bucket"),
+        ("i-0abc and anthropic.claude-3", "i-0abc and anthropic.claude-3"),
+        (
+            "No price for arn:aws:rds:us-east-1:123456789012:db:main in the catalog",
+            "No price for db:main in the catalog",
+        ),
+    ],
+)
+def test_scrub_arns_keeps_only_the_resource_part(raw: str, clean: str) -> None:
+    assert scrub_arns(raw) == clean
+
+
+def test_a_line_or_note_carrying_an_arn_is_cleaned_when_built_or_read_back() -> None:
+    arn = "arn:aws:ecs:us-east-1:123456789012:service/prod/web"
+    stored = AwsDayLine(
+        day=date(2026, 12, 2),
+        service="fargate",
+        component="vCPU",
+        resource_id=arn,
+        resource_name="web",
+        region="us-east-1",
+        quantity=Decimal(1),
+        unit="vCPU-hours",
+        formula=f"for {arn}",
+        note=f"missing for {arn}",
+    )
+    # a row saved before the fix holds the ARN in its JSON; reading it back cleans it
+    reread = AwsDayLine.model_validate_json(stored.model_dump_json().replace("prod/web", arn))
+    for line in (stored, reread):
+        assert line.resource_id == "prod/web"
+        assert "123456789012" not in line.model_dump_json()
+    notes = AwsCollection(notes=[f"skipped {arn}"]).notes
+    assert notes == ["skipped prod/web"]
