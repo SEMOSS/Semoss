@@ -36,6 +36,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.io.connector.ms.obo.MicrosoftOboScope;
 import prerna.io.connector.IAccessTokenFiller;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -87,12 +88,23 @@ public final class MicrosoftLoginUtils {
 	 * user object and whatever reads it next gets the new one.
 	 * </p>
 	 *
+	 * <p>
+	 * While a Microsoft reactor runs with {@code ms_agent_mode} set to
+	 * {@code obo}, the token is the one a Microsoft agent identity holds on this
+	 * user's behalf instead ({@link MicrosoftOboScope}).
+	 * </p>
+	 *
 	 * @param user the user to act for
 	 * @return an access token for the Microsoft provider
 	 * @throws Exception if the user is not logged in to Microsoft, or their login
 	 *                   can no longer be refreshed
 	 */
 	public static String getValidAccessToken(User user) throws Exception {
+		MicrosoftOboScope obo = MicrosoftOboScope.forUser(user);
+		if (obo != null) {
+			// ms_agent_mode is obo: the agent identity's token for this user
+			return obo.accessToken();
+		}
 		if (user == null) {
 			throwLoginError(getLoginErrorDetails());
 		}
@@ -214,6 +226,21 @@ public final class MicrosoftLoginUtils {
 		Map<String, String> headers = new HashMap<>();
 		headers.put(HEADER_AUTHORIZATION, BEARER + accessToken);
 		return headers;
+	}
+
+	/**
+	 * Throws the error that prompts the front end to start the Microsoft login
+	 * flow, with a message saying why the login is needed.
+	 *
+	 * @param message what the user is shown; null for the standard message
+	 * @throws SemossPixelException always
+	 */
+	public static void throwLoginRequired(String message) throws SemossPixelException {
+		Map<String, Object> details = getLoginErrorDetails();
+		if (message != null) {
+			details.put("message", message);
+		}
+		throwLoginError(details);
 	}
 
 	private static Map<String, Object> getLoginErrorDetails() {
