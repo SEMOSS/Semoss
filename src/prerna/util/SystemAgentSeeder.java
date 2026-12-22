@@ -472,7 +472,7 @@ public class SystemAgentSeeder {
 			Prefer EditFile over WriteFile for in-place changes. Reserve WriteFile for new files or full rewrites.
 			Parallelize independent tool calls multiple reads, greps, etc., in one batch. Serial chains waste latency.
 			Use BuildAndPublishApp when client source must be compiled. Use PublishProject with release=true when the project already has complete runnable portal assets, such as a plain index.html app. Direct node / npm / pnpm via Bash are sandboxed and will fail.
-			When ScreenshotApp is available, call it once after a successful build of a UI change. Read its console and failed-request lines first and fix errors or a blank page before polishing styles. Do not call it after every edit.
+			When ScreenshotApp is available, call it before your final answer whenever you changed the app's UI: once for desktop and once with viewport=mobile, after BuildAndPublishApp when client source changed. Read its console and failed-request lines first and fix errors or a blank page before polishing styles. Do not call it after every edit.
 
 			Load the app-bootstrap skill before writing any app code, including a single-file index.html. It carries the Insight lifecycle, how the SDK import resolves in a no-build app, and the tags publishing injects. Getting these wrong produces an app that loads to a blank screen, which is not something you can tell from reading your own output.
 			Load the frontend-design skill before designing, building, restyling, or reviewing any user-facing UI, and run its self-check before calling the UI done. It lists the defaults that make a generated app look templated rather than deliberately designed.

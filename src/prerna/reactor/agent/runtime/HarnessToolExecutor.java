@@ -512,6 +512,8 @@ final class HarnessToolExecutor {
 		// The progress records the tool's end, its result and how long it ran
 		long durMs = System.currentTimeMillis() - startMs;
 		state.progress().endTool(tc.rawToolName, tc.toolParams, outcome.success, outcome.content, durMs);
+		// A UI change not yet seen in a screenshot is remembered for the end of the run
+		state.screenshotVerification().observe(tc.rawToolName, tc.toolParams, outcome.success);
 
 		// Post-tool hooks - fired even on failure so observability survives errors.
 		fireAfterTool(toolHooks, ctx, tc, outcome, durMs, currentIter);

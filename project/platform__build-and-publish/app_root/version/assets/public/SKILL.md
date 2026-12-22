@@ -21,6 +21,10 @@ BuildAndPublishApp(project="<PROJECT_ID>")
 
 The project id is provided in the system prompt. On success, the built output is written to `assets/portals/` and the project is published automatically.
 
+## After a successful build
+
+If a `ScreenshotApp` tool is available, call it before your final answer whenever you changed the UI: once for desktop and once with `viewport=mobile`. Read the console errors and failed requests before the image, fix a blank page or errors first, and do not call it after every edit.
+
 ## When to publish without building
 
 When runnable assets already exist in `assets/portals` and do not need compilation, such as a plain `index.html` app, publish them directly:

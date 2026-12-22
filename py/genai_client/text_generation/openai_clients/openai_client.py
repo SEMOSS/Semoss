@@ -260,20 +260,62 @@ class OpenAiClient(AbstractTextGenerationClient):
             # fitted on the finished request, so the prompt counted is the one
             # sent; a refusal becomes the USAGE_LIMIT_DOES_NOT_FIT error response below
             self._apply_usage_ceiling(openai_messages, self.chat_type)
-            if self.chat_type == "chat-completion":
-                return self.handle_chat_completion_response(
-                    openai_messages, prefix=prefix
-                )
-            elif self.chat_type == "responses":
-                return self.handle_responses_response(openai_messages, prefix=prefix)
-            elif self.chat_type == "completions":
-                return self.handle_completions_response(openai_messages, prefix=prefix)
-            else:
-                raise ValueError("Invalid chat type")
+            try:
+                return self._dispatch_chat(openai_messages, prefix)
+            except Exception as e:
+                # A text-only model rejects the whole request when it carries an
+                # image, so the images are dropped and the call is tried once more.
+                if not self._is_image_rejection(e) or not self._strip_images(
+                    openai_messages
+                ):
+                    raise
+                return self._dispatch_chat(openai_messages, prefix)
         except Exception as e:
             return ModelEngineException(
                 error=e, client="openai", model=self.model_settings.model_name
             ).parse_error()
+
+    def _dispatch_chat(
+        self, openai_messages: Dict[str, Any], prefix: str
+    ) -> AskModelEngineResponse2:
+        if self.chat_type == "chat-completion":
+            return self.handle_chat_completion_response(openai_messages, prefix=prefix)
+        elif self.chat_type == "responses":
+            return self.handle_responses_response(openai_messages, prefix=prefix)
+        elif self.chat_type == "completions":
+            return self.handle_completions_response(openai_messages, prefix=prefix)
+        raise ValueError("Invalid chat type")
+
+    @staticmethod
+    def _is_image_rejection(error: Exception) -> bool:
+        message = str(error).lower()
+        return "multimodal" in message and "not support" in message
+
+    @staticmethod
+    def _strip_images(request: Any) -> bool:
+        """Replace image parts in the request with a text note; True if any were."""
+        removed = False
+
+        def walk(node: Any) -> Any:
+            nonlocal removed
+            if isinstance(node, list):
+                return [walk(item) for item in node]
+            if isinstance(node, dict):
+                part_type = node.get("type")
+                if part_type in ("image_url", "input_image"):
+                    removed = True
+                    return {
+                        "type": "input_text" if part_type == "input_image" else "text",
+                        "text": "[image omitted: this model does not accept images]",
+                    }
+                return {key: walk(value) for key, value in node.items()}
+            return node
+
+        cleaned = walk(request)
+        if removed:
+            request.clear()
+            request.update(cleaned)
+        return removed
 
     # Output maximum keys by chat type, in the order they are looked for.
     _OUTPUT_MAXIMUM_KEYS = {
