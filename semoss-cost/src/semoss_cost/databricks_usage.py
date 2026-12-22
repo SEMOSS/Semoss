@@ -102,6 +102,11 @@ class DatabricksSettings(Model):
     workspace_ids: list[Annotated[str, Field(pattern=_DIGITS.pattern)]] = Field(
         default_factory=list, max_length=200
     )
+    # Optional: SEMOSS database ids that point at Databricks, so SEMOSS queries that left no
+    # tagged Databricks statement can be found.
+    engine_ids: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")]] = Field(
+        default_factory=list, max_length=500
+    )
     ca_file: Path | None = Field(default=None, exclude=True)
 
     @classmethod
@@ -137,6 +142,11 @@ class DatabricksSettings(Model):
             workspace_ids=[
                 item.strip()
                 for item in values.get("SEMOSS_COST_DATABRICKS_WORKSPACE_IDS", "").split(",")
+                if item.strip()
+            ],
+            engine_ids=[
+                item.strip()
+                for item in values.get("SEMOSS_COST_DATABRICKS_ENGINE_IDS", "").split(",")
                 if item.strip()
             ],
             ca_file=Path(values["SEMOSS_COST_DATABRICKS_CA"])

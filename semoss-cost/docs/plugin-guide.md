@@ -176,6 +176,7 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_DATABRICKS_TOKEN` or `SEMOSS_COST_DATABRICKS_TOKEN_FILE` | One required when enabled | The access token of a dedicated service principal. Prefer the file form so the secret is not in the process environment listing. Set only one. |
 | `SEMOSS_COST_DATABRICKS_WORKSPACE_IDS` | Optional, comma-separated numbers | Count only these workspaces. Empty means everything the token can see in the account. |
 | `SEMOSS_COST_DATABRICKS_CA` | Optional | Trusted CA file for the Databricks TLS connection. |
+| `SEMOSS_COST_DATABRICKS_ENGINE_IDS` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at Databricks. With them, a SEMOSS query that left no tagged Databricks statement is reported; without them only tagged statements are compared. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
 | `SEMOSS_COST_AWS_BEDROCK_CALLER` | Optional text, such as the role name | Count only invocation-log records whose caller identity contains this text. Set it to the role SEMOSS runs as, so other callers in a shared account are left out. |
 | `SEMOSS_COST_ALERT_WEBHOOK_URL` | Optional `https` URL | Send budget alerts to a chat or automation webhook (Slack, Teams incoming webhook, or anything that accepts a JSON POST). Treated as a secret: never shown by the API or logs. `http` is allowed only for a literal loopback address. |
@@ -508,7 +509,7 @@ through the SQL Statement Execution API on the SQL warehouse you name. The add-o
 as a bearer header to the configured host, never follows a redirect with it, and keeps it out of
 every response, log line and error message. Create a dedicated service principal and give it only
 `CAN USE` on that warehouse and `SELECT` on the `system.billing` schema (a metastore admin grants
-the schema). Billing tables cover the whole account, so use `SEMOSS_COST_DATABRICKS_WORKSPACE_IDS`
+the schema), plus `system.query.history` if you match queries (below). Billing tables cover the whole account, so use `SEMOSS_COST_DATABRICKS_WORKSPACE_IDS`
 to narrow them. The warehouse runs the query, so it uses a little compute of its own.
 
 **What you get.** Per day: workspace, product (SQL, JOBS, MODEL_SERVING and so on, from
@@ -528,6 +529,34 @@ The query is limited to 20,000 result rows; a larger one is refused instead of k
 documented billing tables, and the add-on is tested against a stand-in for the API. Run one sync
 for a day you can check in Databricks' own usage page before relying on it. Cost per user is not
 available from billing tables: they identify the warehouse or endpoint, not the SEMOSS user.
+
+#### Matching SEMOSS queries with Databricks statements
+
+Billing cannot say which statement used which DBUs, and SEMOSS and Databricks each keep their own
+log. To tie them together, SEMOSS can label each Databricks statement with the id of its own
+query-tracking row (the query tag `semoss_query_id`). Databricks keeps the tag in
+`system.query.history.query_tags`, and the add-on matches the two.
+
+* **Turn tagging on in SEMOSS** (a separate SEMOSS change): set `DATABRICKS_QUERY_TAGS=true` in
+  `RDF_Map.prop`. It applies only to Databricks engines and only on a pooled connection one thread
+  owns. The tag is set with `SET QUERY_TAGS` just while the statement is submitted and removed with
+  `UNSET` right after, so it costs two small extra statements per query and is off by default. It
+  carries a random id only: no user, no query text.
+* **Give the add-on read access** to `system.query.history` (Databricks grants it to account admins
+  by default) and list the Databricks databases in `SEMOSS_COST_DATABRICKS_ENGINE_IDS`.
+* **Match** from Integrations (`POST /platform/databricks/queries`). Each query is `matched`,
+  `differs` (start more than the tolerance apart, or one side says it failed), `semoss_only` (no
+  Databricks statement carries its id: tagging off, or Databricks' history lags by up to an hour),
+  `databricks_only` (tagged, but SEMOSS has no such row, or the database is not listed), or
+  `duplicate_tag` (several statements carry one id, so none is trusted).
+* **Cost.** A matched query shows a share of its warehouse-day's estimated cost, by elapsed time.
+  That is an allocation, not a bill: Databricks charges for the warehouse running, and overlapping
+  statements make each share look larger. It is unavailable when no cost is synced for that
+  warehouse and day, or when that day has an unpriced line.
+* **Privacy.** The add-on never reads statement text or who ran a statement.
+* **Not verified against a live workspace**: the tag syntax and the history columns follow
+  Databricks' documentation, and that the JDBC driver reports a session tag in the history was not
+  confirmed. Run one tagged query and check the row before relying on the match.
 
 ### Budget alerts, run-out dates and top drivers
 
@@ -763,7 +792,8 @@ needs no Bedrock permission to read the result.
 Unlike AWS, Databricks has no ambient credential, so the add-on needs a token. Use a service
 principal that exists only for this: `CAN USE` on the one SQL warehouse, and `USE CATALOG` on
 `system`, `USE SCHEMA` on `system.billing` and `SELECT` on `system.billing.usage` and
-`system.billing.list_prices`. It never needs write access to anything.
+`system.billing.list_prices`, and `SELECT` on `system.query.history` to match queries. It never needs write
+access to anything.
 
 ## Add the native SEMOSS menu
 

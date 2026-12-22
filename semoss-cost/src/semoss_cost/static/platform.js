@@ -71,7 +71,7 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
   byId("settings-json").value = "";
@@ -244,6 +244,24 @@ byId("databricks-sync").addEventListener("click", () => act(async () => {
   await loadDatabricks(true);
   byId("status").textContent = `Databricks: ${result.lines} usage lines, ${result.priced_lines} priced, ${
     result.unpriced_lines} without a price.${result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
+}));
+
+byId("databricks-match").addEventListener("click", () => act(async () => {
+  const result = await api("databricks/queries", "POST", {
+    window: windowValue(), tolerance_seconds: Number(byId("databricks-tolerance").value),
+  });
+  const labels = { matched: "matched", differs: "differs", semoss_only: "no Databricks statement",
+    databricks_only: "no SEMOSS query", duplicate_tag: "tag on several statements" };
+  byId("databricks-match-summary").textContent = Object.entries(result.summary)
+    .map(([status, count]) => `${count} ${labels[status]}`).join("; ") || "No queries to compare.";
+  table("databricks-match-table",
+    ["Result", "SEMOSS query", "Database", "SEMOSS started", "Databricks statement", "Warehouse", "Start gap (s)", "Share of warehouse-day USD", "Detail"],
+    result.rows.map(item => [labels[item.status], item.semoss_query_id || "", item.database_id || "",
+      item.semoss_started_at ? when(item.semoss_started_at) : "", item.statement_id || "", item.warehouse_id || "",
+      item.start_gap_seconds === null ? "" : Number(item.start_gap_seconds).toFixed(1),
+      item.allocated_usd === null ? "Unavailable" : amount(item.allocated_usd), item.detail]));
+  byId("databricks-match-notes").replaceChildren(...result.notes.map(note =>
+    Object.assign(document.createElement("li"), { textContent: note })));
 }));
 
 async function loadStatus() {

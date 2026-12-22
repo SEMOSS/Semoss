@@ -72,12 +72,18 @@ from semoss_cost.costing import (
     ControlSettings,
     CostAccumulator,
     CostedEvent,
+    CostEvent,
     CostSummary,
     Kind,
     Scope,
     StoredControls,
     model_events,
     utc_now,
+)
+from semoss_cost.databricks_history import (
+    HistoryReader,
+    compare_queries,
+    warehouse_day_costs,
 )
 from semoss_cost.databricks_usage import (
     DatabricksCollector,
@@ -157,6 +163,11 @@ class Login(Model):
 class SyncRequest(Model):
     window: SyncWindow
     include_open_day: bool = False
+
+
+class QueryCompareRequest(Model):
+    window: SyncWindow
+    tolerance_seconds: Annotated[int, Field(ge=1, le=3600)] = 120
 
 
 class ReconcileRequest(Model):
@@ -1699,6 +1710,48 @@ def create_platform_app(
             "unpriced_lines": len(collection.lines) - priced,
             "notes": cap_notes(collection.notes),
         }
+
+    @app.post("/platform/databricks/queries")
+    def databricks_queries(
+        body: QueryCompareRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        """Match each SEMOSS database query to the Databricks statement tagged with its id."""
+        databricks_required()
+        before = SyncWindow(start=body.window.start - timedelta(days=1), end=body.window.start)
+        after = SyncWindow(start=body.window.end, end=body.window.end + timedelta(days=1))
+        events: list[CostEvent] = []
+        for piece in (before, body.window, after):
+            with heavy_read(events_bytes(piece, EVENT_LIST_BYTES)):
+                events.extend(
+                    item.event
+                    for item in ledger.iter_cost_events(SOURCE, piece)
+                    if item.event.kind == "database"
+                )
+        client = SqlStatementClient(databricks_config, databricks_transport)
+        try:
+            fetch = HistoryReader(databricks_config, client).read(body.window)
+        except DatabricksError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+        finally:
+            client.close()
+        costs = warehouse_day_costs(
+            (line.warehouse_id, line.day, line.amount_usd)
+            for line in ledger.databricks_lines(body.window)
+        )
+        result = compare_queries(
+            events,
+            fetch,
+            window=body.window,
+            engine_ids=set(databricks_config.engine_ids),
+            costs=costs,
+            tolerance_seconds=body.tolerance_seconds,
+        )
+        if not events:
+            result.notes.append(
+                "No SEMOSS database queries are synced for these dates. Sync database queries "
+                "first to compare."
+            )
+        return result.model_dump(mode="json")
 
     @app.post("/platform/databricks/estimates")
     def databricks_estimates(
