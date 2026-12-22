@@ -28,15 +28,22 @@
 package prerna.reactor.agent.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 
+import prerna.collaboration.CollaborationAgentTools;
 import prerna.collaboration.CollaborationUtils;
 import prerna.engine.impl.model.Room;
 import prerna.reactor.agent.AgentRunContext;
@@ -59,6 +66,8 @@ class TwinGuestUnitTests {
 	private static final List<String> ASKERS_TOOLS = List.of("SearchMail", "ReadThread", "ListM365Mail",
 			"ComposeEmail", "GetWritingStyle", "ListEvents", "CreateEvent", "Remember", "Forget", "SearchMemories",
 			"TagTopic", "ShowItem", "CreateRoutine", "ManageRoutine", "PublishSkill", "UseSkillInAssistant");
+	// the ones among them that a server without Brain does not have
+	private static final List<String> BRAIN_ONLY_TOOLS = List.of("TagTopic");
 	private static final List<String> SUB_AGENT_TOOLS = List.of(SubAgentToolSynthesizer.TOOL_SPAWN_SUBAGENT,
 			SubAgentToolSynthesizer.TOOL_CHECK_SUBAGENT, SubAgentToolSynthesizer.TOOL_WAIT_SUBAGENT);
 	// its own files and the chat's working directory
@@ -85,12 +94,28 @@ class TwinGuestUnitTests {
 		return ctx;
 	}
 
-	@Test
-	void aTwinRunsNoneOfTheAskersToolsListedOrNot() {
-		AgentRunContext twin = run(true, true);
-		for (String tool : ASKERS_TOOLS) {
-			assertEquals(tool + REFUSED, HarnessToolExecutor.twinRefusal(twin, tool), tool);
+	/**
+	 * Every one of the asker's tools is refused. Without Brain there are no topics,
+	 * so no room has the tools that change them and there is nothing to refuse.
+	 */
+	private static void assertAskersToolsRefused(AgentRunContext twin, boolean brainEnabled) {
+		try (MockedStatic<CollaborationUtils> mode = mockStatic(CollaborationUtils.class, CALLS_REAL_METHODS)) {
+			mode.when(CollaborationUtils::brainEnabled).thenReturn(brainEnabled);
+			for (String tool : ASKERS_TOOLS) {
+				if (!brainEnabled && BRAIN_ONLY_TOOLS.contains(tool)) {
+					assertFalse(CollaborationAgentTools.isTool(tool), tool);
+				} else {
+					assertEquals(tool + REFUSED, HarnessToolExecutor.twinRefusal(twin, tool), tool);
+				}
+			}
 		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void aTwinRunsNoneOfTheAskersToolsListedOrNot(boolean brainEnabled) {
+		AgentRunContext twin = run(true, true);
+		assertAskersToolsRefused(twin, brainEnabled);
 		assertEquals(HumanDelegationService.FIND_PERSON_TOOL_NAME + REFUSED,
 				HarnessToolExecutor.twinRefusal(twin, HumanDelegationService.FIND_PERSON_TOOL_NAME));
 		// a sub-agent with no agent of its own is not a twin, and would be handed them
@@ -106,15 +131,14 @@ class TwinGuestUnitTests {
 		}
 	}
 
-	@Test
-	void inItsOwnersOwnChatItAddsToItsFilesAndStillRunsNothingElseOfTheirs() {
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void inItsOwnersOwnChatItAddsToItsFilesAndStillRunsNothingElseOfTheirs(boolean brainEnabled) {
 		AgentRunContext own = run(true, true, true);
 		for (String fileTool : ITS_FILE_TOOLS) {
 			assertNull(HarnessToolExecutor.twinRefusal(own, fileTool));
 		}
-		for (String tool : ASKERS_TOOLS) {
-			assertEquals(tool + REFUSED, HarnessToolExecutor.twinRefusal(own, tool), tool);
-		}
+		assertAskersToolsRefused(own, brainEnabled);
 		// a sub-agent of that chat is not handed the tool, so it does not run it
 		when(own.getSpawnDepth()).thenReturn(AgentRunContext.ROOT_SPAWN_DEPTH + 1);
 		for (String fileTool : ITS_FILE_TOOLS) {

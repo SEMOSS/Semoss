@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -53,6 +54,7 @@ import org.mockito.MockedStatic;
 
 import prerna.auth.User;
 import prerna.collaboration.BrainThreadMessages;
+import prerna.collaboration.CollaborationUtils;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.teams.MicrosoftTeamsMessageHelper;
 import prerna.om.Insight;
@@ -156,11 +158,20 @@ class WorkShowItemReactorUnitTests {
 		assertEquals("RE: Plan", show(Map.of("threadId", "th-mail")).get("title"));
 	}
 
-	@Test
-	void missingCalendarAndHiddenThreadsAreNotShown() {
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void aMissingThreadSaysWhichIdToCopy(boolean brainEnabled) {
 		brain.when(() -> BrainThreadMessages.read(user, "th-x", 20))
 				.thenThrow(new IllegalArgumentException("Thread not found"));
-		assertNothingShown(() -> show(Map.of("threadId", "th-x")), "Copy threadId exactly");
+		try (MockedStatic<CollaborationUtils> mode = mockStatic(CollaborationUtils.class, CALLS_REAL_METHODS)) {
+			mode.when(CollaborationUtils::brainEnabled).thenReturn(brainEnabled);
+			assertNothingShown(() -> show(Map.of("threadId", "th-x")),
+					brainEnabled ? "Copy threadId exactly" : "Copy conversationId or threadId exactly");
+		}
+	}
+
+	@Test
+	void calendarAndHiddenThreadsAreNotShown() {
 		brain.when(() -> BrainThreadMessages.read(user, "th-meeting", 20))
 				.thenReturn(Map.of("source", "calendar", "messages", List.of(Map.of("excluded", false))));
 		assertNothingShown(() -> show(Map.of("threadId", "th-meeting")), "not a calendar thread");
