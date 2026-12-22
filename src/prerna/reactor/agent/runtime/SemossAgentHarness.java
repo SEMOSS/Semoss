@@ -416,7 +416,8 @@ public class SemossAgentHarness implements IAgentHarness {
 				composed.append("\n\n").append(ownerBlock);
 			}
 			// The owner's memories; null when their memory is off
-			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room);
+			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room,
+					BrainMemoryRecall.subject(room, ctx.getUserText()));
 			if (memoryBlock != null) {
 				composed.append("\n\n").append(memoryBlock);
 			}
