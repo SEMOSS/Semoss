@@ -326,6 +326,49 @@ def test_a_models_global_price_is_kept_apart_from_its_in_geography_price() -> No
     assert model_key_from_id("global.anthropic.claude-haiku-5-5") == "claudehaiku55"
 
 
+def test_a_global_price_listed_as_its_own_kind_is_priced_and_other_global_kinds_are_not() -> None:
+    """Some newer models list their global price under "Input tokens global" rather than
+    "Input tokens". That is still the on-demand global price; priority, flex and batch are not."""
+
+    def tokens(kind: str, usage: str) -> dict[str, object]:
+        return product("Amazon Bedrock", model="Grok 4.7", inferenceType=kind, usagetype=usage)
+
+    base = "USE1-xai.grok-4.7-mantle-"
+    document = offer(
+        {
+            "in": tokens("Input tokens", base + "input-tokens-standard"),
+            "out": tokens("Output tokens", base + "output-tokens-standard"),
+            "gin": tokens("Input tokens global", base + "input-tokens-global-standard"),
+            "gout": tokens("Output tokens global", base + "output-tokens-global-standard"),
+            "gflex": tokens("Input tokens global flex", base + "input-tokens-global-flex"),
+            "gprio": tokens(
+                "Output tokens global priority", base + "output-tokens-global-priority"
+            ),
+            "gbatch": tokens("input tokens global batch", base + "input-tokens-global-batch"),
+        },
+        {
+            "in": term(("1K tokens", "0", "Inf", "0.0022")),
+            "out": term(("1K tokens", "0", "Inf", "0.0066")),
+            "gin": term(("1K tokens", "0", "Inf", "0.002")),
+            "gout": term(("1K tokens", "0", "Inf", "0.006")),
+            "gflex": term(("1K tokens", "0", "Inf", "0.001")),
+            "gprio": term(("1K tokens", "0", "Inf", "0.012")),
+            "gbatch": term(("1K tokens", "0", "Inf", "0.0005")),
+        },
+    )
+    found = {
+        (e.service, e.key): e.tiers[0].usd for e in parse_offer("AmazonBedrock", document).entries
+    }
+    assert found == {
+        ("bedrock_input", "grok47"): Decimal("2.2"),
+        ("bedrock_output", "grok47"): Decimal("6.6"),
+        ("bedrock_input", "grok47global"): Decimal("2"),
+        ("bedrock_output", "grok47global"): Decimal("6"),
+    }
+    assert price_key("global.xai.grok-4.7") == "grok47global"
+    assert price_key("us.xai.grok-4.7") == "grok47"
+
+
 def test_close_price_list_names_are_suggested_but_never_priced_from() -> None:
     names = ["OpenAI GPT-6 Sol", "OpenAI GPT-6 Luna", "Claude Sonnet 4.5", "Claude Sonnet 4.6"]
     assert suggest_model_names("us.anthropic.claude-sonnet-4-5-20250929-v1:0", names) == (

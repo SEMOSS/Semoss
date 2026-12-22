@@ -282,6 +282,11 @@ def _text(attributes: Mapping[str, Any], name: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+_ON_DEMAND_KINDS = frozenset(
+    {"Input tokens", "Output tokens", "Input tokens global", "Output tokens global"}
+)
+
+
 def _classify(
     offer: str, attributes: Mapping[str, Any], family: str | None
 ) -> dict[str, Any] | None:
@@ -347,13 +352,17 @@ def _classify(
     elif offer in ("AmazonBedrock", "AmazonBedrockFoundationModels"):
         kind = _text(attributes, "inferenceType")
         lowered = usage.lower()
+        # Most models list their global price under the same "Input tokens" kind as the
+        # in-geography one (told apart by the usage type); a few newer ones list it as its
+        # own "Input tokens global" kind. Priority, flex and batch kinds are not on-demand.
         if (
-            kind in ("Input tokens", "Output tokens")
+            kind in _ON_DEMAND_KINDS
             and _text(attributes, "feature") in ("", "On-demand Inference")
             and not any(word in lowered for word in ("long_ctx", "batch", "cache", "provisioned"))
         ):
             model = _text(attributes, "model")
             if model:
+                is_input = kind.startswith("Input")
                 # some entries are named like a model id (xai.grok-4.6); reduce them the way
                 # an id is, so the id and the entry meet
                 name = (
@@ -362,10 +371,11 @@ def _classify(
                     else normalize_model(model)
                 )
                 return {
-                    "service": "bedrock_input" if kind == "Input tokens" else "bedrock_output",
+                    "service": "bedrock_input" if is_input else "bedrock_output",
                     # a model has one price for in-geography use and, for a global
                     # inference profile, another; they are kept apart, not merged
-                    "key": name + (GLOBAL_KEY if "global" in lowered else ""),
+                    "key": name
+                    + (GLOBAL_KEY if "global" in lowered or kind.endswith("global") else ""),
                     "region": region,
                     "unit": "million_tokens",
                     "label": model,
