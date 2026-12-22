@@ -316,6 +316,9 @@ class AwsCollector:
         for line in result.lines:
             if line.note and line.note not in result.notes:
                 result.notes.append(line.note)
+        summary = unpriced_models_note(result.lines)
+        if summary:
+            result.notes.insert(0, summary)
         return result
 
     def _ec2_and_ebs(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
@@ -589,7 +592,18 @@ class AwsCollector:
         return lines
 
     @staticmethod
-    def _no_bedrock_price(model_id: str, known: Mapping[str, str]) -> str:
+    def _no_bedrock_price(
+        model_id: str, known: Mapping[str, str], mapped_name: str | None = None
+    ) -> str:
+        base = model_id.split("/")[-1]
+        if base.startswith("global."):
+            in_geography = price_key(base.removeprefix("global."), mapped_name)
+            if in_geography in known:
+                return (
+                    f"Model {model_id} is in the price list as {known[in_geography]} but has "
+                    "no global price, so it is not priced; a profile without the global. "
+                    "prefix (for example us.) is priced"
+                )
         note = f"No Bedrock price matched model {model_id}; map it explicitly"
         close, exact = suggest_model_names(model_id, known.values())
         if close and exact:
@@ -639,7 +653,7 @@ class AwsCollector:
                 entry, missing = (
                     self._price(service, key, region)
                     if key in known
-                    else (None, self._no_bedrock_price(model_id, known))
+                    else (None, self._no_bedrock_price(model_id, known, wanted))
                 )
                 for point in points:
                     day = _as_date(point.get("Timestamp"))
@@ -663,6 +677,39 @@ class AwsCollector:
                         )
                     )
         return lines
+
+
+NOTE_LIMIT = 200
+LISTED_MODELS = 12
+
+
+def unpriced_models_note(lines: Iterable[AwsDayLine]) -> str | None:
+    """One line counting the Bedrock models left out of totals, so a long list of notes
+    cannot hide that some models have no price."""
+    models = sorted(
+        {
+            line.resource_id
+            for line in lines
+            if line.service == "bedrock" and line.amount_usd is None
+        }
+    )
+    if not models:
+        return None
+    shown = ", ".join(models[:LISTED_MODELS])
+    more = f" and {len(models) - LISTED_MODELS} more" if len(models) > LISTED_MODELS else ""
+    noun = "model has" if len(models) == 1 else "models have"
+    return (
+        f"{len(models)} Bedrock {noun} no price and {'is' if len(models) == 1 else 'are'} left "
+        f"out of totals: {shown}{more}. The notes below say how to price each one."
+    )
+
+
+def cap_notes(notes: list[str], limit: int = NOTE_LIMIT) -> list[str]:
+    """The notes to return: at most ``limit``, the last one saying how many were left out."""
+    if len(notes) <= limit:
+        return notes
+    left_out = len(notes) - (limit - 1)
+    return [*notes[: limit - 1], f"{left_out} more notes are not shown."]
 
 
 def service_notes(services: Iterable[str]) -> list[str]:

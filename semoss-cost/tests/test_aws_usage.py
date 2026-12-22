@@ -7,11 +7,15 @@ from aws_fakes import REGION, FakeClient, FakeSession, hourly, utc
 
 from semoss_cost.aws_prices import IndexedCatalog, PriceCatalog
 from semoss_cost.aws_usage import (
+    NOTE_LIMIT,
     AwsCollector,
+    AwsDayLine,
     AwsSettings,
+    cap_notes,
     estimate_pools,
     service_notes,
     totals_by_service,
+    unpriced_models_note,
 )
 from semoss_cost.semoss_usage import SyncWindow
 
@@ -484,3 +488,47 @@ def test_service_notes_cover_only_the_services_an_estimate_has() -> None:
     [bedrock] = service_notes(["bedrock", "s3"])
     assert "Cost Explorer" in bedrock and "cache" in bedrock and "invoice" in bedrock
     assert len(service_notes(["bedrock", "ec2"])) == 2
+
+
+def test_a_global_profile_with_no_global_price_is_not_told_to_map_again() -> None:
+    known = {"openaigpt54": "OpenAI GPT-5.4"}
+    # the mapping is in effect (the in-geography price is found); only the global price is missing
+    note = AwsCollector._no_bedrock_price("global.openai.gpt-5.4", known, "OpenAI GPT-5.4")
+    assert "in the price list as OpenAI GPT-5.4 but has no global price" in note
+    assert "SEMOSS_COST_AWS_BEDROCK_MODELS" not in note and "us." in note
+    # not mapped yet: the mapping is still suggested
+    unmapped = AwsCollector._no_bedrock_price("global.openai.gpt-5.4", known)
+    assert "SEMOSS_COST_AWS_BEDROCK_MODELS='global.openai.gpt-5.4=OpenAI GPT-5.4'" in unmapped
+
+
+def _unpriced_line(model: str, *, priced: bool = False) -> AwsDayLine:
+    return AwsDayLine(
+        day=date(2026, 12, 1),
+        service="bedrock",
+        component="input tokens",
+        resource_id=model,
+        region="us-east-1",
+        quantity=Decimal(1),
+        unit="tokens",
+        amount_usd=Decimal(1) if priced else None,
+        formula="1",
+        note=None if priced else f"No Bedrock price matched model {model}",
+    )
+
+
+def test_the_notes_say_how_many_bedrock_models_have_no_price_up_front() -> None:
+    assert unpriced_models_note([]) is None
+    assert unpriced_models_note([_unpriced_line("m1", priced=True)]) is None
+    one = unpriced_models_note([_unpriced_line("m1"), _unpriced_line("m1")])
+    assert one is not None and one.startswith("1 Bedrock model has no price and is left out")
+    many = unpriced_models_note([_unpriced_line(f"m{i:02}") for i in range(20)])
+    assert many is not None and "20 Bedrock models have no price" in many
+    assert "m00" in many and "and 8 more" in many and "m19" not in many
+
+
+def test_a_long_list_of_notes_says_how_many_are_left_out() -> None:
+    notes = [f"note {i}" for i in range(NOTE_LIMIT)]
+    assert cap_notes(notes) == notes
+    capped = cap_notes([*notes, "one more", "and another"])
+    assert len(capped) == NOTE_LIMIT and capped[: NOTE_LIMIT - 1] == notes[: NOTE_LIMIT - 1]
+    assert capped[-1] == "3 more notes are not shown."

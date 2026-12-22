@@ -338,6 +338,81 @@ def test_close_price_list_names_are_suggested_but_never_priced_from() -> None:
     assert suggest_model_names("", names) == ([], False)
 
 
+def test_an_entry_named_like_a_model_id_is_priced_for_that_id() -> None:
+    document = offer(
+        {
+            "g": product(
+                "Amazon Bedrock",
+                model="xai.grok-4.6",
+                inferenceType="Input tokens",
+                feature="On-demand Inference",
+                usagetype="USE1-MP:USE1_input_tokens_standard-Units",
+            ),
+            "n": product(
+                "Amazon Bedrock",
+                model="Nova 2.0 Lite",
+                inferenceType="Input tokens",
+                feature="On-demand Inference",
+                usagetype="USE1-MP:USE1_input_tokens_standard-Units",
+            ),
+        },
+        {"g": term(("1M tokens", "0", "Inf", "2.0")), "n": term(("1M tokens", "0", "Inf", "0.3"))},
+    )
+    found = {e.key: e.label for e in parse_offer("AmazonBedrock", document).entries}
+    # the id-style entry meets the id; an ordinary name keeps its letters-and-digits key
+    assert found == {"grok46": "xai.grok-4.6", "nova20lite": "Nova 2.0 Lite"}
+    assert price_key("global.xai.grok-4.6") == "grok46global"
+    assert price_key("us.xai.grok-4.6") == "grok46"
+    # a model mapped to an id-style name meets the same key; an ordinary name is unchanged
+    assert price_key("some.model-1", "xai.grok-4.6") == "grok46"
+    assert price_key("some.model-1", "Nova 2.0 Lite") == "nova20lite"
+    assert price_key("some.model-1", "llama3.1") == "llama31"
+
+
+def test_other_spellings_of_a_model_name_are_matched_exactly() -> None:
+    names = [
+        "Nova 2.0 Lite",
+        "Ministral 14B 3.0",
+        "Gemma 3 12B",
+        "gpt-oss-120b",
+        "GPT OSS Safeguard 120B",
+        "Writer Palmyra Vision 7B",
+        "Mistral Large 3",
+        "Mistral Large",
+        "Magistral Small 1.2",
+        "Mistral Small",
+        "Voxtral Mini 1.0",
+        "Devstral",
+        "xai.grok-4.6",
+    ]
+    for model_id, label in (
+        ("global.amazon.nova-2-lite-v1:0", "Nova 2.0 Lite"),
+        ("mistral.ministral-3-14b-instruct", "Ministral 14B 3.0"),
+        ("google.gemma-3-12b-it", "Gemma 3 12B"),
+        ("openai.gpt-oss-120b-1:0", "gpt-oss-120b"),
+        ("writer.palmyra-vision-7b", "Writer Palmyra Vision 7B"),
+        ("global.xai.grok-4.6", "xai.grok-4.6"),
+        ("mistral.mistral-large-2402-v1:0", "Mistral Large"),
+    ):
+        assert suggest_model_names(model_id, names) == ([label], True), model_id
+    # a release name that is not the price list's: same name words, version unknown
+    assert suggest_model_names("mistral.magistral-small-2509", names) == (
+        ["Magistral Small 1.2"],
+        False,
+    )
+    assert suggest_model_names("mistral.voxtral-mini-3b-2507", names) == (
+        ["Voxtral Mini 1.0"],
+        False,
+    )
+    assert suggest_model_names("mistral.devstral-2-123b", names) == (["Devstral"], False)
+    # the same number leads, and a longer name is never mistaken for a shorter one
+    assert suggest_model_names("mistral.mistral-large-3-675b-instruct", names) == (
+        ["Mistral Large 3", "Mistral Large"],
+        False,
+    )
+    assert suggest_model_names("openai.gpt-oss-120b-1:0", ["GPT OSS Safeguard 120B"]) == ([], False)
+
+
 def test_a_name_with_the_exact_version_is_suggested_alone_and_first() -> None:
     # real price-list names: 6, 6.1 and 6.2 Sol and 6 and 6.3 Astra are different products
     names = [

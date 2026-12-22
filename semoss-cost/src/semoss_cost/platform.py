@@ -50,6 +50,7 @@ from semoss_cost.aws_prices import (
 from semoss_cost.aws_usage import (
     AwsCollector,
     AwsSettings,
+    cap_notes,
     days_in,
     estimate_pools,
     service_notes,
@@ -1411,7 +1412,7 @@ def create_platform_app(
             "lines": len(collection.lines),
             "priced_lines": priced,
             "unpriced_lines": len(collection.lines) - priced,
-            "notes": collection.notes[:50],
+            "notes": cap_notes(collection.notes),
         }
 
     @app.post("/platform/aws/estimates")

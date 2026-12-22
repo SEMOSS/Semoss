@@ -155,6 +155,15 @@ def model_key_from_id(model_id: str) -> str:
 
 
 GLOBAL_KEY = "global"
+# a price-list entry named like a model id, such as xai.grok-4.6
+_ID_STYLE = re.compile(r"[a-z][a-z0-9]*\.[a-z0-9]+-[a-z0-9.\-:]*")
+
+
+def name_key(name: str) -> str:
+    """The comparable key of a price-list model name; an id-style name is reduced like an id."""
+    return model_key_from_id(name) if _ID_STYLE.fullmatch(name) else normalize_model(name)
+
+
 _PROVIDER_WORDS = {
     "anthropic",
     "openai",
@@ -164,6 +173,11 @@ _PROVIDER_WORDS = {
     "cohere",
     "google",
     "deepseek",
+    "nvidia",
+    "writer",
+    "xai",
+    "moonshotai",
+    "moonshot",
 }
 
 
@@ -174,44 +188,86 @@ def price_key(model_id: str, mapped_name: str | None = None) -> str:
     which differs from the in-geography price, so it has a key of its own.
     """
     base = model_id.split("/")[-1]
-    key = normalize_model(mapped_name) if mapped_name else model_key_from_id(model_id)
+    key = name_key(mapped_name) if mapped_name else model_key_from_id(model_id)
     return key + GLOBAL_KEY if base.startswith("global.") else key
 
 
+_SKIPPED_WORDS = _PROVIDER_WORDS | {"global", "us", "eu", "apac", "v", "instruct", "it"}
+_RELEASE_DATE = re.compile(r"2[3-9](?:0[1-9]|1[0-2])")
+
+
 def _name_words(text: str) -> frozenset[str]:
-    """Words of a model name, version digits kept, with no provider words."""
-    words = re.findall(r"[a-z]+|\d+", text.lower())
-    skipped = _PROVIDER_WORDS | {"global", "us", "eu", "apac", "v"}
-    return frozenset(word for word in words if word not in skipped and len(word) < 8)
+    """Words of a model name for comparing spellings.
+
+    Version digits are kept, provider and "instruct" words are left out, a size such as
+    12b counts as the number 12, a ".0" minor version is ignored (2.0 is 2) and so is a
+    release date such as 2507.
+    """
+    words = re.findall(r"[a-z]+|\d+", re.sub(r"(\d)[bmk]\b", r"\1 ", text.lower()))
+    return frozenset(
+        word
+        for word in words
+        if word not in _SKIPPED_WORDS
+        and word != "0"
+        and not (word.isdigit() and len(word) >= 8)
+        and not _RELEASE_DATE.fullmatch(word)
+    )
 
 
-def _family_words(text: str) -> frozenset[str]:
-    """Words of a model name with each dotted version cut to its major number."""
-    return _name_words(re.sub(r"(\d+)\.\d+", r"\1", text))
+def _letters(words: frozenset[str]) -> frozenset[str]:
+    """The name words, without numbers and single letters (the A in A12B)."""
+    return frozenset(word for word in words if word.isalpha() and len(word) > 1)
+
+
+def _first_number(text: str) -> str | None:
+    """The first version-like number of a name, not counting sizes (12b) or release dates."""
+    unsized = re.sub(r"\d+(?:\.\d+)?[bmk]\b", " ", text.lower())
+    for number in re.findall(r"\d+", unsized):
+        if number != "0" and not _RELEASE_DATE.fullmatch(number):
+            return str(number)
+    return None
 
 
 def suggest_model_names(model_id: str, labels: Iterable[str]) -> tuple[list[str], bool]:
     """Price-list names that look like ``model_id``, and whether they carry its exact version.
 
     Only a hint for the operator: a price is never chosen from it. A name with the same
-    words and version (gpt-6.3-astra and "GPT-6.3 Astra") comes first and alone. Only
-    when no name has that version are the other versions of the family returned (6 and
-    6.2 for 6.3), with False, because a release such as 6.3 can be priced differently
-    from 6.
+    words and version (gpt-6.3-astra and "GPT-6.3 Astra", nova-2-lite and "Nova 2.0
+    Lite") comes first and alone. Only when no name has that version are other versions
+    of the same model name returned (6 and 6.2 for 6.3), with False, because a release
+    such as 6.3 can be priced differently from 6.
     """
     base = model_key_from_id(model_id)
     raw = re.sub(r"^(?:global|apac|[a-z]{2}(?:-[a-z]+)?)\.", "", model_id.split("/")[-1])
     raw = re.sub(r"^[a-z0-9]+\.", "", raw, count=1)
-    for suffix in (r":\d+$", r"-v\d+$", r"-\d{8}$"):
+    revision = re.search(r"-v(\d+)(?::\d+)?$", raw)
+    for suffix in (r"-\d+:\d+$", r":\d+$", r"-v\d+$", r"-\d{8}$"):
         raw = re.sub(suffix, "", raw)
     wanted = _name_words(raw)
     if not wanted or not base:
         return [], False
-    exact = sorted({label for label in labels if _name_words(label) == wanted})
+    # a model's own v2 (nemotron-nano-12b-v2) is also tried as a version number
+    versions = [wanted] + ([wanted | {revision.group(1)}] if revision else [])
+    exact = sorted({label for label in labels if _name_words(label) in versions})
     if exact:
         return exact[:3], True
-    family = _family_words(raw)
-    return sorted({label for label in labels if _family_words(label) == family})[:3], False
+    first, letters = _first_number(raw), _letters(wanted)
+    others = set()
+    for label in labels:
+        words = _name_words(label)
+        number = _first_number(label)
+        if _letters(words) != letters:
+            continue
+        if (
+            number is None
+            or first is None
+            or number == first
+            or (revision is not None and number == revision.group(1))
+        ):
+            others.add(label)
+    # a name with the same first number leads, then the rest alphabetically
+    ranked = sorted(others, key=lambda label: (_first_number(label) != first, label))
+    return ranked[:3], False
 
 
 _REGION_PREFIX = r"(?:[A-Z]{2,4}\d-)?"
@@ -298,11 +354,18 @@ def _classify(
         ):
             model = _text(attributes, "model")
             if model:
+                # some entries are named like a model id (xai.grok-4.6); reduce them the way
+                # an id is, so the id and the entry meet
+                name = (
+                    model_key_from_id(model)
+                    if _ID_STYLE.fullmatch(model)
+                    else normalize_model(model)
+                )
                 return {
                     "service": "bedrock_input" if kind == "Input tokens" else "bedrock_output",
                     # a model has one price for in-geography use and, for a global
                     # inference profile, another; they are kept apart, not merged
-                    "key": normalize_model(model) + (GLOBAL_KEY if "global" in lowered else ""),
+                    "key": name + (GLOBAL_KEY if "global" in lowered else ""),
                     "region": region,
                     "unit": "million_tokens",
                     "label": model,

@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from semoss_cost.allocation import AllocationResult, ExtraPool
 from semoss_cost.aws_prices import PriceCatalog
-from semoss_cost.aws_usage import AwsCollection, AwsDayLine
+from semoss_cost.aws_usage import AwsCollection, AwsDayLine, cap_notes
 from semoss_cost.budgets import BudgetAlert
 from semoss_cost.costing import (
     ControlSettings,
@@ -191,7 +191,9 @@ class OperationsLedger(Ledger):
                     sync_id,
                     datetime.now(UTC).isoformat(),
                     window.model_dump_json(),
-                    json.dumps({"lines": len(collection.lines), "notes": collection.notes[:50]}),
+                    json.dumps(
+                        {"lines": len(collection.lines), "notes": cap_notes(collection.notes)}
+                    ),
                 ),
             )
         return sync_id
