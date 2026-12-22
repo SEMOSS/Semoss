@@ -76,18 +76,27 @@ class AppScreenshotVerificationUnitTests {
 	}
 
 	@Test
-	void aBuildOfTheAppIsAskedWhateverItsPrefix() {
+	void aBuildOrPublishDoesNotAskByItself() {
 		verification.observe("a1b2c3_BuildAndPublishApp", new HashMap<>(), true);
+		verification.observe("PublishProject", new HashMap<>(), true);
+		assertFalse(verification.shouldAsk(1));
+	}
+
+	@Test
+	void publishingIsHeldUntilBothViewportsWereCaptured() {
+		assertTrue(AppScreenshotVerification.publishes("a1b2c3_BuildAndPublishApp"));
+		assertTrue(AppScreenshotVerification.publishes("PublishProject"));
+		assertFalse(AppScreenshotVerification.publishes("ScreenshotApp"));
+		// nothing was captured, so a publish is not ready and the run is asked to look
+		assertFalse(verification.readyToPublish("BuildAndPublishApp"));
 		assertTrue(verification.shouldAsk(1));
 	}
 
 	@Test
-	void anyScreenshotCallClearsTheRequest() {
+	void aScreenshotCallAloneDoesNotClearTheRequest() {
 		verification.observe("EditFile", Map.of("path", "portals/app.css"), true);
+		// only completed desktop and mobile captures clear it
 		verification.observe("ScreenshotApp", new HashMap<>(), false);
-		assertFalse(verification.shouldAsk(1));
-		// a later change asks again
-		verification.observe("EditFile", Map.of("path", "portals/app.css"), true);
 		assertTrue(verification.shouldAsk(1));
 	}
 
