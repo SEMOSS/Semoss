@@ -6,6 +6,8 @@ target/
 
 # Log file
 *.log
+# recorded logs that the unit tests read
+!test/resources/**/*.log
 
 # BlueJ files
 *.ctxt

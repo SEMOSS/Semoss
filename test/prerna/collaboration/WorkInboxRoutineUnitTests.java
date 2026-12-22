@@ -156,6 +156,8 @@ class WorkInboxRoutineUnitTests {
 		utility = mockStatic(Utility.class);
 		utility.when(Utility::getCurrentSqlTimestampUTC)
 				.thenAnswer(call -> java.sql.Timestamp.valueOf(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)));
+		// the brief reads imported mail only on a server with Brain on
+		utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_BRAIN)).thenReturn("true");
 		models = mockStatic(BrainTopicModel.class);
 		subscriptions = mockStatic(MicrosoftGraphSubscriptionRegistry.class);
 		credentials = mockStatic(MicrosoftGraphCredentialStore.class);

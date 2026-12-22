@@ -74,6 +74,7 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
@@ -93,6 +94,7 @@ import prerna.util.sql.SqlQueryUtilFactory;
  * schedule's turn for an owner, against an in-memory H2 Collaboration schema:
  * no message imported twice, the after-import steps owed once more, and an owner whose Microsoft sign-in expired.
  */
+@ExtendWith(BrainOnExtension.class)
 class BrainSyncDbUnitTests {
 
 	private static final Instant NOW = Instant.parse("2026-10-29T13:00:00Z");
