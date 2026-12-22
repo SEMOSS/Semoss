@@ -71,7 +71,7 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["aws-totals", "aws-lines", "aws-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
   byId("settings-json").value = "";
@@ -98,6 +98,14 @@ async function loadAws(refresh = false) {
     info.tag ? `; only resources tagged ${info.tag[0]}=${info.tag[1]}` : ""}. ${prices} ${
     info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet."}`;
   byId("bedrock-calls").hidden = !info.bedrock_calls;
+  const partition = info.partition;
+  byId("aws-partition").textContent = `${partition.label}, ${
+    partition.decided_by === "credentials" ? "confirmed with the credentials" : "taken from the configured regions"}. ${
+    partition.notes.join(" ")}`;
+  const reach = { yes: "available", no: "not reachable from here", unknown: "not verified" };
+  byId("aws-paths").replaceChildren(...partition.paths.map(path => Object.assign(document.createElement("li"), {
+    textContent: `${path.name}: ${reach[path.reachable]}${path.in_this_add_on ? "" : "; this add-on does not read it yet"}. ${path.detail}`,
+  })));
   if (!refresh) return;
   const result = await api("aws/estimates", "POST", windowValue());
   table("aws-totals", ["Service", "Known estimate USD", "Lines without a price"],
@@ -573,6 +581,27 @@ byId("delivery-test").addEventListener("click", () => act(async () => {
   byId("status").textContent = `Test message: ${outcome.results.map(item =>
     `${item.channel} ${item.ok ? "delivered" : "failed"} (${item.detail})`).join("; ")}.`;
 }));
+byId("series-forecast-form").addEventListener("submit", event => {
+  event.preventDefault();
+  act(async () => {
+    const result = await api("forecast/series", "POST", { horizon_days: Number(byId("series-forecast-days").value) });
+    const rows = result.series.map(item => {
+      const f = item.forecast;
+      if (f.status !== "available") return [item.label, item.basis_text, "Not enough history", "", "", "", f.notes.join(" ")];
+      const accuracy = f.backtest && f.backtest.status === "available"
+        ? `${amount(f.backtest.mean_absolute_error_usd)} typical error over ${f.backtest.origins} tests`
+        : "No backtest: too little history";
+      return [item.label, item.basis_text, `${f.method_text} (${f.history_days} days of history)`,
+        amount(f.total_usd), f.low_usd === null ? "No range" : `${amount(f.low_usd)} to ${amount(f.high_usd)}`,
+        accuracy, [f.range_basis, ...f.notes].filter(Boolean).join(" ")];
+    });
+    table("series-forecast-table",
+      ["Series", "What the number is", "Method", `Next ${result.horizon_days} days USD`, "Range USD", "Backtest", "Notes"], rows);
+    byId("series-forecast-notes").replaceChildren(...result.notes.map(note =>
+      Object.assign(document.createElement("li"), { textContent: note })));
+    byId("status").textContent = "Forecast calculated for each series. Ranges are what past tests saw, not guarantees.";
+  });
+});
 byId("forecast-form").addEventListener("input", () => byId("forecast-result").replaceChildren());
 byId("forecast-form").addEventListener("submit", event => {
   event.preventDefault();
