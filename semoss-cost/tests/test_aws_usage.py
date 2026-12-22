@@ -661,17 +661,23 @@ def test_a_sync_that_runs_out_of_time_stops_starting_services_and_says_what_it_l
             "Secrets Manager",
             "KMS keys",
             "CloudWatch Logs",
+            "OpenSearch",
+            "ElastiCache",
+            "Redshift",
         )
     ]
     assert result.kept_services == [
         "bedrock",
         "efs",
+        "elasticache",
         "elb",
         "fargate",
         "kms",
         "logs",
         "nat",
+        "opensearch",
         "rds",
+        "redshift",
         "s3",
         "secret",
     ]
@@ -1156,3 +1162,208 @@ def test_a_log_group_tag_limit_applies() -> None:
         settings, prices, logs=logs, cloudwatch=FakeClient(get_metric_statistics={"Datapoints": []})
     ).collect(WINDOW)
     assert {line.resource_id for line in result.lines if line.service == "logs"} == {"/yes"}
+
+
+# --- OpenSearch, ElastiCache and Redshift ---
+
+
+def os_domain(name: str, **config: Any) -> dict[str, Any]:
+    return {
+        "DomainName": name,
+        "ARN": f"arn:aws:es:{REGION}:123456789012:domain/{name}",
+        "ClusterConfig": {"InstanceType": "r6g.large.search", "InstanceCount": 3, **config},
+        "EBSOptions": {"EBSEnabled": True, "VolumeType": "gp3", "VolumeSize": 100},
+    }
+
+
+def test_an_opensearch_domain_is_priced_by_node_group_and_ebs_volume() -> None:
+    prices = catalog(
+        entry("os_instance", "r6g.large.search", "hour", ("0", "0.20")),
+        entry("os_instance", "m5.large.search", "hour", ("0", "0.10")),
+        entry("os_instance", "ultrawarm1.medium.search", "hour", ("0", "0.30")),
+        entry("os_volume", "gp3", "gb_month", ("0", "0.31")),
+    )
+    domain = os_domain(
+        "search",
+        DedicatedMasterEnabled=True,
+        DedicatedMasterType="m5.large.search",
+        DedicatedMasterCount=3,
+        WarmEnabled=True,
+        WarmType="ultrawarm1.medium.search",
+        WarmCount=2,
+    )
+    gone = os_domain("old")
+    gone["Deleted"] = True
+    client = FakeClient(
+        list_domain_names={"DomainNames": [{"DomainName": "search"}, {"DomainName": "old"}]},
+        describe_domains={"DomainStatusList": [domain, gone]},
+    )
+    result = collector(None, prices, opensearch=client).collect(WINDOW)
+    lines = [line for line in result.lines if line.service == "opensearch"]
+    day_one = {line.component: line for line in lines if line.day == date(2026, 12, 1)}
+    assert set(day_one) == {
+        "Data nodes r6g.large.search",
+        "Dedicated master nodes m5.large.search",
+        "UltraWarm nodes ultrawarm1.medium.search",
+        "EBS storage gp3",
+    }
+    assert day_one["Data nodes r6g.large.search"].amount_usd == Decimal("14.4")  # 3 x 24 x 0.20
+    assert day_one["Dedicated master nodes m5.large.search"].amount_usd == Decimal("7.2")
+    assert day_one["UltraWarm nodes ultrawarm1.medium.search"].amount_usd == Decimal("14.4")
+    storage = day_one["EBS storage gp3"]
+    assert storage.quantity == Decimal(300)  # 100 GB on each of 3 data nodes
+    assert storage.amount_usd == Decimal("3.0")  # 300 x 0.31 / 31
+    assert {line.resource_id for line in lines} == {"search"}
+    assert len(lines) == 8  # four lines on each of two days
+    assert all("arn:" not in line.model_dump_json() for line in lines)
+
+
+def test_opensearch_describes_domains_five_at_a_time_and_honours_the_tag() -> None:
+    names = [f"d{n}" for n in range(7)]
+    described: list[list[str]] = []
+
+    def describe(DomainNames: list[str]) -> dict[str, Any]:
+        described.append(DomainNames)
+        return {"DomainStatusList": [os_domain(name) for name in DomainNames]}
+
+    client = FakeClient(
+        list_domain_names={"DomainNames": [{"DomainName": n} for n in names]},
+        describe_domains=describe,
+        list_tags=lambda ARN: {
+            "TagList": [{"Key": "app", "Value": "semoss"}] if ARN.endswith("/d3") else []
+        },
+    )
+    prices = catalog(entry("os_instance", "r6g.large.search", "hour", ("0", "0.20")))
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    result = collector(settings, prices, opensearch=client).collect(WINDOW)
+    assert [len(chunk) for chunk in described] == [5, 2]
+    assert {line.resource_id for line in result.lines if line.service == "opensearch"} == {"d3"}
+
+
+def test_an_opensearch_node_type_without_a_price_is_left_unpriced_with_a_note() -> None:
+    client = FakeClient(
+        list_domain_names={"DomainNames": [{"DomainName": "search"}]},
+        describe_domains={"DomainStatusList": [os_domain("search")]},
+    )
+    result = collector(None, catalog(), opensearch=client).collect(WINDOW)
+    lines = [line for line in result.lines if line.service == "opensearch"]
+    assert lines and all(line.amount_usd is None for line in lines)
+    assert any("os_instance price for r6g.large.search" in note for note in result.notes)
+
+
+def cache_cluster(identifier: str, nodes: int = 2, **more: Any) -> dict[str, Any]:
+    return {
+        "CacheClusterId": identifier,
+        "ARN": f"arn:aws:elasticache:{REGION}:123456789012:cluster:{identifier}",
+        "Engine": "Redis",
+        "CacheNodeType": "cache.r6g.large",
+        "NumCacheNodes": nodes,
+        "CacheClusterCreateTime": utc_day(2, 12),
+        **more,
+    }
+
+
+def test_elasticache_nodes_are_billed_from_the_creation_time() -> None:
+    prices = catalog(entry("cache_node", "cache.r6g.large|redis", "hour", ("0", "0.10")))
+    client = FakeClient(describe_cache_clusters=[{"CacheClusters": [cache_cluster("cache-1")]}])
+    result = collector(None, prices, elasticache=client).collect(WINDOW)
+    [line] = [line for line in result.lines if line.service == "elasticache"]
+    assert line.day == date(2026, 12, 2)  # nothing before it existed
+    assert line.quantity == Decimal("24.00")  # 2 nodes x 12 hours
+    assert line.amount_usd == Decimal("2.4")
+    assert line.resource_id == "cache-1" and "arn:" not in line.model_dump_json()
+
+
+def test_serverless_cache_uses_consumed_ecpus_and_average_stored_size() -> None:
+    gib = 1024**3
+    prices = catalog(
+        entry("cache_ecpu", "valkey", "ecpu", ("0", "0.0000000034")),
+        entry("cache_gb_hour", "valkey", "gb_hour", ("0", "0.084")),
+    )
+
+    def statistics(**request: Any) -> dict[str, Any]:
+        assert request["Dimensions"] == [{"Name": "clusterId", "Value": "sess"}]
+        if request["MetricName"] == "ElastiCacheProcessingUnits":
+            return {"Datapoints": [{"Timestamp": utc_day(1), "Sum": 2_000_000_000.0}]}
+        assert request["Statistics"] == ["Average"]
+        return {"Datapoints": [{"Timestamp": utc_day(2), "Average": 2.0 * gib}]}
+
+    client = FakeClient(
+        describe_serverless_caches=[
+            {
+                "ServerlessCaches": [
+                    {
+                        "ServerlessCacheName": "sess",
+                        "Engine": "valkey",
+                        "ARN": f"arn:aws:elasticache:{REGION}:123456789012:serverlesscache:sess",
+                    }
+                ]
+            }
+        ]
+    )
+    result = collector(
+        None, prices, elasticache=client, cloudwatch=FakeClient(get_metric_statistics=statistics)
+    ).collect(WINDOW)
+    lines = {line.component: line for line in result.lines if line.service == "elasticache"}
+    processing = lines["Serverless processing valkey"]
+    assert (processing.day, processing.amount_usd) == (date(2026, 12, 1), Decimal("6.8"))
+    data = lines["Serverless data valkey"]
+    assert (data.day, data.quantity) == (date(2026, 12, 2), Decimal("48.0000"))  # 2 GiB x 24
+    assert data.amount_usd == Decimal("4.032")
+
+
+def test_elasticache_tag_limit_reads_each_resources_tags() -> None:
+    prices = catalog(entry("cache_node", "cache.r6g.large|redis", "hour", ("0", "0.10")))
+    client = FakeClient(
+        describe_cache_clusters=[{"CacheClusters": [cache_cluster("yes"), cache_cluster("no")]}],
+        list_tags_for_resource=lambda ResourceName: {
+            "TagList": [{"Key": "app", "Value": "semoss"}] if ResourceName.endswith(":yes") else []
+        },
+    )
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    result = collector(settings, prices, elasticache=client).collect(WINDOW)
+    assert {line.resource_id for line in result.lines if line.service == "elasticache"} == {"yes"}
+
+
+def test_redshift_counts_node_hours_only_while_the_cluster_reports_running() -> None:
+    prices = catalog(entry("redshift_node", "ra3.xlplus", "hour", ("0", "1.086")))
+    client = FakeClient(
+        describe_clusters=[
+            {
+                "Clusters": [
+                    {
+                        "ClusterIdentifier": "warehouse",
+                        "NodeType": "ra3.xlplus",
+                        "NumberOfNodes": 2,
+                        "Tags": [{"Key": "app", "Value": "semoss"}],
+                    },
+                    {
+                        "ClusterIdentifier": "other",
+                        "NodeType": "ra3.xlplus",
+                        "NumberOfNodes": 1,
+                        "Tags": [],
+                    },
+                ]
+            }
+        ]
+    )
+    cw = cloudwatch(warehouse=hourly(utc_day(1), 10))
+    result = collector(None, prices, redshift=client, cloudwatch=cw).collect(WINDOW)
+    lines = [line for line in result.lines if line.service == "redshift"]
+    warehouse = [line for line in lines if line.resource_id == "warehouse"]
+    assert [(line.day, line.quantity) for line in warehouse] == [(date(2026, 12, 1), Decimal(20))]
+    assert warehouse[0].amount_usd == Decimal("21.72")  # 2 nodes x 10 hours x 1.086
+    assert {line.resource_id for line in lines} == {"warehouse"}  # "other" has no samples
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    both = cloudwatch(warehouse=hourly(utc_day(1), 1), other=hourly(utc_day(1), 1))
+    tagged = collector(settings, prices, redshift=client, cloudwatch=both).collect(WINDOW)
+    assert {line.resource_id for line in tagged.lines if line.service == "redshift"} == {
+        "warehouse"
+    }
+
+
+def test_the_new_service_notes_appear_only_for_services_with_lines() -> None:
+    joined = " ".join(service_notes(["opensearch", "elasticache", "redshift"]))
+    assert "OpenSearch domains" in joined and "ElastiCache nodes" in joined
+    assert "Redshift is priced" in joined
+    assert not service_notes(["rds"])

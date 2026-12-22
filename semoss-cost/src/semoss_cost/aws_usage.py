@@ -48,6 +48,9 @@ AwsService = Literal[
     "secret",
     "kms",
     "logs",
+    "opensearch",
+    "elasticache",
+    "redshift",
 ]
 RDS_STORAGE_TYPES = {
     "gp2": "General Purpose",
@@ -436,6 +439,9 @@ class AwsCollector:
             ("Secrets Manager", ("secret",), self._secrets),
             ("KMS keys", ("kms",), self._kms),
             ("CloudWatch Logs", ("logs",), self._logs),
+            ("OpenSearch", ("opensearch",), self._opensearch),
+            ("ElastiCache", ("elasticache",), self._elasticache),
+            ("Redshift", ("redshift",), self._redshift),
         ]
         self._step_notes = []
         started = self.clock()
@@ -481,8 +487,10 @@ class AwsCollector:
         metric: str,
         dimensions: list[dict[str, str]],
         window: SyncWindow,
+        statistic: str = "Sum",
     ) -> dict[date, Decimal]:
-        """CloudWatch's daily (UTC) sum of one metric; a day with no sample is absent."""
+        """CloudWatch's daily (UTC) sum, or ``statistic``, of one metric; a day with no sample
+        is absent."""
         start, end = _bounds(window)
         response = cw.get_metric_statistics(
             Namespace=namespace,
@@ -491,13 +499,13 @@ class AwsCollector:
             StartTime=start,
             EndTime=end,
             Period=86400,
-            Statistics=["Sum"],
+            Statistics=[statistic],
         )
         sums: dict[date, Decimal] = {}
         for point in response.get("Datapoints", []):
             stamp = _as_date(point.get("Timestamp"))
-            if stamp is not None and "Sum" in point:
-                sums[stamp] = sums.get(stamp, Decimal(0)) + Decimal(str(point["Sum"]))
+            if stamp is not None and statistic in point:
+                sums[stamp] = sums.get(stamp, Decimal(0)) + Decimal(str(point[statistic]))
         return sums
 
     def _elb(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
@@ -815,6 +823,217 @@ class AwsCollector:
                             f"{size} GB (the current stored size, assumed for each day) / "
                             f"{_month_days(day)} days of a month",
                             daily_fraction=Decimal(1) / _month_days(day),
+                        )
+                    )
+        return lines
+
+    def _opensearch(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        client = self._client("opensearch", region)
+        names = [str(d["DomainName"]) for d in client.list_domain_names().get("DomainNames", [])]
+        lines: list[AwsDayLine] = []
+        for start in range(0, len(names), 5):  # describe_domains takes at most five names
+            found = client.describe_domains(DomainNames=names[start : start + 5])
+            for domain in found.get("DomainStatusList", []):
+                if domain.get("Deleted"):
+                    continue
+                if self.settings.tag:
+                    tags = client.list_tags(ARN=domain["ARN"]).get("TagList", [])
+                    if not self._tag_ok(tags):
+                        continue
+                lines.extend(self._opensearch_domain(domain, region, window))
+        return lines
+
+    def _opensearch_domain(
+        self, domain: Mapping[str, Any], region: str, window: SyncWindow
+    ) -> list[AwsDayLine]:
+        # a domain's creation time is not in its description, so it is assumed to have run
+        # for every day of the window
+        name = str(domain["DomainName"])
+        config = domain.get("ClusterConfig", {})
+        data_nodes = int(config.get("InstanceCount") or 0)
+        groups = [("Data nodes", config.get("InstanceType"), data_nodes)]
+        if config.get("DedicatedMasterEnabled"):
+            groups.append(
+                (
+                    "Dedicated master nodes",
+                    config.get("DedicatedMasterType"),
+                    int(config.get("DedicatedMasterCount") or 0),
+                )
+            )
+        if config.get("WarmEnabled"):
+            groups.append(
+                ("UltraWarm nodes", config.get("WarmType"), int(config.get("WarmCount") or 0))
+            )
+        ebs = domain.get("EBSOptions", {})
+        media = {"gp2": "gp2", "gp3": "gp3", "io1": "piops", "standard": "magnetic"}.get(
+            str(ebs.get("VolumeType", "")).lower(), "unknown"
+        )
+        volume_gb = Decimal(0)
+        if ebs.get("EBSEnabled"):
+            volume_gb = Decimal(int(ebs.get("VolumeSize") or 0) * data_nodes)
+        storage, storage_missing = self._price("os_volume", media, region)
+        lines: list[AwsDayLine] = []
+        for label, kind, count in groups:
+            if not kind or count <= 0:
+                continue
+            entry, missing = self._price("os_instance", str(kind), region)
+            hours = Decimal(count) * HOURS_PER_DAY
+            for day in days_in(window):
+                lines.append(
+                    self._line(
+                        day,
+                        "opensearch",
+                        f"{label} {kind}",
+                        name,
+                        None,
+                        region,
+                        hours,
+                        "node-hours",
+                        entry,
+                        missing,
+                        f"{count} nodes x 24 hours",
+                    )
+                )
+        if volume_gb:
+            for day in days_in(window):
+                lines.append(
+                    self._line(
+                        day,
+                        "opensearch",
+                        f"EBS storage {media}",
+                        name,
+                        None,
+                        region,
+                        volume_gb,
+                        "GB",
+                        storage,
+                        storage_missing,
+                        f"{volume_gb} GB / {_month_days(day)} days of a month",
+                        daily_fraction=Decimal(1) / _month_days(day),
+                    )
+                )
+        return lines
+
+    def _elasticache(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        client, cw = self._client("elasticache", region), self._client("cloudwatch", region)
+        lines: list[AwsDayLine] = []
+        for cluster in _pages(client, "describe_cache_clusters", "CacheClusters"):
+            if self.settings.tag:
+                found = client.list_tags_for_resource(ResourceName=cluster["ARN"])
+                if not self._tag_ok(found.get("TagList", [])):
+                    continue
+            identifier = str(cluster["CacheClusterId"])
+            engine = str(cluster.get("Engine", "unknown")).lower()
+            kind = str(cluster.get("CacheNodeType", "unknown"))
+            nodes = Decimal(int(cluster.get("NumCacheNodes") or 1))
+            entry, missing = self._price("cache_node", f"{kind}|{engine}", region)
+            for day in days_in(window):
+                hours = _hours_on(day, cluster.get("CacheClusterCreateTime"), None)
+                if hours > 0:
+                    lines.append(
+                        self._line(
+                            day,
+                            "elasticache",
+                            f"{kind} {engine}",
+                            identifier,
+                            None,
+                            region,
+                            hours * nodes,
+                            "node-hours",
+                            entry,
+                            missing,
+                            f"{nodes} nodes x {hours} hours",
+                        )
+                    )
+        for cache in _pages(client, "describe_serverless_caches", "ServerlessCaches"):
+            if self.settings.tag:
+                found = client.list_tags_for_resource(ResourceName=cache["ARN"])
+                if not self._tag_ok(found.get("TagList", [])):
+                    continue
+            lines.extend(self._serverless_cache(cw, cache, region, window))
+        return lines
+
+    def _serverless_cache(
+        self, cw: Any, cache: Mapping[str, Any], region: str, window: SyncWindow
+    ) -> list[AwsDayLine]:
+        name = str(cache["ServerlessCacheName"])
+        engine = str(cache.get("Engine", "unknown")).lower()
+        dimensions = [{"Name": "clusterId", "Value": name}]
+        ecpus = self._daily_sums(
+            cw, "AWS/ElastiCache", "ElastiCacheProcessingUnits", dimensions, window
+        )
+        stored = self._daily_sums(
+            cw, "AWS/ElastiCache", "BytesUsedForCache", dimensions, window, "Average"
+        )
+        processing, processing_missing = self._price("cache_ecpu", engine, region)
+        data, data_missing = self._price("cache_gb_hour", engine, region)
+        lines: list[AwsDayLine] = []
+        for day in days_in(window):
+            if day in ecpus:
+                lines.append(
+                    self._line(
+                        day,
+                        "elasticache",
+                        f"Serverless processing {engine}",
+                        name,
+                        None,
+                        region,
+                        ecpus[day],
+                        "ECPU",
+                        processing,
+                        processing_missing,
+                        f"{ecpus[day]:f} ECPUs consumed",
+                    )
+                )
+            if day in stored:
+                gb_hours = (stored[day] / GIB * HOURS_PER_DAY).quantize(Decimal("0.0001"))
+                lines.append(
+                    self._line(
+                        day,
+                        "elasticache",
+                        f"Serverless data {engine}",
+                        name,
+                        None,
+                        region,
+                        gb_hours,
+                        "GB-hours",
+                        data,
+                        data_missing,
+                        f"{gb_hours} GB-hours (average size x 24)",
+                    )
+                )
+        return lines
+
+    def _redshift(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        client, cw = self._client("redshift", region), self._client("cloudwatch", region)
+        lines: list[AwsDayLine] = []
+        for cluster in _pages(client, "describe_clusters", "Clusters"):
+            if not self._tag_ok(cluster.get("Tags", [])):
+                continue
+            identifier = str(cluster["ClusterIdentifier"])
+            kind = str(cluster.get("NodeType", "unknown"))
+            nodes = Decimal(int(cluster.get("NumberOfNodes") or 1))
+            entry, missing = self._price("redshift_node", kind, region)
+            # a paused cluster reports no samples, so only running hours are counted
+            hours = self._hourly(
+                cw, "AWS/Redshift", "CPUUtilization", "ClusterIdentifier", identifier, window
+            )
+            for day in days_in(window):
+                count = Decimal(hours.get(day, 0))
+                if count:
+                    lines.append(
+                        self._line(
+                            day,
+                            "redshift",
+                            kind,
+                            identifier,
+                            None,
+                            region,
+                            count * nodes,
+                            "node-hours",
+                            entry,
+                            missing,
+                            f"{nodes} nodes x {count} running hours",
                         )
                     )
         return lines
@@ -1249,6 +1468,26 @@ def service_notes(services: Iterable[str]) -> list[str]:
             "CloudWatch Logs ingestion comes from each group's IncomingBytes metric and storage "
             "from its current stored size, assumed for each day since creation. Infrequent-access "
             "log groups, vended logs and queries are not estimated."
+        )
+    if "opensearch" in present:
+        notes.append(
+            "OpenSearch domains are priced from their current node counts and storage size, "
+            "assumed for every day of the window (a domain's creation time is not available). "
+            "Provisioned IOPS and throughput, UltraWarm managed storage, extended support and "
+            "serverless collections are not estimated."
+        )
+    if "elasticache" in present:
+        notes.append(
+            "ElastiCache nodes are priced as on-demand node hours from each cluster's creation "
+            "time; reserved nodes cost less. Serverless caches use CloudWatch's ECPU total and "
+            "average stored size (AWS's minimum billed size is not applied). Backups and data "
+            "transfer are excluded."
+        )
+    if "redshift" in present:
+        notes.append(
+            "Redshift is priced as on-demand node hours for the hours CloudWatch reports the "
+            "cluster running, so paused hours are not billed. Managed storage, concurrency "
+            "scaling, Spectrum and serverless workgroups are not estimated."
         )
     if "bedrock" in present:
         notes.append(

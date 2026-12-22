@@ -41,9 +41,26 @@ PriceService = Literal[
     "kms_key_month",
     "logs_ingest",
     "logs_storage",
+    "os_instance",
+    "os_volume",
+    "cache_node",
+    "cache_ecpu",
+    "cache_gb_hour",
+    "redshift_node",
+    "aurora_acu",
+    "aurora_storage",
 ]
 PriceUnit = Literal[
-    "hour", "gb_month", "vcpu_hour", "gb_hour", "million_tokens", "lcu_hour", "gb", "month"
+    "hour",
+    "gb_month",
+    "vcpu_hour",
+    "gb_hour",
+    "million_tokens",
+    "lcu_hour",
+    "gb",
+    "month",
+    "ecpu",
+    "acu_hour",
 ]
 OFFER_CODES = {
     "AmazonEC2": ("ec2", "ebs", "nat_hour", "nat_gb"),
@@ -52,7 +69,10 @@ OFFER_CODES = {
     "AWSSecretsManager": ("secret_month",),
     "awskms": ("kms_key_month",),
     "AmazonCloudWatch": ("logs_ingest", "logs_storage"),
-    "AmazonRDS": ("rds", "rds_storage"),
+    "AmazonRDS": ("rds", "rds_storage", "aurora_acu", "aurora_storage"),
+    "AmazonES": ("os_instance", "os_volume"),
+    "AmazonElastiCache": ("cache_node", "cache_ecpu", "cache_gb_hour"),
+    "AmazonRedshift": ("redshift_node",),
     "AmazonS3": ("s3_standard",),
     "AmazonECS": ("fargate_vcpu", "fargate_gb"),
     "AmazonBedrock": ("bedrock_input", "bedrock_output"),
@@ -300,6 +320,16 @@ _EFS = re.compile(
 _SECRETS = re.compile(rf"^{_REGION_PREFIX}AWSSecretsManager-Secrets$")
 _CWL_INGEST = re.compile(rf"^{_REGION_PREFIX}DataProcessing-Bytes$")
 _CWL_STORAGE = re.compile(rf"^{_REGION_PREFIX}TimedStorage-ByteHrs$")
+_OS_INSTANCE = re.compile(rf"^{_REGION_PREFIX}ESInstance:.+$")
+_OS_VOLUME = re.compile(rf"^{_REGION_PREFIX}ES:(?P<what>GP2|GP3|PIOPS|Magnetic)-Storage$")
+_CACHE_NODE = re.compile(rf"^{_REGION_PREFIX}NodeUsage:cache\..+$")
+_CACHE_SERVERLESS = re.compile(
+    rf"^{_REGION_PREFIX}(?P<what>CachedData|ElastiCacheProcessingUnits):[A-Za-z]+$"
+)
+_REDSHIFT_NODE = re.compile(rf"^{_REGION_PREFIX}Node:.+$")
+_AURORA_ACU = re.compile(rf"^{_REGION_PREFIX}Aurora:ServerlessV2(?P<io>IOOptimized)?Usage$")
+_AURORA_STORAGE = re.compile(rf"^{_REGION_PREFIX}Aurora:(?P<io>IO-Optimized)?StorageUsage$")
+_AURORA_INSTANCE = re.compile(rf"^{_REGION_PREFIX}InstanceUsage(?P<io>IOOptimized)?:.+$")
 _EFS_CLASSES = {
     "TimedStorage-ByteHrs": "general",
     "TimedStorage-Z-ByteHrs": "general-one-zone",
@@ -399,6 +429,39 @@ def _classify(
                 "region": region,
                 "unit": "gb_month",
             }
+    elif offer == "AmazonES":
+        if family == "Amazon OpenSearch Service Instance" and _OS_INSTANCE.match(usage):
+            # exact match: extended-support instances have a usage type of their own
+            kind = _text(attributes, "instanceType")
+            if kind:
+                return {"service": "os_instance", "key": kind, "region": region, "unit": "hour"}
+        found = _OS_VOLUME.match(usage)
+        if family == "Amazon OpenSearch Service Volume" and found:
+            return {
+                "service": "os_volume",
+                "key": found["what"].lower(),
+                "region": region,
+                "unit": "gb_month",
+            }
+    elif offer == "AmazonElastiCache":
+        engine = _text(attributes, "cacheEngine").lower()
+        if family == "Cache Instance" and engine and _CACHE_NODE.match(usage):
+            key = f"{_text(attributes, 'instanceType')}|{engine}"
+            return {"service": "cache_node", "key": key, "region": region, "unit": "hour"}
+        found = _CACHE_SERVERLESS.match(usage)
+        if family == "ElastiCache Serverless" and found and engine:
+            data = found["what"] == "CachedData"
+            return {
+                "service": "cache_gb_hour" if data else "cache_ecpu",
+                "key": engine,
+                "region": region,
+                "unit": "gb_hour" if data else "ecpu",
+            }
+    elif offer == "AmazonRedshift":
+        if family == "Compute Instance" and _REDSHIFT_NODE.match(usage):
+            kind = _text(attributes, "instanceType")
+            if kind:
+                return {"service": "redshift_node", "key": kind, "region": region, "unit": "hour"}
     elif offer == "AmazonEFS":
         found = _EFS.match(usage)
         if family == "Storage" and found:
@@ -485,6 +548,8 @@ _UNITS = {
     "lcu_hour": {"LCU-Hrs"},
     "gb": {"GB"},
     "month": {"Secrets", "Keys"},
+    "ecpu": {"ElastiCacheProcessingUnit"},
+    "acu_hour": {"ACU-Hr"},
 }
 
 
@@ -620,6 +685,15 @@ def _catalog(
 
 
 _API_FILTERS: dict[str, list[list[tuple[str, str]]]] = {
+    "AmazonES": [
+        [("productFamily", "Amazon OpenSearch Service Instance")],
+        [("productFamily", "Amazon OpenSearch Service Volume")],
+    ],
+    "AmazonElastiCache": [
+        [("productFamily", "Cache Instance")],
+        [("productFamily", "ElastiCache Serverless")],
+    ],
+    "AmazonRedshift": [[("productFamily", "Compute Instance")]],
     "AmazonEC2": [
         [
             ("productFamily", "Compute Instance"),

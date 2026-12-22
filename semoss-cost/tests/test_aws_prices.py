@@ -1,6 +1,7 @@
 import json
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 from aws_fakes import REGION, FakeClient, offer, product, term, write_offer
@@ -806,3 +807,93 @@ def test_a_legacy_and_a_prefixed_usage_type_with_the_same_price_are_both_read_as
     )
     [entry] = parse_offer("AmazonCloudWatch", document).entries
     assert entry.tiers[0].usd == Decimal("0.03")
+
+
+def test_opensearch_prices_skip_extended_support_and_read_volume_media() -> None:
+    document = offer(
+        {
+            "i": product(
+                "Amazon OpenSearch Service Instance",
+                usagetype="UGW1-ESInstance:r6g.large",
+                instanceType="r6g.large.search",
+            ),
+            "ext": product(
+                "Amazon OpenSearch Service Instance",
+                usagetype="UGW1-EnhancedOSExtendedSupport:r6g.large",
+                instanceType="r6g.large.search",
+            ),
+            "g3": product("Amazon OpenSearch Service Volume", usagetype="UGW1-ES:GP3-Storage"),
+            "g3io": product("Amazon OpenSearch Service Volume", usagetype="UGW1-ES:GP3-PIOPS"),
+            "mag": product(
+                "Amazon OpenSearch Service Volume", usagetype="UGW1-ES:Magnetic-Storage"
+            ),
+        },
+        {
+            "i": term(("Hrs", "0", "Inf", "0.201")),
+            "ext": term(("Hrs", "0", "Inf", "0.9")),
+            "g3": term(("GB-Mo", "0", "Inf", "0.1464")),
+            "g3io": term(("PIOPS-Mo", "0", "Inf", "0.0096")),
+            "mag": term(("GB-Mo", "0", "Inf", "0.08")),
+        },
+    )
+    found = {(e.service, e.key): e.tiers[0].usd for e in parse_offer("AmazonES", document).entries}
+    assert found == {
+        ("os_instance", "r6g.large.search"): Decimal("0.201"),
+        ("os_volume", "gp3"): Decimal("0.1464"),
+        ("os_volume", "magnetic"): Decimal("0.08"),
+    }
+
+
+def test_elasticache_prices_are_per_engine_and_skip_extended_support() -> None:
+    def node(usage: str, engine: str) -> dict[str, Any]:
+        return product(
+            "Cache Instance", usagetype=usage, instanceType="cache.r6g.large", cacheEngine=engine
+        )
+
+    def serverless(usage: str) -> dict[str, Any]:
+        return product("ElastiCache Serverless", usagetype=usage, cacheEngine="Valkey")
+
+    document = offer(
+        {
+            "r": node("UGW1-NodeUsage:cache.r6g.large", "Redis"),
+            "v": node("UGW1-NodeUsage:cache.r6g.large", "Valkey"),
+            "ext": node("UGW1-ExtendedSupportYr3-NodeUsage:cache.r6g.large", "Redis"),
+            "ecpu": serverless("UGW1-ElastiCacheProcessingUnits:Valkey"),
+            "data": serverless("UGW1-CachedData:Valkey"),
+            "backup": serverless("UGW1-BackupUsage:Valkey"),
+        },
+        {
+            "r": term(("Hrs", "0", "Inf", "0.246")),
+            "v": term(("Hrs", "0", "Inf", "0.1968")),
+            "ext": term(("Hrs", "0", "Inf", "0.394")),
+            "ecpu": term(("ElastiCacheProcessingUnit", "0", "Inf", "0.0000000027")),
+            "data": term(("GB-Hours", "0", "Inf", "0.101")),
+            "backup": term(("GB-months", "0", "Inf", "0.085")),
+        },
+    )
+    parsed = parse_offer("AmazonElastiCache", document)
+    found = {(e.service, e.key): e.tiers[0].usd for e in parsed.entries}
+    assert found == {
+        ("cache_node", "cache.r6g.large|redis"): Decimal("0.246"),
+        ("cache_node", "cache.r6g.large|valkey"): Decimal("0.1968"),
+        ("cache_ecpu", "valkey"): Decimal("0.0000000027"),
+        ("cache_gb_hour", "valkey"): Decimal("0.101"),
+    }
+
+
+def test_redshift_node_prices_are_read_by_node_type() -> None:
+    document = offer(
+        {
+            "n": product(
+                "Compute Instance", usagetype="UGW1-Node:ra3.xlplus", instanceType="ra3.xlplus"
+            ),
+            "other": product("Redshift Serverless", usagetype="UGW1-Redshift:ServerlessUsage"),
+        },
+        {"n": term(("Hrs", "0", "Inf", "1.086")), "other": term(("RPU-hr", "0", "Inf", "0.45"))},
+    )
+    [node] = parse_offer("AmazonRedshift", document).entries
+    assert (node.service, node.key, node.tiers[0].usd) == (
+        "redshift_node",
+        "ra3.xlplus",
+        Decimal("1.086"),
+    )
