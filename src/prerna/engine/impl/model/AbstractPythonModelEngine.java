@@ -68,6 +68,7 @@ import prerna.om.ClientProcessWrapper;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.om.ThreadStore;
+import prerna.sablecc2.om.execptions.SemossModelEngineException;
 import prerna.tcp.PayloadStruct;
 import prerna.util.Constants;
 import prerna.util.Settings;
@@ -321,6 +322,44 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	}
 
 	/**
+	 * Runs a call to the model's Python client and gives back its result. A client
+	 * gives a refusal under a usage limit, or the error of a provider that failed
+	 * the call, in place of a result; this throws it
+	 * ({@link #requireResult(Object)}), so the caller reads only a result. The ask
+	 * call is the one client call that reads the client's output itself: it returns
+	 * the error response, which {@link #askRoom} throws.
+	 *
+	 * @param call the Python call
+	 * @return what the client returned
+	 * @throws ModelUsageLimitException   when the call does not fit in what is left
+	 *                                    of a usage limit
+	 * @throws SemossModelEngineException when the provider failed the call
+	 */
+	protected Object runClientCall(String call) {
+		Object output = this.pyTranslator.runDirectPyNoCancelTrace(call);
+		requireResult(output);
+		return output;
+	}
+
+	/**
+	 * Runs a call to the model's Python client for an insight, so a call back the
+	 * client makes runs with that insight's user, and gives back its result as
+	 * {@link #runClientCall(String)} does.
+	 *
+	 * @param insight the insight the call runs for
+	 * @param call    the Python call
+	 * @return what the client returned
+	 * @throws ModelUsageLimitException   when the call does not fit in what is left
+	 *                                    of a usage limit
+	 * @throws SemossModelEngineException when the provider failed the call
+	 */
+	protected Object runClientCall(Insight insight, String call) {
+		Object output = this.pyTranslator.runDirectPyNoCancelTrace(insight, call);
+		requireResult(output);
+		return output;
+	}
+
+	/**
 	 * For model engines pointing at a Run:ai serving endpoint that requires Run:ai
 	 * Bearer authentication ({@code RUNAI_AUTH_REQUIRED=true}), keep the Python
 	 * OpenAI client's {@code api_key} synchronized with the cached OAuth2 token so
@@ -480,12 +519,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		appendKwargs(callMaker, parameters, true);
 		callMaker.append(")");
 
-		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-		// the client refused the call because what is embedded does not fit in what is
-		// left of the usage limit
-		if (ModelUsageTicket.callDoesNotFit(output)) {
-			throw ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output));
-		}
+		Object output = runClientCall(callMaker.toString());
 		EmbeddingsModelEngineResponse response = null;
 		try {
 			response = EmbeddingsModelEngineResponse.fromObject(output);
@@ -544,19 +578,19 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			// a parameter that is refused gives back the reservation too
 			appendKwargs(callMaker, callParameters, true);
 			callMaker.append(")");
-			output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
+			// an error that failed the whole call is thrown; one for a single input
+			// comes back on that input
+			output = runClientCall(callMaker.toString());
+		} catch (ModelUsageLimitException e) {
+			// the call never reached the provider: give back the reservation, and
+			// turn a client's does-not-fit refusal into one that names the limit
+			usageTicket.release();
+			throw e.callDoesNotFit() ? usageTicket.doesNotFit(e) : e;
 		} catch (RuntimeException e) {
 			usageTicket.release();
 			throw e;
 		}
 		ZonedDateTime outputTime = ZonedDateTime.now();
-		// the client refused the call because what is embedded does not fit in what is
-		// left of the usage limit
-		if (ModelUsageTicket.callDoesNotFit(output)) {
-			usageTicket.release();
-			throw usageTicket
-					.doesNotFit(ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output)));
-		}
 		MultiModalEmbeddingsModelEngineResponse response = null;
 		try {
 			response = MultiModalEmbeddingsModelEngineResponse.fromObject(output);
@@ -565,6 +599,9 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			classLogger.error("Could not create response object from output: {}", output, e);
 			throw new IllegalArgumentException(e.getMessage(), e);
 		}
+		// the provider's error for an input is logged, and the input carries the
+		// message a user sees in its place
+		response.replaceProviderErrors(AbstractModelEngine::providerErrorMessage);
 		Integer promptTokens = response.getNumberOfTokensInPrompt();
 		usageTicket.bill(new ModelUsageReport(promptTokens == null ? 0 : promptTokens, 0, 0, 0, 0,
 				ModelUsageReport.millisBetween(inputTime, outputTime)).asEmbeddings());
@@ -658,8 +695,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		callMaker.append(")");
 		BatchSubmissionResponse response;
 		try {
-			Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-			response = BatchSubmissionResponse.fromObject(output);
+			response = BatchSubmissionResponse.fromObject(runClientCall(callMaker.toString()));
 		} catch (RuntimeException e) {
 			batchUsage.ticket().release();
 			throw e;
@@ -676,8 +712,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		callMaker.append("provider_batch_id=").append(PyUtils.determineStringType(providerBatchId));
 		appendKwargs(callMaker, parameters, true);
 		callMaker.append(")");
-		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-		BatchStatusResponse response = BatchStatusResponse.fromObject(output);
+		BatchStatusResponse response = BatchStatusResponse.fromObject(runClientCall(callMaker.toString()));
 		// a batch that failed before any request ran has nothing to bill
 		ModelBatchManager.releaseFailedBatch(this, providerBatchId, response.getStatus());
 		return response;
@@ -691,8 +726,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		callMaker.append("provider_batch_id=").append(PyUtils.determineStringType(providerBatchId));
 		appendKwargs(callMaker, parameters, true);
 		callMaker.append(")");
-		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-		BatchResultsResponse response = BatchResultsResponse.fromObject(output);
+		BatchResultsResponse response = BatchResultsResponse.fromObject(runClientCall(callMaker.toString()));
 		// a batch is billed as its results come in
 		ModelBatchManager.billBatchResults(ThreadStore.getUser(), this, providerBatchId, response);
 		return response;
@@ -705,8 +739,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		StringBuilder callMaker = new StringBuilder(varName + ".list_batches(");
 		appendKwargs(callMaker, parameters, false);
 		callMaker.append(")");
-		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-		return BatchListResponse.fromObject(output);
+		return BatchListResponse.fromObject(runClientCall(callMaker.toString()));
 	}
 
 	@Override
@@ -717,8 +750,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		callMaker.append("provider_batch_id=").append(PyUtils.determineStringType(providerBatchId));
 		appendKwargs(callMaker, parameters, true);
 		callMaker.append(")");
-		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-		return BatchStatusResponse.fromObject(output);
+		return BatchStatusResponse.fromObject(runClientCall(callMaker.toString()));
 	}
 
 	@Override

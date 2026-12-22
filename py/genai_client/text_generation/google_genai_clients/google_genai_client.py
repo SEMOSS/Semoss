@@ -475,7 +475,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
         body.pop("_url", None)
         return body
 
-    def submit_batch(self, requests, **kwargs) -> Dict[str, Any]:
+    def submit_batch_call(self, requests, **kwargs) -> Dict[str, Any]:
         self._ensure_batch_supported()
         input_uri = kwargs.pop("inputUri", None)
         output_uri_prefix = kwargs.pop("outputUriPrefix", None)
@@ -529,7 +529,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             "raw": {"jsonl_content": jsonl_content},
         }
 
-    def get_batch_status(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
+    def get_batch_status_call(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
         from ...clients.vertex_batch_client import job_output_uri, normalize_job_state
 
         self._ensure_batch_supported()
@@ -547,7 +547,9 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             },
         }
 
-    def get_batch_results(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
+    def get_batch_results_call(
+        self, provider_batch_id: str, **kwargs
+    ) -> Dict[str, Any]:
         """outputFiles are the local copies of every output shard Java already
         downloaded through the storage engine -- this method only normalizes
         their lines into the SEMOSS shape; it never touches GCS itself. jobId is
@@ -572,7 +574,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             "results": items,
         }
 
-    def list_batches(self, limit: int = 20, **kwargs) -> Dict[str, Any]:
+    def list_batches_call(self, limit: int = 20, **kwargs) -> Dict[str, Any]:
         """Lists Vertex AI batch jobs for this project/region. Each returned
         provider_batch_id is the bare Vertex job name (no storageEngineId
         prefix), same caveat as AnthropicTextClient._list_batches_vertex."""
@@ -593,7 +595,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             )
         return {"batches": batches}
 
-    def cancel_batch(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
+    def cancel_batch_call(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
         from ...clients.vertex_batch_client import normalize_job_state
 
         self._ensure_batch_supported()

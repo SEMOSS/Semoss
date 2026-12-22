@@ -66,6 +66,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -73,9 +75,11 @@ import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 
 import prerna.auth.AccessToken;
+import prerna.reactor.project.BuildAndPublishAppReactor;
 import prerna.usertracking.AuditSanitizer;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
+import prerna.util.unoserver.Unoserver;
 
 class HttpHelperUtilityUnitTests {
 
@@ -117,6 +121,7 @@ class HttpHelperUtilityUnitTests {
 				exchange -> reply(exchange, 200, exchange.getRequestHeaders().getFirst("Content-Type") + "|"
 						+ new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
 		server.createContext("/busy", exchange -> reply(exchange, 429, "slow down"));
+		server.createContext("/health", exchange -> reply(exchange, 200, "{\"ok\": true}"));
 		server.createContext("/count", exchange -> {
 			requests.incrementAndGet();
 			reply(exchange, 200, "counted");
@@ -337,22 +342,50 @@ class HttpHelperUtilityUnitTests {
 		assertEquals(1, requests.get());
 	}
 
-	@Test
-	void theSchedulerReachesItsOwnEndpointWhenTheListsCloseLocalhost() throws Exception {
-		this.rdfMap.setProperty(Constants.SCHEDULER_ENDPOINT, namedUrl + "/Monolith/api");
+	@ParameterizedTest
+	@ValueSource(strings = { Constants.SCHEDULER_ENDPOINT, Unoserver.UNOSERVER,
+			BuildAndPublishAppReactor.NODE_SERVER_ENDPOINT })
+	void thePlatformReachesItsOwnServicesWhenTheListsCloseTheirHost(String setting) throws Exception {
+		this.rdfMap.setProperty(Constants.SCHEDULER_ENDPOINT, "http://scheduler.invalid/Monolith/api");
+		this.rdfMap.setProperty(Unoserver.UNOSERVER, "http://unoserver.invalid");
+		this.rdfMap.setProperty(BuildAndPublishAppReactor.NODE_SERVER_ENDPOINT, "http://node-builder.invalid");
+		this.rdfMap.setProperty(setting, namedUrl + "/api");
 		this.rdfMap.setProperty(Constants.BLACK_LIST_DOMAINS, "localhost, 127.0.0.0/8, ::1");
 		this.rdfMap.setProperty(Constants.WHITE_LIST_DOMAINS, "example.com");
 
-		try (CloseableHttpClient scheduler = HttpHelperUtility.getSchedulerClient(null, null, null, null);
+		try (CloseableHttpClient platform = HttpHelperUtility.getPlatformClient(null, null, null, null);
 				CloseableHttpClient other = HttpHelperUtility.getCustomClient(null, null, null, null)) {
-			assertEquals("counted", scheduler.execute(new HttpGet(namedUrl + "/count"),
+			assertEquals("counted", platform.execute(new HttpGet(namedUrl + "/count"),
 					response -> EntityUtils.toString(response.getEntity())));
-			assertThrows(IllegalArgumentException.class, () -> scheduler.execute(new HttpGet(baseUrl + "/count"),
+			assertThrows(IllegalArgumentException.class, () -> platform.execute(new HttpGet(baseUrl + "/count"),
 					response -> EntityUtils.toString(response.getEntity())));
 			assertThrows(IllegalArgumentException.class, () -> other.execute(new HttpGet(namedUrl + "/count"),
 					response -> EntityUtils.toString(response.getEntity())));
 		}
 		assertEquals(1, requests.get());
+	}
+
+	@Test
+	void thePlatformClientFollowsTheListsForAHostThatIsNotOneOfItsServices() throws Exception {
+		// RDF_Map wins over a UNOSERVER environment variable on the machine that runs
+		// the test
+		this.rdfMap.setProperty(Unoserver.UNOSERVER, "http://unoserver.invalid");
+		this.rdfMap.setProperty(Constants.BLACK_LIST_DOMAINS, "localhost, 127.0.0.0/8, ::1");
+
+		try (CloseableHttpClient platform = HttpHelperUtility.getPlatformClient(null, null, null, null)) {
+			assertThrows(IllegalArgumentException.class, () -> platform.execute(new HttpGet(namedUrl + "/count"),
+					response -> EntityUtils.toString(response.getEntity())));
+		}
+		assertEquals(0, requests.get());
+	}
+
+	@Test
+	void unoserverIsReachedWhenTheListsCloseItsHost() {
+		this.rdfMap.setProperty(Unoserver.UNOSERVER, namedUrl);
+		this.rdfMap.setProperty(Constants.BLACK_LIST_DOMAINS, "localhost, 127.0.0.0/8, ::1");
+		this.rdfMap.setProperty(Constants.WHITE_LIST_DOMAINS, "example.com");
+
+		assertTrue(new Unoserver().isHealthy());
 	}
 
 	@Test

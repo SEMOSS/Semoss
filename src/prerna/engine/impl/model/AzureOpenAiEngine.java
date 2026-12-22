@@ -27,9 +27,21 @@
  *******************************************************************************/
 package prerna.engine.impl.model;
 
-import prerna.engine.api.ModelTypeEnum;
+import java.util.List;
+import java.util.Map;
 
-public class AzureOpenAiEngine extends AbstractPythonModelEngine {
+import prerna.engine.api.IOpenAIDecisionsEngine;
+import prerna.engine.api.ModelTypeEnum;
+import prerna.engine.impl.model.responses.OpenAIDecisionsModelEngineResponse;
+import prerna.om.Insight;
+
+public class AzureOpenAiEngine extends AbstractPythonModelEngine implements IOpenAIDecisionsEngine {
+
+	@Override
+	public OpenAIDecisionsModelEngineResponse decisions(Object input, List<Map<String, Object>> questions,
+			Insight insight, Map<String, Object> parameters) {
+		return OpenAIDecisionsHelper.decisions(this, input, questions, insight, parameters);
+	}
 
 	@Override
 	public ModelTypeEnum getModelType() {

@@ -8,14 +8,25 @@ name: semoss-unoserver
 # Check:  curl http://localhost:8082/health
 #
 # Equivalent to:
-#   docker run -d --name semoss-unoserver --platform linux/amd64 -p 8082:8080 quay.io/semoss/unoserver:latest
+#   docker run -d --name semoss-unoserver --cap-drop ALL --security-opt no-new-privileges:true \
+#     --memory 1g --shm-size 256m -p 8082:8080 quay.io/semoss/unoserver:latest
 services:
   unoserver:
     image: quay.io/semoss/unoserver:latest
     container_name: semoss-unoserver
     pull_policy: always
-    # published for amd64 only, so it runs under emulation on Apple Silicon
-    platform: linux/amd64
+    # The image runs as a non-root user (uid 1001, group 0). These two settings
+    # also drop every Linux capability and stop any process in the container
+    # from gaining privileges, e.g. through setuid programs.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Most memory the container may use. If one document needs more, that
+    # conversion fails and the container starts LibreOffice again.
+    mem_limit: 1g
+    # Shared memory for LibreOffice
+    shm_size: 256m
     ports:
       - "8082:8080"   # HTTP API
     networks:
