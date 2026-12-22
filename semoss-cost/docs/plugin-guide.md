@@ -243,6 +243,31 @@ keys, and it never reads an invoice. Every figure is a **usage estimate at list 
 discounts, reservations, savings plans, credits, taxes and support are excluded, and a line
 with no price is unavailable, not zero.
 
+#### Which partition this is, and which cost paths it leaves open
+
+AWS keeps its regions in separate partitions, and that decides how a cost figure can be
+obtained. The add-on works the partition out itself and shows it above the AWS estimates
+(and in `GET /platform/aws/status` as `partition`). It reads the partition from the configured
+regions (`us-gov-*` is `aws-us-gov`, `cn-*` is `aws-cn`) and then confirms it by asking STS who
+the credentials belong to (`sts:GetCallerIdentity`, which needs no IAM permission). Only the
+partition word is kept: the account id and the ARN are never stored, logged or returned. If the
+check fails, the regions decide and the panel says so; it is retried on the next read.
+
+| Path | Commercial (`aws`) | US government (`aws-us-gov`) |
+| --- | --- | --- |
+| Usage estimate from inventory and CloudWatch | Yes | Yes |
+| Price List API (live list prices) | Yes, from `us-east-1` | No. It is only served from commercial endpoints. Build a price file with `python -m semoss_cost.aws_prices` and set `SEMOSS_COST_AWS_PRICE_FILE`. |
+| Cost Explorer (what AWS billed) | Yes: `ce:GetCostAndUsage`, $0.01 per request, about a day late, tag breakdowns need an activated cost allocation tag | Not with these credentials. Billing for the partition lives in the linked commercial account, so call Cost Explorer there with separate commercial credentials. |
+| Cost and Usage Report / data export | Yes, to an S3 bucket in the account | Created in the linked commercial account, then copied into an S3 bucket in the government partition |
+
+Cost Explorer and the Cost and Usage Report are listed so you know what exists, but **this
+add-on does not read either yet**; the panel says so on each line. Other partitions are shown as
+"not verified". When the credentials are confirmed to be in a partition that cannot reach the
+Price List API, a sync with `SEMOSS_COST_AWS_PRICE_API=true` skips that call and says why instead
+of failing, and uses the stored price file. If the configured regions and the credentials are in
+different partitions, or the regions span two partitions, the panel warns: one set of credentials
+cannot reach both.
+
 Bedrock tokens are priced at the model's standard on-demand price. A model called through a
 global inference profile (`global.` prefix) is priced at its global price, which the price list
 lists separately and which can differ. Models the price list does not carry, such as Titan,
@@ -444,6 +469,29 @@ model call with Bedrock's own record of it. This is optional and off until you s
   with its cache tokens added, so it matches whichever way SEMOSS counts cached tokens. The row shows
   the cached tokens beside the input figure, and a note says which reading applied.
 
+### Forecast from past usage
+
+`POST /platform/forecast/series` (administrators; body `{"horizon_days": 1-90}`, default 30) and the
+**Forecast from past usage** panel in Explorer forecast each cost series on its own: model calls and
+database queries by basis (what SEMOSS recorded, or usage at your rates) and one series per AWS
+service. There is no grand total, because those are different kinds of number.
+
+* **History.** The last consecutive run of fully observed days, at most 120. Today is never used.
+  A day counts only if a sync read it after it closed. On such a day a series with no events really
+  was zero; a day that was never synced, or an AWS service-day with an unpriced line, is a gap, and
+  history before a gap is not used. A missing day is never filled with zero. Unpriced calls are
+  counted in a note and left out.
+* **Method.** Four simple methods compete: the flat average of the last 7 or 14 days, the average
+  for the same weekday over the last 4 weeks, and last week's average with the week-over-week change
+  continued with damping. Each is tested by rolling origin: for every past day, forecast from the days
+  before it and compare with what happened. The smallest error wins, so the method and the accuracy
+  claim come from the same evidence. Ties go to the simpler method.
+* **Range.** The 10th to 90th percentile of how far the chosen method's past totals were off,
+  applied to the forecast total. It is what the tests saw, not a statistical guarantee, and a horizon
+  longer than the test window is marked less certain.
+* **Not enough history.** Under 14 consecutive days there is no forecast. From 14 to about 29 days
+  there is a flat 14-day average with no range and no backtest, and the response says so.
+
 ### Budget alerts, run-out dates and top drivers
 
 Each budget card shows where it is heading and what is driving it:
@@ -592,6 +640,7 @@ of the AWS features, grant nothing.
 | `s3:GetBucketTagging` | The S3 tag limit | Only with `SEMOSS_COST_AWS_TAG` |
 | `cloudwatch:GetMetricStatistics` | Running hours (EC2, RDS), bucket size (S3), Bedrock token counts | Always |
 | `cloudwatch:ListMetrics` | Finding Bedrock models that have usage | Always (also used by the Bedrock check) |
+| `sts:GetCallerIdentity` | Confirming the partition (no IAM permission is needed; only the partition is kept) | Always |
 | `pricing:GetProducts` | Refreshing list prices from the AWS Price List API, called in `us-east-1` | Only with `SEMOSS_COST_AWS_PRICE_API=true` |
 
 If a tag limit hides Fargate services that do carry the tag, also allow `ecs:ListTagsForResource`
@@ -976,8 +1025,8 @@ than a successful empty or zero-cost result.
    group by resource, application, user, day, or type, and inspect **Explain cost**.
 5. Calculate infrastructure allocations in **Cost Explorer** and evaluate
    **Budgets** after syncing. Budgets select a cost basis to avoid double counting.
-6. Use **Reports** for reusable model views and **What-if forecasts** in Explorer
-   for explicit workload scenarios. Review evidence-backed findings in
+6. Use **Reports** for reusable model views, **Forecast from past usage** in Explorer for a
+   range and backtest per series, and **What-if forecasts** for explicit workload scenarios. Review evidence-backed findings in
    **Optimizations**; record planning obligations in **Commitments** when useful.
 
 Imports are manual (or caught up at administrator sign-in), and budgets are evaluated after each
@@ -1039,6 +1088,7 @@ service. The synthetic demo and legacy operator API remain independent.
 | Invalid host or same-origin error | Use the exact `SEMOSS_COST_PUBLIC_URL`; do not interchange `localhost` and `127.0.0.1` or change the browser port. Check proxy host forwarding. |
 | Sign-in fails with "SEMOSS did not provide a CSRF token" | The SEMOSS instance has no CSRF filter. Enable it (`ENABLE_CSRF=true` in the SEMOSS container image), restart SEMOSS, and retry. See [What your SEMOSS instance must provide](#what-your-semoss-instance-must-provide). |
 | Service will not start: "Use HTTPS URLs, or literal loopback HTTP, without credentials" | `SEMOSS_COST_PLATFORM_URL` or `SEMOSS_COST_PUBLIC_URL` uses plain HTTP with a host other than `127.0.0.1` or `::1` (including `localhost`). Use HTTPS, or `127.0.0.1`. |
+| AWS sync says "Price List API skipped" | The credentials are in a partition that does not serve the Price List API (for example `aws-us-gov`). Use a price file. See [Which partition this is](#which-partition-this-is-and-which-cost-paths-it-leaves-open). |
 | AWS sync says "No AWS price catalog" | Set `SEMOSS_COST_AWS_PRICE_FILE` to a catalog built with `python -m semoss_cost.aws_prices`, or enable the Price List API. See [AWS usage estimates](#aws-usage-estimates-no-cost-explorer-or-billing-access). |
 | An AWS service is "not estimated: AccessDenied" | Grant the process's role the read-only actions in the AWS section. Other services still estimate. |
 | An AWS line shows "Unavailable" | The catalog has no price for that resource (for example an unlisted instance type or a Bedrock model that needs mapping). Rebuild the catalog or set `SEMOSS_COST_AWS_BEDROCK_MODELS`. |

@@ -317,6 +317,7 @@ All `/platform` routes except login require a native session. Writes also requir
 | `POST /platform/budgets/evaluate`; `GET /platform/alerts`; `POST /platform/alerts/{id}/acknowledge` | Evaluate (and announce new alerts to a configured webhook or email), inspect, and acknowledge alerts |
 | `GET /platform/alerts/delivery`; `POST /platform/alerts/delivery/test` | Admin-only delivery status (host and last result only) and a test message |
 | `POST /platform/forecast` | Admin-only workload scenarios and historical-baseline backtest |
+| `POST /platform/forecast/series` | Admin-only forecast of each cost series from its own past, with a range and a rolling backtest ([how](docs/plugin-guide.md#forecast-from-past-usage)) |
 | `/platform/report-options`, `/platform/reports/run`, `/platform/report-views` | Native AI report options, execution, and saved definitions |
 
 The prepared instance has real test-user database activity and **illustrative**
@@ -424,6 +425,8 @@ the ordinary operator-protected API, never the public demo dashboard.
 | [budgets.py](src/semoss_cost/budgets.py) | Scoped budget evaluation, run-out date, top drivers and notification-only alert contracts |
 | [alert_delivery.py](src/semoss_cost/alert_delivery.py) | Optional webhook and email delivery of budget alerts; settings, message building, no secrets in output |
 | [workload_forecast.py](src/semoss_cost/workload_forecast.py) | Fixed/variable workload scenarios and observed-history backtesting |
+| [series_forecast.py](src/semoss_cost/series_forecast.py) | Per-series forecast with a range, chosen and scored by rolling-origin backtest |
+| [aws_partition.py](src/semoss_cost/aws_partition.py) | Which AWS partition the credentials are in and which cost paths that leaves open |
 | [reports.py](src/semoss_cost/reports.py) | Validated customizable report definitions, filtering, grouping, sorting and selected metrics |
 | [people.py](src/semoss_cost/people.py) | Personal usage, activity breakdowns, and separate authorized app-owner aggregates |
 | [identity.py](src/semoss_cost/identity.py) | POC personal-token validation and server-side identity lookup |

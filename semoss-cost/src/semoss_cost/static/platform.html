@@ -128,6 +128,8 @@
         line with no price is unavailable, not zero. Priced infrastructure totals join the shared-cost
         allocation; Bedrock is an account-level cross-check and is not allocated.</p>
       <p id="aws-status" class="note"></p>
+      <p id="aws-partition" class="note"></p>
+      <ul id="aws-paths" class="notes"></ul>
       <div class="toolbar"><button type="button" id="aws-sync">Sync AWS usage for the selected dates</button></div>
       <div class="report-table"><table id="aws-totals"><caption>Estimate by service</caption></table></div>
       <div class="report-table"><table id="aws-lines"><caption>Estimate lines (first 500 for the dates)</caption></table></div>
@@ -219,6 +221,20 @@
         <div id="delivery-channels"></div>
         <button id="delivery-test" type="button" hidden>Send a test message</button>
       </div>
+    </section>
+    <section id="series-forecast" class="panel pricing-section" data-admin data-page="explorer">
+      <h2>Forecast from past usage</h2>
+      <p class="note">Each cost series is forecast on its own from its recent days, with a range and a backtest.
+        The method is chosen by how well it would have predicted the series' own past. The range is the spread of
+        those past errors, not a guarantee. Recorded SEMOSS cost, rate-based estimates and AWS estimates are
+        different kinds of number, so they are never added into one total. A day that was never synced is a gap,
+        not zero.</p>
+      <form id="series-forecast-form" class="toolbar">
+        <label>Days ahead<input id="series-forecast-days" type="number" min="1" max="90" value="30" required></label>
+        <button type="submit">Forecast each series</button>
+      </form>
+      <div class="report-table"><table id="series-forecast-table"><caption>Forecast by series</caption></table></div>
+      <ul id="series-forecast-notes" class="notes"></ul>
     </section>
     <section id="forecast" class="panel pricing-section" data-admin data-page="explorer">
       <h2>Workload-based what-if forecasts</h2>

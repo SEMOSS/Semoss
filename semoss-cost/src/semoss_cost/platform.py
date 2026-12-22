@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Callable, Generator, Iterable, Iterat
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
@@ -41,6 +41,7 @@ from semoss_cost.alert_delivery import (
 from semoss_cost.allocation import ExtraPool, allocate
 from semoss_cost.api import create_app
 from semoss_cost.autosync import MAX_LOOKBACK_DAYS, covered_days, plan_catchup
+from semoss_cost.aws_partition import PartitionInfo, detect_partition
 from semoss_cost.aws_prices import (
     OFFER_CODES,
     IndexedCatalog,
@@ -113,6 +114,17 @@ from semoss_cost.reports import (
 )
 from semoss_cost.semoss_connector import ConnectorError, SemossConnector, validate_sync_window
 from semoss_cost.semoss_usage import NativeUsageRow, SemossIdentity, SourceID, SyncWindow
+from semoss_cost.series_forecast import (
+    BASIS_TEXT,
+    MAX_HISTORY_DAYS,
+    SeriesBasis,
+    SeriesForecastRequest,
+    SeriesResult,
+    add_events,
+    aws_day_series,
+    fill_covered_days,
+    forecast_series,
+)
 from semoss_cost.workload_forecast import WorkloadPlan, backtest, project_workload
 from semoss_cost.workspace import (
     build_overview,
@@ -1375,6 +1387,103 @@ def create_platform_app(
                 "backtest": backtest(history, "usage_estimate", day_zone).model_dump(mode="json"),
             }
 
+    @app.post("/platform/forecast/series")
+    def forecast_series_route(
+        body: SeriesForecastRequest,
+        access: Annotated[Access, Depends(administrator)],
+    ) -> dict[str, object]:
+        """One forecast per cost series, each with its own range, backtest and basis.
+
+        The series are kept apart on purpose: recorded SEMOSS cost, rate-based estimates and
+        AWS estimates are different kinds of number and are never added into one total."""
+        today = local_day(now(), day_zone)
+        first = today - timedelta(days=MAX_HISTORY_DAYS)
+        # a window is at most 31 days, so read the history in pieces
+        pieces = [
+            SyncWindow(start=start, end=min(start + timedelta(days=31), today))
+            for start in (first + timedelta(days=31 * n) for n in range(4))
+            if start < today
+        ]
+        results: list[SeriesResult] = []
+        notes: list[str] = []
+        names = {"model": "Model calls", "database": "Database queries"}
+        for kind in ("model", "database"):
+            covered = {
+                day
+                for day in covered_days(ledger.sync_windows(SOURCE, kind), day_zone)
+                if first <= day < today
+            }
+            if not covered:
+                continue
+            series: dict[tuple[Kind, SeriesBasis], dict[date, Decimal]] = {}
+            unpriced = open_day = 0
+            for piece in pieces:
+                with heavy_read(events_bytes(piece, EVENT_LIST_BYTES)):
+                    skipped, early = add_events(
+                        series,
+                        (
+                            item
+                            for item in ledger.iter_cost_events(SOURCE, piece)
+                            if item.event.kind == kind
+                        ),
+                        covered,
+                        day_zone,
+                    )
+                unpriced += skipped
+                open_day += early
+            fill_covered_days(series, covered)
+            for (series_kind, basis), daily in sorted(series.items()):
+                results.append(
+                    SeriesResult(
+                        id=f"{series_kind}:{basis}",
+                        label=names[series_kind],
+                        basis=basis,
+                        basis_text=BASIS_TEXT[basis],
+                        forecast=forecast_series(daily, body.horizon_days),
+                    )
+                )
+            if unpriced:
+                notes.append(
+                    f"{unpriced} {names[kind].lower()} had no price and are left out of "
+                    "their series, not counted as zero."
+                )
+            if open_day:
+                notes.append(
+                    f"{open_day} {names[kind].lower()} were read while their day was still "
+                    "open and are not used."
+                )
+        if aws_config.enabled:
+            by_service, holes = aws_day_series(
+                [line for piece in pieces for line in ledger.aws_lines(piece)]
+            )
+            for service, daily in sorted(by_service.items()):
+                results.append(
+                    SeriesResult(
+                        id=f"aws:{service}",
+                        label=f"AWS {service}",
+                        basis="aws_usage_estimate",
+                        basis_text=BASIS_TEXT["aws_usage_estimate"],
+                        forecast=forecast_series(daily, body.horizon_days),
+                    )
+                )
+            if holes:
+                notes.append(
+                    f"{holes} AWS service-days had a line without a price and are left out of "
+                    "their series, not counted as zero."
+                )
+        if not results:
+            notes.append("No synced usage yet, so there is nothing to forecast.")
+        notes.append(
+            "Each series is forecast on its own. They are different kinds of number, so no "
+            "grand total is given."
+        )
+        return {
+            "horizon_days": body.horizon_days,
+            "history_through": (today - timedelta(days=1)).isoformat(),
+            "series": [item.model_dump(mode="json") for item in results],
+            "notes": notes,
+        }
+
     def model_rows(
         access: Access,
         definition: ReportDefinition,
@@ -1397,9 +1506,37 @@ def create_platform_app(
     def aws_catalog_for_use() -> PriceCatalog | None:
         return ledger.aws_catalog()
 
+    partition_cache: list[PartitionInfo] = []
+
+    def aws_partition() -> PartitionInfo:
+        """The partition, confirmed once with the credentials (a failed check is retried)."""
+        if partition_cache:
+            return partition_cache[0]
+        session = aws_session
+        if session is None and aws_config.enabled:
+            try:
+                from semoss_cost.aws_usage import default_session
+
+                session = default_session()
+            except Exception:
+                session = None
+        info = detect_partition(aws_config.regions, session)
+        if info.decided_by == "credentials":
+            partition_cache.append(info)
+        return info
+
     def refresh_aws_prices(notes: list[str]) -> None:
         """Optional live refresh; any failure keeps the stored catalog and says so."""
         if not (aws_config.enabled and aws_config.price_api):
+            return
+        info = aws_partition()
+        if info.decided_by == "credentials" and any(
+            path.id == "price_list_api" and path.reachable == "no" for path in info.paths
+        ):
+            notes.append(
+                f"Price List API skipped: it is not served in {info.partition}. "
+                "Using the stored price file instead."
+            )
             return
         try:
             if aws_session is not None:
@@ -1444,6 +1581,7 @@ def create_platform_app(
             "tag": list(aws_config.tag) if aws_config.tag else None,
             "price_api": aws_config.price_api,
             "bedrock_calls": aws_config.bedrock_log_group is not None,
+            "partition": aws_partition().model_dump(mode="json"),
             **ledger.aws_status(),
             "basis": "AWS usage estimate at on-demand list price; not an invoice.",
         }
