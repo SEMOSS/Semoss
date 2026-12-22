@@ -45,7 +45,7 @@ class AgentRunRegistryUnitTests {
 	@Test
 	void aLeaseGrantedAfterTheCancelIsReleased() {
 		AgentRunRegistry.ActiveRun run = registry.claimRoom("run", "room").orElseThrow();
-		// The cancel lands while the turn is being granted, before the lease is attached
+		// The cancel comes while the turn is being granted
 		assertTrue(registry.requestCancel("run"));
 
 		run.attachLease(lease);

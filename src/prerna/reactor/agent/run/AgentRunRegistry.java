@@ -208,9 +208,8 @@ final class AgentRunRegistry {
 		 */
 		void attachLease(RoomTurnLease lease) {
 			this.lease = lease;
-			// close() sets released before it reads the lease, so either it sees this lease
-			// or this check sees the release. Both may close it: the release deletes the key only
-			// while it holds this lease's token
+			// close() sets released before it reads the lease, so it sees this lease or
+			// this check sees the release. When both do, closing the lease twice is safe
 			if (released.get()) {
 				lease.close();
 			}
