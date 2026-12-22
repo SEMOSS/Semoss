@@ -1,0 +1,9 @@
+2026-10-27T19:06:59.374512883Z 2026-10-27 19:06:59.374 1 storage.initializer INFO [initializer-entrypoint:<module>():17] Initializing, args: (src_uri, dest_path): [('hf://allenai/semoss-test-no-such-model', '/mnt/models')]
+2026-10-27T19:06:59.374512883Z 2026-10-27 19:06:59.374 1 storage.initializer INFO [kserve_storage.py:download():331] Copying contents of hf://allenai/semoss-test-no-such-model to local
+2026-10-27T19:06:59.710236401Z 2026-10-27 19:06:59.709 1 storage.initializer ERROR [storage_errors.py:raise_storage_error():42] HuggingFace error for hf://allenai/semoss-test-no-such-model: 401 Client Error. (Request ID: Root=1-6ae0f653-62874217636750711f91ecb6;23b4d63f-9c9b-4cae-a869-53b22a6a1443)
+2026-10-27T19:06:59.710236401Z 
+2026-10-27T19:06:59.710236401Z Repository Not Found for url: https://huggingface.co/api/models/allenai/semoss-test-no-such-model/revision/main.
+2026-10-27T19:06:59.710236401Z Please make sure you specified the correct `repo_id` and `repo_type`.
+2026-10-27T19:06:59.710236401Z If you are trying to access a private or gated repo, make sure you are authenticated. For more details, see https://huggingface.co/docs/huggingface_hub/authentication
+2026-10-27T19:06:59.710236401Z Invalid username or password.
+2026-10-27T19:06:59.710236401Z 2026-10-27 19:06:59.709 1 storage.initializer ERROR [initializer-entrypoint:<module>():28] Storage initialization failed: HuggingFace authentication failed. Set HF_TOKEN or request access to the gated repository.
