@@ -300,6 +300,7 @@ public final class BrainMemoryReview {
 			suggestions.removeIf(suggestion -> suggestion.replacesId() == null && suggestion.about().isEmpty()
 					&& WorkRoutinePreferences.notAMemory(room, suggestion.kind()) != null);
 			List<Memory> created = BrainMemoryUtils.learn(ownerId, ownerType, suggestions, threadId, roomId);
+			CollaborationLearning.remembered(ownerId, ownerType, roomId, created, turns);
 			saveScan(ownerId, ownerType, roomId, threadId, read.lastMessageId(), DONE, null);
 			if (!created.isEmpty()) {
 				classLogger.info("Memory review of room {} learned {} memories", roomId, created.size());

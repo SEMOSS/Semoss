@@ -404,6 +404,13 @@ public final class BrainMemoryUtils {
 		return result;
 	}
 
+	/** Keeps a memory in every prompt. What wrote it, and whether the owner confirmed it, stay as they are. */
+	static void pin(String ownerId, String ownerType, String memoryId) {
+		CollaborationDbUtils.update(
+				"UPDATE BRAIN_MEMORY SET PINNED = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND MEMORY_ID = ?", true, ownerId,
+				ownerType, memoryId);
+	}
+
 	// ---- assistant: Remember, Forget, SearchMemories ----
 
 	/**

@@ -369,9 +369,10 @@ class WorkInboxRoutineUnitTests {
 					() -> WorkCustomRoutine.saveAddingSkills(user, id, Map.of("skills", List.of("unavailable"))));
 			assertThrows(IllegalArgumentException.class,
 					() -> WorkCustomRoutine.saveAddingSkills(user, id, Map.of("skills", List.of(Map.of("id", "third")))));
-			assertThrows(IllegalArgumentException.class, () -> WorkCustomRoutine.saveAddingSkills(user, id,
-					Map.of("skills", List.of("4", "5", "6", "7", "8", "9", "10", "11"))));
 			assertEquals(List.of("first", "second", "third"), WorkRoutine.get(WorkCustomRoutine.KIND, user, id).get("skills"));
+			// as many as the owner wants
+			assertEquals(11, ((List<?>) WorkCustomRoutine.saveAddingSkills(user, id,
+					Map.of("skills", List.of("4", "5", "6", "7", "8", "9", "10", "11"))).get("skills")).size());
 			assertEquals(List.of("second"), WorkCustomRoutine.save(user, id, Map.of("skills", List.of("second")))
 					.get("skills"));
 		}

@@ -646,6 +646,39 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("STATUS", VARCHAR_20),
 				Pair.with("ERROR", CLOB_DATATYPE_NAME),
 				Pair.with("SCANNED_AT", TIMESTAMP_DATATYPE_NAME)));
+		// what the assistant learned from the owner's chats, one row per change (CollaborationLearning):
+		// a memory, or one line of a skill or note (KIND memory, skill or note). TARGET_ID is the memory
+		// id, the skill's project id or the note's path; TEXT the line it wrote, OLD_TEXT the line that
+		// replaced, EVIDENCE the owner's words behind it. STATUS is applied, suggested (a change to a
+		// skill the owner wrote waits for them), noted (seen once and not acted on yet), undone or
+		// dismissed; an undone or dismissed line is never learned again
+		addTable("COLLAB_LEARNING", Arrays.asList(
+				OWNER_ID, OWNER_TYPE,
+				Pair.with("LEARNING_ID", VARCHAR_50),
+				Pair.with("ROOM_ID", VARCHAR_50),
+				Pair.with("MESSAGE_ID", VARCHAR_255),
+				Pair.with("KIND", VARCHAR_20),
+				Pair.with("ACTION", VARCHAR_20),
+				Pair.with("STATUS", VARCHAR_20),
+				Pair.with("TARGET_ID", VARCHAR_255),
+				Pair.with("TARGET_NAME", VARCHAR_255),
+				Pair.with("DESCRIPTION", CLOB_DATATYPE_NAME),
+				Pair.with("TEXT", CLOB_DATATYPE_NAME),
+				Pair.with("OLD_TEXT", CLOB_DATATYPE_NAME),
+				Pair.with("EVIDENCE", CLOB_DATATYPE_NAME),
+				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
+		// how far the review for skills and notes has read each chat. STATUS is waiting until the chat
+		// has been quiet long enough, running, done or failed; a waiting or failed row outlives a restart
+		// and is picked up when the owner next uses the assistant. FAILURES counts failures in a row
+		addTable("COLLAB_LEARNING_SCAN", Arrays.asList(
+				OWNER_ID, OWNER_TYPE,
+				Pair.with("ROOM_ID", VARCHAR_50),
+				Pair.with("LAST_MESSAGE_ID", VARCHAR_255),
+				Pair.with("STATUS", VARCHAR_20),
+				Pair.with("ERROR", CLOB_DATATYPE_NAME),
+				Pair.with("FAILURES", INTEGER_DATATYPE_NAME),
+				Pair.with("SCANNED_AT", TIMESTAMP_DATATYPE_NAME)));
 
 		// --- Work ---
 		// What needs the owner: queue items raised from threads (WORK_ITEM) and thread workspace
