@@ -18,6 +18,7 @@ from semoss_cost.aws_usage import (
     _BoundedSession,
     cap_notes,
     estimate_pools,
+    mask_account_ids,
     scrub_arns,
     service_notes,
     totals_by_service,
@@ -702,3 +703,55 @@ def test_a_partial_sync_keeps_the_earlier_lines_of_what_it_never_read(tmp_path: 
     assert {(item.service, item.resource_id) for item in ledger.aws_lines(window)} == {
         ("ec2", "n2")
     }  # a complete sync replaces everything, as before
+
+
+@pytest.mark.parametrize(
+    ("raw", "clean"),
+    [
+        ("aws-logs-123456789012-us-east-1", "aws-logs-<account>-us-east-1"),
+        ("cdk-assets-123456789012", "cdk-assets-<account>"),
+        ("123456789012-athena-results", "<account>-athena-results"),
+        ("tokens-1234567890123", "tokens-1234567890123"),  # 13 digits is not an id
+        ("i-0123456789abcdef0", "i-0123456789abcdef0"),
+        ("plain-bucket", "plain-bucket"),
+    ],
+)
+def test_mask_account_ids_hides_only_a_twelve_digit_run(raw: str, clean: str) -> None:
+    assert mask_account_ids(raw) == clean
+
+
+def test_a_bucket_name_with_an_account_id_is_masked_on_build_and_on_read_back() -> None:
+    kwargs: dict[str, Any] = {
+        "day": date(2026, 12, 2),
+        "service": "s3",
+        "component": "Standard storage",
+        "region": "us-east-1",
+        "quantity": Decimal(1),
+        "unit": "GB",
+        "formula": "100000000000 GB x $1 = $100000000000",  # a quantity, not an id
+    }
+    line = AwsDayLine(resource_id="aws-logs-123456789012-us-east-1", **kwargs)
+    again = AwsDayLine.model_validate_json(
+        line.model_dump_json().replace("<account>", "123456789012")
+    )
+    for item in (line, again):
+        assert item.resource_id == "aws-logs-<account>-us-east-1"
+        assert "123456789012" not in item.model_dump_json()
+        assert "100000000000" in item.formula  # the formula keeps its numbers
+
+
+def test_the_stop_note_stays_first_even_with_an_unpriced_models_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = FakeSession(
+        ec2=FakeClient(describe_instances=[], describe_volumes=[]), cloudwatch=cloudwatch()
+    )
+    settings = AwsSettings(enabled=True, regions=[REGION, "us-gov-east-1"], sync_seconds=10)
+    monkeypatch.setattr(
+        AwsCollector, "_bedrock", lambda self, region, window: [_unpriced_line("some.model")]
+    )
+    # every service of the first region runs (Bedrock too); the second region runs out of time
+    result = AwsCollector(settings, None, session, clock=StepClock(1.5)).collect(WINDOW)
+    assert result.complete is False
+    assert result.notes[0].startswith("The sync stopped after 10 seconds")
+    assert "model has no price" in result.notes[1] or "models have no price" in result.notes[1]

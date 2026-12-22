@@ -144,6 +144,18 @@ def scrub_arns(text: str) -> str:
     return _ARN.sub(resource, text)
 
 
+_ACCOUNT_ID = re.compile(r"(?<!\d)\d{12}(?!\d)")
+
+
+def mask_account_ids(text: str) -> str:
+    """Hide a 12-digit run, which is how an AWS account id appears inside a name.
+
+    Bucket names follow the convention ``logs-123456789012-us-east-1``, so an id can sit in a
+    resource name that is not an ARN. Any 12-digit run is masked, whether or not it is this
+    account's id: it is only a display name, and the add-on never learns the account id."""
+    return _ACCOUNT_ID.sub("<account>", text)
+
+
 class AwsDayLine(Model):
     day: date
     service: AwsService
@@ -158,11 +170,17 @@ class AwsDayLine(Model):
     formula: str = Field(max_length=1024)
     note: str | None = Field(default=None, max_length=512)
 
-    @field_validator("resource_id", "resource_name", "formula", "note", mode="before")
+    @field_validator("resource_id", "resource_name", "note", mode="before")
     @classmethod
-    def _without_arns(cls, value: object) -> object:
-        # Also runs when a stored row is read back, so rows saved before this existed are
-        # returned without the account id too.
+    def _without_account_ids(cls, value: object) -> object:
+        # Also runs when a stored row is read back, so rows saved before this existed
+        # are returned without the account id too.
+        return mask_account_ids(scrub_arns(value)) if isinstance(value, str) else value
+
+    @field_validator("formula", mode="before")
+    @classmethod
+    def _formula_without_arns(cls, value: object) -> object:
+        # a formula holds quantities, which can be 12 digits long, so only ARNs are removed
         return scrub_arns(value) if isinstance(value, str) else value
 
     @property
@@ -183,7 +201,10 @@ class AwsCollection(Model):
     @classmethod
     def _notes_without_arns(cls, value: object) -> object:
         if isinstance(value, list):
-            return [scrub_arns(item) if isinstance(item, str) else item for item in value]
+            return [
+                mask_account_ids(scrub_arns(item)) if isinstance(item, str) else item
+                for item in value
+            ]
         return value
 
 
@@ -407,7 +428,9 @@ class AwsCollector:
             )
         summary = unpriced_models_note(result.lines)
         if summary:
-            result.notes.insert(0, summary)
+            # the unpriced-models summary leads, unless the sync stopped early: then the
+            # stop note stays first, because it says the whole result is incomplete
+            result.notes.insert(1 if not result.complete else 0, summary)
         return result
 
     def _ec2_and_ebs(self, region: str, window: SyncWindow) -> list[AwsDayLine]:

@@ -1690,7 +1690,9 @@ def create_platform_app(
         collection = AwsCollector(
             aws_config, IndexedCatalog(catalog), aws_session, now=now
         ).collect(body.window)
-        collection.notes[:0] = notes
+        # price-catalog notes come first, but never above the note that the sync stopped early
+        lead = 1 if not collection.complete and collection.notes else 0
+        collection.notes[lead:lead] = notes
         ledger.save_aws_lines(body.window, collection)
         priced = sum(line.amount_usd is not None for line in collection.lines)
         return {
