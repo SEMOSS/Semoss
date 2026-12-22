@@ -640,3 +640,94 @@ def test_backoff_gives_up_after_the_last_attempt_and_other_errors_are_not_retrie
     with pytest.raises(ThrottlingError):
         aws_prices.fetch_prices_api(denied, "AmazonS3", REGION)
     assert denied.calls == 1
+
+
+def test_load_balancer_prices_keep_the_balancer_type_and_skip_reserved_and_other_products() -> None:
+    def item(family: str, usage: str, group: str = "ELB:Balancing") -> dict[str, object]:
+        return product(family, usagetype=usage, group=group)
+
+    document = offer(
+        {
+            "alb-h": item("Load Balancer-Application", "LoadBalancerUsage"),
+            "alb-l": item("Load Balancer-Application", "LCUUsage"),
+            "alb-r": item("Load Balancer-Application", "ReservedLCUUsage"),
+            "alb-ts": item("Load Balancer-Application", "TS-LoadBalancerUsage"),
+            "nlb-h": item("Load Balancer-Network", "UGW1-LoadBalancerUsage"),
+            "nlb-l": item("Load Balancer-Network", "UGW1-LCUUsage"),
+            "gw-h": item("Load Balancer-Gateway", "LoadBalancerUsage"),
+            "classic": item("Load Balancer", "LoadBalancerUsage"),
+        },
+        {
+            "alb-h": term(("Hrs", "0", "Inf", "0.0225")),
+            "alb-l": term(("LCU-Hrs", "0", "Inf", "0.008")),
+            "alb-r": term(("ReservedLCU-Hr", "0", "Inf", "0.008")),
+            "alb-ts": term(("Hrs", "0", "Inf", "0.005")),
+            "nlb-h": term(("Hrs", "0", "Inf", "0.032")),
+            "nlb-l": term(("LCU-Hrs", "0", "Inf", "0.0075")),
+            "gw-h": term(("Hrs", "0", "Inf", "0.0125")),
+            "classic": term(("Hrs", "0", "Inf", "0.025")),
+        },
+    )
+    found = {
+        (e.service, e.key): (e.unit, e.tiers[0].usd)
+        for e in parse_offer("AWSELB", document).entries
+    }
+    assert found == {
+        ("elb_hour", "application"): ("hour", Decimal("0.0225")),
+        ("elb_lcu", "application"): ("lcu_hour", Decimal("0.008")),
+        ("elb_hour", "network"): ("hour", Decimal("0.032")),
+        ("elb_lcu", "network"): ("lcu_hour", Decimal("0.0075")),
+    }
+
+
+def test_nat_prices_match_the_exact_usage_type_and_skip_provisioned_and_regional() -> None:
+    def item(usage: str) -> dict[str, object]:
+        return product("NAT Gateway", usagetype=usage)
+
+    document = offer(
+        {
+            "h": item("UGW1-NatGateway-Hours"),
+            "b": item("UGW1-NatGateway-Bytes"),
+            "ph": item("UGW1-NatGateway-Prvd-Bytes"),
+            "pg": item("UGW1-NatGateway-Prvd-Gbps"),
+            "rh": item("UGW1-RegionalNatGateway-Hours"),
+        },
+        {
+            "h": term(("Hrs", "0", "Inf", "0.054")),
+            "b": term(("GB", "0", "Inf", "0.054")),
+            "ph": term(("GB", "0", "Inf", "0")),
+            "pg": term(("Gbps-hrs", "0", "Inf", "1.076")),
+            "rh": term(("Hrs", "0", "Inf", "0.054")),
+        },
+    )
+    found = {(e.service, e.key, e.unit) for e in parse_offer("AmazonEC2", document).entries}
+    assert found == {("nat_hour", "standard", "hour"), ("nat_gb", "standard", "gb")}
+
+
+def test_efs_prices_are_kept_per_storage_class_and_skip_access_and_overhead() -> None:
+    def item(usage: str, storage_class: str) -> dict[str, object]:
+        return product("Storage", usagetype=usage, storageClass=storage_class)
+
+    names = {
+        "g": ("UGW1-TimedStorage-ByteHrs", "General Purpose", "0.36"),
+        "gz": ("UGW1-TimedStorage-Z-ByteHrs", "One Zone-General Purpose", "0.192"),
+        "ia": ("UGW1-IATimedStorage-ByteHrs", "Infrequent Access", "0.0424"),
+        "iaz": ("UGW1-IATimedStorage-Z-ByteHrs", "One Zone-Infrequent Access", "0.0226"),
+        "ar": ("UGW1-ArchiveTimedStorage-ByteHrs", "Archive", "0.0096"),
+        "et": ("UGW1-IATimedStorage-ET-ByteHrs", "Infrequent Access-ET", "0.0256"),
+        "sf": ("UGW1-IATimedStorage-SmallFiles", "Infrequent Access-SmallFiles", "0.0424"),
+    }
+    document = offer(
+        {k: item(u, c) for k, (u, c, _) in names.items()}
+        | {"da": product("Storage", usagetype="UGW1-IADataAccess-Bytes")},
+        {k: term(("GB-Mo", "0", "Inf", p)) for k, (_, _, p) in names.items()}
+        | {"da": term(("GB", "0", "Inf", "0.012"))},
+    )
+    found = {e.key: e.tiers[0].usd for e in parse_offer("AmazonEFS", document).entries}
+    assert found == {
+        "general": Decimal("0.36"),
+        "general-one-zone": Decimal("0.192"),
+        "ia": Decimal("0.0424"),
+        "ia-one-zone": Decimal("0.0226"),
+        "archive": Decimal("0.0096"),
+    }
