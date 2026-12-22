@@ -680,8 +680,6 @@ public class CollaborationDbUtils {
 					OwlIndex.of("BRAIN_MEMORY_SCAN_ROOM_INDEX", "BRAIN_MEMORY_SCAN", "OWNER_ID", "OWNER_TYPE",
 							"ROOM_ID"),
 					OwlIndex.of("COLLAB_LEARNING_OWNER_INDEX", "COLLAB_LEARNING", "OWNER_ID", "OWNER_TYPE"),
-					OwlIndex.of("COLLAB_LEARNING_SCAN_ROOM_INDEX", "COLLAB_LEARNING_SCAN", "OWNER_ID", "OWNER_TYPE",
-							"ROOM_ID"),
 
 					// work
 					OwlIndex.of("WORK_ITEM_OWNER_INDEX", "WORK_ITEM", "OWNER_ID", "OWNER_TYPE"),

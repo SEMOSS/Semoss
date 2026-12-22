@@ -29,7 +29,6 @@ package prerna.collaboration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -42,8 +41,6 @@ import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -58,14 +55,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.collaboration.BrainMemoryUtils.Memory;
-import prerna.collaboration.CollaborationLearning.Change;
-import prerna.collaboration.CollaborationLearning.Doc;
-import prerna.collaboration.CollaborationLearning.Row;
+import prerna.collaboration.BrainMemoryUtils.Suggestion;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.AbstractSqlQueryUtil;
@@ -80,6 +76,7 @@ class CollaborationLearningDbUnitTests {
 
 	private final Map<String, String> skills = new LinkedHashMap<>();
 	private final Map<String, String> names = new LinkedHashMap<>();
+	private final Map<String, String> notes = new LinkedHashMap<>();
 	private final List<String> used = new ArrayList<>();
 	private final List<MockedStatic<?>> statics = new ArrayList<>();
 	private boolean broken;
@@ -164,7 +161,21 @@ class CollaborationLearningDbUnitTests {
 		});
 		MockedStatic<CollaborationWikiUtils> wiki = mockStatic(CollaborationWikiUtils.class);
 		statics.add(wiki);
-		wiki.when(() -> CollaborationWikiUtils.exists(any())).thenReturn(false);
+		wiki.when(() -> CollaborationWikiUtils.exists(any())).thenAnswer(call -> !notes.isEmpty());
+		wiki.when(() -> CollaborationWikiUtils.notes(any())).thenAnswer(call -> notes.keySet().stream()
+				.map(path -> Map.<String, Object>of("path", path, "title", "Acme programme")).toList());
+		wiki.when(() -> CollaborationWikiUtils.readPage(any(), anyString())).thenAnswer(
+				call -> Map.of("title", "Acme programme", "content", notes.get(call.<String>getArgument(1))));
+		wiki.when(() -> CollaborationWikiUtils.createNote(any(), anyString(), anyString(), anyString())).thenAnswer(call -> {
+			String path = "concepts/" + call.<String>getArgument(1).toLowerCase().replace(' ', '-') + ".md";
+			notes.put(path, "# " + call.getArgument(1) + "\n\n## " + call.getArgument(2) + "\n\n- " + call.getArgument(3) + "\n");
+			return path;
+		});
+		wiki.when(() -> CollaborationWikiUtils.writePage(any(), anyString(), anyString(), anyString()))
+				.thenAnswer(call -> {
+					notes.put(call.getArgument(1), call.getArgument(2));
+					return Map.of();
+				});
 	}
 
 	@AfterEach
@@ -174,38 +185,88 @@ class CollaborationLearningDbUnitTests {
 	}
 
 	@Test
-	void aLastingRuleMakesASkillAndTheNextOneIsAddedToIt() throws Exception {
-		assertNotNull(decide(rule("Weekly status", "Put risks first.", true)));
-		assertNotNull(decide(rule("weekly status", "Keep it to one page.", true)));
+	void oneRuleStaysAMemoryAndTheSecondMovesBothToASkill() throws Exception {
+		teach("room-1", "job", "Weekly status", "Put risks first.");
+		assertTrue(skills.isEmpty());
+		assertEquals(List.of("Put risks first."), inUse());
 
-		assertEquals(1, skills.size());
+		teach("room-2", "job", "weekly status", "Keep it to one page.");
 		assertEquals(List.of("Put risks first.", "Keep it to one page."), lines("skill-1"));
 		assertEquals(List.of("skill-1"), used);
-		assertEquals(List.of("applied", "applied"), statuses());
+		assertTrue(inUse().isEmpty());
+
+		// a third joins them, and each chat shows its own line
+		teach("room-3", "job", "Weekly status", "Name an owner for each risk.");
+		assertEquals(3, lines("skill-1").size());
+		assertTrue(inUse().isEmpty());
+		assertEquals("skill", learned("room-1").get(0).get("kind"));
+		assertEquals(1, learned("room-3").size());
 	}
 
 	@Test
-	void aCorrectionIsOnlyNotedUntilAnotherChatRepeatsIt() throws Exception {
-		assertNull(decide(rule("Incident summary", "Three sentences.", false)));
+	void whatIsForAllWorkIsPinnedAndNeverMoves() throws Exception {
+		teach("room-1", "everything", "", "Write dates day first, like 14 Mar 2027.");
+		teach("room-1", "everything", "", "Sign emails as Rob.");
+		assertEquals(2, memories().size());
+		assertTrue(memories().stream().allMatch(Memory::pinned));
+		assertTrue(memories().stream().noneMatch(Memory::confirmed));
 		assertTrue(skills.isEmpty());
-		assertEquals(List.of("noted"), statuses());
-
-		assertNotNull(decide(new Change(CollaborationLearning.SKILL, null, row("noted"), "Incident summary",
-				"Use when asked.", "Three sentences at most.", null, false, "three sentences", "m2")));
-		assertEquals(List.of("Three sentences at most."), lines("skill-1"));
 	}
 
 	@Test
-	void aFailedWriteLeavesNothingBehind() throws Exception {
+	void factsAboutOneSubjectMoveToANote() throws Exception {
+		teach("room-1", "subject", "Acme programme", "Dana Whitfield approves Acme budgets.");
+		teach("room-2", "subject", "Acme programme", "Acme pays in euros.");
+		assertEquals(List.of("Dana Whitfield approves Acme budgets.", "Acme pays in euros."),
+				LearnedLines.items(notes.get("concepts/acme-programme.md")));
+		assertTrue(skills.isEmpty());
+		assertTrue(inUse().isEmpty());
+	}
+
+	@Test
+	void whatTheOwnerWroteOrConfirmedStaysAMemory() throws Exception {
+		String first = teach("room-1", "job", "Weekly status", "Put risks first.");
+		BrainMemoryUtils.resolveMemory(user, first, "confirm");
+		teach("room-2", "job", "Weekly status", "Keep it to one page.");
+		assertTrue(skills.isEmpty());
+		assertEquals(2, memories().size());
+	}
+
+	@Test
+	void aMemoryTheAssistantSavedInTheChatIsSortedToo() throws Exception {
+		teach("room-1", "job", "Weekly status", "Put risks first.");
+		String id = String.valueOf(((Map<?, ?>) BrainMemoryUtils.remember(user, Map.of("text", "Keep it to one page.",
+				"kind", "preference"), BrainMemoryUtils.chatSource(null, "room-2")).get("memory")).get("id"));
+		Map<String, Object> input = new LinkedHashMap<>();
+		Map<String, String> unsorted = new LinkedHashMap<>();
+		CollaborationLearning.describe(user, ownerId, ownerType, "room-2", "the status is too long", input,
+				new ArrayList<>(), new LinkedHashMap<>(), unsorted);
+		assertEquals(Map.of("u1", id), unsorted);
+		assertEquals(List.of("Weekly status"), input.get("homes"));
+
+		CollaborationLearning.file(user, ownerId, ownerType, "room-2", Map.of("memories", List.of(), "sorted",
+				List.of(Map.of("id", "u1", "scope", "job", "name", "Weekly status"))), List.of(), List.of(), List.of(), unsorted);
+		assertEquals(2, lines("skill-1").size());
+		assertTrue(inUse().isEmpty());
+	}
+
+	@Test
+	void aFailedWriteLosesNothingAndIsTriedAgain() throws Exception {
 		broken = true;
-		assertThrows(IllegalArgumentException.class, () -> decide(rule("Weekly status", "Put risks first.", true)));
-		assertTrue(statuses().isEmpty());
+		teach("room-1", "job", "Weekly status", "Put risks first.");
+		teach("room-2", "job", "Weekly status", "Keep it to one page.");
+		assertEquals(2, inUse().size());
+
+		broken = false;
+		teach("room-3", "everything", "", "Sign emails as Rob.");
+		assertEquals(2, lines("skill-1").size());
+		assertEquals(List.of("Sign emails as Rob."), inUse());
 	}
 
 	@Test
 	void aSkillTheOwnerDeletedDoesNotStopANewOne() throws Exception {
 		used.add("deleted");
-		assertNotNull(decide(rule("Weekly status", "Put risks first.", true)));
+		makeStatusSkill();
 		assertEquals(List.of("skill-1"), used);
 	}
 
@@ -215,145 +276,173 @@ class CollaborationLearningDbUnitTests {
 		names.put("own", "Release notes");
 		used.add("own");
 
-		String id = decide(rule("Release notes", "Lead with fixes.", true));
+		teach("room-1", "job", "Release notes", "Lead with fixes.");
+		String id = String.valueOf(learned("room-1").get(0).get("id"));
+		assertEquals("suggested", learned("room-1").get(0).get("status"));
 		assertEquals(List.of("Group by team."), lines("own"));
-		assertEquals(List.of("suggested"), statuses());
+		// until then it works as a memory, and the owner is asked once
+		assertEquals(List.of("Lead with fixes."), inUse());
+		CollaborationLearning.tidy(user, ownerId, ownerType);
+		assertEquals(1, learned("room-1").size());
 
 		CollaborationLearning.apply(user, id);
 		assertEquals(List.of("Group by team.", "Lead with fixes."), lines("own"));
+		assertTrue(inUse().isEmpty());
 		assertThrows(IllegalArgumentException.class, () -> CollaborationLearning.apply(user, id));
 
 		CollaborationLearning.undo(user, id);
 		assertEquals(List.of("Group by team."), lines("own"));
+		assertTrue(inUse().isEmpty());
 		assertTrue(skills.containsKey("own"));
 	}
 
 	@Test
-	void undoTakesBackOneLineAndTheSkillWithItsLast() throws Exception {
-		String first = decide(rule("Weekly status", "Put risks first.", true));
-		String second = decide(rule("Weekly status", "Keep it to one page.", true));
-
+	void undoTakesTheLineAndItsMemoryAndTheSkillWithItsLast() throws Exception {
+		makeStatusSkill();
+		String first = String.valueOf(learned("room-1").get(0).get("id"));
 		CollaborationLearning.undo(user, first);
 		assertEquals(List.of("Keep it to one page."), lines("skill-1"));
+		assertTrue(inUse().isEmpty());
 		assertThrows(IllegalArgumentException.class, () -> CollaborationLearning.undo(user, first));
+		// the owner took it back, so the same words do not bring it back
+		assertNull(teach("room-4", "job", "Weekly status", "Put risks first."));
 
-		CollaborationLearning.undo(user, second);
+		// the skill is still the assistant's own to add to
+		teach("room-5", "job", "Weekly status", "Name an owner for each risk.");
+		assertEquals(2, lines("skill-1").size());
+		for (String room : List.of("room-2", "room-5")) {
+			CollaborationLearning.undo(user, String.valueOf(learned(room).get(0).get("id")));
+		}
 		assertTrue(skills.isEmpty());
 		assertTrue(used.isEmpty());
 	}
 
 	@Test
-	void undoOfACorrectionBringsTheOldLineBackNewestFirst() throws Exception {
-		String first = decide(rule("Weekly status", "Put risks first.", true));
-		String second = decide(new Change(CollaborationLearning.SKILL, skill("skill-1"), null, "Weekly status",
-				"Use when asked.", "Put wins first.", "Put risks first.", true, "wins first", "m2"));
-		assertEquals(List.of("Put wins first."), lines("skill-1"));
+	void aCorrectionReplacesTheLineInTheSkillAndUndoBringsItBack() throws Exception {
+		makeStatusSkill();
+		Map<String, String> kept = new LinkedHashMap<>();
+		List<Map<String, Object>> shown = new ArrayList<>();
+		CollaborationLearning.describe(user, ownerId, ownerType, "room-3", "wins first, not risks", new LinkedHashMap<>(),
+				shown, kept, new LinkedHashMap<>());
+		String alias = shown.stream().filter(m -> "Put risks first.".equals(m.get("text"))).findFirst().orElseThrow()
+				.get("id").toString();
 
+		// filed with the line it corrects, whatever the model calls the job
+		teach("room-3", "job", "Friday mail", "Start with this week's wins.", kept.get(alias));
+		assertEquals(List.of("Start with this week's wins.", "Keep it to one page."), lines("skill-1"));
+		assertEquals(1, skills.size());
+
+		String first = String.valueOf(learned("room-1").get(0).get("id"));
 		assertThrows(IllegalArgumentException.class, () -> CollaborationLearning.undo(user, first));
-		CollaborationLearning.undo(user, second);
-		assertEquals(List.of("Put risks first."), lines("skill-1"));
+		CollaborationLearning.undo(user, String.valueOf(learned("room-3").get(0).get("id")));
+		assertEquals(List.of("Put risks first.", "Keep it to one page."), lines("skill-1"));
 	}
 
 	@Test
-	void aWishAboutAllWorkIsPinnedOnceAndUndone() throws Exception {
-		Change dates = new Change(CollaborationLearning.GENERAL, null, null, "", "", "Write dates day first, like 14 Mar 2027.",
-				null, true, "day first", "m1");
-		String id = decide(dates);
-		assertNotNull(id);
-		List<Memory> memories = BrainMemoryUtils.load(ownerId, ownerType, Set.of(BrainMemoryUtils.ACTIVE));
-		assertEquals(1, memories.size());
-		assertTrue(memories.get(0).pinned());
-		assertFalse(memories.get(0).confirmed());
-		assertNull(decide(dates));
-
-		CollaborationLearning.undo(user, id);
-		assertTrue(BrainMemoryUtils.load(ownerId, ownerType, Set.of(BrainMemoryUtils.ACTIVE)).isEmpty());
-		assertNull(decide(dates));
-		assertTrue(BrainMemoryUtils.load(ownerId, ownerType, Set.of(BrainMemoryUtils.ACTIVE)).isEmpty());
+	void aRuleThatDidNotFitIsFoundByTheNameOfItsJob() throws Exception {
+		try (MockedStatic<CollaborationLearning> learning = mockStatic(CollaborationLearning.class,
+				Mockito.CALLS_REAL_METHODS)) {
+			learning.when(CollaborationLearning::enabled).thenReturn(true);
+			teach("room-1", "job", "Release notes", "Never more than four bullets for customers.");
+			teach("room-2", "job", "Vendor comparison", "Give a table with cost and exit plan.");
+			assertEquals(Set.of("Release notes", "Vendor comparison"),
+					Set.copyOf(BrainMemoryRecall.recall(ownerId, ownerType, null, List.of(), "hello", 0).jobs()));
+			assertTrue(BrainMemoryRecall.recall(ownerId, ownerType, null, List.of(), "hello", 4000).jobs().isEmpty());
+			Object found = BrainMemoryUtils.search(user, "release note", null, null).get("items");
+			assertEquals("Never more than four bullets for customers.",
+					((Map<?, ?>) ((List<?>) found).get(0)).get("text"));
+		}
 	}
 
-	@Test
-	void theOwnerSeesChangesButNotWhatWasOnlyNoted() throws Exception {
-		decide(rule("Weekly status", "Put risks first.", true));
-		decide(rule("Incident summary", "Three sentences.", false));
-
-		Map<String, Object> learned = CollaborationLearning.list(user, null, 50, 0);
-		assertEquals(1, learned.get("total"));
-		assertEquals(0, CollaborationLearning.list(user, "another-room", 50, 0).get("total"));
-		assertFalse(((List<?>) learned.get("items")).isEmpty());
-	}
-
-	// ---- helpers ----
+	// ---- reviews that failed or were cut off ----
 
 	@Test
 	void aFailedReviewIsTriedAgainLaterFromAnyChat() throws Exception {
-		CollaborationLearning.saveScan(ownerId, ownerType, "room-1", null, "failed", "over the limit");
+		scan("failed");
 		assertTrue(leftBehind().isEmpty());
-		assertFalse(CollaborationLearning.take(ownerId, ownerType, "room-1"));
+		assertFalse(BrainMemoryReview.take(ownerId, ownerType, "room-1"));
 
 		anHourLater();
 		assertEquals(List.of("room-1"), leftBehind());
-		assertTrue(CollaborationLearning.take(ownerId, ownerType, "room-1"));
-		assertFalse(CollaborationLearning.take(ownerId, ownerType, "room-1"));
+		assertTrue(BrainMemoryReview.take(ownerId, ownerType, "room-1"));
+		assertFalse(BrainMemoryReview.take(ownerId, ownerType, "room-1"));
 
-		CollaborationLearning.saveScan(ownerId, ownerType, "room-1", "m1", "done", null);
+		scan("done");
 		anHourLater();
 		assertTrue(leftBehind().isEmpty());
+	}
+
+	@Test
+	void aReviewWaitingWhenTheServerStoppedIsPickedUp() throws Exception {
+		scan("waiting");
+		anHourLater();
+		assertEquals(List.of("room-1"), leftBehind());
 	}
 
 	@Test
 	void aChatThatKeepsFailingIsGivenUpUntilTheOwnerReturnsToIt() throws Exception {
 		for (int i = 0; i < 20; i++) {
-			CollaborationLearning.saveScan(ownerId, ownerType, "room-1", null, "failed", "unreadable");
+			scan("failed");
 		}
 		anHourLater();
 		assertTrue(leftBehind().isEmpty());
 
-		CollaborationLearning.saveScan(ownerId, ownerType, "room-1", null, "waiting", null);
-		CollaborationLearning.saveScan(ownerId, ownerType, "room-1", null, "failed", "unreadable");
+		scan("waiting");
+		scan("failed");
 		anHourLater();
 		assertEquals(List.of("room-1"), leftBehind());
 	}
 
+	// ---- helpers ----
+
+	private void scan(String status) {
+		BrainMemoryReview.saveScan(ownerId, ownerType, "room-1", null, "m1", status, null);
+	}
+
 	private List<String> leftBehind() {
-		return CollaborationLearning.leftBehind(ownerId, ownerType, "room-now", 600);
+		return BrainMemoryReview.leftBehind(ownerId, ownerType, "room-now").stream().map(BrainMemoryReview.Chat::roomId)
+				.toList();
 	}
 
 	private void anHourLater() throws Exception {
 		try (Statement statement = connection.createStatement()) {
-			statement.execute("UPDATE COLLAB_LEARNING_SCAN SET SCANNED_AT = DATEADD('HOUR', -1, SCANNED_AT)");
+			statement.execute("UPDATE BRAIN_MEMORY_SCAN SET SCANNED_AT = DATEADD('HOUR', -1, SCANNED_AT)");
 		}
 	}
 
-	private String decide(Change change) {
-		return CollaborationLearning.decide(user, ownerId, ownerType, "room-1", change, List.of(change));
+	private void makeStatusSkill() {
+		teach("room-1", "job", "Weekly status", "Put risks first.");
+		teach("room-2", "job", "Weekly status", "Keep it to one page.");
 	}
 
-	private Change rule(String name, String line, boolean lasting) {
-		return new Change(CollaborationLearning.SKILL, null, null, name, "Use when asked.", line, null, lasting, line, "m1");
+	private String teach(String room, String scope, String name, String text) {
+		return teach(room, scope, name, text, null);
 	}
 
-	private static Row row(String status) {
-		return new Row("earlier", "room-0", "m0", CollaborationLearning.SKILL, "create", status, null, "Incident summary",
-				"Use when asked.", "Three sentences.", null, "three sentences", CollaborationDbUtils.now());
+	// what the review does with one memory in the model's answer; returns the memory's id, or null when it is not saved
+	private String teach(String room, String scope, String name, String text, String replaces) {
+		List<Suggestion> suggestions = List.of(new Suggestion("preference", text, List.of(), replaces, "m1"));
+		List<Memory> created = BrainMemoryUtils.learn(ownerId, ownerType, suggestions, null, room);
+		CollaborationLearning.file(user, ownerId, ownerType, room,
+				Map.of("memories", List.of(Map.of("text", text, "scope", scope, "name", name)), "sorted", List.of()),
+				suggestions, created, List.of(new BrainMemoryReview.Turn("owner", text, "m1")), Map.of());
+		return created.isEmpty() ? null : created.get(0).id();
 	}
 
-	private Doc skill(String id) {
-		return new Doc(CollaborationLearning.SKILL, id, names.get(id), "Use when asked.", skills.get(id));
+	private List<Memory> memories() {
+		return BrainMemoryUtils.load(ownerId, ownerType, Set.of(BrainMemoryUtils.ACTIVE));
+	}
+
+	private List<String> inUse() {
+		return memories().stream().map(Memory::text).toList();
+	}
+
+	@SuppressWarnings("unchecked")
+	private List<Map<String, Object>> learned(String room) {
+		return (List<Map<String, Object>>) CollaborationLearning.list(user, room, 50, 0).get("items");
 	}
 
 	private List<String> lines(String id) {
 		return LearnedLines.items(skills.get(id));
-	}
-
-	private List<String> statuses() throws Exception {
-		List<String> found = new ArrayList<>();
-		try (PreparedStatement statement = connection
-				.prepareStatement("SELECT STATUS FROM COLLAB_LEARNING ORDER BY CREATED_AT"); ResultSet rs = statement.executeQuery()) {
-			while (rs.next()) {
-				found.add(rs.getString(1));
-			}
-		}
-		return found;
 	}
 }

@@ -67,6 +67,7 @@ import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.MessagePart;
 import prerna.engine.impl.model.message.ResponseMessage;
 import prerna.engine.impl.model.message.TextMessagePart;
+import prerna.om.ThreadStore;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
 
@@ -100,9 +101,17 @@ public final class BrainMemoryReview {
 	// evidence shorter than this matches too easily to prove anything
 	static final int MIN_EVIDENCE = 8;
 	private static final int ATTEMPTS = 2;
+	// a review that has run this long died with its server
+	private static final long STALE_RUN_MS = 30 * 60 * 1000L;
+	// a failed review is tried again while the owner is active: this far apart, so a model that is out for hours costs
+	// no memory, and this often, so a chat that can never be read is given up
+	private static final long RETRY_MS = 30 * 60 * 1000L;
+	private static final int MAX_FAILURES = 20;
 
 	static final String OWNER = "owner";
 	static final String ASSISTANT = "assistant";
+	private static final String WAITING = "waiting";
+	private static final String RUNNING = "running";
 	private static final String DONE = "done";
 	private static final String FAILED = "failed";
 
@@ -183,7 +192,8 @@ public final class BrainMemoryReview {
 			tool results. Answer with an empty list when the new turns hold nothing lasting. At most five.
 			""";
 
-	private static final Map<String, Object> SCHEMA = schema();
+	private static final Map<String, Object> SCHEMA = schema(false);
+	private static final Map<String, Object> FILING_SCHEMA = schema(true);
 
 	private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor(r -> {
 		Thread t = new Thread(r, "collaboration-memory-review-timer");
@@ -228,26 +238,70 @@ public final class BrainMemoryReview {
 		if (!BrainProfileUtils.learnsMemory(ownerId, ownerType)) {
 			return;
 		}
-		String key = ownerType + ":" + ownerId + ":" + roomId;
-		PENDING.compute(key, (k, previous) -> {
+		saveScan(ownerId, ownerType, roomId, threadId, null, WAITING, null);
+		later(user, ownerId, ownerType, new Chat(roomId, threadId), DELAY_SECONDS);
+		for (Chat left : leftBehind(ownerId, ownerType, roomId)) {
+			if (!PENDING.containsKey(key(ownerId, ownerType, left.roomId()))) {
+				later(user, ownerId, ownerType, left, 1);
+			}
+		}
+	}
+
+	record Chat(String roomId, String threadId) {
+	}
+
+	private static String key(String ownerId, String ownerType, String roomId) {
+		return ownerType + ":" + ownerId + ":" + roomId;
+	}
+
+	private static void later(User user, String ownerId, String ownerType, Chat chat, long seconds) {
+		PENDING.compute(key(ownerId, ownerType, chat.roomId()), (k, previous) -> {
 			if (previous != null) {
 				previous.cancel(false);
 			}
 			ScheduledFuture<?>[] self = new ScheduledFuture<?>[1];
 			self[0] = TIMER.schedule(() -> {
 				PENDING.remove(k, self[0]);
-				POOL.execute(() -> runQuietly(user, ownerId, ownerType, roomId, threadId));
-			}, DELAY_SECONDS, TimeUnit.SECONDS);
+				POOL.execute(() -> runQuietly(user, ownerId, ownerType, chat.roomId(), chat.threadId()));
+			}, seconds, TimeUnit.SECONDS);
 			return self[0];
 		});
 	}
 
+	/** The owner's other chats left waiting or half read when a server stopped, or whose review failed a while ago. */
+	static List<Chat> leftBehind(String ownerId, String ownerType, String roomId) {
+		long now = CollaborationDbUtils.now().getTime();
+		return CollaborationDbUtils.query(
+				"SELECT ROOM_ID, THREAD_ID FROM BRAIN_MEMORY_SCAN WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND ROOM_ID <> ? "
+						+ "AND ((STATUS = ? AND SCANNED_AT < ?) OR (STATUS = ? AND SCANNED_AT < ?) "
+						+ "OR (STATUS = ? AND SCANNED_AT < ? AND COALESCE(FAILURES, 0) < ?))",
+				rs -> new Chat(rs.getString("ROOM_ID"), rs.getString("THREAD_ID")), ownerId, ownerType, roomId, WAITING,
+				new Timestamp(now - DELAY_SECONDS * 1000L), RUNNING, new Timestamp(now - STALE_RUN_MS), FAILED,
+				new Timestamp(now - RETRY_MS), MAX_FAILURES);
+	}
+
+	/** Whether this server is the one that reads the chat: whichever gets here first takes it. */
+	static boolean take(String ownerId, String ownerType, String roomId) {
+		Timestamp now = CollaborationDbUtils.now();
+		return CollaborationDbUtils.update(
+				"UPDATE BRAIN_MEMORY_SCAN SET STATUS = ?, SCANNED_AT = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND "
+						+ "ROOM_ID = ? AND (STATUS = ? OR (STATUS = ? AND SCANNED_AT < ?) OR (STATUS = ? AND SCANNED_AT < ?))",
+				RUNNING, now, ownerId, ownerType, roomId, WAITING, RUNNING, new Timestamp(now.getTime() - STALE_RUN_MS),
+				FAILED, new Timestamp(now.getTime() - RETRY_MS)) > 0;
+	}
+
 	private static void runQuietly(User user, String ownerId, String ownerType, String roomId, String threadId) {
+		// the owner signed this work up; writing a skill checks who is signed in on the thread
+		ThreadStore.setUser(user);
 		try {
-			review(user, ownerId, ownerType, roomId, threadId);
+			if (take(ownerId, ownerType, roomId)) {
+				review(user, ownerId, ownerType, roomId, threadId);
+			}
 		} catch (RuntimeException e) {
-			classLogger.warn("Memory review of room {} failed; it reads the same turns next time", roomId, e);
+			classLogger.warn("Memory review of room {} failed; it is tried again later", roomId, e);
 			saveScan(ownerId, ownerType, roomId, threadId, null, FAILED, rootMessage(e));
+		} finally {
+			ThreadStore.remove();
 		}
 	}
 
@@ -293,14 +347,26 @@ public final class BrainMemoryReview {
 			Map<String, Ref> refs = new LinkedHashMap<>();
 			Map<String, String> kept = new LinkedHashMap<>();
 			Map<String, Object> input = input(ownerId, ownerType, scope, earlier, turns, refs, kept);
-			Map<String, Object> answer = ask(model, user, input);
+			boolean filing = CollaborationLearning.enabled();
+			Map<String, String> unsorted = new LinkedHashMap<>();
+			if (filing) {
+				describeHomes(user, ownerId, ownerType, roomId, turns, input, kept, unsorted);
+			}
+			Map<String, Object> answer = ask(model, user, input, filing);
 			List<Suggestion> suggestions = check(answer, turns, refs, kept, scope.excluded());
 			// how a routine should work is that routine's
 			// preferences, never a memory: as Remember refuses it
 			suggestions.removeIf(suggestion -> suggestion.replacesId() == null && suggestion.about().isEmpty()
 					&& WorkRoutinePreferences.notAMemory(room, suggestion.kind()) != null);
 			List<Memory> created = BrainMemoryUtils.learn(ownerId, ownerType, suggestions, threadId, roomId);
-			CollaborationLearning.remembered(ownerId, ownerType, roomId, created, turns);
+			if (filing) {
+				try {
+					CollaborationLearning.file(user, ownerId, ownerType, roomId, answer, suggestions, created, turns, unsorted);
+				} catch (RuntimeException e) {
+					// they are saved as memories, which is what matters
+					classLogger.warn("Could not file what room {} taught", roomId, e);
+				}
+			}
 			saveScan(ownerId, ownerType, roomId, threadId, read.lastMessageId(), DONE, null);
 			if (!created.isEmpty()) {
 				classLogger.info("Memory review of room {} learned {} memories", roomId, created.size());
@@ -490,6 +556,14 @@ public final class BrainMemoryReview {
 		return input;
 	}
 
+	@SuppressWarnings("unchecked")
+	private static void describeHomes(User user, String ownerId, String ownerType, String roomId, List<Turn> turns,
+			Map<String, Object> input, Map<String, String> kept, Map<String, String> unsorted) {
+		String said = turns.stream().map(Turn::text).collect(Collectors.joining(" "));
+		CollaborationLearning.describe(user, ownerId, ownerType, roomId, said, input,
+				(List<Map<String, Object>>) input.get("kept"), kept, unsorted);
+	}
+
 	private static List<Map<String, Object>> turns(List<Turn> turns, int maxChars) {
 		List<Map<String, Object>> chat = new ArrayList<>();
 		for (Turn turn : turns) {
@@ -498,12 +572,13 @@ public final class BrainMemoryReview {
 		return chat;
 	}
 
-	private static Map<String, Object> ask(IModelEngine model, User user, Map<String, Object> input) {
+	private static Map<String, Object> ask(IModelEngine model, User user, Map<String, Object> input, boolean filing) {
 		String prompt = CollaborationDbUtils.toJson(input);
-		String instructions = CollaborationUtils.brainEnabled() ? INSTRUCTIONS : LIVE_INSTRUCTIONS;
+		String instructions = (CollaborationUtils.brainEnabled() ? INSTRUCTIONS : LIVE_INSTRUCTIONS)
+				+ (filing ? CollaborationLearning.INSTRUCTIONS : "");
 		Map<String, Object> params = new LinkedHashMap<>();
 		params.put("temperature", 0);
-		params.put("schema", SCHEMA);
+		params.put("schema", filing ? FILING_SCHEMA : SCHEMA);
 		for (int attempt = 1;; attempt++) {
 			Map<String, Object> answer = CollaborationDbUtils
 					.firstJsonObject(CollaborationDbUtils.isolatedAsk(model, user, prompt, instructions, params));
@@ -603,42 +678,61 @@ public final class BrainMemoryReview {
 				rs -> rs.getString("LAST_MESSAGE_ID"), ownerId, ownerType, roomId);
 	}
 
-	// a failure keeps the old watermark, so the
-	// next review reads the same turns again
-	private static void saveScan(String ownerId, String ownerType, String roomId, String threadId, String lastMessageId,
+	// only a finished review moves the watermark, so the next one reads the same turns again. Failures in a row are
+	// counted; a review that worked, or a new turn from the owner, starts the count over
+	static void saveScan(String ownerId, String ownerType, String roomId, String threadId, String lastMessageId,
 			String status, String error) {
-		java.sql.Timestamp now = CollaborationDbUtils.now();
+		Timestamp now = CollaborationDbUtils.now();
 		boolean moved = DONE.equals(status);
+		boolean failed = FAILED.equals(status);
+		String failures = "FAILURES = " + (failed ? "COALESCE(FAILURES, 0) + 1" : "0");
 		int updated = moved
 				? CollaborationDbUtils.update("UPDATE BRAIN_MEMORY_SCAN SET LAST_MESSAGE_ID = ?, THREAD_ID = ?, "
-						+ "STATUS = ?, ERROR = ?, SCANNED_AT = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND ROOM_ID = ?",
+						+ "STATUS = ?, ERROR = ?, " + failures
+						+ ", SCANNED_AT = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND ROOM_ID = ?",
 						lastMessageId, threadId, status, error, now, ownerId, ownerType, roomId)
 				: CollaborationDbUtils.update(
-						"UPDATE BRAIN_MEMORY_SCAN SET STATUS = ?, ERROR = ?, SCANNED_AT = ? "
-								+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND ROOM_ID = ?",
+						"UPDATE BRAIN_MEMORY_SCAN SET STATUS = ?, ERROR = ?, " + failures
+								+ ", SCANNED_AT = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND ROOM_ID = ?",
 						status, error, now, ownerId, ownerType, roomId);
 		if (updated == 0) {
 			CollaborationDbUtils.update(
-					"INSERT INTO BRAIN_MEMORY_SCAN (OWNER_ID, OWNER_TYPE, ROOM_ID, THREAD_ID, "
-							+ "LAST_MESSAGE_ID, STATUS, ERROR, SCANNED_AT) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-					ownerId, ownerType, roomId, threadId, moved ? lastMessageId : null, status, error, now);
+					"INSERT INTO BRAIN_MEMORY_SCAN (OWNER_ID, OWNER_TYPE, ROOM_ID, THREAD_ID, LAST_MESSAGE_ID, STATUS, "
+							+ "ERROR, FAILURES, SCANNED_AT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+					ownerId, ownerType, roomId, threadId, moved ? lastMessageId : null, status, error, failed ? 1 : 0, now);
 		}
 	}
 
 	// ---- helpers ----
 
-	private static Map<String, Object> schema() {
+	private static Map<String, Object> schema(boolean filing) {
 		Map<String, Object> text = Map.of("type", "string");
-		Map<String, Object> properties = new LinkedHashMap<>();
-		properties.put("text", text);
-		properties.put("kind", Map.of("type", "string", "enum", List.of("preference", "fact")));
-		properties.put("about", Map.of("type", "array", "items", text));
-		properties.put("replaces", text);
-		properties.put("evidence", text);
-		Map<String, Object> item = Map.of("type", "object", "additionalProperties", false, "required",
-				List.of("text", "kind", "about", "replaces", "evidence"), "properties", properties);
-		return Map.of("type", "object", "additionalProperties", false, "required", List.of("memories"), "properties",
-				Map.of("memories", Map.of("type", "array", "items", item)));
+		Map<String, Object> memory = new LinkedHashMap<>();
+		memory.put("text", text);
+		memory.put("kind", Map.of("type", "string", "enum", List.of("preference", "fact")));
+		memory.put("about", Map.of("type", "array", "items", text));
+		memory.put("replaces", text);
+		memory.put("evidence", text);
+		Map<String, Object> answer = new LinkedHashMap<>();
+		if (filing) {
+			Map<String, Object> home = new LinkedHashMap<>();
+			home.put("scope", Map.of("type", "string", "enum",
+					List.of(CollaborationLearning.EVERYTHING, CollaborationLearning.JOB, CollaborationLearning.SUBJECT)));
+			home.put("name", text);
+			home.put("when", text);
+			memory.putAll(home);
+			Map<String, Object> sorted = new LinkedHashMap<>();
+			sorted.put("id", text);
+			sorted.putAll(home);
+			answer.put("sorted", Map.of("type", "array", "items", object(sorted)));
+		}
+		answer.put("memories", Map.of("type", "array", "items", object(memory)));
+		return object(answer);
+	}
+
+	private static Map<String, Object> object(Map<String, Object> properties) {
+		return Map.of("type", "object", "additionalProperties", false, "required", new ArrayList<>(properties.keySet()),
+				"properties", properties);
 	}
 
 	private static String clip(String text, int max) {

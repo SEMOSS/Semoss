@@ -411,6 +411,21 @@ public final class BrainMemoryUtils {
 				ownerType, memoryId);
 	}
 
+	/** Takes a memory out of use because a skill or note says it now. */
+	static void moveAway(String ownerId, String ownerType, String memoryId) {
+		changeState(ownerId, ownerType, memoryId, ACTIVE, SUPERSEDED);
+	}
+
+	/** Back in use after moveAway. */
+	static void moveBack(String ownerId, String ownerType, String memoryId) {
+		changeState(ownerId, ownerType, memoryId, SUPERSEDED, ACTIVE);
+	}
+
+	private static void changeState(String ownerId, String ownerType, String memoryId, String from, String to) {
+		CollaborationDbUtils.update("UPDATE BRAIN_MEMORY SET STATE = ?, UPDATED_AT = ?" + OWNED
+				+ " AND MEMORY_ID = ? AND STATE = ?", to, CollaborationDbUtils.now(), ownerId, ownerType, memoryId, from);
+	}
+
 	// ---- assistant: Remember, Forget, SearchMemories ----
 
 	/**
@@ -532,6 +547,13 @@ public final class BrainMemoryUtils {
 		List<Memory> ranked = query == null || query.isBlank() ? memories : rank(memories, query, names);
 		if (query == null || query.isBlank()) {
 			ranked.sort(Comparator.comparing(Memory::updatedAt, Comparator.nullsLast(Comparator.reverseOrder())));
+		} else {
+			// a job asked for by its name comes first, whatever the memory's own words
+			Map<String, String> jobs = CollaborationLearning.jobs(ownerId, ownerType);
+			Set<Memory> found = new LinkedHashSet<>(memories.stream()
+					.filter(memory -> CollaborationLearning.sameName(jobs.get(memory.id()), query)).toList());
+			found.addAll(ranked);
+			ranked = new ArrayList<>(found);
 		}
 		int max = Math.min(Math.max(limit == null ? SEARCH_LIMIT : limit, 1), MAX_SEARCH_LIMIT);
 		List<Map<String, Object>> items = new ArrayList<>();

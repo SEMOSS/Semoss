@@ -1051,8 +1051,6 @@ public class Constants {
 	// true = after a chat goes quiet, the assistant learns skills and notes from
 	// what the owner asked for in it; false (default) = it learns memories only
 	public static final String COLLAB_LEARNING = "COLLAB_LEARNING";
-	// how long a chat stays quiet before that review reads it, in seconds (default 600)
-	public static final String COLLAB_LEARNING_QUIET_SECONDS = "COLLAB_LEARNING_QUIET_SECONDS";
 	// max active compiled pages in the owner's llm-wiki notes bundle; no limit when unset
 	public static final String COLLAB_WIKI_MAX_PAGES = "COLLAB_WIKI_MAX_PAGES";
 	public static final String COLLAB_PERSONA_MAX_ACTIVE = "COLLAB_PERSONA_MAX_ACTIVE";
