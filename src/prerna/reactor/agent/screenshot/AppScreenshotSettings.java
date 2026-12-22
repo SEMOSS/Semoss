@@ -94,6 +94,9 @@ public final class AppScreenshotSettings {
 	public static final String CHROMIUM_PATH = "APP_SCREENSHOT_CHROMIUM_PATH";
 	public static final String ALLOW_BROWSER_DOWNLOAD = "APP_SCREENSHOT_ALLOW_BROWSER_DOWNLOAD";
 	public static final String BROWSER_ARGS = "APP_SCREENSHOT_BROWSER_ARGS";
+	// Verification before the run ends
+	public static final String VERIFY_BEFORE_FINISH = "APP_SCREENSHOT_VERIFY_BEFORE_FINISH";
+	public static final String VERIFY_MAX_ROUNDS = "APP_SCREENSHOT_VERIFY_MAX_ROUNDS";
 	// Storage
 	public static final String DIR_NAME = "APP_SCREENSHOT_DIR_NAME";
 	public static final String MAX_FILES_PER_ROOM = "APP_SCREENSHOT_MAX_FILES_PER_ROOM";
@@ -262,6 +265,16 @@ public final class AppScreenshotSettings {
 
 	public static int maxPerRun() {
 		return number(MAX_PER_RUN, 12, 1, 100);
+	}
+
+	/** Whether a run that changed the UI is asked to take a screenshot before it ends. */
+	public static boolean verifyBeforeFinish() {
+		return bool(VERIFY_BEFORE_FINISH, true);
+	}
+
+	/** How many times one run is asked to verify; 0 turns the request off. */
+	public static int verifyMaxRounds() {
+		return number(VERIFY_MAX_ROUNDS, 1, 0, 3);
 	}
 
 	public static int browserIdleMinutes() {
