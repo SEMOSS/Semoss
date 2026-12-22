@@ -3017,7 +3017,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		}
 		if (!includeExistingAccess && !includeDiscoverable) {
 			throw new IllegalArgumentException(
-					"Fitler combinations can result in ids that the user does not have access to. Please adjust your parameters");
+					"Filter combinations can result in ids that the user does not have access to. Please adjust your parameters");
 		}
 		{
 			// user access

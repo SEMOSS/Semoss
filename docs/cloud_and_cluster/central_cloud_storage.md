@@ -31,6 +31,10 @@ Notifications and file transfers are separate operations. A direct edit to a loc
 
 [EngineSyncUtility](../../src/prerna/util/EngineSyncUtility.java) and [ProjectSyncUtility](../../src/prerna/util/ProjectSyncUtility.java) provide local resource locks used during synchronization. A JVM `ReentrantLock` is not a distributed lock across application nodes. Coordinate cross-node behavior through the configured synchronization implementation and the resource's supported mutation path.
 
+A user's asset project holds its project lock for every pull, push and load on a node, so for one asset project these run one at a time and each sees the files as the last one left them.
+
+A pull of a user's asset project succeeds when every file that storage lists for it is on the node. A project with nothing in storage has no files to download, so its pull succeeds too, and reading a file that was never saved reports that the file does not exist. When a listed file cannot be downloaded after its retries, the pull fails and names the file. The node then blocks pushes of that project, because a push deletes the stored files that the node does not have, and downloads the project again the next time its owner's files are used. Pushes resume once a pull succeeds.
+
 ## Agents and skills
 
 The agent runner resolves a file target and stages attached skill packages into that target's `.claude/skills/` directory. The source skill project remains the canonical package. Its staged copy is a working copy that can be refreshed during later runs.

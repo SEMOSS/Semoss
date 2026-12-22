@@ -30,7 +30,9 @@ package prerna.rpa.quartz.jobs.insight;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.apache.hc.client5.http.classic.methods.HttpGet;
@@ -47,6 +49,7 @@ import org.apache.hc.core5.http.ParseException;
 import org.apache.hc.core5.http.io.HttpClientResponseHandler;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.message.BasicNameValuePair;
+import org.apache.logging.log4j.CloseableThreadContext;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.quartz.InterruptableJob;
@@ -55,6 +58,8 @@ import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.UnableToInterruptJobException;
 
+import prerna.auth.AuthProvider;
+import prerna.logging.SemossLogUtils;
 import prerna.reactor.scheduler.JobRun;
 import prerna.reactor.scheduler.JobRunRequester;
 import prerna.reactor.scheduler.JobRunResult;
@@ -92,6 +97,48 @@ public class RunPixelJobFromDB implements InterruptableJob {
 
 	@Override
 	public void execute(JobExecutionContext context) throws JobExecutionException {
+		String jobId = context.getJobDetail().getKey().getName();
+		String userAccess = context.getMergedJobDataMap().getString(JobConfigKeys.USER_ACCESS);
+		// every line the run logs names the job and the user the job runs as
+		try (CloseableThreadContext.Instance runLogContext = CloseableThreadContext
+				.putAll(runLogFields(jobId, userAccess))) {
+			run(context);
+		}
+	}
+
+	/**
+	 * Gives the log fields for a run of a job: the job, and the id and login type
+	 * of the user it runs as. The user is the first of the job's logins, the one
+	 * the scheduler endpoint signs in as the user's primary login, so the
+	 * scheduler's lines and the lines of the request that runs the pixel name the
+	 * same user.
+	 *
+	 * @param jobId      the job's id
+	 * @param userAccess the job's logins, each written as PROVIDER:id and joined by
+	 *                   commas, or null when the job keeps none
+	 * @return the log fields to set while the run goes on
+	 */
+	static Map<String, String> runLogFields(String jobId, String userAccess) {
+		Map<String, String> fields = new HashMap<>();
+		fields.put(SemossLogUtils.SCHEDULED_JOB_ID, jobId);
+		String firstLogin = userAccess == null ? null : ValueUtils.trimToNull(userAccess.split(",", 2)[0]);
+		if (firstLogin != null) {
+			// an id can hold colons, so only the first one ends the login type
+			String[] providerAndId = firstLogin.split(":", 2);
+			if (providerAndId.length == 2 && !providerAndId[1].isEmpty()) {
+				fields.put(SemossLogUtils.USER_ID, providerAndId[1]);
+				fields.put(SemossLogUtils.USER_TYPE, AuthProvider.getProviderLabel(providerAndId[0]));
+			}
+		}
+		return fields;
+	}
+
+	/**
+	 * Runs the job's pixel through the scheduler endpoint and records the run.
+	 *
+	 * @param context the run Quartz fired
+	 */
+	private void run(JobExecutionContext context) {
 		String jobId = context.getJobDetail().getKey().getName();
 		String jobGroup = context.getJobDetail().getKey().getGroup();
 

@@ -363,7 +363,7 @@ public class GenRowFilters implements Iterable<IQueryFilter>, Serializable {
 	}
 
 	/**
-	 * Get all fitlered qs columns used in this filter
+	 * Get all filtered qs columns used in this filter
 	 * 
 	 * @return
 	 */
