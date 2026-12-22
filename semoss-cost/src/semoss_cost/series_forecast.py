@@ -276,6 +276,14 @@ def forecast_series(daily: Daily, horizon: int) -> SeriesForecast:
     if ratios:
         low = max(Decimal(-1), _quantile(ratios, LOW_QUANTILE))
         high = _quantile(ratios, HIGH_QUANTILE)
+        # a method that was off the same way in nine tests of ten has a spread that sits
+        # to one side of its own forecast; the range then stops at the forecast, so the
+        # forecast is never outside the range it is shown with
+        bias = None
+        if low > 0:
+            low, bias = Decimal(0), "below"
+        elif high < 0:
+            high, bias = Decimal(0), "above"
         result.low_usd = (total * (1 + low)).quantize(CENT)
         result.high_usd = (total * (1 + high)).quantize(CENT)
         result.range_basis = (
@@ -289,6 +297,13 @@ def forecast_series(daily: Daily, horizon: int) -> SeriesForecast:
                 else ". It is a range these tests saw, not a guarantee."
             )
         )
+        if bias:
+            result.notes.append(
+                f"In at least 9 of 10 backtests the observed {window}-day totals came out "
+                f"{'above' if bias == 'below' else 'below'} this method's forecast, so the "
+                f"forecast is likely {bias} what will be observed. The range stops at the "
+                "forecast on that side instead of leaving it outside the range."
+            )
     return result
 
 
