@@ -526,7 +526,7 @@ class BrainMemoryDbUnitTests {
 		sql("UPDATE BRAIN_MEMORY_LINK SET REF_ID = 'th-2' WHERE MEMORY_ID = (SELECT MEMORY_ID FROM BRAIN_MEMORY "
 				+ "WHERE TEXT = 'Wrong thread')");
 
-		List<String> ids = ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, 4000));
+		List<String> ids = ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, null, 4000));
 		assertEquals(Set.of(preference, aboutThread, aboutPriya, aboutAcme, aboutAccount), Set.copyOf(ids));
 		assertEquals(List.of(preference, aboutThread, aboutPriya), ids.subList(0, 3));
 
@@ -535,10 +535,10 @@ class BrainMemoryDbUnitTests {
 		sql("INSERT INTO BRAIN_RULE (OWNER_ID, OWNER_TYPE, RULE_ID, KIND, CHANNEL, CREATED_AT) VALUES (?, ?, 'r1', "
 				+ "'exclude_channel', 'outlook', CURRENT_TIMESTAMP)", ownerId, ownerType);
 		assertEquals(Set.of(preference, aboutAcme, aboutAccount),
-				Set.copyOf(ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, 4000))));
+				Set.copyOf(ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, null, 4000))));
 
 		// a /new session only gets what applies everywhere
-		assertEquals(List.of(preference), ids(BrainMemoryRecall.recall(ownerId, ownerType, "session:abc", null, 4000)));
+		assertEquals(List.of(preference), ids(BrainMemoryRecall.recall(ownerId, ownerType, "session:abc", null, null, 4000)));
 
 		Map<String, Object> shown = BrainMemoryRecall.recallMemories(user, "th-1", null);
 		assertEquals(true, shown.get("enabled"));
@@ -549,7 +549,7 @@ class BrainMemoryDbUnitTests {
 		when(room.getId()).thenReturn("room-1");
 		when(room.getProjectId()).thenReturn(CollaborationUtils.COLLABORATION_PROJECT_ID);
 		when(room.getOptionsMap()).thenReturn(Map.of("source", Map.of("threadId", "th-1")));
-		String block = BrainMemoryRecall.promptBlock(user, room);
+		String block = BrainMemoryRecall.promptBlock(user, room, null);
 		assertTrue(block.contains("### What you remember for this thread"));
 		// only the thread's chat gets its topic memories; a room not read as one would
 		// fall back to the session's
@@ -558,7 +558,7 @@ class BrainMemoryDbUnitTests {
 		// memory off: no block for the prompt and nothing recalled
 		sql("INSERT INTO BRAIN_SETTINGS (OWNER_ID, OWNER_TYPE, FILE_AT, ASK_AT, VERSION, MEMORY_USE) "
 				+ "VALUES (?, ?, 85, 40, 1, FALSE)", ownerId, ownerType);
-		assertNull(BrainMemoryRecall.promptBlock(user, room));
+		assertNull(BrainMemoryRecall.promptBlock(user, room, null));
 		assertEquals(false, BrainMemoryRecall.recallMemories(user, "th-1", null).get("enabled"));
 		assertThrows(IllegalArgumentException.class, () -> BrainMemoryUtils.requireAssistantMemory(user));
 	}
@@ -584,8 +584,8 @@ class BrainMemoryDbUnitTests {
 		save("Mark signs Acme contracts", null, Map.of("type", "person", "id", "p-mark"),
 				Map.of("type", "topic", "id", "t-acme"));
 
-		assertEquals(List.of(), ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, 4000)));
-		assertEquals(List.of(aboutPriya), ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-2", null, 4000)));
+		assertEquals(List.of(), ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, null, 4000)));
+		assertEquals(List.of(aboutPriya), ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-2", null, null, 4000)));
 		assertEquals(0, BrainMemoryUtils.search(user, "Mark contracts", null, null).get("total"));
 	}
 
