@@ -60,6 +60,7 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.MockedStatic;
@@ -95,6 +96,7 @@ import prerna.util.sql.SqlQueryUtilFactory;
  * Brain memory against an in-memory H2 Collaboration schema: migration, owner
  * and assistant writes, topics.
  */
+@ExtendWith(BrainOnExtension.class)
 class BrainMemoryDbUnitTests {
 
 	private static final Source CHAT = new Source(BrainMemoryUtils.FROM_CHAT, "th-1", "room-1", "msg-1", null, null);

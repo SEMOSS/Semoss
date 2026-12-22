@@ -37,9 +37,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 /** Regression coverage for older source history and last-scanned continuation. */
+@ExtendWith(BrainOnExtension.class)
 class BrainThreadPagingUnitTests {
     private Map<String,Object> read(int count, String cursor, Set<Integer> hidden, Set<Integer> gone, boolean missing, AtomicInteger fetches) {
         try (MockedStatic<CollaborationDbUtils> db = mockStatic(CollaborationDbUtils.class, invocation -> {
