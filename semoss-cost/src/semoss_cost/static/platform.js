@@ -71,7 +71,7 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
   byId("settings-json").value = "";
@@ -212,6 +212,37 @@ byId("aws-sync").addEventListener("click", () => act(async () => {
   await loadAws(true);
   await workspace.refresh();
   byId("status").textContent = `AWS: ${result.lines} estimate lines, ${result.priced_lines} priced, ${
+    result.unpriced_lines} without a price.${result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
+}));
+
+async function loadDatabricks(refresh = false) {
+  const info = await api("databricks/status");
+  const panel = byId("databricks");
+  if (!info.enabled) { panel.dataset.off = "true"; return; }
+  if (panel.dataset.off === "true") {
+    panel.dataset.off = "false";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }
+  byId("databricks-status").textContent = `Workspace host: ${info.host}${
+    info.workspace_filter.length ? `; only workspaces ${info.workspace_filter.join(", ")}` : ""}. ${
+    info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet."}`;
+  if (!refresh) return;
+  const result = await api("databricks/estimates", "POST", windowValue());
+  table("databricks-totals", ["Product", "DBUs", "Known estimate USD", "Lines without a price"],
+    Object.entries(result.totals).map(([product, item]) =>
+      [product, Number(item.dbus).toLocaleString(undefined, { maximumFractionDigits: 3 }), amount(item.known_usd), item.unpriced_lines]));
+  table("databricks-lines", ["Day", "Product", "Workspace", "Warehouse or endpoint", "SKU", "Quantity", "Estimate USD", "How it was calculated"],
+    result.lines.map(line => [line.day, line.product, line.workspace_id, line.warehouse_id || line.endpoint_name || "",
+      line.sku_name, `${Number(line.quantity).toLocaleString(undefined, { maximumFractionDigits: 3 })} ${line.unit}`,
+      amount(line.amount_usd), line.note ? `${line.formula}. ${line.note}` : line.formula]));
+  byId("databricks-notes").replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
+}
+byId("databricks-sync").addEventListener("click", () => act(async () => {
+  const result = await api("databricks/sync", "POST", {
+    window: windowValue(), include_open_day: byId("open-day").checked,
+  });
+  await loadDatabricks(true);
+  byId("status").textContent = `Databricks: ${result.lines} usage lines, ${result.priced_lines} priced, ${
     result.unpriced_lines} without a price.${result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
 }));
 
@@ -406,6 +437,7 @@ async function enter(session) {
   accessControls();
   await loadStatus();
   await loadAws(true).catch(() => { byId("aws").dataset.off = "true"; });
+  await loadDatabricks(true).catch(() => { byId("databricks").dataset.off = "true"; });
   if (session.is_admin) await loadControls();
   await loadApplications();
   await loadUsers();
@@ -483,6 +515,7 @@ for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener(
   await report();
   await workspace.refresh();
   if (byId("aws").dataset.off === "false") await loadAws(true);
+  if (byId("databricks").dataset.off === "false") await loadDatabricks(true);
   const read = result.log_rows === undefined ? "" : ` (${result.log_rows} log rows read)`;
   const dst = result.dst_adjusted
     ? ` ${result.dst_adjusted} log row${result.dst_adjusted === 1 ? "" : "s"} (a call has an input and a response row) fell in a daylight-saving change and ${

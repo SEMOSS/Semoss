@@ -18,6 +18,7 @@ from semoss_cost.costing import (
     price_event,
     stable_id,
 )
+from semoss_cost.databricks_usage import DatabricksCollection, DatabricksDayLine
 from semoss_cost.days import local_day
 from semoss_cost.ledger import ImportConflict, Ledger, MissingEntity
 from semoss_cost.semoss_usage import SyncWindow
@@ -78,6 +79,16 @@ class OperationsLedger(Ledger):
                     PRIMARY KEY (day, service, component, resource_id, region)
                 );
                 CREATE TABLE IF NOT EXISTS aws_syncs (
+                    id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
+                    result TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS databricks_lines (
+                    day TEXT NOT NULL, workspace_id TEXT NOT NULL, sku_name TEXT NOT NULL,
+                    product TEXT NOT NULL, warehouse_id TEXT NOT NULL,
+                    endpoint_name TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (day, workspace_id, sku_name, product, warehouse_id, endpoint_name)
+                );
+                CREATE TABLE IF NOT EXISTS databricks_syncs (
                     id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
                     result TEXT NOT NULL
                 );
@@ -206,6 +217,56 @@ class OperationsLedger(Ledger):
                 (window.start.isoformat(), window.end.isoformat()),
             ).fetchall()
         return [AwsDayLine.model_validate_json(row["payload"]) for row in rows]
+
+    def save_databricks_lines(self, window: SyncWindow, collection: DatabricksCollection) -> str:
+        """Replace the stored lines for the window's days with a fresh read."""
+        sync_id = stable_id(window.model_dump_json(), datetime.now(UTC).isoformat(), uuid4().hex)
+        with self._db() as db:
+            db.execute(
+                "DELETE FROM databricks_lines WHERE day >= ? AND day < ?",
+                (window.start.isoformat(), window.end.isoformat()),
+            )
+            db.executemany(
+                "INSERT OR REPLACE INTO databricks_lines VALUES (?,?,?,?,?,?,?)",
+                [(*line.key, line.model_dump_json()) for line in collection.lines],
+            )
+            db.execute(
+                "INSERT INTO databricks_syncs VALUES (?,?,?,?)",
+                (
+                    sync_id,
+                    datetime.now(UTC).isoformat(),
+                    window.model_dump_json(),
+                    json.dumps(
+                        {"lines": len(collection.lines), "notes": cap_notes(collection.notes)}
+                    ),
+                ),
+            )
+        return sync_id
+
+    def databricks_lines(self, window: SyncWindow) -> list[DatabricksDayLine]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT payload FROM databricks_lines WHERE day >= ? AND day < ? "
+                "ORDER BY day, product, workspace_id, sku_name, warehouse_id, endpoint_name",
+                (window.start.isoformat(), window.end.isoformat()),
+            ).fetchall()
+        return [DatabricksDayLine.model_validate_json(row["payload"]) for row in rows]
+
+    def databricks_status(self) -> dict[str, object]:
+        with self._db() as db:
+            last = db.execute(
+                "SELECT completed_at, window, result FROM databricks_syncs "
+                "ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+            span = db.execute(
+                "SELECT MIN(day) AS first, MAX(day) AS last FROM databricks_lines"
+            ).fetchone()
+        return {
+            "last_sync_at": last["completed_at"] if last else None,
+            "last_window": json.loads(last["window"]) if last else None,
+            "last_result": json.loads(last["result"]) if last else None,
+            "days_covered": [span["first"], span["last"]] if span and span["first"] else None,
+        }
 
     def aws_status(self) -> dict[str, object]:
         with self._db() as db:

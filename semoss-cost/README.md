@@ -274,6 +274,7 @@ Settings:
   infrastructure and Bedrock cost from read-only inventory and CloudWatch metrics when Cost Explorer
   and billing are unavailable. Install with `uv sync --extra aws`. Estimates are at list price and are
   not invoices. A Bedrock check compares them with the usage SEMOSS recorded per model. See [AWS usage estimates](docs/plugin-guide.md#aws-usage-estimates-no-cost-explorer-or-billing-access).
+- `SEMOSS_COST_DATABRICKS_ENABLED` (default `false`) and related `SEMOSS_COST_DATABRICKS_*` settings estimate Databricks DBU cost at list price from the account's billing system tables, through a SQL warehouse and a dedicated service-principal token. Not an invoice. See [Databricks usage estimates](docs/plugin-guide.md#databricks-usage-estimates-dbus).
 - `SEMOSS_COST_PUBLIC_URL`: exact browser origin, default `http://127.0.0.1:8767`.
   Host and write-origin checks use this value.
 - `SEMOSS_COST_PLATFORM_CA`: optional trusted CA file; TLS verification is never
@@ -317,6 +318,7 @@ All `/platform` routes except login require a native session. Writes also requir
 | `POST /platform/budgets/evaluate`; `GET /platform/alerts`; `POST /platform/alerts/{id}/acknowledge` | Evaluate (and announce new alerts to a configured webhook or email), inspect, and acknowledge alerts |
 | `GET /platform/alerts/delivery`; `POST /platform/alerts/delivery/test` | Admin-only delivery status (host and last result only) and a test message |
 | `POST /platform/forecast` | Admin-only workload scenarios and historical-baseline backtest |
+| `GET /platform/databricks/status`; `POST /platform/databricks/sync`, `/estimates` | Admin-only Databricks DBU estimates (404 unless enabled) |
 | `POST /platform/forecast/series` | Admin-only forecast of each cost series from its own past, with a range and a rolling backtest ([how](docs/plugin-guide.md#forecast-from-past-usage)) |
 | `/platform/report-options`, `/platform/reports/run`, `/platform/report-views` | Native AI report options, execution, and saved definitions |
 
@@ -425,6 +427,7 @@ the ordinary operator-protected API, never the public demo dashboard.
 | [budgets.py](src/semoss_cost/budgets.py) | Scoped budget evaluation, run-out date, top drivers and notification-only alert contracts |
 | [alert_delivery.py](src/semoss_cost/alert_delivery.py) | Optional webhook and email delivery of budget alerts; settings, message building, no secrets in output |
 | [workload_forecast.py](src/semoss_cost/workload_forecast.py) | Fixed/variable workload scenarios and observed-history backtesting |
+| [databricks_usage.py](src/semoss_cost/databricks_usage.py) | Databricks DBUs at list price from the billing system tables, via the SQL Statement API |
 | [series_forecast.py](src/semoss_cost/series_forecast.py) | Per-series forecast with a range, chosen and scored by rolling-origin backtest |
 | [aws_partition.py](src/semoss_cost/aws_partition.py) | Which AWS partition the credentials are in and which cost paths that leaves open |
 | [reports.py](src/semoss_cost/reports.py) | Validated customizable report definitions, filtering, grouping, sorting and selected metrics |
