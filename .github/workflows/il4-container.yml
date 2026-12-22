@@ -132,7 +132,7 @@ jobs:
       - name: Clone Monolith dev-HEAD source
         working-directory: .
         env:
-          MONOLITH_COMMIT: 99192232759aa96d5633122b63a67c224e6828a8
+          MONOLITH_COMMIT: baa78e2c6f5cfb05ebdf8bace8369bd18d7ed122
         run: |
           set -euo pipefail
           git clone --no-checkout https://github.com/SEMOSS/Monolith.git \
