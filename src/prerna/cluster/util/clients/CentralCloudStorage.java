@@ -38,6 +38,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
@@ -103,6 +105,10 @@ public final class CentralCloudStorage implements ICloudClient {
 
 	private static final String FILE_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 	public static final String SMSS_POSTFIX = "-smss";
+
+	// the user asset projects whose last pull to this node failed. Changed only
+	// while the project's lock is held
+	private static final Set<String> failedUserAssetPulls = ConcurrentHashMap.newKeySet();
 
 	// these can change based on the cloud client type
 	private static String DB_CONTAINER_PREFIX = "/" + DATABASE_BLOB + "/";
@@ -308,6 +314,15 @@ public final class CentralCloudStorage implements ICloudClient {
 		}
 	}
 
+	private static void storageSyncStorageToLocalRequireAllFiles(String storagePath, String localPath)
+			throws IOException, InterruptedException {
+		try {
+			centralStorageEngine.syncStorageToLocalRequireAllFiles(storagePath, localPath);
+		} catch (Exception e) {
+			throw asTransferFailure(e);
+		}
+	}
+
 	private static void storageCopyToStorage(String localPath, String storageFolder)
 			throws IOException, InterruptedException {
 		try {
@@ -321,6 +336,15 @@ public final class CentralCloudStorage implements ICloudClient {
 			throws IOException, InterruptedException {
 		try {
 			centralStorageEngine.copyToLocal(storagePath, localFolder);
+		} catch (Exception e) {
+			throw asTransferFailure(e);
+		}
+	}
+
+	private static void storageCopyToLocalRequireAllFiles(String storagePath, String localFolder)
+			throws IOException, InterruptedException {
+		try {
+			centralStorageEngine.copyToLocalRequireAllFiles(storagePath, localFolder);
 		} catch (Exception e) {
 			throw asTransferFailure(e);
 		}
@@ -604,7 +628,8 @@ public final class CentralCloudStorage implements ICloudClient {
 		String localEngineFolder = localEngineBaseFolder + FILE_SEPARATOR + aliasAndEngineId;
 		String localSmssFileName = aliasAndEngineId + ".smss";
 		String localSmssFilePath = Utility.normalizePath(localEngineBaseFolder + FILE_SEPARATOR + localSmssFileName);
-		// the stored alias and the id are normalized into these names, so check the final paths
+		// the stored alias and the id are normalized
+		// into these names, so check the final paths
 		requireInsideFolder(localEngineBaseFolder, localEngineFolder);
 		requireInsideFolder(localEngineBaseFolder, localSmssFilePath);
 
@@ -799,9 +824,9 @@ public final class CentralCloudStorage implements ICloudClient {
 		}
 		if (storageRelativePath != null) {
 			storageRelativePath = storageRelativePath.replace("\\", "/");
-		}
-		if (storageRelativePath.startsWith("/")) {
-			storageRelativePath = storageRelativePath.substring(1);
+			if (storageRelativePath.startsWith("/")) {
+				storageRelativePath = storageRelativePath.substring(1);
+			}
 		}
 
 		IEngine.CATALOG_TYPE engineType = engine.getCatalogType();
@@ -1236,14 +1261,17 @@ public final class CentralCloudStorage implements ICloudClient {
 			storageCopyToLocal(storageDatabaseOwl, localDatabaseFolder);
 			storageCopyToLocal(storageDatabaseOwlPosition, localDatabaseFolder);
 		} finally {
-			try {
-				owlEngine.reloadOWLFile();
-			} catch (Exception e) {
-				classLogger.error("Failed to reload OWL file after pullOwl for database {}. Local owl file='{}'.",
-						databaseId, localOwlFile, e);
-			}
-			if (autoClose) {
-				owlEngine.close();
+			// there is no owl engine to reload or close when opening one failed
+			if (owlEngine != null) {
+				try {
+					owlEngine.reloadOWLFile();
+				} catch (Exception e) {
+					classLogger.error("Failed to reload OWL file after pullOwl for database {}. Local owl file='{}'.",
+							databaseId, localOwlFile, e);
+				}
+				if (autoClose) {
+					owlEngine.close();
+				}
 			}
 		}
 	}
@@ -1633,9 +1661,9 @@ public final class CentralCloudStorage implements ICloudClient {
 		}
 		if (storageRelativePath != null) {
 			storageRelativePath = storageRelativePath.replace("\\", "/");
-		}
-		if (storageRelativePath.startsWith("/")) {
-			storageRelativePath = storageRelativePath.substring(1);
+			if (storageRelativePath.startsWith("/")) {
+				storageRelativePath = storageRelativePath.substring(1);
+			}
 		}
 
 		String projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
@@ -1769,29 +1797,31 @@ public final class CentralCloudStorage implements ICloudClient {
 
 	@Override
 	public void pullUserAsset(String projectId, boolean projectAlreadyLoaded) throws IOException, InterruptedException {
-		IProject project = null;
-		String alias = null;
-		if (projectAlreadyLoaded) {
-			project = InternalUtility.getUserAssetProject(projectId);
-			if (project == null) {
-				throw new IllegalArgumentException("User asset project not found...");
-			}
-			alias = project.getProjectName();
-		} else {
-			alias = UserAssetUtils.ASSET_APP_NAME;
-		}
-
-		// We need to pull the folder alias__projectId and the file
-		// alias__projectId.smss
-		String aliasAndUserAssetId = SmssUtilities.getUniqueName(alias, projectId);
-		String localUserAndAssetFolder = EngineUtility.getUserFolder() + FILE_SEPARATOR + aliasAndUserAssetId;
-		String storageUserAssetFolder = USER_CONTAINER_PREFIX + projectId;
-		String storageSmssFolder = USER_CONTAINER_PREFIX + projectId + SMSS_POSTFIX;
-
+		// the project's lock is held for the whole pull, so the files are never
+		// downloaded while a push uploads them or a load reads them
+		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
+		lock.lock();
 		try {
+			IProject project = null;
+			String alias = null;
+			if (projectAlreadyLoaded) {
+				project = InternalUtility.getUserAssetProject(projectId);
+				if (project == null) {
+					throw new IllegalArgumentException("User asset project not found...");
+				}
+				alias = project.getProjectName();
+			} else {
+				alias = UserAssetUtils.ASSET_APP_NAME;
+			}
+
+			// We need to pull the folder alias__projectId and the file
+			// alias__projectId.smss
+			String aliasAndUserAssetId = SmssUtilities.getUniqueName(alias, projectId);
+			String localUserAndAssetFolder = EngineUtility.getUserFolder() + FILE_SEPARATOR + aliasAndUserAssetId;
+
 			// Close the user asset project so that we can pull without file locks
 			try {
-				if (projectAlreadyLoaded) {
+				if (project != null) {
 					UploadUtilities.removeProjectExcludingSMSSFromDIHelper(projectId);
 					project.close();
 				}
@@ -1802,21 +1832,7 @@ public final class CentralCloudStorage implements ICloudClient {
 					localUserAndAssetF.mkdir();
 				}
 
-				// Pull the contents of the project folder before the smss
-				classLogger.info("Pulling user asset from remote={} to target={}", storageUserAssetFolder,
-						localUserAndAssetFolder);
-				storageSyncStorageToLocal(storageUserAssetFolder, localUserAndAssetFolder);
-				classLogger.debug("Done pulling from remote={} to target={}", storageUserAssetFolder,
-						localUserAndAssetFolder);
-
-				// Now pull the smss
-				classLogger.info("Pulling smss from remote={} to target={}", storageSmssFolder,
-						EngineUtility.getUserFolder());
-				// THIS MUST BE COPY AND NOT SYNC
-				// TO AVOID DELETING EVERYTHING IN THE USER FOLDER
-				storageCopyToLocal(storageSmssFolder, EngineUtility.getUserFolder());
-				classLogger.debug("Done pulling from remote={} to target={}", storageSmssFolder,
-						EngineUtility.getUserFolder());
+				pullUserAssetFilesAndRecordResult(projectId, localUserAndAssetFolder);
 			} finally {
 				// Re-open the project
 				if (projectAlreadyLoaded) {
@@ -1824,51 +1840,159 @@ public final class CentralCloudStorage implements ICloudClient {
 				}
 			}
 		} finally {
+			lock.unlock();
 		}
 	}
 
-	@Override
-	public void pushUserAsset(String projectId) throws IOException, InterruptedException {
-		IProject project = InternalUtility.getUserAssetProject(projectId);
-		if (project == null) {
-			throw new IllegalArgumentException("User asset project not found...");
-		}
-
-		// We need to push the folder alias__projectId and the file
-		// alias__projectId.smss
-		String alias = project.getProjectName();
-		String aliasAndUserAssetId = alias + "__" + projectId;
-		String localUserAssetFolder = EngineUtility.getUserFolder() + FILE_SEPARATOR + aliasAndUserAssetId;
-		String localSmssFileName = aliasAndUserAssetId + ".smss";
-		String localSmssFilePath = EngineUtility.getUserFolder() + FILE_SEPARATOR + localSmssFileName;
-
+	/**
+	 * Downloads the folder and the smss file of a user's asset project, and records
+	 * whether that failed, for {@link #didLastUserAssetPullFail(String)}. The
+	 * caller holds the project's lock.
+	 *
+	 * @param projectId            the user's asset project
+	 * @param localUserAssetFolder the project's folder on this node
+	 * @throws IOException          if storage cannot be read, or a stored file
+	 *                              could not be downloaded
+	 * @throws InterruptedException if the download is interrupted
+	 */
+	private static void pullUserAssetFilesAndRecordResult(String projectId, String localUserAssetFolder)
+			throws IOException, InterruptedException {
 		String storageUserAssetFolder = USER_CONTAINER_PREFIX + projectId;
 		String storageSmssFolder = USER_CONTAINER_PREFIX + projectId + SMSS_POSTFIX;
-
+		boolean succeeded = false;
 		try {
-			UploadUtilities.removeProjectExcludingSMSSFromDIHelper(projectId);
-			project.close();
+			// Pull the contents of the project folder before the smss
+			classLogger.info("Pulling user asset from remote={} to target={}", storageUserAssetFolder,
+					localUserAssetFolder);
+			storageSyncStorageToLocalRequireAllFiles(storageUserAssetFolder, localUserAssetFolder);
+			classLogger.debug("Done pulling from remote={} to target={}", storageUserAssetFolder, localUserAssetFolder);
 
-			storageSyncLocalToStorage(localUserAssetFolder, storageUserAssetFolder);
-			storageCopyToStorage(localSmssFilePath, storageSmssFolder);
+			// Now pull the smss
+			classLogger.info("Pulling smss from remote={} to target={}", storageSmssFolder,
+					EngineUtility.getUserFolder());
+			// THIS MUST BE COPY AND NOT SYNC
+			// TO AVOID DELETING EVERYTHING IN THE USER FOLDER
+			storageCopyToLocalRequireAllFiles(storageSmssFolder, EngineUtility.getUserFolder());
+			classLogger.debug("Done pulling from remote={} to target={}", storageSmssFolder,
+					EngineUtility.getUserFolder());
+			succeeded = true;
 		} finally {
-			try {
-				// Re-open the project
-				InternalUtility.getUserAssetProject(projectId);
-			} catch (Exception e) {
-				classLogger.error("Failed to reopen user asset project {} after pushUserAsset.", projectId, e);
+			if (succeeded) {
+				failedUserAssetPulls.remove(projectId);
+			} else {
+				failedUserAssetPulls.add(projectId);
 			}
 		}
 	}
 
 	/**
-	 * Downloads one folder of a user's asset project into a local folder of the caller's. The asset project on this
-	 * node is neither loaded nor written, so this can read another user's folder while they are saving to it.
+	 * Whether the last pull of a user's asset project to this node failed, which
+	 * can leave stored files out of it. Such a project is not pushed until a pull
+	 * succeeds, since a push deletes the stored files that this node does not have.
+	 *
+	 * @param projectId the user's asset project
+	 * @return true when the last pull failed, and false when it succeeded or when
+	 *         this node has not pulled the project
+	 */
+	public static boolean didLastUserAssetPullFail(String projectId) {
+		return failedUserAssetPulls.contains(projectId);
+	}
+
+	private static void throwIfLastUserAssetPullFailed(String projectId) throws UserAssetPushBlockedException {
+		if (didLastUserAssetPullFail(projectId)) {
+			throw new UserAssetPushBlockedException(projectId);
+		}
+	}
+
+	@Override
+	public void pushUserAsset(String projectId) throws IOException, InterruptedException {
+		// the project's lock is held from before the project is looked up, so a push
+		// always closes and uploads the project as the last pull or push left it
+		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
+		lock.lock();
+		try {
+			IProject project = InternalUtility.getUserAssetProject(projectId);
+			if (project == null) {
+				throw new IllegalArgumentException("User asset project not found...");
+			}
+			// checked after the lookup, which pulls a project that is not open yet
+			throwIfLastUserAssetPullFailed(projectId);
+
+			// We need to push the folder alias__projectId and the file
+			// alias__projectId.smss
+			String alias = project.getProjectName();
+			String aliasAndUserAssetId = alias + "__" + projectId;
+			String localUserAssetFolder = EngineUtility.getUserFolder() + FILE_SEPARATOR + aliasAndUserAssetId;
+			String localSmssFileName = aliasAndUserAssetId + ".smss";
+			String localSmssFilePath = EngineUtility.getUserFolder() + FILE_SEPARATOR + localSmssFileName;
+
+			String storageUserAssetFolder = USER_CONTAINER_PREFIX + projectId;
+			String storageSmssFolder = USER_CONTAINER_PREFIX + projectId + SMSS_POSTFIX;
+
+			try {
+				UploadUtilities.removeProjectExcludingSMSSFromDIHelper(projectId);
+				project.close();
+
+				storageSyncLocalToStorage(localUserAssetFolder, storageUserAssetFolder);
+				storageCopyToStorage(localSmssFilePath, storageSmssFolder);
+			} finally {
+				try {
+					// Re-open the project
+					InternalUtility.getUserAssetProject(projectId);
+				} catch (Exception e) {
+					classLogger.error("Failed to reopen user asset project {} after pushUserAsset.", projectId, e);
+				}
+			}
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	/**
+	 * Uploads the smss file of a user's asset project to cloud storage, and nothing
+	 * else of the project. The project stays as it is on this node, open or not.
+	 *
+	 * @param projectId the user's asset project
+	 * @throws UserAssetPushBlockedException if the project's last pull to this node
+	 *                                       failed
+	 * @throws IOException                   if the upload fails
+	 * @throws InterruptedException          if the upload is interrupted
+	 * @deprecated 2026-12-22. Only
+	 *             {@link prerna.cluster.util.ClusterUtil#pushUserAssetSmss(String)}
+	 *             uses it, for
+	 *             {@link prerna.util.InternalUtility#readOrRepairUserAssetSmss(String, String)}
+	 *             to upload a user asset smss file it repaired. Remove it together
+	 *             with both, and with
+	 *             {@link prerna.util.InternalUtility#readSmssThatNamesAProject(java.io.File)}.
+	 *             The javadoc of the repair method says when that is possible.
+	 *             {@link #pushUserAsset(String)} uploads the smss file with the
+	 *             rest of the project
+	 */
+	@Deprecated
+	public void pushUserAssetSmss(String projectId) throws IOException, InterruptedException {
+		String localSmssFilePath = EngineUtility.getUserFolder() + FILE_SEPARATOR
+				+ SmssUtilities.getUniqueName(UserAssetUtils.ASSET_APP_NAME, projectId) + ".smss";
+		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
+		lock.lock();
+		try {
+			throwIfLastUserAssetPullFailed(projectId);
+			storageCopyToStorage(localSmssFilePath, USER_CONTAINER_PREFIX + projectId + SMSS_POSTFIX);
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	/**
+	 * Downloads one folder of a user's asset project into a local folder of the
+	 * caller's. The asset project on this node is neither loaded nor written, so
+	 * this can read another user's folder while they are saving to it.
 	 *
 	 * @param projectId           the user's asset project
-	 * @param storageRelativePath the folder inside it, such as app_root/version/assets/reports
+	 * @param storageRelativePath the folder inside it, such as
+	 *                            app_root/version/assets/reports
 	 * @param localFolderPath     the local folder its files are copied into
-	 * @throws IOException          if the download fails
+	 * @throws IOException          if storage cannot be read, or a stored file
+	 *                              could not be downloaded
 	 * @throws InterruptedException if the download is interrupted
 	 */
 	public void pullUserAssetFolder(String projectId, String storageRelativePath, String localFolderPath)
@@ -1877,12 +2001,14 @@ public final class CentralCloudStorage implements ICloudClient {
 				|| (projectId + "/" + storageRelativePath).replace("\\", "/").contains("..")) {
 			throw new IllegalArgumentException("The user asset folder is outside the user's asset project");
 		}
-		// copy, not sync, and never into the user's own folder: a sync there deletes what they
-		// have saved on this node and not pushed yet
-		storageCopyToLocal(USER_CONTAINER_PREFIX + projectId + "/" + storageRelativePath, localFolderPath);
+		// copy, not sync, and never into the user's own folder: a sync there deletes
+		// what they have saved on this node and not pushed yet
+		storageCopyToLocalRequireAllFiles(USER_CONTAINER_PREFIX + projectId + "/" + storageRelativePath,
+				localFolderPath);
 	}
 
-	// the path has to be below the base folder, never the base folder itself or outside it
+	// the path has to be below the base folder,
+	// never the base folder itself or outside it
 	private static void requireInsideFolder(String baseFolder, String path) {
 		Path base = Paths.get(Utility.normalizePath(baseFolder)).toAbsolutePath().normalize();
 		Path target = Paths.get(Utility.normalizePath(path)).toAbsolutePath().normalize();

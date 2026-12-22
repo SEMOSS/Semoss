@@ -45,7 +45,7 @@ import prerna.util.gson.GsonUtility;
 public class InsightPanel {
 
 	private static Gson GSON = GsonUtility.getDefaultGson();
-	
+
 	// unique id for the panel
 	private String panelId;
 	// the sheet this panel sits in
@@ -60,7 +60,7 @@ public class InsightPanel {
 	// for things like KPI
 	private String renderedViewOptions;
 	private List<String> dynamicVars;
-	
+
 	// panel configuration - opacity, etc.
 	private Map<String, Object> config;
 	// view options on the current view
@@ -77,10 +77,10 @@ public class InsightPanel {
 	// key is the id pointing to the info on the comment
 	// the info on the comment also contains the id
 	private transient Map<String, Map<String, Object>> comments;
-	
+
 	// store the color by value rules for the panel
 	private transient List<ColorByValueRule> colorByValue;
-	
+
 	// last qs
 	private transient SelectQueryStruct lastQs = null;
 	// last task options
@@ -96,7 +96,7 @@ public class InsightPanel {
 	private int numCollect = 2000;
 
 	// set temporary filter model state frame
-	private transient ITableDataFrame tempFitlerModelFrame;
+	private transient ITableDataFrame tempFilterModelFrame;
 	// set temporary filter model state
 	private transient GenRowFilters tempFilterModelGrf;
 
@@ -108,151 +108,165 @@ public class InsightPanel {
 		this.ornaments = new HashMap<String, Object>();
 		this.events = new HashMap<String, Object>();
 		this.comments = new HashMap<String, Map<String, Object>>();
-		
+
 		this.colorByValue = new ArrayList<ColorByValueRule>();
 		this.grf = new GenRowFilters();
 		this.orderBys = new ArrayList<IQuerySort>();
-		
+
 		this.tempFilterModelGrf = new GenRowFilters();
 	}
-	
+
 	/**
-	 * Merge new panel configuration options into the existing panel config map
-	 * This will merge child maps together if possible 
+	 * Merge new panel configuration options into the existing panel config map This
+	 * will merge child maps together if possible
+	 * 
 	 * @param config
 	 */
 	public void addConfig(Map<String, Object> newPanelConfig) {
 		recursivelyMergeMaps(this.config, newPanelConfig);
 	}
-	
+
 	/**
 	 * Get the panel config
+	 * 
 	 * @return
 	 */
 	public Map<String, Object> getConfig() {
 		return this.config;
 	}
-	
+
 	/**
 	 * Get the color by value rules
+	 * 
 	 * @return
 	 */
 	public List<ColorByValueRule> getColorByValue() {
 		return this.colorByValue;
 	}
-	
+
 	/**
 	 * Add a new cbv rule
+	 * 
 	 * @param cbv
 	 */
 	public void addColorByValue(ColorByValueRule cbv) {
 		// if the name is the same
 		// we will override
 		// we defined the equals to do this
-		if(this.colorByValue.contains(cbv)) {
+		if (this.colorByValue.contains(cbv)) {
 			this.colorByValue.remove(cbv);
 		}
 		this.colorByValue.add(cbv);
 	}
-	
+
 	/**
 	 * Get a specific color by value rule
+	 * 
 	 * @param ruleId
 	 * @return
 	 */
 	public ColorByValueRule getColorByValue(String ruleId) {
-		for(ColorByValueRule cbv : this.colorByValue) {
-			if(cbv.getId().equals(ruleId)) {
+		for (ColorByValueRule cbv : this.colorByValue) {
+			if (cbv.getId().equals(ruleId)) {
 				return cbv;
 			}
 		}
 		return null;
 	}
-	
+
 	/**
 	 * Delete a specific color by value rule
+	 * 
 	 * @param ruleId
 	 * @return
 	 */
 	public boolean removeColorByValue(String ruleId) {
-		for(int i = 0; i < this.colorByValue.size(); i++) {
+		for (int i = 0; i < this.colorByValue.size(); i++) {
 			ColorByValueRule cbv = this.colorByValue.get(i);
-			if(cbv.getId().equals(ruleId)) {
+			if (cbv.getId().equals(ruleId)) {
 				this.colorByValue.remove(i);
 				return true;
 			}
 		}
 		return false;
 	}
-	
+
 	/**
 	 * Get the ornaments on the panel
+	 * 
 	 * @return
 	 */
 	public Map<String, Object> getOrnaments() {
 		return this.ornaments;
 	}
-	
+
 	/**
-	 * Merge new ornaments into the existing ornament map
-	 * This will merge child maps together if possible
+	 * Merge new ornaments into the existing ornament map This will merge child maps
+	 * together if possible
+	 * 
 	 * @param ornaments
 	 */
 	public void addOrnaments(Map<String, Object> newOrnaments) {
 		recursivelyMergeMaps(this.ornaments, newOrnaments);
 	}
-	
+
 	/**
 	 * Remove all ornaments downstream from a given traversal path
+	 * 
 	 * @param traversal
 	 * @return
 	 */
 	public boolean removeOrnament(String traversal) {
 		return removePathFromMap(this.ornaments, traversal);
 	}
-	
+
 	/**
 	 * Remove all ornaments
 	 */
 	public void resetOrnaments() {
 		this.ornaments.clear();
 	}
-	
+
 	/**
 	 * Get the events on the panel
+	 * 
 	 * @return
 	 */
 	public Map<String, Object> getEvents() {
 		return this.events;
 	}
-	
+
 	/**
-	 * Merge new event info into the existing event map
-	 * This will merge child maps together if possible
+	 * Merge new event info into the existing event map This will merge child maps
+	 * together if possible
+	 * 
 	 * @param ornaments
 	 */
 	public void addEvents(Map<String, Object> newEventInfo) {
 		recursivelyMergeMaps(this.events, newEventInfo);
 	}
-	
+
 	/**
 	 * Remove all event info downstream from a given traversal path
+	 * 
 	 * @param traversal
 	 * @return
 	 */
 	public boolean removeEvent(String traversal) {
 		return removePathFromMap(this.events, traversal);
 	}
-	
+
 	/**
 	 * Remove all event info
 	 */
 	public void resetEvents() {
 		this.events.clear();
 	}
-	
+
 	/**
-	 * traversalPath is a period delimited key traversal to go through the ornaments object
+	 * traversalPath is a period delimited key traversal to go through the ornaments
+	 * object
+	 * 
 	 * @param traversalPath
 	 * @return
 	 */
@@ -260,49 +274,50 @@ public class InsightPanel {
 		String[] traversal = traversalPath.split("\\.");
 
 		// check first key
-		if(!map.containsKey(traversal[0])) {
+		if (!map.containsKey(traversal[0])) {
 			return null;
 		}
 		Object innerObj = map.get(traversal[0]);
-		
+
 		// go to the necessary depth required
 		int depth = traversal.length;
-		for(int i = 1; i < depth; i++) {
-			if(innerObj instanceof Map) {
+		for (int i = 1; i < depth; i++) {
+			if (innerObj instanceof Map) {
 				Map innerMap = (Map) innerObj;
-				if(innerMap.containsKey(traversal[i])) {
+				if (innerMap.containsKey(traversal[i])) {
 					innerObj = innerMap.get(traversal[i]);
 				} else {
 					// well, can't find this...
 					// just return empty
 					return null;
 				}
-			}
-			else {
+			} else {
 				// well, can't find this...
 				// just return empty
 				return null;
 			}
 		}
-		
+
 		return innerObj;
 	}
-	
+
 	/**
-	 * Return the map of additional formatting stored on the panel for export functionality
+	 * Return the map of additional formatting stored on the panel for export
+	 * functionality
+	 * 
 	 * @param formatDatavalues
 	 * @return
 	 */
-	public Map<String , Map<String,String>> getPanelFormatValues() {
-		Map<String , Map<String,String>> res = new HashMap<String , Map<String,String>>();
+	public Map<String, Map<String, String>> getPanelFormatValues() {
+		Map<String, Map<String, String>> res = new HashMap<String, Map<String, String>>();
 		Object formatDataValues = getMapInput(this.ornaments, "tools.shared.formatDataValues.formats");
 		if (formatDataValues != null && formatDataValues instanceof List) {
 			List<Object> arr = (List<Object>) formatDataValues;
 			for (int i = 0; i < arr.size(); i++) {
 				if (arr.get(i) instanceof Map) {
 					Map innerMap = (Map) arr.get(i);
-					if(innerMap.get("dimension") != null) {
-						Map<String,String> resultMap = new HashMap<String, String>();
+					if (innerMap.get("dimension") != null) {
+						Map<String, String> resultMap = new HashMap<String, String>();
 						if (innerMap.get("type") != null) {
 							resultMap.put("type", innerMap.get("type").toString().toLowerCase());
 						}
@@ -318,17 +333,15 @@ public class InsightPanel {
 						if (innerMap.get("delimiter") != null && !(innerMap.get("delimiter").toString().isEmpty())) {
 							resultMap.put("delimiter", innerMap.get("delimiter").toString());
 						}
-						
-						if (innerMap.get("dimensionType") != null 
-								&& innerMap.get("date") != null 
-								&& ( innerMap.get("dimensionType").toString().equalsIgnoreCase("Date") 
-								|| innerMap.get("dimensionType").toString().equalsIgnoreCase("TIMESTAMP"))
-								&& !innerMap.get("date").toString().isEmpty()
-								) {
+
+						if (innerMap.get("dimensionType") != null && innerMap.get("date") != null
+								&& (innerMap.get("dimensionType").toString().equalsIgnoreCase("Date")
+										|| innerMap.get("dimensionType").toString().equalsIgnoreCase("TIMESTAMP"))
+								&& !innerMap.get("date").toString().isEmpty()) {
 							resultMap.put("dateType", innerMap.get("date").toString());
 						}
 						// only add is result map is not empty
-						if(!resultMap.isEmpty()) {
+						if (!resultMap.isEmpty()) {
 							res.put(innerMap.get("dimension").toString(), resultMap);
 						}
 					}
@@ -337,9 +350,10 @@ public class InsightPanel {
 		}
 		return res;
 	}
-	
+
 	/**
 	 * Remove all ornaments downstream from a given traversal path
+	 * 
 	 * @param traversal
 	 * @return
 	 */
@@ -347,10 +361,10 @@ public class InsightPanel {
 		String[] path = traversal.split("\\.");
 		int size = path.length - 1;
 		Map<String, Object> removeInnerMap = map;
-		for(int i = 0; i < size; i++) {
-			if(removeInnerMap.containsKey(path[i])) {
+		for (int i = 0; i < size; i++) {
+			if (removeInnerMap.containsKey(path[i])) {
 				Object objVal = removeInnerMap.get(path[i]);
-				if(objVal instanceof Map) {
+				if (objVal instanceof Map) {
 					removeInnerMap = (Map<String, Object>) objVal;
 				} else {
 					// well, i can only remove if it is a key in a map
@@ -365,9 +379,9 @@ public class InsightPanel {
 				break;
 			}
 		}
-		
+
 		// now, i will try to remove the last portion of the path
-		if(removeInnerMap != null && removeInnerMap.containsKey(path[size])) {
+		if (removeInnerMap != null && removeInnerMap.containsKey(path[size])) {
 			removeInnerMap.remove(path[size]);
 			// return true for successfully able to remove
 			return true;
@@ -376,18 +390,18 @@ public class InsightPanel {
 			return false;
 		}
 	}
-	
+
 	private void recursivelyMergeMaps(Map<String, Object> mainMap, Map<String, Object> newMap) {
-		if(newMap != null) {
-			for(String key : newMap.keySet()) {
-				if(mainMap.containsKey(key)) {
+		if (newMap != null) {
+			for (String key : newMap.keySet()) {
+				if (mainMap.containsKey(key)) {
 					// we have an overlap
 					// lets see if the children are both maps
 					boolean newKeyIsMap = (newMap.get(key) instanceof Map);
 					boolean existingKeyIsMap = (mainMap.get(key) instanceof Map);
-					if(newKeyIsMap && existingKeyIsMap) {
+					if (newKeyIsMap && existingKeyIsMap) {
 						// recursively go through and try to add
-						recursivelyMergeMaps( (Map) mainMap.get(key), (Map) newMap.get(key));
+						recursivelyMergeMaps((Map) mainMap.get(key), (Map) newMap.get(key));
 					} else {
 						// both are not maps
 						// just override
@@ -401,91 +415,94 @@ public class InsightPanel {
 			}
 		}
 	}
-	
+
 	public void setComments(Map<String, Map<String, Object>> comments) {
 		this.comments = comments;
 	}
-	
+
 	/**
 	 * Insert a new comment on the panel
+	 * 
 	 * @param comment
 	 */
 	public void addComment(Map<String, Object> comment) {
-		if(!comment.containsKey("id")) {
+		if (!comment.containsKey("id")) {
 			throw new IllegalArgumentException("Comment must have a defined id");
 		}
 		String commentId = comment.get("id").toString();
 		this.comments.put(commentId, comment);
 	}
-	
+
 	/**
 	 * Update an existing comment on the panel
+	 * 
 	 * @param comment
 	 */
 	public void updateComment(Map<String, Object> comment) {
-		if(!comment.containsKey("id")) {
+		if (!comment.containsKey("id")) {
 			throw new IllegalArgumentException("Comment must have a defined id");
 		}
 		String commentId = comment.get("id").toString();
-		if(!this.comments.containsKey(commentId)) {
+		if (!this.comments.containsKey(commentId)) {
 			throw new IllegalArgumentException("Could not find comment with id = " + commentId);
 		}
 		this.comments.put(commentId, comment);
 	}
-	
+
 	/**
 	 * Delete a specific comment on the panel
+	 * 
 	 * @param id
 	 */
 	public void removeComment(String commentId) {
-		if(!this.comments.containsKey(commentId)) {
+		if (!this.comments.containsKey(commentId)) {
 			throw new IllegalArgumentException("Could not find comment with id = " + commentId);
 		}
 		this.comments.remove(commentId);
 	}
-	
+
 	public Map<String, Object> getComment(String commentId) {
-		if(!this.comments.containsKey(commentId)) {
+		if (!this.comments.containsKey(commentId)) {
 			throw new IllegalArgumentException("Could not find comment with id = " + commentId);
 		}
 		return this.comments.get(commentId);
 	}
-	
+
 	public Map<String, Map<String, Object>> getComments() {
 		return this.comments;
 	}
-	
+
 	/**
 	 * Delete all comments on the panel
 	 */
 	public void resetComments() {
 		this.comments.clear();
 	}
-	
+
 	public String getPanelId() {
 		return this.panelId;
 	}
-	
+
 	public void setPanelId(String panelId) {
 		this.panelId = panelId;
 	}
-	
+
 	public void setPanelLabel(String panelLabel) {
 		this.panelLabel = panelLabel;
 	}
-	
+
 	public String getPanelLabel() {
 		return this.panelLabel;
 	}
-	
+
 	public String getSheetId() {
 		return this.sheetId;
 	}
-	
+
 	public void setSheetId(String sheetId) {
 		this.sheetId = sheetId;
 	}
-	
+
 	public void setPanelView(String view) {
 		this.view = view;
 		// even if the view is not visualization
@@ -499,11 +516,11 @@ public class InsightPanel {
 //			this.taskOptions = null;
 //			this.layerTaskOption = null;
 //		}
-		
+
 		// set the current view options
 		Map<String, Object> thisViewMap = this.viewOptionsMap.get(view);
 		// set the current view options
-		if(thisViewMap == null) {
+		if (thisViewMap == null) {
 			this.viewOptions = null;
 		} else {
 			this.viewOptions = GSON.toJson(thisViewMap);
@@ -513,56 +530,57 @@ public class InsightPanel {
 	public String getPanelView() {
 		return this.view;
 	}
-	
+
 	/**
 	 * Append new view options for the given view
+	 * 
 	 * @param view
 	 * @param viewOptions
 	 */
 	public void appendPanelViewOptions(String view, Map<String, Object> viewOptions) {
-		if(viewOptions != null && !viewOptions.isEmpty()) {
+		if (viewOptions != null && !viewOptions.isEmpty()) {
 			// view options is append only
-			if(this.viewOptionsMap.containsKey(view)) {
+			if (this.viewOptionsMap.containsKey(view)) {
 				Map<String, Object> thisViewMap = this.viewOptionsMap.get(view);
 				thisViewMap.putAll(viewOptions);
 			} else {
 				this.viewOptionsMap.put(view, viewOptions);
 			}
 		}
-		
+
 		Map<String, Object> thisViewMap = this.viewOptionsMap.get(view);
 		// set the current view options
-		if(thisViewMap == null) {
+		if (thisViewMap == null) {
 			this.viewOptions = null;
 		} else {
 			this.viewOptions = GSON.toJson(thisViewMap);
 		}
 	}
-	
+
 	public void setPanelActiveViewOptions(String viewOptions) {
 		this.viewOptions = viewOptions;
 	}
-	
+
 	public String getPanelActiveViewOptions() {
 		return this.viewOptions;
 	}
-	
+
 	public Map<String, Map<String, Object>> getPanelViewOptions() {
 		return this.viewOptionsMap;
 	}
-	
+
 	public void setPanelViewOptions(Map<String, Map<String, Object>> viewOptions) {
-		if(viewOptions != null) {
+		if (viewOptions != null) {
 			this.viewOptionsMap = viewOptions;
 		}
-		
+
 		// set the current view options
 		Map<String, Object> thisViewMap = this.viewOptionsMap.get(view);
-		if(thisViewMap != null) {
+		if (thisViewMap != null) {
 			this.viewOptions = GSON.toJson(thisViewMap);
 		}
 	}
-	
+
 	public String getRenderedViewOptions() {
 		return renderedViewOptions;
 	}
@@ -570,33 +588,34 @@ public class InsightPanel {
 	public void setRenderedViewOptions(String renderedViewOptions, List<Object> dynamicVarNames) {
 		this.renderedViewOptions = renderedViewOptions;
 		this.dynamicVars = new ArrayList<>();
-		if(dynamicVarNames != null) {
-			for(Object obj : dynamicVarNames) {
-				if(obj instanceof String) {
-					this.dynamicVars.add((String) obj); 
-				} else if(obj instanceof Variable) {
-					this.dynamicVars.add( ((Variable) obj).getName());
+		if (dynamicVarNames != null) {
+			for (Object obj : dynamicVarNames) {
+				if (obj instanceof String) {
+					this.dynamicVars.add((String) obj);
+				} else if (obj instanceof Variable) {
+					this.dynamicVars.add(((Variable) obj).getName());
 				}
 			}
 		}
 	}
-	
+
 	public List<String> getDynamicVars() {
 		return this.dynamicVars;
 	}
 
 	/**
 	 * Return the panel level filters
+	 * 
 	 * @return
 	 */
 	public GenRowFilters getPanelFilters() {
 		return this.grf;
 	}
-	
+
 	public void addPanelFilters(GenRowFilters grf) {
 		this.grf.merge(grf);
 	}
-	
+
 	public int getNumCollect() {
 		return numCollect;
 	}
@@ -604,9 +623,10 @@ public class InsightPanel {
 	public void setNumCollect(int numCollect) {
 		this.numCollect = numCollect;
 	}
-	
+
 	/**
 	 * Get the temp filter model grf
+	 * 
 	 * @return
 	 */
 	public GenRowFilters getTempFilterModelGrf() {
@@ -615,64 +635,68 @@ public class InsightPanel {
 
 	/**
 	 * Set the temp filter model grf
+	 * 
 	 * @param tempFilterModelGrf
 	 */
 	public void setTempFilterModelGrf(GenRowFilters tempFilterModelGrf) {
 		this.tempFilterModelGrf = tempFilterModelGrf;
 	}
-	
+
 	/**
 	 * Get the temp filter model frame
+	 * 
 	 * @return
 	 */
-	public ITableDataFrame getTempFitlerModelFrame() {
-		return tempFitlerModelFrame;
+	public ITableDataFrame getTempFilterModelFrame() {
+		return tempFilterModelFrame;
 	}
 
 	/**
 	 * Set the temp filter model frame
-	 * @param tempFitlerModelFrame
+	 * 
+	 * @param tempFilterModelFrame
 	 */
-	public void setTempFitlerModelFrame(ITableDataFrame tempFitlerModelFrame) {
-		this.tempFitlerModelFrame = tempFitlerModelFrame;
+	public void setTempFilterModelFrame(ITableDataFrame tempFilterModelFrame) {
+		this.tempFilterModelFrame = tempFilterModelFrame;
 	}
-	
+
 	/**
 	 * Return the panel level sorts
+	 * 
 	 * @return
 	 */
 	public List<IQuerySort> getPanelOrderBys() {
 		return this.orderBys;
 	}
-	
+
 	public void setPanelOrderBys(List<IQuerySort> orderBys) {
 		this.orderBys = orderBys;
 	}
-	
+
 	public TaskOptions getLastTaskOptions() {
 		return lastTaskOptions;
 	}
-	
+
 	public void setLastTaskOptions(TaskOptions lastTaskOptions) {
 		this.lastTaskOptions = lastTaskOptions;
 	}
-	
+
 	public SelectQueryStruct getLastQs() {
 		return lastQs;
 	}
 
 	public void setLastQs(SelectQueryStruct lastQs) {
-		if(this.lastQs != null && this.lastTaskOptions != null) {
+		if (this.lastQs != null && this.lastTaskOptions != null) {
 			setFinalViewOptions(lastQs, this.lastTaskOptions, this.lastFormatter);
 		} else {
 			this.lastQs = lastQs;
 		}
 	}
-	
+
 	public IFormatter lastFormatter() {
 		return this.lastFormatter;
 	}
-	
+
 	public void setLastFormatter(IFormatter lastFormatter) {
 		this.lastFormatter = lastFormatter;
 	}
@@ -682,51 +706,51 @@ public class InsightPanel {
 		this.lastTaskOptions = lastTaskOptions;
 		this.lastFormatter = lastFormatter;
 		// grab the panel map
-		if(this.lastTaskOptions != null) {
+		if (this.lastTaskOptions != null) {
 			String layer = this.lastTaskOptions.getPanelLayerId(this.panelId);
-			if(layer == null) {
+			if (layer == null) {
 				layer = "0";
 			}
-			if(this.layerQueryStruct == null) {
+			if (this.layerQueryStruct == null) {
 				this.layerQueryStruct = new HashMap<>();
 			}
-			if(this.layerTaskOption == null) {
+			if (this.layerTaskOption == null) {
 				this.layerTaskOption = new HashMap<>();
 			}
-			if(this.layerFormatter == null) {
+			if (this.layerFormatter == null) {
 				this.layerFormatter = new HashMap<>();
 			}
-			
+
 			this.layerTaskOption.put(layer, lastTaskOptions);
 			this.layerQueryStruct.put(layer, lastQs);
 			this.layerFormatter.put(layer, lastFormatter);
 		}
 	}
-	
+
 	public void removeLayerViewOptions(String layerId) {
-		if(this.layerTaskOption != null) {
+		if (this.layerTaskOption != null) {
 			this.layerTaskOption.remove(layerId);
 			this.layerQueryStruct.remove(layerId);
 			this.layerFormatter.remove(layerId);
 		}
 	}
-	
+
 	public Map<String, TaskOptions> getLayerTaskOption() {
 		return this.layerTaskOption;
 	}
-	
+
 	public void setLayerTaskOptions(Map<String, TaskOptions> layerTaskOption) {
 		this.layerTaskOption = layerTaskOption;
 	}
-	
+
 	public Map<String, SelectQueryStruct> getLayerQueryStruct() {
 		return this.layerQueryStruct;
 	}
-	
+
 	public void setLayerQueryStruct(Map<String, SelectQueryStruct> layerQueryStruct) {
 		this.layerQueryStruct = layerQueryStruct;
 	}
-	
+
 	public Map<String, IFormatter> getLayerFormatter() {
 		return layerFormatter;
 	}
@@ -736,14 +760,14 @@ public class InsightPanel {
 	}
 
 	/**
-	 * Take all the properties of another insight panel
-	 * and set them for this panel
+	 * Take all the properties of another insight panel and set them for this panel
+	 * 
 	 * @param existingPanel
 	 */
 	public void clone(InsightPanel existingPanel) {
-		Gson gson =  GsonUtility.getDefaultGson();
+		Gson gson = GsonUtility.getDefaultGson();
 		this.view = existingPanel.view;
-		if(existingPanel.panelLabel != null) {
+		if (existingPanel.panelLabel != null) {
 			this.panelLabel = existingPanel.panelLabel + " Clone";
 		}
 		this.viewOptions = existingPanel.viewOptions;
@@ -754,13 +778,13 @@ public class InsightPanel {
 		this.events.putAll(gson.fromJson(gson.toJson(existingPanel.events), Map.class));
 		this.grf = existingPanel.grf.copy();
 		// also move over the CBV
-		for(ColorByValueRule rule : existingPanel.colorByValue) {
+		for (ColorByValueRule rule : existingPanel.colorByValue) {
 			ColorByValueRule newRule = gson.fromJson(gson.toJson(rule), ColorByValueRule.class);
 			this.addColorByValue(newRule);
 		}
 
 		// copy the options and the qs too
-		if(existingPanel.lastTaskOptions != null) {
+		if (existingPanel.lastTaskOptions != null) {
 			TaskOptions copyTaskOptions = gson.fromJson(gson.toJson(existingPanel.lastTaskOptions), TaskOptions.class);
 			// replace the panel in the task options
 			copyTaskOptions.swapPanelIds(this.panelId, existingPanel.getPanelId());
@@ -769,11 +793,11 @@ public class InsightPanel {
 			this.lastQs = existingPanel.lastQs;
 		}
 
-		if(existingPanel.layerQueryStruct != null) {
+		if (existingPanel.layerQueryStruct != null) {
 			this.layerQueryStruct = new HashMap<>();
-			for(String layerId : existingPanel.layerQueryStruct.keySet()) {
+			for (String layerId : existingPanel.layerQueryStruct.keySet()) {
 				SelectQueryStruct thisQs = existingPanel.layerQueryStruct.get(layerId);
-				if(thisQs != null) {
+				if (thisQs != null) {
 					SelectQueryStruct copyQs = gson.fromJson(gson.toJson(thisQs), thisQs.getClass());
 					// set the data fields that are not copied over
 					copyQs.setFrame(thisQs.getFrame());
@@ -783,11 +807,11 @@ public class InsightPanel {
 			}
 		}
 
-		if(existingPanel.layerTaskOption != null) {
+		if (existingPanel.layerTaskOption != null) {
 			this.layerTaskOption = new HashMap<>();
-			for(String layerId : existingPanel.layerTaskOption.keySet()) {
+			for (String layerId : existingPanel.layerTaskOption.keySet()) {
 				TaskOptions thisTaskOptions = existingPanel.layerTaskOption.get(layerId);
-				if(thisTaskOptions != null) {
+				if (thisTaskOptions != null) {
 					TaskOptions copyTaskOptions = gson.fromJson(gson.toJson(thisTaskOptions), TaskOptions.class);
 					copyTaskOptions.swapPanelIds(this.panelId, existingPanel.getPanelId());
 					copyTaskOptions.setCollectStore(thisTaskOptions.getCollectStore());
@@ -795,12 +819,12 @@ public class InsightPanel {
 				}
 			}
 		}
-		
+
 		// store the formatter information
-		if(existingPanel.lastFormatter != null) {
+		if (existingPanel.lastFormatter != null) {
 			this.lastFormatter = existingPanel.lastFormatter;
 		}
-		if(existingPanel.layerFormatter != null) {
+		if (existingPanel.layerFormatter != null) {
 			this.layerFormatter = new HashMap<>(existingPanel.layerFormatter);
 		}
 	}

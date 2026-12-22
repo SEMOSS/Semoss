@@ -30,6 +30,7 @@ package prerna.engine.impl.storage;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
@@ -547,6 +548,27 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 
 	@Override
 	public void syncStorageToLocal(String storagePath, String localPath) throws Exception {
+		syncStorageToLocalWithOutcomes(storagePath, localPath);
+	}
+
+	@Override
+	public void syncStorageToLocalRequireAllFiles(String storagePath, String localPath) throws Exception {
+		throwIfAnyFileFailed(storagePath, localPath, syncStorageToLocalWithOutcomes(storagePath, localPath));
+	}
+
+	/**
+	 * Makes a local folder a mirror of a storage folder: new and changed files are
+	 * downloaded, and local files that storage does not have are deleted. One file
+	 * that fails does not stop the others.
+	 *
+	 * @param storagePath the storage folder
+	 * @param localPath   the local folder
+	 * @return what happened to each file that had to be downloaded
+	 * @throws Exception if storage cannot be listed or the local folder cannot be
+	 *                   written
+	 */
+	private List<TransferOutcome> syncStorageToLocalWithOutcomes(String storagePath, String localPath)
+			throws Exception {
 		// Extract container and blob directory
 		String[] containerAndPath = extractContainerAndPath(storagePath);
 		String containerName = containerAndPath[0];
@@ -557,7 +579,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		Files.createDirectories(localDirectory); // Ensure local directory exists
 		if (containerClient == null) {
 			classLogger.debug("No files found to sync for: {}", storagePath);
-			return;
+			return Collections.emptyList();
 		}
 
 		Set<String> cloudFiles = new HashSet<>();
@@ -610,7 +632,8 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 			});
 		}
 
-		for (TransferOutcome outcome : runTransfersInParallel(transfers)) {
+		List<TransferOutcome> outcomes = runTransfersInParallel(transfers);
+		for (TransferOutcome outcome : outcomes) {
 			if (outcome.failure() == null) {
 				downloadedFiles.add(outcome.fileKey());
 			} else {
@@ -644,6 +667,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		}
 		classLogger.debug(found ? "Sync completed successfully for: {}" : "No files found to sync for: {}",
 				storagePath);
+		return outcomes;
 	}
 
 	@Override
@@ -722,6 +746,30 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 
 	@Override
 	public void copyToLocal(String storageFilePath, String localFolderPath, String versionId) throws Exception {
+		copyToLocalWithOutcomes(storageFilePath, localFolderPath, versionId);
+	}
+
+	@Override
+	public void copyToLocalRequireAllFiles(String storageFilePath, String localFolderPath) throws Exception {
+		throwIfAnyFileFailed(storageFilePath, localFolderPath,
+				copyToLocalWithOutcomes(storageFilePath, localFolderPath, null));
+	}
+
+	/**
+	 * Copies storage files or folders into a local folder, leaving out the files
+	 * whose local copy is already as new. One file that fails does not stop the
+	 * others.
+	 *
+	 * @param storageFilePath the storage files or folders, comma separated
+	 * @param localFolderPath the local folder their files are copied into
+	 * @param versionId       the version of the file to fetch, or null for the
+	 *                        current one
+	 * @return what happened to each file that had to be downloaded
+	 * @throws Exception if storage cannot be listed or the local folder cannot be
+	 *                   written
+	 */
+	private List<TransferOutcome> copyToLocalWithOutcomes(String storageFilePath, String localFolderPath,
+			String versionId) throws Exception {
 		// Extract container and blob directory
 		String[] containerAndPath = extractContainerAndPath(storageFilePath);
 		String containerName = containerAndPath[0];
@@ -750,7 +798,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		Files.createDirectories(localDirectory);
 		if (containerClient == null) {
 			classLogger.debug("No files found to copy for: {}", storageFilePath);
-			return;
+			return Collections.emptyList();
 		}
 
 		List<String> downloadedFiles = new ArrayList<>(), failedFiles = new ArrayList<>();
@@ -809,7 +857,8 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 			}
 		}
 
-		for (TransferOutcome outcome : runTransfersInParallel(transfers)) {
+		List<TransferOutcome> outcomes = runTransfersInParallel(transfers);
+		for (TransferOutcome outcome : outcomes) {
 			if (outcome.failure() == null) {
 				downloadedFiles.add(outcome.fileKey());
 			} else {
@@ -828,7 +877,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		}
 		classLogger.debug(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
 				storageFilePath);
-
+		return outcomes;
 	}
 
 	@Override
@@ -1121,9 +1170,13 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 				: downloaded.getLastModified().toInstant().toEpochMilli());
 	}
 
+	@Override
+	protected boolean isFileNotFoundError(Throwable failure) {
+		return failure instanceof BlobStorageException e && e.getStatusCode() == HttpURLConnection.HTTP_NOT_FOUND;
+	}
+
 	private void retryOperation(Runnable operation, String actionDescription) {
 		int maxRetries = 3;
-		int baseDelay = 2000;
 
 		for (int attempt = 1; attempt <= maxRetries; attempt++) {
 			try {
@@ -1138,7 +1191,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 							"Operation failed after " + maxRetries + " retries: " + actionDescription, e);
 				}
 				try {
-					long sleepTime = baseDelay * (long) Math.pow(2, attempt - 1); // Exponential backoff
+					long sleepTime = this.retryDelayMillis * (long) Math.pow(2, attempt - 1); // Exponential backoff
 					Thread.sleep(sleepTime);
 				} catch (InterruptedException ie) {
 					Thread.currentThread().interrupt();
@@ -1289,7 +1342,9 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		}
 
 		if (blobDirectory.isEmpty()) {
-			classLogger.warn("Blob directory is empty for container: {}", containerName);
+			// a path of only a container names everything in it, as the central cloud
+			// storage paths do
+			classLogger.debug("The storage path names the whole container: {}", containerName);
 		}
 
 		return new String[] { containerName, blobDirectory };

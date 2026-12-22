@@ -42,6 +42,12 @@ public class SemossLogUtils {
 	public static final String USER_NAME = "userName";
 	public static final String SESSION_ID = "sessionId";
 	public static final String CLIENT_IP = "clientIP";
+	/**
+	 * The id of the scheduled job a line belongs to: set on the scheduler's own
+	 * lines for a run of the job and on the request that runs the job's pixel, and
+	 * absent from every other line
+	 */
+	public static final String SCHEDULED_JOB_ID = "scheduledJobId";
 
 	public static final String SERVICE_NAME = "serviceName";
 	public static final String METHOD = "method";

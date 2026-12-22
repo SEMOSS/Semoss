@@ -49,6 +49,7 @@ import java.util.concurrent.Semaphore;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -75,6 +76,12 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 	protected static final int DEFAULT_TRANSFER_LIMIT = 8;
 
 	protected int transferLimit = DEFAULT_TRANSFER_LIMIT;
+
+	protected static final int DEFAULT_RETRY_DELAY_MILLIS = 2000;
+
+	// how long an engine waits before it tries a failed operation again. The wait
+	// doubles before every try after that
+	protected int retryDelayMillis = DEFAULT_RETRY_DELAY_MILLIS;
 
 	/**
 	 * What storage already holds for one object, as reported by a listing.
@@ -200,6 +207,66 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 			}
 		}
 		return results;
+	}
+
+	/**
+	 * Throws when a download left out a file that storage holds. Two kinds of
+	 * failed entries do not count, since no file is missing here:
+	 * <ul>
+	 * <li>one that storage answers "not found" for, which was deleted after the
+	 * listing named it</li>
+	 * <li>one that is a folder on the local side, which is storage's marker for a
+	 * folder and has no content of its own</li>
+	 * </ul>
+	 *
+	 * @param storagePath the storage path that was downloaded, for the message
+	 * @param localPath   the local folder it was downloaded into
+	 * @param outcomes    what happened to each file. A failed one is keyed by its
+	 *                    path relative to the local folder
+	 * @throws IncompleteDownloadException if a stored file could not be downloaded
+	 */
+	protected void throwIfAnyFileFailed(String storagePath, String localPath, List<TransferOutcome> outcomes)
+			throws IncompleteDownloadException {
+		Path localDirectory = Paths.get(localPath);
+		List<String> failedFiles = new ArrayList<>();
+		Exception firstFailure = null;
+		for (TransferOutcome outcome : outcomes) {
+			if (outcome.failure() == null || wasDeletedFromStorage(outcome.failure())
+					|| Files.isDirectory(localDirectory.resolve(outcome.fileKey()))) {
+				continue;
+			}
+			failedFiles.add(outcome.fileKey());
+			if (firstFailure == null) {
+				firstFailure = outcome.failure();
+			}
+		}
+		if (!failedFiles.isEmpty()) {
+			throw new IncompleteDownloadException(storagePath, failedFiles, firstFailure);
+		}
+	}
+
+	/**
+	 * Whether a download failed because storage no longer holds the file. The
+	 * answer from storage is usually wrapped by the retries, so every cause is
+	 * looked at.
+	 *
+	 * @param failure why the download failed
+	 * @return true when storage answered that there is no such file
+	 */
+	private boolean wasDeletedFromStorage(Exception failure) {
+		return ExceptionUtils.getThrowableList(failure).stream().anyMatch(this::isFileNotFoundError);
+	}
+
+	/**
+	 * Whether an exception is how this engine's storage answers "there is no such
+	 * file". Engines that download file by file override it with their client's own
+	 * exception.
+	 *
+	 * @param failure one exception in the chain of a failed download
+	 * @return true when it says that the file does not exist
+	 */
+	protected boolean isFileNotFoundError(Throwable failure) {
+		return false;
 	}
 
 	/**
