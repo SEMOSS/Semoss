@@ -27,10 +27,15 @@
  *******************************************************************************/
 package prerna.collaboration;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
+import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
 
 import prerna.auth.User;
@@ -49,6 +54,8 @@ import prerna.util.Utility;
  * id.
  */
 public final class CollaborationUtils {
+
+	private static final Logger classLogger = LogManager.getLogger(CollaborationUtils.class);
 
 	public static final String COLLABORATION_PROJECT_ID = "SYSTEM__COLLABORATION";
 	public static final String MODE_COLLABORATION = "collaboration";
@@ -192,6 +199,36 @@ public final class CollaborationUtils {
 	}
 
 	/**
+	 * App MCPs inherited by this user's private twin. Resolve access and names from
+	 * the catalog on each read, so the shared theme cache never holds a user's grants.
+	 */
+	public static List<Map<String, String>> mainTwinMcpApps(User user) {
+		if (user == null) {
+			return List.of();
+		}
+		List<String> ids = CollaborationBrand.digitalTwinMcpAppIds();
+		// An empty project filter would return the whole catalog.
+		if (ids.isEmpty()) {
+			return List.of();
+		}
+		try {
+			Map<String, Map<String, String>> apps = new HashMap<>();
+			for (Map<String, Object> row : SecurityProjectUtils.getUserProjectList(user, List.of("CODE", "BLOCKS"),
+					ids, false, Map.of("tag", List.of("MCP")), null, null, null, null)) {
+				if (row.get("project_id") instanceof String id) {
+					String name = StringUtils.firstNonBlank(CollaborationDbUtils.asString(row.get("project_display_name")),
+							CollaborationDbUtils.asString(row.get("project_name")), id);
+					apps.put(id, Map.of("id", id, "name", name, "type", "PROJECT"));
+				}
+			}
+			return ids.stream().map(apps::get).filter(Objects::nonNull).toList();
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not load the Digital Twin's default MCP apps", e);
+			return List.of();
+		}
+	}
+
+	/**
 	 * The thread an assistant room was opened from (its source, or an older room's
 	 * workThread option); null for a chat with no thread and any other room.
 	 */
@@ -200,6 +237,32 @@ public final class CollaborationUtils {
 			return null;
 		}
 		return threadIdOf(room.getOptionsMap());
+	}
+
+	/**
+	 * Whether a Collaboration room's stored options make it one of the owner's own
+	 * chats to search: not a delegation room (it quotes another person's request),
+	 * not notes setup, not a subagent's room, and not opened from an email thread,
+	 * which mail search already covers with its keep-out rules.
+	 */
+	public static boolean isSearchableChat(String optionsJson) {
+		Map<String, Object> options = new HashMap<>();
+		if (optionsJson != null && !optionsJson.isBlank()) {
+			try {
+				options = new JSONObject(optionsJson).toMap();
+			} catch (RuntimeException e) {
+				// unreadable options: treat it as a plain chat
+			}
+		}
+		Object delegation = options.get(ROOM_OPTION_DELEGATION_ACTION_ID);
+		if (delegation != null && !String.valueOf(delegation).isBlank()) {
+			return false;
+		}
+		if (Boolean.TRUE.equals(options.get(ROOM_OPTION_NOTES_SETUP))
+				|| options.get(AgentSubAgentRegistry.ROOM_OPTION_PARENT_ROOM_ID) != null) {
+			return false;
+		}
+		return threadIdOf(options) == null;
 	}
 
 	// the same, from an assistant room's stored options

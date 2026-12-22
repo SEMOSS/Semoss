@@ -351,14 +351,14 @@ cd Monolith/local-docker-testing
 ./createLocalFipsDockerScript.sh --push   # and publish
 ```
 
-Builds Semoss, then Monolith with `-P dev,fips`, then puts the war on a `-fips`
+Builds Semoss, then Monolith with `-P fips`, then puts the war on a `-fips`
 `semoss-dev` image via `Dockerfile.fips`, which fails the build if that image is
 not `-fips` or the war carries any BouncyCastle jar.
 
 This is the **only** place the Maven `fips` profile is used. CI does not use it,
 because the tarball split handles the same thing and yields both variants from
-one build. Local dev needs it because `Dockerfile.fips` consumes the raw `dev`
-war, which has no `packagingExcludes` and no tarball split.
+one build. Local dev needs it because `Dockerfile.fips` consumes the war of a
+local build, which has no `packagingExcludes` and no tarball split.
 
 Compose stacks are in `local-docker-compose-fips/`, under their own project
 names (`local-monolith-fips-*`), so their volumes stay separate from the

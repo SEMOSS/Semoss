@@ -25,7 +25,11 @@ from ..usage_ceiling import (
     fit_to_usage_ceiling,
     usage_ceiling_scope,
 )
-from .model_engine_exception import ErrorDetails, ModelEngineException
+from .model_engine_exception import (
+    ErrorDetails,
+    ModelEngineException,
+    result_or_provider_error,
+)
 
 
 class AbstractTextGenerationClient(ABC):
@@ -116,6 +120,7 @@ class AbstractTextGenerationClient(ABC):
 
         # Internal engine metadata is consumed here, never sent to the provider.
         input_modalities = kwargs.pop("_semoss_input_modalities", None)
+        kwargs.pop("_semoss_context_window", None)
         param_map = {**kwargs}
 
         try:
@@ -286,30 +291,55 @@ class AbstractTextGenerationClient(ABC):
             "implemented": False,
         }
 
-    # Optional capability, same as multi_modal_embeddings above -- default to a
-    # clean, catchable error for any client that doesn't override these, rather
-    # than an AttributeError from a missing method reaching Java as an opaque
-    # transport failure. AbstractPythonModelEngine.supportsBatch() (Java) gates
-    # calls on ModelTypeEnum, which is coarser than "this specific client
-    # implements batch" -- these defaults are the fallback for that gap.
+    # Batches are an optional capability. A client that offers them implements the
+    # *_call methods; the public methods make the call and give the provider's
+    # error response in place of the result when the provider fails it. The
+    # defaults raise a NotImplementedError that names the model, which reaches
+    # Java as it is: AbstractPythonModelEngine.supportsBatch() (Java) gates calls
+    # on ModelTypeEnum, which is coarser than "this specific client implements
+    # batch", and these defaults cover that gap.
     def _batch_not_supported(self):
         raise NotImplementedError(
             f"Batch is not supported for model '{self.model_name}' on this provider."
         )
 
+    def _batch_call(self, call: Callable[..., Dict], *args: Any, **kwargs: Any) -> Dict:
+        """Make a batch call, giving the provider's error response in place of the
+        result when the provider fails it."""
+        return result_or_provider_error(
+            lambda: call(*args, **kwargs), type(self).__name__, self.model_name
+        )
+
     def submit_batch(self, requests, **kwargs) -> Dict:
-        self._batch_not_supported()
+        return self._batch_call(self.submit_batch_call, requests, **kwargs)
 
     def get_batch_status(self, provider_batch_id: str, **kwargs) -> Dict:
-        self._batch_not_supported()
+        return self._batch_call(self.get_batch_status_call, provider_batch_id, **kwargs)
 
     def get_batch_results(self, provider_batch_id: str, **kwargs) -> Dict:
-        self._batch_not_supported()
+        return self._batch_call(
+            self.get_batch_results_call, provider_batch_id, **kwargs
+        )
 
     def list_batches(self, limit: int = 20, **kwargs) -> Dict:
-        self._batch_not_supported()
+        return self._batch_call(self.list_batches_call, limit, **kwargs)
 
     def cancel_batch(self, provider_batch_id: str, **kwargs) -> Dict:
+        return self._batch_call(self.cancel_batch_call, provider_batch_id, **kwargs)
+
+    def submit_batch_call(self, requests, **kwargs) -> Dict:
+        self._batch_not_supported()
+
+    def get_batch_status_call(self, provider_batch_id: str, **kwargs) -> Dict:
+        self._batch_not_supported()
+
+    def get_batch_results_call(self, provider_batch_id: str, **kwargs) -> Dict:
+        self._batch_not_supported()
+
+    def list_batches_call(self, limit: int = 20, **kwargs) -> Dict:
+        self._batch_not_supported()
+
+    def cancel_batch_call(self, provider_batch_id: str, **kwargs) -> Dict:
         self._batch_not_supported()
 
 

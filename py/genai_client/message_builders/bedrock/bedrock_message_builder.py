@@ -1,4 +1,4 @@
-from typing import List, Dict, Any, Tuple, Union
+from typing import List, Dict, Any, Optional, Tuple, Union
 import base64
 import json
 from ...utils import fetch_and_encode_image
@@ -12,6 +12,11 @@ from ..semoss_base.semoss_models import (
     SEMOSSMediaContent,
     SEMOSSMediaInputType,
     parse_multimodal_tool_response,
+)
+from .bedrock_reasoning import (
+    is_nova_high_effort,
+    reasoning_fields,
+    takes_sampling,
 )
 from .bedrock_models import (
     BedrockMessage,
@@ -30,6 +35,12 @@ from .bedrock_models import (
 
 
 class BedrockMessageBuilder:
+    def __init__(self, model_id: Optional[str] = None):
+        """model_id is the Bedrock model or inference profile the request is for.
+        It decides how reasoning is asked for (see bedrock_reasoning); without one,
+        reasoning is asked for as Claude takes it."""
+        self.model_id = model_id
+
     def build_messages(self, semoss_messages: List[SEMOSSMessage]) -> Dict[str, Any]:
         """Convert SEMOSS messages to Bedrock format with enhanced tool support."""
         bedrock_messages = []
@@ -621,7 +632,7 @@ class BedrockMessageBuilder:
         param_map.pop("stream", None)
         param_map.pop("streaming", None)
         param_map.pop("schema", None)
-        # reasoning keys are handled via reasoning_config; never pass them raw
+        # reasoning keys are handled by _apply_reasoning; never pass them raw
         param_map.pop("thinking", None)
         param_map.pop("thinking_budget", None)
         param_map.pop("effort", None)
@@ -742,40 +753,50 @@ class BedrockMessageBuilder:
             param_map,
         )
 
-    def _resolve_reasoning_config(
-        self, param_map: Dict[str, Any]
-    ) -> Dict[str, Any] | None:
-        """Bedrock Converse reasoning (Anthropic Claude on Bedrock). Converse is
-        budget-based — it has no effort knob — so the canonical effort collapses
-        to a token budget. The builder is stateless (no model_settings), so this
-        resolves from the param map only. normalize_reasoning pops the
-        thinking/effort/thinking_budget keys so they don't leak into
-        additionalModelRequestFields.
-        """
-        resolved = normalize_reasoning(param_map)
-        if resolved is None:
-            return None
-        return {"type": "enabled", "budget_tokens": resolved.budget}
-
     def _apply_reasoning(
         self, inference_config: "BedrockInferenceConfig", param_map: Dict[str, Any]
     ) -> Dict[str, Any]:
-        """Resolve reasoning, clean the param map, then re-attach reasoning_config
-        and reconcile the inference config (maxTokens must exceed the budget;
-        sampling params are incompatible with reasoning)."""
-        reasoning_config = self._resolve_reasoning_config(param_map)
+        """Resolve reasoning, clean the param map, then attach the model's reasoning
+        setting and fit the inference config to it.
+
+        The builder has no model_settings, so reasoning resolves from the param map
+        only. normalize_reasoning pops the thinking/effort/thinking_budget keys so
+        they don't leak into additionalModelRequestFields.
+        """
+        resolved = normalize_reasoning(param_map)
         param_map = self.clean_param_map(param_map)
-        if reasoning_config:
-            param_map["reasoning_config"] = reasoning_config
-            budget = reasoning_config.get("budget_tokens", 0)
+        if not takes_sampling(self.model_id):
+            self._clear_sampling(inference_config, param_map)
+        if resolved is None:
+            return param_map
+
+        fields = reasoning_fields(self.model_id, resolved)
+        param_map.update(fields)
+        if "reasoning_config" in fields or "thinking" in fields:
+            # Claude takes no sampling params while it thinks
+            self._clear_sampling(inference_config, param_map)
+        if "reasoning_config" in fields:
+            # maxTokens must exceed a token budget
+            budget = fields["reasoning_config"]["budget_tokens"]
             if (
                 inference_config.maxTokens is None
                 or inference_config.maxTokens <= budget
             ):
                 inference_config.maxTokens = budget + 4096
+        elif is_nova_high_effort(fields):
+            inference_config.maxTokens = None
             inference_config.temperature = None
             inference_config.topP = None
         return param_map
+
+    @staticmethod
+    def _clear_sampling(
+        inference_config: "BedrockInferenceConfig", param_map: Dict[str, Any]
+    ) -> None:
+        """Leave the temperature, top_p and top_k out of the request."""
+        inference_config.temperature = None
+        inference_config.topP = None
+        param_map.pop("top_k", None)
 
     def build_system_block(
         self, system_prompt: str = None

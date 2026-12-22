@@ -290,7 +290,8 @@ public class SemossAgentHarness implements IAgentHarness {
 		// Microsoft 365 tools for every agent in a collaboration room, but a guest
 		if (!guest && CollaborationAgentTools.appliesTo(ctx.getRoom()) && !agentConfig.hasPptxWorkflow()) {
 			subAgentTools.addAll(CollaborationAgentTools.definitions(ctx.getRoom(), ctx.getInsight().getUser(),
-					ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH));
+					ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH,
+					CollaborationUtils.isMainTwinChat(ctx.getRoom(), agentConfig.getWorkspaceId())));
 		}
 		// Each change to a twin's shared files needs
 		// the owner's approval in their own chat.

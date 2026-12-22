@@ -58,6 +58,8 @@ import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
+import prerna.collaboration.CollaborationBrand;
+import prerna.collaboration.CollaborationUtils;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.inferencetracking.reactors.workspaces.GetWorkspaceReactor;
@@ -65,6 +67,7 @@ import prerna.io.connector.ms.MicrosoftGraphUserLookup;
 import prerna.om.Insight;
 import prerna.reactor.agent.runtime.PlatformAgentTools;
 import prerna.sablecc2.om.NounStore;
+import prerna.theme.AdminThemeUtils;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
@@ -118,6 +121,33 @@ class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		directory.close();
 		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
+	}
+
+	@Test
+	void privateTwinDefaultsFollowAppAccessWithoutGrantingIt() throws Exception {
+		UnitTestSecurityAuthUtils.createProjectOfType("trips", "Travel", "CODE", owner);
+		UnitTestSecurityAuthUtils.createProjectOfType("claims", "Claims", "BLOCKS", owner);
+		UnitTestSecurityAuthUtils.createProjectOfType("untagged", "Other", "CODE", owner);
+		UnitTestSecurityAuthUtils.createProjectOfType("agent", "Agent", "WORKSPACE", owner);
+		for (String id : List.of("trips", "claims", "agent")) {
+			SecurityProjectUtils.updateProjectMetadata(owner, id, Map.of("tag", List.of("MCP")));
+		}
+		String theme = """
+				{"collaboration":{"digitalTwinMcpAppIds":["trips","agent","untagged","missing","claims"]}}
+				""";
+		try (var themes = mockStatic(AdminThemeUtils.class)) {
+			themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", theme));
+			CollaborationBrand.refresh();
+			assertEquals(List.of("trips", "claims"),
+					CollaborationUtils.mainTwinMcpApps(owner).stream().map(app -> app.get("id")).toList());
+			assertTrue(CollaborationUtils.mainTwinMcpApps(reader).isEmpty());
+			SecurityProjectUtils.addProjectUser(owner, "readerid", "NATIVE", "trips", "READ_ONLY", null);
+			assertEquals(List.of(Map.of("id", "trips", "type", "PROJECT", "name", "Travel")),
+					CollaborationUtils.mainTwinMcpApps(reader));
+			assertFalse(SecurityProjectUtils.userCanViewProject(reader, "claims"));
+		} finally {
+			CollaborationBrand.refresh();
+		}
 	}
 
 	@Test

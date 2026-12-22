@@ -1,30 +1,23 @@
 from typing import List, Optional, Dict, Any, Union, Tuple
-import re, base64
 from google.genai import types
 from genai_client.tokenizers.abstract_tokenizer import AbstractTokenizer
 from ..constants import (
     MAX_TOKENS,
     EmbeddingsModelEngineResponse2,
-    MultiModalEmbeddingItem,
     MultiModalEmbeddingsResponse,
 )
 from .abstract_embedder import AbstractEmbedder
+from .media_inputs import (
+    normalize_modality,
+    resolve_image_bytes,
+    resolve_video_bytes,
+)
 from ..clients.google_clients import (
     GoogleClient,
     GoogleClientConfig,
     GoogleClientType,
 )
 from ..text_generation.model_engine_exception import ModelEngineException, ErrorDetails
-from ..usage_ceiling import USAGE_CEILING
-from ..utils import (
-    classify_url,
-    URLClassification,
-    is_standard_web_url,
-    fetch_and_encode_image,
-    fetch_and_encode_media,
-    sniff_image_mime,
-    sniff_video_mime,
-)
 
 
 class GoogleGenAiEmbedder(AbstractEmbedder):
@@ -101,24 +94,8 @@ class GoogleGenAiEmbedder(AbstractEmbedder):
                 error=e, client="google", model=self.model_name
             ).parse_error()
 
-    def multi_modal_embeddings(
-        self,
-        text: Optional[List[str]] = None,
-        image: Optional[List[str]] = None,
-        video: Optional[List[str]] = None,
-        **kwargs: Any,
-    ) -> Dict:
-        # the ceiling is popped so it never reaches the provider; an input that
-        # does not fit is refused before the provider is called
-        refused = self.multi_modal_input_error(
-            kwargs.pop(USAGE_CEILING, None), text, image, video
-        )
-        if refused is not None:
-            return refused
-        response = self.multi_modal_embeddings_call(
-            text=text, image=image, video=video, **kwargs
-        )
-        return response.model_dump()
+    def embeds_multi_modal(self) -> bool:
+        return True
 
     def multi_modal_embeddings_call(
         self,
@@ -127,13 +104,13 @@ class GoogleGenAiEmbedder(AbstractEmbedder):
         video: Optional[List[str]] = None,
         **kwargs: Any,
     ) -> Union[MultiModalEmbeddingsResponse, ErrorDetails]:
-        text_items, text_parts, text_pending = self._normalize_modality(
+        text_items, text_parts, text_pending = normalize_modality(
             text, lambda s: s
         )
-        image_items, image_parts, image_pending = self._normalize_modality(
+        image_items, image_parts, image_pending = normalize_modality(
             image, self._build_image_part
         )
-        video_items, video_parts, video_pending = self._normalize_modality(
+        video_items, video_parts, video_pending = normalize_modality(
             video, self._build_video_part
         )
 
@@ -173,30 +150,6 @@ class GoogleGenAiEmbedder(AbstractEmbedder):
                 error=e, client="google", model=self.model_name
             ).parse_error()
 
-    def _normalize_modality(self, inputs, builder):
-        """Build a Part (or pass a string through) for each input, preserving order.
-
-        Returns a tuple of:
-          - items: one MultiModalEmbeddingItem per input, in order, pre-filled
-            with an error at any position whose builder raised (embedding still
-            None, to be filled after the call).
-          - parts: the successfully-built parts/strings, ready to send.
-          - pending: original indices aligned 1:1 with ``parts`` so results can
-            be written back to the right slot.
-        """
-        items: List[MultiModalEmbeddingItem] = []
-        parts: List[Any] = []
-        pending: List[int] = []
-        for i, raw in enumerate(inputs or []):
-            item = MultiModalEmbeddingItem(position=i)
-            try:
-                parts.append(builder(raw))
-                pending.append(i)
-            except Exception as e:
-                item.error = str(e)
-            items.append(item)
-        return items, parts, pending
-
     def _embed_items_individually(
         self, items, pending, parts, embedding_config
     ) -> Tuple[int, int]:
@@ -235,129 +188,17 @@ class GoogleGenAiEmbedder(AbstractEmbedder):
                         response.metadata.billable_character_count
                     )
             except Exception as e:
-                item.error = str(e)
+                item.error = self._provider_error(e)
         return prompt_tokens, billable_character_count
-
-    def _resolve_image_bytes(self, img: str) -> Tuple[bytes, str]:
-        """Resolve an image input to (raw_bytes, mime_type).
-
-        Supports three input shapes (Files API / GCS URIs are intentionally
-        not supported):
-          1. data URL base64 (``data:image/png;base64,...``)
-          2. raw base64 (no ``data:`` prefix; mime is sniffed from the bytes)
-          3. remote http(s) URL (downloaded inline)
-
-        Raises ValueError if the input can't be resolved to image bytes with a
-        known mime type.
-        """
-        if not isinstance(img, str) or not img.strip():
-            raise ValueError("Image input is empty or not a string")
-
-        classification = classify_url(img)
-
-        # 1) data:image/<subtype>;base64,<payload>
-        if classification == URLClassification.BASE64_IMAGE:
-            header, _, payload = img.partition(",")
-            mime_match = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64$", header)
-            image_bytes = base64.b64decode(payload, validate=True)
-            mime_type = (
-                mime_match.group(1) if mime_match else sniff_image_mime(image_bytes)
-            )
-            if not mime_type:
-                raise ValueError("Could not determine mime type from data URL")
-            return image_bytes, mime_type
-
-        # 2) remote http(s) URL -> download inline bytes (no Files API / GCS)
-        if classification == URLClassification.WEB_URL:
-            b64_data, media_type = fetch_and_encode_image(img)
-            image_bytes = base64.b64decode(b64_data)
-            mime_type = (
-                media_type
-                if media_type and media_type.startswith("image/")
-                else sniff_image_mime(image_bytes)
-            )
-            if not mime_type:
-                raise ValueError(f"Could not determine mime type for image URL: {img}")
-            return image_bytes, mime_type
-
-        # 3) raw base64 with no data URL header -> decode and sniff the mime
-        try:
-            image_bytes = base64.b64decode(img, validate=True)
-        except ValueError as e:
-            raise ValueError(
-                "Image is not a data URL, http(s) URL, or valid base64"
-            ) from e
-        mime_type = sniff_image_mime(image_bytes)
-        if not mime_type:
-            raise ValueError("Could not determine mime type from raw base64 bytes")
-        return image_bytes, mime_type
 
     def _build_image_part(self, img: str) -> types.Part:
         """Normalize an image input into a Google GenAI Part (embed_content path)."""
-        image_bytes, mime_type = self._resolve_image_bytes(img)
+        image_bytes, mime_type = resolve_image_bytes(img)
         return types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
-
-    def _resolve_video_bytes(self, vid: str) -> Tuple[bytes, str]:
-        """Resolve a video input to (raw_bytes, mime_type).
-
-        Supports the same three input shapes as _resolve_image_bytes (Files API /
-        GCS URIs are intentionally not supported):
-          1. data URL base64 (``data:video/mp4;base64,...``)
-          2. raw base64 (no ``data:`` prefix; mime is sniffed from the bytes)
-          3. remote http(s) URL (downloaded inline)
-
-        Note: classify_url() only recognizes image data URLs, so the data URL
-        case is detected here via the ``data:`` prefix directly.
-
-        Raises ValueError if the input can't be resolved to video bytes with a
-        known mime type.
-        """
-        if not isinstance(vid, str) or not vid.strip():
-            raise ValueError("Video input is empty or not a string")
-
-        # 1) data:video/<subtype>;base64,<payload>
-        if vid.startswith("data:"):
-            header, _, payload = vid.partition(",")
-            mime_match = re.match(r"^data:(video/[a-zA-Z0-9.+-]+);base64$", header)
-            try:
-                video_bytes = base64.b64decode(payload, validate=True)
-            except ValueError as e:
-                raise ValueError("Invalid base64 payload in video data URL") from e
-            mime_type = (
-                mime_match.group(1) if mime_match else sniff_video_mime(video_bytes)
-            )
-            if not mime_type:
-                raise ValueError("Could not determine mime type from video data URL")
-            return video_bytes, mime_type
-
-        # 2) remote http(s) URL -> download inline bytes (no Files API / GCS)
-        if is_standard_web_url(vid):
-            b64_data, content_type = fetch_and_encode_media(vid)
-            video_bytes = base64.b64decode(b64_data)
-            mime_type = (
-                content_type
-                if content_type and content_type.startswith("video/")
-                else sniff_video_mime(video_bytes)
-            )
-            if not mime_type:
-                raise ValueError(f"Could not determine mime type for video URL: {vid}")
-            return video_bytes, mime_type
-
-        # 3) raw base64 with no data URL header -> decode and sniff the mime
-        try:
-            video_bytes = base64.b64decode(vid, validate=True)
-        except ValueError as e:
-            raise ValueError(
-                "Video is not a data URL, http(s) URL, or valid base64"
-            ) from e
-        mime_type = sniff_video_mime(video_bytes)
-        if not mime_type:
-            raise ValueError("Could not determine mime type from raw base64 bytes")
-        return video_bytes, mime_type
 
     def _build_video_part(self, vid: str) -> types.Part:
         """Normalize a video input into a Google GenAI Part (embed_content path)."""
-        video_bytes, mime_type = self._resolve_video_bytes(vid)
+        video_bytes, mime_type = resolve_video_bytes(vid)
         return types.Part.from_bytes(data=video_bytes, mime_type=mime_type)
 
     def _get_tokenizer(self, init_args: Dict) -> AbstractTokenizer:
