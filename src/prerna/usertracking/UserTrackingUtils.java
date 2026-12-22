@@ -256,6 +256,18 @@ public class UserTrackingUtils {
 	 */
 	public static void trackQueryExecution(User user, String databaseId, String queryExecuted, Timestamp startTime,
 			Timestamp endTime, Long executionTime, boolean failed) {
+		trackQueryExecution(UUID.randomUUID().toString(), user, databaseId, queryExecuted, startTime, endTime,
+				executionTime, failed);
+	}
+
+	/**
+	 * Same as above, with the id the row is stored under chosen by the caller, so the same id can be
+	 * attached to the statement itself (for example as a Databricks query tag).
+	 *
+	 * @param trackingId the id of the tracking row
+	 */
+	public static void trackQueryExecution(String trackingId, User user, String databaseId, String queryExecuted,
+			Timestamp startTime, Timestamp endTime, Long executionTime, boolean failed) {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
@@ -266,7 +278,7 @@ public class UserTrackingUtils {
 
 		String userId = null;
 		String userType = null;
-		String id = UUID.randomUUID().toString();
+		String id = trackingId;
 		if (user != null) {
 			Pair<String, String> userIdType = User.getPrimaryUserIdAndTypePair(user);
 			userId = userIdType.getValue0();

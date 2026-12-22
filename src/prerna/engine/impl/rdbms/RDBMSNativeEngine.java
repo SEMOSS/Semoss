@@ -76,7 +76,9 @@ import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.usertracking.ActiveQueryTrackingId;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.DatabricksQueryTags;
 import prerna.util.sql.H2QueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
@@ -1033,8 +1035,16 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				stmt.setQueryTimeout(queryTimeout);
 			}
 			rs = null;
-			// System.out.println("PRINT QUERY: "+ query);
-			rs = stmt.executeQuery(query);
+			// label a Databricks statement with its tracking id for the time it is submitted
+			boolean tagged = DatabricksQueryTags.tag(this.getDbType(), this.dataSource != null, conn,
+					ActiveQueryTrackingId.take());
+			try {
+				rs = stmt.executeQuery(query);
+			} finally {
+				if (tagged) {
+					DatabricksQueryTags.untag(conn);
+				}
+			}
 			if (this.fetchSize > 0) {
 				try {
 					rs.setFetchSize(this.fetchSize);
