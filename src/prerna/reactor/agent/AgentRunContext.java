@@ -40,6 +40,7 @@ import prerna.engine.impl.model.Room;
 import prerna.om.Insight;
 import prerna.reactor.agent.config.AgentConfig;
 import prerna.reactor.agent.sandbox.SandboxPolicy;
+import prerna.reactor.agent.screenshot.AppScreenshotVerification;
 
 /**
  * Immutable per-call state handed to an {@link IAgentHarness}.
@@ -50,6 +51,12 @@ import prerna.reactor.agent.sandbox.SandboxPolicy;
  * callers.
  */
 public final class AgentRunContext {
+
+	private final AppScreenshotVerification screenshots = new AppScreenshotVerification();
+
+	public AppScreenshotVerification screenshots() {
+		return screenshots;
+	}
 
 	/** @deprecated read from {@code agentConfig.getBudgets()}. */
 	@Deprecated
