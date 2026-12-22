@@ -39,6 +39,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -213,6 +214,9 @@ public final class MCPUtility {
 	// names persisted before LLM-name sanitization) or "_" (sanitized names).
 	private static final Pattern UUID_PREFIX_PATTERN = Pattern.compile(
 			"^a([0-9a-fA-F]{8})[-_]([0-9a-fA-F]{4})[-_]([0-9a-fA-F]{4})[-_]([0-9a-fA-F]{4})[-_]([0-9a-fA-F]{12})_");
+
+	private static final Pattern INVALID_TOOL_CHAR = Pattern.compile("[^a-zA-Z0-9_-]");
+	private static final Pattern INVALID_BEDROCK_TOOL_CHAR = Pattern.compile("[^a-zA-Z0-9_]");
 
 	// Default maximum tool name length (matches OpenAI's 64-char limit)
 	public static final int DEFAULT_MAX_TOOL_NAME_LENGTH = 64;
@@ -717,75 +721,64 @@ public final class MCPUtility {
 	}
 
 	/**
-	 * Appends engine ID prefix to each tool name, truncating to maxLength. When
-	 * sanitizeForLLM is true the injected prefix is restricted to [a-zA-Z0-9_] (see
-	 * {@link #requiresLLMNameSanitization}); other providers keep the raw engine id
-	 * so existing LLM-facing names are unchanged.
+	 * Builds model-facing aliases for MCP tools. OpenAI rejects periods and other
+	 * punctuation in a tool name. Bedrock also rejects hyphens. Room records the
+	 * original names before this call and uses them for execution.
 	 */
 	public static JSONObject appendEngineIdToToolsMethodName(String engineId, JSONObject jsonToolsMap, int maxLength,
-			boolean sanitizeForLLM) {
+			boolean disallowHyphens) {
+		return appendEngineIdToToolsMethodName(engineId, jsonToolsMap, maxLength, disallowHyphens, Set.of());
+	}
+
+	/** Also avoid aliases already assigned to other toolboxes in the same room. */
+	public static JSONObject appendEngineIdToToolsMethodName(String engineId, JSONObject jsonToolsMap, int maxLength,
+			boolean disallowHyphens, Set<String> reservedNames) {
 		if (jsonToolsMap == null || !jsonToolsMap.has("tools")) {
 			return jsonToolsMap;
 		}
 
+		Pattern invalid = disallowHyphens ? INVALID_BEDROCK_TOOL_CHAR : INVALID_TOOL_CHAR;
+		String fullPrefix = "a" + invalid.matcher(engineId).replaceAll("_") + "_";
+		String shortPrefix = "a" + invalid.matcher(computeShortEngineId(engineId)).replaceAll("_") + "_";
+
+		// Reserve unchanged names first so graph.context cannot take graph_context's
+		// name. Sort references only, keeping the array aligned with Room's lookup.
 		JSONArray toolsArray = jsonToolsMap.getJSONArray("tools");
-		String idForPrefix = sanitizeForLLM ? sanitizeEngineIdForLLMName(engineId) : engineId;
-		String shortIdForPrefix = sanitizeForLLM ? sanitizeEngineIdForLLMName(computeShortEngineId(engineId))
-				: computeShortEngineId(engineId);
-
-		if (maxLength == Integer.MAX_VALUE) {
-			// No length limit: use the full UUID prefix (preserves existing behavior)
-			String fullPrefix = "a" + idForPrefix + "_";
-			for (int i = 0; i < toolsArray.length(); i++) {
-				JSONObject toolMap = toolsArray.getJSONObject(i);
-				String currentName = toolMap.getString("name");
-				toolMap.put("name", fullPrefix + currentName);
-			}
-			return jsonToolsMap;
-		}
-
-		// Length-limited provider: prefer full UUID prefix when it fits, otherwise
-		// fall back to short 8-hex prefix and truncate if still needed.
-		String fullPrefix = "a" + idForPrefix + "_";
-		String shortPrefix = "a" + shortIdForPrefix + "_";
-
+		List<JSONObject> tools = new ArrayList<>(toolsArray.length());
 		for (int i = 0; i < toolsArray.length(); i++) {
-			JSONObject toolMap = toolsArray.getJSONObject(i);
-			String currentName = toolMap.getString("name");
-			String llmName;
-			if (fullPrefix.length() + currentName.length() <= maxLength) {
-				llmName = fullPrefix + currentName;
-			} else {
-				int availableChars = maxLength - shortPrefix.length();
-				if (availableChars < 0) {
-					availableChars = 0;
-				}
-				String truncated = currentName.length() > availableChars ? currentName.substring(0, availableChars)
-						: currentName;
-				llmName = shortPrefix + truncated;
+			tools.add(toolsArray.getJSONObject(i));
+		}
+		tools.sort(Comparator.comparing((JSONObject tool) -> invalid.matcher(tool.getString("name")).find())
+				.thenComparing(tool -> tool.getString("name")));
+		Set<String> used = new HashSet<>();
+		for (JSONObject tool : tools) {
+			String name = invalid.matcher(tool.getString("name")).replaceAll("_");
+			String prefix = fullPrefix.length() + name.length() <= maxLength ? fullPrefix : shortPrefix;
+			int available = maxLength - prefix.length();
+			if (available < 1) {
+				throw new IllegalArgumentException("Tool name limit too small for engine prefix: " + maxLength);
 			}
-			toolMap.put("name", llmName);
+			String alias = prefix + name.substring(0, Math.min(name.length(), available));
+			for (int n = 2; reservedNames.contains(alias) || !used.add(alias); n++) {
+				String suffix = "_" + n;
+				if (suffix.length() > available) {
+					throw new IllegalArgumentException("Tool name limit too small for unique aliases: " + maxLength);
+				}
+				alias = prefix + name.substring(0, Math.min(name.length(), available - suffix.length())) + suffix;
+			}
+			tool.put("name", alias);
 		}
 		return jsonToolsMap;
 	}
 
-	/**
-	 * LLM-facing tool names must stay within [a-zA-Z0-9_]. Amazon Nova (Bedrock)
-	 * deterministically fails with "Model produced invalid sequence as part of
-	 * ToolUse" whenever a tool name contains a hyphen (e.g. from a hyphenated
-	 * engine id), and underscores are accepted by every provider. Only the
-	 * SEMOSS-injected prefix is sanitized; the author's tool name is appended
-	 * untouched.
-	 */
+	/** Returns the engine id used in a Bedrock tool prefix. */
 	public static String sanitizeEngineIdForLLMName(String engineId) {
-		return engineId == null ? null : engineId.replaceAll("[^a-zA-Z0-9_]", "_");
+		return engineId == null ? null : INVALID_BEDROCK_TOOL_CHAR.matcher(engineId).replaceAll("_");
 	}
 
 	/**
-	 * Whether LLM-facing tool names must be sanitized for the given model engine.
-	 * Only Bedrock engines opt in: Amazon Nova is the model family that rejects
-	 * hyphenated tool names, and scoping the rename here keeps every other
-	 * provider's tool names byte-identical to their historical form.
+	 * Whether the provider also requires replacing hyphens in model-facing names.
+	 * Amazon Nova on Bedrock rejects hyphens even in the engine id prefix.
 	 */
 	public static boolean requiresLLMNameSanitization(IModelEngine modelEngine) {
 		return modelEngine != null && ModelTypeEnum.BEDROCK == modelEngine.getModelType();
@@ -808,6 +801,10 @@ public final class MCPUtility {
 		String fullPrefix = "a" + engineId + "_";
 		if (functionName.startsWith(fullPrefix)) {
 			return functionName.substring(fullPrefix.length());
+		}
+		String normalizedPrefix = INVALID_TOOL_CHAR.matcher(fullPrefix).replaceAll("_");
+		if (functionName.startsWith(normalizedPrefix)) {
+			return functionName.substring(normalizedPrefix.length());
 		}
 		return functionName;
 	}
@@ -890,42 +887,7 @@ public final class MCPUtility {
 					? llmFacingName
 					: sameFunctionName(llmNameToToolJson, llmFacingName);
 			if (llmNameToToolJson != null && listedName != null && llmNameToToolJson.containsKey(listedName)) {
-				Map<String, Object> toolEntry = llmNameToToolJson.get(listedName);
-				Object rawMeta = toolEntry.get("_meta");
-				Map<String, Object> enrichedMeta = ValueUtils.toStringKeyMap(rawMeta);
-				if (enrichedMeta == null) {
-					enrichedMeta = new HashMap<>();
-				}
-
-				String origFunctionName = (String) enrichedMeta.get(SMSS_FUNCTION_NAME);
-				if (origFunctionName == null) {
-					origFunctionName = listedName;
-				}
-
-				responseToolMap.put("_tool_found", true);
-				responseToolMap.put("original_name", origFunctionName);
-
-				Object declaredTitle = toolEntry.get("title");
-				if (hasText(declaredTitle)) {
-					responseToolMap.put("title", declaredTitle);
-				} else {
-					// No declared title, so label the tool with the name it declared before
-					// the engine-id prefix was appended (and possibly truncated) for the LLM
-					Object originalToolName = enrichedMeta.get(SMSS_ORIGINAL_TOOL_NAME);
-					responseToolMap.put("title", hasText(originalToolName) ? originalToolName : origFunctionName);
-				}
-				if (toolEntry.containsKey("description")) {
-					responseToolMap.put("description", toolEntry.get("description"));
-				}
-				applyMissingArgumentDefaults(responseToolMap, toolEntry);
-
-				Map<String, Object> currentMeta = new HashMap<>(enrichedMeta);
-				currentMeta.put(SMSS_MCP_EXECUTION, getValidMcpExecution(enrichedMeta));
-				JSONObject uiMeta = getValidMcpUI(enrichedMeta);
-				if (uiMeta != null) {
-					currentMeta.put(SMSS_MCP_UI, uiMeta.toMap());
-				}
-				responseToolMap.put("_meta", currentMeta);
+				applyListedToolMetadata(responseToolMap, listedName, llmNameToToolJson.get(listedName));
 				continue;
 			}
 
@@ -1000,6 +962,46 @@ public final class MCPUtility {
 				responseToolMap.put("_tool_found", false);
 			}
 		}
+	}
+
+	/** Attaches a known tool's metadata without trying to infer a project from the called name. */
+	public static void applyListedToolMetadata(Map<String, Object> responseToolMap, String listedName,
+			Map<String, Object> toolEntry) {
+		Object rawMeta = toolEntry.get("_meta");
+		Map<String, Object> enrichedMeta = ValueUtils.toStringKeyMap(rawMeta);
+		if (enrichedMeta == null) {
+			enrichedMeta = new HashMap<>();
+		}
+
+		String origFunctionName = (String) enrichedMeta.get(SMSS_FUNCTION_NAME);
+		if (origFunctionName == null) {
+			origFunctionName = listedName;
+		}
+
+		responseToolMap.put("_tool_found", true);
+		responseToolMap.put("original_name", origFunctionName);
+
+		Object declaredTitle = toolEntry.get("title");
+		if (hasText(declaredTitle)) {
+			responseToolMap.put("title", declaredTitle);
+		} else {
+			// No declared title, so label the tool with the name it declared before
+			// the engine-id prefix was appended (and possibly truncated) for the LLM
+			Object originalToolName = enrichedMeta.get(SMSS_ORIGINAL_TOOL_NAME);
+			responseToolMap.put("title", hasText(originalToolName) ? originalToolName : origFunctionName);
+		}
+		if (toolEntry.containsKey("description")) {
+			responseToolMap.put("description", toolEntry.get("description"));
+		}
+		applyMissingArgumentDefaults(responseToolMap, toolEntry);
+
+		Map<String, Object> currentMeta = new HashMap<>(enrichedMeta);
+		currentMeta.put(SMSS_MCP_EXECUTION, getValidMcpExecution(enrichedMeta));
+		JSONObject uiMeta = getValidMcpUI(enrichedMeta);
+		if (uiMeta != null) {
+			currentMeta.put(SMSS_MCP_UI, uiMeta.toMap());
+		}
+		responseToolMap.put("_meta", currentMeta);
 	}
 
 	/**

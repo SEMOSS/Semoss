@@ -213,15 +213,13 @@ public final class AgentToolDecisionHandler {
 				this.insight.setRoomForInsight(executionRoom);
 			}
 			// Collaboration/delegation tools run by the raw name they were matched on.
-			// For MCP tools, a reloaded room may not have rebuilt its alias lookup
-			// yet, so fall back to the original name persisted with the action.
+			// A toolbox can change while approval is pending. Prefer the name recorded
+			// with this action even if another tool now has the same alias.
 			if (!delegationSubmit && !delegationRequest && !collaborationTool) {
-				String resolvedToolName = executionRoom.resolveOriginalToolName(toolName);
 				String originalToolName = storedToolMeta != null
 						? ValueUtils.trimToNull(storedToolMeta.get(MCPUtility.SMSS_ORIGINAL_TOOL_NAME))
 						: null;
-				toolName = resolvedToolName != null && !resolvedToolName.equals(toolName) ? resolvedToolName
-						: originalToolName != null ? originalToolName : toolName;
+				toolName = originalToolName != null ? originalToolName : executionRoom.resolveOriginalToolName(toolName);
 			}
 		}
 

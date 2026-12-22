@@ -1850,7 +1850,7 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * {@code _meta} for explicit ask-mode tools and subagent tools too, since
 	 * neither comes from that enrichment.
 	 */
-	private static void restoreAskMetadataForParameterTools(ResponseMessage response, List<Map<String, Object>> tools,
+	static void restoreAskMetadataForParameterTools(ResponseMessage response, List<Map<String, Object>> tools,
 			List<SubAgentSpec> subAgentSpecs) {
 		// Nothing to restore without a reply or tools
 		if (response == null || tools == null || tools.isEmpty()) {
@@ -1882,10 +1882,6 @@ public class SemossAgentHarness implements IAgentHarness {
 				metaByName.put(name, tool);
 			}
 		}
-		// Copy their metadata onto the reply's matching calls
-		if (!metaByName.isEmpty()) {
-			MCPUtility.updateToolResponseWithProjectMeta(response, null, metaByName);
-		}
 		// harness-added tools are not in the room lookup, so their card would show the
 		// raw name;
 		// only the title is copied, the call itself is left as the model made it
@@ -1900,6 +1896,11 @@ public class SemossAgentHarness implements IAgentHarness {
 		List<Map<String, Object>> calls = response.getToolResponses();
 		for (Map<String, Object> call : calls == null ? List.<Map<String, Object>>of() : calls) {
 			Object name = call.get("name");
+			// Room already resolved MCP aliases. Running the UUID fallback again here
+			// would replace their original tool names with the model-facing aliases.
+			if (name instanceof String toolName && metaByName.containsKey(toolName)) {
+				MCPUtility.applyListedToolMetadata(call, toolName, metaByName.get(toolName));
+			}
 			if (name != null && titleByName.containsKey(name)
 					&& (call.get("title") == null || String.valueOf(name).equals(call.get("title")))) {
 				call.put("title", titleByName.get(name));
