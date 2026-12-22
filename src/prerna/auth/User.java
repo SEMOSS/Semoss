@@ -277,6 +277,9 @@ public class User implements Serializable {
 
 		String cachedProjectId = this.assetProjectMap.get(token);
 		if (cachedProjectId != null) {
+			// a project whose last download failed can have files missing, so it is
+			// downloaded again before anyone reads or saves in it
+			ClusterUtil.retryFailedUserAssetPull(cachedProjectId);
 			return cachedProjectId;
 		}
 

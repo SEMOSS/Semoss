@@ -121,6 +121,24 @@ class BrainMemoryRecallUnitTests {
 	}
 
 	@Test
+	void whatTheChatIsAboutComesBeforeWhatIsNewer() {
+		List<Line> lines = new ArrayList<>();
+		for (int i = 0; i < 50; i++) {
+			lines.add(new Line(memory("team" + i, BrainMemoryUtils.PREFERENCE, "Tell the team about board memo " + i, false,
+					"2026-10-04 09:00:00"), BrainMemoryRecall.PREFERENCES));
+		}
+		lines.add(new Line(memory("codename", BrainMemoryUtils.FACT, "The Halvorsen account is called Project Lark", false,
+				"2026-08-01 09:00:00"), BrainMemoryRecall.GENERAL));
+		lines.add(new Line(memory("pinned", BrainMemoryUtils.PREFERENCE, "Write dates day first", false,
+				"2026-08-01 09:00:00"), BrainMemoryRecall.PINNED));
+
+		List<String> first = BrainMemoryRecall.relevantFirst(lines, "Tell the team the Halvorsen account kickoff went well")
+				.stream().limit(2).map(line -> line.memory().id()).toList();
+		assertEquals(List.of("pinned", "codename"), first);
+		assertEquals(lines, BrainMemoryRecall.relevantFirst(lines, null));
+	}
+
+	@Test
 	void budgetStopsAtTheCapAndLetsShortMemoriesPastALongOne() {
 		List<Line> lines = new ArrayList<>();
 		lines.add(new Line(memory("long", BrainMemoryUtils.FACT, "x".repeat(400), true, "2026-10-01 09:00:00"),
