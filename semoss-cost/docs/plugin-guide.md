@@ -220,6 +220,16 @@ write tokens, a model whose tokens CloudWatch does not report, and other regions
 and the total can be well below the invoice (the panel says so when Bedrock lines are present).
 Compare it with Cost Explorer, which bills each model under its own "Amazon Bedrock" service.
 
+A sync lists one note for each Bedrock model it cannot price, after a first line that counts them
+and names the first twelve, so a long list cannot hide that models are unpriced. A response keeps
+at most 200 notes and says how many it left out. A model that is in the price list but only has
+no global price (a `global.` profile of a model the price list prices in-geography only) says so
+and is priced when you use the profile without the `global.` prefix, not a mapping. Names that
+differ only in spelling ("Nova 2.0 Lite" for `nova-2-lite`, "Gemma 3 12B" for
+`gemma-3-12b-it`, a price-list entry written like an id such as `xai.grok-4.6`) are matched as the
+same version; a name that matches only by model name is listed as another version, with no
+ready-made setting, because it may be priced differently.
+
 EC2 is priced as on-demand instance hours, so instances covered by a Savings Plan or a
 reservation cost less than the estimate shows (the panel says so when EC2 lines are present).
 Price List reads retry with backoff when the API throttles, because one throttled page would
