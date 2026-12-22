@@ -35,7 +35,7 @@ from semoss_cost.semoss_usage import SyncWindow
 GIB = Decimal(1024**3)
 HOURS_PER_DAY = Decimal(24)
 MILLION = Decimal(1_000_000)
-AwsService = Literal["ec2", "ebs", "rds", "s3", "fargate", "bedrock"]
+AwsService = Literal["ec2", "ebs", "rds", "s3", "fargate", "bedrock", "elb", "nat", "efs"]
 RDS_STORAGE_TYPES = {
     "gp2": "General Purpose",
     "gp3": "General Purpose-GP3",
@@ -271,6 +271,23 @@ def _pages(client: Any, operation: str, key: str, **kwargs: Any) -> Iterator[Map
         yield from page.get(key, [])
 
 
+GIB = Decimal(1024**3)
+
+
+def _hours_on(day: date, start: object, end: object) -> Decimal:
+    """Hours of the UTC ``day`` a resource existed, from its start to its end (or still running).
+
+    A start or end that is not a time counts as not bounding the day."""
+    first = datetime.combine(day, datetime.min.time(), tzinfo=UTC)
+    low, high = first, first + timedelta(days=1)
+    if isinstance(start, datetime):
+        low = max(low, start if start.tzinfo else start.replace(tzinfo=UTC))
+    if isinstance(end, datetime):
+        high = min(high, end if end.tzinfo else end.replace(tzinfo=UTC))
+    seconds = (high - low).total_seconds()
+    return Decimal(0) if seconds <= 0 else (Decimal(str(seconds)) / 3600).quantize(Decimal("0.01"))
+
+
 def _bounds(window: SyncWindow) -> tuple[datetime, datetime]:
     zero = datetime.min.time()
     return (
@@ -397,6 +414,9 @@ class AwsCollector:
             ("S3", ("s3",), self._s3),
             ("Fargate", ("fargate",), self._fargate),
             ("Bedrock", ("bedrock",), self._bedrock),
+            ("Load balancers", ("elb",), self._elb),
+            ("NAT gateways", ("nat",), self._nat),
+            ("EFS", ("efs",), self._efs),
         ]
         started = self.clock()
         budget = self.settings.sync_seconds
@@ -432,6 +452,199 @@ class AwsCollector:
             # stop note stays first, because it says the whole result is incomplete
             result.notes.insert(1 if not result.complete else 0, summary)
         return result
+
+    def _daily_sums(
+        self,
+        cw: Any,
+        namespace: str,
+        metric: str,
+        dimensions: list[dict[str, str]],
+        window: SyncWindow,
+    ) -> dict[date, Decimal]:
+        """CloudWatch's daily (UTC) sum of one metric; a day with no sample is absent."""
+        start, end = _bounds(window)
+        response = cw.get_metric_statistics(
+            Namespace=namespace,
+            MetricName=metric,
+            Dimensions=dimensions,
+            StartTime=start,
+            EndTime=end,
+            Period=86400,
+            Statistics=["Sum"],
+        )
+        sums: dict[date, Decimal] = {}
+        for point in response.get("Datapoints", []):
+            stamp = _as_date(point.get("Timestamp"))
+            if stamp is not None and "Sum" in point:
+                sums[stamp] = sums.get(stamp, Decimal(0)) + Decimal(str(point["Sum"]))
+        return sums
+
+    def _elb(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        elbv2, cw = self._client("elbv2", region), self._client("cloudwatch", region)
+        lines: list[AwsDayLine] = []
+        for balancer in _pages(elbv2, "describe_load_balancers", "LoadBalancers"):
+            kind = {"application": "application", "network": "network"}.get(
+                str(balancer.get("Type")), ""
+            )
+            if not kind:
+                continue  # gateway and classic balancers are not priced here
+            arn = str(balancer["LoadBalancerArn"])
+            if self.settings.tag:
+                described = elbv2.describe_tags(ResourceArns=[arn]).get("TagDescriptions", [])
+                if not self._tag_ok([tag for item in described for tag in item.get("Tags", [])]):
+                    continue
+            name = str(balancer["LoadBalancerName"])
+            created = balancer.get("CreatedTime")
+            label = "ALB" if kind == "application" else "NLB"
+            hours_price, hours_missing = self._price("elb_hour", kind, region)
+            lcu_price, lcu_missing = self._price("elb_lcu", kind, region)
+            lcus = self._daily_sums(
+                cw,
+                "AWS/ApplicationELB" if kind == "application" else "AWS/NetworkELB",
+                "ConsumedLCUs",
+                # the dimension is the end of the ARN: app/<name>/<id> or net/<name>/<id>
+                [{"Name": "LoadBalancer", "Value": arn.partition("loadbalancer/")[2]}],
+                window,
+            )
+            for day in days_in(window):
+                hours = _hours_on(day, created, None)
+                if hours:
+                    lines.append(
+                        self._line(
+                            day,
+                            "elb",
+                            f"{label} hours",
+                            name,
+                            None,
+                            region,
+                            hours,
+                            "hours",
+                            hours_price,
+                            hours_missing,
+                            f"{hours} hours provisioned",
+                        )
+                    )
+                total = lcus.get(day)
+                if total is not None:
+                    capacity = (total / 60).quantize(Decimal("0.0001"))
+                    lines.append(
+                        self._line(
+                            day,
+                            "elb",
+                            f"{label} capacity units",
+                            name,
+                            None,
+                            region,
+                            capacity,
+                            "LCU-hours",
+                            lcu_price,
+                            lcu_missing,
+                            f"{total.normalize():f} ConsumedLCUs per-minute samples / 60",
+                        )
+                    )
+        return lines
+
+    def _nat(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        ec2, cw = self._client("ec2", region), self._client("cloudwatch", region)
+        lines: list[AwsDayLine] = []
+        hours_price, hours_missing = self._price("nat_hour", "standard", region)
+        bytes_price, bytes_missing = self._price("nat_gb", "standard", region)
+        for gateway in _pages(ec2, "describe_nat_gateways", "NatGateways"):
+            if gateway.get("State") == "failed" or not self._tag_ok(gateway.get("Tags", [])):
+                continue
+            identifier = str(gateway["NatGatewayId"])
+            name = next(
+                (t["Value"] for t in gateway.get("Tags", []) if t.get("Key") == "Name"), None
+            )
+            created, deleted = gateway.get("CreateTime"), gateway.get("DeleteTime")
+            dimension = [{"Name": "NatGatewayId", "Value": identifier}]
+            moved = [
+                self._daily_sums(cw, "AWS/NATGateway", metric, dimension, window)
+                for metric in ("BytesInFromSource", "BytesInFromDestination")
+            ]
+            for day in days_in(window):
+                hours = _hours_on(day, created, deleted)
+                if hours:
+                    lines.append(
+                        self._line(
+                            day,
+                            "nat",
+                            "NAT gateway hours",
+                            identifier,
+                            name,
+                            region,
+                            hours,
+                            "hours",
+                            hours_price,
+                            hours_missing,
+                            f"{hours} hours provisioned",
+                        )
+                    )
+                if any(day in series for series in moved):
+                    total = sum((series.get(day, Decimal(0)) for series in moved), Decimal(0))
+                    gib = (total / GIB).quantize(Decimal("0.0001"))
+                    lines.append(
+                        self._line(
+                            day,
+                            "nat",
+                            "NAT gateway data processed",
+                            identifier,
+                            name,
+                            region,
+                            gib,
+                            "GB",
+                            bytes_price,
+                            bytes_missing,
+                            f"{total.normalize():f} bytes in from source and destination / 2^30",
+                        )
+                    )
+        return lines
+
+    def _efs(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        efs = self._client("efs", region)
+        lines: list[AwsDayLine] = []
+        for system in _pages(efs, "describe_file_systems", "FileSystems"):
+            if not self._tag_ok(system.get("Tags", [])):
+                continue
+            identifier = str(system["FileSystemId"])
+            name = system.get("Name") or None
+            size = system.get("SizeInBytes", {})
+            one_zone = bool(system.get("AvailabilityZoneName"))
+            created = _as_date(system.get("CreationTime"))
+            # an older response reports one total, which is all standard storage
+            standard = size.get("ValueInStandard", size.get("Value"))
+            tiers = [
+                ("general", "Standard", standard),
+                ("ia", "Infrequent Access", size.get("ValueInIA")),
+                ("archive", "Archive", size.get("ValueInArchive")),
+            ]
+            for class_key, label, stored in tiers:
+                if not stored:
+                    continue
+                key = f"{class_key}-one-zone" if one_zone and class_key != "archive" else class_key
+                entry, missing = self._price("efs_storage", key, region)
+                gib = (Decimal(int(stored)) / GIB).quantize(Decimal("0.0001"))
+                for day in days_in(window):
+                    if created is not None and created > day:
+                        continue
+                    lines.append(
+                        self._line(
+                            day,
+                            "efs",
+                            f"{label} storage",
+                            identifier,
+                            name,
+                            region,
+                            gib,
+                            "GB",
+                            entry,
+                            missing,
+                            f"{gib} GB (the current size, assumed for each day) / "
+                            f"{_month_days(day)} days of a month",
+                            daily_fraction=Decimal(1) / _month_days(day),
+                        )
+                    )
+        return lines
 
     def _ec2_and_ebs(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
         ec2, cw = self._client("ec2", region), self._client("cloudwatch", region)
@@ -835,6 +1048,22 @@ def service_notes(services: Iterable[str]) -> list[str]:
             "EC2 is priced as on-demand instance hours. Instances covered by a "
             "Savings Plan or reservation, or in a discount program, cost less than "
             "shown here; compare with Cost Explorer's amortized view where you can."
+        )
+    if "elb" in present:
+        notes.append(
+            "Load balancer capacity units are estimated from CloudWatch's ConsumedLCUs "
+            "(the per-minute samples summed and divided by 60); AWS bills the highest of "
+            "several dimensions each hour, so compare the first sync with Cost Explorer."
+        )
+    if "nat" in present:
+        notes.append(
+            "NAT gateway data is the bytes CloudWatch counted into the gateway from clients "
+            "and from the internet, divided by 2^30; compare the first sync with Cost Explorer."
+        )
+    if "efs" in present:
+        notes.append(
+            "EFS is priced from each file system's size at the time of the sync, assumed for "
+            "every day since it was created. Throughput, requests and data access are excluded."
         )
     if "bedrock" in present:
         notes.append(

@@ -432,7 +432,11 @@ def test_one_service_failing_never_hides_the_others() -> None:
         session,
         now=lambda: utc(2026, 12, 3),
     ).collect(WINDOW)
-    assert result.notes == [f"EC2 and EBS in {REGION} was not estimated: AccessDenied"]
+    # NAT gateways are read through the same denied EC2 client
+    assert result.notes == [
+        f"EC2 and EBS in {REGION} was not estimated: AccessDenied",
+        f"NAT gateways in {REGION} was not estimated: AccessDenied",
+    ]
     assert ("rds", REGION) in session.requested
 
 
@@ -645,9 +649,10 @@ def test_a_sync_that_runs_out_of_time_stops_starting_services_and_says_what_it_l
     result = AwsCollector(settings, None, session, clock=StepClock(6)).collect(WINDOW)
     assert result.complete is False
     assert result.not_reached == [
-        f"{name} in {REGION}" for name in ("RDS", "S3", "Fargate", "Bedrock")
+        f"{name} in {REGION}"
+        for name in ("RDS", "S3", "Fargate", "Bedrock", "Load balancers", "NAT gateways", "EFS")
     ]
-    assert result.kept_services == ["bedrock", "fargate", "rds", "s3"]
+    assert result.kept_services == ["bedrock", "efs", "elb", "fargate", "nat", "rds", "s3"]
     assert result.notes[0].startswith("The sync stopped after 10 seconds")
     assert all(name in result.notes[0] for name in result.not_reached)
     assert not any("EC2 and EBS" in name for name in result.not_reached)
@@ -755,3 +760,203 @@ def test_the_stop_note_stays_first_even_with_an_unpriced_models_summary(
     assert result.complete is False
     assert result.notes[0].startswith("The sync stopped after 10 seconds")
     assert "model has no price" in result.notes[1] or "models have no price" in result.notes[1]
+
+
+# --- load balancers, NAT gateways and EFS ---
+
+
+def utc_day(day: int, hour: int = 0) -> Any:
+    return utc(2026, 12, day, hour)
+
+
+def lb(kind: str, name: str = "web", created: Any = None) -> dict[str, Any]:
+    prefix = "app" if kind == "application" else "net"
+    return {
+        "LoadBalancerArn": f"arn:aws:elasticloadbalancing:{REGION}:123456789012:"
+        f"loadbalancer/{prefix}/{name}/abc",
+        "LoadBalancerName": name,
+        "Type": kind,
+        "CreatedTime": created or utc_day(1),
+    }
+
+
+def lcu_cloudwatch(per_day: dict[int, float]) -> FakeClient:
+    return FakeClient(
+        get_metric_statistics=lambda **request: {
+            "Datapoints": [
+                {"Timestamp": utc_day(day), "Sum": total} for day, total in per_day.items()
+            ]
+        }
+    )
+
+
+def test_a_load_balancer_is_billed_for_its_hours_and_its_capacity_units() -> None:
+    prices = catalog(
+        entry("elb_hour", "application", "hour", ("0", "0.0225")),
+        entry("elb_lcu", "application", "lcu_hour", ("0", "0.008")),
+    )
+    cw = lcu_cloudwatch({1: 1200.0})  # 1200 per-minute samples -> 20 LCU-hours
+    elbv2 = FakeClient(
+        describe_load_balancers=[
+            {"LoadBalancers": [lb("application"), {**lb("network", "gw"), "Type": "gateway"}]}
+        ]
+    )
+    result = collector(None, prices, elbv2=elbv2, cloudwatch=cw).collect(WINDOW)
+    rows = {(line.day.isoformat(), line.component): line for line in result.lines}
+    assert set(rows) == {
+        ("2026-12-01", "ALB hours"),
+        ("2026-12-02", "ALB hours"),
+        ("2026-12-01", "ALB capacity units"),
+    }  # the gateway balancer is skipped; 12-02 has no capacity sample, so no line
+    assert rows[("2026-12-01", "ALB hours")].quantity == Decimal("24.00")
+    assert rows[("2026-12-01", "ALB hours")].amount_usd == Decimal("0.54")
+    capacity = rows[("2026-12-01", "ALB capacity units")]
+    assert (capacity.quantity, capacity.amount_usd) == (Decimal("20.0000"), Decimal("0.16"))
+    assert all(line.resource_id == "web" for line in result.lines)
+    assert "123456789012" not in result.model_dump_json()
+    assert cw.calls[0][1]["Dimensions"] == [{"Name": "LoadBalancer", "Value": "app/web/abc"}]
+    assert cw.calls[0][1]["Namespace"] == "AWS/ApplicationELB"
+
+
+def test_a_balancer_created_mid_day_is_billed_from_then_and_nlb_has_its_namespace() -> None:
+    prices = catalog(entry("elb_hour", "network", "hour", ("0", "0.0225")))
+    elbv2 = FakeClient(
+        describe_load_balancers=[{"LoadBalancers": [lb("network", "n", utc_day(2, 18))]}]
+    )
+    cw = lcu_cloudwatch({})
+    result = collector(None, prices, elbv2=elbv2, cloudwatch=cw).collect(WINDOW)
+    [line] = result.lines
+    assert (line.day.isoformat(), line.quantity, line.component) == (
+        "2026-12-02",
+        Decimal("6.00"),
+        "NLB hours",
+    )
+    assert cw.calls[0][1]["Namespace"] == "AWS/NetworkELB"
+
+
+def test_a_load_balancer_with_no_price_is_unavailable_not_zero_and_the_tag_filter_applies() -> None:
+    elbv2 = FakeClient(
+        describe_load_balancers=[{"LoadBalancers": [lb("application")]}],
+        describe_tags={"TagDescriptions": [{"Tags": [{"Key": "app", "Value": "other"}]}]},
+    )
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    assert (
+        collector(settings, catalog(), elbv2=elbv2, cloudwatch=lcu_cloudwatch({}))
+        .collect(WINDOW)
+        .lines
+        == []
+    )
+    elbv2 = FakeClient(
+        describe_load_balancers=[{"LoadBalancers": [lb("application")]}],
+        describe_tags={"TagDescriptions": [{"Tags": [{"Key": "app", "Value": "semoss"}]}]},
+    )
+    result = collector(settings, catalog(), elbv2=elbv2, cloudwatch=lcu_cloudwatch({})).collect(
+        WINDOW
+    )
+    assert result.lines and all(line.amount_usd is None for line in result.lines)
+    assert any("No elb_hour price" in note for note in result.notes)
+
+
+def test_a_nat_gateway_is_billed_for_hours_and_the_bytes_it_processed() -> None:
+    prices = catalog(
+        entry("nat_hour", "standard", "hour", ("0", "0.045")),
+        entry("nat_gb", "standard", "gb", ("0", "0.045")),
+    )
+    gib = 1024**3
+
+    def stats(**request: Any) -> dict[str, Any]:
+        sent = {"BytesInFromSource": 3 * gib, "BytesInFromDestination": 1 * gib}
+        return {"Datapoints": [{"Timestamp": utc_day(1), "Sum": sent[request["MetricName"]]}]}
+
+    ec2 = FakeClient(
+        describe_nat_gateways=[
+            {
+                "NatGateways": [
+                    {
+                        "NatGatewayId": "nat-1",
+                        "State": "available",
+                        "CreateTime": utc_day(1),
+                        "Tags": [{"Key": "Name", "Value": "egress"}],
+                    },
+                    {"NatGatewayId": "nat-bad", "State": "failed", "CreateTime": utc_day(1)},
+                    {
+                        "NatGatewayId": "nat-old",
+                        "State": "deleted",
+                        "CreateTime": utc_day(1),
+                        "DeleteTime": utc_day(1, 12),
+                    },
+                ]
+            }
+        ],
+        describe_instances=[],
+        describe_volumes=[],
+    )
+    result = collector(
+        None, prices, ec2=ec2, cloudwatch=FakeClient(get_metric_statistics=stats)
+    ).collect(WINDOW)
+    nat = [line for line in result.lines if line.service == "nat"]
+    rows = {(line.resource_id, line.day.isoformat(), line.component): line for line in nat}
+    assert rows[("nat-1", "2026-12-01", "NAT gateway hours")].quantity == Decimal("24.00")
+    assert rows[("nat-1", "2026-12-01", "NAT gateway hours")].resource_name == "egress"
+    processed = rows[("nat-1", "2026-12-01", "NAT gateway data processed")]
+    assert (processed.quantity, processed.amount_usd) == (Decimal("4.0000"), Decimal("0.18"))
+    assert rows[("nat-old", "2026-12-01", "NAT gateway hours")].quantity == Decimal("12.00")
+    assert ("nat-old", "2026-12-02", "NAT gateway hours") not in rows  # deleted: no more hours
+    assert not any(line.resource_id == "nat-bad" for line in nat)  # a failed gateway is not billed
+
+
+def test_efs_is_billed_by_storage_class_from_its_current_size() -> None:
+    gib = 1024**3
+    prices = catalog(
+        entry("efs_storage", "general", "gb_month", ("0", "0.30")),
+        entry("efs_storage", "ia", "gb_month", ("0", "0.025")),
+        entry("efs_storage", "general-one-zone", "gb_month", ("0", "0.16")),
+    )
+    efs = FakeClient(
+        describe_file_systems=[
+            {
+                "FileSystems": [
+                    {
+                        "FileSystemId": "fs-1",
+                        "Name": "shared",
+                        "CreationTime": utc_day(1),
+                        "SizeInBytes": {
+                            "Value": 100 * gib,
+                            "ValueInStandard": 62 * gib,
+                            "ValueInIA": 31 * gib,
+                        },
+                    },
+                    {
+                        "FileSystemId": "fs-z",
+                        "CreationTime": utc_day(2),
+                        "AvailabilityZoneName": "us-east-1a",
+                        "SizeInBytes": {"Value": 31 * gib},
+                    },
+                ]
+            }
+        ]
+    )
+    result = collector(None, prices, efs=efs).collect(WINDOW)
+    rows = {(line.resource_id, line.day.isoformat(), line.component): line for line in result.lines}
+    standard = rows[("fs-1", "2026-12-01", "Standard storage")]
+    assert (standard.quantity, standard.amount_usd) == (
+        Decimal("62.0000"),
+        Decimal("0.6"),
+    )  # 62 x 0.30 / 31
+    assert rows[("fs-1", "2026-12-01", "Infrequent Access storage")].amount_usd == Decimal("0.025")
+    assert ("fs-z", "2026-12-01", "Standard storage") not in rows  # created on the 2nd
+    one_zone = rows[("fs-z", "2026-12-02", "Standard storage")]
+    assert one_zone.amount_usd == Decimal("0.16")  # the one-zone price, 31 x 0.16 / 31
+    assert not any("Archive" in line.component for line in result.lines)  # none stored
+
+
+def test_hours_on_a_day_follow_the_start_and_end_of_a_resource() -> None:
+    from semoss_cost.aws_usage import _hours_on
+
+    day = date(2026, 12, 2)
+    assert _hours_on(day, None, None) == Decimal("24.00")
+    assert _hours_on(day, utc_day(1), None) == Decimal("24.00")
+    assert _hours_on(day, utc_day(2, 6), utc_day(2, 18)) == Decimal("12.00")
+    assert _hours_on(day, utc_day(3), None) == Decimal(0)  # not created yet
+    assert _hours_on(day, utc_day(1), utc_day(2)) == Decimal(0)  # deleted before the day
+    assert _hours_on(day, "unknown", object()) == Decimal("24.00")

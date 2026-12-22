@@ -32,10 +32,17 @@ PriceService = Literal[
     "fargate_gb",
     "bedrock_input",
     "bedrock_output",
+    "elb_hour",
+    "elb_lcu",
+    "nat_hour",
+    "nat_gb",
+    "efs_storage",
 ]
-PriceUnit = Literal["hour", "gb_month", "vcpu_hour", "gb_hour", "million_tokens"]
+PriceUnit = Literal["hour", "gb_month", "vcpu_hour", "gb_hour", "million_tokens", "lcu_hour", "gb"]
 OFFER_CODES = {
-    "AmazonEC2": ("ec2", "ebs"),
+    "AmazonEC2": ("ec2", "ebs", "nat_hour", "nat_gb"),
+    "AWSELB": ("elb_hour", "elb_lcu"),
+    "AmazonEFS": ("efs_storage",),
     "AmazonRDS": ("rds", "rds_storage"),
     "AmazonS3": ("s3_standard",),
     "AmazonECS": ("fargate_vcpu", "fargate_gb"),
@@ -275,6 +282,19 @@ _FARGATE = re.compile(
     rf"^{_REGION_PREFIX}Fargate-(?P<arm>ARM-)?(?P<what>vCPU|GB)-Hours(?::perCPU)?$"
 )
 _RDS_ENGINES = re.compile(r"[^a-z0-9]+")
+_NAT = re.compile(rf"^{_REGION_PREFIX}NatGateway-(?P<what>Hours|Bytes)$")
+_ELB = re.compile(rf"^{_REGION_PREFIX}(?P<what>LoadBalancerUsage|LCUUsage)$")
+_EFS = re.compile(
+    rf"^{_REGION_PREFIX}(?P<what>TimedStorage-ByteHrs|TimedStorage-Z-ByteHrs|"
+    r"IATimedStorage-ByteHrs|IATimedStorage-Z-ByteHrs|ArchiveTimedStorage-ByteHrs)$"
+)
+_EFS_CLASSES = {
+    "TimedStorage-ByteHrs": "general",
+    "TimedStorage-Z-ByteHrs": "general-one-zone",
+    "IATimedStorage-ByteHrs": "ia",
+    "IATimedStorage-Z-ByteHrs": "ia-one-zone",
+    "ArchiveTimedStorage-ByteHrs": "archive",
+}
 
 
 def _text(attributes: Mapping[str, Any], name: str) -> str:
@@ -305,6 +325,17 @@ def _classify(
             ):
                 key = f"{_text(attributes, 'instanceType')}|{system.lower()}"
                 return {"service": "ec2", "key": key, "region": region, "unit": "hour"}
+        if family == "NAT Gateway":
+            # exact match: the family also lists provisioned-bandwidth and regional gateways
+            found = _NAT.match(usage)
+            if found:
+                hours = found["what"] == "Hours"
+                return {
+                    "service": "nat_hour" if hours else "nat_gb",
+                    "key": "standard",
+                    "region": region,
+                    "unit": "hour" if hours else "gb",
+                }
         # The multi-AZ volume configuration is its own product at its own price, and an add-on
         # reading a volume by its type cannot tell it apart; counting it would make every
         # price of that type ambiguous. Only the standard configuration is priced.
@@ -312,6 +343,28 @@ def _classify(
             return {
                 "service": "ebs",
                 "key": _text(attributes, "volumeApiName"),
+                "region": region,
+                "unit": "gb_month",
+            }
+    elif offer == "AWSELB":
+        # the usage type alone is not unique: each balancer type has its own hourly and
+        # capacity-unit product, so the type comes from the product family
+        kinds = {"Load Balancer-Application": "application", "Load Balancer-Network": "network"}
+        found = _ELB.match(usage)
+        if found and family in kinds:
+            hours = found["what"] == "LoadBalancerUsage"
+            return {
+                "service": "elb_hour" if hours else "elb_lcu",
+                "key": kinds[str(family)],
+                "region": region,
+                "unit": "hour" if hours else "lcu_hour",
+            }
+    elif offer == "AmazonEFS":
+        found = _EFS.match(usage)
+        if family == "Storage" and found:
+            return {
+                "service": "efs_storage",
+                "key": _EFS_CLASSES[found["what"]],
                 "region": region,
                 "unit": "gb_month",
             }
@@ -389,6 +442,8 @@ _UNITS = {
     "gb_month": {"GB-Mo", "GB-month"},
     "vcpu_hour": {"hours", "vCPU-Hours"},
     "gb_hour": {"hours", "GB-Hours"},
+    "lcu_hour": {"LCU-Hrs"},
+    "gb": {"GB"},
 }
 
 
@@ -534,7 +589,12 @@ _API_FILTERS: dict[str, list[list[tuple[str, str]]]] = {
         ]
         for system in ("Linux", "Windows")
     ]
-    + [[("productFamily", "Storage")]],
+    + [[("productFamily", "Storage")], [("productFamily", "NAT Gateway")]],
+    "AWSELB": [
+        [("productFamily", "Load Balancer-Application")],
+        [("productFamily", "Load Balancer-Network")],
+    ],
+    "AmazonEFS": [[("productFamily", "Storage")]],
     "AmazonRDS": [
         [("productFamily", "Database Instance")],
         [("productFamily", "Database Storage")],

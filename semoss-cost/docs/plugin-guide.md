@@ -322,14 +322,15 @@ ones you need from a machine that can reach them, then convert them into one sma
 
 ```bash
 REGION=us-gov-west-1   # use your region
-for offer in AmazonEC2 AmazonRDS AmazonS3 AmazonECS AmazonBedrock AmazonBedrockFoundationModels; do
+for offer in AmazonEC2 AmazonRDS AmazonS3 AmazonECS AmazonBedrock AmazonBedrockFoundationModels AWSELB AmazonEFS; do
   curl -fsS -o "$offer.json" \
     "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/$offer/current/$REGION/index.json"
 done
 uv run --frozen --extra aws python -m semoss_cost.aws_prices --out aws-prices.json --region "$REGION" \
   --offer AmazonEC2=AmazonEC2.json --offer AmazonRDS=AmazonRDS.json --offer AmazonS3=AmazonS3.json \
   --offer AmazonECS=AmazonECS.json --offer AmazonBedrock=AmazonBedrock.json \
-  --offer AmazonBedrockFoundationModels=AmazonBedrockFoundationModels.json
+  --offer AmazonBedrockFoundationModels=AmazonBedrockFoundationModels.json \
+  --offer AWSELB=AWSELB.json --offer AmazonEFS=AmazonEFS.json
 ```
 
 The EC2 file is several hundred MB; it is streamed, not loaded into memory. Copy `aws-prices.json`
@@ -373,7 +374,9 @@ section explains each action and which ones depend on a setting:
   "Statement": [{
     "Effect": "Allow",
     "Action": [
-      "ec2:DescribeInstances", "ec2:DescribeVolumes",
+      "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeNatGateways",
+      "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeTags",
+      "elasticfilesystem:DescribeFileSystems",
       "rds:DescribeDBInstances", "rds:ListTagsForResource",
       "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
       "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",
@@ -400,8 +403,11 @@ What is estimated, and how:
 | S3 | Average Standard-class size per bucket per day | GB-month with AWS's volume tiers shared across buckets |
 | Fargate | Current running task count x task CPU and memory, assumed constant for the day | vCPU-hours and GB-hours, x86 or ARM |
 | Bedrock | Input and output tokens per model per day | On-demand price per million tokens |
+| Load balancers (ALB and NLB) | Hours since the balancer was created, and the day's `ConsumedLCUs` (the per-minute samples summed, divided by 60) | Hourly price, and the capacity-unit-hour price (LCU or NLCU), per balancer type. Gateway and Classic balancers are not read |
+| NAT gateways | Hours between create and delete, and `BytesInFromSource` plus `BytesInFromDestination` per day | Hourly price, and the per-GB data-processed price. Gateways with provisioned bandwidth and regional gateways are not priced |
+| EFS | The file system's current size in each storage class (Standard, Infrequent Access, Archive), assumed constant since creation | GB-month by class, prorated per day; the One Zone price when the file system is One Zone |
 
-Not estimated: provisioned IOPS and throughput, snapshots, requests, data transfer, S3 classes other
+Not estimated: provisioned IOPS and throughput, snapshots, requests, data transfer (other than the data a NAT gateway processes), S3 classes other
 than Standard, Fargate Spot, Savings Plan or Reserved pricing, Bedrock batch, cache, long-context and
 provisioned throughput, and anything not listed above. EC2 and RDS compute is counted only for hours
 with CloudWatch samples, so stopped hours are not billed (RDS storage still is). An RDS or EBS volume deleted before the sync is not seen. A Bedrock model
@@ -409,7 +415,7 @@ is priced only when its ID matches a price-list name exactly after normalization
 
 How it joins the rest of the plugin:
 
-- EC2, EBS, RDS, S3 and Fargate estimates become shared-cost pools named `aws-<service>`, allocated
+- EC2, EBS, RDS, S3, Fargate, load balancer, NAT gateway and EFS estimates become shared-cost pools named `aws-<service>`, allocated
   across users by request count exactly like a pool you declare, in **Allocate shared infrastructure**,
   budgets and forecasts. The allocation warns when the estimates cover fewer days than the window.
 - Bedrock is **not** allocated. It is account-level model spend that SEMOSS model calls are already
@@ -757,6 +763,10 @@ of the AWS features, grant nothing.
 | Action | Used for | Needed when |
 | --- | --- | --- |
 | `ec2:DescribeInstances`, `ec2:DescribeVolumes` | EC2 instances and EBS volumes | Always |
+| `ec2:DescribeNatGateways` | NAT gateways | Always |
+| `elasticloadbalancing:DescribeLoadBalancers` | Application and Network Load Balancers | Always |
+| `elasticloadbalancing:DescribeTags` | The load balancer tag limit | Only with `SEMOSS_COST_AWS_TAG` |
+| `elasticfilesystem:DescribeFileSystems` | EFS file systems and their size by storage class | Always |
 | `rds:DescribeDBInstances` | RDS instances and storage | Always |
 | `rds:ListTagsForResource` | The RDS tag limit | Only with `SEMOSS_COST_AWS_TAG` |
 | `ecs:ListClusters`, `ecs:ListServices`, `ecs:DescribeServices`, `ecs:DescribeTaskDefinition` | Fargate services and their CPU and memory | Always |
@@ -778,7 +788,9 @@ and the add-on does not request it by default.
     "Sid": "SemossCostAwsEstimatesReadOnly",
     "Effect": "Allow",
     "Action": [
-      "ec2:DescribeInstances", "ec2:DescribeVolumes",
+      "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeNatGateways",
+      "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeTags",
+      "elasticfilesystem:DescribeFileSystems",
       "rds:DescribeDBInstances", "rds:ListTagsForResource",
       "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
       "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",
