@@ -21,9 +21,9 @@ from semoss_cost.aws_prices import (
     IndexedCatalog,
     PriceEntry,
     PriceService,
-    model_key_from_id,
     money,
-    normalize_model,
+    price_key,
+    suggest_model_names,
     tiered_cost,
 )
 from semoss_cost.costing import CostPool
@@ -588,6 +588,18 @@ class AwsCollector:
             )
         return lines
 
+    @staticmethod
+    def _no_bedrock_price(model_id: str, known: Mapping[str, str]) -> str:
+        note = f"No Bedrock price matched model {model_id}; map it explicitly"
+        close = suggest_model_names(model_id, known.values())
+        if close:
+            note += (
+                f" (SEMOSS_COST_AWS_BEDROCK_MODELS='{model_id}={close[0]}'"
+                + (f"; other close names: {', '.join(close[1:])}" if len(close) > 1 else "")
+                + "; check it is the same model first)"
+            )
+        return note
+
     def _bedrock(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
         cw = self._client("cloudwatch", region)
         start, end = _bounds(window)
@@ -603,7 +615,7 @@ class AwsCollector:
         lines: list[AwsDayLine] = []
         for model_id in sorted(models):
             wanted = self.settings.bedrock_models.get(model_id)
-            key = normalize_model(wanted) if wanted else model_key_from_id(model_id)
+            key = price_key(model_id, wanted)
             sides: tuple[tuple[str, str, PriceService], ...] = (
                 ("input tokens", "InputTokenCount", "bedrock_input"),
                 ("output tokens", "OutputTokenCount", "bedrock_output"),
@@ -621,7 +633,7 @@ class AwsCollector:
                 entry, missing = (
                     self._price(service, key, region)
                     if key in known
-                    else (None, f"No Bedrock price matched model {model_id}; map it explicitly")
+                    else (None, self._no_bedrock_price(model_id, known))
                 )
                 for point in points:
                     day = _as_date(point.get("Timestamp"))

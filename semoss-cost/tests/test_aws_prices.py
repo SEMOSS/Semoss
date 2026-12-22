@@ -15,7 +15,9 @@ from semoss_cost.aws_prices import (
     model_key_from_id,
     parse_offer,
     parse_offer_file,
+    price_key,
     save_catalog,
+    suggest_model_names,
     tiered_cost,
 )
 
@@ -290,6 +292,49 @@ def test_bedrock_prices_convert_units_and_drop_ambiguous_models() -> None:
         ("bedrock_output", "claudesonnet45"): (Decimal(18), "Claude Sonnet 4.5"),
         ("bedrock_input", "llama38b"): (Decimal("0.3"), "Llama 3 8B"),
     }
+
+
+def test_a_models_global_price_is_kept_apart_from_its_in_geography_price() -> None:
+    def tokens(sku: str, kind: str, usage: str) -> dict[str, object]:
+        return product(
+            "Amazon Bedrock",
+            model="Claude Haiku 5.5",
+            inferenceType=kind,
+            feature="On-demand Inference",
+            usagetype=usage,
+        )
+
+    document = offer(
+        {
+            "in": tokens("in", "Input tokens", "USE1-MP:USE1_input_tokens_standard-Units"),
+            "gin": tokens("gin", "Input tokens", "USE1-MP:USE1_input_tokens_global_standard-Units"),
+        },
+        {
+            "in": term(("1M tokens", "0", "Inf", "1.0")),
+            "gin": term(("1M tokens", "0", "Inf", "0.9")),
+        },
+    )
+    found = {e.key: e.tiers[0].usd for e in parse_offer("AmazonBedrock", document).entries}
+    assert found == {"claudehaiku55": Decimal("1.0"), "claudehaiku55global": Decimal("0.9")}
+    assert price_key("us.anthropic.claude-haiku-5-5") == "claudehaiku55"
+    assert price_key("global.anthropic.claude-haiku-5-5") == "claudehaiku55global"
+    assert (
+        price_key("global.anthropic.claude-haiku-5-5", "Claude Haiku 5.5") == "claudehaiku55global"
+    )
+    assert price_key("eu.anthropic.claude-haiku-5-5", "Claude Haiku 5.5") == "claudehaiku55"
+    # the comparable model name used for matching SEMOSS to Bedrock ignores the price tier
+    assert model_key_from_id("global.anthropic.claude-haiku-5-5") == "claudehaiku55"
+
+
+def test_close_price_list_names_are_suggested_but_never_priced_from() -> None:
+    names = ["OpenAI GPT-6 Sol", "OpenAI GPT-6 Luna", "Claude Sonnet 4.5", "Claude Sonnet 4.6"]
+    assert suggest_model_names("us.openai.gpt-6.2-sol", names) == ["OpenAI GPT-6 Sol"]
+    assert suggest_model_names("us.anthropic.claude-sonnet-4-5-20250929-v1:0", names) == [
+        "Claude Sonnet 4.5"
+    ]
+    assert suggest_model_names("amazon.titan-embed-text-v2:0", names) == []
+    assert suggest_model_names("mystery.model-v1:0", names) == []
+    assert suggest_model_names("", names) == []
 
 
 @pytest.mark.parametrize(

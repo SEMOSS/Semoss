@@ -395,6 +395,7 @@ def test_bedrock_tokens_are_priced_per_million_and_unmatched_models_are_flagged(
     assert by[("anthropic", "output tokens")].amount_usd == Decimal("9")
     assert by[("mystery.m", "input tokens")].amount_usd is None
     assert any("No Bedrock price matched model mystery.model" in note for note in result.notes)
+    assert not any("SEMOSS_COST_AWS_BEDROCK_MODELS=" in note for note in result.notes)
     mapped = AwsSettings(
         enabled=True, regions=[REGION], bedrock_models={"mystery.model-v1:0": "Claude Sonnet 4.5"}
     )
@@ -447,3 +448,17 @@ def test_bedrock_stays_a_cross_check_and_is_never_allocated_as_a_pool() -> None:
     lines = collector(None, bedrock, cloudwatch=bedrock_cloudwatch()).collect(WINDOW).lines
     assert totals_by_service(lines)["bedrock"][0] > 0
     assert estimate_pools(lines) == ([], [])
+
+
+def test_an_unpriced_bedrock_model_note_names_the_close_price_list_names() -> None:
+    known = {"openaigpt6sol": "OpenAI GPT-6 Sol", "claudesonnet45": "Claude Sonnet 4.5"}
+    note = AwsCollector._no_bedrock_price("us.openai.gpt-6.2-sol", known)
+    assert note.startswith("No Bedrock price matched model us.openai.gpt-6.2-sol; map it")
+    assert "SEMOSS_COST_AWS_BEDROCK_MODELS='us.openai.gpt-6.2-sol=OpenAI GPT-6 Sol'" in note
+    assert "check it is the same model" in note
+    plain = AwsCollector._no_bedrock_price("amazon.titan-embed-text-v2:0", known)
+    assert plain == "No Bedrock price matched model amazon.titan-embed-text-v2:0; map it explicitly"
+    two = AwsCollector._no_bedrock_price(
+        "openai.gpt-6.3-sol", {"a": "GPT-6 Sol", "b": "OpenAI GPT-6 Sol"}
+    )
+    assert "other close names: OpenAI GPT-6 Sol" in two

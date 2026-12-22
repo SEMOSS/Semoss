@@ -134,7 +134,7 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_AWS_PRICE_FILE` | Optional | Price catalog built by `python -m semoss_cost.aws_prices`, loaded at start-up. |
 | `SEMOSS_COST_AWS_PRICE_API` | Default `false` | Also refresh prices from the AWS Price List API at each sync. |
 | `SEMOSS_COST_AWS_TAG` | Optional `Key=Value` | Count only resources with this tag. |
-| `SEMOSS_COST_AWS_BEDROCK_MODELS` | Optional `id=Name;id=Name` | Map Bedrock model IDs to price-list model names. |
+| `SEMOSS_COST_AWS_BEDROCK_MODELS` | Optional `id=Name;id=Name` | Map Bedrock model IDs to price-list model names. When a model has no price, the note names the closest price-list name as a suggestion; check it is the same model before using it. |
 | `SEMOSS_COST_AWS_BEDROCK_ENGINES` | Optional `engine-id=bedrock-model-id;...` | Pair a SEMOSS model engine with a Bedrock model when their names do not match, for the Bedrock check. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_GROUP` | Optional CloudWatch log group name | The log group that receives Bedrock model-invocation logging. Turns on the call-by-call check. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
@@ -209,6 +209,11 @@ credential chain, normally an instance or task role). It never accepts or stores
 keys, and it never reads an invoice. Every figure is a **usage estimate at list price**:
 discounts, reservations, savings plans, credits, taxes and support are excluded, and a line
 with no price is unavailable, not zero.
+
+Bedrock tokens are priced at the model's standard on-demand price. A model called through a
+global inference profile (`global.` prefix) is priced at its global price, which the price list
+lists separately and which can differ. Models the price list does not carry, such as Titan,
+stay unpriced until you map them; an unpriced line is never counted as zero.
 
 EC2 is priced as on-demand instance hours, so instances covered by a Savings Plan or a
 reservation cost less than the estimate shows (the panel says so when EC2 lines are present).
