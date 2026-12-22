@@ -328,13 +328,38 @@ def test_a_models_global_price_is_kept_apart_from_its_in_geography_price() -> No
 
 def test_close_price_list_names_are_suggested_but_never_priced_from() -> None:
     names = ["OpenAI GPT-6 Sol", "OpenAI GPT-6 Luna", "Claude Sonnet 4.5", "Claude Sonnet 4.6"]
-    assert suggest_model_names("us.openai.gpt-6.2-sol", names) == ["OpenAI GPT-6 Sol"]
-    assert suggest_model_names("us.anthropic.claude-sonnet-4-5-20250929-v1:0", names) == [
-        "Claude Sonnet 4.5"
+    assert suggest_model_names("us.anthropic.claude-sonnet-4-5-20250929-v1:0", names) == (
+        ["Claude Sonnet 4.5"],
+        True,
+    )
+    assert suggest_model_names("us.openai.gpt-6-luna", names) == (["OpenAI GPT-6 Luna"], True)
+    assert suggest_model_names("amazon.titan-embed-text-v2:0", names) == ([], False)
+    assert suggest_model_names("mystery.model-v1:0", names) == ([], False)
+    assert suggest_model_names("", names) == ([], False)
+
+
+def test_a_name_with_the_exact_version_is_suggested_alone_and_first() -> None:
+    # real price-list names: 6, 6.1 and 6.2 Sol and 6 and 6.3 Astra are different products
+    names = [
+        "OpenAI GPT-6 Astra",
+        "OpenAI GPT-6.3 Astra",
+        "OpenAI GPT-6.2 Astra",
+        "OpenAI GPT-6 Sol",
+        "OpenAI GPT-6.1 Sol",
+        "OpenAI GPT-6.2 Sol",
     ]
-    assert suggest_model_names("amazon.titan-embed-text-v2:0", names) == []
-    assert suggest_model_names("mystery.model-v1:0", names) == []
-    assert suggest_model_names("", names) == []
+    assert suggest_model_names("us.openai.gpt-6.3-astra", names) == (
+        ["OpenAI GPT-6.3 Astra"],
+        True,
+    )
+    assert suggest_model_names("us.openai.gpt-6.2-sol", names) == (["OpenAI GPT-6.2 Sol"], True)
+    assert suggest_model_names("openai.gpt-6-astra", names) == (["OpenAI GPT-6 Astra"], True)
+
+
+def test_other_versions_are_offered_only_when_no_name_has_the_version() -> None:
+    names = ["OpenAI GPT-6 Sol", "OpenAI GPT-6.2 Sol", "OpenAI GPT-6 Luna"]
+    close, exact = suggest_model_names("us.openai.gpt-6.5-sol", names)
+    assert close == ["OpenAI GPT-6 Sol", "OpenAI GPT-6.2 Sol"] and exact is False
 
 
 @pytest.mark.parametrize(

@@ -121,6 +121,7 @@ def test_sync_estimate_and_allocate_aws_usage_across_users(tmp_path: Path) -> No
         assert estimate["days_with_estimates"] == 1 and estimate["days_in_window"] == 1
         assert "not an invoice" in estimate["notes"][0]
         assert any("Savings Plan or reservation" in note for note in estimate["notes"])
+        assert not any("Bedrock is estimated" in note for note in estimate["notes"])
         [line] = estimate["lines"]
         assert line["resource_id"] == "i-1" and "24 running hours" in line["formula"]
         assert client.get("/platform/aws/status").json()["days_covered"] == ["2026-12-01"] * 2

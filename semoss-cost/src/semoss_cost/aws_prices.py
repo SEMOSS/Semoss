@@ -179,28 +179,39 @@ def price_key(model_id: str, mapped_name: str | None = None) -> str:
 
 
 def _name_words(text: str) -> frozenset[str]:
-    """Words of a model name with versions cut to their major number and no provider words."""
+    """Words of a model name, version digits kept, with no provider words."""
     words = re.findall(r"[a-z]+|\d+", text.lower())
     skipped = _PROVIDER_WORDS | {"global", "us", "eu", "apac", "v"}
     return frozenset(word for word in words if word not in skipped and len(word) < 8)
 
 
-def suggest_model_names(model_id: str, labels: Iterable[str]) -> list[str]:
-    """Price-list names that look like the same model family as ``model_id``.
+def _family_words(text: str) -> frozenset[str]:
+    """Words of a model name with each dotted version cut to its major number."""
+    return _name_words(re.sub(r"(\d+)\.\d+", r"\1", text))
 
-    Only a hint for the operator: a price is never chosen from it, because a model
-    release such as 6.2 can be priced differently from 6.
+
+def suggest_model_names(model_id: str, labels: Iterable[str]) -> tuple[list[str], bool]:
+    """Price-list names that look like ``model_id``, and whether they carry its exact version.
+
+    Only a hint for the operator: a price is never chosen from it. A name with the same
+    words and version (gpt-6.3-astra and "GPT-6.3 Astra") comes first and alone. Only
+    when no name has that version are the other versions of the family returned (6 and
+    6.2 for 6.3), with False, because a release such as 6.3 can be priced differently
+    from 6.
     """
     base = model_key_from_id(model_id)
     raw = re.sub(r"^(?:global|apac|[a-z]{2}(?:-[a-z]+)?)\.", "", model_id.split("/")[-1])
     raw = re.sub(r"^[a-z0-9]+\.", "", raw, count=1)
     for suffix in (r":\d+$", r"-v\d+$", r"-\d{8}$"):
         raw = re.sub(suffix, "", raw)
-    wanted = _name_words(re.sub(r"(\d+)\.\d+", r"\1", raw))
+    wanted = _name_words(raw)
     if not wanted or not base:
-        return []
-    found = sorted({label for label in labels if _name_words(label) == wanted})
-    return found[:3]
+        return [], False
+    exact = sorted({label for label in labels if _name_words(label) == wanted})
+    if exact:
+        return exact[:3], True
+    family = _family_words(raw)
+    return sorted({label for label in labels if _family_words(label) == family})[:3], False
 
 
 _REGION_PREFIX = r"(?:[A-Z]{2,4}\d-)?"

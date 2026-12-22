@@ -52,6 +52,7 @@ from semoss_cost.aws_usage import (
     AwsSettings,
     days_in,
     estimate_pools,
+    service_notes,
     totals_by_service,
 )
 from semoss_cost.aws_usage import Session as AwsSession
@@ -1433,15 +1434,7 @@ def create_platform_app(
                 "AWS usage estimate at on-demand list price: not an invoice and not billed cost.",
                 "Discounts, reservations, savings plans, credits, taxes and support are excluded.",
                 "A line with no price is unavailable, not zero, and is left out of totals.",
-                *(
-                    [
-                        "EC2 is priced as on-demand instance hours. Instances covered by a "
-                        "Savings Plan or reservation, or in a discount program, cost less than "
-                        "shown here; compare with Cost Explorer's amortized view where you can."
-                    ]
-                    if any(line.service == "ec2" for line in lines)
-                    else []
-                ),
+                *service_notes({line.service for line in lines}),
             ],
         }
 

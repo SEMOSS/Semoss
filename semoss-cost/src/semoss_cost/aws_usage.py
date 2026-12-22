@@ -591,12 +591,18 @@ class AwsCollector:
     @staticmethod
     def _no_bedrock_price(model_id: str, known: Mapping[str, str]) -> str:
         note = f"No Bedrock price matched model {model_id}; map it explicitly"
-        close = suggest_model_names(model_id, known.values())
-        if close:
+        close, exact = suggest_model_names(model_id, known.values())
+        if close and exact:
             note += (
                 f" (SEMOSS_COST_AWS_BEDROCK_MODELS='{model_id}={close[0]}'"
                 + (f"; other close names: {', '.join(close[1:])}" if len(close) > 1 else "")
                 + "; check it is the same model first)"
+            )
+        elif close:
+            note += (
+                ". The price list has no model with that exact version; other versions of it "
+                f"are {', '.join(close)}. They are priced separately, so look up the price "
+                "before mapping one"
             )
         return note
 
@@ -657,6 +663,26 @@ class AwsCollector:
                         )
                     )
         return lines
+
+
+def service_notes(services: Iterable[str]) -> list[str]:
+    """Notes for the services an estimate holds lines for."""
+    present = set(services)
+    notes: list[str] = []
+    if "ec2" in present:
+        notes.append(
+            "EC2 is priced as on-demand instance hours. Instances covered by a "
+            "Savings Plan or reservation, or in a discount program, cost less than "
+            "shown here; compare with Cost Explorer's amortized view where you can."
+        )
+    if "bedrock" in present:
+        notes.append(
+            "Bedrock is estimated from the token counts CloudWatch reports, so cache "
+            "read and write tokens, a model whose tokens CloudWatch does not report, and "
+            "other regions can be missing and the total can be well below the invoice; "
+            "compare with Cost Explorer (the Amazon Bedrock services) before relying on it."
+        )
+    return notes
 
 
 def totals_by_service(lines: Iterable[AwsDayLine]) -> dict[str, tuple[Decimal, int]]:
