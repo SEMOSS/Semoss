@@ -650,9 +650,31 @@ def test_a_sync_that_runs_out_of_time_stops_starting_services_and_says_what_it_l
     assert result.complete is False
     assert result.not_reached == [
         f"{name} in {REGION}"
-        for name in ("RDS", "S3", "Fargate", "Bedrock", "Load balancers", "NAT gateways", "EFS")
+        for name in (
+            "RDS",
+            "S3",
+            "Fargate",
+            "Bedrock",
+            "Load balancers",
+            "NAT gateways",
+            "EFS",
+            "Secrets Manager",
+            "KMS keys",
+            "CloudWatch Logs",
+        )
     ]
-    assert result.kept_services == ["bedrock", "efs", "elb", "fargate", "nat", "rds", "s3"]
+    assert result.kept_services == [
+        "bedrock",
+        "efs",
+        "elb",
+        "fargate",
+        "kms",
+        "logs",
+        "nat",
+        "rds",
+        "s3",
+        "secret",
+    ]
     assert result.notes[0].startswith("The sync stopped after 10 seconds")
     assert all(name in result.notes[0] for name in result.not_reached)
     assert not any("EC2 and EBS" in name for name in result.not_reached)
@@ -960,3 +982,177 @@ def test_hours_on_a_day_follow_the_start_and_end_of_a_resource() -> None:
     assert _hours_on(day, utc_day(3), None) == Decimal(0)  # not created yet
     assert _hours_on(day, utc_day(1), utc_day(2)) == Decimal(0)  # deleted before the day
     assert _hours_on(day, "unknown", object()) == Decimal("24.00")
+
+
+# --- Secrets Manager, KMS keys and CloudWatch Logs ---
+
+
+def test_a_secret_is_one_line_a_day_from_its_creation_and_only_the_list_is_read() -> None:
+    prices = catalog(entry("secret_month", "standard", "month", ("0", "0.40")))
+    secrets = FakeClient(
+        list_secrets=[
+            {
+                "SecretList": [
+                    {"Name": "prod/db", "CreatedDate": utc_day(1)},
+                    {"Name": "late", "CreatedDate": utc_day(2)},
+                ]
+            }
+        ]
+    )
+    result = collector(None, prices, secretsmanager=secrets).collect(WINDOW)
+    rows = {
+        (line.resource_id, line.day.isoformat()): line
+        for line in result.lines
+        if line.service == "secret"
+    }
+    assert set(rows) == {
+        ("prod/db", "2026-12-01"),
+        ("prod/db", "2026-12-02"),
+        ("late", "2026-12-02"),
+    }
+    assert rows[("prod/db", "2026-12-01")].amount_usd == Decimal("0.012903")  # 0.40 / 31 days
+    assert [name for name, _ in secrets.calls] == []  # only the paginator is used, no value read
+
+
+def test_a_secret_tag_limit_applies() -> None:
+    prices = catalog(entry("secret_month", "standard", "month", ("0", "0.40")))
+    secrets = FakeClient(
+        list_secrets=[
+            {
+                "SecretList": [
+                    {
+                        "Name": "mine",
+                        "CreatedDate": utc_day(1),
+                        "Tags": [{"Key": "app", "Value": "semoss"}],
+                    },
+                    {"Name": "other", "CreatedDate": utc_day(1), "Tags": []},
+                ]
+            }
+        ]
+    )
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    result = collector(settings, prices, secretsmanager=secrets).collect(WINDOW)
+    assert {line.resource_id for line in result.lines if line.service == "secret"} == {"mine"}
+
+
+def test_kms_counts_only_customer_keys_that_are_not_waiting_for_deletion() -> None:
+    prices = catalog(entry("kms_key_month", "customer", "month", ("0", "1.00")))
+    metadata = {
+        "k-mine": {"KeyManager": "CUSTOMER", "KeyState": "Enabled", "CreationDate": utc_day(1)},
+        "k-off": {"KeyManager": "CUSTOMER", "KeyState": "Disabled", "CreationDate": utc_day(1)},
+        "k-aws": {"KeyManager": "AWS", "KeyState": "Enabled", "CreationDate": utc_day(1)},
+        "k-gone": {
+            "KeyManager": "CUSTOMER",
+            "KeyState": "PendingDeletion",
+            "CreationDate": utc_day(1),
+        },
+    }
+    kms = FakeClient(
+        list_keys=[{"Keys": [{"KeyId": key} for key in metadata]}],
+        describe_key=lambda KeyId: {"KeyMetadata": metadata[KeyId]},
+    )
+    result = collector(None, prices, kms=kms).collect(WINDOW)
+    kms_lines = [line for line in result.lines if line.service == "kms"]
+    assert {line.resource_id for line in kms_lines} == {"k-mine", "k-off"}
+    assert {line.amount_usd for line in kms_lines} == {Decimal("0.032258")}  # 1.00 / 31 days
+    assert all("arn:" not in line.model_dump_json() for line in kms_lines)
+
+
+def test_kms_tag_limit_reads_each_keys_tags() -> None:
+    prices = catalog(entry("kms_key_month", "customer", "month", ("0", "1.00")))
+    meta = {"KeyManager": "CUSTOMER", "KeyState": "Enabled", "CreationDate": utc_day(1)}
+    tags = {
+        "a": [{"TagKey": "app", "TagValue": "semoss"}],
+        "b": [{"TagKey": "app", "TagValue": "x"}],
+    }
+    kms = FakeClient(
+        list_keys=[{"Keys": [{"KeyId": "a"}, {"KeyId": "b"}]}],
+        describe_key={"KeyMetadata": meta},
+        list_resource_tags=lambda KeyId: {"Tags": tags[KeyId]},
+    )
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    result = collector(settings, prices, kms=kms).collect(WINDOW)
+    assert {line.resource_id for line in result.lines if line.service == "kms"} == {"a"}
+
+
+def log_group(name: str, stored_gib: int, **more: Any) -> dict[str, Any]:
+    return {
+        "logGroupName": name,
+        "storedBytes": stored_gib * 1024**3,
+        "creationTime": int(utc_day(1).timestamp() * 1000),
+        **more,
+    }
+
+
+def test_log_groups_are_billed_for_ingestion_and_stored_size() -> None:
+    gib = 1024**3
+    prices = catalog(
+        entry("logs_ingest", "standard", "gb", ("0", "0.50")),
+        entry("logs_storage", "standard", "gb_month", ("0", "0.03")),
+    )
+    logs = FakeClient(
+        describe_log_groups=[
+            {
+                "logGroups": [
+                    log_group("/app/web", 31),
+                    log_group("/archive", 10, logGroupClass="INFREQUENT_ACCESS"),
+                ]
+            }
+        ]
+    )
+    cw = FakeClient(
+        get_metric_statistics=lambda **request: {
+            "Datapoints": [{"Timestamp": utc_day(1), "Sum": 4 * gib}]
+        }
+    )
+    result = collector(None, prices, logs=logs, cloudwatch=cw).collect(WINDOW)
+    rows = {
+        (line.component, line.day.isoformat()): line
+        for line in result.lines
+        if line.service == "logs"
+    }
+    assert {line.resource_id for line in result.lines if line.service == "logs"} == {"/app/web"}
+    ingestion = rows[("Log ingestion", "2026-12-01")]
+    assert (ingestion.quantity, ingestion.amount_usd) == (Decimal("4.0000"), Decimal("2.0"))
+    assert ("Log ingestion", "2026-12-02") not in rows  # no sample that day
+    storage = rows[("Log storage", "2026-12-02")]
+    assert (storage.quantity, storage.amount_usd) == (
+        Decimal("31.0000"),
+        Decimal("0.03"),
+    )  # 31 x 0.03 / 31
+
+
+def test_only_the_largest_log_groups_are_read_and_the_note_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import semoss_cost.aws_usage as usage
+
+    monkeypatch.setattr(usage, "MAX_LOG_GROUPS", 2)
+    logs = FakeClient(
+        describe_log_groups=[
+            {"logGroups": [log_group("/small", 1), log_group("/big", 50), log_group("/mid", 9)]}
+        ]
+    )
+    prices = catalog(entry("logs_storage", "standard", "gb_month", ("0", "0.03")))
+    result = collector(
+        None, prices, logs=logs, cloudwatch=FakeClient(get_metric_statistics={"Datapoints": []})
+    ).collect(WINDOW)
+    assert {line.resource_id for line in result.lines if line.service == "logs"} == {"/big", "/mid"}
+    assert any(
+        "3 log groups found; only the 2 with the most stored data" in n for n in result.notes
+    )
+
+
+def test_a_log_group_tag_limit_applies() -> None:
+    logs = FakeClient(
+        describe_log_groups=[{"logGroups": [log_group("/yes", 1), log_group("/no", 1)]}],
+        list_tags_log_group=lambda logGroupName: {
+            "tags": {"app": "semoss"} if logGroupName == "/yes" else {}
+        },
+    )
+    prices = catalog(entry("logs_storage", "standard", "gb_month", ("0", "0.03")))
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    result = collector(
+        settings, prices, logs=logs, cloudwatch=FakeClient(get_metric_statistics={"Datapoints": []})
+    ).collect(WINDOW)
+    assert {line.resource_id for line in result.lines if line.service == "logs"} == {"/yes"}

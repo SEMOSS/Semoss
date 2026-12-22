@@ -731,3 +731,78 @@ def test_efs_prices_are_kept_per_storage_class_and_skip_access_and_overhead() ->
         "ia-one-zone": Decimal("0.0226"),
         "archive": Decimal("0.0096"),
     }
+
+
+def test_fixed_fee_prices_match_exact_usage_types() -> None:
+    secrets = offer(
+        {
+            "s": product("Secret", usagetype="UGW1-AWSSecretsManager-Secrets"),
+            "api": product("API Request", usagetype="UGW1-AWSSecretsManager-APIRequests"),
+        },
+        {
+            "s": term(("Secrets", "0", "Inf", "0.40")),
+            "api": term(("API Requests", "0", "Inf", "0.000005")),
+        },
+    )
+    [secret] = parse_offer("AWSSecretsManager", secrets).entries
+    assert (secret.service, secret.key, secret.unit) == ("secret_month", "standard", "month")
+    kms = offer(
+        {
+            "k": product("Encryption Key", usagetype=f"{REGION}-KMS-Keys"),
+            "other": product("Encryption Key", usagetype="eu-west-1-KMS-Keys"),
+            "r": product("API Request", usagetype=f"{REGION}-KMS-Requests"),
+        },
+        {
+            "k": term(("Keys", "0", "Inf", "1.00")),
+            "other": term(("Keys", "0", "Inf", "1.00")),
+            "r": term(("Requests", "0", "Inf", "0.000004")),
+        },
+    )
+    [key] = parse_offer("awskms", kms).entries
+    assert (key.service, key.key, key.region, key.unit) == (
+        "kms_key_month",
+        "customer",
+        REGION,
+        "month",
+    )
+
+
+def test_cloudwatch_log_prices_keep_ingestion_and_storage_and_skip_look_alikes() -> None:
+    document = offer(
+        {
+            "in": product(
+                "Data Payload", usagetype="UGW1-DataProcessing-Bytes", operation="PutLogEvents"
+            ),
+            "in-ia": product(
+                "Data Payload", usagetype="UGW1-DataProcessingIA-Bytes", operation="PutLogEvents"
+            ),
+            "in-other": product(
+                "Data Payload", usagetype="UGW1-DataProcessing-Bytes", operation="Other"
+            ),
+            "st": product("Storage Snapshot", usagetype="UGW1-TimedStorage-ByteHrs"),
+            "st-ia": product("Storage Snapshot", usagetype="UGW1-TimedStorage-IA-ByteHrs"),
+        },
+        {
+            "in": term(("GB", "0", "Inf", "0.675")),
+            "in-ia": term(("GB", "0", "Inf", "0.2")),
+            "in-other": term(("GB", "0", "Inf", "0.9")),
+            "st": term(("GB-Mo", "0", "Inf", "0.039")),
+            "st-ia": term(("GB-Mo", "0", "Inf", "0.018")),
+        },
+    )
+    found = {(e.service, e.tiers[0].usd) for e in parse_offer("AmazonCloudWatch", document).entries}
+    assert found == {("logs_ingest", Decimal("0.675")), ("logs_storage", Decimal("0.039"))}
+
+
+def test_a_legacy_and_a_prefixed_usage_type_with_the_same_price_are_both_read_as_one_price() -> (
+    None
+):
+    document = offer(
+        {
+            "a": product("Storage Snapshot", usagetype="TimedStorage-ByteHrs"),
+            "b": product("Storage Snapshot", usagetype="USE1-TimedStorage-ByteHrs"),
+        },
+        {"a": term(("GB-Mo", "0", "Inf", "0.03")), "b": term(("GB-Mo", "0", "Inf", "0.03"))},
+    )
+    [entry] = parse_offer("AmazonCloudWatch", document).entries
+    assert entry.tiers[0].usd == Decimal("0.03")
