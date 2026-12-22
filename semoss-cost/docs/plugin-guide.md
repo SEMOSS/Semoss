@@ -98,15 +98,47 @@ in the foreground; use your approved process manager with the same environment
 and one worker for persistent operation. Merely creating an environment file does
 not load it unless your launcher explicitly does so.
 
-Open `http://127.0.0.1:8767/` and sign in with a SEMOSS native account:
+Open `http://127.0.0.1:8767/`. If your browser already holds a SEMOSS login (see
+"Using the SEMOSS login" below) you go straight in; otherwise sign in with a SEMOSS
+account:
 
 - Administrators are directed to `/admin`.
 - Other users are directed to `/my-costs`.
 - `/native-reports` provides saved AI report views.
 
 Opening a protected page without a plugin session returns to sign-in. API calls
-without a session return HTTP 401. Native SEMOSS browser sign-in is **not**
-automatically reused: the plugin currently has its own sign-in flow, not SSO.
+without a session return HTTP 401.
+
+### Using the SEMOSS login
+
+The add-on does not ask for a second password when the browser already carries a
+SEMOSS session. On a page load or any other read (`GET`) it takes the SEMOSS session
+cookie (`SEMOSS_COST_PLATFORM_COOKIE_NAME`) the browser sent, asks SEMOSS who that is,
+and starts its own short session for that same user and rights. Nothing else changes:
+the user sees what SEMOSS says they may see, and administrators are those SEMOSS
+reports as administrators.
+
+- A write never starts a session. The page reads `/platform/session` first and gets its
+  CSRF token there, as before.
+- If the user signs out of SEMOSS or into another SEMOSS account, the add-on session
+  ends at the next request.
+- **Sign out** is hidden for such a session: it would end only the add-on session, and
+  signing out of SEMOSS is SEMOSS's own button. The add-on never calls SEMOSS logout for
+  an adopted session.
+- A cookie SEMOSS refuses is remembered for 30 seconds so stray cookies cannot make the
+  add-on call SEMOSS repeatedly.
+- The password form stays as a fallback for when no SEMOSS cookie reaches the add-on.
+  `SEMOSS_COST_USE_SEMOSS_SESSION=false` turns adoption off.
+
+The browser has to send the SEMOSS cookie to the add-on. Cookies are scoped by host
+and path, not by port, so this works when the add-on is on the same host name as
+SEMOSS (for example behind the same ingress) and the cookie's `Path` covers the add-on's
+path. A SEMOSS cookie set with a path such as `/Monolith` is **not** sent to the add-on
+at `/`; serve the add-on under a path the cookie covers, or have SEMOSS set the cookie
+with `Path=/`. When the add-on is framed from another site, the cookie also needs
+`SameSite=None` and HTTPS. The add-on sends the cookie only to the configured
+`SEMOSS_COST_PLATFORM_URL`, and the add-on therefore sees the user's real SEMOSS
+session cookie: run it only on infrastructure you trust with that.
 
 Check the process from another terminal:
 
@@ -128,6 +160,7 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_PLATFORM_CA` | Optional | Trusted CA file for the upstream SEMOSS TLS connection; otherwise normal certificate trust is used. |
 | `SEMOSS_COST_PLATFORM_TIMEZONE` | `UTC` | IANA timezone of source timestamps. Match the SEMOSS source, not a viewer's preferred display timezone. Every report counts calendar days in this timezone (sync windows, report dates, day groups, budget windows, run-out dates). The ledger is bound to it: changing it later needs a new ledger. |
 | `SEMOSS_COST_PLATFORM_COOKIE_NAME` | `monolith` | Upstream SEMOSS session-cookie name; change only when the instance uses another name. A wrong name makes a sync fail with a 502 that names this setting. |
+| `SEMOSS_COST_USE_SEMOSS_SESSION` | `true` | Reuse the SEMOSS login the browser already holds instead of asking for a password. Set `false` to require the add-on's own sign-in. |
 | `SEMOSS_COST_DB` | `data/platform.db` | Persistent SQLite ledger path, relative to the process working directory unless absolute. The file is created readable by its owner only (mode 0600); an older, more open file is tightened at startup. |
 | `SEMOSS_COST_AWS_ENABLED` | Default `false` | Turns on AWS usage estimates (see the AWS section). Needs the `aws` extra. |
 | `SEMOSS_COST_AWS_REGIONS` | Required when enabled (or `AWS_REGION`) | Comma-separated regions to read. |
@@ -514,7 +547,7 @@ decides what each call may do. There is nothing to provision for the add-on itse
 
 | Who | What they can do | SEMOSS right it relies on |
 | --- | --- | --- |
-| Any SEMOSS user (native login) | See their own usage and cost, personal budgets and alerts, and only for applications they can currently open | A valid native account. The add-on reads who they are (`GetUserInfo`) and the applications they can open (`/api/auth/project/getProjects`). It never reads another user's data for them. |
+| Any SEMOSS user (any login type) | See their own usage and cost, personal budgets and alerts, and only for applications they can currently open | A valid SEMOSS login. The add-on reads who they are (`GetUserInfo`) and the applications they can open (`/api/auth/project/getProjects`). It never reads another user's data for them. |
 | SEMOSS **administrator** | Everything else: sync usage, shared and all-user reports, rates, pools, budgets, evaluate and alert delivery tests, allocations, forecasts, the AWS panels, application access (Secure) | SEMOSS admin status (`/api/auth/admin/user/isAdminUser` returns true). Admin calls used: `AdminGetEnterpriseUsage` (model usage logs), `AdminSqlQuery` on `UserTrackingDatabase` (query metadata), `AdminGetEnterpriseUsageFilterOptions` (ID-to-name catalog), `/api/auth/admin/project/getProjects`, `/api/auth/admin/user/getAllUsers` and `/api/auth/admin/project/getProjectUsers`. |
 
 - Admin-only functions return 403 for everyone else, enforced by the add-on **and** by SEMOSS itself.
@@ -998,6 +1031,7 @@ service. The synthetic demo and legacy operator API remain independent.
 | Symptom | Check |
 | --- | --- |
 | A sync says "SEMOSS signed in, but its session cookie is not named ..." (502, `cookie_name_mismatch`) | Set `SEMOSS_COST_PLATFORM_COOKIE_NAME` to the cookie name your SEMOSS sets (often `monolith` or `JSESSIONID`), then restart the service. |
+| The add-on still shows the sign-in form although you are signed in to SEMOSS | The browser is not sending the SEMOSS cookie to the add-on: check the cookie's host and `Path`, the cookie name setting, and that `SEMOSS_COST_USE_SEMOSS_SESSION` is not `false`. |
 | Sign-in fails with 409 "SEMOSS source URL/timezone changed" | The ledger file belongs to another SEMOSS URL or timezone. Point `SEMOSS_COST_DB` at a new file, or restore the original URL and timezone. |
 | Cost pages return 404 | Confirm the platform factory and `SEMOSS_COST_ENABLED=true` in the running process, not merely a shell or the SEMOSS container. |
 | Native menu is absent | Confirm the modified frontend was built/deployed, its `cost-plugin.json` is served beside `index.html`, and the file is enabled. Check browser errors and refresh. |

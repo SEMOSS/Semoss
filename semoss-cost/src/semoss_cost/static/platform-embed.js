@@ -133,6 +133,7 @@ async function load() {
 
 function enter(session) {
   state.session = session;
+  byId("logout").hidden = session.shared_login === true;
   setReportZone(session.timezone);
   byId("sign-in").hidden = true;
   byId("view").hidden = false;

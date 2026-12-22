@@ -40,8 +40,11 @@ class FakeSemoss:
         self.reject_permissions = False
         self.catalog: dict[str, list[dict[str, str]]] = {"app": [], "engine": []}
         self.catalog_unavailable = False
+        self.profile_provider = "NATIVE"
+        self.paths: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.paths.append(request.url.path)
         cookie = request.headers.get("cookie", "")
         user = cookie.split("monolith=")[-1].split(";")[0] if "monolith=" in cookie else ""
         if request.url.path.endswith("/fetchCsrf"):
@@ -117,7 +120,7 @@ class FakeSemoss:
         if expression == "GetUserInfo();":
             if self.unavailable:
                 return httpx.Response(401)
-            output: dict[str, object] = {"NATIVE": {"id": user}}
+            output: dict[str, object] = {self.profile_provider: {"id": user}} if user else {}
         elif expression.startswith("AdminGetEnterpriseUsageFilterOptions"):
             if self.catalog_unavailable:
                 return httpx.Response(500)
@@ -1139,3 +1142,105 @@ def test_a_budget_amount_must_be_greater_than_zero_and_says_so(amount: str) -> N
             basis="usage_estimate",
         )
     assert "greater than or equal" not in str(raised.value)
+
+
+def browser_login(client: TestClient, name: str) -> None:
+    """Hold the SEMOSS session cookie a browser would send to this add-on."""
+    client.cookies.set("monolith", name, domain="127.0.0.1", path="/")
+
+
+def test_semoss_login_is_adopted_without_a_second_sign_in(tmp_path: Path) -> None:
+    upstream = FakeSemoss()
+    app = app_at(tmp_path / "ledger.db", upstream)
+    with TestClient(app, base_url=ORIGIN) as alice, TestClient(app, base_url=ORIGIN) as bob:
+        assert alice.get("/platform/session").status_code == 401
+        browser_login(alice, "alice")
+        browser_login(bob, "bob")
+        first = alice.get("/platform/session")
+        assert first.status_code == 200
+        body = first.json()
+        assert body["identity"] == {"user_id": "alice", "login_type": "NATIVE"}
+        assert body["is_admin"] is True and body["shared_login"] is True
+        assert "httponly" in first.headers["set-cookie"].lower()
+        assert "upstream-csrf" not in first.text and "monolith" not in first.text
+        # The add-on cookie now carries the session, and a page load adopts too.
+        again = alice.get("/platform/session")
+        assert again.json()["csrf"] == body["csrf"] and "set-cookie" not in again.headers
+        assert alice.get("/admin", follow_redirects=False).status_code == 200
+        other = bob.get("/platform/session").json()
+        assert other["identity"]["user_id"] == "bob" and other["is_admin"] is False
+        assert other["csrf"] != body["csrf"]
+        headers = {"X-Cost-CSRF": body["csrf"], "Origin": ORIGIN}
+        assert alice.get("/platform/applications").status_code == 200
+        # Signing out ends only the add-on session, never the user's SEMOSS login.
+        ended = alice.delete("/platform/session", headers=headers)
+        assert ended.json() == {"logged_out": True, "semoss_logout_confirmed": True}
+        assert "/auth/logout" not in "".join(upstream.paths)
+
+
+def test_adoption_is_get_only_and_follows_the_semoss_login(tmp_path: Path) -> None:
+    upstream = FakeSemoss()
+    app = app_at(tmp_path / "ledger.db", upstream)
+    with TestClient(app, base_url=ORIGIN) as client:
+        browser_login(client, "alice")
+        # A write never starts a session: the page has to read its CSRF token first.
+        assert client.delete("/platform/session", headers={"Origin": ORIGIN}).status_code == 401
+        assert client.get("/platform/session").status_code == 200
+        # Another SEMOSS account in the same browser must not inherit alice's session.
+        browser_login(client, "bob")
+        switched = client.get("/platform/session").json()
+        assert switched["identity"]["user_id"] == "bob"
+        # Signing out of SEMOSS ends the add-on session at the next request.
+        client.cookies.delete("monolith", domain="127.0.0.1", path="/")
+        assert client.get("/platform/session").status_code == 401
+        # A password sign-in is unaffected by the SEMOSS cookie changing.
+        auth = login(client, "alice")
+        browser_login(client, "bob")
+        assert client.get("/platform/session").json()["shared_login"] is False
+        assert client.delete("/platform/session", headers=auth).status_code == 200
+        assert any(path.endswith("/logout/ALL") for path in upstream.paths)
+
+
+def test_refused_semoss_cookie_is_not_retried_for_a_while(tmp_path: Path) -> None:
+    upstream = FakeSemoss()
+    upstream.unavailable = True
+    app = app_at(tmp_path / "ledger.db", upstream)
+    with TestClient(app, base_url=ORIGIN) as client:
+        browser_login(client, "alice")
+        assert client.get("/platform/session").status_code == 401
+        calls = len(upstream.paths)
+        for _ in range(3):
+            assert client.get("/platform/session").status_code == 401
+        assert len(upstream.paths) == calls
+        browser_login(client, "carol")
+        upstream.unavailable = False
+        assert client.get("/platform/session").status_code == 200
+
+
+def test_adoption_can_be_turned_off_and_ignores_unusable_cookies(tmp_path: Path) -> None:
+    upstream = FakeSemoss()
+    off = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "off.db",
+        settings=PlatformSettings(
+            base_url="https://semoss.example/Monolith", use_semoss_session=False
+        ),
+        transport=httpx.MockTransport(upstream),
+    )
+    with TestClient(off, base_url=ORIGIN) as client:
+        browser_login(client, "alice")
+        assert client.get("/platform/session").status_code == 401
+    with TestClient(app_at(tmp_path / "on.db", upstream), base_url=ORIGIN) as client:
+        browser_login(client, "a" * 5000)
+        assert client.get("/platform/session").status_code == 401
+        assert upstream.paths == []
+
+
+def test_other_login_providers_are_accepted(tmp_path: Path) -> None:
+    upstream = FakeSemoss()
+    upstream.profile_provider = "MICROSOFT"
+    app = app_at(tmp_path / "ledger.db", upstream)
+    with TestClient(app, base_url=ORIGIN) as client:
+        browser_login(client, "alice")
+        body = client.get("/platform/session").json()
+        assert body["identity"] == {"user_id": "alice", "login_type": "MICROSOFT"}
