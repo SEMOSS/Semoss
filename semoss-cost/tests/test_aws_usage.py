@@ -1367,3 +1367,117 @@ def test_the_new_service_notes_appear_only_for_services_with_lines() -> None:
     assert "OpenSearch domains" in joined and "ElastiCache nodes" in joined
     assert "Redshift is priced" in joined
     assert not service_notes(["rds"])
+
+
+# --- Aurora ---
+
+
+def aurora_instance(identifier: str, klass: str, **more: Any) -> dict[str, Any]:
+    return {
+        "DBInstanceIdentifier": identifier,
+        "DBInstanceArn": f"arn:aws:rds:{REGION}:123456789012:db:{identifier}",
+        "DBInstanceClass": klass,
+        "Engine": "aurora-postgresql",
+        "MultiAZ": False,
+        "StorageType": "aurora",
+        "AllocatedStorage": 1,
+        "InstanceCreateTime": utc(2026, 1, 1),
+        **more,
+    }
+
+
+def acu_samples(day: int, hours: int, acus: float) -> list[dict[str, Any]]:
+    return [{"Timestamp": utc(2026, 12, day, hour), "Average": acus} for hour in range(hours)]
+
+
+def test_aurora_serverless_v2_is_priced_from_each_hours_average_capacity() -> None:
+    rds = FakeClient(
+        describe_db_instances=[{"DBInstances": [aurora_instance("sv2", "db.serverless")]}]
+    )
+    cw = cloudwatch(**{"sv2:ServerlessDatabaseCapacity": acu_samples(1, 24, 2.0)})
+    prices = catalog(entry("aurora_acu", "aurora-postgresql|standard", "acu_hour", ("0", "0.14")))
+    result = collector(None, prices, rds=rds, cloudwatch=cw).collect(WINDOW)
+    lines = [line for line in result.lines if line.service == "rds"]
+    [line] = lines  # December 2 has no samples; capacity is the only line (no 1 GB storage)
+    assert line.component == "Aurora Serverless v2 aurora-postgresql (standard)"
+    assert (line.day, line.quantity, line.unit) == (
+        date(2026, 12, 1),
+        Decimal("48.0000"),
+        "ACU-hours",
+    )
+    assert line.amount_usd == Decimal("6.72")  # 48 ACU-hours x 0.14
+    assert any("Aurora Serverless v2 capacity is each hour" in note for note in result.notes)
+
+
+def test_an_io_optimized_aurora_cluster_uses_the_io_optimized_prices() -> None:
+    rds = FakeClient(
+        describe_db_instances=[
+            {
+                "DBInstances": [
+                    aurora_instance("a-1", "db.r6g.large", StorageType="aurora-iopt1"),
+                    aurora_instance("a-2", "db.serverless", StorageType="aurora-iopt1"),
+                ]
+            }
+        ]
+    )
+    cw = cloudwatch(
+        **{
+            "a-1": hourly(utc(2026, 12, 1), 10),
+            "a-2:ServerlessDatabaseCapacity": acu_samples(1, 1, 4.0),
+        }
+    )
+    prices = catalog(
+        entry(
+            "rds", "db.r6g.large|aurora-postgresql|single-az|io-optimized", "hour", ("0", "0.40")
+        ),
+        entry("rds", "db.r6g.large|aurora-postgresql|single-az", "hour", ("0", "0.30")),
+        entry("aurora_acu", "aurora-postgresql|io-optimized", "acu_hour", ("0", "0.19")),
+    )
+    result = collector(None, prices, rds=rds, cloudwatch=cw).collect(WINDOW)
+    amounts = {line.resource_id: line.amount_usd for line in result.lines}
+    assert amounts == {"a-1": Decimal("4.0"), "a-2": Decimal("0.76")}  # 10 x 0.40 and 4 x 0.19
+
+
+def test_aurora_storage_is_the_cluster_volume_used_size_and_honours_the_tag() -> None:
+    gib = 1024**3
+    clusters = [
+        {
+            "DBClusterIdentifier": "mine",
+            "Engine": "aurora-postgresql",
+            "StorageType": "aurora",
+            "TagList": [{"Key": "app", "Value": "semoss"}],
+        },
+        {"DBClusterIdentifier": "theirs", "Engine": "aurora-mysql", "TagList": []},
+        {"DBClusterIdentifier": "plain", "Engine": "postgres", "TagList": []},
+    ]
+    rds = FakeClient(
+        describe_db_instances=[{"DBInstances": []}], describe_db_clusters=[{"DBClusters": clusters}]
+    )
+    sample = [{"Timestamp": utc(2026, 12, 1), "Average": 62.0 * gib}]
+    cw = cloudwatch(
+        **{
+            "mine:VolumeBytesUsed": sample,
+            "theirs:VolumeBytesUsed": sample,
+            "plain:VolumeBytesUsed": sample,
+        }
+    )
+    prices = catalog(entry("aurora_storage", "standard", "gb_month", ("0", "0.13")))
+    everything = collector(None, prices, rds=rds, cloudwatch=cw).collect(WINDOW)
+    assert {line.resource_id for line in everything.lines} == {"mine", "theirs"}  # not "postgres"
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    tagged = collector(settings, prices, rds=rds, cloudwatch=cw).collect(WINDOW)
+    [line] = tagged.lines
+    assert (line.resource_id, line.quantity, line.unit) == ("mine", Decimal("62.0000"), "GB")
+    assert line.amount_usd == Decimal("0.26")  # 62 GB x 0.13 / 31 days
+
+
+def test_an_aurora_instance_no_longer_adds_a_one_gigabyte_storage_line() -> None:
+    rds = FakeClient(
+        describe_db_instances=[{"DBInstances": [aurora_instance("a-1", "db.r6g.large")]}]
+    )
+    cw = cloudwatch(**{"a-1": hourly(utc(2026, 12, 1), 2)})
+    prices = catalog(
+        entry("rds", "db.r6g.large|aurora-postgresql|single-az", "hour", ("0", "0.30"))
+    )
+    result = collector(None, prices, rds=rds, cloudwatch=cw).collect(WINDOW)
+    assert [line.component for line in result.lines] == ["db.r6g.large aurora-postgresql single-az"]

@@ -385,7 +385,7 @@ section explains each action and which ones depend on a setting:
       "es:ListDomainNames", "es:DescribeDomains", "es:ListTags",
       "elasticache:DescribeCacheClusters", "elasticache:DescribeServerlessCaches",
       "elasticache:ListTagsForResource", "redshift:DescribeClusters",
-      "rds:DescribeDBInstances", "rds:ListTagsForResource",
+      "rds:DescribeDBInstances", "rds:DescribeDBClusters", "rds:ListTagsForResource",
       "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
       "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",
       "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics",
@@ -408,6 +408,7 @@ What is estimated, and how:
 | EC2 | Hours with CloudWatch samples, per instance (Linux or Windows, shared tenancy) | Instance type x hours |
 | EBS | Volume size from the day the volume was created | GB-month, prorated per day |
 | RDS | Running hours from CloudWatch; allocated storage while the instance exists | Instance class, engine and Single/Multi-AZ; storage type |
+| Aurora | Provisioned instances: running hours. Serverless v2: each hour's average ACUs from CloudWatch, added up per day. Cluster storage: the volume's used size (`VolumeBytesUsed`) | Instance-hour or ACU-hour price, and storage per GB-month, each at the standard or IO-optimized price to match the cluster. I/O requests, backups and snapshots are not included |
 | S3 | Average Standard-class size per bucket per day | GB-month with AWS's volume tiers shared across buckets |
 | Fargate | Current running task count x task CPU and memory, assumed constant for the day | vCPU-hours and GB-hours, x86 or ARM |
 | Bedrock | Input and output tokens per model per day | On-demand price per million tokens |
@@ -791,7 +792,8 @@ of the AWS features, grant nothing.
 | `elasticache:DescribeCacheClusters`, `elasticache:DescribeServerlessCaches` | ElastiCache clusters and serverless caches | Always |
 | `elasticache:ListTagsForResource` | The ElastiCache tag limit | Only with `SEMOSS_COST_AWS_TAG` |
 | `redshift:DescribeClusters` | Redshift clusters (their tags come with the list) | Always |
-| `rds:DescribeDBInstances` | RDS instances and storage | Always |
+| `rds:DescribeDBInstances` | RDS and Aurora instances and storage | Always |
+| `rds:DescribeDBClusters` | Aurora cluster storage type and tags | Always |
 | `rds:ListTagsForResource` | The RDS tag limit | Only with `SEMOSS_COST_AWS_TAG` |
 | `ecs:ListClusters`, `ecs:ListServices`, `ecs:DescribeServices`, `ecs:DescribeTaskDefinition` | Fargate services and their CPU and memory | Always |
 | `s3:ListAllMyBuckets`, `s3:GetBucketLocation` | Which Standard-class buckets live in the region | Always |
@@ -820,7 +822,7 @@ and the add-on does not request it by default.
       "es:ListDomainNames", "es:DescribeDomains", "es:ListTags",
       "elasticache:DescribeCacheClusters", "elasticache:DescribeServerlessCaches",
       "elasticache:ListTagsForResource", "redshift:DescribeClusters",
-      "rds:DescribeDBInstances", "rds:ListTagsForResource",
+      "rds:DescribeDBInstances", "rds:DescribeDBClusters", "rds:ListTagsForResource",
       "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
       "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",
       "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"
