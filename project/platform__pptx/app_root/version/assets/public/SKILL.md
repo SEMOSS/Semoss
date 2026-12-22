@@ -10,7 +10,7 @@ Create a deck suited to the user's audience, content and visual direction. Prese
 the requested filename, total slide count, source data and branding. Components and
 native PptxGenJS calls may share a new slide; every new slide may be entirely custom.
 For existing decks, call PreparePptxEdit first and read
-[references/editing.md](references/editing.md). Optionally use
+`references/editing.md`. Optionally use
 ApplyPptxEdits for text and colors with inspected object IDs. Other edits use
 JSZip through BuildPptx; linked assets are discovered automatically.
 Never regenerate it from a creation program: that loses
@@ -45,7 +45,7 @@ Supporting references load the same way, e.g.
 - [references/generation.md](references/generation.md): save and rerun a deck-specific generator.
 - [references/components.md](references/components.md): helper parameters, theme controls, grid geometry and saving.
 - [references/native-api.md](references/native-api.md): native API details and known library mistakes.
-- [references/editing.md](references/editing.md): read this for edits to an existing deck; preserve its design and unrelated content.
+- [references/editing.md](references/editing.md): edits to an existing deck; preserve its design and unrelated content.
 - [references/visual-review.md](references/visual-review.md): rendered inspection with the PPTX Reviewer or InspectPptx, report fields and repair limits.
 - [references/json-layouts.md](references/json-layouts.md): the optional JSON schema and render call.
 - [references/upstream.md](references/upstream.md): preserved upstream guidance for advanced details. Its Python/rendering workflows are unavailable here. This long reference needs `max_bytes: 65536` or continuation reads.
@@ -57,8 +57,8 @@ prohibit reading references or continuing a truncated response.
 ## Save and reuse the generator
 
 For a new deck, save the complete authoring IIFE as `build-deck.js` with `WriteFile`.
-Read [references/generation.md](references/generation.md). When `BuildPptx` is available,
-call it alone to execute the generator, validate the saved deck and, when visual review is enabled for the agent, start review automatically.
+Read `references/generation.md`. When `BuildPptx` is available,
+call it alone to execute the generator, validate the saved deck and, when visual review is enabled, start review automatically.
 Use its `filePath` and `expectedSlides` arguments to preserve the request.
 Apply subsequent changes to that generator and rerun it. Do not repeatedly emit the
 complete deck in `ExecuteNodeCode` or patch files under `.claude/skills/pptx`.
@@ -101,22 +101,22 @@ labels editable. Never invent source values to fill an example chart.
   may use `writeFile` followed by the same validator; set its layout before slides.
 - Use the exposed file tools to read and edit files. `BashCommand`, when enabled,
   accepts one command with relative paths; pipes, shell chains and redirects are blocked.
-- Use `BuildPptx` for managed builds, or `ExecuteNodeCode` where BuildPptx is absent. No Bash `node`/`npm`/`npx`, package installs,
+- No Bash `node`/`npm`/`npx`, package installs,
   `markitdown`, `soffice`, `pdftoppm`, or upstream Python validation workflow here.
 
 ## Review and completion
 
 When `BuildPptx` is available, SEMOSS owns validation, review and delivery. Visual
-review is off by default; the runtime status says whether it is enabled. When it is
-off, a structurally valid build is delivered immediately and no reviewer runs. When
-it is on, SEMOSS sends advisory warnings to the reviewer immediately after structural success.
+review is off by default; the runtime status says whether it is enabled. When off,
+a structurally valid build is delivered immediately and no reviewer runs. When on,
+SEMOSS sends advisory warnings to the reviewer immediately after structural success.
 Only a repair request returns control to you: make the requested fixes and rebuild
 within the stated tool-round budget. SEMOSS allows one visual repair pass and one
 recheck, expanding coverage when other slides or shared assets change. It reports
 incomplete checks and unresolved findings automatically. Do not manually delegate
 or continue optional edits after a successful build/review.
 
-Without `BuildPptx`, follow [references/visual-review.md](references/visual-review.md):
+Without `BuildPptx`, follow `references/visual-review.md`:
 send a structurally valid saved deck to the reviewer with advisory warnings; allow
 one repair pass for significant findings and one recheck. Report unresolved issues
 and actual coverage. This inspects a LibreOffice rendering, not native PowerPoint.
