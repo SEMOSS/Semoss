@@ -25,7 +25,7 @@ When you add a setting that holds a secret to an engine, give it a name the rule
 | The console and the log files, the `MESSAGE` column of the server and audit log tables, and the `REQUEST` and `RESPONSE` of an engine call in the audit log table (`AUDIT_LOGS`) | `********` in place of each secret, as described under [logs](#logs). |
 | Audit trail | `[REDACTED]` for the [recorded values](#recorded-values), for values under secret keys, for the [secrets with no key](#secrets-with-no-key), and for JDBC URLs. |
 | Tomcat's access log | The hash of the session id in place of the session cookie, and the path of a request without its query string. |
-| Error text | `[REDACTED]` in place of each secret, as described next. |
+| Error text | `[REDACTED]` in place of each secret and each cloud identifier, as described next. |
 
 ## Editing an smss
 
@@ -49,6 +49,8 @@ Error text is built from internal state: a provider's error body, a Python trace
 2. **Secrets found without knowing their value.** The [secrets with no key](#secrets-with-no-key), the [values under a secret key](#values-under-a-secret-key), and JDBC URLs, which are replaced whole.
 
 Each check reads the text as it was written, so what one of them finds never hides a secret from another.
+
+Error text also leaves out the identifiers of the cloud deployment behind a call, which a provider's refusal names: AWS ARNs, such as the IAM user and the service control policy that denied a Bedrock call, and AWS account ids ([CloudIdentifiers](../../src/prerna/security/CloudIdentifiers.java)). They are not secrets, so the logs and the audit trail keep them for whoever fixes the access. Each kind of identifier is one pattern in that class.
 
 Both checks run on:
 
@@ -127,7 +129,7 @@ Error text, the audit trail and the logs find the value of a secret key with one
 
 ## Model provider errors
 
-When a model provider returns an error, the user gets its status code, what the code means, and a reference:
+When a model provider fails a call, the user gets its status code, what the code means, and a reference. This holds for a chat turn, embeddings, reranking, OpenAI decisions, TypeSafe evaluations and batch calls, and for each input of a multi modal embeddings call, whose `error` carries the message:
 
 ```
 Error code: 403. The model provider denied access. Reference: 0190f6c2-5d1e-7b3a-9c41-2f8e6a0d7b15
@@ -149,6 +151,8 @@ Model error 0190f6c2-5d1e-7b3a-9c41-2f8e6a0d7b15: an error occurred in the ... c
 | 429 | The model provider is over its rate limit. Try again in a moment. |
 | 5xx | The model provider failed. Try again in a moment. |
 | Context overflow | The request is longer than the model can take. |
+
+The Python clients return a provider's error as an error response (`provider_error_response` in [model_engine_exception.py](../../py/genai_client/text_generation/model_engine_exception.py)), and the engine turns it into this message: every client call of a Python model engine runs through [AbstractPythonModelEngine.runClientCall](../../src/prerna/engine/impl/model/AbstractPythonModelEngine.java), which calls [AbstractModelEngine.requireResult](../../src/prerna/engine/impl/model/AbstractModelEngine.java). The status code comes from the error the provider's library raised: the AWS, OpenAI and Anthropic errors are read by kind, and any other library's error by the HTTP status it carries, on the error or on its response. A timeout that carries no status is read as 504.
 
 The message starts with `Error code: <code>.`, which the collaboration chat reads to show its one line summary of a failed turn.
 

@@ -40,6 +40,7 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 
+import prerna.security.CloudIdentifiers;
 import prerna.security.SecretRedactor;
 import prerna.security.SecretShapes;
 import prerna.security.SecretValueFinder;
@@ -144,32 +145,38 @@ public final class AuditSanitizer {
 	 * @return text with secrets replaced by {@link #REDACTED}
 	 */
 	public static String scrubText(String text) {
-		return scrub(text, true);
-	}
-
-	/**
-	 * Removes secrets from error text the way {@link #scrubText(String)} does,
-	 * except that a secret key inside nested escaped JSON (such as
-	 * {@code \"token\":\"abc\"}) has only its value masked, so the rest of the
-	 * error stays readable.
-	 *
-	 * @param text raw error text
-	 * @return text with secrets replaced by {@link #REDACTED}
-	 */
-	public static String scrubErrorText(String text) {
 		return scrub(text, false);
 	}
 
-	private static String scrub(String text, boolean omitNestedSecretJson) {
+	/**
+	 * Removes secrets from error text the way {@link #scrubText(String)} does, and
+	 * the cloud identifiers in it, such as AWS ARNs ({@link CloudIdentifiers}),
+	 * which the audit trail and the logs keep. A secret key inside nested escaped
+	 * JSON (such as {@code \"token\":\"abc\"}) has only its value masked, so the
+	 * rest of the error stays readable.
+	 *
+	 * @param text raw error text
+	 * @return text with secrets and cloud identifiers replaced by {@link #REDACTED}
+	 */
+	public static String scrubErrorText(String text) {
+		return scrub(text, true);
+	}
+
+	private static String scrub(String text, boolean errorText) {
 		if (text == null || text.isEmpty()) {
 			return text;
 		}
 		List<SecretValue> values = SecretValueFinder.findInText(text);
-		if (omitNestedSecretJson && values.stream().anyMatch(SecretValue::isInNestedJson)) {
+		// the audit trail leaves out text with a secret in nested JSON whole, so
+		// its rows do not depend on how that JSON was escaped
+		if (!errorText && values.stream().anyMatch(SecretValue::isInNestedJson)) {
 			return REDACTED;
 		}
-		List<SecretValue> secrets = SecretValueFinder
-				.combine(List.of(SecretRedactor.findRecordedSecrets(text), SecretShapes.find(text), values));
+		// error text goes to users, who have no use for the cloud accounts, users and
+		// policies behind a call
+		List<SecretValue> cloudIdentifiers = errorText ? CloudIdentifiers.find(text) : List.of();
+		List<SecretValue> secrets = SecretValueFinder.combine(
+				List.of(SecretRedactor.findRecordedSecrets(text), SecretShapes.find(text), values, cloudIdentifiers));
 		String scrubbed = SecretValueFinder.replace(text, secrets, REDACTED);
 		return JDBC_URL.matcher(scrubbed).replaceAll(Matcher.quoteReplacement("jdbc:" + REDACTED));
 	}

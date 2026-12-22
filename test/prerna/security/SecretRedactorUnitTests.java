@@ -62,6 +62,12 @@ class SecretRedactorUnitTests {
 	}
 
 	@Test
+	void theCloudIdentifiersAreRemovedFromErrorText() {
+		assertEquals("User: " + REDACTED + " is not authorized in account " + REDACTED, SecretRedactor.redactError(
+				"User: arn:aws:iam::111122223333:user/ExampleUser is not authorized in account 111122223333"));
+	}
+
+	@Test
 	void aRecordedValueIsRemovedFromErrorText() {
 		record("model-one", "OPEN_AI_KEY", OPENAI_KEY);
 
