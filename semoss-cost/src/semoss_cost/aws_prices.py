@@ -37,12 +37,21 @@ PriceService = Literal[
     "nat_hour",
     "nat_gb",
     "efs_storage",
+    "secret_month",
+    "kms_key_month",
+    "logs_ingest",
+    "logs_storage",
 ]
-PriceUnit = Literal["hour", "gb_month", "vcpu_hour", "gb_hour", "million_tokens", "lcu_hour", "gb"]
+PriceUnit = Literal[
+    "hour", "gb_month", "vcpu_hour", "gb_hour", "million_tokens", "lcu_hour", "gb", "month"
+]
 OFFER_CODES = {
     "AmazonEC2": ("ec2", "ebs", "nat_hour", "nat_gb"),
     "AWSELB": ("elb_hour", "elb_lcu"),
     "AmazonEFS": ("efs_storage",),
+    "AWSSecretsManager": ("secret_month",),
+    "awskms": ("kms_key_month",),
+    "AmazonCloudWatch": ("logs_ingest", "logs_storage"),
     "AmazonRDS": ("rds", "rds_storage"),
     "AmazonS3": ("s3_standard",),
     "AmazonECS": ("fargate_vcpu", "fargate_gb"),
@@ -288,6 +297,9 @@ _EFS = re.compile(
     rf"^{_REGION_PREFIX}(?P<what>TimedStorage-ByteHrs|TimedStorage-Z-ByteHrs|"
     r"IATimedStorage-ByteHrs|IATimedStorage-Z-ByteHrs|ArchiveTimedStorage-ByteHrs)$"
 )
+_SECRETS = re.compile(rf"^{_REGION_PREFIX}AWSSecretsManager-Secrets$")
+_CWL_INGEST = re.compile(rf"^{_REGION_PREFIX}DataProcessing-Bytes$")
+_CWL_STORAGE = re.compile(rf"^{_REGION_PREFIX}TimedStorage-ByteHrs$")
 _EFS_CLASSES = {
     "TimedStorage-ByteHrs": "general",
     "TimedStorage-Z-ByteHrs": "general-one-zone",
@@ -358,6 +370,34 @@ def _classify(
                 "key": kinds[str(family)],
                 "region": region,
                 "unit": "hour" if hours else "lcu_hour",
+            }
+    elif offer == "AWSSecretsManager":
+        if family == "Secret" and _SECRETS.match(usage):
+            return {"service": "secret_month", "key": "standard", "region": region, "unit": "month"}
+    elif offer == "awskms":
+        # this offer's usage types start with the region code itself
+        if family == "Encryption Key" and usage == f"{region}-KMS-Keys":
+            return {
+                "service": "kms_key_month",
+                "key": "customer",
+                "region": region,
+                "unit": "month",
+            }
+    elif offer == "AmazonCloudWatch":
+        # us-east-1 lists the same price under a legacy and a prefixed usage type; an identical
+        # price is kept, a different one would be dropped as ambiguous
+        if (
+            family == "Data Payload"
+            and _text(attributes, "operation") == "PutLogEvents"
+            and _CWL_INGEST.match(usage)
+        ):
+            return {"service": "logs_ingest", "key": "standard", "region": region, "unit": "gb"}
+        if family == "Storage Snapshot" and _CWL_STORAGE.match(usage):
+            return {
+                "service": "logs_storage",
+                "key": "standard",
+                "region": region,
+                "unit": "gb_month",
             }
     elif offer == "AmazonEFS":
         found = _EFS.match(usage)
@@ -444,6 +484,7 @@ _UNITS = {
     "gb_hour": {"hours", "GB-Hours"},
     "lcu_hour": {"LCU-Hrs"},
     "gb": {"GB"},
+    "month": {"Secrets", "Keys"},
 }
 
 
@@ -595,6 +636,12 @@ _API_FILTERS: dict[str, list[list[tuple[str, str]]]] = {
         [("productFamily", "Load Balancer-Network")],
     ],
     "AmazonEFS": [[("productFamily", "Storage")]],
+    "AWSSecretsManager": [[("productFamily", "Secret")]],
+    "awskms": [[("productFamily", "Encryption Key")]],
+    "AmazonCloudWatch": [
+        [("productFamily", "Data Payload")],
+        [("productFamily", "Storage Snapshot")],
+    ],
     "AmazonRDS": [
         [("productFamily", "Database Instance")],
         [("productFamily", "Database Storage")],

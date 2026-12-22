@@ -322,7 +322,7 @@ ones you need from a machine that can reach them, then convert them into one sma
 
 ```bash
 REGION=us-gov-west-1   # use your region
-for offer in AmazonEC2 AmazonRDS AmazonS3 AmazonECS AmazonBedrock AmazonBedrockFoundationModels AWSELB AmazonEFS; do
+for offer in AmazonEC2 AmazonRDS AmazonS3 AmazonECS AmazonBedrock AmazonBedrockFoundationModels AWSELB AmazonEFS AWSSecretsManager awskms AmazonCloudWatch; do
   curl -fsS -o "$offer.json" \
     "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/$offer/current/$REGION/index.json"
 done
@@ -330,7 +330,9 @@ uv run --frozen --extra aws python -m semoss_cost.aws_prices --out aws-prices.js
   --offer AmazonEC2=AmazonEC2.json --offer AmazonRDS=AmazonRDS.json --offer AmazonS3=AmazonS3.json \
   --offer AmazonECS=AmazonECS.json --offer AmazonBedrock=AmazonBedrock.json \
   --offer AmazonBedrockFoundationModels=AmazonBedrockFoundationModels.json \
-  --offer AWSELB=AWSELB.json --offer AmazonEFS=AmazonEFS.json
+  --offer AWSELB=AWSELB.json --offer AmazonEFS=AmazonEFS.json \
+  --offer AWSSecretsManager=AWSSecretsManager.json --offer awskms=awskms.json \
+  --offer AmazonCloudWatch=AmazonCloudWatch.json
 ```
 
 The EC2 file is several hundred MB; it is streamed, not loaded into memory. Copy `aws-prices.json`
@@ -377,6 +379,8 @@ section explains each action and which ones depend on a setting:
       "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeNatGateways",
       "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeTags",
       "elasticfilesystem:DescribeFileSystems",
+      "secretsmanager:ListSecrets", "kms:ListKeys", "kms:DescribeKey",
+      "logs:DescribeLogGroups",
       "rds:DescribeDBInstances", "rds:ListTagsForResource",
       "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
       "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",
@@ -405,6 +409,9 @@ What is estimated, and how:
 | Bedrock | Input and output tokens per model per day | On-demand price per million tokens |
 | Load balancers (ALB and NLB) | Hours since the balancer was created, and the day's `ConsumedLCUs` (the per-minute samples summed, divided by 60) | Hourly price, and the capacity-unit-hour price (LCU or NLCU), per balancer type. Gateway and Classic balancers are not read |
 | NAT gateways | Hours between create and delete, and `BytesInFromSource` plus `BytesInFromDestination` per day | Hourly price, and the per-GB data-processed price. Gateways with provisioned bandwidth and regional gateways are not priced |
+| Secrets Manager | One line a day for each secret since it was created (only the list of secrets is read, never a value) | The per-secret monthly price, prorated per day |
+| KMS keys | One line a day for each customer-managed key that is not waiting for deletion (AWS-managed keys are free) | The per-key monthly price, prorated per day |
+| CloudWatch Logs | Each log group's `IncomingBytes` per day, and its current stored size assumed for each day since creation | Ingestion per GB, and storage per GB-month. At most the 500 groups with the most data are read; infrequent-access groups are not |
 | EFS | The file system's current size in each storage class (Standard, Infrequent Access, Archive), assumed constant since creation | GB-month by class, prorated per day; the One Zone price when the file system is One Zone |
 
 Not estimated: provisioned IOPS and throughput, snapshots, requests, data transfer (other than the data a NAT gateway processes), S3 classes other
@@ -415,7 +422,7 @@ is priced only when its ID matches a price-list name exactly after normalization
 
 How it joins the rest of the plugin:
 
-- EC2, EBS, RDS, S3, Fargate, load balancer, NAT gateway and EFS estimates become shared-cost pools named `aws-<service>`, allocated
+- EC2, EBS, RDS, S3, Fargate, load balancer, NAT gateway, EFS, Secrets Manager, KMS and CloudWatch Logs estimates become shared-cost pools named `aws-<service>`, allocated
   across users by request count exactly like a pool you declare, in **Allocate shared infrastructure**,
   budgets and forecasts. The allocation warns when the estimates cover fewer days than the window.
 - Bedrock is **not** allocated. It is account-level model spend that SEMOSS model calls are already
@@ -767,6 +774,11 @@ of the AWS features, grant nothing.
 | `elasticloadbalancing:DescribeLoadBalancers` | Application and Network Load Balancers | Always |
 | `elasticloadbalancing:DescribeTags` | The load balancer tag limit | Only with `SEMOSS_COST_AWS_TAG` |
 | `elasticfilesystem:DescribeFileSystems` | EFS file systems and their size by storage class | Always |
+| `secretsmanager:ListSecrets` | The count and age of secrets (never `GetSecretValue`) | Always |
+| `kms:ListKeys`, `kms:DescribeKey` | Customer-managed KMS keys | Always |
+| `kms:ListResourceTags` | The KMS tag limit | Only with `SEMOSS_COST_AWS_TAG` |
+| `logs:DescribeLogGroups` | CloudWatch log groups and their stored size | Always |
+| `logs:ListTagsLogGroup` | The log group tag limit | Only with `SEMOSS_COST_AWS_TAG` |
 | `rds:DescribeDBInstances` | RDS instances and storage | Always |
 | `rds:ListTagsForResource` | The RDS tag limit | Only with `SEMOSS_COST_AWS_TAG` |
 | `ecs:ListClusters`, `ecs:ListServices`, `ecs:DescribeServices`, `ecs:DescribeTaskDefinition` | Fargate services and their CPU and memory | Always |
@@ -791,6 +803,8 @@ and the add-on does not request it by default.
       "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeNatGateways",
       "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeTags",
       "elasticfilesystem:DescribeFileSystems",
+      "secretsmanager:ListSecrets", "kms:ListKeys", "kms:DescribeKey",
+      "logs:DescribeLogGroups",
       "rds:DescribeDBInstances", "rds:ListTagsForResource",
       "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
       "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",

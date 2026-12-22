@@ -35,7 +35,20 @@ from semoss_cost.semoss_usage import SyncWindow
 GIB = Decimal(1024**3)
 HOURS_PER_DAY = Decimal(24)
 MILLION = Decimal(1_000_000)
-AwsService = Literal["ec2", "ebs", "rds", "s3", "fargate", "bedrock", "elb", "nat", "efs"]
+AwsService = Literal[
+    "ec2",
+    "ebs",
+    "rds",
+    "s3",
+    "fargate",
+    "bedrock",
+    "elb",
+    "nat",
+    "efs",
+    "secret",
+    "kms",
+    "logs",
+]
 RDS_STORAGE_TYPES = {
     "gp2": "General Purpose",
     "gp3": "General Purpose-GP3",
@@ -271,7 +284,8 @@ def _pages(client: Any, operation: str, key: str, **kwargs: Any) -> Iterator[Map
         yield from page.get(key, [])
 
 
-GIB = Decimal(1024**3)
+# a sync asks CloudWatch about each log group, so the number it reads is bounded
+MAX_LOG_GROUPS = 500
 
 
 def _hours_on(day: date, start: object, end: object) -> Decimal:
@@ -311,6 +325,7 @@ class AwsCollector:
         self.session = session
         self.now = now
         self.clock = clock
+        self._step_notes: list[str] = []
 
     # ------------------------------------------------------------------ plumbing
 
@@ -408,6 +423,7 @@ class AwsCollector:
 
     def collect(self, window: SyncWindow) -> AwsCollection:
         result = AwsCollection()
+        self._step_notes = []
         steps: list[tuple[str, tuple[AwsService, ...], Callable[..., list[AwsDayLine]]]] = [
             ("EC2 and EBS", ("ec2", "ebs"), self._ec2_and_ebs),
             ("RDS", ("rds",), self._rds),
@@ -417,7 +433,11 @@ class AwsCollector:
             ("Load balancers", ("elb",), self._elb),
             ("NAT gateways", ("nat",), self._nat),
             ("EFS", ("efs",), self._efs),
+            ("Secrets Manager", ("secret",), self._secrets),
+            ("KMS keys", ("kms",), self._kms),
+            ("CloudWatch Logs", ("logs",), self._logs),
         ]
+        self._step_notes = []
         started = self.clock()
         budget = self.settings.sync_seconds
         for region in self.settings.regions:
@@ -434,6 +454,7 @@ class AwsCollector:
                     result.notes.append(
                         f"{label} in {region} was not estimated: {code or type(exc).__name__}"
                     )
+        result.notes.extend(self._step_notes)
         for line in result.lines:
             if line.note and line.note not in result.notes:
                 result.notes.append(line.note)
@@ -640,6 +661,158 @@ class AwsCollector:
                             entry,
                             missing,
                             f"{gib} GB (the current size, assumed for each day) / "
+                            f"{_month_days(day)} days of a month",
+                            daily_fraction=Decimal(1) / _month_days(day),
+                        )
+                    )
+        return lines
+
+    def _monthly(
+        self,
+        service: AwsService,
+        component: str,
+        resource_id: str,
+        region: str,
+        window: SyncWindow,
+        span: tuple[date | None, date | None],
+        price: tuple[PriceEntry | None, str | None],
+        what: str,
+    ) -> list[AwsDayLine]:
+        """One item priced per month: one line a day, a day's share, while it exists."""
+        start, end = span
+        lines = []
+        for day in days_in(window):
+            if (start is not None and start > day) or (end is not None and end <= day):
+                continue
+            lines.append(
+                self._line(
+                    day,
+                    service,
+                    component,
+                    resource_id,
+                    None,
+                    region,
+                    Decimal(1),
+                    what,
+                    price[0],
+                    price[1],
+                    f"1 {what} / {_month_days(day)} days of a month",
+                    daily_fraction=Decimal(1) / _month_days(day),
+                )
+            )
+        return lines
+
+    def _secrets(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        # only the list of secrets is read, never a secret's value
+        client = self._client("secretsmanager", region)
+        price = self._price("secret_month", "standard", region)
+        lines: list[AwsDayLine] = []
+        for secret in _pages(client, "list_secrets", "SecretList"):
+            if not self._tag_ok(secret.get("Tags", [])):
+                continue
+            span = (_as_date(secret.get("CreatedDate")), None)
+            lines.extend(
+                self._monthly(
+                    "secret", "Secret", str(secret["Name"]), region, window, span, price, "secret"
+                )
+            )
+        return lines
+
+    def _kms(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        client = self._client("kms", region)
+        price = self._price("kms_key_month", "customer", region)
+        lines: list[AwsDayLine] = []
+        for item in _pages(client, "list_keys", "Keys"):
+            key_id = str(item["KeyId"])
+            key = client.describe_key(KeyId=key_id).get("KeyMetadata", {})
+            # AWS-managed keys are free, and a key waiting for deletion is not billed
+            if key.get("KeyManager") != "CUSTOMER" or key.get("KeyState") in (
+                "PendingDeletion",
+                "PendingReplicaDeletion",
+                "Unavailable",
+            ):
+                continue
+            if self.settings.tag:
+                found = client.list_resource_tags(KeyId=key_id).get("Tags", [])
+                tags = [{"Key": t.get("TagKey"), "Value": t.get("TagValue")} for t in found]
+                if not self._tag_ok(tags):
+                    continue
+            span = (_as_date(key.get("CreationDate")), _as_date(key.get("DeletionDate")))
+            lines.extend(
+                self._monthly(
+                    "kms", "Customer managed key", key_id, region, window, span, price, "key"
+                )
+            )
+        return lines
+
+    def _logs(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        logs, cw = self._client("logs", region), self._client("cloudwatch", region)
+        ingest, ingest_missing = self._price("logs_ingest", "standard", region)
+        stored, stored_missing = self._price("logs_storage", "standard", region)
+        # the infrequent-access class has its own ingestion price, which is not read
+        groups = [
+            group
+            for group in _pages(logs, "describe_log_groups", "logGroups")
+            if group.get("logGroupClass", "STANDARD") == "STANDARD"
+        ]
+        # the busiest groups first: the metric call for each group is where a sync spends time
+        groups.sort(key=lambda g: int(g.get("storedBytes", 0)), reverse=True)
+        if len(groups) > MAX_LOG_GROUPS:
+            self._step_notes.append(
+                f"CloudWatch Logs in {region}: {len(groups)} log groups found; only the "
+                f"{MAX_LOG_GROUPS} with the most stored data were estimated."
+            )
+            groups = groups[:MAX_LOG_GROUPS]
+        lines: list[AwsDayLine] = []
+        for group in groups:
+            name = str(group["logGroupName"])
+            if self.settings.tag:
+                tags = logs.list_tags_log_group(logGroupName=name).get("tags", {})
+                if not self._tag_ok(tags):
+                    continue
+            made = group.get("creationTime")
+            created = (
+                datetime.fromtimestamp(int(made) / 1000, UTC).date()
+                if isinstance(made, int | float)
+                else None
+            )
+            incoming = self._daily_sums(
+                cw, "AWS/Logs", "IncomingBytes", [{"Name": "LogGroupName", "Value": name}], window
+            )
+            size = (Decimal(int(group.get("storedBytes", 0))) / GIB).quantize(Decimal("0.0001"))
+            for day in days_in(window):
+                total = incoming.get(day)
+                if total:
+                    gib = (total / GIB).quantize(Decimal("0.0001"))
+                    lines.append(
+                        self._line(
+                            day,
+                            "logs",
+                            "Log ingestion",
+                            name,
+                            None,
+                            region,
+                            gib,
+                            "GB",
+                            ingest,
+                            ingest_missing,
+                            f"{total.normalize():f} bytes ingested / 2^30",
+                        )
+                    )
+                if size and (created is None or created <= day):
+                    lines.append(
+                        self._line(
+                            day,
+                            "logs",
+                            "Log storage",
+                            name,
+                            None,
+                            region,
+                            size,
+                            "GB",
+                            stored,
+                            stored_missing,
+                            f"{size} GB (the current stored size, assumed for each day) / "
                             f"{_month_days(day)} days of a month",
                             daily_fraction=Decimal(1) / _month_days(day),
                         )
@@ -1064,6 +1237,18 @@ def service_notes(services: Iterable[str]) -> list[str]:
         notes.append(
             "EFS is priced from each file system's size at the time of the sync, assumed for "
             "every day since it was created. Throughput, requests and data access are excluded."
+        )
+    if present & {"secret", "kms", "logs"}:
+        notes.append(
+            "Secrets Manager, KMS and CloudWatch Logs are counted for the whole account (or the "
+            "tagged part of it), not only what SEMOSS uses. Per-secret and per-key prices are "
+            "prorated by day; request, rotation and replication charges are excluded."
+        )
+    if "logs" in present:
+        notes.append(
+            "CloudWatch Logs ingestion comes from each group's IncomingBytes metric and storage "
+            "from its current stored size, assumed for each day since creation. Infrequent-access "
+            "log groups, vended logs and queries are not estimated."
         )
     if "bedrock" in present:
         notes.append(
