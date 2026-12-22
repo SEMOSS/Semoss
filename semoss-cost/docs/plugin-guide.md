@@ -134,7 +134,7 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_AWS_PRICE_FILE` | Optional | Price catalog built by `python -m semoss_cost.aws_prices`, loaded at start-up. |
 | `SEMOSS_COST_AWS_PRICE_API` | Default `false` | Also refresh prices from the AWS Price List API at each sync. |
 | `SEMOSS_COST_AWS_TAG` | Optional `Key=Value` | Count only resources with this tag. |
-| `SEMOSS_COST_AWS_BEDROCK_MODELS` | Optional `id=Name;id=Name` | Map Bedrock model IDs to price-list model names. When a model has no price, the note names the closest price-list name as a suggestion; check it is the same model before using it. |
+| `SEMOSS_COST_AWS_BEDROCK_MODELS` | Optional `id=Name;id=Name` | Map Bedrock model IDs to price-list model names. When a model has no price, the note suggests the price-list name with the same version (for example `gpt-6.3-astra` and "OpenAI GPT-6.3 Astra"); when no name has that version it lists the other versions without a ready-made setting, because they can be priced differently. Check it is the same model before using one. |
 | `SEMOSS_COST_AWS_BEDROCK_ENGINES` | Optional `engine-id=bedrock-model-id;...` | Pair a SEMOSS model engine with a Bedrock model when their names do not match, for the Bedrock check. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_GROUP` | Optional CloudWatch log group name | The log group that receives Bedrock model-invocation logging. Turns on the call-by-call check. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
@@ -214,6 +214,11 @@ Bedrock tokens are priced at the model's standard on-demand price. A model calle
 global inference profile (`global.` prefix) is priced at its global price, which the price list
 lists separately and which can differ. Models the price list does not carry, such as Titan,
 stay unpriced until you map them; an unpriced line is never counted as zero.
+
+The Bedrock estimate comes only from the token counts CloudWatch reports, so cache read and
+write tokens, a model whose tokens CloudWatch does not report, and other regions can be missing
+and the total can be well below the invoice (the panel says so when Bedrock lines are present).
+Compare it with Cost Explorer, which bills each model under its own "Amazon Bedrock" service.
 
 EC2 is priced as on-demand instance hours, so instances covered by a Savings Plan or a
 reservation cost less than the estimate shows (the panel says so when EC2 lines are present).

@@ -10,6 +10,7 @@ from semoss_cost.aws_usage import (
     AwsCollector,
     AwsSettings,
     estimate_pools,
+    service_notes,
     totals_by_service,
 )
 from semoss_cost.semoss_usage import SyncWindow
@@ -451,14 +452,35 @@ def test_bedrock_stays_a_cross_check_and_is_never_allocated_as_a_pool() -> None:
 
 
 def test_an_unpriced_bedrock_model_note_names_the_close_price_list_names() -> None:
-    known = {"openaigpt6sol": "OpenAI GPT-6 Sol", "claudesonnet45": "Claude Sonnet 4.5"}
+    known = {
+        "openaigpt6sol": "OpenAI GPT-6 Sol",
+        "openaigpt62sol": "OpenAI GPT-6.2 Sol",
+        "openaigpt63astra": "OpenAI GPT-6.3 Astra",
+        "openaigpt6astra": "OpenAI GPT-6 Astra",
+        "claudesonnet45": "Claude Sonnet 4.5",
+    }
     note = AwsCollector._no_bedrock_price("us.openai.gpt-6.2-sol", known)
     assert note.startswith("No Bedrock price matched model us.openai.gpt-6.2-sol; map it")
-    assert "SEMOSS_COST_AWS_BEDROCK_MODELS='us.openai.gpt-6.2-sol=OpenAI GPT-6 Sol'" in note
-    assert "check it is the same model" in note
+    assert "SEMOSS_COST_AWS_BEDROCK_MODELS='us.openai.gpt-6.2-sol=OpenAI GPT-6.2 Sol'" in note
+    assert "OpenAI GPT-6 Sol" not in note and "check it is the same model" in note
+    astra = AwsCollector._no_bedrock_price("us.openai.gpt-6.3-astra", known)
+    assert "='us.openai.gpt-6.3-astra=OpenAI GPT-6.3 Astra'" in astra
+    assert "GPT-6 Astra" not in astra
     plain = AwsCollector._no_bedrock_price("amazon.titan-embed-text-v2:0", known)
     assert plain == "No Bedrock price matched model amazon.titan-embed-text-v2:0; map it explicitly"
     two = AwsCollector._no_bedrock_price(
-        "openai.gpt-6.3-sol", {"a": "GPT-6 Sol", "b": "OpenAI GPT-6 Sol"}
+        "openai.gpt-6.3-sol", {"a": "GPT-6 Sol", "b": "OpenAI GPT-6 Sol", "c": "OpenAI GPT-6.1 Sol"}
     )
-    assert "other close names: OpenAI GPT-6 Sol" in two
+    # no name has version 6.3: other versions are listed without a ready-made setting
+    assert "no model with that exact version" in two and "SEMOSS_COST_AWS_BEDROCK_MODELS" not in two
+    assert "OpenAI GPT-6 Sol" in two and "OpenAI GPT-6.1 Sol" in two
+
+
+def test_service_notes_cover_only_the_services_an_estimate_has() -> None:
+    assert service_notes([]) == []
+    assert service_notes(["s3", "rds"]) == []
+    [ec2] = service_notes(["ec2", "ec2"])
+    assert "Savings Plan or reservation" in ec2
+    [bedrock] = service_notes(["bedrock", "s3"])
+    assert "Cost Explorer" in bedrock and "cache" in bedrock and "invoice" in bedrock
+    assert len(service_notes(["bedrock", "ec2"])) == 2
