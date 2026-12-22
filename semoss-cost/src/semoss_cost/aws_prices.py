@@ -154,6 +154,55 @@ def model_key_from_id(model_id: str) -> str:
     return normalize_model(base)
 
 
+GLOBAL_KEY = "global"
+_PROVIDER_WORDS = {
+    "anthropic",
+    "openai",
+    "amazon",
+    "meta",
+    "mistral",
+    "cohere",
+    "google",
+    "deepseek",
+}
+
+
+def price_key(model_id: str, mapped_name: str | None = None) -> str:
+    """The price-list key for a Bedrock model ID, or for the name it is explicitly mapped to.
+
+    A global inference profile (``global.`` prefix) is billed at the model's global price,
+    which differs from the in-geography price, so it has a key of its own.
+    """
+    base = model_id.split("/")[-1]
+    key = normalize_model(mapped_name) if mapped_name else model_key_from_id(model_id)
+    return key + GLOBAL_KEY if base.startswith("global.") else key
+
+
+def _name_words(text: str) -> frozenset[str]:
+    """Words of a model name with versions cut to their major number and no provider words."""
+    words = re.findall(r"[a-z]+|\d+", text.lower())
+    skipped = _PROVIDER_WORDS | {"global", "us", "eu", "apac", "v"}
+    return frozenset(word for word in words if word not in skipped and len(word) < 8)
+
+
+def suggest_model_names(model_id: str, labels: Iterable[str]) -> list[str]:
+    """Price-list names that look like the same model family as ``model_id``.
+
+    Only a hint for the operator: a price is never chosen from it, because a model
+    release such as 6.2 can be priced differently from 6.
+    """
+    base = model_key_from_id(model_id)
+    raw = re.sub(r"^(?:global|apac|[a-z]{2}(?:-[a-z]+)?)\.", "", model_id.split("/")[-1])
+    raw = re.sub(r"^[a-z0-9]+\.", "", raw, count=1)
+    for suffix in (r":\d+$", r"-v\d+$", r"-\d{8}$"):
+        raw = re.sub(suffix, "", raw)
+    wanted = _name_words(re.sub(r"(\d+)\.\d+", r"\1", raw))
+    if not wanted or not base:
+        return []
+    found = sorted({label for label in labels if _name_words(label) == wanted})
+    return found[:3]
+
+
 _REGION_PREFIX = r"(?:[A-Z]{2,4}\d-)?"
 _FARGATE = re.compile(
     rf"^{_REGION_PREFIX}Fargate-(?P<arm>ARM-)?(?P<what>vCPU|GB)-Hours(?::perCPU)?$"
@@ -240,7 +289,9 @@ def _classify(
             if model:
                 return {
                     "service": "bedrock_input" if kind == "Input tokens" else "bedrock_output",
-                    "key": normalize_model(model),
+                    # a model has one price for in-geography use and, for a global
+                    # inference profile, another; they are kept apart, not merged
+                    "key": normalize_model(model) + (GLOBAL_KEY if "global" in lowered else ""),
                     "region": region,
                     "unit": "million_tokens",
                     "label": model,
