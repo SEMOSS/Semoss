@@ -80,6 +80,7 @@ import prerna.reactor.agent.mcp.RunMCPToolReactor;
 import prerna.reactor.agent.run.AgentRunSteering;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.reactor.agent.run.HumanDelegationService;
+import prerna.reactor.agent.screenshot.AppScreenshotVerification;
 import prerna.reactor.agent.stream.AgentRunStreamService;
 import prerna.reactor.agent.stream.AgentStreamItems;
 import prerna.reactor.agent.subagent.SubAgentDispatcher;
@@ -91,6 +92,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossModelEngineException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
+import prerna.util.Constants;
 import prerna.util.ValueUtils;
 
 /**
@@ -159,6 +161,20 @@ final class HarnessToolExecutor {
 		// Nothing for the platform to run: the reply is handed back as it is
 		if (toolCalls.isEmpty()) {
 			return toolResponse;
+		}
+		if (Constants.AGENT_APP_BUILDER.equals(ctx.getAgentConfig().getWorkspaceId())
+				&& SemossAgentHarness.screenshotToolAvailable(ctx)) {
+			for (int i = 0; i < toolCalls.size(); i++) {
+				ParsedToolCall call = new ParsedToolCall(toolCalls.get(i));
+				ResolvedMcpTool resolved = resolveMcpTool(call);
+				String name = resolved == null ? call.rawToolName : resolved.toolName;
+				if (AppScreenshotVerification.publishes(name) && (toolCalls.size() != 1
+						|| !ctx.getAgentTarget().getProjectId().equals(call.toolParams.get("project"))
+						|| !ctx.screenshots().readyToPublish(name))) {
+					call.toolCall.put("_previewRequired", true);
+					toolCalls.set(i, call.toolCall);
+				}
+			}
 		}
 		// A run that starts the managed PPTX workflow on demand starts it at the
 		// first call to one of the workflow's tools
@@ -464,7 +480,10 @@ final class HarnessToolExecutor {
 		// when this method runs on a worker thread from the parallel-tool pool.
 		ToolExecOutcome outcome;
 		try {
-			if (state.pptxWorkflow() != null && tc.toolCall.containsKey("_pptxBatchError")) {
+			if (Boolean.TRUE.equals(tc.toolCall.get("_previewRequired"))) {
+				outcome = new ToolExecOutcome("Publication held. Use the current project ID. "
+						+ AppScreenshotVerification.PROMPT, false);
+			} else if (state.pptxWorkflow() != null && tc.toolCall.containsKey("_pptxBatchError")) {
 				// A workflow tool called with other tools: nothing runs, and the batch
 				// error is the result
 				outcome = new ToolExecOutcome(String.valueOf(tc.toolCall.get("_pptxBatchError")), false);
@@ -514,7 +533,9 @@ final class HarnessToolExecutor {
 		long durMs = System.currentTimeMillis() - startMs;
 		state.progress().endTool(tc.rawToolName, tc.toolParams, outcome.success, outcome.content, durMs);
 		// A UI change not yet seen in a screenshot is remembered for the end of the run
-		state.screenshotVerification().observe(tc.rawToolName, tc.toolParams, outcome.success);
+		if (ctx.screenshots() != null) {
+			ctx.screenshots().observe(tc.rawToolName, tc.toolParams, outcome.success);
+		}
 
 		// Post-tool hooks - fired even on failure so observability survives errors.
 		fireAfterTool(toolHooks, ctx, tc, outcome, durMs, currentIter);
@@ -577,7 +598,7 @@ final class HarnessToolExecutor {
 	 * so the user approves the call before it runs.
 	 */
 	private static boolean isAskTool(Map<String, Object> toolCall) {
-		if (toolCall == null) {
+		if (toolCall == null || Boolean.TRUE.equals(toolCall.get("_previewRequired"))) {
 			return false;
 		}
 		// The execution mode is in the _meta the room attached to the call

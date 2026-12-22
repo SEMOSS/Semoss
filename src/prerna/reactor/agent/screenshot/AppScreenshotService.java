@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.reactor.agent.screenshot;
 
+import java.net.URI;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -52,7 +54,7 @@ import prerna.reactor.agent.screenshot.AppScreenshotBrowser.Deadline;
 import prerna.reactor.agent.screenshot.AppScreenshotException.Code;
 
 /**
- * One capture of a published app: opens it in a fresh browser context, waits for
+ * One capture of an app: opens it in a fresh browser context, waits for
  * it to settle, collects what went wrong in the page, and takes the screenshot.
  *
  * <p>
@@ -86,6 +88,11 @@ public final class AppScreenshotService {
 	 */
 	public static AppScreenshotCapture capture(Browser browser, Request request, Deadline deadline)
 			throws AppScreenshotException {
+		return capture(browser, request, deadline, null);
+	}
+
+	static AppScreenshotCapture capture(Browser browser, Request request, Deadline deadline, Path preview)
+			throws AppScreenshotException {
 		long started = System.currentTimeMillis();
 		AppScreenshotCapture result = new AppScreenshotCapture();
 		result.viewportLabel = request.viewportLabel();
@@ -101,7 +108,7 @@ public final class AppScreenshotService {
 					.setAcceptDownloads(false).setServiceWorkers(ServiceWorkerPolicy.BLOCK)
 					.setIgnoreHTTPSErrors(request.ignoreHttpsErrors()).setLocale("en-US"));
 			context.setDefaultTimeout(deadline.limit(request.navTimeoutMs()));
-			installGuard(context, request, diagnostics);
+			installGuard(context, request, diagnostics, preview);
 			if (request.authMode() == AppScreenshotSettings.AuthMode.SESSION && request.sessionId() != null
 					&& !request.sessionId().isBlank()) {
 				context.addCookies(List.of(new Cookie(request.cookieName(), request.sessionId())
@@ -146,12 +153,15 @@ public final class AppScreenshotService {
 		return result;
 	}
 
-	private static void installGuard(BrowserContext context, Request request, Diagnostics diagnostics) {
+	private static void installGuard(BrowserContext context, Request request, Diagnostics diagnostics, Path preview) {
+		URI portal = URI.create(AppScreenshotUrls.portalUrl(request.baseUrl(), request.projectId(), null));
 		context.route("**/*", route -> {
 			String url = route.request().url();
 			AppScreenshotRouteGuard.Verdict verdict = request.guard().decide(url);
 			if (verdict == AppScreenshotRouteGuard.Verdict.ALLOW) {
-				route.resume();
+				if (preview == null || !AppScreenshotPreview.serve(route, portal, preview)) {
+					route.resume();
+				}
 				return;
 			}
 			diagnostics.blocked(url, verdict);
@@ -211,7 +221,7 @@ public final class AppScreenshotService {
 		}
 		if (status == 404) {
 			throw new AppScreenshotException(Code.NOT_PUBLISHED,
-					"The server has no published app at that address. Run BuildAndPublishApp first.");
+					"The requested route does not exist in the app. Check the route and preview files.");
 		}
 	}
 
