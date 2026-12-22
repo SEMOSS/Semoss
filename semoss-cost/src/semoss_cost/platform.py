@@ -100,6 +100,7 @@ from semoss_cost.embedding import (
     frame_ancestors,
 )
 from semoss_cost.ledger import ImportConflict, MissingEntity
+from semoss_cost.line_page import LinesRequest, page_lines
 from semoss_cost.malloc_tuning import arenas_from_env, checked_arenas, tune_malloc
 from semoss_cost.model_comparison import ModelComparison, compare_models
 from semoss_cost.models import Identifier, Model, Text
@@ -1696,6 +1697,8 @@ def create_platform_app(
             "lines": len(collection.lines),
             "priced_lines": priced,
             "unpriced_lines": len(collection.lines) - priced,
+            "complete": collection.complete,
+            "not_reached": collection.not_reached,
             "notes": cap_notes(collection.notes),
         }
 
@@ -1830,11 +1833,12 @@ def create_platform_app(
 
     @app.post("/platform/snowflake/estimates")
     def snowflake_estimates(
-        window: SyncWindow, access: Annotated[Access, Depends(administrator)]
+        window: LinesRequest, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, object]:
         snowflake_required()
         lines = ledger.snowflake_lines(window)
         return {
+            **page_lines(lines, window.offset),
             "totals": {
                 name: {
                     "credits": str(credits),
@@ -1843,8 +1847,6 @@ def create_platform_app(
                 }
                 for name, (credits, usd, hours) in totals_by_warehouse(lines).items()
             },
-            "total_lines": len(lines),
-            "lines": [line.model_dump(mode="json") for line in lines[:500]],
             "days_with_usage": len({line.day for line in lines}),
             "days_in_window": len(days_in(window)),
             "notes": [
@@ -1902,17 +1904,16 @@ def create_platform_app(
 
     @app.post("/platform/databricks/estimates")
     def databricks_estimates(
-        window: SyncWindow, access: Annotated[Access, Depends(administrator)]
+        window: LinesRequest, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, object]:
         databricks_required()
         lines = ledger.databricks_lines(window)
         return {
+            **page_lines(lines, window.offset),
             "totals": {
                 product: {"known_usd": str(amount), "dbus": str(dbus), "unpriced_lines": unpriced}
                 for product, (amount, dbus, unpriced) in totals_by_product(lines).items()
             },
-            "total_lines": len(lines),
-            "lines": [line.model_dump(mode="json") for line in lines[:500]],
             "days_with_usage": len({line.day for line in lines}),
             "days_in_window": len(days_in(window)),
             "notes": [
@@ -1925,18 +1926,17 @@ def create_platform_app(
 
     @app.post("/platform/aws/estimates")
     def aws_estimates(
-        window: SyncWindow, access: Annotated[Access, Depends(administrator)]
+        window: LinesRequest, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, object]:
         if not aws_config.enabled:
             raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
         lines = ledger.aws_lines(window)
         return {
+            **page_lines(lines, window.offset),
             "totals": {
                 service: {"known_usd": str(amount), "unpriced_lines": unpriced}
                 for service, (amount, unpriced) in totals_by_service(lines).items()
             },
-            "total_lines": len(lines),
-            "lines": [line.model_dump(mode="json") for line in lines[:500]],
             "days_with_estimates": len({line.day for line in lines}),
             "days_in_window": len(days_in(window)),
             "notes": [

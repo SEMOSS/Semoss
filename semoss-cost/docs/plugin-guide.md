@@ -167,6 +167,7 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_AWS_PRICE_FILE` | Optional | Price catalog built by `python -m semoss_cost.aws_prices`, loaded at start-up. |
 | `SEMOSS_COST_AWS_PRICE_API` | Default `false` | Also refresh prices from the AWS Price List API at each sync. |
 | `SEMOSS_COST_AWS_TAG` | Optional `Key=Value` | Count only resources with this tag. |
+| `SEMOSS_COST_AWS_SYNC_SECONDS` | Default `300`, 10 to 3600 | How long a sync may keep starting new services. After that it stops, reads nothing more, and says what it left out (see *A sync that runs long*). |
 | `SEMOSS_COST_AWS_BEDROCK_MODELS` | Optional `id=Name;id=Name` | Map Bedrock model IDs to price-list model names. When a model has no price, the note suggests the price-list name with the same version (for example `gpt-6.3-astra` and "OpenAI GPT-6.3 Astra"); when no name has that version it lists the other versions without a ready-made setting, because they can be priced differently. Check it is the same model before using one. |
 | `SEMOSS_COST_AWS_BEDROCK_ENGINES` | Optional `engine-id=bedrock-model-id;...` | Pair a SEMOSS model engine with a Bedrock model when their names do not match, for the Bedrock check. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_GROUP` | Optional CloudWatch log group name | The log group that receives Bedrock model-invocation logging. Turns on the call-by-call check. |
@@ -336,6 +337,19 @@ to the plugin host. Re-running with `--merge aws-prices.json` refreshes only the
 regions you pass. If the host can reach the AWS Price List API with its own credentials, set
 `SEMOSS_COST_AWS_PRICE_API=true` to refresh prices at each sync; any failure keeps the stored
 catalog and is reported.
+
+**A sync that runs long.** Every AWS call uses short limits (5 seconds to connect, 30 to read,
+three attempts), so an endpoint the host cannot reach fails in seconds instead of holding the
+sync for minutes. A sync also has a total budget, `SEMOSS_COST_AWS_SYNC_SECONDS`. Once it is
+spent, the sync starts no further service and returns `complete: false` with `not_reached`
+naming each service it never read. Lines already stored for those services are kept, not
+deleted, and may be out of date. A service already running when the budget ends is allowed to
+finish. Sync a shorter window, or raise the budget, to cover what was left.
+
+**Long lists of lines.** The estimate, Databricks and Snowflake lists return up to 500 lines
+at a time. Each reply carries `total_lines`, `returned_lines`, `offset`, `truncated` and
+`next_offset`, plus a `page_note` that says which lines it shows. Send `offset` with the dates
+to read the next lines (the page has a button for it). The totals always count every line.
 
 **3. Turn it on:**
 

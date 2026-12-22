@@ -132,7 +132,8 @@
       <ul id="aws-paths" class="notes"></ul>
       <div class="toolbar"><button type="button" id="aws-sync">Sync AWS usage for the selected dates</button></div>
       <div class="report-table"><table id="aws-totals"><caption>Estimate by service</caption></table></div>
-      <div class="report-table"><table id="aws-lines"><caption>Estimate lines (first 500 for the dates)</caption></table></div>
+      <div class="report-table"><table id="aws-lines"><caption>Estimate lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="aws-more" hidden>Show the next lines</button></div>
       <ul id="aws-notes" class="notes"></ul>
       <h3>Bedrock check against SEMOSS</h3>
       <p class="note">Compares the model cost and tokens SEMOSS recorded with the Bedrock tokens CloudWatch counted
@@ -172,7 +173,8 @@
       <p id="databricks-status" class="note"></p>
       <div class="toolbar"><button type="button" id="databricks-sync">Sync Databricks usage for the selected dates</button></div>
       <div class="report-table"><table id="databricks-totals"><caption>Estimate by product</caption></table></div>
-      <div class="report-table"><table id="databricks-lines"><caption>Usage lines (first 500 for the dates)</caption></table></div>
+      <div class="report-table"><table id="databricks-lines"><caption>Usage lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="databricks-more" hidden>Show the next lines</button></div>
       <ul id="databricks-notes" class="notes"></ul>
       <h3>Match SEMOSS queries with Databricks</h3>
       <p class="note">When SEMOSS tags each Databricks statement with its query id, every SEMOSS database query can be
@@ -196,7 +198,8 @@
       <p id="snowflake-status" class="note"></p>
       <div class="toolbar"><button type="button" id="snowflake-sync">Sync Snowflake usage for the selected dates</button></div>
       <div class="report-table"><table id="snowflake-totals"><caption>Credits by warehouse</caption></table></div>
-      <div class="report-table"><table id="snowflake-lines"><caption>Usage lines (first 500 for the dates)</caption></table></div>
+      <div class="report-table"><table id="snowflake-lines"><caption>Usage lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="snowflake-more" hidden>Show the next lines</button></div>
       <ul id="snowflake-notes" class="notes"></ul>
       <h3>Match SEMOSS queries with Snowflake</h3>
       <p class="note">When SEMOSS tags each Snowflake statement with its query id, every SEMOSS database query can be

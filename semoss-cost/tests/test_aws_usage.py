@@ -7,11 +7,15 @@ from aws_fakes import REGION, FakeClient, FakeSession, hourly, utc
 
 from semoss_cost.aws_prices import IndexedCatalog, PriceCatalog
 from semoss_cost.aws_usage import (
+    CONNECT_SECONDS,
+    MAX_ATTEMPTS,
     NOTE_LIMIT,
+    READ_SECONDS,
     AwsCollection,
     AwsCollector,
     AwsDayLine,
     AwsSettings,
+    _BoundedSession,
     cap_notes,
     estimate_pools,
     scrub_arns,
@@ -592,3 +596,109 @@ def test_a_line_or_note_carrying_an_arn_is_cleaned_when_built_or_read_back() -> 
         assert "123456789012" not in line.model_dump_json()
     notes = AwsCollection(notes=[f"skipped {arn}"]).notes
     assert notes == ["skipped prod/web"]
+
+
+def test_the_sync_budget_is_a_setting_with_bounds() -> None:
+    on = {"SEMOSS_COST_AWS_ENABLED": "true", "SEMOSS_COST_AWS_REGIONS": REGION}
+    assert AwsSettings.from_env(on).sync_seconds == 300
+    assert AwsSettings.from_env({**on, "SEMOSS_COST_AWS_SYNC_SECONDS": "90"}).sync_seconds == 90
+    for bad in ("9", "3601", "soon", "", "-5", "1.5"):
+        with pytest.raises(ValueError, match="SEMOSS_COST_AWS_SYNC_SECONDS"):
+            AwsSettings.from_env({**on, "SEMOSS_COST_AWS_SYNC_SECONDS": bad})
+
+
+def test_every_boto_client_is_made_with_short_time_limits() -> None:
+    seen: list[tuple[str, str | None, object]] = []
+
+    class Inner:
+        def client(
+            self, service: str, region_name: str | None = None, config: object = None
+        ) -> str:
+            seen.append((service, region_name, config))
+            return "client"
+
+    config = object()
+    assert _BoundedSession(Inner(), config).client("ec2", region_name=REGION) == "client"
+    assert seen == [("ec2", REGION, config)]
+    assert CONNECT_SECONDS <= 10 and READ_SECONDS <= 60 and MAX_ATTEMPTS <= 3
+
+
+class StepClock:
+    """A clock that moves ``step`` seconds each time it is read."""
+
+    def __init__(self, step: float) -> None:
+        self.step, self.value = step, -step
+
+    def __call__(self) -> float:
+        self.value += self.step
+        return self.value
+
+
+def test_a_sync_that_runs_out_of_time_stops_starting_services_and_says_what_it_left() -> None:
+    session = FakeSession(
+        ec2=FakeClient(describe_instances=[], describe_volumes=[]),
+        cloudwatch=cloudwatch(),
+    )
+    # reads: 0 s at the start, 6 s before EC2 and EBS (runs), 12 s before RDS (over the budget)
+    settings = AwsSettings(enabled=True, regions=[REGION], sync_seconds=10)
+    result = AwsCollector(settings, None, session, clock=StepClock(6)).collect(WINDOW)
+    assert result.complete is False
+    assert result.not_reached == [
+        f"{name} in {REGION}" for name in ("RDS", "S3", "Fargate", "Bedrock")
+    ]
+    assert result.kept_services == ["bedrock", "fargate", "rds", "s3"]
+    assert result.notes[0].startswith("The sync stopped after 10 seconds")
+    assert all(name in result.notes[0] for name in result.not_reached)
+    assert not any("EC2 and EBS" in name for name in result.not_reached)
+
+
+def test_a_sync_within_its_budget_is_complete() -> None:
+    session = FakeSession(ec2=FakeClient(describe_instances=[], describe_volumes=[]))
+    result = AwsCollector(
+        AwsSettings(enabled=True, regions=[REGION]), None, session, clock=lambda: 0.0
+    ).collect(WINDOW)
+    assert (result.complete, result.not_reached, result.kept_services) == (True, [], [])
+
+
+def line(day: str, service: str, resource: str, usd: str) -> AwsDayLine:
+    return AwsDayLine(
+        day=date.fromisoformat(day),
+        service=service,  # type: ignore[arg-type]
+        component="c",
+        resource_id=resource,
+        region=REGION,
+        quantity=Decimal(1),
+        unit="u",
+        amount_usd=Decimal(usd),
+        formula="f",
+    )
+
+
+def test_a_partial_sync_keeps_the_earlier_lines_of_what_it_never_read(tmp_path: Any) -> None:
+    from semoss_cost.operations_ledger import OperationsLedger
+
+    ledger = OperationsLedger(tmp_path / "ledger.db")
+    ledger.initialize()
+    window = SyncWindow(start=date(2026, 12, 1), end=date(2026, 12, 2))
+    ledger.save_aws_lines(
+        window,
+        AwsCollection(
+            lines=[line("2026-12-01", "ec2", "old", "1"), line("2026-12-01", "s3", "bucket", "2")]
+        ),
+    )
+    ledger.save_aws_lines(
+        window,
+        AwsCollection(
+            lines=[line("2026-12-01", "ec2", "new", "3")],
+            complete=False,
+            not_reached=[f"S3 in {REGION}"],
+            kept_services=["s3"],
+        ),
+    )
+    stored = {(item.service, item.resource_id) for item in ledger.aws_lines(window)}
+    assert stored == {("ec2", "new"), ("s3", "bucket")}  # ec2 replaced, s3 kept
+    assert ledger.aws_status()["last_result"]["complete"] is False  # type: ignore[index]
+    ledger.save_aws_lines(window, AwsCollection(lines=[line("2026-12-01", "ec2", "n2", "4")]))
+    assert {(item.service, item.resource_id) for item in ledger.aws_lines(window)} == {
+        ("ec2", "n2")
+    }  # a complete sync replaces everything, as before

@@ -44,5 +44,5 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["boto3", "ijson"]
+module = ["boto3", "botocore.*", "ijson"]
 ignore_missing_imports = true

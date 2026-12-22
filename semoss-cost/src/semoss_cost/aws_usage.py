@@ -9,6 +9,7 @@ invoice. Every amount is a list-price usage estimate; a missing price is unavail
 import calendar
 import os
 import re
+import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import UTC, date, datetime, timedelta
@@ -57,6 +58,8 @@ class AwsSettings(Model):
     bedrock_log_region: Annotated[str, Field(pattern=r"^[a-z0-9-]{5,30}$")] | None = None
     # Count only calls whose caller identity contains this text (normally the role SEMOSS runs as).
     bedrock_caller: Annotated[str, Field(pattern=r"^[A-Za-z0-9_+=,.@:/-]{1,256}$")] | None = None
+    # A sync stops starting new services once it has run this long, and says what it left out.
+    sync_seconds: Annotated[int, Field(ge=10, le=3600)] = 300
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AwsSettings":
@@ -101,8 +104,12 @@ class AwsSettings(Model):
         price_flag = values.get("SEMOSS_COST_AWS_PRICE_API", "false")
         if price_flag not in ("true", "false"):
             raise ValueError("SEMOSS_COST_AWS_PRICE_API must be true or false")
+        seconds = values.get("SEMOSS_COST_AWS_SYNC_SECONDS", "300")
+        if not seconds.isdecimal() or not 10 <= int(seconds) <= 3600:
+            raise ValueError("SEMOSS_COST_AWS_SYNC_SECONDS must be a whole number from 10 to 3600")
         return cls(
             enabled=True,
+            sync_seconds=int(seconds),
             regions=regions,
             tag=tag,
             price_file=Path(values["SEMOSS_COST_AWS_PRICE_FILE"])
@@ -166,6 +173,11 @@ class AwsDayLine(Model):
 class AwsCollection(Model):
     lines: list[AwsDayLine] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    # False when the time budget ran out; ``not_reached`` then names what was never read.
+    complete: bool = True
+    not_reached: list[str] = Field(default_factory=list)
+    # (region, service) pairs whose earlier stored lines a partial sync must keep
+    kept_services: list[str] = Field(default_factory=list)
 
     @field_validator("notes", mode="before")
     @classmethod
@@ -187,12 +199,36 @@ class Session(Protocol):
     def client(self, service: str, region_name: str | None = None) -> Any: ...
 
 
+# Every call gives up quickly: an endpoint that cannot be reached would otherwise hold a sync
+# for minutes (60 s to connect, five attempts) before it said so.
+CONNECT_SECONDS = 5
+READ_SECONDS = 30
+MAX_ATTEMPTS = 3
+
+
+class _BoundedSession:
+    """boto3's session, with every client created under short time limits."""
+
+    def __init__(self, session: Any, config: Any) -> None:
+        self._session = session
+        self._config = config
+
+    def client(self, service: str, region_name: str | None = None) -> Any:
+        return self._session.client(service, region_name=region_name, config=self._config)
+
+
 def default_session() -> Session:
     try:
         import boto3
+        from botocore.config import Config
     except ImportError as exc:  # pragma: no cover - depends on the optional extra
         raise RuntimeError("Install the aws extra: uv sync --extra aws") from exc
-    return boto3.Session()  # type: ignore[no-any-return]
+    config = Config(
+        connect_timeout=CONNECT_SECONDS,
+        read_timeout=READ_SECONDS,
+        retries={"max_attempts": MAX_ATTEMPTS, "mode": "standard"},
+    )
+    return _BoundedSession(boto3.Session(), config)
 
 
 def days_in(window: SyncWindow) -> list[date]:
@@ -230,11 +266,13 @@ class AwsCollector:
         session: Session | None = None,
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.settings = settings
         self.catalog = catalog
         self.session = session
         self.now = now
+        self.clock = clock
 
     # ------------------------------------------------------------------ plumbing
 
@@ -332,15 +370,22 @@ class AwsCollector:
 
     def collect(self, window: SyncWindow) -> AwsCollection:
         result = AwsCollection()
-        steps: list[tuple[str, Callable[[str, SyncWindow], list[AwsDayLine]]]] = [
-            ("EC2 and EBS", self._ec2_and_ebs),
-            ("RDS", self._rds),
-            ("S3", self._s3),
-            ("Fargate", self._fargate),
-            ("Bedrock", self._bedrock),
+        steps: list[tuple[str, tuple[AwsService, ...], Callable[..., list[AwsDayLine]]]] = [
+            ("EC2 and EBS", ("ec2", "ebs"), self._ec2_and_ebs),
+            ("RDS", ("rds",), self._rds),
+            ("S3", ("s3",), self._s3),
+            ("Fargate", ("fargate",), self._fargate),
+            ("Bedrock", ("bedrock",), self._bedrock),
         ]
+        started = self.clock()
+        budget = self.settings.sync_seconds
         for region in self.settings.regions:
-            for label, step in steps:
+            for label, services, step in steps:
+                if self.clock() - started >= budget:
+                    result.complete = False
+                    result.not_reached.append(f"{label} in {region}")
+                    result.kept_services.extend(services)
+                    continue
                 try:
                     result.lines.extend(step(region, window))
                 except Exception as exc:  # one service's failure must not hide the others
@@ -351,6 +396,15 @@ class AwsCollector:
         for line in result.lines:
             if line.note and line.note not in result.notes:
                 result.notes.append(line.note)
+        if not result.complete:
+            result.kept_services = sorted(set(result.kept_services))
+            result.notes.insert(
+                0,
+                f"The sync stopped after {budget} seconds, so this was not read: "
+                f"{', '.join(result.not_reached)}. What was stored earlier for those services is "
+                "kept and may be out of date. Sync a shorter window, or raise "
+                "SEMOSS_COST_AWS_SYNC_SECONDS.",
+            )
         summary = unpriced_models_note(result.lines)
         if summary:
             result.notes.insert(0, summary)
