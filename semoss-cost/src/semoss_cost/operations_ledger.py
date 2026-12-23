@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from semoss_cost.allocation import AllocationResult, ExtraPool
 from semoss_cost.aws_prices import PriceCatalog
 from semoss_cost.aws_usage import AwsCollection, AwsDayLine, cap_notes
+from semoss_cost.bigquery_usage import BigQueryCollection, BigQueryDayLine
 from semoss_cost.budgets import BudgetAlert
 from semoss_cost.costing import (
     ControlSettings,
@@ -98,6 +99,14 @@ class OperationsLedger(Ledger):
                     PRIMARY KEY (day, warehouse)
                 );
                 CREATE TABLE IF NOT EXISTS snowflake_syncs (
+                    id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
+                    result TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS bigquery_lines (
+                    day TEXT NOT NULL, project TEXT NOT NULL, location TEXT NOT NULL,
+                    payload TEXT NOT NULL, PRIMARY KEY (day, project, location)
+                );
+                CREATE TABLE IF NOT EXISTS bigquery_syncs (
                     id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
                     result TEXT NOT NULL
                 );
@@ -326,6 +335,56 @@ class OperationsLedger(Ledger):
             ).fetchone()
             span = db.execute(
                 "SELECT MIN(day) AS first, MAX(day) AS last FROM snowflake_lines"
+            ).fetchone()
+        return {
+            "last_sync_at": last["completed_at"] if last else None,
+            "last_window": json.loads(last["window"]) if last else None,
+            "last_result": json.loads(last["result"]) if last else None,
+            "days_covered": [span["first"], span["last"]] if span and span["first"] else None,
+        }
+
+    def save_bigquery_lines(self, window: SyncWindow, collection: BigQueryCollection) -> str:
+        """Replace the stored lines for the window's days with a fresh read."""
+        sync_id = stable_id(window.model_dump_json(), datetime.now(UTC).isoformat(), uuid4().hex)
+        with self._db() as db:
+            db.execute(
+                "DELETE FROM bigquery_lines WHERE day >= ? AND day < ?",
+                (window.start.isoformat(), window.end.isoformat()),
+            )
+            db.executemany(
+                "INSERT OR REPLACE INTO bigquery_lines VALUES (?,?,?,?)",
+                [(*line.key, line.model_dump_json()) for line in collection.lines],
+            )
+            db.execute(
+                "INSERT INTO bigquery_syncs VALUES (?,?,?,?)",
+                (
+                    sync_id,
+                    datetime.now(UTC).isoformat(),
+                    window.model_dump_json(),
+                    json.dumps(
+                        {"lines": len(collection.lines), "notes": cap_notes(collection.notes)}
+                    ),
+                ),
+            )
+        return sync_id
+
+    def bigquery_lines(self, window: SyncWindow) -> list[BigQueryDayLine]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT payload FROM bigquery_lines WHERE day >= ? AND day < ? "
+                "ORDER BY day, project, location",
+                (window.start.isoformat(), window.end.isoformat()),
+            ).fetchall()
+        return [BigQueryDayLine.model_validate_json(row["payload"]) for row in rows]
+
+    def bigquery_status(self) -> dict[str, object]:
+        with self._db() as db:
+            last = db.execute(
+                "SELECT completed_at, window, result FROM bigquery_syncs "
+                "ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+            span = db.execute(
+                "SELECT MIN(day) AS first, MAX(day) AS last FROM bigquery_lines"
             ).fetchone()
         return {
             "last_sync_at": last["completed_at"] if last else None,

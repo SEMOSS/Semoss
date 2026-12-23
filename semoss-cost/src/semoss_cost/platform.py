@@ -68,6 +68,14 @@ from semoss_cost.bedrock_calls import (
     compare_calls,
 )
 from semoss_cost.bedrock_reconcile import reconcile
+from semoss_cost.bigquery_usage import (
+    BigQueryCollector,
+    BigQueryError,
+    BigQuerySettings,
+    QueryClient,
+    totals_by_project,
+)
+from semoss_cost.bigquery_usage import compare_queries as compare_bigquery_queries
 from semoss_cost.budgets import BudgetAlert, Driver, evaluate_budgets
 from semoss_cost.costing import (
     Budget,
@@ -138,6 +146,7 @@ from semoss_cost.series_forecast import (
     SeriesResult,
     add_events,
     aws_day_series,
+    bigquery_day_series,
     databricks_day_series,
     fill_covered_days,
     forecast_series,
@@ -280,6 +289,9 @@ def create_platform_app(
     databricks_transport: httpx.BaseTransport | None = None,
     snowflake: SnowflakeSettings | None = None,
     snowflake_transport: httpx.BaseTransport | None = None,
+    bigquery: BigQuerySettings | None = None,
+    bigquery_transport: httpx.BaseTransport | None = None,
+    bigquery_adc: Callable[[], str] | None = None,
     alert_settings: AlertSettings | None = None,
     alert_transport: httpx.BaseTransport | None = None,
     alert_smtp: SmtpConnect = connect_smtp,
@@ -324,6 +336,7 @@ def create_platform_app(
     aws_config = AwsSettings.from_env() if aws is None else aws
     databricks_config = DatabricksSettings.from_env() if databricks is None else databricks
     snowflake_config = SnowflakeSettings.from_env() if snowflake is None else snowflake
+    bigquery_config = BigQuerySettings.from_env() if bigquery is None else bigquery
     notifier = AlertNotifier(
         AlertSettings.from_env() if alert_settings is None else alert_settings,
         transport=alert_transport,
@@ -1546,6 +1559,25 @@ def create_platform_app(
                     f"{sf_holes} Snowflake warehouse-days have no dollar figure (no price per "
                     "credit is set) and are left out of their series, not counted as zero."
                 )
+        if bigquery_config.enabled:
+            by_project, bq_holes = bigquery_day_series(
+                [line for piece in pieces for line in ledger.bigquery_lines(piece)]
+            )
+            for project_name, daily in sorted(by_project.items()):
+                results.append(
+                    SeriesResult(
+                        id=f"bigquery:{project_name}",
+                        label=f"BigQuery {project_name}",
+                        basis="bigquery_usage_estimate",
+                        basis_text=BASIS_TEXT["bigquery_usage_estimate"],
+                        forecast=forecast_series(daily, body.horizon_days),
+                    )
+                )
+            if bq_holes:
+                notes.append(
+                    f"{bq_holes} BigQuery project-days have no dollar figure (no price per TiB "
+                    "is set) and are left out of their series, not counted as zero."
+                )
         if not results:
             notes.append("No synced usage yet, so there is nothing to forecast.")
         notes.append(
@@ -1896,6 +1928,128 @@ def create_platform_app(
             window=body.window,
             engine_ids=set(snowflake_config.engine_ids),
             credit_usd=snowflake_config.credit_usd,
+            tolerance_seconds=body.tolerance_seconds,
+            notes=fetch_notes,
+        )
+        if not events:
+            result.notes.append(
+                "No SEMOSS database queries are synced for these dates. Sync database queries "
+                "first to compare."
+            )
+        return result.model_dump(mode="json")
+
+    def bigquery_required() -> None:
+        if not bigquery_config.enabled:
+            raise HTTPException(status_code=404, detail="BigQuery usage is not enabled")
+
+    def bigquery_client() -> QueryClient:
+        try:
+            if bigquery_adc is None:
+                return QueryClient(bigquery_config, bigquery_transport)
+            return QueryClient(bigquery_config, bigquery_transport, adc=bigquery_adc)
+        except BigQueryError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+
+    @app.get("/platform/bigquery/status")
+    def bigquery_status(
+        access: Annotated[Access, Depends(administrator)],
+    ) -> dict[str, object]:
+        if not bigquery_config.enabled:
+            return {"enabled": False}
+        return {
+            "enabled": True,
+            "projects": bigquery_config.projects,
+            "locations": bigquery_config.locations,
+            "price_set": bigquery_config.tib_usd is not None,
+            **ledger.bigquery_status(),
+            "basis": (
+                "BigQuery on-demand bytes billed, from the project's job history, in dollars at "
+                "the price per TiB you set; not an invoice."
+            ),
+        }
+
+    @app.post("/platform/bigquery/sync")
+    def bigquery_sync(
+        body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        bigquery_required()
+        validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
+        client = bigquery_client()
+        try:
+            collection = BigQueryCollector(bigquery_config, client).collect(body.window)
+        except BigQueryError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+        finally:
+            client.close()
+        ledger.save_bigquery_lines(body.window, collection)
+        priced = sum(line.amount_usd is not None for line in collection.lines)
+        return {
+            "lines": len(collection.lines),
+            "priced_lines": priced,
+            "unpriced_lines": len(collection.lines) - priced,
+            "notes": cap_notes(collection.notes),
+        }
+
+    @app.post("/platform/bigquery/estimates")
+    def bigquery_estimates(
+        window: LinesRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        bigquery_required()
+        lines = ledger.bigquery_lines(window)
+        return {
+            **page_lines(lines, window.offset),
+            "totals": {
+                name: {
+                    "bytes_billed": billed,
+                    "known_usd": None if usd is None else str(usd),
+                    "jobs": jobs,
+                }
+                for name, (billed, usd, jobs) in totals_by_project(lines).items()
+            },
+            "days_with_usage": len({line.day for line in lines}),
+            "days_in_window": len(days_in(window)),
+            "notes": [
+                "Bytes are what BigQuery billed for on-demand queries. Dollars are those bytes "
+                "times the price per TiB you set, before the monthly free TiB: not an invoice.",
+                "Reservations (billed by slots), storage, streaming and other services are not "
+                "included.",
+                *(
+                    []
+                    if bigquery_config.tib_usd is not None
+                    else ["No price per TiB is set, so dollars are unavailable, not zero."]
+                ),
+            ],
+        }
+
+    @app.post("/platform/bigquery/queries")
+    def bigquery_queries(
+        body: QueryCompareRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        """Match each SEMOSS database query to the BigQuery job labelled with its id."""
+        bigquery_required()
+        before = SyncWindow(start=body.window.start - timedelta(days=1), end=body.window.start)
+        after = SyncWindow(start=body.window.end, end=body.window.end + timedelta(days=1))
+        events: list[CostEvent] = []
+        for piece in (before, body.window, after):
+            with heavy_read(events_bytes(piece, EVENT_LIST_BYTES)):
+                events.extend(
+                    item.event
+                    for item in ledger.iter_cost_events(SOURCE, piece)
+                    if item.event.kind == "database"
+                )
+        client = bigquery_client()
+        try:
+            jobs, fetch_notes = BigQueryCollector(bigquery_config, client).jobs(body.window)
+        except BigQueryError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+        finally:
+            client.close()
+        result = compare_bigquery_queries(
+            events,
+            jobs,
+            window=body.window,
+            engine_ids=set(bigquery_config.engine_ids),
+            tib_usd=bigquery_config.tib_usd,
             tolerance_seconds=body.tolerance_seconds,
             notes=fetch_notes,
         )

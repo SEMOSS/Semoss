@@ -186,6 +186,13 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_SNOWFLAKE_CREDIT_USD` | Optional, a number above 0 | What one credit costs you. Without it only credits are shown and dollars are unavailable. |
 | `SEMOSS_COST_SNOWFLAKE_ENGINE_IDS` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at Snowflake, so a query that left no tagged statement is reported. |
 | `SEMOSS_COST_SNOWFLAKE_CA` | Optional | Trusted CA file for the Snowflake TLS connection. |
+| `SEMOSS_COST_BIGQUERY_ENABLED` | Default `false` | Turns on BigQuery query cost (see the BigQuery section). Needs no extra package, except `gcp` when `SEMOSS_COST_BIGQUERY_ADC` is used. |
+| `SEMOSS_COST_BIGQUERY_PROJECTS` | Required when enabled | Comma-separated Google Cloud project ids that SEMOSS queries run in. Lowercase letters, digits and hyphens. |
+| `SEMOSS_COST_BIGQUERY_LOCATIONS` | Optional, default `us` | Comma-separated dataset locations to read job history for, such as `us,eu,europe-west1`. Job history is kept per location. |
+| `SEMOSS_COST_BIGQUERY_TOKEN`, `SEMOSS_COST_BIGQUERY_TOKEN_FILE` or `SEMOSS_COST_BIGQUERY_ADC=true` | Exactly one required when enabled | An OAuth access token, a file holding one (read again on every sync, so a refreshed token works), or Application Default Credentials through `google-auth` (install the `gcp` extra). An access token lasts about an hour, so on a server prefer `ADC`. |
+| `SEMOSS_COST_BIGQUERY_TIB_USD` | Optional, a number above 0 | What one TiB of on-demand query costs you (Google's list price is per location). One price applies to every location. Without it only bytes are shown and dollars are unavailable. |
+| `SEMOSS_COST_BIGQUERY_ENGINE_IDS` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at BigQuery, so a query that left no labelled job is reported. |
+| `SEMOSS_COST_BIGQUERY_CA` | Optional | Trusted CA file for the BigQuery TLS connection. |
 | `SEMOSS_COST_DATABRICKS_ENGINE_IDS` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at Databricks. With them, a SEMOSS query that left no tagged Databricks statement is reported; without them only tagged statements are compared. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
 | `SEMOSS_COST_AWS_BEDROCK_CALLER` | Optional text, such as the role name | Count only invocation-log records whose caller identity contains this text. Set it to the role SEMOSS runs as, so other callers in a shared account are left out. |
@@ -351,7 +358,7 @@ naming each service it never read. Lines already stored for those services are k
 deleted, and may be out of date. A service already running when the budget ends is allowed to
 finish. Sync a shorter window, or raise the budget, to cover what was left.
 
-**Long lists of lines.** The estimate, Databricks and Snowflake lists return up to 500 lines
+**Long lists of lines.** The estimate, Databricks, Snowflake and BigQuery lists return up to 500 lines
 at a time. Each reply carries `total_lines`, `returned_lines`, `offset`, `truncated` and
 `next_offset`, plus a `page_note` that says which lines it shows. Send `offset` with the dates
 to read the next lines (the page has a button for it). The totals always count every line.
@@ -669,6 +676,48 @@ overestimate on workloads with many tiny queries. The leading comment surviving 
 text is confirmed for line comments in existing history; the SEMOSS side that adds the block
 comment is a separate SEMOSS change and has not been run against a live Athena engine.
 
+### BigQuery: billed bytes by day and by query
+
+BigQuery bills an on-demand query for the bytes it processed, rounded up to a megabyte with a 10 MB
+minimum per table. It writes that figure on every job as `total_bytes_billed`, so the add-on does not
+work the bytes out: it reads Google's own number from `INFORMATION_SCHEMA.JOBS_BY_PROJECT` (180 days
+of history) and prices it. It is off by default.
+
+**How.** Read-only queries run through the BigQuery REST API in each configured project and
+location, with a token you provide (sent only as a bearer header to `bigquery.googleapis.com`, never
+to a redirect, and kept out of every response, log line and error). User names and statement text are
+never selected. These reads are themselves billed queries, so each one is capped at 1 GiB billed
+(they read job metadata, a few megabytes at most) and carries the job label
+`semoss_cost=usage_read`, which tells them apart in the history.
+
+**What you get.** Per project, location and day: queries and bytes billed. Dollars are bytes in TiB
+times `SEMOSS_COST_BIGQUERY_TIB_USD`, because the price depends on location, edition and contract and
+is not available to an ordinary account. With no price set the dollar figure is unavailable, never
+guessed or zero. Each project becomes its own series in **Forecast from past usage**, kept apart from
+the other bases.
+
+**What it is not.** Not an invoice. The first TiB each month per billing account is free and
+discounts and commitments exist, so dollars are the list price before them. Queries that ran in a
+reservation are billed by the slots provisioned, not per query, so they are counted and left out of
+the dollars (the sync note gives their slot-hours). Script parents are skipped so their child queries
+are not counted twice. Storage, streaming inserts and other services are not included. One price is
+applied to every configured location, so read each location separately if their prices differ.
+
+**Matching SEMOSS queries.** BigQuery's JDBC `Labels` property is fixed for a whole connection, so it
+cannot carry a different id for each query. SEMOSS instead puts `/* semoss:<query id> */` in front of
+each `SELECT` or `WITH` statement (`BIGQUERY_QUERY_TAGS=true`, off by default, a separate SEMOSS
+change). The id is cut out of the stored statement inside BigQuery, so statement text never reaches
+the add-on. A matched query shows the bytes BigQuery billed for that one job and the dollars at your
+price; a cache hit is free, a reservation query shows no dollars, a job still running shows none yet.
+Statuses are `matched`, `differs`, `semoss_only`, `bigquery_only` and `duplicate_tag`, as for
+Snowflake (`POST /platform/bigquery/queries`).
+
+**Not verified against a live project.** The queries and columns follow Google's documented
+`INFORMATION_SCHEMA.JOBS` view and the add-on is tested against a stand-in for the REST API; it has
+not been run against a real project. Google's pages do not say that a leading comment is kept in the
+stored statement text, so check one labelled query in the job history, and one sync against a day in
+the Google Cloud billing report, before relying on it.
+
 ### Budget alerts, run-out dates and top drivers
 
 Each budget card shows where it is heading and what is driving it:
@@ -939,6 +988,15 @@ warehouse and read access to the `SNOWFLAKE.ACCOUNT_USAGE` views it uses (`WAREH
 `QUERY_HISTORY`, `QUERY_ATTRIBUTION_HISTORY`), for example through the `SNOWFLAKE` database roles
 Snowflake provides for usage and governance views (confirm which roles cover these three views in
 Snowflake's documentation for your account). It never needs write access to anything.
+
+### 6. BigQuery: a dedicated service account, only if BigQuery usage is on
+
+Use a service account that exists only for this, in each project listed in
+`SEMOSS_COST_BIGQUERY_PROJECTS`: `roles/bigquery.jobUser` (to run the usage query) and
+`roles/bigquery.resourceViewer` (`bigquery.jobs.listAll`, to read the project's job history). With
+`SEMOSS_COST_BIGQUERY_ADC=true` it is the account the add-on runs as (for example a workload identity
+on GKE or the service account of a Cloud Run service). It never needs access to any dataset or table,
+and never write access to anything.
 
 ## Add the native SEMOSS menu
 

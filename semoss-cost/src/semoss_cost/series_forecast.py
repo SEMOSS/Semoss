@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from pydantic import Field
 
 from semoss_cost.aws_usage import AwsDayLine
+from semoss_cost.bigquery_usage import BigQueryDayLine
 from semoss_cost.costing import CostedEvent, Kind
 from semoss_cost.databricks_usage import DatabricksDayLine
 from semoss_cost.days import local_day
@@ -315,6 +316,7 @@ SeriesBasis = Literal[
     "aws_usage_estimate",
     "databricks_usage_estimate",
     "snowflake_usage_estimate",
+    "bigquery_usage_estimate",
 ]
 BASIS_TEXT: dict[SeriesBasis, str] = {
     "semoss_recorded": "The cost SEMOSS itself recorded for each model call.",
@@ -323,6 +325,9 @@ BASIS_TEXT: dict[SeriesBasis, str] = {
     "databricks_usage_estimate": ("Databricks DBUs at list price; an estimate, not an invoice."),
     "snowflake_usage_estimate": (
         "Snowflake credits at the price per credit you set; an estimate, not an invoice."
+    ),
+    "bigquery_usage_estimate": (
+        "BigQuery billed bytes at the price per TiB you set; an estimate, not an invoice."
     ),
 }
 
@@ -410,3 +415,10 @@ def snowflake_day_series(
 ) -> tuple[dict[str, dict[date, Decimal]], int]:
     """Daily dollars per warehouse. Without a price per credit a day is unavailable, not zero."""
     return _day_sums((line.warehouse, line.day, line.amount_usd) for line in lines)
+
+
+def bigquery_day_series(
+    lines: Iterable[BigQueryDayLine],
+) -> tuple[dict[str, dict[date, Decimal]], int]:
+    """Daily dollars per project. Without a price per TiB a day is unavailable, not zero."""
+    return _day_sums((line.project, line.day, line.amount_usd) for line in lines)
