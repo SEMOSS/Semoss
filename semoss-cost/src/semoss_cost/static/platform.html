@@ -214,6 +214,32 @@
       <div class="report-table"><table id="snowflake-match-table"><caption>Queries that need a look first (up to 200)</caption></table></div>
       <ul id="snowflake-match-notes" class="notes"></ul>
     </section>
+    <section id="bigquery" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>BigQuery usage estimates</h2>
+      <p class="note">BigQuery bills on-demand queries by the bytes they process, and SEMOSS never sees that, so this
+        reads the bytes BigQuery itself billed from the project's job history (kept 180 days). Bytes are Google's own
+        figures. Dollars are those bytes times the price per TiB you set for the add-on, before the monthly free TiB
+        and any discount: with none set, only bytes are shown. Queries in a reservation are billed by capacity and are
+        counted but not priced. Storage and other services are excluded. It is an estimate, not an invoice, and is
+        kept apart from the SEMOSS, AWS, Databricks and Snowflake figures.</p>
+      <p id="bigquery-status" class="note"></p>
+      <div class="toolbar"><button type="button" id="bigquery-sync">Sync BigQuery usage for the selected dates</button></div>
+      <div class="report-table"><table id="bigquery-totals"><caption>Billed bytes by project</caption></table></div>
+      <div class="report-table"><table id="bigquery-lines"><caption>Usage lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="bigquery-more" hidden>Show the next lines</button></div>
+      <ul id="bigquery-notes" class="notes"></ul>
+      <h3>Match SEMOSS queries with BigQuery</h3>
+      <p class="note">When SEMOSS labels each BigQuery statement with its query id, every SEMOSS database query can be
+        matched to the job that ran it, and priced from the bytes BigQuery billed for that one job. The label is read
+        inside BigQuery, so the statement text is never copied here.</p>
+      <div class="toolbar">
+        <label>Flag start gaps above <input id="bigquery-tolerance" type="number" min="1" max="3600" value="120"> seconds</label>
+        <button type="button" id="bigquery-match">Match queries for the selected dates</button>
+      </div>
+      <p id="bigquery-match-summary" class="note"></p>
+      <div class="report-table"><table id="bigquery-match-table"><caption>Queries that need a look first (up to 200)</caption></table></div>
+      <ul id="bigquery-match-notes" class="notes"></ul>
+    </section>
     <section id="allocation" class="panel pricing-section" data-page="explorer">
       <h2>Allocate shared infrastructure</h2>
       <p class="note">A pool redistributes an existing infrastructure expense; it is not an extra charge.

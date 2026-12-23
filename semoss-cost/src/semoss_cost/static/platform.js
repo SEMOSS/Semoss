@@ -71,10 +71,10 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["bigquery-match-table", "bigquery-match-notes", "bigquery-totals", "bigquery-lines", "bigquery-notes", "snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
-  for (const name of ["aws", "databricks", "snowflake"]) byId(`${name}-more`).hidden = true;
+  for (const name of ["aws", "databricks", "snowflake", "bigquery"]) byId(`${name}-more`).hidden = true;
   byId("settings-json").value = "";
   byId("trace").textContent = "";
   byId("identity").textContent = "";
@@ -85,7 +85,7 @@ function clearPrivateWorkspace() {
 }
 
 // Every list of estimate lines is a page of the whole; a button reads the next page.
-const linePages = { aws: 0, databricks: 0, snowflake: 0 };
+const linePages = { aws: 0, databricks: 0, snowflake: 0, bigquery: 0 };
 function showPageNote(name, result) {
   byId(`${name}-more`).hidden = !result.truncated;
   linePages[name] = result.next_offset ?? 0;
@@ -322,6 +322,56 @@ byId("snowflake-match").addEventListener("click", () => act(async () => {
     Object.assign(document.createElement("li"), { textContent: note })));
 }));
 
+async function loadBigQuery(refresh = false, offset = 0) {
+  const info = await api("bigquery/status");
+  const panel = byId("bigquery");
+  if (!info.enabled) { panel.dataset.off = "true"; return; }
+  if (panel.dataset.off === "true") {
+    panel.dataset.off = "false";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }
+  byId("bigquery-status").textContent = `Projects: ${info.projects.join(", ")} (${info.locations.join(", ")}). ${
+    info.price_set ? "A price per TiB is set." : "No price per TiB is set, so dollars are unavailable."} ${
+    info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet."}`;
+  if (!refresh) return;
+  const result = await api("bigquery/estimates", "POST", { ...windowValue(), offset });
+  const gib = bytes => (Number(bytes) / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 3 });
+  table("bigquery-totals", ["Project", "GiB billed", "Known estimate USD", "Queries"],
+    Object.entries(result.totals).map(([name, item]) =>
+      [name, gib(item.bytes_billed), item.known_usd === null ? "Unavailable" : amount(item.known_usd), item.jobs]));
+  table("bigquery-lines", ["Day", "Project", "Location", "Queries", "GiB billed", "Estimate USD", "How it was calculated"],
+    result.lines.map(line => [line.day, line.project, line.location, line.jobs, gib(line.bytes_billed),
+      line.amount_usd === null ? "Unavailable" : amount(line.amount_usd), line.note ? `${line.formula}. ${line.note}` : line.formula]));
+  byId("bigquery-notes").replaceChildren(...[...showPageNote("bigquery", result), ...result.notes].map(note => Object.assign(document.createElement("li"), { textContent: note })));
+}
+byId("bigquery-sync").addEventListener("click", () => act(async () => {
+  const result = await api("bigquery/sync", "POST", {
+    window: windowValue(), include_open_day: byId("open-day").checked,
+  });
+  await loadBigQuery(true);
+  byId("status").textContent = `BigQuery: ${result.lines} usage lines, ${result.priced_lines} priced, ${
+    result.unpriced_lines} without a price.${result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
+}));
+
+byId("bigquery-match").addEventListener("click", () => act(async () => {
+  const result = await api("bigquery/queries", "POST", {
+    window: windowValue(), tolerance_seconds: Number(byId("bigquery-tolerance").value),
+  });
+  const labels = { matched: "matched", differs: "differs", semoss_only: "no BigQuery job",
+    bigquery_only: "no SEMOSS query", duplicate_tag: "label on several jobs" };
+  byId("bigquery-match-summary").textContent = Object.entries(result.summary)
+    .map(([status, count]) => `${count} ${labels[status]}`).join("; ") || "No queries to compare.";
+  table("bigquery-match-table",
+    ["Result", "SEMOSS query", "Database", "SEMOSS started", "BigQuery job", "Project", "Start gap (s)", "MB billed (Google's figure)", "USD at your price", "Detail"],
+    result.rows.map(item => [labels[item.status], item.semoss_query_id || "", item.database_id || "",
+      item.semoss_started_at ? when(item.semoss_started_at) : "", item.job_id || "", item.project || "",
+      item.start_gap_seconds === null ? "" : Number(item.start_gap_seconds).toFixed(1),
+      item.bytes_billed === null ? "Not available" : (Number(item.bytes_billed) / 1024 ** 2).toLocaleString(undefined, { maximumFractionDigits: 1 }),
+      item.amount_usd === null ? "Unavailable" : amount(item.amount_usd), item.detail]));
+  byId("bigquery-match-notes").replaceChildren(...result.notes.map(note =>
+    Object.assign(document.createElement("li"), { textContent: note })));
+}));
+
 async function loadStatus() {
   const source = await api("status");
   byId("connection").textContent = `SEMOSS connection: ${source.connection}. ${
@@ -515,6 +565,7 @@ async function enter(session) {
   await loadAws(true).catch(() => { byId("aws").dataset.off = "true"; });
   await loadDatabricks(true).catch(() => { byId("databricks").dataset.off = "true"; });
   await loadSnowflake(true).catch(() => { byId("snowflake").dataset.off = "true"; });
+  await loadBigQuery(true).catch(() => { byId("bigquery").dataset.off = "true"; });
   if (session.is_admin) await loadControls();
   await loadApplications();
   await loadUsers();
@@ -594,6 +645,7 @@ for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener(
   if (byId("aws").dataset.off === "false") await loadAws(true);
   if (byId("databricks").dataset.off === "false") await loadDatabricks(true);
   if (byId("snowflake").dataset.off === "false") await loadSnowflake(true);
+  if (byId("bigquery").dataset.off === "false") await loadBigQuery(true);
   const read = result.log_rows === undefined ? "" : ` (${result.log_rows} log rows read)`;
   const dst = result.dst_adjusted
     ? ` ${result.dst_adjusted} log row${result.dst_adjusted === 1 ? "" : "s"} (a call has an input and a response row) fell in a daylight-saving change and ${
@@ -758,5 +810,5 @@ act(async () => {
   await enter(await api("session"));
 });
 
-for (const [name, load] of [["aws", loadAws], ["databricks", loadDatabricks], ["snowflake", loadSnowflake]])
+for (const [name, load] of [["aws", loadAws], ["databricks", loadDatabricks], ["snowflake", loadSnowflake], ["bigquery", loadBigQuery]])
   byId(`${name}-more`).addEventListener("click", () => act(() => load(true, linePages[name])));
