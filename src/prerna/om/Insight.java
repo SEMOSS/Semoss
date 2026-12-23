@@ -131,7 +131,7 @@ public class Insight implements Serializable {
 	private transient TaskStore taskStore;
 
 	// temporary single-column frames used by the filter-model feature
-	private transient Map<String, ITableDataFrame> cachedFitlerModelFrame = new HashMap<>();
+	private transient Map<String, ITableDataFrame> cachedFilterModelFrame = new HashMap<>();
 
 	// UI layout: sheets are tab-level containers; panels live inside sheets
 	private transient Map<String, InsightSheet> insightSheets = new LinkedHashMap<String, InsightSheet>();
@@ -1168,8 +1168,8 @@ public class Insight implements Serializable {
 	 * @param uniqueKey the cache key
 	 * @param tempFrame the frame to cache
 	 */
-	public void addCachedFitlerModelFrame(String uniqueKey, ITableDataFrame tempFrame) {
-		this.cachedFitlerModelFrame.put(uniqueKey, tempFrame);
+	public void addCachedFilterModelFrame(String uniqueKey, ITableDataFrame tempFrame) {
+		this.cachedFilterModelFrame.put(uniqueKey, tempFrame);
 	}
 
 	/**
@@ -1179,8 +1179,8 @@ public class Insight implements Serializable {
 	 * @param uniqueKey the cache key
 	 * @return the cached ITableDataFrame, or null
 	 */
-	public ITableDataFrame getCachedFitlerModelFrame(String uniqueKey) {
-		return this.cachedFitlerModelFrame.get(uniqueKey);
+	public ITableDataFrame getCachedFilterModelFrame(String uniqueKey) {
+		return this.cachedFilterModelFrame.get(uniqueKey);
 	}
 
 	/**
@@ -1189,7 +1189,7 @@ public class Insight implements Serializable {
 	 * @return map of cache key to ITableDataFrame
 	 */
 	public Map<String, ITableDataFrame> getCachedFilterModelFrame() {
-		return this.cachedFitlerModelFrame;
+		return this.cachedFilterModelFrame;
 	}
 
 	/**
