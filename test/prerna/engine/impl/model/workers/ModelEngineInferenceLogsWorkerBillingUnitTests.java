@@ -80,11 +80,69 @@ public class ModelEngineInferenceLogsWorkerBillingUnitTests {
 			logs.verify(() -> ModelInferenceLogsUtils.doRecordMessage(eq("m1"), eq("t1"), eq("INPUT"), isNull(),
 					eq("ask"), eq(10), eq(10), isNull(), isNull(), isNull(), isNull(), isNull(),
 					any(ZonedDateTime.class), eq("engine-id"), eq("insight"), eq("session"), eq("room"),
-					eq(Pair.with("eli", "NATIVE")), any(), any(), eq("TEAM"), eq("Ops"), eq("CUSTOM"), isNull()));
+					eq(Pair.with("eli", "NATIVE")), any(), any(), eq("TEAM"), eq("Ops"), eq("CUSTOM"), isNull(),
+					isNull()));
 			logs.verify(() -> ModelInferenceLogsUtils.doRecordMessage(eq("t1"), eq("t1"), eq("RESPONSE"), isNull(),
 					eq("ask"), eq(20), isNull(), eq(20), isNull(), isNull(), isNull(), eq(2000.0),
 					any(ZonedDateTime.class), eq("engine-id"), eq("insight"), eq("session"), eq("room"),
-					eq(Pair.with("eli", "NATIVE")), any(), any(), eq("TEAM"), eq("Ops"), eq("CUSTOM"), eq(1234L)));
+					eq(Pair.with("eli", "NATIVE")), any(), any(), eq("TEAM"), eq("Ops"), eq("CUSTOM"), eq(1234L),
+					isNull()));
 		}
+	}
+
+	@Test
+	void theResponseRowCarriesTheProvidersRequestIdAndTheInputRowDoesNot() {
+		ModelEngineInferenceLogsWorker worker = worker().withProviderRequestId("3f1c9a52-0b7e-4d51-9a77-5c2d6e8b1f04");
+
+		try (MockedStatic<ModelInferenceLogsUtils> logs = mockStatic(ModelInferenceLogsUtils.class)) {
+			logs.when(() -> ModelInferenceLogsUtils.doModelIsRegistered("engine-id")).thenReturn(true);
+			logs.when(() -> ModelInferenceLogsUtils.doCheckRoomExists("room")).thenReturn(true);
+			worker.run();
+			logs.verify(() -> ModelInferenceLogsUtils.doRecordMessage(eq("m1"), eq("t1"), eq("INPUT"), isNull(),
+					eq("ask"), eq(10), eq(10), isNull(), isNull(), isNull(), isNull(), isNull(),
+					any(ZonedDateTime.class), eq("engine-id"), eq("insight"), eq("session"), eq("room"),
+					eq(Pair.with("eli", "NATIVE")), any(), any(), isNull(), isNull(), isNull(), isNull(),
+					isNull()));
+			logs.verify(() -> ModelInferenceLogsUtils.doRecordMessage(eq("t1"), eq("t1"), eq("RESPONSE"), isNull(),
+					eq("ask"), eq(20), isNull(), eq(20), isNull(), isNull(), isNull(), eq(2000.0),
+					any(ZonedDateTime.class), eq("engine-id"), eq("insight"), eq("session"), eq("room"),
+					eq(Pair.with("eli", "NATIVE")), any(), any(), isNull(), isNull(), isNull(), isNull(),
+					eq("3f1c9a52-0b7e-4d51-9a77-5c2d6e8b1f04")));
+		}
+	}
+
+	@Test
+	void aCallWithNoProviderRequestIdIsStillLoggedWithoutOne() {
+		ModelEngineInferenceLogsWorker worker = worker().withProviderRequestId(null);
+
+		try (MockedStatic<ModelInferenceLogsUtils> logs = mockStatic(ModelInferenceLogsUtils.class)) {
+			logs.when(() -> ModelInferenceLogsUtils.doModelIsRegistered("engine-id")).thenReturn(true);
+			logs.when(() -> ModelInferenceLogsUtils.doCheckRoomExists("room")).thenReturn(true);
+			worker.run();
+			logs.verify(() -> ModelInferenceLogsUtils.doRecordMessage(eq("t1"), eq("t1"), eq("RESPONSE"), isNull(),
+					eq("ask"), eq(20), isNull(), eq(20), isNull(), isNull(), isNull(), eq(2000.0),
+					any(ZonedDateTime.class), eq("engine-id"), eq("insight"), eq("session"), eq("room"),
+					eq(Pair.with("eli", "NATIVE")), any(), any(), isNull(), isNull(), isNull(), isNull(),
+					isNull()));
+		}
+	}
+
+	private static ModelEngineInferenceLogsWorker worker() {
+		AbstractModelEngine engine = mock(AbstractModelEngine.class);
+		when(engine.getSmssProp()).thenReturn(new CaseInsensitiveProperties());
+		when(engine.getCatalogSubType(any())).thenReturn("BEDROCK");
+		when(engine.getCatalogSubType()).thenReturn("BEDROCK");
+		when(engine.getEngineId()).thenReturn("engine-id");
+		when(engine.keepInputOutput()).thenReturn(false);
+		User user = mock(User.class);
+		AccessToken token = mock(AccessToken.class);
+		when(user.getPrimaryLoginToken()).thenReturn(token);
+		when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
+		when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
+		when(token.getId()).thenReturn("eli");
+		ZonedDateTime inputTime = ZonedDateTime.now();
+		return new ModelEngineInferenceLogsWorker("m1", "t1", "ask", engine, "insight", null, null, user, "session",
+				"room", null, "prompt", null, 10, inputTime, "answer", 20, inputTime.plusSeconds(2), 10, 20, null,
+				null, null);
 	}
 }

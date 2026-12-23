@@ -445,12 +445,34 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	}
 
 	@Test
+	void doRecordMessageStoresTheProvidersRequestIdLast() throws Exception {
+		String insertMessage = "INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_DATA, MESSAGE_METHOD,"
+				+ " MESSAGE_TOKENS, INPUT_TOKENS, OUTPUT_TOKENS, CACHE_READ_TOKENS, CACHE_CREATION_TOKENS, THINKING_TOKENS,"
+				+ " RESPONSE_TIME, DATE_CREATED, AGENT_ID, INSIGHT_ID, ROOM_ID, SESSIONID, USER_ID, USER_NAME, USER_EMAIL_ID,"
+				+ " USER_TYPE, BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, BILLED_SUBJECT_TYPE, COST_MICROS, PROVIDER_REQUEST_ID) "
+				+ "\tVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+		when(conn.prepareStatement(insertMessage)).thenReturn(ps);
+		when(engine.getQueryUtil()).thenReturn(absQueryUtil);
+		when(ps.getConnection()).thenReturn(conn);
+		when(ps.executeUpdate()).thenReturn(1);
+		when(conn.getAutoCommit()).thenReturn(false);
+
+		ModelInferenceLogsUtils.doRecordMessage("t1", "t1", "RESPONSE", null, "ask", 20, null, 20, null, null, null,
+				2000.0, java.time.ZonedDateTime.now(), "agentId", "insightId", "sessionId", "roomId", USER, "userName",
+				"userEmail", null, null, null, 1234L, "3f1c9a52-0b7e-4d51-9a77-5c2d6e8b1f04");
+
+		verify(ps).setLong(25, 1234L);
+		verify(ps).setString(26, "3f1c9a52-0b7e-4d51-9a77-5c2d6e8b1f04");
+		verify(ps).executeUpdate();
+	}
+
+	@Test
 	void doRecordMessage() throws Exception {
 		String insertMessage = "INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_DATA, MESSAGE_METHOD,"
 				+ " MESSAGE_TOKENS, INPUT_TOKENS, OUTPUT_TOKENS, CACHE_READ_TOKENS, CACHE_CREATION_TOKENS, THINKING_TOKENS,"
 				+ " RESPONSE_TIME, DATE_CREATED, AGENT_ID, INSIGHT_ID, ROOM_ID, SESSIONID, USER_ID, USER_NAME, USER_EMAIL_ID,"
-				+ " USER_TYPE, BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, BILLED_SUBJECT_TYPE, COST_MICROS) "
-				+ "\tVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+				+ " USER_TYPE, BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, BILLED_SUBJECT_TYPE, COST_MICROS, PROVIDER_REQUEST_ID) "
+				+ "\tVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 		when(conn.prepareStatement(insertMessage)).thenReturn(ps);
 		when(engine.getQueryUtil()).thenReturn(absQueryUtil);
 		when(ps.getConnection()).thenReturn(conn);
@@ -466,7 +488,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 		verify(engine, atLeastOnce()).getQueryUtil();
 		verify(absQueryUtil).handleInsertionOfBlob(conn, ps, "messageData", 4);
 		verify(ps, times(20)).setString(anyInt(), anyString());
-		verify(ps, times(24)).setNull(anyInt(), anyInt());
+		verify(ps, times(26)).setNull(anyInt(), anyInt());
 		verify(ps, times(2)).setTimestamp(anyInt(), any(Timestamp.class));
 		verify(ps, times(2)).setDouble(anyInt(), any(Double.class));
 		verify(ps, times(1)).setInt(anyInt(), anyInt());

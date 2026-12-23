@@ -712,7 +712,8 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 						/*cacheReadTokens*/askModelResponse.getNumberOfCacheReadTokens(),
 						/*cacheCreationTokens*/askModelResponse.getNumberOfCacheCreationTokens(),
 						/*thinkingTokens*/askModelResponse.getNumberOfThinkingTokens()
-						).withBilling(usageTicket.billedTo(), costMicros));
+						).withBilling(usageTicket.billedTo(), costMicros)
+						.withProviderRequestId(askModelResponse.getProviderRequestId()));
 				inferenceRecorder.start();
 			}
 			// @formatter:on

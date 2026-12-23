@@ -19,6 +19,7 @@ from ...message_builders.bedrock.bedrock_reasoning import (
     with_nova_medium_effort,
 )
 from ...constants import AskModelEngineResponse2
+from ...request_ids import clean_request_id
 from ..model_engine_exception import ModelEngineException, ErrorDetails
 from ...usage_ceiling import (
     LARGEST_OUTPUT_MAXIMUM,
@@ -347,12 +348,24 @@ class BedrockClient(AbstractTextGenerationClient):
             usage.get("thinkingTokens") or None,
         )
 
+    @staticmethod
+    def _request_id(response: Any) -> Optional[str]:
+        """The id Bedrock gave the call (its request id, which its invocation log and
+        CloudTrail show as requestId), or None when the response has none."""
+        metadata = (
+            response.get("ResponseMetadata") if hasattr(response, "get") else None
+        )
+        if not hasattr(metadata, "get"):
+            return None
+        return clean_request_id(metadata.get("RequestId"))
+
     def _handle_streaming(
         self, request: Dict[str, Any], prefix: str = ""
     ) -> AskModelEngineResponse2:
         """Handle streaming responses from Bedrock."""
         smss_stream = get_smss_stream()
         stream_response = self.client.converse_stream(modelId=self.model_id, **request)
+        provider_request_id = self._request_id(stream_response)
 
         prompt_tokens = 0
         output_tokens = 0
@@ -569,6 +582,7 @@ class BedrockClient(AbstractTextGenerationClient):
                 cache_read_tokens=cache_read_tokens,
                 cache_creation_tokens=cache_creation_tokens,
                 thinking_tokens=thinking_tokens,
+                provider_request_id=provider_request_id,
                 schemaVersion=2,
                 io="OUTPUT",
                 parts=parts,
@@ -582,6 +596,7 @@ class BedrockClient(AbstractTextGenerationClient):
             cache_read_tokens=cache_read_tokens,
             cache_creation_tokens=cache_creation_tokens,
             thinking_tokens=thinking_tokens,
+            provider_request_id=provider_request_id,
             schemaVersion=2,
             io="OUTPUT",
             parts=parts,
@@ -650,6 +665,7 @@ class BedrockClient(AbstractTextGenerationClient):
             cache_read_tokens=cache_read_tokens,
             cache_creation_tokens=cache_creation_tokens,
             thinking_tokens=thinking_tokens,
+            provider_request_id=self._request_id(response),
             messageType=message_type,
             schemaVersion=2,
             io="OUTPUT",

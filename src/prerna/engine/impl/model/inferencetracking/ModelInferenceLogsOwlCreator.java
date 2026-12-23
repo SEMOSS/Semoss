@@ -143,6 +143,10 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 				// the call's cost in millionths of a dollar, on the RESPONSE row, or null
 				// when the model has no known prices
 				Pair.with("COST_MICROS", BIGINT_DATATYPE_NAME),
+				// the id the provider gave the call (a Bedrock request id and so on), on the
+				// RESPONSE row, for matching the call with the provider's own log or invoice;
+				// null when the provider gave none or the row was logged before it was kept
+				Pair.with("PROVIDER_REQUEST_ID", VARCHAR_255),
 				// true on a row logged before calls recorded their login type and cost, once
 				// startup gives it a login type; the cost of such a row is worked out from
 				// its model's current prices when it is read
