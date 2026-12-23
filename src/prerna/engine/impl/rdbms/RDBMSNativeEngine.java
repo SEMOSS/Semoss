@@ -78,6 +78,7 @@ import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.usertracking.ActiveQueryTrackingId;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.AthenaQueryTags;
 import prerna.util.sql.DatabricksQueryTags;
 import prerna.util.sql.H2QueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
@@ -1036,13 +1037,14 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				stmt.setQueryTimeout(queryTimeout);
 			}
 			rs = null;
-			// label a Databricks or Snowflake statement with its tracking id for the time it is submitted
+			// label a Databricks, Snowflake or Athena statement with its tracking id for the time it is submitted
 			String trackingId = ActiveQueryTrackingId.take();
 			boolean pooled = this.dataSource != null;
 			boolean tagged = DatabricksQueryTags.tag(this.getDbType(), pooled, conn, trackingId);
 			boolean snowflakeTagged = SnowflakeQueryTags.tag(this.getDbType(), pooled, conn, trackingId);
 			try {
-				rs = stmt.executeQuery(query);
+				// Athena has no session tag, so its label is a comment in front of the query
+				rs = stmt.executeQuery(AthenaQueryTags.tag(this.getDbType(), trackingId, query));
 			} finally {
 				if (tagged) {
 					DatabricksQueryTags.untag(conn);
