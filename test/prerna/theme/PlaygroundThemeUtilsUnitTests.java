@@ -28,7 +28,11 @@
 package prerna.theme;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 
 import java.util.List;
 import java.util.Map;
@@ -37,7 +41,9 @@ import org.junit.jupiter.api.Test;
 
 import com.google.gson.JsonParser;
 
+import prerna.engine.api.IRDBMSEngine;
 import prerna.reactor.agent.runtime.PreChatContext;
+import prerna.util.SystemEngineRegistry;
 
 class PlaygroundThemeUtilsUnitTests {
 
@@ -71,5 +77,40 @@ class PlaygroundThemeUtilsUnitTests {
 				"{\"toolboxId\":\"ecu\",\"tool\":\"T\",\"args\":[1],\"maxChars\":\"big\"}"), null);
 		assertEquals(Map.of(), spec.args());
 		assertEquals(PreChatContext.DEFAULT_MAX_CHARS, spec.maxChars());
+	}
+	/** Loads {@code themeMap} as the active theme's map into the cache. */
+	private static void activate(String themeMap) {
+		try (var registry = mockStatic(SystemEngineRegistry.class); var admin = mockStatic(AdminThemeUtils.class)) {
+			registry.when(SystemEngineRegistry::getThemesDb).thenReturn(mock(IRDBMSEngine.class));
+			admin.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", themeMap));
+			PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+		}
+	}
+
+	@Test
+	void readsTheServerSettingsFromTheVersion3ChatGroup() {
+		activate("""
+				{"version":3,"playground":{"chat":{
+				  "globalSystemPrompt":"  Be brief.  ","systemPromptVars":{"DATE":"Date();","EMPTY":" ","NESTED":{}},
+				  "hideSystemMessages":true,"preChatTool":{"tool":"GetRoomResources"},
+				  "defaultTools":[{"type":"PROJECT","id":"ecu","name":"ECU"}]
+				}}}
+				""");
+		assertEquals("Be brief.", PlaygroundThemeUtils.getPlaygroundGlobalSystemPrompt());
+		assertEquals(Map.of("DATE", "Date();"), PlaygroundThemeUtils.getPlaygroundSystemPromptVars());
+		assertTrue(PlaygroundThemeUtils.hidePlaygroundSystemMessages());
+		assertEquals(List.of("ecu"), PlaygroundThemeUtils.getPlaygroundPreChatTool().toolboxIds());
+	}
+
+	@Test
+	void ignoresTheVersion1PlaygroundKeys() {
+		activate("""
+				{"playground":{"globalSystemPrompt":"Old","systemPromptVars":{"DATE":"Date();"},
+				  "hide_system_messages":true,"preChatTool":{"toolboxId":"ecu","tool":"T"}}}
+				""");
+		assertNull(PlaygroundThemeUtils.getPlaygroundGlobalSystemPrompt());
+		assertEquals(Map.of(), PlaygroundThemeUtils.getPlaygroundSystemPromptVars());
+		assertFalse(PlaygroundThemeUtils.hidePlaygroundSystemMessages());
+		assertNull(PlaygroundThemeUtils.getPlaygroundPreChatTool());
 	}
 }
