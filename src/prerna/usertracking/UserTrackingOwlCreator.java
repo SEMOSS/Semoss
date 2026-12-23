@@ -145,6 +145,27 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 				Pair.with("TOTAL_EXECUTION_TIME", "BIGINT"),
 				Pair.with("FAILED_EXECUTION", BOOLEAN_DATATYPE_NAME)));
 
+		// one row per call to a billed function engine (AWS Textract and Transcribe): the user's id
+		// and login type, the function engine, FUNCTION_KIND (TEXTRACT or TRANSCRIBE), DETAIL (the
+		// Textract operation and features, so the price can be chosen), the AWS REGION, the start and
+		// end, TOTAL_EXECUTION_TIME in milliseconds, whether it failed, and what AWS bills by: PAGES
+		// for Textract and AUDIO_MS, the length of the audio in milliseconds, for Transcribe. Never
+		// the file's name or its text. AwsFunctionUsage writes it
+		addTable("FUNCTION_TRACKING", Arrays.asList(
+				Pair.with("ID", VARCHAR_255),
+				Pair.with("USERID", VARCHAR_255),
+				Pair.with("USERTYPE", VARCHAR_255),
+				Pair.with("ENGINEID", VARCHAR_255),
+				Pair.with("FUNCTION_KIND", "VARCHAR(50)"),
+				Pair.with("DETAIL", VARCHAR_255),
+				Pair.with("REGION", "VARCHAR(64)"),
+				Pair.with("START_TIME", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("END_TIME", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("TOTAL_EXECUTION_TIME", "BIGINT"),
+				Pair.with("FAILED_EXECUTION", BOOLEAN_DATATYPE_NAME),
+				Pair.with("PAGES", "BIGINT"),
+				Pair.with("AUDIO_MS", "BIGINT")));
+
 		// the security audit trail, USER_AUDIT_EVENTS: one row per audited event
 		// (UserAuditTrailUtils), such as a login, a permission change, a scheduled job change or an
 		// Automation run. It records the event and its outcome, the actor (a user's id and login
