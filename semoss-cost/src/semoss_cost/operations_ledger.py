@@ -8,9 +8,10 @@ from zoneinfo import ZoneInfo
 
 from semoss_cost.allocation import AllocationResult, ExtraPool
 from semoss_cost.aws_prices import PriceCatalog
-from semoss_cost.aws_usage import AwsCollection, AwsDayLine, cap_notes
+from semoss_cost.aws_usage import AwsCollection, AwsDayLine
 from semoss_cost.bigquery_usage import BigQueryCollection, BigQueryDayLine
 from semoss_cost.budgets import BudgetAlert
+from semoss_cost.cloud import cap_notes
 from semoss_cost.costing import (
     ControlSettings,
     CostedEvent,

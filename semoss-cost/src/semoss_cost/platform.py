@@ -61,11 +61,8 @@ from semoss_cost.aws_prices import (
 from semoss_cost.aws_usage import (
     AwsCollector,
     AwsSettings,
-    cap_notes,
-    days_in,
     estimate_pools,
     service_notes,
-    totals_by_service,
 )
 from semoss_cost.aws_usage import Session as AwsSession
 from semoss_cost.bedrock_calls import (
@@ -84,6 +81,7 @@ from semoss_cost.bigquery_usage import (
 )
 from semoss_cost.bigquery_usage import compare_queries as compare_bigquery_queries
 from semoss_cost.budgets import BudgetAlert, Driver, evaluate_budgets
+from semoss_cost.cloud import cap_notes, days_in, totals_by_service
 from semoss_cost.costing import (
     Budget,
     ControlSettings,
