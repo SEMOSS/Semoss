@@ -788,6 +788,37 @@ reference does not say whether `amount` is in dollars (assumed here), how long a
 here), or which key scopes can read usage, so check one synced day against Zilliz's own usage page
 before relying on it.
 
+### AWS Textract and Transcribe: priced from what SEMOSS recorded
+
+AWS bills Textract by page and Transcribe by second of audio. Neither CloudWatch (request counts only)
+nor Transcribe's job record reports those quantities, so SEMOSS records them itself: its four AWS function
+engines (Textract, Transcribe, and their custom-embeddings variants) write one row per call to the
+`FUNCTION_TRACKING` table of the user tracking database. A row holds the engine, the operation, the AWS
+region, when it ran, whether it failed and the pages (Textract, from the response's document metadata) or
+audio milliseconds (Transcribe). It never holds a file name, the text or, for this add-on, a user: the add-on
+does not read the user columns. This needs **user tracking turned on** and a SEMOSS build that has the table;
+the add-on reports a clear error when it is missing.
+
+**How.** It is part of the AWS estimates (on with `SEMOSS_COST_AWS_ENABLED`) and needs no AWS permission,
+because it reads SEMOSS, not AWS. `POST /platform/functions/sync` reads the rows for the dates with the
+administrator's own SEMOSS session (by UTC day, like the other engine adapters) and prices them with the
+Price List; `status` and `estimates` report them.
+
+**What it charges.** Textract asked for tables and forms is billed as both features (pages x the tables page
+price plus the forms page price); asynchronous text detection is billed at the text price. Transcribe is
+seconds of audio x the standard per-second price, rounded up per call. A failed call is not billed. Prices
+are the lowest-volume rate (Textract's first million pages a month); a month beyond that is cheaper per page,
+so the dollars can be slightly high for a very large user.
+
+**What it is not.** Not the invoice, and not every call: only calls SEMOSS's own engines make are recorded.
+A call with no recorded quantity (for example a transcript with no spoken word) is counted and left out of the
+dollars, which then understate the total. Transcribe's length is the end of the last spoken word, so trailing
+silence is not counted. Each of the two services is its own series in **Forecast from past usage**.
+
+**Not verified against a live AWS account.** The prices were read from the real Price List (and checked against
+AWS's pricing page), but no Textract or Transcribe call was run, so the rows SEMOSS writes and the page counts
+AWS reports have been tested with stand-ins only. Compare one synced day with Cost Explorer before relying on it.
+
 ### Other vector databases: what the add-on does not read
 
 SEMOSS's other vector engines are covered, or cannot be, for these reasons:

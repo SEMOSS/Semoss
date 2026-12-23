@@ -240,6 +240,21 @@
       <div class="report-table"><table id="bigquery-match-table"><caption>Queries that need a look first (up to 200)</caption></table></div>
       <ul id="bigquery-match-notes" class="notes"></ul>
     </section>
+    <section id="functions" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>AWS Textract and Transcribe usage</h2>
+      <p class="note">AWS bills Textract by page and Transcribe by second of audio, and neither CloudWatch nor AWS's job
+        records report those. SEMOSS records the pages and audio length of each call its own Textract and Transcribe
+        engines make (never the file name or text), and this prices them at AWS's on-demand list price for the region.
+        A failed call is not billed. A call with no recorded quantity is counted and left out of the dollars. Transcribe's
+        audio length is the end of the last spoken word, so silence after it is not counted. Calls made any other way
+        are not seen. It is an estimate, not an invoice, and is kept apart from the other bases.</p>
+      <p id="functions-status" class="note"></p>
+      <div class="toolbar"><button type="button" id="functions-sync">Sync Textract and Transcribe calls for the selected dates</button></div>
+      <div class="report-table"><table id="functions-totals"><caption>Calls and estimate by service</caption></table></div>
+      <div class="report-table"><table id="functions-lines"><caption>Usage lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="functions-more" hidden>Show the next lines</button></div>
+      <ul id="functions-notes" class="notes"></ul>
+    </section>
     <section id="providers" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
       <h2>Model and vector database provider reports</h2>
       <p class="note">OpenAI and Anthropic each keep an organization-level report of the tokens they processed and,

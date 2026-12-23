@@ -21,6 +21,7 @@ from semoss_cost.costing import (
 )
 from semoss_cost.databricks_usage import DatabricksCollection, DatabricksDayLine
 from semoss_cost.days import local_day
+from semoss_cost.function_usage import FunctionCollection, FunctionLine
 from semoss_cost.ledger import ImportConflict, Ledger, MissingEntity
 from semoss_cost.provider_usage import Provider, ProviderCollection, ProviderLine
 from semoss_cost.semoss_usage import SyncWindow
@@ -120,6 +121,15 @@ class OperationsLedger(Ledger):
                 CREATE TABLE IF NOT EXISTS provider_syncs (
                     id TEXT PRIMARY KEY, provider TEXT NOT NULL, completed_at TEXT NOT NULL,
                     window TEXT NOT NULL, result TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS function_lines (
+                    day TEXT NOT NULL, engine_id TEXT NOT NULL, kind TEXT NOT NULL,
+                    detail TEXT NOT NULL, region TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (day, engine_id, kind, detail, region)
+                );
+                CREATE TABLE IF NOT EXISTS function_syncs (
+                    id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
+                    result TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS allocation_runs (
                     id TEXT PRIMARY KEY, controls_version INTEGER NOT NULL,
@@ -454,6 +464,65 @@ class OperationsLedger(Ledger):
             span = db.execute(
                 "SELECT MIN(day) AS first, MAX(day) AS last FROM provider_lines WHERE provider = ?",
                 (provider,),
+            ).fetchone()
+        return {
+            "last_sync_at": last["completed_at"] if last else None,
+            "last_window": json.loads(last["window"]) if last else None,
+            "last_result": json.loads(last["result"]) if last else None,
+            "days_covered": [span["first"], span["last"]] if span and span["first"] else None,
+        }
+
+    def save_function_lines(self, window: SyncWindow, collection: FunctionCollection) -> str:
+        """Replace the stored Textract and Transcribe lines for the window's days."""
+        sync_id = stable_id(
+            "function",
+            window.model_dump_json(),
+            datetime.now(UTC).isoformat(),
+            uuid4().hex,
+        )
+        with self._db() as db:
+            db.execute(
+                "DELETE FROM function_lines WHERE day >= ? AND day < ?",
+                (window.start.isoformat(), window.end.isoformat()),
+            )
+            db.executemany(
+                "INSERT OR REPLACE INTO function_lines VALUES (?,?,?,?,?,?)",
+                [(*line.key, line.model_dump_json()) for line in collection.lines],
+            )
+            db.execute(
+                "INSERT INTO function_syncs VALUES (?,?,?,?)",
+                (
+                    sync_id,
+                    datetime.now(UTC).isoformat(),
+                    window.model_dump_json(),
+                    json.dumps(
+                        {
+                            "lines": len(collection.lines),
+                            "calls": collection.calls_read,
+                            "notes": cap_notes(collection.notes),
+                        }
+                    ),
+                ),
+            )
+        return sync_id
+
+    def function_lines(self, window: SyncWindow) -> list[FunctionLine]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT payload FROM function_lines WHERE day >= ? AND day < ? "
+                "ORDER BY day, engine_id, kind, detail, region",
+                (window.start.isoformat(), window.end.isoformat()),
+            ).fetchall()
+        return [FunctionLine.model_validate_json(row["payload"]) for row in rows]
+
+    def function_status(self) -> dict[str, object]:
+        with self._db() as db:
+            last = db.execute(
+                "SELECT completed_at, window, result FROM function_syncs "
+                "ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+            span = db.execute(
+                "SELECT MIN(day) AS first, MAX(day) AS last FROM function_lines"
             ).fetchone()
         return {
             "last_sync_at": last["completed_at"] if last else None,

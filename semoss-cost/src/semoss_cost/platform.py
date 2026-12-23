@@ -116,6 +116,15 @@ from semoss_cost.embedding import (
     cookie_samesite,
     frame_ancestors,
 )
+from semoss_cost.function_usage import (
+    LABELS as FUNCTION_LABELS,
+)
+from semoss_cost.function_usage import (
+    FunctionConnector,
+    PriceLookup,
+    collect_function_usage,
+    collect_notes,
+)
 from semoss_cost.ledger import ImportConflict, MissingEntity
 from semoss_cost.line_page import LinesRequest, page_lines
 from semoss_cost.malloc_tuning import arenas_from_env, checked_arenas, tune_malloc
@@ -171,6 +180,7 @@ from semoss_cost.series_forecast import (
     databricks_day_series,
     fill_covered_days,
     forecast_series,
+    function_day_series,
     provider_day_series,
     snowflake_day_series,
 )
@@ -1621,6 +1631,27 @@ def create_platform_app(
                     f"{bq_holes} BigQuery project-days have no dollar figure (no price per TiB "
                     "is set) and are left out of their series, not counted as zero."
                 )
+        if aws_config.enabled:
+            function_names: dict[str, str] = {k: v for k, v in FUNCTION_LABELS.items()}
+            by_function, function_holes = function_day_series(
+                [line for piece in pieces for line in ledger.function_lines(piece)]
+            )
+            for function_name, daily in sorted(by_function.items()):
+                results.append(
+                    SeriesResult(
+                        id=f"function:{function_name}",
+                        label=f"AWS {function_names[function_name]} (recorded calls)",
+                        basis="function_usage_estimate",
+                        basis_text=BASIS_TEXT["function_usage_estimate"],
+                        forecast=forecast_series(daily, body.horizon_days),
+                    )
+                )
+            if function_holes:
+                notes.append(
+                    f"{function_holes} Textract or Transcribe days have no dollar figure (no "
+                    "recorded quantity or no price) and are left out of their series, not "
+                    "counted as zero."
+                )
         for provider_name, provider_settings in provider_config.items():
             if not provider_settings.enabled:
                 continue
@@ -2430,6 +2461,78 @@ def create_platform_app(
                 "first to compare."
             )
         return result.model_dump(mode="json")
+
+    def function_prices() -> PriceLookup:
+        catalog = aws_catalog_for_use()
+        indexed = IndexedCatalog(catalog) if catalog else None
+
+        def price_of(service: str, key: str, region: str) -> Decimal | None:
+            entry = indexed.get(service, key, region) if indexed else None  # type: ignore[arg-type]
+            return entry.tiers[0].usd if entry is not None else None
+
+        return price_of
+
+    @app.get("/platform/functions/status")
+    def functions_status(access: Annotated[Access, Depends(administrator)]) -> dict[str, object]:
+        if not aws_config.enabled:
+            return {"enabled": False}
+        return {
+            "enabled": True,
+            **ledger.function_status(),
+            "basis": (
+                "Pages and audio SEMOSS recorded for its Textract and Transcribe engines, at "
+                "AWS on-demand list price; an estimate, not an invoice."
+            ),
+        }
+
+    @app.post("/platform/functions/sync")
+    def functions_sync(
+        body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        try:
+            calls = FunctionConnector(
+                access.session.client.source(), transport=transport
+            ).fetch_calls(body.window, now=now(), include_open_day=body.include_open_day)
+        except ConnectorError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+        collection = collect_function_usage(calls, body.window, function_prices())
+        ledger.save_function_lines(body.window, collection)
+        return {
+            "calls": collection.calls_read,
+            "lines": len(collection.lines),
+            "notes": cap_notes(collection.notes),
+        }
+
+    @app.post("/platform/functions/estimates")
+    def functions_estimates(
+        window: LinesRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        lines = ledger.function_lines(window)
+        totals: dict[str, dict[str, object]] = {}
+        for name in sorted({line.kind for line in lines}):
+            mine = [line for line in lines if line.kind == name]
+            known = [line.usd for line in mine if line.usd is not None]
+            totals[name] = {
+                "calls": sum(line.calls for line in mine),
+                "failed_calls": sum(line.failed_calls for line in mine),
+                "unpriced_calls": sum(line.unpriced_calls for line in mine),
+                "pages": sum(line.pages or 0 for line in mine) if name == "TEXTRACT" else None,
+                "audio_seconds": sum(line.audio_seconds or 0 for line in mine)
+                if name == "TRANSCRIBE"
+                else None,
+                "usd": str(sum(known, Decimal(0))) if known else None,
+            }
+        return {
+            **page_lines(lines, window.offset),
+            "totals": totals,
+            "days_with_usage": len({line.day for line in lines}),
+            "days_in_window": len(days_in(window)),
+            "notes": collect_notes(lines, sum(line.calls for line in lines)),
+        }
 
     @app.get("/platform/report-options")
     def report_options(
