@@ -153,9 +153,6 @@ public final class WorkCustomRoutine {
 			for (String id : CollaborationSkills.requireUsable(user, added)) {
 				combined.add(id);
 			}
-			if (combined.size() > CollaborationSkills.MAX_SKILLS) {
-				throw new IllegalArgumentException("Use at most " + CollaborationSkills.MAX_SKILLS + " skills");
-			}
 			merged.put("skills", combined);
 		}
 		// user-dependent checks, only on a setting this save changes: access lost since it was saved must never block
