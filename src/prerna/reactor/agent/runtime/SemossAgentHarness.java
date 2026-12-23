@@ -99,6 +99,7 @@ import prerna.sablecc2.om.execptions.SemossModelEngineException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.theme.PlaygroundThemeUtils;
 import prerna.util.ValueUtils;
+import prerna.util.git.ProjectSpace;
 
 /**
  * SEMOSS-native agent harness.
@@ -1726,6 +1727,14 @@ public class SemossAgentHarness implements IAgentHarness {
 					- Use this exact id for project-scoped Pixel or tool calls that act on the target project.
 					- Do not substitute the room id or another project id for the target project id.\
 					""");
+			String branch = ProjectSpace.parse(targetProjectId).branch();
+			if (branch != null) {
+				sb.append("\n- The target project is open on branch ").append(branch).append("""
+						. The id above includes the branch, so keep it whole.
+						- Only the default branch can be compiled or published. Do not try to publish this branch; \
+						say that the changes are saved on it.\
+						""");
+			}
 		}
 		// the Collaboration prompt carries its file notes itself; other agents in a
 		// Collaboration room get them here

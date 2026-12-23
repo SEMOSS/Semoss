@@ -75,6 +75,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Pixel call: BuildAndPublishApp( project=['<projectId>'] );
@@ -339,7 +340,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 		if (projectId.isEmpty()) {
 			throw new IllegalArgumentException("Must input a project id");
 		}
-		return projectId;
+		return ProjectSpace.publishableProjectId(user, projectId);
 	}
 
 	/**

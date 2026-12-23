@@ -51,6 +51,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 public class CompileAppReactorsReactor extends AbstractReactor {
 
@@ -70,6 +71,7 @@ public class CompileAppReactorsReactor extends AbstractReactor {
 		List<String> messages = new ArrayList<>();
 
 		if (projectId != null && !projectId.isEmpty()) {
+			projectId = ProjectSpace.publishableProjectId(this.insight.getUser(), projectId);
 			// make sure valid id for user
 			if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
 				// you dont have access
