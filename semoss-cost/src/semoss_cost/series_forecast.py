@@ -8,7 +8,7 @@ interval: it is the spread of errors the chosen method actually made on this ser
 No IO and no hidden state: the same days in give the same forecast out.
 """
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -386,6 +386,28 @@ def add_events(
         per_day = totals.setdefault((item.event.kind, basis), {})
         per_day[day] = per_day.get(day, Decimal(0)) + valuation.amount_usd
     return unpriced, open_day
+
+
+def count_waiting_for_reprice(
+    events: Iterable[CostedEvent],
+    rated: set[tuple[Kind, str]],
+    covered: set[date],
+    zone: ZoneInfo,
+    tally: list[int],
+) -> Iterator[CostedEvent]:
+    """Pass events through, counting the unpriced ones whose resource has a saved rate now.
+
+    Those were imported before the rate existed. Rates apply only at import, so they stay
+    out of the series until "Price past usage again" prices them; a call whose resource has
+    no rate at all is a different problem and is not counted here."""
+    for item in events:
+        if (
+            item.valuation.basis == "unavailable"
+            and (item.event.kind, item.event.resource_id) in rated
+            and local_day(item.event.occurred_at, zone) in covered
+        ):
+            tally[0] += 1
+        yield item
 
 
 def fill_covered_days(totals: Totals, covered: set[date]) -> None:

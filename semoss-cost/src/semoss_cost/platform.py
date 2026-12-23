@@ -179,6 +179,7 @@ from semoss_cost.series_forecast import (
     add_events,
     aws_day_series,
     bigquery_day_series,
+    count_waiting_for_reprice,
     databricks_day_series,
     fill_covered_days,
     forecast_series,
@@ -1588,6 +1589,7 @@ def create_platform_app(
         results: list[SeriesResult] = []
         notes: list[str] = []
         names = {"model": "Model calls", "database": "Database queries"}
+        rated = {(rate.kind, rate.resource_id) for rate in ledger.controls().definition.rates}
         # two series can describe the same kind of operation, so the label says which number it is
         basis_label = {
             "semoss_recorded": "cost SEMOSS recorded",
@@ -1603,14 +1605,21 @@ def create_platform_app(
                 continue
             series: dict[tuple[Kind, SeriesBasis], dict[date, Decimal]] = {}
             unpriced = open_day = 0
+            waiting = [0]
             for piece in pieces:
                 with heavy_read(events_bytes(piece, EVENT_LIST_BYTES)):
                     skipped, early = add_events(
                         series,
-                        (
-                            item
-                            for item in ledger.iter_cost_events(SOURCE, piece)
-                            if item.event.kind == kind
+                        count_waiting_for_reprice(
+                            (
+                                item
+                                for item in ledger.iter_cost_events(SOURCE, piece)
+                                if item.event.kind == kind
+                            ),
+                            rated,
+                            covered,
+                            day_zone,
+                            waiting,
                         ),
                         covered,
                         day_zone,
@@ -1632,6 +1641,13 @@ def create_platform_app(
                 notes.append(
                     f"{unpriced} {names[kind].lower()} had no price and are left out of "
                     "their series, not counted as zero."
+                )
+            if waiting[0]:
+                notes.append(
+                    f"{waiting[0]} of those {names[kind].lower()} have a saved rate now but "
+                    "were imported before it existed, so they are still unpriced. Price past "
+                    "usage again (Integrations, Managed pricing) prices them; until then the "
+                    "series built from your rates is short or missing."
                 )
             if open_day:
                 notes.append(
