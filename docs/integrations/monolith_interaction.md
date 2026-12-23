@@ -58,6 +58,7 @@ All routes in this table belong to `/Monolith/api`. Brace-delimited values are p
 | `/Monolith/api/e-{engineId}/*` | Shared engine type, configuration, and catalog-image operations |
 | `/Monolith/api/project-{projectId}/*` | Project reactors, assets, configuration, and images, including workspace agents and skills |
 | `/Monolith/api/model/openai/*`, `/Monolith/api/model/anthropic/*`, `/Monolith/api/model/ollama/*` | Model compatibility protocols |
+| `/Monolith/api/desktop/steps/*` | Model calls a person's own computer answers: `POST /poll`, `/start`, `/progress`, `/answer`, `/fail`; see [DesktopCliModelEngine](../engines/model_engines.md#prernaengineimplmodeldesktopclimodelengine) |
 | `/Monolith/api/ext/mcp/{toolbox_id}/comms`, `/Monolith/api/ext/a2a/workspace/{workspaceId}/*` | MCP and A2A integration |
 | `/Monolith/api/auth/*`, `/Monolith/api/authorization/*` | Authentication and resource permissions, including `/api/auth/admin/*` |
 | `GET /Monolith/api/config/endpoints` | Discover registered main-application methods and resource-relative paths |

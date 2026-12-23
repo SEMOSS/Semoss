@@ -9,6 +9,11 @@ This section provides guides and information relevant for developers contributin
 *   **[Java Developer Onboarding Guide](./java_developer_onboarding.md)**
     *   Getting Started, Running Locally, Key Modules, Contributions.
 
+*   **[Plan: answering model calls from a person's own computer](./desktop_model_client_plan.md)**
+    *   How a call reaches the laptop, the page client, the helper, local models, the order of the work.
+*   **[Sample clients for models answered on your own computer](./desktop_model_sample_client/README.md)**
+    *   Two small Python clients for `DESKTOP_CLI` models, a [simple one](./desktop_model_sample_client/simple_client.py) and [one that streams](./desktop_model_sample_client/streaming_client.py), how to try them with `claude` or Ollama, and how they work.
+
 ## Agent development
 
 - [Agent configuration](../agents/agent_configuration.md): workspace identity, models, targets, and limits.
