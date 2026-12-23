@@ -91,6 +91,12 @@ public class CreateModelEngineReactor extends AbstractReactor {
 	private static final Map<String, String> TAG_BY_CAPABILITY = Map.of(ModelCapabilityEnum.TEXT_GENERATION.name(),
 			"text-generation", ModelCapabilityEnum.EMBEDDING.name(), "embeddings", ModelCapabilityEnum.RERANKING.name(),
 			"reranking");
+	/**
+	 * The tag of a model that is answered on the person's own computer. It
+	 * generates text, but only for work started where its command can answer, so it
+	 * is offered there by this tag and not to every chat, agent and automation
+	 */
+	private static final String DESKTOP_TAG = "desktop-cli";
 	/** The capability of the model types that are made for one use */
 	private static final Map<String, String> CAPABILITY_BY_MODEL_TYPE = Map.of(
 			ModelTypeEnum.TEXT_GENERATION.getModelName(), ModelCapabilityEnum.TEXT_GENERATION.name(),
@@ -270,6 +276,9 @@ public class CreateModelEngineReactor extends AbstractReactor {
 	private static String getPickerTag(Map<String, Object> modelDetails) {
 		String capability = ValueUtils.trimToNull(modelDetails.get(Constants.MODEL_CAPABILITY));
 		String modelType = ValueUtils.trimToNull(modelDetails.get(IModelEngine.MODEL_TYPE));
+		if (ModelTypeEnum.DESKTOP_CLI.getModelName().equalsIgnoreCase(modelType)) {
+			return DESKTOP_TAG;
+		}
 		// A model router and a self hosted chat model are created without a
 		// capability, and their model type says what they are for
 		if (capability == null && modelType != null) {

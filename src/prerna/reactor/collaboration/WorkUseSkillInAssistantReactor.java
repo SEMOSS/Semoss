@@ -33,6 +33,7 @@ import java.util.Map;
 
 import prerna.auth.User;
 import prerna.collaboration.BrainProfileUtils;
+import prerna.collaboration.CollaborationSkills;
 import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -53,7 +54,9 @@ public class WorkUseSkillInAssistantReactor extends AbstractCollaborationReactor
 		User user = getUser();
 		String skillId = getString(SKILL_ID).trim();
 		boolean use = !Boolean.FALSE.equals(getBoolean(USE));
-		List<String> skills = new ArrayList<>(BrainProfileUtils.assistantSkills(user));
+		// without the ones deleted since, which the save would refuse
+		List<String> skills = new ArrayList<>(
+				CollaborationSkills.keepMine(user, BrainProfileUtils.assistantSkills(user)));
 		skills.remove(skillId);
 		if (use) {
 			skills.add(skillId);

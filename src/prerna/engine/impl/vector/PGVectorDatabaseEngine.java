@@ -748,12 +748,12 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		List<IQueryFilter> filters = null;
 		List<IQueryFilter> metaFilters = null;
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.FILTERS_KEY)) {
-			filters = PGVectorQueryFitlerTranslationHelper.convertFilters(
+			filters = PGVectorQueryFilterTranslationHelper.convertFilters(
 					(List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.FILTERS_KEY),
 					this.vectorTableName);
 		}
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.METADATA_FILTERS_KEY)) {
-			metaFilters = PGVectorQueryMetaFitlerTranslationHelper.convertFilters(
+			metaFilters = PGVectorQueryMetaFilterTranslationHelper.convertFilters(
 					(List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.METADATA_FILTERS_KEY),
 					this.vectorTableMetadataName);
 		}

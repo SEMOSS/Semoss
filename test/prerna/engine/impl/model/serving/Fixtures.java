@@ -45,6 +45,8 @@ import prerna.util.k8s.KubeJson;
  * second InferenceService that waited for the GPU. Times (UTC): stop requested
  * 23:56:52, start 23:57:07, download 23:57:07-23:57:45, vLLM 23:57:46, Ready
  * 23:59:07; the GPU wait began 00:00:42.
+ * vllm-startup.log is rebuilt to match that start, as its recording was never
+ * kept: its lines and times are what the tests expect, not a capture.
  */
 final class Fixtures {
 

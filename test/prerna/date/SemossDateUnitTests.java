@@ -75,7 +75,15 @@ public class SemossDateUnitTests {
         assertEquals(time.getMonth(), reactor.getZonedDateTime().getMonth());
         assertEquals(time.getDayOfMonth(), reactor.getZonedDateTime().getDayOfMonth());
 
-        Instant instant = Instant.parse("2025-01-01T00:00:00.00Z");
+        // midnight in the zone is a day with no time, whatever zone the tests run in
+        reactor = new SemossDate(Instant.parse("2025-01-01T00:00:00Z"), ZoneId.of("UTC"));
+        assertEquals("yyyy-MM-dd", reactor.getPattern());
+        reactor = new SemossDate(Instant.parse("2025-01-01T05:00:00Z"), ZoneId.of("America/New_York"));
+        assertEquals("yyyy-MM-dd", reactor.getPattern());
+        reactor = new SemossDate(Instant.parse("2025-01-01T00:00:00Z"), ZoneId.of("America/New_York"));
+        assertEquals("yyyy-MM-dd HH:mm:ss", reactor.getPattern());
+
+        Instant instant = Instant.parse("2025-01-01T12:34:56Z");
         time = ZonedDateTime.ofInstant(instant, zoneId);
         reactor = new SemossDate(instant, null);
         assertEquals("yyyy-MM-dd HH:mm:ss", reactor.getPattern());

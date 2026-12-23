@@ -39,6 +39,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import java.math.BigInteger;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Date;
 import java.util.GregorianCalendar;
 import java.util.Properties;
@@ -219,6 +221,8 @@ public class InMemorySesameEngineUnitTests {
         Date expectedDate = Date.from(cal.toGregorianCalendar().toInstant());
 
         XMLGregorianCalendar cal2 = df.newXMLGregorianCalendar("2020-12-12");
+        // a day with no zone starts at midnight where the tests run
+        Date expectedDay = Date.from(LocalDate.of(2020, 12, 12).atStartOfDay(ZoneId.systemDefault()).toInstant());
 
         return Stream.of(
                 Arguments.of(new IntegerLiteralImpl(BigInteger.ONE), "1", "java.lang.Integer"),
@@ -227,7 +231,7 @@ public class InMemorySesameEngineUnitTests {
                 Arguments.of(new NumericLiteralImpl(new Float(1.11)), "1.11", "java.lang.Float"),
                 Arguments.of(new BooleanLiteralImpl(false), "false", "java.lang.Boolean"),
                 Arguments.of(new CalendarLiteralImpl(cal), expectedDate.toString(), "java.util.Date"),
-                Arguments.of(new CalendarLiteralImpl(cal2), "Sat Dec 12 00:00:00 EST 2020", "java.util.Date"),
+                Arguments.of(new CalendarLiteralImpl(cal2), expectedDay.toString(), "java.util.Date"),
                 Arguments.of(new URIImpl("not:value"), "not:value", "java.lang.String")
         );
     }

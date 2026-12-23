@@ -60,6 +60,7 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
@@ -79,6 +80,7 @@ import prerna.util.sql.SqlQueryUtilFactory;
  * A chat's email threads against an in-memory H2 Collaboration schema: seeding,
  * links, new counts, lookups.
  */
+@ExtendWith(BrainOnExtension.class)
 class BrainThreadRoomDbUnitTests {
 
 	private Connection connection;

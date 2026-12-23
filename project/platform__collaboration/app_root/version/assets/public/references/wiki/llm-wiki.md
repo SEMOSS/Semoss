@@ -63,10 +63,10 @@ may appear masked as `$USER_IF/...` or `$IF/...`; that confirms `USER_ROOT` reso
 | `wiki.search(pattern, regex=False, limit=50)` | Case-insensitive filename and content search with line numbers |
 | `wiki.templates()` | Effective templates: 4 defaults + `note` fallback + any user-defined templates in `schema.md` |
 | `wiki.define_template(page_type, headings, folder="concepts", max_lines=150)` | Register or update a user-requested custom template in `schema.md` so `create_from_template()` and `lint()` honor it |
-| `wiki.create_from_template(page_type, slug, title, description, sections, tags=None, sources=None)` | Preferred way to create a new page (default template, custom `schema.md` template, or fallback `note`); omits empty sections, enforces page cap, line cap, and collision check, and updates `index.md` + `log.md` |
+| `wiki.create_from_template(page_type, slug, title, description, sections, tags=None, sources=None)` | Preferred way to create a new page (default template, custom `schema.md` template, or fallback `note`); omits empty sections, checks for a near-duplicate page, and updates `index.md` + `log.md` |
 | `wiki.patch_section(path, heading, content, mode="replace"\|"append")` | Preferred way to update an existing page: surgically replaces or appends one `## Heading`, keeping frontmatter, other sections, and footnotes intact |
 | `wiki.archive_page(path, reason)` | Move an inactive page to `_archive/` and remove it from `index.md` |
-| `wiki.write(path, text)` | Full write (refuses to overwrite `references/sources/` and enforces active page cap) |
+| `wiki.write(path, text)` | Full write (refuses to overwrite `references/sources/`) |
 | `wiki.prepend_log(entry, date=None)` | Prepend a bullet entry under `## YYYY-MM-DD` in `log.md` |
 | `wiki.capture_source(slug, title, resource, body)` | Write an immutable Markdown `Source` with body SHA-256 |
 | `wiki.capture_binary(src_path, slug, title, resource=None)` | Copy a room binary into `references/sources/` with an OKF descriptor |
@@ -91,11 +91,11 @@ both `collaboration` and standalone `llm-wiki` tools:
 2. **Layer 2 - Compiled Wiki Pages (Bounded & Templated)**:
    - Always prefer `wiki.create_from_template(...)` for new pages and `wiki.patch_section(...)` for updates instead of rewriting whole files with `wiki.write(...)`.
    - Prefer one of the 4 default templates (or any user-defined template under `## Custom Templates` in `schema.md`):
-     - `concepts/` -> `workstream` (`Overview`, `Key People & Sources`, `Decisions`, `Open Questions`; max 150 lines) or `reference` (`Summary`, `Key Rules / Terms`, `Sources`; max 150 lines).
-     - `analyses/` -> `decision` (`Decision`, `Context & Options`, `Rationale`, `Date & Owner`; max 120 lines) or `analysis` (`Takeaway`, `Findings`, `Comparison / Evidence`; max 200 lines).
+     - `concepts/` -> `workstream` (`Overview`, `Key People & Sources`, `Decisions`, `Open Questions`; about 150 lines) or `reference` (`Summary`, `Key Rules / Terms`, `Sources`; about 150 lines).
+     - `analyses/` -> `decision` (`Decision`, `Context & Options`, `Rationale`, `Date & Owner`; about 120 lines) or `analysis` (`Takeaway`, `Findings`, `Comparison / Evidence`; about 200 lines).
      - **User-defined templates:** When the owner wants a recurring shape for their role (e.g. `deal`, `account`, `candidate`), register it once with `wiki.define_template(...)` so `schema.md`, `create_from_template(...)`, and `wiki.lint()` all recognize it.
-     - **Fallback (`note`):** Use `note` (`concepts/`, max 150 lines) with custom headings only when no default or custom template fits. Always omit empty sections rather than writing placeholder filler.
-   - **Active page cap (default 40):** Check `wiki.find_collisions(title, slug)` before creating a new page. Patch existing pages rather than creating duplicates, and archive cold pages (`>90 days` untouched) via `wiki.archive_page(...)` into `_archive/`.
+     - **Fallback (`note`):** Use `note` (`concepts/`, about 150 lines) with custom headings only when no default or custom template fits. Always omit empty sections rather than writing placeholder filler.
+   - **No page limit:** The prompt lists only the notes that fit the chat; `wiki.search(...)` finds the rest. Check `wiki.find_collisions(title, slug)` before creating a new page and patch an existing one rather than creating a duplicate. Line counts are a guide for keeping a page readable, not a limit.
    - Do not create standalone person bios or agent-behavior rules here.
    - Use lowercase kebab-case filenames, required YAML frontmatter (`type`, `title`, `description`, `tags`, `sources`, `generated`), root-relative standard Markdown links (`/concepts/retrieval.md`), and matching `[^id]` footnotes. Do not use Obsidian `[[wikilinks]]`.
 3. **Layer 3 - Control and Navigation (`schema.md`, `index.md`, `log.md`)**:

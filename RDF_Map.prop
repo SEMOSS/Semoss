@@ -380,6 +380,10 @@ AGENT_SANDBOX_LOOPBACK_NETWORK	true
 # Absolute paths to the agent CLI binaries. Leave blank to probe common install locations.
 CLAUDE_CODE_CLI_PATH
 GITHUB_COPILOT_CLI_PATH
+CODEX_CLI_PATH
+# DESKTOP_CLI models: true has this server run the claude or codex command itself. Only for a server on the computer
+# of the one person who uses it, as every answer is given with the account the command is signed in to here
+DESKTOP_CLI_RUN_LOCALLY	false
 
 # A2A server adapter
 A2A_ENABLED=false

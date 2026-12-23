@@ -31,6 +31,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.HttpURLConnection;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -463,6 +464,27 @@ public class S3StorageEngine extends AbstractStorageEngine {
 
 	@Override
 	public void syncStorageToLocal(String storagePath, String localPath) throws Exception {
+		syncStorageToLocalWithOutcomes(storagePath, localPath);
+	}
+
+	@Override
+	public void syncStorageToLocalRequireAllFiles(String storagePath, String localPath) throws Exception {
+		throwIfAnyFileFailed(storagePath, localPath, syncStorageToLocalWithOutcomes(storagePath, localPath));
+	}
+
+	/**
+	 * Makes a local folder a mirror of a storage folder: new and changed files are
+	 * downloaded, and local files that storage does not have are deleted. One file
+	 * that fails does not stop the others.
+	 *
+	 * @param storagePath the storage folder
+	 * @param localPath   the local folder
+	 * @return what happened to each file that had to be downloaded
+	 * @throws Exception if storage cannot be listed or the local folder cannot be
+	 *                   written
+	 */
+	private List<TransferOutcome> syncStorageToLocalWithOutcomes(String storagePath, String localPath)
+			throws Exception {
 		Path localDirectory = Paths.get(localPath);
 		Files.createDirectories(localDirectory);
 
@@ -481,6 +503,11 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		List<Callable<TransferOutcome>> transfers = new ArrayList<>();
 		for (S3Object s3Object : contents) {
 			String key = s3Object.key();
+			// a folder is made for the files inside it, so its marker is not a file to
+			// download
+			if (isFolderPlaceholder(key, s3Object.size())) {
+				continue;
+			}
 			String relativePath = resolveRelativeStoragePath(key, requestedPath);
 			if (relativePath == null) {
 				continue;
@@ -524,7 +551,8 @@ public class S3StorageEngine extends AbstractStorageEngine {
 			});
 		}
 
-		for (TransferOutcome outcome : runTransfersInParallel(transfers)) {
+		List<TransferOutcome> outcomes = runTransfersInParallel(transfers);
+		for (TransferOutcome outcome : outcomes) {
 			if (outcome.failure() == null) {
 				downloadedFiles.add(outcome.fileKey());
 			} else {
@@ -560,6 +588,7 @@ public class S3StorageEngine extends AbstractStorageEngine {
 
 		classLogger.debug(found ? "Sync completed successfully for: {}" : "No files found to sync for: {}",
 				storagePath);
+		return outcomes;
 	}
 
 	@Override
@@ -639,6 +668,30 @@ public class S3StorageEngine extends AbstractStorageEngine {
 
 	@Override
 	public void copyToLocal(String storageFilePath, String localFolderPath, String versionId) throws Exception {
+		copyToLocalWithOutcomes(storageFilePath, localFolderPath, versionId);
+	}
+
+	@Override
+	public void copyToLocalRequireAllFiles(String storageFilePath, String localFolderPath) throws Exception {
+		throwIfAnyFileFailed(storageFilePath, localFolderPath,
+				copyToLocalWithOutcomes(storageFilePath, localFolderPath, null));
+	}
+
+	/**
+	 * Copies storage files or folders into a local folder, leaving out the files
+	 * whose local copy is already as new. One file that fails does not stop the
+	 * others.
+	 *
+	 * @param storageFilePath the storage files or folders, comma separated
+	 * @param localFolderPath the local folder their files are copied into
+	 * @param versionId       the version of the file to fetch, or null for the
+	 *                        current one
+	 * @return what happened to each file that had to be downloaded
+	 * @throws Exception if storage cannot be listed or the local folder cannot be
+	 *                   written
+	 */
+	private List<TransferOutcome> copyToLocalWithOutcomes(String storageFilePath, String localFolderPath,
+			String versionId) throws Exception {
 		List<String> paths = parseStorageObjectPaths(storageFilePath);
 		Path localDirectory = Paths.get(localFolderPath);
 
@@ -709,7 +762,8 @@ public class S3StorageEngine extends AbstractStorageEngine {
 			}
 		}
 
-		for (TransferOutcome outcome : runTransfersInParallel(transfers)) {
+		List<TransferOutcome> outcomes = runTransfersInParallel(transfers);
+		for (TransferOutcome outcome : outcomes) {
 			if (outcome.failure() == null) {
 				downloadedFiles.add(outcome.fileKey());
 			} else {
@@ -730,6 +784,7 @@ public class S3StorageEngine extends AbstractStorageEngine {
 
 		classLogger.debug(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
 				storageFilePath);
+		return outcomes;
 	}
 
 	@Override
@@ -830,9 +885,13 @@ public class S3StorageEngine extends AbstractStorageEngine {
 				storageFolderPath);
 	}
 
+	@Override
+	protected boolean isFileNotFoundError(Throwable failure) {
+		return failure instanceof S3Exception e && e.statusCode() == HttpURLConnection.HTTP_NOT_FOUND;
+	}
+
 	private void retryOperation(Runnable operation, String actionDescription) {
 		int maxRetries = 3;
-		int baseDelay = 2000;
 
 		for (int attempt = 1; attempt <= maxRetries; attempt++) {
 			try {
@@ -847,7 +906,7 @@ public class S3StorageEngine extends AbstractStorageEngine {
 							"Operation failed after " + maxRetries + " retries: " + actionDescription, e);
 				}
 				try {
-					long sleepTime = baseDelay * (long) Math.pow(2, attempt - 1); // Exponential backoff
+					long sleepTime = this.retryDelayMillis * (long) Math.pow(2, attempt - 1); // Exponential backoff
 					Thread.sleep(sleepTime);
 				} catch (InterruptedException ie) {
 					Thread.currentThread().interrupt();

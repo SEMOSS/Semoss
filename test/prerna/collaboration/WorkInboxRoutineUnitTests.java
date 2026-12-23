@@ -156,6 +156,8 @@ class WorkInboxRoutineUnitTests {
 		utility = mockStatic(Utility.class);
 		utility.when(Utility::getCurrentSqlTimestampUTC)
 				.thenAnswer(call -> java.sql.Timestamp.valueOf(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)));
+		// the brief reads imported mail only on a server with Brain on
+		utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_BRAIN)).thenReturn("true");
 		models = mockStatic(BrainTopicModel.class);
 		subscriptions = mockStatic(MicrosoftGraphSubscriptionRegistry.class);
 		credentials = mockStatic(MicrosoftGraphCredentialStore.class);
@@ -369,9 +371,10 @@ class WorkInboxRoutineUnitTests {
 					() -> WorkCustomRoutine.saveAddingSkills(user, id, Map.of("skills", List.of("unavailable"))));
 			assertThrows(IllegalArgumentException.class,
 					() -> WorkCustomRoutine.saveAddingSkills(user, id, Map.of("skills", List.of(Map.of("id", "third")))));
-			assertThrows(IllegalArgumentException.class, () -> WorkCustomRoutine.saveAddingSkills(user, id,
-					Map.of("skills", List.of("4", "5", "6", "7", "8", "9", "10", "11"))));
 			assertEquals(List.of("first", "second", "third"), WorkRoutine.get(WorkCustomRoutine.KIND, user, id).get("skills"));
+			// as many as the owner wants
+			assertEquals(11, ((List<?>) WorkCustomRoutine.saveAddingSkills(user, id,
+					Map.of("skills", List.of("4", "5", "6", "7", "8", "9", "10", "11"))).get("skills")).size());
 			assertEquals(List.of("second"), WorkCustomRoutine.save(user, id, Map.of("skills", List.of("second")))
 					.get("skills"));
 		}
@@ -2180,9 +2183,8 @@ class WorkInboxRoutineUnitTests {
 		savedTokens.put("ms-owner", microsoftToken("ms-owner"));
 		registry.when(SystemEngineRegistry::isSchedulerDbLoaded).thenReturn(false);
 		Map<String, Object> notToday = config(false);
-		// tomorrow only, where the routine's clock is
-		notToday.put("days", List.of(
-				WorkRoutine.WEEKDAYS.get(LocalDate.now(ZoneId.of("America/New_York")).getDayOfWeek().getValue() % 7)));
+		// midnight can pass before the run, so a day that is neither today nor tomorrow
+		notToday.put("days", List.of(weekday(3)));
 		WorkInboxRoutine.save(user, notToday);
 		CollaborationDbUtils.update("UPDATE WORK_INBOX_ROUTINE SET ENABLED = ?", true);
 		Insight insight = mock(Insight.class);
@@ -2228,8 +2230,8 @@ class WorkInboxRoutineUnitTests {
 		savedTokens.put("ms-owner", microsoftToken("ms-owner"));
 		registry.when(SystemEngineRegistry::isSchedulerDbLoaded).thenReturn(false);
 		Map<String, Object> today = executiveConfig(false);
-		today.put("days",
-				List.of(WorkRoutine.WEEKDAYS.get(LocalDate.now(ZoneId.of("UTC")).getDayOfWeek().getValue() - 1)));
+		// tomorrow too, as midnight can pass before the run
+		today.put("days", List.of(weekday(0), weekday(1)));
 		WorkExecutiveEmailRoutine.save(user, today);
 		CollaborationDbUtils.update("UPDATE WORK_EXECUTIVE_EMAIL_ROUTINE SET ENABLED = ?", true);
 		Insight insight = mock(Insight.class);
@@ -2288,6 +2290,12 @@ class WorkInboxRoutineUnitTests {
 					(JobDataMap data) -> ("WorkRunCustomRoutine(routineId=[\"" + routineId + "\"], manual=[true]);")
 							.equals(data.getString(JobConfigKeys.PIXEL))));
 		}
+	}
+
+	/** The weekday some days from now where the routines here keep their clock. */
+	private static String weekday(int daysFromNow) {
+		return WorkRoutine.WEEKDAYS
+				.get(LocalDate.now(ZoneId.of("America/New_York")).plusDays(daysFromNow).getDayOfWeek().getValue() - 1);
 	}
 
 	private static Map<String, Object> executiveConfig(boolean enabled) {

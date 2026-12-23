@@ -72,6 +72,10 @@ import prerna.util.ValueUtils;
  * <li>{@code POST /convert?to=<format>} - accepts a multipart {@code file} part
  * and returns the converted document as raw bytes.</li>
  * </ul>
+ * <p>
+ * Requests to the configured service do not go through the admin's request
+ * lists, {@code BLACK_LIST_DOMAINS} and {@code WHITE_LIST_DOMAINS}; see
+ * {@link HttpHelperUtility#getPlatformClient}.
  */
 public class Unoserver {
 
@@ -93,8 +97,18 @@ public class Unoserver {
 	private static final String HEALTH_PATH = "/health";
 	private static final String CONVERT_PATH = "/convert";
 
+	/**
+	 * Longest wait to open a connection to unoserver, and to get a connection from
+	 * the client.
+	 */
+	private static final Timeout CONNECT_TIMEOUT = Timeout.ofSeconds(10);
+
 	/** Base URL of the unoserver microservice with any trailing slash stripped. */
 	private final String baseUrl;
+	/**
+	 * Limits every request carries: the wait for a connection from the client and
+	 * the wait for the response.
+	 */
 	private final RequestConfig requestConfig;
 
 	/**
@@ -110,12 +124,14 @@ public class Unoserver {
 		String configuredTimeout = Utility.getDIHelperProperty("UNOSERVER_TIMEOUT_SECONDS");
 		if (configuredTimeout == null || configuredTimeout.isBlank())
 			configuredTimeout = System.getenv("UNOSERVER_TIMEOUT_SECONDS");
-		int seconds = configuredTimeout == null || configuredTimeout.isBlank() ? 180
+		int seconds = configuredTimeout == null || configuredTimeout.isBlank() ? 600
 				: Integer.parseInt(configuredTimeout.trim());
 		if (seconds < 1 || seconds > 1800)
 			throw new IllegalArgumentException("UNOSERVER_TIMEOUT_SECONDS must be between 1 and 1800");
-		this.requestConfig = RequestConfig.custom().setConnectionRequestTimeout(Timeout.ofSeconds(10))
-				.setConnectTimeout(Timeout.ofSeconds(10)).setResponseTimeout(Timeout.ofSeconds(seconds)).build();
+		// The limit on opening a connection belongs to the client, which checkHealth
+		// and convert create with CONNECT_TIMEOUT
+		this.requestConfig = RequestConfig.custom().setConnectionRequestTimeout(CONNECT_TIMEOUT)
+				.setResponseTimeout(Timeout.ofSeconds(seconds)).build();
 	}
 
 	/**
@@ -191,7 +207,8 @@ public class Unoserver {
 	public void checkHealth() {
 		String url = this.baseUrl + HEALTH_PATH;
 		String response;
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, null, null, null)) {
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getPlatformClient(null, null, null, null,
+				CONNECT_TIMEOUT)) {
 			HttpGet request = new HttpGet(url);
 			request.setConfig(this.requestConfig);
 			request.setHeader("accept", "application/json");
@@ -319,7 +336,8 @@ public class Unoserver {
 		}
 		final String url = uri.toString();
 
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, null, null, null)) {
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getPlatformClient(null, null, null, null,
+				CONNECT_TIMEOUT)) {
 			HttpPost httpPost = new HttpPost(uri);
 			httpPost.setConfig(this.requestConfig);
 

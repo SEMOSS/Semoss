@@ -118,7 +118,7 @@ x-semoss-env: &semoss-env
 
 # shared service definition for every semoss node in the cluster
 x-semoss-service: &semoss-service
-  image: quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu22-latest
+  image: quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu24-latest
   pull_policy: always
   user: "1001:1001"
   command: /bin/bash -c "runCS.sh"
@@ -159,7 +159,6 @@ services:
   db:
     image: postgres:18
     container_name: postgres
-    restart: always
     environment:
       POSTGRES_USER: myuser
       POSTGRES_PASSWORD: mypassword
@@ -207,7 +206,6 @@ services:
   redis:
     image: redis:7
     container_name: redis
-    restart: always
     ports:
       - "6379:6379"
     volumes:
@@ -225,7 +223,6 @@ services:
   redis-ui:
     image: redis/redisinsight:latest
     container_name: redis-ui
-    restart: always
     ports:
       - "5540:5540"
     depends_on:
