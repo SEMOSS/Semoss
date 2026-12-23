@@ -131,7 +131,11 @@ class CloudProvider(Protocol):
         ...
 
     def status(self) -> dict[str, object]:
-        """The parts of the status only this cloud knows (regions, prices, partition...)."""
+        """What only this cloud knows, for the page and the API.
+
+        ``summary`` is one sentence about how it is set up (regions, accounts...), ``details``
+        is a list of sentences the page shows beneath it, and ``prices`` (when it has a price
+        catalog) is ``{"entries": n, "retrieved_at": iso}``. Anything else is passed through."""
         ...
 
     def sync(self, window: SyncWindow, now: Callable[[], datetime]) -> CloudCollection:
