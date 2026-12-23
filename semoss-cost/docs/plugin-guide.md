@@ -193,6 +193,12 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_BIGQUERY_TIB_USD` | Optional, a number above 0 | What one TiB of on-demand query costs you (Google's list price is per location). One price applies to every location. Without it only bytes are shown and dollars are unavailable. |
 | `SEMOSS_COST_BIGQUERY_ENGINE_IDS` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at BigQuery, so a query that left no labelled job is reported. |
 | `SEMOSS_COST_BIGQUERY_CA` | Optional | Trusted CA file for the BigQuery TLS connection. |
+| `SEMOSS_COST_OPENAI_ENABLED` | Default `false` | Turns on the OpenAI usage report (see the model provider section). Needs no extra package. |
+| `SEMOSS_COST_OPENAI_ADMIN_KEY` or `SEMOSS_COST_OPENAI_ADMIN_KEY_FILE` | Exactly one required when enabled | An OpenAI organization admin key. The file form is read again on every sync, so a rotated key works. |
+| `SEMOSS_COST_OPENAI_PROJECT_IDS` | Optional, comma-separated | Count only these projects. Empty means everything the key can see. |
+| `SEMOSS_COST_OPENAI_MODELS` | Optional, `engine_id=model` pairs, comma-separated | Maps a SEMOSS model engine to OpenAI's model name where the names differ. Without it models are matched by name. |
+| `SEMOSS_COST_ANTHROPIC_ENABLED`, `_ADMIN_KEY`, `_ADMIN_KEY_FILE`, `_WORKSPACE_IDS`, `_MODELS` | As for OpenAI | The same settings for Anthropic. The key is an Anthropic organization admin key (`sk-ant-admin...`); the filter is by workspace id. |
+| `SEMOSS_COST_OPENAI_CA`, `SEMOSS_COST_ANTHROPIC_CA` | Optional | Trusted CA file for the provider's TLS connection. |
 | `SEMOSS_COST_DATABRICKS_ENGINE_IDS` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at Databricks. With them, a SEMOSS query that left no tagged Databricks statement is reported; without them only tagged statements are compared. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
 | `SEMOSS_COST_AWS_BEDROCK_CALLER` | Optional text, such as the role name | Count only invocation-log records whose caller identity contains this text. Set it to the role SEMOSS runs as, so other callers in a shared account are left out. |
@@ -358,7 +364,7 @@ naming each service it never read. Lines already stored for those services are k
 deleted, and may be out of date. A service already running when the budget ends is allowed to
 finish. Sync a shorter window, or raise the budget, to cover what was left.
 
-**Long lists of lines.** The estimate, Databricks, Snowflake and BigQuery lists return up to 500 lines
+**Long lists of lines.** The estimate, Databricks, Snowflake, BigQuery and model provider lists return up to 500 lines
 at a time. Each reply carries `total_lines`, `returned_lines`, `offset`, `truncated` and
 `next_offset`, plus a `page_note` that says which lines it shows. Send `offset` with the dates
 to read the next lines (the page has a button for it). The totals always count every line.
@@ -718,6 +724,48 @@ not been run against a real project. Google's pages do not say that a leading co
 stored statement text, so check one labelled query in the job history, and one sync against a day in
 the Google Cloud billing report, before relying on it.
 
+### OpenAI and Anthropic: the provider's own usage report
+
+SEMOSS records the tokens and cost of each model call it makes. OpenAI and Anthropic also keep
+organization-level reports of what they served, so the two can be lined up. Each provider is off by
+default and is enabled separately.
+
+**How.** Four read-only calls per sync, with an organization admin key (sent only as a header to the
+provider's own host, never to a redirect, and kept out of every response, log line and error). OpenAI:
+`/v1/organization/usage/completions` (tokens and requests per model and project) and
+`/v1/organization/costs` (dollars per line item and project). Anthropic:
+`/v1/organizations/usage_report/messages` (tokens per model and workspace) and
+`/v1/organizations/cost_report` grouped by description (dollars per model and token type; the report's
+amounts are cents and are converted to dollars). Prompts and user names are never requested. An
+admin key can do far more than read usage, so keep it in a secret store, prefer the file form, and use
+a key created only for this.
+
+**What you get.** Per day: tokens (and OpenAI requests) per model, and the provider's reported dollars.
+**OpenAI's cost report names no model**, so its dollars are shown per line item and in total, never split
+by model; only its tokens are compared per model. Anthropic's cost report does name the model, so its
+dollars are compared per model too. Costs the report does not tie to a model (for example web search)
+are totalled and shown as "not tied to a model", never added to a model. Each provider with reported
+dollars becomes its own series in **Forecast from past usage**, kept apart from the other bases.
+
+**Comparing with SEMOSS** (`POST /platform/providers/reconciliation`). One provider at a time, per model and
+per day, with a tolerance: SEMOSS's input and output tokens and recorded dollars against the provider's.
+Models are matched by name (dates and "latest" are ignored); where names differ, map the SEMOSS engine
+with `..._MODELS`. A gap is a prompt to look, never proof of an error: the provider's report counts every
+caller of the organization's keys, so a model also used outside SEMOSS shows more there, and a SEMOSS model
+on another provider shows none. A value the provider did not report is unknown, not zero. Input tokens
+differ in meaning: OpenAI's include cached tokens, Anthropic's here are the uncached ones with cache
+reads and writes reported apart.
+
+**What it is not.** Not the invoice: Anthropic's cost report leaves out Priority Tier, and the most recent
+day can be incomplete (Anthropic posts cost daily, usage about half an hour after a call). Google's Gemini
+is not covered by this adapter.
+
+**Not verified against a live organization.** The paths, parameters and fields follow each provider's
+published reference and the add-on is tested against stand-ins only. Parts of the references conflict or
+were not readable (whether OpenAI's cost amount is dollars, which Anthropic API version header to send,
+and Anthropic marks these two endpoints legacy), so check one synced day against the provider's own usage
+page before relying on it.
+
 ### Budget alerts, run-out dates and top drivers
 
 Each budget card shows where it is heading and what is driving it:
@@ -997,6 +1045,14 @@ Use a service account that exists only for this, in each project listed in
 `SEMOSS_COST_BIGQUERY_ADC=true` it is the account the add-on runs as (for example a workload identity
 on GKE or the service account of a Cloud Run service). It never needs access to any dataset or table,
 and never write access to anything.
+
+### 7. OpenAI and Anthropic: an organization admin key, only if a provider report is on
+
+Both providers' usage and cost reports need an organization **admin** key; an ordinary project or
+workspace API key is refused. Admin keys are powerful (they can manage keys and members), so create
+one only for this add-on, store it where only the service can read it (`..._ADMIN_KEY_FILE`), rotate it
+on a schedule, and revoke it if the add-on is retired. The add-on only ever sends it to
+`api.openai.com` or `api.anthropic.com` and only for read requests.
 
 ## Add the native SEMOSS menu
 

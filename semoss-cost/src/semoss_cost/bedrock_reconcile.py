@@ -92,7 +92,7 @@ def engine_key(engine_id: str, names: Mapping[str, str], settings: AwsSettings) 
     return normalize_model(name) if name else model_key_from_id(engine_id)
 
 
-def _gap(semoss: Decimal | None, bedrock: Decimal | None, tolerance: Decimal) -> Gap:
+def gap_between(semoss: Decimal | None, bedrock: Decimal | None, tolerance: Decimal) -> Gap:
     if semoss is None or bedrock is None:
         return Gap(amount=None, percent=None, check="unknown")
     amount = bedrock - semoss
@@ -106,7 +106,7 @@ def _gap(semoss: Decimal | None, bedrock: Decimal | None, tolerance: Decimal) ->
     )
 
 
-def _semoss_side(rows: list[NativeUsageRow], engines: set[str]) -> SemossSide:
+def semoss_side(rows: list[NativeUsageRow], engines: set[str]) -> SemossSide:
     totals = native_totals(rows)
     return SemossSide(
         engine_ids=sorted(engines),
@@ -145,7 +145,7 @@ def _row(
     *,
     aws_stored: bool = True,
 ) -> ReconciliationRow:
-    semoss = _semoss_side(rows, engines) if rows else None
+    semoss = semoss_side(rows, engines) if rows else None
     bedrock = _bedrock_side(lines) if lines else None
     if semoss is None or bedrock is None:
         only = "SEMOSS" if bedrock is None else "Bedrock"
@@ -182,12 +182,12 @@ def _row(
         )
 
     flags: list[str] = []
-    input_gap = _gap(
+    input_gap = gap_between(
         None if semoss.input_tokens is None else Decimal(semoss.input_tokens),
         bedrock.input_tokens,
         tolerance,
     )
-    output_gap = _gap(
+    output_gap = gap_between(
         None if semoss.output_tokens is None else Decimal(semoss.output_tokens),
         bedrock.output_tokens,
         tolerance,
@@ -199,7 +199,7 @@ def _row(
         )
         input_gap = input_gap.model_copy(update={"check": "unknown"})
         output_gap = output_gap.model_copy(update={"check": "unknown"})
-    usd_gap = _gap(semoss.recorded_usd, bedrock.estimate_usd, tolerance)
+    usd_gap = gap_between(semoss.recorded_usd, bedrock.estimate_usd, tolerance)
     if semoss.unpriced_response_rows:
         flags.append(
             f"SEMOSS recorded no cost for {semoss.unpriced_response_rows} responses; its USD "

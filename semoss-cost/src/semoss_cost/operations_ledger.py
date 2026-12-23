@@ -22,6 +22,7 @@ from semoss_cost.costing import (
 from semoss_cost.databricks_usage import DatabricksCollection, DatabricksDayLine
 from semoss_cost.days import local_day
 from semoss_cost.ledger import ImportConflict, Ledger, MissingEntity
+from semoss_cost.provider_usage import Provider, ProviderCollection, ProviderLine
 from semoss_cost.semoss_usage import SyncWindow
 from semoss_cost.snowflake_usage import SnowflakeCollection, SnowflakeDayLine
 
@@ -109,6 +110,16 @@ class OperationsLedger(Ledger):
                 CREATE TABLE IF NOT EXISTS bigquery_syncs (
                     id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
                     result TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS provider_lines (
+                    provider TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL,
+                    model TEXT NOT NULL, item TEXT NOT NULL, scope TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (provider, day, kind, model, item, scope)
+                );
+                CREATE TABLE IF NOT EXISTS provider_syncs (
+                    id TEXT PRIMARY KEY, provider TEXT NOT NULL, completed_at TEXT NOT NULL,
+                    window TEXT NOT NULL, result TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS allocation_runs (
                     id TEXT PRIMARY KEY, controls_version INTEGER NOT NULL,
@@ -385,6 +396,64 @@ class OperationsLedger(Ledger):
             ).fetchone()
             span = db.execute(
                 "SELECT MIN(day) AS first, MAX(day) AS last FROM bigquery_lines"
+            ).fetchone()
+        return {
+            "last_sync_at": last["completed_at"] if last else None,
+            "last_window": json.loads(last["window"]) if last else None,
+            "last_result": json.loads(last["result"]) if last else None,
+            "days_covered": [span["first"], span["last"]] if span and span["first"] else None,
+        }
+
+    def save_provider_lines(self, window: SyncWindow, collection: ProviderCollection) -> str:
+        """Replace one provider's stored lines for the window's days with a fresh read."""
+        sync_id = stable_id(
+            collection.provider,
+            window.model_dump_json(),
+            datetime.now(UTC).isoformat(),
+            uuid4().hex,
+        )
+        with self._db() as db:
+            db.execute(
+                "DELETE FROM provider_lines WHERE provider = ? AND day >= ? AND day < ?",
+                (collection.provider, window.start.isoformat(), window.end.isoformat()),
+            )
+            db.executemany(
+                "INSERT OR REPLACE INTO provider_lines VALUES (?,?,?,?,?,?,?)",
+                [(*line.key, line.model_dump_json()) for line in collection.lines],
+            )
+            db.execute(
+                "INSERT INTO provider_syncs VALUES (?,?,?,?,?)",
+                (
+                    sync_id,
+                    collection.provider,
+                    datetime.now(UTC).isoformat(),
+                    window.model_dump_json(),
+                    json.dumps(
+                        {"lines": len(collection.lines), "notes": cap_notes(collection.notes)}
+                    ),
+                ),
+            )
+        return sync_id
+
+    def provider_lines(self, window: SyncWindow, provider: Provider) -> list[ProviderLine]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT payload FROM provider_lines WHERE provider = ? AND day >= ? AND day < ? "
+                "ORDER BY day, kind, model, item, scope",
+                (provider, window.start.isoformat(), window.end.isoformat()),
+            ).fetchall()
+        return [ProviderLine.model_validate_json(row["payload"]) for row in rows]
+
+    def provider_status(self, provider: Provider) -> dict[str, object]:
+        with self._db() as db:
+            last = db.execute(
+                "SELECT completed_at, window, result FROM provider_syncs WHERE provider = ? "
+                "ORDER BY rowid DESC LIMIT 1",
+                (provider,),
+            ).fetchone()
+            span = db.execute(
+                "SELECT MIN(day) AS first, MAX(day) AS last FROM provider_lines WHERE provider = ?",
+                (provider,),
             ).fetchone()
         return {
             "last_sync_at": last["completed_at"] if last else None,

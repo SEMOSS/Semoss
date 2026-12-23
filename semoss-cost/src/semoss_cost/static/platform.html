@@ -240,6 +240,31 @@
       <div class="report-table"><table id="bigquery-match-table"><caption>Queries that need a look first (up to 200)</caption></table></div>
       <ul id="bigquery-match-notes" class="notes"></ul>
     </section>
+    <section id="providers" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>Model provider reports</h2>
+      <p class="note">OpenAI and Anthropic each keep an organization-level report of the tokens they processed and,
+        for Anthropic, the dollars they charged per model. This reads that report with an organization admin key and
+        lines it up against what SEMOSS recorded for the same days and models. The report counts every caller of the
+        organization's keys, not only SEMOSS, and the most recent day can be incomplete. OpenAI reports dollars per
+        line item rather than per model, so its dollars are shown in total and only its tokens are compared per model.
+        These are the provider's own figures, closer to billing than a list-price estimate but not the invoice, and
+        they are kept apart from the other bases.</p>
+      <p id="providers-status" class="note"></p>
+      <div class="toolbar">
+        <label>Provider <select id="provider-pick"></select></label>
+        <button type="button" id="provider-sync">Sync the report for the selected dates</button>
+        <label>Flag gaps above <input id="provider-tolerance" type="number" min="0" max="100" step="1" value="5"> %</label>
+        <button type="button" id="provider-reconcile">Compare with SEMOSS</button>
+      </div>
+      <div class="report-table"><table id="provider-totals"><caption>The provider's report by model</caption></table></div>
+      <div class="report-table"><table id="provider-lines"><caption>Report lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="providers-more" hidden>Show the next lines</button></div>
+      <ul id="provider-notes" class="notes"></ul>
+      <p id="provider-summary" class="note"></p>
+      <div class="report-table"><table id="provider-models"><caption>SEMOSS against the provider, per model</caption></table></div>
+      <div class="report-table"><table id="provider-days"><caption>The same, per day</caption></table></div>
+      <ul id="provider-compare-notes" class="notes"></ul>
+    </section>
     <section id="allocation" class="panel pricing-section" data-page="explorer">
       <h2>Allocate shared infrastructure</h2>
       <p class="note">A pool redistributes an existing infrastructure expense; it is not an extra charge.
