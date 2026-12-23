@@ -41,9 +41,11 @@ import prerna.util.git.ProjectSpace;
 /** Brings the commits on the Git server into an app's branch. */
 public class ProjectGitPullReactor extends AbstractReactor {
 
+	private static final String USE_SERVER = "useServer";
+
 	public ProjectGitPullReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey() };
-		this.keyRequired = new int[] { 1 };
+		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), USE_SERVER };
+		this.keyRequired = new int[] { 1, 0 };
 	}
 
 	@Override
@@ -54,14 +56,18 @@ public class ProjectGitPullReactor extends AbstractReactor {
 		if (!SecurityProjectUtils.userCanEditProject(user, space.projectId())) {
 			throw new SemossPixelException("Project does not exist or user does not have access to edit the project");
 		}
-		return new NounMetadata(ProjectGitRemote.require(space.projectId()).pull(user, space), PixelDataType.MAP,
-				PixelOperationType.OPERATION);
+		ProjectGitRemote remote = ProjectGitRemote.require(space.projectId());
+		boolean useServer = Boolean.parseBoolean(this.keyValue.get(USE_SERVER));
+		return new NounMetadata(useServer ? remote.pullServerVersion(user, space) : remote.pull(user, space),
+				PixelDataType.MAP, PixelOperationType.OPERATION);
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Bring the commits on the Git server into an app's branch")
-				.key(ReactorKeysEnum.PROJECT, "The project id, or <project id>::<branch> for one branch");
+				.key(ReactorKeysEnum.PROJECT, "The project id, or <project id>::<branch> for one branch")
+				.key(USE_SERVER, "true to take the server's version instead of combining the two. Work the server"
+						+ " does not have is kept on a branch named unpushed/...");
 	}
 }

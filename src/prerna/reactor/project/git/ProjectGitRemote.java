@@ -76,7 +76,7 @@ public record ProjectGitRemote(String projectId, String provider, String name, S
 	public static ProjectGitRemote find(String projectId) {
 		Map<String, Object> link = SecurityExternalConnectorsUtils.getGitHubProjectLink(projectId);
 		if (link == null) {
-			return null;
+			return ProjectGitConnection.find(projectId);
 		}
 		String repo = (String) link.get("repoFullName");
 		if (!(link.get("installationId") instanceof Number installation) || ValueUtils.isBlank(repo)) {
@@ -133,25 +133,37 @@ public record ProjectGitRemote(String projectId, String provider, String name, S
 			Distance distance = GitRemoteSync.distance(main, branch);
 			File work = live ? main : new File(target.versionFolder());
 			if (!live || distance == null || distance.behind() == 0) {
-				return GitRemoteSync.merge(main, work, branch, author(user));
+				return merge(main, work, branch, user, result);
 			}
 			target.discardGenerated();
 			try {
-				return GitRemoteSync.merge(main, work, branch, author(user));
+				return merge(main, work, branch, user, result);
 			} finally {
 				addCompileErrors(result);
 			}
 		});
 	}
 
+	/** Both sides changing the same files is an answer to choose from, not an error. */
+	private static Result merge(File main, File work, String branch, User user, Map<String, Object> result)
+			throws IOException, GitAPIException {
+		try {
+			return GitRemoteSync.merge(main, work, branch, author(user));
+		} catch (GitRemoteSync.ConflictException e) {
+			result.put("success", false);
+			result.put("conflicts", e.files());
+			result.put("message", e.getMessage());
+			return new Result(null, false, null);
+		}
+	}
+
 	/**
 	 * Makes the tracked branch what the server has, see {@link GitRemoteSync#mirror}.
-	 * The person who changed the files is not known here.
 	 *
-	 * @param branch the branch to update
+	 * @param user who asked for it, or null when the server did
 	 */
-	public Map<String, Object> mirror(String branch) {
-		return run(new ProjectSpace(this.projectId, branch), "update", (main, name, result) -> {
+	public Map<String, Object> mirror(User user, ProjectSpace space) {
+		return run(space, "update", (main, name, result) -> {
 			ProjectSpace target = new ProjectSpace(this.projectId, name);
 			String before = GitBranchWorkspace.currentBranch(main);
 			if (name.equals(before)) {
@@ -159,7 +171,7 @@ public record ProjectGitRemote(String projectId, String provider, String name, S
 			}
 			File workspace = target.workspace();
 			Result mirrored = GitRemoteSync.mirror(main, workspace.exists() ? workspace : null, remote(), name,
-					author(null));
+					author(user));
 			if (mirrored.changed() && name.equals(GitBranchWorkspace.currentBranch(main))) {
 				addCompileErrors(result);
 			}
@@ -173,6 +185,7 @@ public record ProjectGitRemote(String projectId, String provider, String name, S
 		status.put("linked", true);
 		status.put("provider", this.provider);
 		status.put("name", this.name);
+		status.put("url", this.url);
 		status.put("trackedBranch", this.trackedBranch);
 		status.put("subdir", this.subdir);
 		if (this.subdir != null) {
@@ -202,6 +215,22 @@ public record ProjectGitRemote(String projectId, String provider, String name, S
 		}
 	}
 
+	/**
+	 * Takes the server's version of a branch in place of combining the two. An app
+	 * that does not have the branch gets it, and its default branch stays.
+	 */
+	public Map<String, Object> pullServerVersion(User user, ProjectSpace space) {
+		try {
+			if (this.subdir != null || space.branch() != null
+					&& !GitBranchWorkspace.hasBranch(space.mainFolder(), space.branch())) {
+				return pull(user, space);
+			}
+		} catch (IOException e) {
+			throw new SemossPixelException("Could not read the app's Git repository", e);
+		}
+		return mirror(user, space);
+	}
+
 	private interface Work {
 		Result run(File main, String branch, Map<String, Object> result) throws IOException, GitAPIException;
 	}
@@ -218,7 +247,7 @@ public record ProjectGitRemote(String projectId, String provider, String name, S
 			result.put("repo", this.name);
 			result.put("branch", branch);
 			Result done = work.run(main, branch, result);
-			result.put("success", true);
+			result.putIfAbsent("success", true);
 			result.put("head", done.head());
 			result.put("changed", done.changed());
 			if (done.savedBranch() != null) {

@@ -258,9 +258,9 @@ class ProjectGitRemoteTest {
 
 		commit(this.main, "app");
 		RevCommit before = tip(this.main, "main");
-		SemossPixelException conflict = assertThrows(SemossPixelException.class,
-				() -> this.remote.pull(this.user, space(null)));
-		assertTrue(conflict.getMessage().contains("both changed: " + PAGE), conflict.getMessage());
+		Map<String, Object> conflict = this.remote.pull(this.user, space(null));
+		assertEquals(false, conflict.get("success"));
+		assertEquals(List.of(PAGE), conflict.get("conflicts"));
 		assertEquals(before, tip(this.main, "main"));
 		assertEquals("from the app", read(this.main, PAGE));
 		assertFalse(GitBranchWorkspace.hasUncommittedChanges(this.main));
@@ -279,6 +279,20 @@ class ProjectGitRemoteTest {
 	}
 
 	@Test
+	void theServersVersionCanBeTakenAndTheDefaultBranchStays() throws Exception {
+		fromLaptop("main", PAGE, "from the laptop");
+		write(this.main, PAGE, "from the app");
+
+		String saved = (String) this.remote.pullServerVersion(this.user, space(null)).get("savedBranch");
+
+		assertEquals("from the laptop", read(this.main, PAGE));
+		assertEquals("Dana", tip(this.main, saved).getAuthorIdent().getName());
+		fromLaptop("release", PAGE, "released");
+		assertEquals(true, this.remote.pullServerVersion(this.user, space("release")).get("added"));
+		assertEquals("main", GitBranchWorkspace.currentBranch(this.main));
+	}
+
+	@Test
 	void anUpdateFromTheServerKeepsTheChosenDefaultBranch() throws Exception {
 		try (Git git = Git.open(this.main)) {
 			git.checkout().setName(LOOK).call();
@@ -286,7 +300,7 @@ class ProjectGitRemoteTest {
 		write(this.main, PAGE, "being worked on");
 		fromLaptop("main", PAGE, "from the laptop");
 
-		this.remote.mirror("main");
+		this.remote.mirror(null, space("main"));
 
 		assertEquals(LOOK, GitBranchWorkspace.currentBranch(this.main));
 		assertEquals("being worked on", read(this.main, PAGE));
@@ -301,7 +315,7 @@ class ProjectGitRemoteTest {
 		write(this.main, "assets/new.js", "new in the app");
 		fromLaptop("main", PAGE, "from the laptop");
 
-		String saved = (String) this.remote.mirror("main").get("savedBranch");
+		String saved = (String) this.remote.mirror(null, space("main")).get("savedBranch");
 
 		assertTrue(saved.startsWith("unpushed/main-"), saved);
 		assertEquals("from the laptop", read(this.main, PAGE));
@@ -319,7 +333,7 @@ class ProjectGitRemoteTest {
 		write(work(), PAGE, "saved on the branch");
 		fromLaptop(LOOK, PAGE, "from the laptop");
 
-		String saved = (String) this.remote.mirror(LOOK).get("savedBranch");
+		String saved = (String) this.remote.mirror(null, space(LOOK)).get("savedBranch");
 
 		assertEquals("from the laptop", read(work(), PAGE));
 		assertEquals("saved on the branch", read(new File(space(saved).versionFolder()), PAGE));
@@ -331,7 +345,7 @@ class ProjectGitRemoteTest {
 		write(this.main, PAGE, "two");
 		commit(this.main, "ahead");
 		RevCommit before = tip(this.main, "main");
-		Map<String, Object> result = this.remote.mirror("main");
+		Map<String, Object> result = this.remote.mirror(null, space("main"));
 		assertEquals(false, result.get("changed"));
 		assertNull(result.get("savedBranch"));
 		assertEquals(before, tip(this.main, "main"));
@@ -340,7 +354,7 @@ class ProjectGitRemoteTest {
 	@Test
 	void aNewLinkStartsTheAppFromTheRepository() throws Exception {
 		fromLaptop("release", PAGE, "the released page");
-		this.remote.mirror("release");
+		this.remote.mirror(null, space("release"));
 		assertEquals("release", GitBranchWorkspace.currentBranch(this.main));
 		assertEquals("the released page", read(this.main, PAGE));
 	}

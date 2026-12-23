@@ -93,6 +93,22 @@ public final class GitRemoteSync {
 	public record Distance(int ahead, int behind) {
 	}
 
+	/** The two sides changed the same files. Nothing was changed. */
+	public static final class ConflictException extends IllegalStateException {
+
+		private static final long serialVersionUID = 1L;
+		private final List<String> files;
+
+		ConflictException(List<String> files, String message) {
+			super(message);
+			this.files = files;
+		}
+
+		public List<String> files() {
+			return this.files;
+		}
+	}
+
 	private static final String REMOTE_REFS = Constants.R_REMOTES + Constants.DEFAULT_REMOTE_NAME + "/";
 	/** Settings SEMOSS keeps with the app, which can hold sign in secrets. */
 	private static final String ADMIN_FOLDER = "assets/.admin";
@@ -102,6 +118,19 @@ public final class GitRemoteSync {
 
 	private GitRemoteSync() {
 
+	}
+
+	/** Signs in and reads the list of branches, to find out whether that works. */
+	public static void test(File main, Remote remote) throws IOException, GitAPIException {
+		try (Git git = Git.open(main)) {
+			StoredConfig config = git.getRepository().getConfig();
+			followRedirects(config, remote);
+			config.save();
+			git.lsRemote().setRemote(remote.url()).setHeads(true).setCredentialsProvider(remote.credentials())
+					.setTimeout(TIMEOUT_SECONDS).call();
+		} catch (TransportException e) {
+			throw unreachable(e);
+		}
 	}
 
 	/** Reads the server's branches. The app's own branches do not change. */
@@ -139,7 +168,7 @@ public final class GitRemoteSync {
 					.setRefSpecs(new RefSpec(ref + ":" + ref)).setCredentialsProvider(remote.credentials())
 					.setTimeout(TIMEOUT_SECONDS).call()) {
 				for (RemoteRefUpdate update : result.getRemoteUpdates()) {
-					assertAccepted(update, branch);
+					assertAccepted(update, branch, result.getMessages());
 				}
 			}
 			StoredConfig config = git.getRepository().getConfig();
@@ -189,9 +218,10 @@ public final class GitRemoteSync {
 			case CONFLICTING -> {
 				Set<String> files = new TreeSet<>(merge.getConflicts().keySet());
 				git.reset().setMode(ResetType.HARD).call();
-				throw new IllegalStateException("The Git server and this app both changed: " + String.join(", ", files)
-						+ ". Nothing was pulled. Create a branch from '" + branch
-						+ "', push it, and combine the two on the Git server.");
+				throw new ConflictException(List.copyOf(files), "The Git server and this app both changed: "
+						+ String.join(", ", files) + ". Nothing was pulled. Create a branch from '" + branch
+						+ "', push it, and combine the two on the Git server. Or pull the server's version, which"
+						+ " keeps yours on a branch of its own.");
 			}
 			default -> throw new IllegalStateException("Could not pull '" + branch + "': " + merge.getMergeStatus()
 					+ (merge.getFailingPaths() == null ? "" : " in " + merge.getFailingPaths().keySet()));
@@ -345,9 +375,19 @@ public final class GitRemoteSync {
 		StoredConfig config = git.getRepository().getConfig();
 		config.setString("remote", Constants.DEFAULT_REMOTE_NAME, "url", remote.url());
 		config.setString("remote", Constants.DEFAULT_REMOTE_NAME, "fetch", "+refs/heads/*:" + REMOTE_REFS + "*");
+		followRedirects(config, remote);
 		// never materialize a symbolic link from the server as a real link on disk
 		config.setBoolean("core", null, "symlinks", false);
 		config.save();
+	}
+
+	/**
+	 * A redirect could lead to a server no admin allowed. GitHub redirects a renamed
+	 * repository.
+	 */
+	private static void followRedirects(StoredConfig config, Remote remote) {
+		config.setString("http", null, "followRedirects",
+				remote.url().startsWith("https://github.com/") ? "initial" : "false");
 	}
 
 	private static ObjectId incoming(File main, String branch) throws IOException {
@@ -422,14 +462,20 @@ public final class GitRemoteSync {
 		return text.lines().map(String::trim).anyMatch(line -> !line.isEmpty() && !line.startsWith("#"));
 	}
 
-	private static void assertAccepted(RemoteRefUpdate update, String branch) {
+	/**
+	 * @param messages what the server printed, which says why for a protected branch
+	 */
+	private static void assertAccepted(RemoteRefUpdate update, String branch, String messages) {
 		switch (update.getStatus()) {
 		case OK, UP_TO_DATE -> {
 		}
 		case REJECTED_NONFASTFORWARD, REJECTED_REMOTE_CHANGED -> throw new IllegalStateException(
 				"The Git server has newer commits on '" + branch + "'. Pull them first, then push again.");
-		default -> throw new IllegalStateException("The Git server did not accept '" + branch + "': "
-				+ (update.getMessage() == null ? update.getStatus() : update.getMessage()));
+		default -> {
+			String reason = messages != null && !messages.isBlank() ? messages.strip()
+					: String.valueOf(update.getMessage() == null ? update.getStatus() : update.getMessage());
+			throw new IllegalStateException("The Git server did not accept '" + branch + "': " + reason);
+		}
 		}
 	}
 

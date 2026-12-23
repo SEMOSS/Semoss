@@ -1754,6 +1754,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		deletes.add("DELETE FROM PROJECTACCESSREQUEST WHERE PROJECTID=?");
 		deletes.add("DELETE FROM INSIGHTACCESSREQUEST WHERE PROJECTID=?");
 		deletes.add("DELETE FROM GITHUB_PROJECT_LINK WHERE PROJECT_ID=?");
+		deletes.add("DELETE FROM PROJECT_GIT_REMOTE WHERE PROJECT_ID=?");
 		// The permissions given to this project as a grantee, then those it gives
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE GRANTEEENGINEID=? AND GRANTEEENGINETYPE='"
 				+ PermissionSubject.PROJECT_TYPE + "'");

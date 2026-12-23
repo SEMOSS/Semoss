@@ -110,7 +110,7 @@ public class GitHubProjectSync {
 			return null;
 		}
 		if (link.subdir() == null) {
-			Map<String, Object> result = link.mirror(branch);
+			Map<String, Object> result = link.mirror(null, new ProjectSpace(projectId, branch));
 			classLogger.info("Synced project {} from repo {}: {}", projectId, link.name(), result);
 			return (String) result.get("head");
 		}
