@@ -34,8 +34,10 @@ import org.eclipse.jgit.lib.Repository;
 import java.util.function.BiPredicate;
 import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 
+import org.apache.commons.io.FileUtils;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.MergeCommand.FastForwardMode;
 import org.eclipse.jgit.api.errors.GitAPIException;
@@ -52,6 +54,8 @@ import org.eclipse.jgit.transport.TrackingRefUpdate;
  * the record of every branch.
  */
 public final class GitBranchWorkspace {
+
+	private static final String HEAD_OF_BRANCH = "ref: " + Constants.R_HEADS;
 
 	private GitBranchWorkspace() {
 
@@ -81,6 +85,14 @@ public final class GitBranchWorkspace {
 		}
 	}
 
+	/** Puts a folder back to what was last committed, which may be nothing. */
+	public static void discardFolder(File folder, String path) throws IOException, GitAPIException {
+		FileUtils.deleteDirectory(new File(folder, path));
+		try (Git git = Git.open(folder)) {
+			git.checkout().setStartPoint(Constants.HEAD).addPath(path).call();
+		}
+	}
+
 	/** Whether a workspace holds changes that were never committed. */
 	public static boolean hasUncommittedChanges(File workspace) throws IOException, GitAPIException {
 		if (!new File(workspace, Constants.DOT_GIT).exists()) {
@@ -93,6 +105,13 @@ public final class GitBranchWorkspace {
 
 	/** The branch checked out in a folder. */
 	public static String currentBranch(File folder) throws IOException {
+		Path head = new File(folder, Constants.DOT_GIT + "/" + Constants.HEAD).toPath();
+		if (Files.isRegularFile(head)) {
+			String ref = Files.readString(head).trim();
+			if (ref.startsWith(HEAD_OF_BRANCH)) {
+				return ref.substring(HEAD_OF_BRANCH.length());
+			}
+		}
 		try (Git git = Git.open(folder)) {
 			return git.getRepository().getBranch();
 		}

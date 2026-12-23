@@ -776,10 +776,11 @@ public class Insight implements Serializable {
 
 		// user has manually set the specific context
 		String contextProjectId = getContextProjectId();
+		String branch = getContextProjectBranch();
 		if (contextProjectId != null) {
 			IProject project = Utility.getProject(contextProjectId);
 			if (project != null) {
-				retReac = project.getReactor(className);
+				retReac = branch == null ? project.getReactor(className) : project.getBranchReactor(className, branch);
 			} else {
 				classLogger.warn("Insight has context project id '{}' value that could not be loaded",
 						contextProjectId);
@@ -788,7 +789,9 @@ public class Insight implements Serializable {
 
 		// else try to find it the project the insight is saved in
 		// loading it inside of version/classes
-		if (retReac == null && this.projectId != null) {
+		// a reactor the open branch does not have must not run from the live app
+		boolean sameProjectOnBranch = branch != null && contextProjectId.equals(this.projectId);
+		if (retReac == null && this.projectId != null && !sameProjectOnBranch) {
 			IProject project = Utility.getProject(this.projectId);
 			if (project != null) {
 				retReac = project.getReactor(className);

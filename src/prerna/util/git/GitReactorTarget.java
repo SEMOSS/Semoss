@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.util.git;
 
+import java.util.Map;
+
 import prerna.auth.User;
 import prerna.sablecc2.om.PixelOperationType;
 
@@ -81,7 +83,12 @@ public interface GitReactorTarget {
 	default void beforeCheckout(User user, String targetId, String branch) {
 	}
 
-	/** Called after the target's folder switched branch. */
-	default void afterCheckout(String targetId, String branch) {
+	/**
+	 * Called after the target's folder switched branch.
+	 *
+	 * @return entries to add to the result
+	 */
+	default Map<String, Object> afterCheckout(String targetId, String branch) {
+		return Map.of();
 	}
 }

@@ -118,7 +118,7 @@ public class MakeRoomPixelMCPReactor extends AbstractReactor {
 		List<Map<String, Object>> mcpMetadataList = getList(ReactorKeysEnum.MCP_METADATA.getKey());
 
 		// No project: the reactors are resolved by name against this insight.
-		JSONArray toolsArray = PixelMCPToolBuilder.buildTools(this.insight, null, reactorNames, null, mcpMetadataList);
+		JSONArray toolsArray = PixelMCPToolBuilder.buildTools(this.insight, null, null, reactorNames, null, mcpMetadataList);
 
 		// Stamp first: ownership decides which existing tools the merge may replace.
 		MCPUtility.stampGenerator(toolsArray, GENERATOR_ID);

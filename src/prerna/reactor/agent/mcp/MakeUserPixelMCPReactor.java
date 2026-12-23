@@ -101,7 +101,7 @@ public class MakeUserPixelMCPReactor extends AbstractReactor {
 		List<String> reactorNames = getNounAsStringList(ReactorKeysEnum.REACTOR.getKey());
 		List<Map<String, Object>> mcpMetadataList = getList(ReactorKeysEnum.MCP_METADATA.getKey());
 		JSONArray toolsArray = reactorNames == null || reactorNames.isEmpty() ? new JSONArray()
-				: PixelMCPToolBuilder.buildTools(this.insight, null, reactorNames, null, mcpMetadataList);
+				: PixelMCPToolBuilder.buildTools(this.insight, null, null, reactorNames, null, mcpMetadataList);
 
 		// stamp first: ownership decides which existing tools the merge may replace
 		MCPUtility.stampGenerator(toolsArray, generatorId);
