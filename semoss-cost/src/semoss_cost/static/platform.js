@@ -74,10 +74,10 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["reprice-result", "reprice-unpriced", "reprice-notes", "reprice-runs", "functions-totals", "functions-lines", "functions-notes", "provider-totals", "provider-lines", "provider-notes", "provider-models", "provider-days", "provider-compare-notes", "bigquery-match-table", "bigquery-match-notes", "bigquery-totals", "bigquery-lines", "bigquery-notes", "snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["reprice-result", "reprice-unpriced", "reprice-notes", "reprice-runs", "functions-totals", "functions-lines", "functions-notes", "provider-totals", "provider-lines", "provider-notes", "provider-models", "provider-days", "provider-compare-notes", "bigquery-match-table", "bigquery-match-notes", "bigquery-totals", "bigquery-lines", "bigquery-notes", "snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "cloud-totals", "cloud-lines", "cloud-notes", "cloud-details", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
-  for (const name of ["aws", "databricks", "snowflake", "bigquery", "providers", "functions"]) byId(`${name}-more`).hidden = true;
+  for (const name of ["cloud", "databricks", "snowflake", "bigquery", "providers", "functions"]) byId(`${name}-more`).hidden = true;
   byId("settings-json").value = "";
   byId("trace").textContent = "";
   byId("identity").textContent = "";
@@ -88,46 +88,51 @@ function clearPrivateWorkspace() {
 }
 
 // Every list of estimate lines is a page of the whole; a button reads the next page.
-const linePages = { aws: 0, databricks: 0, snowflake: 0, bigquery: 0, providers: 0, functions: 0 };
+const linePages = { cloud: 0, databricks: 0, snowflake: 0, bigquery: 0, providers: 0, functions: 0 };
 function showPageNote(name, result) {
   byId(`${name}-more`).hidden = !result.truncated;
   linePages[name] = result.next_offset ?? 0;
   return result.page_note ? [result.page_note] : [];
 }
-async function loadAws(refresh = false, offset = 0) {
-  const info = await api("aws/status");
-  const panel = byId("aws");
-  if (!info.enabled) { panel.dataset.off = "true"; return; }
+let cloudLabels = {};
+async function loadCloud(refresh = false, offset = 0) {
+  const clouds = await api("cloud");
+  const panel = byId("cloud");
+  if (!clouds.length) { panel.dataset.off = "true"; return; }
   if (panel.dataset.off === "true") {
     panel.dataset.off = "false";
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   }
-  const prices = info.prices
-    ? `Prices: ${info.prices.entries} entries, retrieved ${when(info.prices.retrieved_at)}.`
-    : "No price catalog loaded yet.";
-  byId("aws-status").textContent = `Regions: ${info.regions.join(", ")}${
-    info.tag ? `; only resources tagged ${info.tag[0]}=${info.tag[1]}` : ""}. ${prices} ${
-    info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet."}`;
-  byId("bedrock-calls").hidden = !info.bedrock_calls;
-  const partition = info.partition;
-  byId("aws-partition").textContent = `${partition.label}, ${
-    partition.decided_by === "credentials" ? "confirmed with the credentials" : "taken from the configured regions"}. ${
-    partition.notes.join(" ")}`;
-  const reach = { yes: "available", no: "not reachable from here", unknown: "not verified" };
-  byId("aws-paths").replaceChildren(...partition.paths.map(path => Object.assign(document.createElement("li"), {
-    textContent: `${path.name}: ${reach[path.reachable]}${path.in_this_add_on ? "" : "; this add-on does not read it yet"}. ${path.detail}`,
-  })));
+  cloudLabels = Object.fromEntries(clouds.map(cloud => [cloud.id, cloud.label]));
+  const infos = await Promise.all(clouds.map(cloud => api(`cloud/${cloud.id}/status`)));
+  // the name of the cloud is shown only when there is more than one to tell apart
+  const several = infos.length > 1;
+  const named = (label, text) => several ? `${label}: ${text}` : text;
+  const item = textContent => Object.assign(document.createElement("li"), { textContent });
+  byId("cloud-status").replaceChildren(...infos.map(info => {
+    const prices = info.prices
+      ? `Prices: ${info.prices.entries} entries, retrieved ${when(info.prices.retrieved_at)}.`
+      : "No price catalog loaded yet.";
+    return item(named(info.label, `${info.summary ? `${info.summary} ` : ""}${prices} ${
+      info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet."}`));
+  }));
+  byId("cloud-details").replaceChildren(...infos.flatMap(info =>
+    (info.details || []).map(text => item(named(info.label, text)))));
+  const aws = infos.find(info => info.cloud === "aws");
+  byId("aws-extras").hidden = !aws;
+  byId("bedrock-calls").hidden = !(aws && aws.bedrock_calls);
   if (!refresh) return;
-  const result = await api("aws/estimates", "POST", { ...windowValue(), offset });
-  table("aws-totals", ["Service", "Known estimate USD", "Lines without a price"],
-    Object.entries(result.totals).map(([service, item]) => [service, amount(item.known_usd), item.unpriced_lines]));
-  table("aws-lines", ["Day", "Service", "Resource", "Quantity", "Unit price", "Estimate USD", "How it was calculated"],
-    result.lines.map(line => [line.day, `${line.service}: ${line.component}`,
+  const result = await api("cloud/estimates", "POST", { ...windowValue(), offset });
+  const service = (cloud, name) => several ? `${cloudLabels[cloud]} ${name}` : name;
+  table("cloud-totals", ["Service", "Known estimate USD", "Lines without a price"],
+    result.totals.map(row => [service(row.cloud, row.service), amount(row.known_usd), row.unpriced_lines]));
+  table("cloud-lines", ["Day", "Service", "Resource", "Quantity", "Unit price", "Estimate USD", "How it was calculated"],
+    result.lines.map(line => [line.day, `${service(line.cloud, line.service)}: ${line.component}`,
       line.resource_name ? `${line.resource_name} (${line.resource_id})` : line.resource_id,
       `${Number(line.quantity).toLocaleString(undefined, { maximumFractionDigits: 3 })} ${line.unit}`,
       amount(line.unit_usd), amount(line.amount_usd), line.note ? `${line.formula}. ${line.note}` : line.formula]));
-  byId("aws-notes").replaceChildren(...[...showPageNote("aws", result), ...result.notes].map(note => Object.assign(document.createElement("li"), { textContent: note })));
-  await loadBedrock();
+  byId("cloud-notes").replaceChildren(...[...showPageNote("cloud", result), ...result.notes].map(note => item(note)));
+  if (aws) await loadBedrock();
 }
 const count = value => value === null || value === undefined ? "Unknown"
   : Number(value).toLocaleString(undefined, { maximumFractionDigits: 0 });
@@ -216,14 +221,19 @@ async function loadCalls() {
   notes.replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
 }
 byId("calls-refresh").addEventListener("click", () => act(loadCalls));
-byId("aws-sync").addEventListener("click", () => act(async () => {
-  const result = await api("aws/sync", "POST", {
+byId("cloud-sync").addEventListener("click", () => act(async () => {
+  const result = await api("cloud/sync", "POST", {
     window: windowValue(), include_open_day: byId("open-day").checked,
   });
-  await loadAws(true);
+  await loadCloud(true);
   await workspace.refresh();
-  byId("status").textContent = `AWS: ${result.lines} estimate lines, ${result.priced_lines} priced, ${
-    result.unpriced_lines} without a price.${result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
+  byId("status").textContent = Object.entries(result.results).map(([id, item]) => {
+    const label = cloudLabels[id] || id;
+    return item.error
+      ? `${label}: not synced (${item.error})`
+      : `${label}: ${item.lines} estimate lines, ${item.priced_lines} priced, ${
+        item.unpriced_lines} without a price.${item.notes.length ? ` ${item.notes.join(" ")}` : ""}`;
+  }).join(" ");
 }));
 
 async function loadDatabricks(refresh = false, offset = 0) {
@@ -693,7 +703,7 @@ async function enter(session) {
   byId("scope").value = "shared";
   accessControls();
   await loadStatus();
-  await loadAws(true).catch(() => { byId("aws").dataset.off = "true"; });
+  await loadCloud(true).catch(() => { byId("cloud").dataset.off = "true"; });
   await loadDatabricks(true).catch(() => { byId("databricks").dataset.off = "true"; });
   await loadSnowflake(true).catch(() => { byId("snowflake").dataset.off = "true"; });
   await loadBigQuery(true).catch(() => { byId("bigquery").dataset.off = "true"; });
@@ -778,7 +788,7 @@ for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener(
   await loadStatus();
   await report();
   await workspace.refresh();
-  if (byId("aws").dataset.off === "false") await loadAws(true);
+  if (byId("cloud").dataset.off === "false") await loadCloud(true);
   if (byId("databricks").dataset.off === "false") await loadDatabricks(true);
   if (byId("snowflake").dataset.off === "false") await loadSnowflake(true);
   if (byId("bigquery").dataset.off === "false") await loadBigQuery(true);
@@ -1034,5 +1044,5 @@ act(async () => {
   await enter(await api("session"));
 });
 
-for (const [name, load] of [["aws", loadAws], ["databricks", loadDatabricks], ["snowflake", loadSnowflake], ["bigquery", loadBigQuery], ["providers", loadProviders], ["functions", loadFunctions]])
+for (const [name, load] of [["cloud", loadCloud], ["databricks", loadDatabricks], ["snowflake", loadSnowflake], ["bigquery", loadBigQuery], ["providers", loadProviders], ["functions", loadFunctions]])
   byId(`${name}-more`).addEventListener("click", () => act(() => load(true, linePages[name])));

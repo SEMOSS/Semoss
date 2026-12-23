@@ -262,6 +262,43 @@ HTTPS deployment at a dedicated origin, such as `https://costs.example.org`;
 subpath hosting is not supported by this configuration. Keep native credentials
 out of command arguments, configuration examples, source control, and logs.
 
+### One page for every cloud
+
+The **Cloud usage estimates** section of the Integrations page shows every enabled cloud
+together: one status list, one **Sync cloud usage for the selected dates** button, one totals
+table and one lines table. A cloud's name appears in those tables only when more than one
+cloud is enabled. Each cloud is its own figure on its own basis. The page never adds clouds
+together, and a line with no price is unavailable, not zero.
+
+Today AWS is the only cloud built in. The rest of the add-on is cloud-neutral, so another
+cloud is one provider class and no page changes:
+
+| Route (admin only) | What it does |
+| --- | --- |
+| `GET /platform/cloud` | The enabled clouds, each with its `id` and `label`. |
+| `GET /platform/cloud/{cloud}/status` | One cloud's status, `summary` and `details`. `{"enabled": false}` when off. |
+| `POST /platform/cloud/{cloud}/sync` | Sync one cloud for a closed window. |
+| `POST /platform/cloud/{cloud}/estimates` | One cloud's stored lines, totals and notes. |
+| `POST /platform/cloud/sync` | Sync every enabled cloud. One cloud failing does not hide the others: each result is either its lines or an `error` with a `status_code`. |
+| `POST /platform/cloud/estimates` | Every enabled cloud's lines merged and sorted, with per-cloud totals and notes. |
+
+The older `/platform/aws/status`, `/platform/aws/sync` and `/platform/aws/estimates` routes
+return the same bodies as the AWS entries above and stay for existing callers.
+`/platform/aws/prices` and the Bedrock check stay AWS-specific.
+
+**Adding a cloud.** Implement the `CloudProvider` protocol in `semoss_cost/cloud.py`: an `id`
+(`aws`, `azure` or `gcp`), a `label`, a `basis` and `basis_text` (so forecasts name where the
+figure came from), a `price_basis` and `exclusions` sentence, `load_prices()`, `status()`,
+`sync(window, now)` returning a `CloudCollection` of `CloudDayLine` rows, and
+`service_notes(services)`. Pass it to `create_platform_app(cloud_providers=[...])`. The
+forecast series, allocation pools (`<cloud>-<service>`), ledger and page then pick it up.
+`semoss_cost/aws_provider.py` is the worked example. Not every cloud is verified against a
+live account: say so in the provider's `status()` text until it is.
+
+The ledger keeps these in `cloud_price_catalog`, `cloud_lines` and `cloud_syncs`, keyed by
+cloud. Rows from the earlier `aws_price_catalog`, `aws_lines` and `aws_syncs` tables are copied
+over once on first start. The old tables are left in place and are never read again.
+
 ### AWS usage estimates (no Cost Explorer or billing access)
 
 Some AWS accounts cannot use Cost Explorer or billing APIs, for example accounts in

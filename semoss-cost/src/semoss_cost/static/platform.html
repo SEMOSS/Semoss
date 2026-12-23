@@ -148,26 +148,26 @@
       <ul id="reprice-notes" class="notes"></ul>
       <div class="report-table"><table id="reprice-runs"><caption>Earlier repricing runs</caption></table></div>
     </section>
-    <section id="aws" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
-      <h2>AWS usage estimates</h2>
-      <p class="note">For AWS accounts where billing and Cost Explorer are not available. Quantities come from
-        resource inventory and CloudWatch usage metrics, priced at on-demand list prices. These are estimates,
-        not invoices: discounts, reservations, savings plans, credits, taxes and support are excluded, and a
-        line with no price is unavailable, not zero. Priced infrastructure totals join the shared-cost
-        allocation; Bedrock is an account-level cross-check and is not allocated.</p>
-      <p id="aws-status" class="note"></p>
-      <p id="aws-partition" class="note"></p>
-      <ul id="aws-paths" class="notes"></ul>
-      <div class="toolbar"><button type="button" id="aws-sync">Sync AWS usage for the selected dates</button></div>
-      <div class="report-table"><table id="aws-totals"><caption>Estimate by service</caption></table></div>
-      <div class="report-table"><table id="aws-lines"><caption>Estimate lines for the dates</caption></table></div>
-      <div class="toolbar"><button type="button" id="aws-more" hidden>Show the next lines</button></div>
-      <ul id="aws-notes" class="notes"></ul>
+    <section id="cloud" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>Cloud usage estimates</h2>
+      <p class="note">For cloud accounts where billing and cost tools are not available. Quantities come from
+        resource inventory and usage metrics, priced at list prices. These are estimates, not invoices:
+        discounts, reservations, credits, taxes and support are excluded, and a line with no price is
+        unavailable, not zero. Priced infrastructure totals join the shared-cost allocation. Each cloud
+        stays its own figure; they are never added together.</p>
+      <ul id="cloud-status" class="notes"></ul>
+      <ul id="cloud-details" class="notes"></ul>
+      <div class="toolbar"><button type="button" id="cloud-sync">Sync cloud usage for the selected dates</button></div>
+      <div class="report-table"><table id="cloud-totals"><caption>Estimate by service</caption></table></div>
+      <div class="report-table"><table id="cloud-lines"><caption>Estimate lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="cloud-more" hidden>Show the next lines</button></div>
+      <ul id="cloud-notes" class="notes"></ul>
+      <div id="aws-extras" hidden>
       <h3>Bedrock check against SEMOSS</h3>
       <p class="note">Compares the model cost and tokens SEMOSS recorded with the Bedrock tokens CloudWatch counted
         for the same dates, per model. Models match by name unless you map them. Bedrock counts every caller in
         the account, so a model also used outside SEMOSS will show more Bedrock usage. A gap is a prompt to look,
-        not proof of an error.</p>
+        not proof of an error. Bedrock is an account-level cross-check and is not allocated.</p>
       <div class="toolbar">
         <label>Flag gaps above <input id="bedrock-tolerance" type="number" min="0" max="100" step="1" value="5"> %</label>
         <button type="button" id="bedrock-refresh">Compare Bedrock with SEMOSS</button>
@@ -189,6 +189,7 @@
         <p id="calls-summary" class="note"></p>
         <div class="report-table"><table id="calls-table"><caption>Calls that need a look first (up to 200)</caption></table></div>
         <ul id="calls-notes" class="notes"></ul>
+      </div>
       </div>
     </section>
     <section id="databricks" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>

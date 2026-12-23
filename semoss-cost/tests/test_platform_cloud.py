@@ -111,7 +111,11 @@ class FakeAzure:
         pass
 
     def status(self) -> dict[str, object]:
-        return {"subscriptions": 1}
+        return {
+            "subscriptions": 1,
+            "summary": "One subscription.",
+            "details": ["Read for the test."],
+        }
 
     def sync(self, window: SyncWindow, now: Callable[[], datetime]) -> CloudCollection:
         self.windows.append(window)
