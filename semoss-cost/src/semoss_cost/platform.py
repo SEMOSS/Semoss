@@ -55,6 +55,8 @@ from semoss_cost.aws_prices import IndexedCatalog, PriceCatalog
 from semoss_cost.aws_provider import AwsProvider
 from semoss_cost.aws_usage import AwsSettings
 from semoss_cost.aws_usage import Session as AwsSession
+from semoss_cost.azure_provider import AzureProvider
+from semoss_cost.azure_usage import ArmClient, AzureSettings
 from semoss_cost.bedrock_calls import (
     MAX_TOLERANCE_SECONDS,
     InvocationLogError,
@@ -349,6 +351,9 @@ def create_platform_app(
     now: Callable[[], datetime] = utc_now,
     aws: AwsSettings | None = None,
     aws_session: AwsSession | None = None,
+    azure: AzureSettings | None = None,
+    azure_client: ArmClient | None = None,
+    azure_price_client: httpx.Client | None = None,
     databricks: DatabricksSettings | None = None,
     databricks_transport: httpx.BaseTransport | None = None,
     snowflake: SnowflakeSettings | None = None,
@@ -404,6 +409,12 @@ def create_platform_app(
     # every cloud the add-on can read, by id; each one answers the same questions
     clouds: dict[CloudId, CloudProvider] = {
         "aws": AwsProvider(aws_config, ledger, aws_session),
+        "azure": AzureProvider(
+            AzureSettings.from_env() if azure is None else azure,
+            ledger,
+            azure_client,
+            azure_price_client,
+        ),
     }
     for added in cloud_providers:  # another cloud, supplied by whoever builds the app
         clouds[added.id] = added

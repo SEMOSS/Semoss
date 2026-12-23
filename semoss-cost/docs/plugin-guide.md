@@ -270,7 +270,7 @@ table and one lines table. A cloud's name appears in those tables only when more
 cloud is enabled. Each cloud is its own figure on its own basis. The page never adds clouds
 together, and a line with no price is unavailable, not zero.
 
-Today AWS is the only cloud built in. The rest of the add-on is cloud-neutral, so another
+AWS and Azure are built in; GCP is not. The rest of the add-on is cloud-neutral, so another
 cloud is one provider class and no page changes:
 
 | Route (admin only) | What it does |
@@ -292,7 +292,7 @@ figure came from), a `price_basis` and `exclusions` sentence, `load_prices()`, `
 `sync(window, now)` returning a `CloudCollection` of `CloudDayLine` rows, and
 `service_notes(services)`. Pass it to `create_platform_app(cloud_providers=[...])`. The
 forecast series, allocation pools (`<cloud>-<service>`), ledger and page then pick it up.
-`semoss_cost/aws_provider.py` is the worked example. Not every cloud is verified against a
+`semoss_cost/aws_provider.py` and `semoss_cost/azure_provider.py` are the worked examples. Not every cloud is verified against a
 live account: say so in the provider's `status()` text until it is.
 
 The ledger keeps these in `cloud_price_catalog`, `cloud_lines` and `cloud_syncs`, keyed by
@@ -601,6 +601,55 @@ service. There is no grand total, because those are different kinds of number.
   longer than the test window is marked less certain.
 * **Not enough history.** Under 14 consecutive days there is no forecast. From 14 to about 29 days
   there is a flat 14-day average with no range and no backtest, and the response says so.
+
+### Azure usage estimates (no Cost Management or billing access)
+
+Azure estimates sit beside AWS on the same Cloud usage estimates panel and the same
+`/platform/cloud` routes (see [One page for every cloud](#one-page-for-every-cloud)). They are off
+by default and are **a usage estimate at retail list price, never an invoice**: discounts,
+reservations, savings plans, credits, taxes, support and software licences are excluded, and a
+line with no price is unavailable, not zero.
+
+**Not yet checked against a live Azure subscription.** The code was tested against real rows from
+the public Retail Prices API and against stand-ins for Azure Resource Manager and Azure Monitor.
+Treat the first run on a real subscription as a check, and compare the totals with Cost
+Management before relying on them.
+
+**What it reads.** Read-only calls to Azure Resource Manager and Azure Monitor with the process's
+own Azure identity (a managed identity in Azure, a developer sign-in elsewhere). It never accepts
+or stores keys and never reads an invoice. Give the identity **Reader** and **Monitoring Reader**
+on each subscription.
+
+| Service (as listed in the panel) | How it is counted |
+| --- | --- |
+| `vm`: virtual machines and Uniform scale sets (this includes AKS node pools) | Each hour with a CPU sample in Azure Monitor, at the size's hourly price for Linux or Windows, Spot or regular. Windows is priced as Linux when Azure Hybrid Benefit is set. Flexible scale sets are read as the machines they are. |
+| `disk`: managed disks | The tier the provisioned size falls in (P10, E10, S10 and so on), attached or not, as a share of the month. |
+| `blob`: blob storage | The daily average of the hourly `BlobCapacity` metric per access tier, priced per GB for the account's redundancy (tiered by size). |
+| `postgresql`, `mysql`: flexible servers | vCore-hours (or server-hours for Burstable) with a CPU sample, plus provisioned storage. Zone-redundant high availability doubles both, because the standby is billed. |
+
+**Not covered yet** (they are not in the totals, and the panel says so where it can tell):
+Azure SQL Database and managed instances, Cosmos DB, App Service, Container Apps, Functions,
+Kubernetes control plane add-ons, networking (public IPs, load balancers, NAT, gateways,
+bandwidth), Premium SSD v2 and Ultra disks, premium and Data Lake Storage accounts, file shares,
+backup storage, support, and the AI services (Azure OpenAI and AI Foundry). A VM that is stopped
+but not deallocated is billed by Azure but emits no metrics, so it is not counted.
+
+**Settings.**
+
+| Variable | Meaning |
+| --- | --- |
+| `SEMOSS_COST_AZURE_ENABLED` | `true` to turn it on (default `false`). |
+| `SEMOSS_COST_AZURE_SUBSCRIPTIONS` | Required. Comma-separated subscription ids. Ids are never shown on the page or returned by the API (a failure says "subscription ...1a2b"). |
+| `SEMOSS_COST_AZURE_LOCATIONS` | Optional. Count only resources in these locations, for example `eastus,westeurope`. |
+| `SEMOSS_COST_AZURE_TAG` | Optional `Key=Value`. Count only resources with that tag. |
+| `SEMOSS_COST_AZURE_PRICE_FILE` | A saved catalog or a raw Retail Prices answer (`{"Items": [...]}`), read at start-up. |
+| `SEMOSS_COST_AZURE_PRICE_API` | `true` to fetch prices from the public Retail Prices API as needed, one request per service and region, kept in the ledger. Only a service filter and a region are sent. |
+| `SEMOSS_COST_AZURE_ARM_URL` | The Resource Manager address if it is not `https://management.azure.com` (a national cloud). Its public prices are not in the Retail Prices API, so use a price file. |
+| `SEMOSS_COST_AZURE_SYNC_SECONDS` | How long a sync may run before it stops and says what it did not read (default 300). |
+
+Install the sign-in library with `uv sync --extra azure`. Without it a sync is refused with that
+instruction. To build a price file for chosen regions without any sign-in:
+`python -m semoss_cost.azure_prices --region eastus --output azure-prices.json`.
 
 ### Databricks usage estimates (DBUs)
 
