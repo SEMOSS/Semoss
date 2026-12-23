@@ -169,27 +169,47 @@ public record ProjectSpace(String projectId, String branch) {
 	 * Gets the project's folders ready for this branch to move into the main one.
 	 */
 	public void prepareToBecomeDefault() {
-		IProject project = Utility.getProject(this.projectId);
-		File main = new File(AssetUtility.getProjectVersionFolder(project.getProjectName(), this.projectId));
-		File workspace = new File(
-				branchFolder(AssetUtility.getProjectAppRootFolder(project.getProjectName(), this.projectId)),
-				Constants.VERSION_FOLDER);
 		try {
-			if (GitBranchWorkspace.hasUncommittedChanges(workspace)) {
+			if (GitBranchWorkspace.hasUncommittedChanges(workspace())) {
 				throw new IllegalArgumentException(
 						"Branch '" + this.branch + "' has uncommitted changes. Commit or discard them first.");
 			}
-			GitBranchWorkspace.restoreIfOnly(main, "assets/portals/index.html",
-					ProjectPortalsHelper::differsOnlyByPublish);
-			File assets = new File(main, Constants.ASSETS_FOLDER);
-			if (new File(assets, "java").isDirectory()
-					&& new File(assets, "classes/compileerror.out").exists()) {
-				// built again after the switch, and would block it when it was committed
-				GitBranchWorkspace.discardFolder(main, Constants.ASSETS_FOLDER + "/classes");
-			}
+			discardGenerated();
 		} catch (IOException | GitAPIException e) {
 			throw new IllegalStateException("Could not prepare branch '" + this.branch + "'", e);
 		}
+	}
+
+	/** The folder of the default branch, whose repository holds every branch. */
+	public File mainFolder() {
+		IProject project = Utility.getProject(this.projectId);
+		return new File(AssetUtility.getProjectVersionFolder(project.getProjectName(), this.projectId));
+	}
+
+	/** Where this branch is worked on when it is not the default one. It may not exist yet. */
+	public File workspace() {
+		IProject project = Utility.getProject(this.projectId);
+		return new File(branchFolder(AssetUtility.getProjectAppRootFolder(project.getProjectName(), this.projectId)),
+				Constants.VERSION_FOLDER);
+	}
+
+	/**
+	 * Puts back what publishing and compiling changed in the main folder, which would
+	 * block new files from coming in when it was committed. The Java has to be
+	 * compiled again after this.
+	 */
+	public void discardGenerated() throws IOException, GitAPIException {
+		discardPublishChange();
+		File assets = new File(mainFolder(), Constants.ASSETS_FOLDER);
+		if (new File(assets, "java").isDirectory() && new File(assets, "classes/compileerror.out").exists()) {
+			GitBranchWorkspace.discardFolder(mainFolder(), Constants.ASSETS_FOLDER + "/classes");
+		}
+	}
+
+	/** Publishing writes into the page it publishes, which is no change to commit. */
+	public void discardPublishChange() throws IOException, GitAPIException {
+		GitBranchWorkspace.restoreIfOnly(mainFolder(), "assets/portals/index.html",
+				ProjectPortalsHelper::differsOnlyByPublish);
 	}
 
 	/** Removes the branch folder, when its branch moved into the main folder. */
