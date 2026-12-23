@@ -126,6 +126,9 @@ from semoss_cost.function_usage import (
     collect_function_usage,
     collect_notes,
 )
+from semoss_cost.gcp_api import ApiClient as GcpClient
+from semoss_cost.gcp_provider import GcpProvider
+from semoss_cost.gcp_usage import GcpSettings
 from semoss_cost.ledger import ImportConflict, MissingEntity
 from semoss_cost.line_page import LinesRequest, page_lines
 from semoss_cost.malloc_tuning import arenas_from_env, checked_arenas, tune_malloc
@@ -354,6 +357,8 @@ def create_platform_app(
     azure: AzureSettings | None = None,
     azure_client: ArmClient | None = None,
     azure_price_client: httpx.Client | None = None,
+    gcp: GcpSettings | None = None,
+    gcp_client: GcpClient | None = None,
     databricks: DatabricksSettings | None = None,
     databricks_transport: httpx.BaseTransport | None = None,
     snowflake: SnowflakeSettings | None = None,
@@ -415,6 +420,7 @@ def create_platform_app(
             azure_client,
             azure_price_client,
         ),
+        "gcp": GcpProvider(GcpSettings.from_env() if gcp is None else gcp, ledger, gcp_client),
     }
     for added in cloud_providers:  # another cloud, supplied by whoever builds the app
         clouds[added.id] = added

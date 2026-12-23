@@ -270,7 +270,7 @@ table and one lines table. A cloud's name appears in those tables only when more
 cloud is enabled. Each cloud is its own figure on its own basis. The page never adds clouds
 together, and a line with no price is unavailable, not zero.
 
-AWS and Azure are built in; GCP is not. The rest of the add-on is cloud-neutral, so another
+AWS, Azure and GCP are built in. The rest of the add-on is cloud-neutral, so another
 cloud is one provider class and no page changes:
 
 | Route (admin only) | What it does |
@@ -292,7 +292,7 @@ figure came from), a `price_basis` and `exclusions` sentence, `load_prices()`, `
 `sync(window, now)` returning a `CloudCollection` of `CloudDayLine` rows, and
 `service_notes(services)`. Pass it to `create_platform_app(cloud_providers=[...])`. The
 forecast series, allocation pools (`<cloud>-<service>`), ledger and page then pick it up.
-`semoss_cost/aws_provider.py` and `semoss_cost/azure_provider.py` are the worked examples. Not every cloud is verified against a
+`semoss_cost/aws_provider.py`, `semoss_cost/azure_provider.py` and `semoss_cost/gcp_provider.py` are the worked examples. Not every cloud is verified against a
 live account: say so in the provider's `status()` text until it is.
 
 The ledger keeps these in `cloud_price_catalog`, `cloud_lines` and `cloud_syncs`, keyed by
@@ -650,6 +650,57 @@ but not deallocated is billed by Azure but emits no metrics, so it is not counte
 Install the sign-in library with `uv sync --extra azure`. Without it a sync is refused with that
 instruction. To build a price file for chosen regions without any sign-in:
 `python -m semoss_cost.azure_prices --region eastus --output azure-prices.json`.
+
+### GCP usage estimates (no Cloud Billing export or billing access)
+
+Google Cloud estimates sit beside AWS and Azure on the same Cloud usage estimates panel and the
+same `/platform/cloud` routes (see [One page for every cloud](#one-page-for-every-cloud)). They are
+off by default and are **a usage estimate at public list price, never an invoice**: sustained-use
+and committed-use discounts, credits, taxes, support and operating-system licences are excluded,
+and a line with no price is unavailable, not zero.
+
+**Not yet checked against a live Google Cloud project, and its price matching is the least
+verified part.** Google gives no way to read the Cloud Billing Catalog without signing in, so no
+real SKU rows were available when this was written. The SKU matching rules follow Google's
+documented shape and wording, and the tests use a hand-built sample, not a download. Google's real
+wording may differ. For that reason the status panel shows how many prices were recognised per kind
+(`vm_core`, `vm_ram`, `disk`, `storage`). If a count is 0 or far lower than expected, those lines
+come out unavailable, never wrong, and the matching needs a fix. Run it once against a real project
+and compare the totals with the Cloud Billing console before relying on them.
+
+**What it reads.** Read-only calls to the Compute Engine, Cloud Storage and Cloud Monitoring APIs
+(and the Cloud Billing Catalog for prices) with the process's own Google identity (Application
+Default Credentials: a workload identity or attached service account on Google Cloud, a developer
+sign-in elsewhere), asking for read-only scopes only. It never accepts or stores keys and never
+reads an invoice or a billing export.
+
+| Service (as listed in the panel) | How it is counted |
+| --- | --- |
+| `compute`: Compute Engine instances (this includes GKE nodes) | The hours Cloud Monitoring reports an instance as up (a stopped instance reports none), priced from the machine family's vCPU and memory rates, Spot or on-demand. Custom machine types are sized from their names. |
+| `disk`: Persistent Disk | The provisioned size of `pd-standard`, `pd-balanced`, `pd-ssd` and their regional forms, attached or not, as a share of the month. |
+| `storage`: Cloud Storage buckets | The daily average of Cloud Monitoring's stored bytes per bucket and storage class, priced for the bucket's location type (region, dual-region or multi-region), tiered by size. |
+
+**Not covered yet** (they are not in the totals): Cloud SQL, GKE cluster management fees, GPUs, local
+SSDs, shared-core machine types (`e2-micro`, `e2-small`, `e2-medium`, `f1-micro`, `g1-small`),
+extended-memory custom machines, Hyperdisk and Extreme Persistent Disk, snapshots and images,
+networking (load balancers, NAT, egress), Cloud Storage operations and retrieval fees, and the AI
+services (Vertex AI).
+
+**Settings.**
+
+| Variable | Meaning |
+| --- | --- |
+| `SEMOSS_COST_GCP_ENABLED` | `true` to turn it on (default `false`). |
+| `SEMOSS_COST_GCP_PROJECTS` | Required. Comma-separated project **ids** (not names or numbers). |
+| `SEMOSS_COST_GCP_LOCATIONS` | Optional. Count only resources in these regions or bucket locations, for example `us-central1,eu`. |
+| `SEMOSS_COST_GCP_LABEL` | Optional `key=value`. Count only resources with that label. |
+| `SEMOSS_COST_GCP_PRICE_FILE` | A saved catalog or a raw `services.skus.list` answer (`{"skus": [...]}`), read at start-up. |
+| `SEMOSS_COST_GCP_PRICE_API` | `true` to read the Cloud Billing Catalog with the process's own identity on every sync (Compute Engine and Cloud Storage), kept in the ledger. No project, bucket or resource name is sent. |
+| `SEMOSS_COST_GCP_SYNC_SECONDS` | How long a sync may run before it stops and says what it did not read (default 300). |
+
+Install the sign-in library with `uv sync --extra gcp`. Without it a sync is refused with that
+instruction. To build a price file once and keep the catalog read out of every sync:
+`python -m semoss_cost.gcp_prices --output gcp-prices.json` (this needs a Google sign-in too).
 
 ### Databricks usage estimates (DBUs)
 
@@ -1202,6 +1253,15 @@ Use a service account that exists only for this, in each project listed in
 `SEMOSS_COST_BIGQUERY_ADC=true` it is the account the add-on runs as (for example a workload identity
 on GKE or the service account of a Cloud Run service). It never needs access to any dataset or table,
 and never write access to anything.
+
+### 7a. Google Cloud: read-only roles, only if GCP usage is on
+
+Give the identity the add-on runs as, in each project listed in `SEMOSS_COST_GCP_PROJECTS`:
+`roles/compute.viewer` (instance and disk inventory), `roles/monitoring.viewer` (instance uptime and
+bucket size) and a role that includes `storage.buckets.list` (the bucket list, for example a custom
+role). To read prices with `SEMOSS_COST_GCP_PRICE_API=true` the identity needs no IAM role, only a
+token with the Cloud Billing read-only scope, which the add-on requests. It asks for read-only
+scopes only and never needs write access to anything, nor access to any object in a bucket.
 
 ### 7. OpenAI, Anthropic and Zilliz Cloud: an organization-level key, only if a provider report is on
 
