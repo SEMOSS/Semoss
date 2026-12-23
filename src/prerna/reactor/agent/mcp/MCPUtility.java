@@ -369,6 +369,10 @@ public final class MCPUtility {
 			User user = insight.getUser();
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 				user.getSandbox().grantProject(user, engine.getEngineId());
+				if (!scopeId.equals(engine.getEngineId())) {
+					// a branch's folder is not part of what the project itself gives
+					user.getSandbox().grantFolder(pyFolderLoc);
+				}
 				useUserSandbox = (pyt == null);
 			}
 		}

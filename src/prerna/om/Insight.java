@@ -732,6 +732,7 @@ public class Insight implements Serializable {
 			// if we have a chroot, mount the project for that user.
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 				user.getSandbox().grantProject(user, projectId);
+				projectSpace.giveToSandbox(user);
 			}
 
 			String appRootFolder = branchAssetsFolder != null ? branchAssetsFolder

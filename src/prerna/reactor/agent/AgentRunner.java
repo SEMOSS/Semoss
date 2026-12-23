@@ -975,6 +975,7 @@ public final class AgentRunner {
 				? AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId())
 				: projectSpace.assetsFolder();
 		String gitFolder = projectSpace.versionFolder();
+		projectSpace.giveToSandbox(insight.getUser());
 		classLogger.info("AgentRunner: project target resolved to project='{}' folder='{}'", space, rootDirectory);
 		return AgentRunTarget.project(space, project, rootDirectory, gitFolder);
 	}

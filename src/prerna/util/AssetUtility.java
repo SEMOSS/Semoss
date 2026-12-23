@@ -118,6 +118,27 @@ public class AssetUtility {
 	}
 
 	/**
+	 * Checks a path a caller gave, before a file is read with it under the folder of
+	 * a space ({@link #getRootFolderPath}). The path may not climb out of that
+	 * folder, and may not go into git data: that holds every branch and the whole
+	 * history, while the folder itself is open to viewers.
+	 *
+	 * @param path the path, relative to the folder
+	 * @throws IllegalArgumentException when the path is not allowed
+	 */
+	public static void checkReadPath(String path) {
+		if (path == null) {
+			return;
+		}
+		// throws for a path that climbs out
+		for (String part : Utility.normalizePath(path).split("/")) {
+			if (part.equalsIgnoreCase(".git")) {
+				throw new IllegalArgumentException("Git data cannot be read as a file");
+			}
+		}
+	}
+
+	/**
 	 * 
 	 * @param projectId
 	 * @return

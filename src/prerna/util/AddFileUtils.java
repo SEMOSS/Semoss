@@ -102,6 +102,7 @@ public class AddFileUtils {
 		if (grs != null && !grs.isEmpty()) {
 			int size = grs.size();
 			for (int i = 0; i < size; i++) {
+				AssetUtility.checkReadPath(grs.get(i).toString());
 				String filePath = rootFolder + DIR_SEPARATOR + grs.get(i).toString();
 				if (isSupportedFileType(filePath)) {
 					validFiles.add(filePath);

@@ -29,6 +29,7 @@ package prerna.util.git.reactors;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.List;
 import java.util.UUID;
 import java.util.zip.ZipOutputStream;
 
@@ -42,6 +43,7 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
+import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
@@ -61,6 +63,7 @@ public class DownloadAssetReactor extends AbstractReactor {
 		if (filePath != null && filePath.startsWith("/")) {
 			filePath = filePath.substring(1);
 		}
+		AssetUtility.checkReadPath(filePath);
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false).replace("\\", "/");
 
@@ -119,7 +122,10 @@ public class DownloadAssetReactor extends AbstractReactor {
 	private void zipFolder(String folder, String downloadPath) {
 		ZipOutputStream zos = null;
 		try {
-			zos = ZipUtils.zipFolder(folder, downloadPath);
+			// the git data holds every branch, and viewers can download this folder
+			String name = new File(folder).getName();
+			zos = ZipUtils.zipFolder(folder, downloadPath,
+					List.of(name + "/.git", name + "/" + Constants.VERSION_FOLDER + "/.git"), null);
 		} catch (IOException e) {
 			classLogger.error("Error zipping folder <{}> with download path <{}>.", folder, downloadPath, e);
 			throw new IllegalArgumentException("Unable to zip and download directory");

@@ -56,6 +56,7 @@ public class SearchAssetReactor extends AbstractReactor {
 		// get specific search location
 		String location = assetFolder;
 		if (keyValue.containsKey(keysToGet[1])) {
+			AssetUtility.checkReadPath(keyValue.get(keysToGet[1]));
 			location = assetFolder + "/" + Utility.normalizePath(keyValue.get(keysToGet[1]));
 			location = location.replace("\\", "/");
 		}

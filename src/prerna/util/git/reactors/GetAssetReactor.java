@@ -44,6 +44,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.git.ProjectSpace;
 
 public class GetAssetReactor extends AbstractReactor {
 
@@ -68,6 +69,7 @@ public class GetAssetReactor extends AbstractReactor {
 
 		// specify a file
 		String asset = Utility.normalizePath(this.keyValue.get(keysToGet[0]));
+		AssetUtility.checkReadPath(asset);
 		if (!asset.startsWith("/") && !asset.startsWith("\\")) {
 			asset = "/" + asset;
 		}
@@ -88,6 +90,7 @@ public class GetAssetReactor extends AbstractReactor {
 			String assetFileString = assetFolder + asset;
 			try {
 				if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+					ProjectSpace.parse(space).giveToSandbox(this.insight.getUser());
 					Path assetFilePath = Paths.get(this.insight.getUser().getUserSymlinkHelper().getUserChrootFolder(),
 							assetFileString.startsWith("/") ? assetFileString.substring(1) : assetFileString);
 					assetFileString = assetFilePath.toString();
