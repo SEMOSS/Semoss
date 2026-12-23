@@ -1,4 +1,4 @@
-"""What OpenAI and Anthropic say they served and charged, by day and model, from their own reports.
+"""What OpenAI, Anthropic and Zilliz Cloud say they served and charged, from their own reports.
 
 SEMOSS records the tokens and cost of every model call it makes. A provider also keeps account
 level usage and cost reports, which count every caller of the organization's keys. This module
@@ -11,7 +11,11 @@ reads those reports, so the two can be put side by side: SEMOSS's record against
   ``/v1/organizations/cost_report`` grouped by description (dollars per model and token type, in
   cents as a decimal string).
 
-Both need an organization admin key, which an ordinary API key cannot replace. The key is a
+* Zilliz Cloud (a managed vector database, usually behind a SEMOSS Milvus engine):
+  ``POST /v2/usage/query`` (dollars per day, cost type and cluster). It reports no tokens or
+  models, so it is never compared per model; its dollars are for the whole organization.
+
+All need an organization-level key, which an ordinary API key cannot replace. The key is a
 header only to the provider's own host, never follows a redirect, and never appears in a
 response, log or error. Prompts and user names are never requested.
 
@@ -22,7 +26,7 @@ but is still not the invoice. A figure the provider did not report is missing, n
 import os
 import re
 from collections.abc import Iterator, Mapping
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -33,13 +37,25 @@ from pydantic import Field, SecretStr
 from semoss_cost.models import Model
 from semoss_cost.semoss_usage import SyncWindow
 
-Provider = Literal["openai", "anthropic"]
-PROVIDERS: tuple[Provider, ...] = ("openai", "anthropic")
+Provider = Literal["openai", "anthropic", "zilliz"]
+PROVIDERS: tuple[Provider, ...] = ("openai", "anthropic", "zilliz")
 HOSTS: dict[Provider, str] = {
     "openai": "https://api.openai.com",
     "anthropic": "https://api.anthropic.com",
+    "zilliz": "https://api.cloud.zilliz.com",
 }
-LABELS: dict[Provider, str] = {"openai": "OpenAI", "anthropic": "Anthropic"}
+LABELS: dict[Provider, str] = {
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "zilliz": "Zilliz Cloud",
+}
+# The providers that report tokens per model, which SEMOSS's own record can be compared with.
+MODEL_PROVIDERS: tuple[Provider, ...] = ("openai", "anthropic")
+SCOPE_SETTINGS: dict[Provider, str] = {
+    "openai": "PROJECT_IDS",
+    "anthropic": "WORKSPACE_IDS",
+    "zilliz": "CLUSTER_IDS",
+}
 ANTHROPIC_VERSION = "2023-06-01"
 USER_AGENT = "semoss-cost"
 REQUEST_TIMEOUT_SECONDS = 60.0
@@ -61,6 +77,11 @@ COST_NOTES: dict[Provider, str] = {
         "Anthropic's cost report leaves out Priority Tier, which is billed differently; see the "
         "tokens for it. Amounts are cents in the report and are converted to dollars here."
     ),
+    "zilliz": (
+        "Zilliz Cloud reports dollars per cost type and cluster, with no model or collection "
+        "breakdown, so nothing here is split by SEMOSS engine. Costs not tied to a cluster have "
+        "no cluster id."
+    ),
 }
 
 
@@ -74,7 +95,8 @@ class ProviderSettings(Model):
     admin_key: SecretStr | None = Field(default=None, repr=False, exclude=True)
     # Read again on every sync, so a rotated key file keeps working.
     key_file: Path | None = Field(default=None, exclude=True)
-    # Only these projects (OpenAI) or workspaces (Anthropic); empty means all the key can see.
+    # Only these projects (OpenAI), workspaces (Anthropic) or clusters (Zilliz Cloud); empty
+    # means all the key can see.
     scope_ids: list[Annotated[str, Field(pattern=_SCOPE.pattern)]] = Field(
         default_factory=list, max_length=100
     )
@@ -109,7 +131,9 @@ class ProviderSettings(Model):
                 if not name:
                     raise ValueError(f"{prefix}_MODELS entries look like engine_id=model_name")
                 mapping[engine.strip()] = name.strip()
-        scope = "PROJECT_IDS" if provider == "openai" else "WORKSPACE_IDS"
+        scope = SCOPE_SETTINGS[provider]
+        if provider == "zilliz" and values.get(f"{prefix}_MODELS", "").strip():
+            raise ValueError(f"{prefix}_MODELS does not apply: Zilliz Cloud reports no models")
         return cls(
             provider=provider,
             enabled=True,
@@ -222,7 +246,7 @@ class ProviderClient:
         self.settings = settings
         key = resolve_key(settings)
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
-        if settings.provider == "openai":
+        if settings.provider in ("openai", "zilliz"):
             headers["Authorization"] = f"Bearer {key}"
         else:
             headers["x-api-key"] = key
@@ -240,9 +264,18 @@ class ProviderClient:
         self.client.close()
 
     def _get(self, path: str, params: list[tuple[str, str]]) -> dict[str, Any]:
+        return self._send("GET", path, params=_grouped(params))
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, list[str]] | None = None,
+        body: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         label = LABELS[self.settings.provider]
         try:
-            response = self.client.get(path, params=_grouped(params))
+            response = self.client.request(method, path, params=params, json=body)
         except httpx.HTTPError as exc:
             raise ProviderError(
                 f"Could not reach {label} ({type(exc).__name__}). Check the network."
@@ -251,8 +284,8 @@ class ProviderClient:
             raise ProviderError(f"{label} answered with a redirect, which is not followed.")
         if response.status_code >= 400:
             hint = (
-                f" Check that the key is a valid {label} organization admin key; an ordinary API "
-                "key cannot read these reports."
+                f" Check that the key is a valid {label} organization {self._key_kind()}; an "
+                "ordinary API key cannot read these reports."
                 if response.status_code in (401, 403)
                 else ""
             )
@@ -264,6 +297,38 @@ class ProviderClient:
         if not isinstance(payload, dict):
             raise ProviderError(f"{label} sent an answer this add-on cannot read.")
         return payload
+
+    def _key_kind(self) -> str:
+        return "owner or billing admin key" if self.settings.provider == "zilliz" else "admin key"
+
+    def daily_usage(self, first: date, last: date) -> Iterator[tuple[date, str, list[Any]]]:
+        """Zilliz Cloud's daily usage from ``first`` to ``last``, both included.
+
+        Each answer is one response for the whole range; the day is the UTC day each result
+        starts on, with the report's currency and its items.
+        """
+        label = LABELS[self.settings.provider]
+        body = {
+            "start": _midnight(first).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "end": _midnight(last).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        answer = self._send("POST", "/v2/usage/query", body=body)
+        data = answer.get("data")
+        found = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(found, list):
+            raise ProviderError(f"{label} sent a result this add-on cannot read.")
+        if len(found) > MAX_RESULTS:
+            raise ProviderError(
+                f"{label} returned more than {MAX_RESULTS} results; nothing was kept. "
+                "Use a shorter window."
+            )
+        for result in found:
+            day = _bucket_day(result)
+            items = result.get("items") if isinstance(result, dict) else None
+            currency = result.get("currency") if isinstance(result, dict) else None
+            if day is None or not isinstance(items, list):
+                raise ProviderError(f"{label} sent a result this add-on cannot read.")
+            yield day, currency if isinstance(currency, str) else "", items
 
     def buckets(self, path: str, params: list[tuple[str, str]]) -> Iterator[tuple[date, Any]]:
         """Each result of every bucket, with the UTC day the bucket starts on."""
@@ -307,7 +372,7 @@ def _grouped(params: list[tuple[str, str]]) -> dict[str, list[str]]:
 def _bucket_day(bucket: object) -> date | None:
     if not isinstance(bucket, dict):
         return None
-    start = bucket.get("start_time", bucket.get("starting_at"))
+    start = bucket.get("start_time", bucket.get("starting_at", bucket.get("intervalStart")))
     try:
         if isinstance(start, bool):
             return None
@@ -346,12 +411,20 @@ class ProviderCollector:
 
     def collect(self, window: SyncWindow) -> ProviderCollection:
         provider = self.settings.provider
-        read = self._openai if provider == "openai" else self._anthropic
+        read = {"openai": self._openai, "anthropic": self._anthropic, "zilliz": self._zilliz}[
+            provider
+        ]
         lines, unreadable = read(window)
         notes = [COST_NOTES[provider]]
         if unreadable:
             notes.insert(0, f"{unreadable} result rows could not be read and were left out.")
-        if not any(line.kind == "tokens" for line in lines):
+        if provider == "zilliz":
+            if not lines:
+                notes.append(
+                    "Zilliz Cloud reported no usage for these dates. Check that the key can see "
+                    "the organization's clusters."
+                )
+        elif not any(line.kind == "tokens" for line in lines):
             notes.append(
                 f"{LABELS[provider]} reported no model usage for these dates. Check that the "
                 "key can see the projects or workspaces SEMOSS uses."
@@ -361,6 +434,37 @@ class ProviderCollector:
             "only SEMOSS, and the most recent day can be incomplete."
         )
         return ProviderCollection(provider=provider, lines=lines, notes=notes)
+
+    def _zilliz(self, window: SyncWindow) -> tuple[list[ProviderLine], int]:
+        spent: dict[tuple[date, str, str], Decimal] = {}
+        unreadable = 0
+        # One request: a sync window is at most 31 days, and the report's end is inclusive.
+        last = window.end - timedelta(days=1)
+        for day, currency, items in self.client.daily_usage(window.start, last):
+            if not _in(day, window):
+                continue
+            for item in items:
+                value = _decimal(item.get("amount")) if isinstance(item, dict) else None
+                if value is None or value < 0 or currency != "USD":
+                    unreadable += 1
+                    continue
+                assert isinstance(item, dict)
+                properties = item.get("properties")
+                cluster = (
+                    _name(properties.get("clusterId"), _SCOPE)
+                    if isinstance(properties, dict)
+                    else None
+                ) or ""
+                if self.settings.scope_ids and cluster not in self.settings.scope_ids:
+                    continue
+                kind = item.get("costType")
+                key = (day, kind[:200] if isinstance(kind, str) else "", cluster)
+                spent[key] = spent.get(key, Decimal(0)) + value
+        lines = [
+            _cost_line("zilliz", day, None, item, cluster, amount)
+            for (day, item, cluster), amount in spent.items()
+        ]
+        return _ordered(lines), unreadable
 
     def _openai(self, window: SyncWindow) -> tuple[list[ProviderLine], int]:
         base: list[tuple[str, str]] = [

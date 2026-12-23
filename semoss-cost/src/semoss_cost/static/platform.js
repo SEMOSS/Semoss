@@ -403,19 +403,30 @@ async function loadProviders(refresh = false, offset = 0) {
   if (kept in info.providers) pick.value = kept;
   byId("providers-status").textContent = Object.values(info.providers).map(item =>
     `${item.label}: ${item.last_sync_at ? `last sync ${when(item.last_sync_at)}` : "not synced yet"}${
-      item.scope_ids.length ? `, limited to ${item.scope_ids.length} project or workspace ids` : ""}.`).join(" ");
-  if (!refresh) return;
+      item.scope_ids.length ? `, limited to ${item.scope_ids.length} project, workspace or cluster ids` : ""}.`).join(" ");
   const name = providerPick();
+  const compares = Boolean(info.providers[name] && info.providers[name].compares_models);
+  for (const id of ["provider-reconcile", "provider-tolerance-field"]) byId(id).hidden = !compares;
+  if (!compares) {
+    byId("provider-summary").textContent = "";
+    for (const id of ["provider-models", "provider-days", "provider-compare-notes"]) byId(id).replaceChildren();
+  }
+  if (!refresh) return;
   const result = await api("providers/estimates", "POST", { ...windowValue(), offset, provider: name });
-  table("provider-totals", ["Model", "Requests", "Input tokens", "Output tokens", "Cached input tokens", "Reported USD"],
-    Object.entries(result.models).map(([model, item]) => [model, count(item.requests), count(item.input_tokens),
-      count(item.output_tokens), count(item.cached_input_tokens),
-      item.reported_usd === null ? "Not reported per model" : amount(item.reported_usd)]));
+  if (compares) {
+    table("provider-totals", ["Model", "Requests", "Input tokens", "Output tokens", "Cached input tokens", "Reported USD"],
+      Object.entries(result.models).map(([model, item]) => [model, count(item.requests), count(item.input_tokens),
+        count(item.output_tokens), count(item.cached_input_tokens),
+        item.reported_usd === null ? "Not reported per model" : amount(item.reported_usd)]));
+  } else {
+    table("provider-totals", ["Cost type", "Reported USD"],
+      Object.entries(result.items).map(([item, usd]) => [item || "Unlabelled", amount(usd)]));
+  }
   table("provider-lines", ["Day", "Kind", "Model", "Item", "Project or workspace", "Reported USD", "What the report says"],
     result.lines.map(line => [line.day, line.kind === "cost" ? "Cost" : "Tokens", line.model || "", line.item || "",
       line.scope || "", line.amount_usd === null ? "" : amount(line.amount_usd), line.formula]));
   const totals = `Reported in total: ${result.reported_usd === null ? "no dollars" : amount(result.reported_usd)}${
-    result.unattributed_usd === null ? "" : `, of which ${amount(result.unattributed_usd)} is not tied to a model`}.`;
+    result.unattributed_usd === null || !compares ? "" : `, of which ${amount(result.unattributed_usd)} is not tied to a model`}.`;
   byId("provider-notes").replaceChildren(...[totals, ...showPageNote("providers", result), ...result.notes]
     .map(note => Object.assign(document.createElement("li"), { textContent: note })));
 }
@@ -425,7 +436,7 @@ byId("provider-sync").addEventListener("click", () => act(async () => {
     provider: providerPick(), window: windowValue(), include_open_day: byId("open-day").checked,
   });
   await loadProviders(true);
-  byId("status").textContent = `${providerPick()}: ${result.token_lines} usage lines and ${
+  byId("status").textContent = `${byId("provider-pick").selectedOptions[0].textContent}: ${result.token_lines} usage lines and ${
     result.cost_lines} cost lines.${result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
 }));
 byId("provider-reconcile").addEventListener("click", () => act(async () => {
