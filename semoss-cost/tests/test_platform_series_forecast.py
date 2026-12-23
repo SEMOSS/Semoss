@@ -137,6 +137,39 @@ def test_two_series_for_model_calls_have_different_labels(tmp_path: Path) -> Non
         }
 
 
+def test_the_forecast_says_when_a_saved_rate_has_not_reached_past_calls(tmp_path: Path) -> None:
+    upstream = FakeSemoss()
+    upstream.model_rows = rows(30, cost=None)
+    window = {"start": "2026-10-01", "end": "2026-10-31"}
+    with TestClient(app_for(tmp_path, upstream), base_url=ORIGIN) as client:
+        auth = login(client, "alice")
+        sync_model(client, auth, "2026-10-01", "2026-10-31")
+        # no rate yet: the calls are unpriced, but a reprice could not help, so no hint
+        before = client.post("/platform/forecast/series", json={}, headers=auth).json()
+        assert not any("saved rate now" in note for note in before["notes"])
+        definition = ControlSettings(
+            change_note="Rates after the first sync",
+            rates=[rate("0.05", kind="model", resource_id="model", unit="request")],
+        ).model_dump(mode="json")
+        saved = client.put("/platform/controls?expected_version=0", json=definition, headers=auth)
+        assert saved.status_code == 200
+        # the rate exists now but the calls were imported before it: they are named
+        waiting = client.post("/platform/forecast/series", json={}, headers=auth).json()
+        assert waiting["series"] == []
+        [hint] = [note for note in waiting["notes"] if "saved rate now" in note]
+        assert hint.startswith("90 of those model calls") and "Price past usage again" in hint
+        # after the reprice the series exists and the hint is gone
+        applied = client.post(
+            "/platform/reprice",
+            json={"window": window, "apply": True, "controls_version": 1},
+            headers=auth,
+        )
+        assert applied.status_code == 200 and applied.json()["changed"]
+        after = client.post("/platform/forecast/series", json={}, headers=auth).json()
+        assert [item["id"] for item in after["series"]] == ["model:usage_estimate"]
+        assert not any("saved rate now" in note for note in after["notes"])
+
+
 def test_unpriced_calls_are_reported_and_never_counted_as_zero(tmp_path: Path) -> None:
     upstream = FakeSemoss()
     upstream.model_rows = rows(30, cost=None)

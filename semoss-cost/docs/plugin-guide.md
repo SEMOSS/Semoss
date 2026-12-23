@@ -550,6 +550,10 @@ service. There is no grand total, because those are different kinds of number.
   was zero; a day that was never synced, or an AWS service-day with an unpriced line, is a gap, and
   history before a gap is not used. A missing day is never filled with zero. Unpriced calls are
   counted in a note and left out.
+  When some of those calls have a saved rate now (they were imported before it existed, and
+  rates apply only at import), a second note counts them and points at **Price past usage again**,
+  because until it runs the series built from your rates is short or missing. Calls whose
+  resource has no rate at all are not counted there.
 * **Method.** Four simple methods compete: the flat average of the last 7 or 14 days, the average
   for the same weekday over the last 4 weeks, and last week's average with the week-over-week change
   continued with damping. Each is tested by rolling origin: for every past day, forecast from the days
