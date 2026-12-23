@@ -32,14 +32,12 @@ import java.util.Map;
 
 import org.apache.logging.log4j.ThreadContext;
 
-import prerna.engine.api.IEngine;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.tcp.PayloadStruct;
 import prerna.tcp.client.SocketClient;
 import prerna.util.AssetUtility;
-import prerna.util.EngineUtility;
 
 /**
  * Thin transport for the agent node worker, modeled on
@@ -100,10 +98,8 @@ public class NodeTranslator {
 	public Object runScript(Insight executionInsight, String script, long timeoutMs, String workingDir) {
 		final String ROOT = (workingDir == null || workingDir.trim().isEmpty()
 				? this.globalStoreInsight.getInsightFolder() : workingDir).replace('\\', '/');
-		final String APP_ROOT = this.globalStoreInsight.getContextProjectId() != null ? EngineUtility
-				.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-						this.globalStoreInsight.getContextProjectId(), this.globalStoreInsight.getContextProjectName())
-				.replace('\\', '/') : null;
+		final String contextAssets = this.globalStoreInsight.getContextAssetsFolder();
+		final String APP_ROOT = contextAssets != null ? contextAssets.replace('\\', '/') : null;
 		String userRootTmp = null;
 		try {
 			if (this.globalStoreInsight.getUser() != null) {

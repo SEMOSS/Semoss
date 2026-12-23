@@ -1731,8 +1731,10 @@ public class SemossAgentHarness implements IAgentHarness {
 			if (branch != null) {
 				sb.append("\n- The target project is open on branch ").append(branch).append("""
 						. The id above includes the branch, so keep it whole.
-						- Only the default branch can be compiled or published. Do not try to publish this branch; \
-						say that the changes are saved on it.\
+						- Only the default branch can be published. Do not try to publish this branch; \
+						say that the changes are saved on it and can be seen in its preview. \
+						For an app built from a client folder, BuildAndPublishApp with the id above \
+						builds the preview and publishes nothing.\
 						""");
 			}
 		}

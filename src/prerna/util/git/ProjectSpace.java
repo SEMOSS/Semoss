@@ -73,6 +73,11 @@ public record ProjectSpace(String projectId, String branch) {
 		return new ProjectSpace(space.substring(0, at), branch);
 	}
 
+	/** The space as it is written: the project id, with the branch when it has one. */
+	public String id() {
+		return this.branch == null ? this.projectId : this.projectId + SEPARATOR + this.branch;
+	}
+
 	public static String projectId(String space) {
 		return parse(space).projectId();
 	}

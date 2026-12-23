@@ -36,6 +36,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.Vector;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -56,6 +57,7 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.ds.py.PyTranslator;
+import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.Room;
 import prerna.project.api.IProject;
 import prerna.query.parsers.GenExpressionWrapper;
@@ -80,7 +82,9 @@ import prerna.util.AssetUtility;
 import prerna.util.ChromeDriverUtility;
 import prerna.util.CmdExecUtil;
 import prerna.util.Constants;
+import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 import prerna.util.insight.InsightUtility;
 
 public class Insight implements Serializable {
@@ -181,6 +185,8 @@ public class Insight implements Serializable {
 	// active project context used to resolve project-scoped reactors and assets
 	private String contextProjectId = null;
 	private String contextProjectName = null;
+	// the branch of the context project that is open, null for its default one
+	private String contextProjectBranch = null;
 
 	// set to true after setContext() successfully changes the context
 	private boolean contextReinitialized = false;
@@ -318,8 +324,19 @@ public class Insight implements Serializable {
 	 * @return the PixelRunner containing execution results
 	 */
 	public PixelRunner runPixelWithContext(String projectId, String projectName, String pixelString) {
+		return runPixelWithContext(projectId, projectName, null, pixelString);
+	}
+
+	/**
+	 * {@link #runPixelWithContext(String, String, String)} with the project open on
+	 * a branch. The caller has checked that the user can edit the project.
+	 *
+	 * @param branch the branch, or null for the default one
+	 */
+	public PixelRunner runPixelWithContext(String projectId, String projectName, String branch, String pixelString) {
 		ThreadStore.setContextProjectIdOverride(projectId);
 		ThreadStore.setContextProjectNameOverride(projectName);
+		ThreadStore.setContextProjectBranchOverride(branch);
 		try {
 			return runPixel(pixelString);
 		} finally {
@@ -588,6 +605,44 @@ public class Insight implements Serializable {
 	 */
 	public void setContextProjectId(String contextProjectId) {
 		this.contextProjectId = contextProjectId;
+		this.contextProjectBranch = null;
+	}
+
+	/**
+	 * The branch of the context project that is open, with the same
+	 * ThreadStore-first lookup as {@link #getContextProjectId()}.
+	 *
+	 * @return the branch, or null for the project's default branch
+	 */
+	public String getContextProjectBranch() {
+		return ThreadStore.getContextProjectIdOverride() != null ? ThreadStore.getContextProjectBranchOverride()
+				: this.contextProjectBranch;
+	}
+
+	/**
+	 * Copies the branch of an insight whose context was already checked. Set it
+	 * after the project id, which resets it. Prefer {@link #setContext(String)}.
+	 *
+	 * @param contextProjectBranch the branch, or null for the default one
+	 */
+	public void setContextProjectBranch(String contextProjectBranch) {
+		this.contextProjectBranch = contextProjectBranch;
+	}
+
+	/**
+	 * The assets folder of the context project, on the branch that is open.
+	 *
+	 * @return the folder, or null when no context project is set
+	 */
+	public String getContextAssetsFolder() {
+		String contextId = getContextProjectId();
+		if (contextId == null) {
+			return null;
+		}
+		String branch = getContextProjectBranch();
+		return branch != null ? new ProjectSpace(contextId, branch).assetsFolder()
+				: EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT, contextId,
+						getContextProjectName());
 	}
 
 	/**
@@ -629,35 +684,47 @@ public class Insight implements Serializable {
 	 *         access or the project could not be found
 	 */
 	// TODO: on tomcat side, when context changes needs to be told
-	public boolean setContext(String projectId) {
+	public boolean setContext(String space) {
+		ProjectSpace projectSpace = ProjectSpace.parse(space);
+		String projectId = projectSpace.projectId();
+		String branch = projectSpace.branch();
 		boolean inScopedExecution = ThreadStore.getContextProjectIdOverride() != null;
 
 		// check against the effective context - ThreadStore override takes precedence
 		String effectiveContextId = inScopedExecution ? ThreadStore.getContextProjectIdOverride()
 				: this.contextProjectId;
-		if (effectiveContextId != null && effectiveContextId.equals(projectId)) {
+		if (effectiveContextId != null && effectiveContextId.equals(projectId)
+				&& Objects.equals(branch, getContextProjectBranch())) {
 			return true;
 		}
 
-		if (!SecurityProjectUtils.userCanViewProject(user, projectId)) {
+		// only the default branch is open to viewers
+		if (branch == null ? !SecurityProjectUtils.userCanViewProject(user, projectId)
+				: !SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			// clear out the current context even if this failed
 			if (inScopedExecution) {
 				ThreadStore.clearContextProjectOverride();
 			} else {
 				this.contextProjectId = null;
 				this.contextProjectName = null;
+				this.contextProjectBranch = null;
 			}
 			return false;
 		}
 
+		// opens the branch before anything changes, so one that does not exist
+		// leaves the context as it was
+		String branchAssetsFolder = branch == null ? null : projectSpace.assetsFolder();
 		String resolvedName = SecurityProjectUtils.getProjectAliasForId(projectId);
 		if (inScopedExecution) {
 			// keep the context change thread-local; do not touch instance fields
 			ThreadStore.setContextProjectIdOverride(projectId);
 			ThreadStore.setContextProjectNameOverride(resolvedName);
+			ThreadStore.setContextProjectBranchOverride(branch);
 		} else {
 			this.contextProjectId = projectId;
 			this.contextProjectName = resolvedName;
+			this.contextProjectBranch = branch;
 		}
 
 		User user = getUser();
@@ -667,7 +734,8 @@ public class Insight implements Serializable {
 				user.getSandbox().grantProject(user, projectId);
 			}
 
-			String appRootFolder = AssetUtility.getProjectAssetsFolder(resolvedName, projectId);
+			String appRootFolder = branchAssetsFolder != null ? branchAssetsFolder
+					: AssetUtility.getProjectAssetsFolder(resolvedName, projectId);
 			this.getCmdUtil().setWorkingDir(appRootFolder);
 		}
 
