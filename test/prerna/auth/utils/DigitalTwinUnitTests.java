@@ -133,7 +133,7 @@ class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 			SecurityProjectUtils.updateProjectMetadata(owner, id, Map.of("tag", List.of("MCP")));
 		}
 		String theme = """
-				{"collaboration":{"digitalTwinMcpAppIds":["trips","agent","untagged","missing","claims"]}}
+				{"version":3,"collaboration":{"digitalTwinMcpAppIds":["trips","agent","untagged","missing","claims"]}}
 				""";
 		try (var themes = mockStatic(AdminThemeUtils.class)) {
 			themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", theme));
