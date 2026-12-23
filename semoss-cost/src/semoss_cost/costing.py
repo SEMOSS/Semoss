@@ -297,7 +297,8 @@ class UnpricedResource(Model):
 class RepriceResult(Model):
     """What repricing a window did, or would do. Amounts are USD at the saved rate snapshots."""
 
-    applied: bool
+    applied: bool  # an apply was requested and ran; says nothing about whether it wrote anything
+    changed: bool  # something was written; false for a preview and for an apply with nothing to do
     run_id: str | None
     controls_version: int
     window: SyncWindow
