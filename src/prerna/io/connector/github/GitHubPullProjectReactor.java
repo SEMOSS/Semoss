@@ -27,40 +27,23 @@
  *******************************************************************************/
 package prerna.io.connector.github;
 
-import java.util.HashMap;
-import java.util.Map;
-
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-import org.eclipse.jgit.api.PullResult;
-import org.eclipse.jgit.transport.CredentialsProvider;
-import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
-
-import prerna.auth.utils.SecurityExternalConnectorsUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.project.git.ProjectGitRemote;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.AssetUtility;
-import prerna.util.git.GitRepoUtils;
+import prerna.util.ValueUtils;
+import prerna.util.git.ProjectSpace;
 
 /**
- * Pulls the latest changes from the GitHub repository linked to a project,
- * authenticating as the configured GitHub App installation.
- * <p>
- * Resolves the project's {@code GITHUB_PROJECT_LINK} row for the installation
- * id and repository, mints a short-lived installation access token via
- * {@link GitHubAppClient}, and fetches + merges the project's branch into its
- * local version folder using that token as the git credential
- * ({@code x-access-token}).
+ * Pulls the latest changes from the GitHub repository linked to a project. Same
+ * as {@code ProjectGitPull}.
  */
 public class GitHubPullProjectReactor extends AbstractReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(GitHubPullProjectReactor.class);
 
 	public GitHubPullProjectReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey() };
@@ -70,62 +53,22 @@ public class GitHubPullProjectReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		this.organizeKeys();
-
-		String projectId = this.keyValue.get(ReactorKeysEnum.PROJECT.getKey());
-		if (projectId == null || projectId.trim().isEmpty()) {
+		String project = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.PROJECT.getKey()));
+		if (project == null) {
 			throw new SemossPixelException("Project is required.");
 		}
-		projectId = projectId.trim();
-		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
+		ProjectSpace space = ProjectSpace.parse(project);
+		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), space.projectId())) {
 			throw new SemossPixelException("Project does not exist or user does not have access to edit the project.");
 		}
-
-		Map<String, Object> link = SecurityExternalConnectorsUtils.getGitHubProjectLink(projectId);
-		if (link == null) {
-			throw new SemossPixelException("Project " + projectId + " is not linked to a GitHub repository.");
-		}
-		Object installObj = link.get("installationId");
-		String repoFullName = (String) link.get("repoFullName");
-		if (installObj == null || repoFullName == null || repoFullName.trim().isEmpty()) {
-			throw new SemossPixelException(
-					"GitHub link for project " + projectId + " is missing installation or repository details.");
-		}
-		String installationId = String.valueOf(((Number) installObj).longValue());
-
-		String projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
-		String localFolder = AssetUtility.getProjectVersionFolder(projectName, projectId);
-		String remoteUrl = "https://github.com/" + repoFullName + ".git";
-
-		try {
-			String token = GitHubAppClient.getInstallationToken(installationId);
-			CredentialsProvider cp = new UsernamePasswordCredentialsProvider("x-access-token", token);
-			PullResult pr = GitRepoUtils.pullFromRemote(localFolder, "origin", remoteUrl, cp);
-
-			Map<String, Object> result = new HashMap<>();
-			result.put("project", projectId);
-			result.put("repo", repoFullName);
-			result.put("success", pr.isSuccessful());
-			if (pr.getMergeResult() != null) {
-				result.put("mergeStatus", pr.getMergeResult().getMergeStatus().toString());
-			} else if (pr.getRebaseResult() != null) {
-				result.put("rebaseStatus", pr.getRebaseResult().getStatus().toString());
-			}
-			return new NounMetadata(result, PixelDataType.MAP, PixelOperationType.OPERATION);
-		} catch (SemossPixelException e) {
-			throw e;
-		} catch (Exception e) {
-			classLogger.error("Failed to pull GitHub changes for project {}", projectId, e);
-			throw new SemossPixelException(
-					"Failed to pull GitHub changes for project " + projectId + ": " + e.getMessage(), e);
-		}
+		return new NounMetadata(
+				ProjectGitRemote.require(space.projectId()).pull(this.insight.getUser(), space),
+				PixelDataType.MAP, PixelOperationType.OPERATION);
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Pull the latest changes from the GitHub repository linked to a project, authenticating as the configured GitHub App installation.")
-				.key(ReactorKeysEnum.PROJECT,
-						"The id of the project whose linked GitHub repository changes should be pulled");
+		return super.getReactorDefinition().description("Pull the latest changes from the GitHub repository linked to a project")
+				.key(ReactorKeysEnum.PROJECT, "The project id, or <project id>::<branch> for one branch");
 	}
-
 }

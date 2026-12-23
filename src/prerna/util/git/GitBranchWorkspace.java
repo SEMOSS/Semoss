@@ -117,6 +117,12 @@ public final class GitBranchWorkspace {
 		}
 	}
 
+	public static boolean hasBranch(File mainFolder, String branch) throws IOException {
+		try (Git git = Git.open(mainFolder)) {
+			return git.getRepository().exactRef(Constants.R_HEADS + branch) != null;
+		}
+	}
+
 	/**
 	 * Creates a branch without checking it out, so the main folder does not change.
 	 */

@@ -44,6 +44,7 @@ import prerna.reactor.ProjectCustomReactorCompilator;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitReactorTarget;
@@ -133,26 +134,33 @@ public final class ProjectGitTarget implements GitReactorTarget {
 	 */
 	@Override
 	public Map<String, Object> afterCheckout(String targetId, String branch) {
-		ProjectSpace space = new ProjectSpace(targetId, branch);
-		space.removeWorkspace();
+		new ProjectSpace(targetId, branch).removeWorkspace();
+		String errors = reloadJava(targetId);
+		return errors == null ? Map.of() : Map.of("compileErrors", errors);
+	}
+
+	/**
+	 * Compiles and loads the default branch's Java after its files changed.
+	 *
+	 * @return the compile output when it failed, otherwise null
+	 */
+	public static String reloadJava(String projectId) {
 		try {
-			File assets = new File(space.assetsFolder());
+			File assets = new File(new ProjectSpace(projectId, null).mainFolder(), Constants.ASSETS_FOLDER);
 			File classes = new File(assets, "classes");
 			if (!new File(assets, "java").exists() && new File(classes, "compileerror.out").exists()) {
-				// built from the previous branch, and would be loaded on the next start
+				// built from files that are gone, and would be loaded on the next start
 				FileUtils.deleteDirectory(classes);
 			}
-			IProject project = Utility.getProject(targetId);
+			IProject project = Utility.getProject(projectId);
 			project.clearClassCache();
 			project.compileReactors();
 			String output = project.getCompileOutput();
-			if (ProjectCustomReactorCompilator.isFailed(targetId) && output != null && !output.isBlank()) {
-				return Map.of("compileErrors", output);
-			}
+			return ProjectCustomReactorCompilator.isFailed(projectId) && output != null && !output.isBlank() ? output
+					: null;
 		} catch (IOException | RuntimeException e) {
-			classLogger.error("Could not load the Java reactors of branch '{}' in project {}", branch, targetId, e);
-			return Map.of("compileErrors", "The Java reactors could not be loaded. Compile the app to try again.");
+			classLogger.error("Could not load the Java reactors of project {}", projectId, e);
+			return "The Java reactors could not be loaded. Compile the app to try again.";
 		}
-		return Map.of();
 	}
 }
