@@ -16,8 +16,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
-from semoss_cost.aws_usage import AwsDayLine
 from semoss_cost.bigquery_usage import BigQueryDayLine
+from semoss_cost.cloud import CloudDayLine
 from semoss_cost.costing import CostedEvent, Kind
 from semoss_cost.databricks_usage import DatabricksDayLine
 from semoss_cost.days import local_day
@@ -318,6 +318,8 @@ SeriesBasis = Literal[
     "semoss_recorded",
     "usage_estimate",
     "aws_usage_estimate",
+    "azure_usage_estimate",
+    "gcp_usage_estimate",
     "databricks_usage_estimate",
     "snowflake_usage_estimate",
     "bigquery_usage_estimate",
@@ -328,6 +330,8 @@ BASIS_TEXT: dict[SeriesBasis, str] = {
     "semoss_recorded": "The cost SEMOSS itself recorded for each model call.",
     "usage_estimate": "Usage priced with the resource rates set in this add-on; an estimate.",
     "aws_usage_estimate": "AWS usage at on-demand list price; an estimate, not an invoice.",
+    "azure_usage_estimate": "Azure usage at pay-as-you-go list price; an estimate, not an invoice.",
+    "gcp_usage_estimate": "Google Cloud usage at list price; an estimate, not an invoice.",
     "databricks_usage_estimate": ("Databricks DBUs at list price; an estimate, not an invoice."),
     "snowflake_usage_estimate": (
         "Snowflake credits at the price per credit you set; an estimate, not an invoice."
@@ -434,8 +438,8 @@ def _day_sums(
     return totals, len(holes)
 
 
-def aws_day_series(lines: Iterable[AwsDayLine]) -> tuple[dict[str, dict[date, Decimal]], int]:
-    """Daily estimate per AWS service. A day with any unpriced line is left out, not zeroed."""
+def cloud_day_series(lines: Iterable[CloudDayLine]) -> tuple[dict[str, dict[date, Decimal]], int]:
+    """Daily estimate per cloud service. A day with any unpriced line is left out, not zeroed."""
     return _day_sums((line.service, line.day, line.amount_usd) for line in lines)
 
 

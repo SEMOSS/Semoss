@@ -11,7 +11,7 @@ from semoss_cost.series_forecast import (
     Totals,
     _quantile,
     add_events,
-    aws_day_series,
+    cloud_day_series,
     fill_covered_days,
     forecast_series,
     trailing_run,
@@ -186,7 +186,7 @@ def test_aws_totals_drop_a_day_with_any_unpriced_line_instead_of_zeroing_it() ->
             formula="f",
         )
 
-    totals, holes = aws_day_series(
+    totals, holes = cloud_day_series(
         [
             line(1, "ec2", "1.00"),
             line(1, "ec2", "2.00"),
