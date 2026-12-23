@@ -65,7 +65,7 @@ def test_a_preview_changes_nothing_and_says_what_applying_would_do(tmp_path: Pat
     import_db_events(ledger, first, "a", "b")
     second = save_rates(ledger, 1, rate("0.05"))
     preview = ledger.reprice(SOURCE, WINDOW, None, "unpriced", second, apply=False, run_by="admin")
-    assert (preview.applied, preview.run_id) == (False, None)
+    assert (preview.applied, preview.changed, preview.run_id) == (False, False, None)
     assert (
         preview.events_in_window == 2 and preview.events_changed == 2 and preview.newly_priced == 2
     )
@@ -82,7 +82,7 @@ def test_applying_prices_the_events_keeps_the_old_valuation_and_records_the_run(
     import_db_events(ledger, first, "a", "b")
     second = save_rates(ledger, 1, rate("0.05"))
     done = ledger.reprice(SOURCE, WINDOW, None, "unpriced", second, apply=True, run_by="alice")
-    assert done.applied and done.run_id and done.newly_priced == 2
+    assert done.applied and done.changed and done.run_id and done.newly_priced == 2
     assert amounts(ledger) == {"a": Decimal("0.05"), "b": Decimal("0.05")}
     stored = ledger.cost_events(SOURCE, WINDOW)[0]
     assert stored.valuation.controls_version == 2 and stored.valuation.rate is not None
@@ -100,6 +100,7 @@ def test_applying_prices_the_events_keeps_the_old_valuation_and_records_the_run(
     again = ledger.reprice(SOURCE, WINDOW, None, "unpriced", second, apply=True, run_by="alice")
     # ...and applying again with nothing to change writes nothing and records no run
     assert again.events_changed == 0 and again.run_id is None and again.applied
+    assert not again.changed
     assert len(ledger.reprice_runs(SOURCE)) == 1
 
 
@@ -266,7 +267,8 @@ def test_the_route_previews_then_applies_against_the_previewed_version(tmp_path:
         preview = client.post("/platform/reprice", json={"window": window}, headers=auth)
         assert preview.status_code == 200, preview.text
         body = preview.json()
-        assert body["applied"] is False and body["controls_version"] == 1
+        assert body["applied"] is False and body["changed"] is False
+        assert body["controls_version"] == 1
         assert body["newly_priced"] == 2 and body["estimated_usd_after"] == "0.100000"
         unchanged = client.post("/platform/usage?scope=shared", json=usage, headers=auth).json()
         assert unchanged["totals"]["unpriced_events"] == 2
@@ -296,7 +298,8 @@ def test_the_route_previews_then_applies_against_the_previewed_version(tmp_path:
             headers=auth,
         )
         assert done.status_code == 200, done.text
-        assert done.json()["applied"] and done.json()["run_id"] and done.json()["newly_priced"] == 2
+        assert done.json()["applied"] and done.json()["changed"] and done.json()["run_id"]
+        assert done.json()["newly_priced"] == 2
         assert any("evaluate budgets again" in note for note in done.json()["notes"])
         after = client.post("/platform/usage?scope=shared", json=usage, headers=auth).json()
         assert after["totals"]["unpriced_events"] == 0
@@ -308,6 +311,7 @@ def test_the_route_previews_then_applies_against_the_previewed_version(tmp_path:
             headers=auth,
         ).json()
         assert nothing["events_changed"] == 0 and nothing["run_id"] is None
+        assert nothing["applied"] is True and nothing["changed"] is False
         assert nothing["notes"] == [
             "Nothing needed changing, so nothing was written and no run was recorded."
         ]

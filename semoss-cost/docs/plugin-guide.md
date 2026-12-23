@@ -1344,7 +1344,9 @@ refreshes operations that already have an estimate, for when a rate was wrong. I
 - The earlier valuation of every changed operation is kept in the ledger under the run
   id, and the run (who, as user id and login type, when, rates version, dates, mode and the
   counts) is listed under Earlier repricing runs and at `GET /platform/reprice/runs`. An
-  apply that changes nothing writes nothing and records no run.
+  apply that changes nothing writes nothing and records no run: the response then has
+  `applied: true`, `changed: false` and `run_id: null`. `changed` is true only when an apply
+  wrote something (a preview always has `changed: false`).
 - Applying resolves the open budget alerts, as saving rates does, so budgets are judged
   again on the new prices at the next evaluation.
 

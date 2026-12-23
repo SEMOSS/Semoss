@@ -852,6 +852,7 @@ class OperationsLedger(Ledger):
                 cursor = (last["usage_date"], last["kind"], last["event_id"])
             result = RepriceResult(
                 applied=apply,
+                changed=bool(apply and counts["changed"]),
                 run_id=run_id if apply and counts["changed"] else None,
                 controls_version=controls.version,
                 window=window,
