@@ -291,7 +291,7 @@ The browser receives an HttpOnly, SameSite=Strict add-on cookie and a write-CSRF
 token, never the upstream SEMOSS cookie. Sessions are in memory, expire after
 15 minutes, and require sign-in after a restart. Run one worker. Controls,
 imports, revisions, allocations, report definitions, and alerts persist in SQLite.
-Changed rates apply to newly valued operations, not automatic historical repricing.
+Changed rates apply to newly valued operations. Historical operations are priced again only when an administrator previews and applies "Price past usage again", which keeps each earlier valuation and records the run.
 Keep the directory private and use SQLite-aware backups.
 
 The SEMOSS container has an internal-only network; a minimal TLS passthrough

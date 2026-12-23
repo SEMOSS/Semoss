@@ -47,9 +47,12 @@ function accessControls() {
   byId("members-next").disabled = busy || memberOffset + 25 >= memberTotal;
   byId("items-previous").disabled = busy || eventOffset === 0;
   byId("items-next").disabled = busy || nextEventOffset === null;
+  byId("reprice-apply").disabled = busy || !repriceBody;
 }
 
 const act = action => withFeedback(action, value => { busy = value; accessControls(); });
+// What the last preview asked for. Applying sends exactly this, against the same rate version.
+let repriceBody = null;
 
 function invalidate() {
   byId("totals").replaceChildren();
@@ -71,7 +74,7 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["functions-totals", "functions-lines", "functions-notes", "provider-totals", "provider-lines", "provider-notes", "provider-models", "provider-days", "provider-compare-notes", "bigquery-match-table", "bigquery-match-notes", "bigquery-totals", "bigquery-lines", "bigquery-notes", "snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["reprice-result", "reprice-unpriced", "reprice-notes", "reprice-runs", "functions-totals", "functions-lines", "functions-notes", "provider-totals", "provider-lines", "provider-notes", "provider-models", "provider-days", "provider-compare-notes", "bigquery-match-table", "bigquery-match-notes", "bigquery-totals", "bigquery-lines", "bigquery-notes", "snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
   for (const name of ["aws", "databricks", "snowflake", "bigquery", "providers", "functions"]) byId(`${name}-more`).hidden = true;
@@ -554,6 +557,7 @@ async function loadControls() {
 async function saveControls(definition) {
   settings = await api(`controls?expected_version=${settings.version}`, "PUT", definition);
   renderSettings();
+  forgetReprice();
   byId("forecast-result").replaceChildren();
   byId("shares").replaceChildren();
   byId("allocation-summary").textContent = "Controls changed. Recalculate allocations.";
@@ -694,7 +698,10 @@ async function enter(session) {
   await loadBigQuery(true).catch(() => { byId("bigquery").dataset.off = "true"; });
   await loadFunctions(true).catch(() => { byId("functions").dataset.off = "true"; });
   await loadProviders(true).catch(() => { byId("providers").dataset.off = "true"; });
-  if (session.is_admin) await loadControls();
+  if (session.is_admin) {
+    await loadControls();
+    await loadRepriceRuns().catch(() => {});
+  }
   await loadApplications();
   await loadUsers();
   await loadAlerts();
@@ -807,6 +814,67 @@ byId("rate-form").addEventListener("submit", event => {
     await updateList("rates", value, row => row.resource_id === value.resource_id && row.kind === value.kind);
   });
 });
+// Price past usage again: preview first, apply only what was previewed.
+function forgetReprice() {
+  repriceBody = null;
+  byId("reprice-status").textContent = "";
+  for (const id of ["reprice-result", "reprice-unpriced", "reprice-notes"]) byId(id).replaceChildren();
+  accessControls();
+}
+
+function renderReprice(result) {
+  const count = value => Number(value).toLocaleString();
+  table("reprice-result", ["Measure", "Value"], [
+    ["Operations in the dates", count(result.events_in_window)],
+    [result.applied ? "Operations changed" : "Operations that would change", count(result.events_changed)],
+    ["Newly priced", count(result.newly_priced)],
+    ["Price refreshed", count(result.repriced)],
+    ["Kept their price (no rate in the saved rates)", count(result.kept_without_rate)],
+    ["Still without a rate", count(result.still_unpriced)],
+    ["Estimated USD in these dates, before", amount(result.estimated_usd_before)],
+    ["Estimated USD in these dates, after", amount(result.estimated_usd_after)],
+  ]);
+  table("reprice-unpriced", ["Type", "Resource", "Operations"],
+    result.still_unpriced_resources.map(item => [item.kind, item.resource_id, count(item.events)]));
+  byId("reprice-notes").replaceChildren(...result.notes.map(note =>
+    Object.assign(document.createElement("li"), { textContent: note })));
+}
+
+async function loadRepriceRuns() {
+  const runs = await api("reprice/runs");
+  table("reprice-runs", ["When", "Rates version", "Dates", "Which operations", "Changed", "By"],
+    runs.map(run => [run.run_at.replace("T", " ").slice(0, 16), `v${run.controls_version}`,
+      `${run.window.start} to ${run.window.end} (exclusive)`,
+      `${run.mode === "all" ? "All estimated" : "Only unpriced"}${run.kind ? `, ${run.kind}s` : ""}`,
+      run.result.events_changed, run.run_by]));
+}
+
+byId("reprice-form").addEventListener("submit", event => {
+  event.preventDefault();
+  act(async () => {
+    const body = { window: windowValue(), kind: byId("reprice-kind").value || null, mode: byId("reprice-mode").value };
+    const result = await api("reprice", "POST", body);
+    renderReprice(result);
+    repriceBody = { ...body, apply: true, controls_version: result.controls_version };
+    if (!result.events_changed) repriceBody = null;
+    byId("reprice-status").textContent = result.events_changed
+      ? "Preview only. Nothing has been changed. Apply it if these numbers look right."
+      : "Preview only. Nothing would change.";
+  });
+});
+byId("reprice-apply").addEventListener("click", () => {
+  act(async () => {
+    if (!repriceBody) return; // the button is disabled until a preview found something to change
+    const result = await api("reprice", "POST", repriceBody);
+    renderReprice(result);
+    repriceBody = null;
+    byId("reprice-status").textContent =
+      `Applied. ${Number(result.events_changed).toLocaleString()} operations were priced again (run ${result.run_id}).`;
+    await loadRepriceRuns();
+    await workspace?.refresh();
+  });
+});
+for (const id of ["reprice-mode", "reprice-kind", "start", "end"]) byId(id).addEventListener("change", forgetReprice);
 byId("pool-method").addEventListener("change", () => {
   byId("weights-field").hidden = byId("pool-method").value !== "fixed";
 });

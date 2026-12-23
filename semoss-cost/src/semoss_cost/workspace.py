@@ -54,6 +54,20 @@ class UsageOverview(Model):
     insights: list[Optimization]
 
 
+# Where an application ID would come from differs by source, so the advice does too.
+ATTRIBUTION_ACTION: dict[Kind, str] = {
+    "model": (
+        "Inspect source coverage. A model call has an application only when SEMOSS logged one: "
+        "calls made outside an application, or logged by a SEMOSS build that does not record "
+        "it, have none. Do not infer one."
+    ),
+    "database": (
+        "Inspect source coverage. Database query tracking records no application ID, so none "
+        "can be assigned; do not infer one."
+    ),
+}
+
+
 def build_overview(
     rows: list[CostedEvent],
     window: SyncWindow,
@@ -77,8 +91,9 @@ def build_overview(
                 "pricing",
                 summary.unpriced_events,
                 "Resolve unpriced activity",
-                "Review the rate and required quantities. "
-                "Existing snapshots are not automatically repriced.",
+                "Review the rate and required quantities. Rates apply when an operation is first "
+                "imported; after saving a rate, use Price past usage again (Integrations) to "
+                "apply it to operations already imported.",
             ),
             (
                 "reliability",
@@ -91,7 +106,7 @@ def build_overview(
                 "attribution",
                 summary.unassigned_applications,
                 "Review application attribution",
-                "Inspect source coverage. Query tracking has no application ID; do not infer one.",
+                ATTRIBUTION_ACTION[kind],
             ),
         ]
         for category, count, title, action in findings:
