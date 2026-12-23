@@ -41,6 +41,37 @@ def test_overview_keeps_cost_bases_and_missing_days_separate() -> None:
     assert not empty.timeline and not empty.insights
 
 
+def test_attribution_advice_names_the_right_source_for_models_and_databases() -> None:
+    settings = controls(rates=[rate()])
+    rows = [
+        price_event(event("db"), settings),
+        price_event(event("llm", kind="model", resource_id="gpt", recorded_usd="0.03"), settings),
+    ]
+    found = {
+        item.resource_id: item
+        for item in build_overview(rows, WINDOW, settings, None).insights
+        if item.category == "attribution"
+    }
+    assert set(found) == {"db-1", "gpt"}
+    database, model = found["db-1"].next_step, found["gpt"].next_step
+    assert "Database query tracking records no application ID" in database
+    # A model call's application comes from the model log, not from query tracking.
+    assert "Query tracking" not in model and "query tracking" not in model
+    assert "model call has an application only when SEMOSS logged one" in model
+
+
+def test_the_unpriced_advice_points_at_repricing_not_at_a_dead_end() -> None:
+    rows = [price_event(event(), controls())]
+    pricing = [
+        i
+        for i in build_overview(rows, WINDOW, controls(), None).insights
+        if i.category == "pricing"
+    ]
+    assert len(pricing) == 1
+    assert "Price past usage again" in pricing[0].next_step
+    assert "not automatically repriced" not in pricing[0].next_step
+
+
 def test_review_is_scoped_and_changes_do_not_claim_savings() -> None:
     rows = [price_event(event(), controls())]
     original = build_overview(rows, WINDOW, controls(), USER).insights[0]

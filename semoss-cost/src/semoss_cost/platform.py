@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -27,7 +27,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from pydantic import ConfigDict, Field, SecretStr
+from pydantic import ConfigDict, Field, SecretStr, model_validator
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -92,6 +92,8 @@ from semoss_cost.costing import (
     CostEvent,
     CostSummary,
     Kind,
+    RepriceMode,
+    RepriceResult,
     Scope,
     StoredControls,
     model_events,
@@ -216,6 +218,22 @@ class Login(Model):
 class SyncRequest(Model):
     window: SyncWindow
     include_open_day: bool = False
+
+
+class RepriceRequest(Model):
+    window: SyncWindow
+    kind: Kind | None = None
+    mode: RepriceMode = "unpriced"
+    # Nothing is written unless this is true, and then only if the saved rates are still the
+    # version the person looked at.
+    apply: bool = False
+    controls_version: Annotated[int, Field(ge=0, strict=True)] | None = None
+
+    @model_validator(mode="after")
+    def applied_against_a_version(self) -> Self:
+        if self.apply and self.controls_version is None:
+            raise ValueError("controls_version is required to apply: preview first")
+        return self
 
 
 class QueryCompareRequest(Model):
@@ -765,7 +783,8 @@ def create_platform_app(
                 "Real model-response and database-query metadata; no invoice or cloud calls.",
                 f"Days, report dates, day groups and budget windows are calendar days in the "
                 f"SEMOSS timezone ({config.timezone}). AWS estimates are bucketed by UTC day.",
-                "Query tracking has no application ID, CPU usage or per-query bill.",
+                "Database query tracking has no application ID, CPU usage or per-query bill. "
+                "A model call has an application ID only when SEMOSS logged one.",
                 "An empty read does not prove logging is enabled or the source is complete.",
                 "Current-day reads are provisional; rerun after the day closes.",
             ],
@@ -1264,6 +1283,59 @@ def create_platform_app(
         expected_version: Annotated[int, Query(ge=0)] = 0,
     ) -> StoredControls:
         return ledger.save_controls(body, expected_version, access.principal.owner)
+
+    @app.post("/platform/reprice")
+    def reprice(
+        body: RepriceRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> RepriceResult:
+        """Price stored operations again with the saved rates.
+
+        Rates normally apply only when an operation is first imported. This previews (the
+        default) or, with `apply` and the `controls_version` that was previewed, applies the
+        current rates to one window of up to 31 days. It is recorded with who ran it."""
+        controls = ledger.controls()
+        if body.apply and body.controls_version != controls.version:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Saved rates are now version {controls.version}, not "
+                f"{body.controls_version}; preview again before applying",
+            )
+        with heavy_read():
+            try:
+                result = ledger.reprice(
+                    SOURCE,
+                    body.window,
+                    body.kind,
+                    body.mode,
+                    controls,
+                    apply=body.apply,
+                    run_by=access.principal.owner,
+                )
+            except ImportConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+        if controls.version == 0:
+            result.notes.append("No rates are saved yet, so nothing can be priced.")
+        if result.still_unpriced:
+            result.notes.append(
+                f"{result.still_unpriced} operations in the window still have no rate; "
+                "they stay unavailable, not zero."
+            )
+        if result.kept_without_rate:
+            result.notes.append(
+                f"{result.kept_without_rate} priced operations have no rate in the saved rates; "
+                "they keep the price they already had."
+            )
+        if result.applied:
+            result.notes.append(
+                "Budgets and allocations use the new prices; evaluate budgets again. "
+                "Each changed operation's earlier price is kept in the ledger under the run id."
+            )
+            announce_in_background()
+        return result
+
+    @app.get("/platform/reprice/runs")
+    def reprice_runs(access: Annotated[Access, Depends(administrator)]) -> list[dict[str, object]]:
+        return ledger.reprice_runs(SOURCE)
 
     @app.post("/platform/allocations")
     def allocations(

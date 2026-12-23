@@ -285,6 +285,36 @@ def price_event(event: CostEvent, controls: StoredControls) -> CostedEvent:
     )
 
 
+RepriceMode = Literal["unpriced", "all"]
+
+
+class UnpricedResource(Model):
+    kind: Kind
+    resource_id: str
+    events: int
+
+
+class RepriceResult(Model):
+    """What repricing a window did, or would do. Amounts are USD at the saved rate snapshots."""
+
+    applied: bool
+    run_id: str | None
+    controls_version: int
+    window: SyncWindow
+    kind: Kind | None
+    mode: RepriceMode
+    events_in_window: int
+    events_changed: int
+    newly_priced: int
+    repriced: int
+    kept_without_rate: int
+    still_unpriced: int
+    estimated_usd_before: Decimal
+    estimated_usd_after: Decimal
+    still_unpriced_resources: list[UnpricedResource]
+    notes: list[str]
+
+
 class CostSummary(Model):
     events: int
     recorded_usd: Decimal | None

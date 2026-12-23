@@ -1317,8 +1317,40 @@ pricing do not silently become zero-cost events. Known zero and unavailable are
 different states.
 
 Configure rates **before the first import** when estimates are needed. Changing a
-rate later does not automatically reprice imported history. **Explain cost**
+rate later does not change operations that were already imported, and syncing the
+same dates again does not either (it reports them as unchanged). To price imported
+history with the saved rates, use **Price past usage again** below. **Explain cost**
 shows the operation's evidence and saved valuation.
+
+#### Price past usage again
+
+Integrations, under Managed pricing. It applies the **saved** rates to operations already
+in the ledger, for the selected dates (at most 31 days), in two steps:
+
+1. **Preview** changes nothing. It reports how many operations would be newly priced or
+   have their price refreshed, the estimated USD in those dates before and after, and the
+   resources that still have no rate (so you can see what to add).
+2. **Apply** writes the previewed result. It is refused if the saved rates have changed
+   since the preview (preview again), and it applies the same dates, type and mode that
+   were previewed.
+
+Two modes. **Only unpriced operations** (the default) fills in operations that have no
+price and leaves everything already priced alone. **All estimated operations** also
+refreshes operations that already have an estimate, for when a rate was wrong. In both:
+
+- A cost SEMOSS recorded is never changed.
+- An operation that has a price never becomes unpriced because a rate was removed; it
+  keeps the price it had.
+- The earlier valuation of every changed operation is kept in the ledger under the run
+  id, and the run (who, when, rates version, dates, mode and the counts) is listed under
+  Earlier repricing runs and at `GET /platform/reprice/runs`.
+- Applying resolves the open budget alerts, as saving rates does, so budgets are judged
+  again on the new prices at the next evaluation.
+
+`POST /platform/reprice` takes `window`, optional `kind` (`model` or `database`), `mode`
+(`unpriced` or `all`), and `apply` with the `controls_version` the preview returned.
+Administrators only. There is no undo button: the earlier valuations are kept so a change
+can be traced, not restored automatically.
 
 Shared pools can be distributed by logged operation count, query elapsed time,
 equal active subjects, or explicit weights, grouped by user, application, or
@@ -1498,9 +1530,9 @@ service. The synthetic demo and legacy operator API remain independent.
 | TLS verification fails | Check the SEMOSS hostname and trusted CA file. Do not turn verification off. |
 | HTTP 401 or 403 | Reauthenticate after expiry/restart; confirm native administrator status for admin operations and current application grants for personal reports. |
 | Empty usage or unavailable costs | Check tracking, sync dates, permissions, source quantities, and rates. A successful empty read does not prove there was no activity. |
-| Existing amounts do not change after a rate update | Stored valuation snapshots are intentional; rate changes do not perform historical repricing. |
+| Existing amounts do not change after a rate update | Rates apply when an operation is first imported, and a re-sync reports already imported operations as unchanged. Preview and apply **Price past usage again** (Integrations) for the dates you want updated. |
 | An ID shows instead of a model or application name | Names are read from SEMOSS's administrator catalog (`AdminGetEnterpriseUsageFilterOptions`) each time an administrator syncs. Sync again as an administrator; a SEMOSS version without that catalog, or a failed read, leaves the ID visible and never fails the sync. Application names are shown only for applications the signed-in user can currently open. Hover a name to see its ID. |
-| Query usage has no application | The query-tracking source does not provide an application ID. It remains unassigned. |
+| Query usage has no application | The query-tracking source does not provide an application ID. It remains unassigned. A model call has an application only when SEMOSS logged one, so calls made outside an application, or logged by a SEMOSS build that does not record it, are unassigned too. |
 | Home shows no data yet | An administrator must sync metadata in Integrations. A successful empty import still does not establish zero spend. |
 | A review is no longer visible | Check the selected dates, reporting scope, filter and status. Reviews belong to an evidence scope; they do not carry into another scope. |
 | A declaration amount differs from its monthly rate | Window USD is calendar-prorated only over the overlapping term. Monthly USD is the manually declared full-month obligation. |

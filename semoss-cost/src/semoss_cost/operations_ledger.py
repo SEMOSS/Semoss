@@ -1,6 +1,8 @@
 import json
+from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -14,8 +16,11 @@ from semoss_cost.costing import (
     CostedEvent,
     CostEvent,
     Kind,
+    RepriceMode,
+    RepriceResult,
     Scope,
     StoredControls,
+    UnpricedResource,
     price_event,
     stable_id,
 )
@@ -130,6 +135,11 @@ class OperationsLedger(Ledger):
                 CREATE TABLE IF NOT EXISTS function_syncs (
                     id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
                     result TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS reprice_runs (
+                    id TEXT PRIMARY KEY, source_id TEXT NOT NULL, run_at TEXT NOT NULL,
+                    run_by TEXT NOT NULL, controls_version INTEGER NOT NULL,
+                    window TEXT NOT NULL, kind TEXT, mode TEXT NOT NULL, result TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS allocation_runs (
                     id TEXT PRIMARY KEY, controls_version INTEGER NOT NULL,
@@ -738,6 +748,170 @@ class OperationsLedger(Ledger):
         if row is None:
             raise MissingEntity("Cost event not found")
         return CostedEvent.model_validate_json(row["payload"])
+
+    REPRICE_CHUNK = 500
+
+    def reprice(
+        self,
+        source_id: str,
+        window: SyncWindow,
+        kind: Kind | None,
+        mode: RepriceMode,
+        controls: StoredControls,
+        *,
+        apply: bool,
+        run_by: str,
+    ) -> RepriceResult:
+        """Price stored events again with the saved rates, or report what that would do.
+
+        `unpriced` touches only events that have no price; `all` also refreshes events that
+        have a usage estimate. A cost SEMOSS recorded is never touched, and an event that has
+        a price never becomes unpriced because a rate was removed. Applying keeps each changed
+        event's earlier valuation in `cost_event_revisions` under the run id and records who
+        ran it, so a change can be traced; the whole run is one transaction."""
+        run_id = str(uuid4())
+        zero = Decimal(0)
+        counts = {"in_window": 0, "changed": 0, "newly": 0, "repriced": 0, "kept": 0}
+        before = after = zero
+        missing: Counter[tuple[Kind, str]] = Counter()
+        base = (
+            "SELECT usage_date, kind, event_id, payload FROM cost_events "
+            "WHERE source_id=? AND usage_date>=? AND usage_date<?"
+        )
+        params: list[object] = [source_id, window.start.isoformat(), window.end.isoformat()]
+        if kind is not None:
+            base += " AND kind=?"
+            params.append(kind)
+        with self._db() as db:
+            if apply:
+                db.execute("BEGIN IMMEDIATE")
+                latest = db.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM cost_controls"
+                ).fetchone()
+                if latest[0] != controls.version:
+                    raise ImportConflict("Cost controls changed; preview again before applying")
+            else:
+                db.execute("BEGIN")  # one consistent view of the window while it is read
+            cursor: tuple[str, str, str] | None = None
+            while True:
+                if cursor is None:
+                    rows = db.execute(
+                        base + " ORDER BY usage_date, kind, event_id LIMIT ?",
+                        [*params, self.REPRICE_CHUNK],
+                    ).fetchall()
+                else:
+                    rows = db.execute(
+                        base + " AND (usage_date, kind, event_id) > (?, ?, ?) "
+                        "ORDER BY usage_date, kind, event_id LIMIT ?",
+                        [*params, *cursor, self.REPRICE_CHUNK],
+                    ).fetchall()
+                if not rows:
+                    break
+                for row in rows:
+                    counts["in_window"] += 1
+                    previous = CostedEvent.model_validate_json(row["payload"])
+                    current = previous
+                    was = previous.valuation
+                    if was.basis == "usage_estimate" and was.amount_usd is not None:
+                        before += was.amount_usd
+                    if mode == "all" or was.basis == "unavailable":
+                        fresh = price_event(previous.event, controls)
+                        now = fresh.valuation
+                        if now.basis == "unavailable" and was.basis != "unavailable":
+                            counts["kept"] += 1
+                        elif (now.basis, now.amount_usd, now.rate) != (
+                            was.basis,
+                            was.amount_usd,
+                            was.rate,
+                        ):
+                            current = fresh
+                            counts["changed"] += 1
+                            counts["newly" if was.basis == "unavailable" else "repriced"] += 1
+                    now = current.valuation
+                    if now.basis == "unavailable":
+                        missing[(current.event.kind, current.event.resource_id)] += 1
+                    elif now.basis == "usage_estimate" and now.amount_usd is not None:
+                        after += now.amount_usd
+                    if apply and current is not previous:
+                        db.execute(
+                            "INSERT INTO cost_event_revisions VALUES (?, ?, ?, ?, ?)",
+                            (
+                                run_id,
+                                source_id,
+                                row["kind"],
+                                row["event_id"],
+                                previous.model_dump_json(),
+                            ),
+                        )
+                        db.execute(
+                            "UPDATE cost_events SET payload=? "
+                            "WHERE source_id=? AND kind=? AND event_id=?",
+                            (current.model_dump_json(), source_id, row["kind"], row["event_id"]),
+                        )
+                last = rows[-1]
+                cursor = (last["usage_date"], last["kind"], last["event_id"])
+            result = RepriceResult(
+                applied=apply,
+                run_id=run_id if apply else None,
+                controls_version=controls.version,
+                window=window,
+                kind=kind,
+                mode=mode,
+                events_in_window=counts["in_window"],
+                events_changed=counts["changed"],
+                newly_priced=counts["newly"],
+                repriced=counts["repriced"],
+                kept_without_rate=counts["kept"],
+                still_unpriced=sum(missing.values()),
+                estimated_usd_before=before,
+                estimated_usd_after=after,
+                still_unpriced_resources=[
+                    UnpricedResource(kind=key[0], resource_id=key[1], events=count)
+                    for key, count in sorted(missing.items(), key=lambda item: (-item[1], item[0]))[
+                        :20
+                    ]
+                ],
+                notes=[],
+            )
+            if apply:
+                db.execute(
+                    "INSERT INTO reprice_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        run_id,
+                        source_id,
+                        datetime.now(UTC).isoformat(),
+                        run_by,
+                        controls.version,
+                        window.model_dump_json(),
+                        kind,
+                        mode,
+                        result.model_dump_json(),
+                    ),
+                )
+                # Spend changed, so budget alerts must be judged again, as when rates change.
+                db.execute("UPDATE budget_alerts SET resolved=1")
+        return result
+
+    def reprice_runs(self, source_id: str, limit: int = 50) -> list[dict[str, object]]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT id, run_at, run_by, controls_version, window, kind, mode, result "
+                "FROM reprice_runs WHERE source_id=? ORDER BY rowid DESC LIMIT ?",
+                (source_id, limit),
+            ).fetchall()
+        return [
+            {
+                "run_id": row["id"],
+                "run_at": row["run_at"],
+                "run_by": row["run_by"],
+                "controls_version": row["controls_version"],
+                "window": json.loads(row["window"]),
+                "kind": row["kind"],
+                "mode": row["mode"],
+                "result": json.loads(row["result"]),
+            }
+            for row in rows
+        ]
 
     def save_allocation(
         self,

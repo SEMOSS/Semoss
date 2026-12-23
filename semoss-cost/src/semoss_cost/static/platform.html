@@ -106,7 +106,9 @@
     <section id="rates" class="panel pricing-section" data-admin data-page="integrations">
       <h2>Managed pricing <span id="version"></span></h2>
       <p class="note">USD only. Rates apply when operations are first imported and are preserved as snapshots.
-        Updating a rate does not silently reprice old operations. Recorded SEMOSS costs take precedence.</p>
+        Updating a rate does not silently reprice old operations: use <em>Price past usage again</em> below to
+        preview and, if it looks right, apply the saved rates to operations already imported.
+        Recorded SEMOSS costs take precedence.</p>
       <form id="rate-form">
         <div class="form-grid">
           <label>Resource / model ID<input id="rate-resource" list="resource-ids" required maxlength="512"></label>
@@ -119,6 +121,31 @@
         </div><button type="submit">Save resource rate</button>
       </form>
       <div class="report-table"><table id="rates-table"><caption>Configured rate snapshots</caption></table></div>
+      <h3>Price past usage again</h3>
+      <p class="note">For the selected dates (at most 31 days), applies the saved rates to operations that were
+        imported before a rate existed. Nothing changes until you apply. <strong>Only unpriced operations</strong>
+        (the default) fills in operations that have no price; <strong>All estimated operations</strong> also
+        refreshes operations that already have an estimate. A cost SEMOSS recorded is never changed, and an
+        operation that has a price never becomes unpriced. The earlier price of each changed operation is kept
+        and the run is recorded with who ran it.</p>
+      <form id="reprice-form">
+        <div class="form-grid">
+          <label>Which operations<select id="reprice-mode">
+            <option value="unpriced">Only unpriced operations</option>
+            <option value="all">All estimated operations</option></select></label>
+          <label>Type<select id="reprice-kind"><option value="">Models and databases</option>
+            <option value="model">Models</option><option value="database">Databases</option></select></label>
+        </div>
+        <div class="toolbar">
+          <button type="submit" id="reprice-preview">Preview for the selected dates</button>
+          <button type="button" id="reprice-apply" disabled>Apply what was previewed</button>
+        </div>
+      </form>
+      <p id="reprice-status" class="note"></p>
+      <div class="report-table"><table id="reprice-result"><caption>What repricing would change</caption></table></div>
+      <div class="report-table"><table id="reprice-unpriced"><caption>Resources that still have no rate</caption></table></div>
+      <ul id="reprice-notes" class="notes"></ul>
+      <div class="report-table"><table id="reprice-runs"><caption>Earlier repricing runs</caption></table></div>
     </section>
     <section id="aws" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
       <h2>AWS usage estimates</h2>
