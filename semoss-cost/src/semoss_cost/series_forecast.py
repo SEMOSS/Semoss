@@ -305,10 +305,9 @@ def forecast_series(daily: Daily, horizon: int) -> SeriesForecast:
         )
         if bias:
             result.notes.append(
-                f"In at least 9 of 10 backtests the observed {window}-day totals came out "
-                f"{'above' if bias == 'below' else 'below'} this method's forecast, so the "
-                f"forecast is likely {bias} what will be observed. The range stops at the "
-                "forecast on that side instead of leaving it outside the range."
+                f"In 9 of 10 backtests or more the observed {window}-day total was "
+                f"{'above' if bias == 'below' else 'below'} the forecast, so it is likely "
+                f"{bias} what will be observed."
             )
     return result
 

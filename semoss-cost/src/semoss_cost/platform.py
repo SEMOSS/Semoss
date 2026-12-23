@@ -1588,6 +1588,11 @@ def create_platform_app(
         results: list[SeriesResult] = []
         notes: list[str] = []
         names = {"model": "Model calls", "database": "Database queries"}
+        # two series can describe the same kind of operation, so the label says which number it is
+        basis_label = {
+            "semoss_recorded": "cost SEMOSS recorded",
+            "usage_estimate": "priced with your rates",
+        }
         for kind in ("model", "database"):
             covered = {
                 day
@@ -1617,7 +1622,7 @@ def create_platform_app(
                 results.append(
                     SeriesResult(
                         id=f"{series_kind}:{basis}",
-                        label=names[series_kind],
+                        label=f"{names[series_kind]}, {basis_label[basis]}",
                         basis=basis,
                         basis_text=BASIS_TEXT[basis],
                         forecast=forecast_series(daily, body.horizon_days),
