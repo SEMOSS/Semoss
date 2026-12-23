@@ -71,8 +71,11 @@ public final class AgentRunTarget {
 		return new AgentRunTarget(AssetUtility.USER_SPACE_KEY, project, rootDirectory, rootDirectory, gitFolder);
 	}
 
-	public static AgentRunTarget project(IProject project, String rootDirectory, String gitFolder) {
-		return new AgentRunTarget(project.getProjectId(), project, rootDirectory, rootDirectory, gitFolder);
+	/**
+	 * @param space the project id, or {@code <projectId>::<branch>} for a branch
+	 */
+	public static AgentRunTarget project(String space, IProject project, String rootDirectory, String gitFolder) {
+		return new AgentRunTarget(space, project, rootDirectory, rootDirectory, gitFolder);
 	}
 
 	public AgentRunTarget withWorkingDirectory(String workingDirectory) {
@@ -81,7 +84,8 @@ public final class AgentRunTarget {
 
 	/**
 	 * Returns the asset-space selector that can be re-authorized for a child run.
-	 * This is {@code USER} for user assets, a project id for project assets, and
+	 * This is {@code USER} for user assets, a project id (with {@code ::branch}
+	 * when the run works on a branch) for project assets, and
 	 * {@code INSIGHT} for room-local targets.
 	 */
 	public String getSpace() {

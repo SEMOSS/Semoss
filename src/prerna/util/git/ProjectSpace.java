@@ -39,9 +39,14 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.eclipse.jgit.api.errors.GitAPIException;
 
-import prerna.project.impl.ProjectPortalsHelper;
+import prerna.auth.User;
+import prerna.auth.utils.SecurityProjectUtils;
+import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
+import prerna.project.impl.ProjectPortalsHelper;
 import prerna.util.AssetUtility;
+import prerna.util.Constants;
+import prerna.util.EngineUtility;
 import prerna.util.Utility;
 
 /**
@@ -96,9 +101,44 @@ public record ProjectSpace(String projectId, String branch) {
 	public String versionFolder() {
 		if (this.branch == null) {
 			IProject project = Utility.getProject(this.projectId);
-			return AssetUtility.getProjectVersionFolder(project.getProjectName(), this.projectId);
+			return EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, this.projectId,
+					project.getEngineName());
 		}
-		return appRoot() + "/version";
+		return appRoot() + "/" + Constants.VERSION_FOLDER;
+	}
+
+	public String assetsFolder() {
+		return versionFolder() + "/" + Constants.ASSETS_FOLDER;
+	}
+
+	/** Whether this is what viewers get: no branch given, or the default one. */
+	public boolean isDefault() {
+		if (this.branch == null) {
+			return true;
+		}
+		IProject project = Utility.getProject(this.projectId);
+		try {
+			return this.branch.equals(GitBranchWorkspace.currentBranch(
+					new File(AssetUtility.getProjectVersionFolder(project.getProjectName(), this.projectId))));
+		} catch (IOException e) {
+			throw new IllegalStateException("Could not read the default branch", e);
+		}
+	}
+
+	/**
+	 * The project id to build or publish. The user's access must be checked on it.
+	 *
+	 * @throws IllegalArgumentException when the space is a branch viewers do not get
+	 */
+	public static String publishableProjectId(User user, String space) {
+		ProjectSpace parsed = parse(space);
+		if (parsed.branch != null && SecurityProjectUtils.userCanEditProject(user, parsed.projectId)
+				&& !parsed.isDefault()) {
+			throw new IllegalArgumentException("Branch '" + parsed.branch
+					+ "' is not the default branch, so it cannot be compiled or published. Its files are saved."
+					+ " An author can make it the default branch, then publish.");
+		}
+		return parsed.projectId;
 	}
 
 	/** After a commit in a branch folder, records it in the main repository. */

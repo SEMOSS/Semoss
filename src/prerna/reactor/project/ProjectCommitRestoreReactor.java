@@ -43,7 +43,6 @@ import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -52,8 +51,8 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
-import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 public class ProjectCommitRestoreReactor extends AbstractReactor {
 
@@ -138,13 +137,14 @@ public class ProjectCommitRestoreReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Must pass in the commit id");
 		}
 
+		ProjectSpace space = ProjectSpace.parse(projectId);
+		projectId = space.projectId();
 		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
 			throw new IllegalArgumentException("Project does not exist or user does not have access to the project");
 		}
 
 		IProject project = Utility.getProject(projectId);
-		String versionFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, projectId,
-				project.getEngineName());
+		String versionFolder = space.versionFolder();
 
 		try (Git thisGit = Git.open(new File(versionFolder))) {
 			ObjectId commitObjectId = thisGit.getRepository().resolve(commitId);
@@ -185,6 +185,8 @@ public class ProjectCommitRestoreReactor extends AbstractReactor {
 			// Step 3: Commit the staged changes (index has target state, HEAD has original)
 			thisGit.commit().setMessage("Reverted to commit: " + commitId).setAuthor(author, email).call();
 
+			space.commitBack();
+
 			classLogger.info("Reverted project {} to commit {}", projectId, commitId);
 		} catch (IllegalArgumentException e) {
 			throw e;
@@ -195,6 +197,11 @@ public class ProjectCommitRestoreReactor extends AbstractReactor {
 
 		if (ClusterUtil.IS_CLUSTER) {
 			ClusterUtil.pushProjectFolder(project, versionFolder);
+		}
+
+		// a branch folder is not what viewers get, so there is nothing to publish
+		if (!space.isDefault()) {
+			return new NounMetadata(true, PixelDataType.BOOLEAN);
 		}
 
 		NounMetadata buildResult = rebuildRestoredApp(project);

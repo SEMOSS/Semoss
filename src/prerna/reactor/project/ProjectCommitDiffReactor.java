@@ -52,8 +52,6 @@ import org.eclipse.jgit.treewalk.CanonicalTreeParser;
 import org.eclipse.jgit.treewalk.EmptyTreeIterator;
 
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IEngine;
-import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
@@ -61,8 +59,7 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.EngineUtility;
-import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 /**
  * This reactor returns the list of changed files for a specific commit in a
@@ -114,13 +111,13 @@ public class ProjectCommitDiffReactor extends AbstractReactor {
 			throw new SemossPixelException("Must pass in the commit id");
 		}
 
+		ProjectSpace space = ProjectSpace.parse(projectId);
+		projectId = space.projectId();
 		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
 			throw new SemossPixelException("Project does not exist or user does not have access to the project");
 		}
 
-		IProject project = Utility.getProject(projectId);
-		String versionFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, projectId,
-				project.getEngineName());
+		String versionFolder = space.versionFolder();
 
 		List<Map<String, Object>> changedFiles = new ArrayList<>();
 

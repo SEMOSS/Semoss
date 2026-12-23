@@ -32,17 +32,15 @@ import java.util.Map;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IEngine;
-import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 public class BrowseAppAssetsReactor extends AbstractReactor {
 
@@ -56,15 +54,15 @@ public class BrowseAppAssetsReactor extends AbstractReactor {
 		organizeKeys();
 		User user = this.insight.getUser();
 
-		String projectId = this.keyValue.get(this.keysToGet[0]);
+		ProjectSpace space = ProjectSpace.parse(this.keyValue.get(this.keysToGet[0]));
+		String projectId = space.projectId();
 		// editors/owners can browse everything; view-only users are confined to the
 		// public folder
 		boolean canEdit = SecurityProjectUtils.userCanEditProject(user, projectId);
-		if (!canEdit && !SecurityProjectUtils.userCanViewProject(user, projectId)) {
+		if (!canEdit && (space.branch() != null || !SecurityProjectUtils.userCanViewProject(user, projectId))) {
 			throw new IllegalArgumentException(
 					"Project " + projectId + " does not exist or user does not have access to view assets.");
 		}
-		IProject project = Utility.getProject(projectId);
 
 		String relativeFilePath = this.keyValue.get(this.keysToGet[1]);
 		if (relativeFilePath != null) {
@@ -81,8 +79,7 @@ public class BrowseAppAssetsReactor extends AbstractReactor {
 		// should only expose the public folder node (view-only user at the assets root)
 		boolean publicFolderOnly = FileSystemUtil.restrictBrowseToPublicFolder(canEdit, relativeFilePath);
 
-		String filePath = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
+		String filePath = space.assetsFolder();
 		int pathSubstringIndex = filePath.length();
 		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
 			filePath += relativeFilePath;

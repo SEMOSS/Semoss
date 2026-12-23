@@ -39,6 +39,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 public class PublishProjectReactor extends AbstractReactor {
 
@@ -56,6 +57,7 @@ public class PublishProjectReactor extends AbstractReactor {
 		}
 
 		User user = this.insight.getUser();
+		projectId = ProjectSpace.publishableProjectId(user, projectId);
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			throw new IllegalArgumentException(
 					"Project does not exist or user does not have edit access to the project");

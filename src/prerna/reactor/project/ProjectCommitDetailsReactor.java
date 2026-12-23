@@ -46,8 +46,6 @@ import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
 
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IEngine;
-import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
@@ -55,8 +53,7 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.EngineUtility;
-import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 /**
  * This reactor returns paginated commit details from a project's git
@@ -113,15 +110,15 @@ public class ProjectCommitDetailsReactor extends AbstractReactor {
 			throw new SemossPixelException("Offset must be a valid integer");
 		}
 
+		ProjectSpace space = ProjectSpace.parse(projectId);
+		projectId = space.projectId();
 		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
 			throw new SemossPixelException("Project does not exist or user does not have access to the project");
 		}
 
 		List<Map<String, Object>> commits = new ArrayList<>();
 
-		IProject project = Utility.getProject(projectId);
-		String versionFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, projectId,
-				project.getEngineName());
+		String versionFolder = space.versionFolder();
 
 		File gitDir = new File(versionFolder, ".git");
 		if (!gitDir.exists()) {
@@ -193,6 +190,10 @@ public class ProjectCommitDetailsReactor extends AbstractReactor {
 						localBranch.getName().replace("refs/heads/", ""), "LOCAL_BRANCH");
 			}
 			for (Ref remoteBranch : thisGit.branchList().setListMode(ListBranchCommand.ListMode.REMOTE).call()) {
+				// a branch folder's remote is the project's own folder, not a real one
+				if (!space.isDefault()) {
+					break;
+				}
 				addRefIfOnPage(refsBySha, pageShas, remoteBranch.getObjectId(),
 						remoteBranch.getName().replace("refs/remotes/", ""), "REMOTE_BRANCH");
 			}

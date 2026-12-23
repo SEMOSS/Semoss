@@ -41,17 +41,16 @@ import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.git.ProjectSpace;
 
 public class DeleteAppAssetsReactor extends AbstractReactor {
 
@@ -68,17 +67,16 @@ public class DeleteAppAssetsReactor extends AbstractReactor {
 		organizeKeys();
 		User user = this.insight.getUser();
 
-		String projectId = this.keyValue.get(this.keysToGet[0]);
+		ProjectSpace space = ProjectSpace.parse(this.keyValue.get(this.keysToGet[0]));
+		String projectId = space.projectId();
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			throw new IllegalArgumentException(
 					"Project " + projectId + " does not exist or user does not have access to edit assets.");
 		}
 		IProject project = Utility.getProject(projectId);
 
-		String versionGitFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
-		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
+		String versionGitFolder = space.versionFolder();
+		String assetFolder = space.assetsFolder();
 
 		// Retrieve all file names and contents
 		// get the list of file paths to delete
@@ -126,6 +124,7 @@ public class DeleteAppAssetsReactor extends AbstractReactor {
 		}
 		// commit it
 		GitRepoUtils.commitAddedFiles(versionGitFolder, comment, author, email);
+		space.commitBack();
 		// handle synchronization to the cloud
 		ClusterUtil.pushProjectFolder(project, assetFolder);
 
