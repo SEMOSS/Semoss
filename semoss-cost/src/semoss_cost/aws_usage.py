@@ -24,11 +24,17 @@ from semoss_cost.aws_prices import (
     IndexedCatalog,
     PriceEntry,
     PriceService,
-    money,
     price_key,
     suggest_model_names,
     tiered_cost,
 )
+from semoss_cost.cloud import (
+    CloudCollection,
+    CloudDayLine,
+    days_in,
+    money,
+)
+from semoss_cost.cloud import estimate_pools as cloud_estimate_pools
 from semoss_cost.costing import CostPool
 from semoss_cost.models import Model
 from semoss_cost.semoss_usage import SyncWindow
@@ -54,6 +60,8 @@ AwsService = Literal[
     "redshift",
     "athena",
 ]
+# model spend SEMOSS already prices per user, so it is shown but not allocated as shared cost
+AWS_POOL_EXCLUDED = frozenset({"bedrock"})
 RDS_STORAGE_TYPES = {
     "gp2": "General Purpose",
     "gp3": "General Purpose-GP3",
@@ -183,19 +191,9 @@ def mask_account_ids(text: str) -> str:
     return _ACCOUNT_ID.sub("<account>", text)
 
 
-class AwsDayLine(Model):
-    day: date
+class AwsDayLine(CloudDayLine):
+    cloud: Literal["aws"] = "aws"
     service: AwsService
-    component: str
-    resource_id: str = Field(min_length=1, max_length=1024)
-    resource_name: str | None = Field(default=None, max_length=512)
-    region: str
-    quantity: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
-    unit: str
-    unit_usd: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)] | None = None
-    amount_usd: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)] | None = None
-    formula: str = Field(max_length=1024)
-    note: str | None = Field(default=None, max_length=512)
 
     @field_validator("resource_id", "resource_name", "note", mode="before")
     @classmethod
@@ -210,19 +208,9 @@ class AwsDayLine(Model):
         # a formula holds quantities, which can be 12 digits long, so only ARNs are removed
         return scrub_arns(value) if isinstance(value, str) else value
 
-    @property
-    def key(self) -> tuple[str, str, str, str, str]:
-        return (self.day.isoformat(), self.service, self.component, self.resource_id, self.region)
 
-
-class AwsCollection(Model):
-    lines: list[AwsDayLine] = Field(default_factory=list)
-    notes: list[str] = Field(default_factory=list)
-    # False when the time budget ran out; ``not_reached`` then names what was never read.
-    complete: bool = True
-    not_reached: list[str] = Field(default_factory=list)
-    # (region, service) pairs whose earlier stored lines a partial sync must keep
-    kept_services: list[str] = Field(default_factory=list)
+class AwsCollection(CloudCollection):
+    lines: list[AwsDayLine] = Field(default_factory=list)  # type: ignore[assignment]
 
     @field_validator("notes", mode="before")
     @classmethod
@@ -277,10 +265,6 @@ def default_session() -> Session:
         retries={"max_attempts": MAX_ATTEMPTS, "mode": "standard"},
     )
     return _BoundedSession(boto3.Session(), config)
-
-
-def days_in(window: SyncWindow) -> list[date]:
-    return [window.start + timedelta(days=n) for n in range((window.end - window.start).days)]
 
 
 def _month_days(day: date) -> int:
@@ -1574,7 +1558,6 @@ class AwsCollector:
         return lines
 
 
-NOTE_LIMIT = 200
 LISTED_MODELS = 12
 
 
@@ -1597,14 +1580,6 @@ def unpriced_models_note(lines: Iterable[AwsDayLine]) -> str | None:
         f"{len(models)} Bedrock {noun} no price and {'is' if len(models) == 1 else 'are'} left "
         f"out of totals: {shown}{more}. The notes below say how to price each one."
     )
-
-
-def cap_notes(notes: list[str], limit: int = NOTE_LIMIT) -> list[str]:
-    """The notes to return: at most ``limit``, the last one saying how many were left out."""
-    if len(notes) <= limit:
-        return notes
-    left_out = len(notes) - (limit - 1)
-    return [*notes[: limit - 1], f"{left_out} more notes are not shown."]
 
 
 def service_notes(services: Iterable[str]) -> list[str]:
@@ -1683,50 +1658,8 @@ def service_notes(services: Iterable[str]) -> list[str]:
     return notes
 
 
-def totals_by_service(lines: Iterable[AwsDayLine]) -> dict[str, tuple[Decimal, int]]:
-    """Known USD per service and how many lines had no price (so were left out)."""
-    known: dict[str, Decimal] = defaultdict(Decimal)
-    unpriced: dict[str, int] = defaultdict(int)
-    for line in lines:
-        if line.amount_usd is None:
-            unpriced[line.service] += 1
-        else:
-            known[line.service] += line.amount_usd
-    return {
-        service: (known[service], unpriced[service])
-        for service in sorted(set(known) | set(unpriced))
-    }
-
-
 def estimate_pools(lines: Iterable[AwsDayLine]) -> tuple[list[tuple[CostPool, Decimal]], list[str]]:
-    """Turn priced estimate lines into shared-cost pools for the allocation engine.
-
-    Unpriced lines are left out and reported; they are never treated as zero. Bedrock is
-    not a shared pool: it is account-level model spend, and SEMOSS model calls are already
-    priced per user from rates, so allocating it too would count the same spend twice. It
-    stays visible as a cross-check.
-    """
-    summary = {
-        service: figures
-        for service, figures in totals_by_service(lines).items()
-        if service != "bedrock"
-    }
-    pools: list[tuple[CostPool, Decimal]] = []
-    warnings: list[str] = []
-    for service, (amount, unpriced) in summary.items():
-        if amount > 0:
-            pools.append(
-                (
-                    CostPool(
-                        id=f"aws-{service}",
-                        name=f"AWS {service} usage estimate",
-                        monthly_usd=Decimal(0),
-                    ),
-                    money(amount),
-                )
-            )
-        if unpriced:
-            warnings.append(
-                f"aws-{service}: {unpriced} estimate lines have no price and are excluded."
-            )
-    return pools, warnings
+    """AWS's shared-cost pools. Bedrock is not one: it is account-level model spend, and
+    SEMOSS model calls are already priced per user from rates, so allocating it too would
+    count the same spend twice. It stays visible as a cross-check."""
+    return cloud_estimate_pools(lines, "aws", "AWS", AWS_POOL_EXCLUDED)

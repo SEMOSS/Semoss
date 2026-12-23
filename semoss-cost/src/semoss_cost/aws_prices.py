@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -175,10 +175,6 @@ def tiered_cost(quantity: Decimal, tiers: list[Tier]) -> Decimal:
         top = quantity if upper is None else min(quantity, upper)
         total += (top - tier.from_quantity) * tier.usd
     return total
-
-
-def money(value: Decimal) -> Decimal:
-    return value.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
 
 
 def normalize_model(name: str) -> str:

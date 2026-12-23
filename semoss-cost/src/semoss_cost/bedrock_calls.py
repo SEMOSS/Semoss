@@ -21,8 +21,9 @@ from typing import Any, Literal
 
 from pydantic import AwareDatetime, Field
 
-from semoss_cost.aws_usage import AwsSettings, Session, days_in, default_session
+from semoss_cost.aws_usage import AwsSettings, Session, default_session
 from semoss_cost.bedrock_reconcile import bedrock_key, engine_key
+from semoss_cost.cloud import days_in
 from semoss_cost.costing import CostEvent
 from semoss_cost.models import Model
 from semoss_cost.semoss_usage import SyncWindow
