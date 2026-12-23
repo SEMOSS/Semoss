@@ -6,9 +6,11 @@ from typing import Any
 import httpx
 from aws_fakes import FakeClient, FakeSession, hourly, utc
 from fastapi.testclient import TestClient
+from test_cost_controls import rate
 from test_platform_api import ORIGIN, FakeSemoss, login
 from test_platform_aws import enabled
 
+from semoss_cost.costing import ControlSettings
 from semoss_cost.platform import create_platform_app
 from semoss_cost.platform_client import PlatformSettings
 
@@ -85,7 +87,10 @@ def test_recorded_cost_is_forecast_on_its_own_with_a_range_and_a_backtest(tmp_pa
             "/platform/forecast/series", json={"horizon_days": 7}, headers=auth
         ).json()
         [series] = body["series"]
-        assert series["id"] == "model:semoss_recorded" and series["label"] == "Model calls"
+        assert (
+            series["id"] == "model:semoss_recorded"
+            and series["label"] == "Model calls, cost SEMOSS recorded"
+        )
         assert "recorded" in series["basis_text"]
         forecast = series["forecast"]
         assert forecast["status"] == "available" and forecast["history_days"] == 30
@@ -100,6 +105,36 @@ def test_recorded_cost_is_forecast_on_its_own_with_a_range_and_a_backtest(tmp_pa
         )
         assert len(forecast["forecast"]) == 7
         assert body["history_through"] == "2026-10-30"
+
+
+def test_two_series_for_model_calls_have_different_labels(tmp_path: Path) -> None:
+    upstream = FakeSemoss()
+    recorded = rows(30, per_day=lambda day: 2)
+    priced = rows(30, cost=None, per_day=lambda day: 2)
+    for row in priced:
+        row["MESSAGE_ID"] = "p-" + str(row["MESSAGE_ID"])
+    upstream.model_rows = recorded + priced
+    with TestClient(app_for(tmp_path, upstream), base_url=ORIGIN) as client:
+        auth = login(client, "alice")
+        definition = ControlSettings(
+            change_note="Rates before the first sync",
+            rates=[rate("0.05", kind="model", resource_id="model", unit="request")],
+        ).model_dump(mode="json")
+        assert (
+            client.put(
+                "/platform/controls?expected_version=0", json=definition, headers=auth
+            ).status_code
+            == 200
+        )
+        sync_model(client, auth, "2026-10-01", "2026-10-31")
+        body = client.post(
+            "/platform/forecast/series", json={"horizon_days": 7}, headers=auth
+        ).json()
+        labels = {item["id"]: item["label"] for item in body["series"]}
+        assert labels == {
+            "model:semoss_recorded": "Model calls, cost SEMOSS recorded",
+            "model:usage_estimate": "Model calls, priced with your rates",
+        }
 
 
 def test_unpriced_calls_are_reported_and_never_counted_as_zero(tmp_path: Path) -> None:
