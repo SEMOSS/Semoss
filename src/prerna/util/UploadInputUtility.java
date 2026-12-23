@@ -41,6 +41,7 @@ import org.apache.logging.log4j.Logger;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.Gson;
 
+import prerna.util.git.ProjectSpace;
 import prerna.engine.api.IEngine;
 import prerna.om.FileReference;
 import prerna.om.Insight;
@@ -271,7 +272,7 @@ public final class UploadInputUtility {
 	 * @return
 	 */
 	private static String getFilePathForSpaceAssets(Insight in, String fileLocation, String space) {
-		IProject project = Utility.getProject(space);
+		IProject project = Utility.getProject(ProjectSpace.projectId(space));
 		String filePrefix = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
 				project.getProjectId(), project.getProjectName());
 		// replace all \ with /

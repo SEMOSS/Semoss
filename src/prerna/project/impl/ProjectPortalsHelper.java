@@ -274,6 +274,26 @@ public class ProjectPortalsHelper {
 	 * script carries the app id and backend module the SDK reads on initialize.
 	 * Both are keyed by element id so republishing updates them in place.
 	 */
+	/**
+	 * Whether two versions of a portal's index.html differ only by what publishing
+	 * injects into it, so the difference is not someone's work.
+	 */
+	public static boolean differsOnlyByPublish(String committed, String current) {
+		return withoutInjectedTags(committed).equals(withoutInjectedTags(current));
+	}
+
+	private static String withoutInjectedTags(String html) {
+		org.jsoup.nodes.Document document = Jsoup.parse(html);
+		document.outputSettings().prettyPrint(false);
+		for (String id : new String[] { PORTAL_INDEX_SCRIPT_ID, PORTAL_SDK_IMPORTMAP_ID }) {
+			Element injected = document.getElementById(id);
+			if (injected != null) {
+				injected.remove();
+			}
+		}
+		return document.html().replaceAll("\\s+", " ").trim();
+	}
+
 	private void rewritePortalIndexHtml(String indexHtmlPath) {
 		File indexHtmlF = new File(indexHtmlPath);
 		if (!indexHtmlF.exists() || !indexHtmlF.isFile()) {

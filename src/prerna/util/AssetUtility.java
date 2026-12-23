@@ -35,6 +35,7 @@ import java.nio.file.StandardCopyOption;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityInsightUtils;
@@ -84,8 +85,11 @@ public class AssetUtility {
 					throw new IllegalArgumentException("User does not have permission for this insight");
 				}
 			} else {
-				// user has passed an id
-				String projectId = space;
+				// user has passed an id, optionally with a branch
+				ProjectSpace projectSpace = ProjectSpace.parse(space);
+				String projectId = projectSpace.projectId();
+				// only the default branch is open to viewers
+				editRequired = editRequired || projectSpace.branch() != null;
 				// check if the user has permission for the app
 				if (editRequired) {
 					if (!SecurityProjectUtils.userCanEditProject(in.getUser(), projectId)) {
@@ -97,10 +101,7 @@ public class AssetUtility {
 						throw new IllegalArgumentException("User does not have permission for this project");
 					}
 				}
-				IProject project = Utility.getProject(projectId);
-				String projectName = project.getProjectName();
-				// assetFolder = getAppAssetFolder(appName, appId);
-				assetFolder = getProjectAppRootFolder(projectName, projectId);
+				assetFolder = projectSpace.appRoot();
 			}
 		} else if (in.isSavedInsight() && editRequired) {
 			// we are about to send back the insight folder

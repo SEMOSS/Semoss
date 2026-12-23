@@ -30,6 +30,7 @@ package prerna.util.git.reactors;
 import java.util.ArrayList;
 import java.util.List;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -100,6 +101,7 @@ public class CommitAssetReactor extends AbstractReactor {
 
 		// commit it
 		GitRepoUtils.commitAddedFiles(assetFolder, comment, author, email);
+		ProjectSpace.parse(space).commitBack();
 		if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
 			AuthProvider provider = user.getPrimaryLogin();
 			String projectId = user.getAssetProjectId(provider);
@@ -113,7 +115,7 @@ public class CommitAssetReactor extends AbstractReactor {
 				ClusterUtil.pushProjectFolder(project, assetFolder);
 			} else {
 				// this is a project asset. space is the projectId
-				IProject project = Utility.getProject(space);
+				IProject project = Utility.getProject(ProjectSpace.projectId(space));
 				ClusterUtil.pushProjectFolder(project, assetFolder);
 			}
 		}

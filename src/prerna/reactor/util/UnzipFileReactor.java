@@ -33,6 +33,7 @@ import java.io.IOException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -87,7 +88,7 @@ public class UnzipFileReactor extends AbstractReactor {
 				// ignore
 			}
 			if (engine == null) {
-				engine = Utility.getProject(space);
+				engine = Utility.getProject(ProjectSpace.projectId(space));
 			}
 
 			if (engine == null) {

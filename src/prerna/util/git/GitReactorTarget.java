@@ -71,4 +71,17 @@ public interface GitReactorTarget {
 	 * Called only after the permission check has passed.
 	 */
 	GitTargetHandle resolve(String targetId);
+
+	/** Whether creating a branch also switches the target's folder to it. */
+	default boolean checksOutNewBranch() {
+		return true;
+	}
+
+	/** Called before the target's folder switches branch. */
+	default void beforeCheckout(User user, String targetId, String branch) {
+	}
+
+	/** Called after the target's folder switched branch. */
+	default void afterCheckout(String targetId, String branch) {
+	}
 }

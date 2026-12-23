@@ -81,6 +81,8 @@ public abstract class AbstractGitCheckoutReactor extends AbstractGitWorktreeReac
 			throw new SemossPixelException("Cannot checkout a branch in a repository with no commits");
 		}
 
+		this.target.beforeCheckout(this.insight.getUser(), handle.getId(), branchName);
+
 		GitCheckoutTarget checkoutTarget = GitBranchUtils.resolveCheckoutTarget(repo, branchName);
 		if (!checkoutTarget.ambiguousRemotes.isEmpty()) {
 			throw new SemossPixelException("Branch '" + branchName + "' exists on multiple remotes ("
@@ -113,6 +115,7 @@ public abstract class AbstractGitCheckoutReactor extends AbstractGitWorktreeReac
 							+ String.join(", ", conflicts) + ". Commit, stage, or discard these changes first.");
 		}
 
+		this.target.afterCheckout(handle.getId(), branchName);
 		handle.pushToCluster();
 
 		ObjectId headCommitId = repo.resolve(Constants.HEAD);
