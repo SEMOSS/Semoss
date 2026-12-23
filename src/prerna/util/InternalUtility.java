@@ -95,6 +95,7 @@ import prerna.masterdatabase.AddToMasterDB;
 import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.project.api.IProject;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.tcp.PayloadStruct;
 import prerna.tcp.SocketServerHandler;
 import prerna.tcp.workers.EngineSocketWrapper;
@@ -386,7 +387,10 @@ public final class InternalUtility {
 		DIHelper.getInstance().setProjectProperty(projectId, project);
 	}
 
-	/** Whether this is the catalog instance registered on this server for the given project id. */
+	/**
+	 * Whether this is the catalog instance registered on this server for the given
+	 * project id.
+	 */
 	public static boolean isLoadedProject(String projectId, IProject project) {
 		return projectId != null && project != null && DIHelper.getInstance().getProjectProperty(projectId) == project;
 	}
@@ -502,11 +506,19 @@ public final class InternalUtility {
 			}
 		}
 
+		String projectId = smssProp.getProperty(Constants.PROJECT);
+		String projectClass = smssProp.getProperty(Constants.PROJECT_TYPE);
+		// an smss that names no project or no project class has nothing to load,
+		// such as a file that is empty or was cut short while it was written
+		if (!namesAProject(smssProp)) {
+			classLogger.error("Failed to load a project from the smss file {}, as it has no {} or no {} value",
+					smssFilePath, Constants.PROJECT, Constants.PROJECT_TYPE);
+			return null;
+		}
+
 		IProject project = null;
 		try {
 			String projects = DIHelper.getInstance().getProjectProperty(Constants.PROJECTS) + "";
-			String projectId = smssProp.getProperty(Constants.PROJECT);
-			String projectClass = smssProp.getProperty(Constants.PROJECT_TYPE);
 
 			if (projects.startsWith(projectId) || projects.contains(";" + projectId + ";")
 					|| projects.endsWith(";" + projectId)) {
@@ -541,14 +553,9 @@ public final class InternalUtility {
 			if (!project.isAsset()) {
 				SecurityProjectUtils.addProject(projectId, null);
 			}
-		} catch (InstantiationException ie) {
-			classLogger.error("Failed to load project from SMSS metadata: {}", ie.getMessage(), ie);
-		} catch (IllegalAccessException iae) {
-			classLogger.error("Failed to load project from SMSS metadata: {}", iae.getMessage(), iae);
-		} catch (ClassNotFoundException cnfe) {
-			classLogger.error("Failed to load project from SMSS metadata: {}", cnfe.getMessage(), cnfe);
 		} catch (Exception e) {
-			classLogger.error("Failed to load project from SMSS metadata: {}", e.getMessage(), e);
+			classLogger.error("Failed to load project {} from the smss file {}: {}", projectId, smssFilePath,
+					e.getMessage(), e);
 		}
 
 		return project;
@@ -701,9 +708,10 @@ public final class InternalUtility {
 				String smssFile = Utility.getDIHelperProperty(Constants.BASE_FOLDER) + "/" + Constants.USER_FOLDER + "/"
 						+ SmssUtilities.getUniqueName(folderName, projectId) + ".smss";
 				// Start up the project using the details in the smss
-				if (smssFile != null && new File(Utility.normalizePath(smssFile)).exists()) {
+				Properties smssProp = readOrRepairUserAssetSmss(projectId, smssFile);
+				if (smssProp != null) {
 					// actual load project process
-					project = loadProject(smssFile, Utility.loadProperties(Utility.normalizePath(smssFile)));
+					project = loadProject(smssFile, smssProp);
 				} else {
 					classLogger.debug("There is no SMSS File for the user asset project {}...", projectId);
 				}
@@ -714,6 +722,128 @@ public final class InternalUtility {
 		}
 
 		return project;
+	}
+
+	/**
+	 * Reads the smss file of a user asset project, and repairs the file first when
+	 * it is corrupted or missing. This method only exists to repair corrupted user
+	 * asset smss files. A file is corrupted when it names no project, such as one
+	 * that is empty or was cut short. The repair has two steps:
+	 * <ol>
+	 * <li>In a cluster, a file that names no project is removed from this node and
+	 * the project is pulled again, which downloads the stored copy.</li>
+	 * <li>When there is still no file that names the project, and the security
+	 * database lists the id as a user's asset project, the file is written again
+	 * from the project id and, in a cluster, uploaded to cloud storage.</li>
+	 * </ol>
+	 * A pull that fails ends the read with its exception, so the file is written
+	 * again only when storage has no readable copy of it. The caller holds the
+	 * project's lock.
+	 *
+	 * @param projectId    the user asset project
+	 * @param smssFilePath where its smss file is on this node
+	 * @return the values of the smss file, or null when the project has no smss
+	 *         file and none is written for it
+	 * @deprecated 2026-12-22. It only repairs files that are already corrupted. A
+	 *             pull, a push and a load of the same project all hold the
+	 *             project's lock, so none of them reads or uploads a file another
+	 *             is still writing. Once every stored user asset smss file names
+	 *             its project, remove this method and have
+	 *             {@link #getUserAssetProject(String)} read the file, when there is
+	 *             one, with {@link Utility#loadProperties(File)}. Remove the
+	 *             methods that only this one needs with it:
+	 *             {@link #readSmssThatNamesAProject(File)},
+	 *             {@link ClusterUtil#pushUserAssetSmss(String)} and
+	 *             {@link prerna.cluster.util.clients.CentralCloudStorage#pushUserAssetSmss(String)}
+	 */
+	@Deprecated
+	private static Properties readOrRepairUserAssetSmss(String projectId, String smssFilePath) {
+		File smssFile = new File(Utility.normalizePath(smssFilePath));
+		Properties smssProp = readSmssThatNamesAProject(smssFile);
+		if (smssProp != null) {
+			return smssProp;
+		}
+
+		if (smssFile.exists() && ClusterUtil.IS_CLUSTER) {
+			// a pull keeps a file on this node that is newer than the stored one, so the
+			// file is removed for the pull to download the stored copy
+			classLogger.warn("The smss file of user asset project {} names no project on this server, "
+					+ "downloading it again from cloud storage", projectId);
+			FileUtils.deleteQuietly(smssFile);
+			ClusterUtil.pullUserAsset(projectId, false);
+			smssProp = readSmssThatNamesAProject(smssFile);
+			if (smssProp != null) {
+				return smssProp;
+			}
+		}
+
+		// only a project the security database lists gets its file written again, so
+		// an asset project that was deleted is not brought back
+		if (!UserAssetUtils.isAssetProject(projectId)) {
+			return null;
+		}
+		classLogger.warn("User asset project {} has no smss file that names it, writing the file again", projectId);
+		try {
+			File userFolder = smssFile.getParentFile();
+			if (!userFolder.isDirectory() && !userFolder.mkdirs()) {
+				throw new IOException("Could not create the folder " + userFolder.getAbsolutePath());
+			}
+			File newSmssFile = SmssUtilities.createTemporaryAssetSmss(projectId, UserAssetUtils.ASSET_APP_NAME, null);
+			Files.move(newSmssFile.toPath(), smssFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		} catch (IOException e) {
+			classLogger.error("Failed to write the smss file of user asset project {} again", projectId, e);
+			return null;
+		}
+
+		smssProp = readSmssThatNamesAProject(smssFile);
+		if (smssProp != null) {
+			try {
+				// the stored copy is replaced too, so a pull on any node gets the file
+				ClusterUtil.pushUserAssetSmss(projectId);
+			} catch (SemossPixelException e) {
+				// the file on this node is readable, and the next push of the project
+				// uploads it
+				classLogger.warn("The smss file of user asset project {} was written again on this server only",
+						projectId);
+			}
+		}
+		return smssProp;
+	}
+
+	/**
+	 * Reads an smss file, when it is there and names a project.
+	 *
+	 * @param smssFile the smss file
+	 * @return the values of the file, or null when there is no file or it names no
+	 *         project
+	 * @deprecated 2026-12-22. Only
+	 *             {@link #readOrRepairUserAssetSmss(String, String)} uses it, to
+	 *             tell a corrupted user asset smss file from a readable one. Remove
+	 *             it together with that method, whose javadoc says when that is
+	 *             possible, and with {@link ClusterUtil#pushUserAssetSmss(String)}
+	 *             and
+	 *             {@link prerna.cluster.util.clients.CentralCloudStorage#pushUserAssetSmss(String)}
+	 */
+	@Deprecated
+	private static Properties readSmssThatNamesAProject(File smssFile) {
+		if (!smssFile.isFile()) {
+			return null;
+		}
+		Properties smssProp = Utility.loadProperties(smssFile);
+		return namesAProject(smssProp) ? smssProp : null;
+	}
+
+	/**
+	 * Whether the values of an smss name a project: its id and the class that loads
+	 * it. A file that is empty, or that was cut short while it was written, names
+	 * none. {@link #loadProject(String, Properties)} checks every project with it.
+	 *
+	 * @param smssProp the values of the smss
+	 * @return true when both values are there
+	 */
+	private static boolean namesAProject(Properties smssProp) {
+		return !ValueUtils.isBlank(smssProp.getProperty(Constants.PROJECT))
+				&& !ValueUtils.isBlank(smssProp.getProperty(Constants.PROJECT_TYPE));
 	}
 
 	/**
@@ -1372,9 +1502,9 @@ public final class InternalUtility {
 				// write the propfile also into it
 				// prop.put("PROP_FILE_LOCATION", propFile.getAbsolutePath());
 				// FileWriter fw = new FileWriter(propFile);
-//				prop.list(new PrintWriter(fw));
-//				fw.flush();
-//				fw.close();
+				// prop.list(new PrintWriter(fw));
+				// fw.flush();
+				// fw.close();
 			}
 		} catch (Exception ex) {
 			classLogger.error("Failed to read engine metadata from SMSS file: {}", ex.getMessage(), ex);

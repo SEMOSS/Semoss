@@ -58,6 +58,7 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IModelEngine;
+import prerna.engine.impl.model.DesktopCliModelEngine;
 import prerna.engine.impl.model.ModelRouterEngine;
 import prerna.engine.impl.model.RerankEngine;
 import prerna.engine.impl.model.TextEmbeddingsEngine;
@@ -111,6 +112,12 @@ class CreateModelEngineTagsUnitTests {
 	void theCapabilityGivenCountsBeforeTheModelType() {
 		assertEquals(Map.of(Constants.TAG, List.of("embeddings")),
 				create(Map.of(IModelEngine.MODEL_TYPE, "TEXT_GENERATION", Constants.MODEL_CAPABILITY, "EMBEDDING")));
+	}
+
+	@Test
+	void aModelAnsweredOnThePersonsComputerIsNotOfferedToEveryChat() {
+		assertEquals(Map.of(Constants.TAG, List.of("desktop-cli")),
+				create(Map.of(IModelEngine.MODEL_TYPE, "DESKTOP_CLI", Constants.MODEL_CAPABILITY, "TEXT_GENERATION")));
 	}
 
 	@Test
@@ -172,6 +179,7 @@ class CreateModelEngineTagsUnitTests {
 				MockedConstruction<TextGenerationEngine> chatModels = mockConstruction(TextGenerationEngine.class);
 				MockedConstruction<TextEmbeddingsEngine> embedders = mockConstruction(TextEmbeddingsEngine.class);
 				MockedConstruction<RerankEngine> rerankers = mockConstruction(RerankEngine.class);
+				MockedConstruction<DesktopCliModelEngine> desktopModels = mockConstruction(DesktopCliModelEngine.class);
 				MockedConstruction<ModelRouterEngine> routers = mockConstruction(ModelRouterEngine.class)) {
 			utility.when(() -> Utility.validateName("Test Model")).thenReturn(true);
 			metadata.when(() -> SecurityModelMetadataUtils.normalizeModelDetails(anyMap())).thenCallRealMethod();

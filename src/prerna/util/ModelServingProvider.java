@@ -50,6 +50,12 @@ public final class ModelServingProvider {
 	/** The smss variable some engines name their host with, such as google */
 	public static final String SMSS_PROVIDER = "PROVIDER";
 
+	/**
+	 * The key of a model that each person answers on their own computer, as its
+	 * {@code MODEL_TYPE} reads here
+	 */
+	public static final String DESKTOP_CLI = "desktop_cli";
+
 	private ModelServingProvider() {
 
 	}

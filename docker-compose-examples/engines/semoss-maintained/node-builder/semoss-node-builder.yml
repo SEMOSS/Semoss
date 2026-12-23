@@ -7,12 +7,23 @@ name: semoss-node-builder
 # Check:  curl http://localhost:3000/health
 #
 # Equivalent to:
-#   docker run -d --name semoss-node-builder -p 3000:3000 quay.io/semoss/smss-node-builder:latest
+#   docker run -d --name semoss-node-builder --cap-drop ALL --security-opt no-new-privileges:true \
+#     --memory 4g -p 3000:3000 quay.io/semoss/smss-node-builder:latest
 services:
   node-builder:
     image: quay.io/semoss/smss-node-builder:latest
     container_name: semoss-node-builder
     pull_policy: always
+    # The image runs as a non-root user (uid 1001, group 0). These two settings
+    # also drop every Linux capability and stop any process in the container
+    # from gaining privileges, e.g. through setuid programs.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Most memory the container may use. When builds together come close to
+    # it, the service stops the build using the most memory and keeps running.
+    mem_limit: 4g
     ports:
       - "3000:3000"   # HTTP API
     networks:

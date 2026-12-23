@@ -54,6 +54,7 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
@@ -69,6 +70,7 @@ import prerna.util.sql.SqlQueryUtilFactory;
  * Topic deletes and merges with their undo, and the topic setup's apply and chat, against an in-memory H2
  * Collaboration schema.
  */
+@ExtendWith(BrainOnExtension.class)
 class BrainTopicChangesDbUnitTests {
 
 	// a no-break space, as pasted from a web page: JS trim() drops it and Java's trim() keeps it

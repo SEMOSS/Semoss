@@ -932,7 +932,7 @@ public class InsightUtility {
 		Map<String, InsightPanel> insightPanels = insight.getInsightPanels();
 		for (String key : insightPanels.keySet()) {
 			InsightPanel panel = insightPanels.get(key);
-			if (panel.getTempFitlerModelFrame() == frame) {
+			if (panel.getTempFilterModelFrame() == frame) {
 				panel.getTempFilterModelGrf().clear();
 			}
 		}

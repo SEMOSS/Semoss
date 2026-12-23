@@ -1,0 +1,40 @@
+2026-10-26T23:57:52.104331870Z INFO 10-26 23:57:52 [__init__.py:216] Automatically detected platform cuda.
+2026-10-26T23:57:54.518820113Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:57:54 [api_server.py:1839] vLLM API server version 0.11.0
+2026-10-26T23:57:54.521340658Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:57:54 [utils.py:233] non-default args: {'model_tag': '/mnt/models', 'host': '0.0.0.0', 'port': 8080, 'model': '/mnt/models', 'served_model_name': ['olmo-2-1b-instruct'], 'gpu_memory_utilization': 0.2}
+2026-10-26T23:58:00.236017442Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:58:00 [model.py:547] Resolved architecture: Olmo2ForCausalLM
+2026-10-26T23:58:00.237105310Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:58:00 [model.py:1510] Using max model len 4096
+2026-10-26T23:58:00.402918265Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:58:00 [scheduler.py:205] Chunked prefill is enabled with max_num_batched_tokens=2048.
+2026-10-26T23:58:04.771230954Z INFO 10-26 23:58:04 [__init__.py:216] Automatically detected platform cuda.
+2026-10-26T23:58:06.913442087Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:06 [core.py:644] Waiting for init message from front-end.
+2026-10-26T23:58:07.905573416Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:07 [parallel_state.py:1208] rank 0 in world size 1 is assigned as DP rank 0, PP rank 0, TP rank 0, EP rank 0
+2026-10-26T23:58:08.350164729Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:08 [gpu_model_runner.py:2602] Starting to load model /mnt/models...
+2026-10-26T23:58:08.612903381Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:08 [gpu_model_runner.py:2634] Loading model from scratch...
+2026-10-26T23:58:09.047718236Z [1;36m(EngineCore_DP0 pid=129)[0;0m Loading safetensors checkpoint shards:   0% Completed | 0/1 [00:00<?, ?it/s]
+2026-10-26T23:58:17.602284591Z [1;36m(EngineCore_DP0 pid=129)[0;0m Loading safetensors checkpoint shards: 100% Completed | 1/1 [00:08<00:00,  8.55s/it]
+2026-10-26T23:58:17.641115406Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:17 [default_loader.py:267] Loading weights took 8.59 seconds
+2026-10-26T23:58:18.120846937Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:18 [gpu_model_runner.py:2653] Model loading took 2.7669 GiB and 9.301447 seconds
+2026-10-26T23:58:21.480392764Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:21 [backends.py:548] Using cache directory: /root/.cache/vllm/torch_compile_cache/8d1f0c62ab/rank_0_0/backbone for vLLM's torch.compile
+2026-10-26T23:58:21.481077125Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:21 [backends.py:559] Dynamo bytecode transform time: 3.12 s
+2026-10-26T23:58:22.936508841Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:22 [backends.py:197] Cache the graph for dynamic shape for later use
+2026-10-26T23:58:30.871962350Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:30 [backends.py:218] Compiling a graph for dynamic shape takes 9.02 s
+2026-10-26T23:58:31.017529468Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:31 [monitor.py:34] torch.compile takes 12.14 s in total
+2026-10-26T23:58:32.204871593Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:32 [gpu_worker.py:298] Available KV cache memory: 19.63 GiB
+2026-10-26T23:58:32.410356282Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:32 [kv_cache_utils.py:1087] GPU KV cache size: 160,784 tokens
+2026-10-26T23:58:32.411002917Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:32 [kv_cache_utils.py:1091] Maximum concurrency for 4,096 tokens per request: 39.25x
+2026-10-26T23:58:32.655218304Z [1;36m(EngineCore_DP0 pid=129)[0;0m Capturing CUDA graphs (mixed prefill-decode, PASS):   0%|          | 0/67 [00:00<?, ?it/s]
+2026-10-26T23:58:56.390471826Z [1;36m(EngineCore_DP0 pid=129)[0;0m Capturing CUDA graphs (decode, FULL): 100%|██████████| 35/35 [00:08<00:00,  4.21it/s]
+2026-10-26T23:58:56.702835149Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:56 [gpu_model_runner.py:3480] Graph capturing finished in 24 secs, took 0.31 GiB
+2026-10-26T23:58:56.744190673Z [1;36m(EngineCore_DP0 pid=129)[0;0m INFO 10-26 23:58:56 [core.py:210] init engine (profile, create kv cache, warmup model) took 38.62 seconds
+2026-10-26T23:58:58.390127746Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:58:58 [loggers.py:147] Engine 000: vllm cache_config_info with initialization after num_gpu_blocks is: 10049
+2026-10-26T23:58:58.870441205Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:58:58 [api_server.py:1912] Starting vLLM API server 0 on http://0.0.0.0:8080
+2026-10-26T23:58:58.871036592Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:58:58 [launcher.py:34] Available routes are:
+2026-10-26T23:58:58.871209417Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:58:58 [launcher.py:42] Route: /health, Methods: GET
+2026-10-26T23:58:58.871354880Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:58:58 [launcher.py:42] Route: /v1/models, Methods: GET
+2026-10-26T23:58:58.871498136Z [1;36m(APIServer pid=1)[0;0m INFO 10-26 23:58:58 [launcher.py:42] Route: /v1/chat/completions, Methods: POST
+2026-10-26T23:58:59.101842275Z [1;36m(APIServer pid=1)[0;0m [32mINFO[0m:     Started server process [[36m1[0m]
+2026-10-26T23:58:59.102077318Z [1;36m(APIServer pid=1)[0;0m [32mINFO[0m:     Waiting for application startup.
+2026-10-26T23:58:59.175699633Z [1;36m(APIServer pid=1)[0;0m [32mINFO[0m:     Application startup complete.
+2026-10-26T23:59:07.310658912Z [1;36m(APIServer pid=1)[0;0m [32mINFO[0m:     10.42.0.1:41022 - "[1mGET /health HTTP/1.1[0m" [32m200 OK[0m
+2026-10-26T23:59:17.309914650Z [1;36m(APIServer pid=1)[0;0m [32mINFO[0m:     10.42.0.1:51388 - "[1mGET /health HTTP/1.1[0m" [32m200 OK[0m
+2026-10-26T23:59:27.310207734Z [1;36m(APIServer pid=1)[0;0m [32mINFO[0m:     10.42.0.1:36810 - "[1mGET /health HTTP/1.1[0m" [32m200 OK[0m
+2026-10-26T23:59:31.846120587Z [1;36m(APIServer pid=1)[0;0m [32mINFO[0m:     10.42.0.1:44172 - "[1mGET /v1/models HTTP/1.1[0m" [32m200 OK[0m

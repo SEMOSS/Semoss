@@ -30,10 +30,12 @@ package prerna.collaboration;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
@@ -45,6 +47,7 @@ import prerna.collaboration.BrainMemoryUtils.Memory;
 import prerna.collaboration.BrainMemoryUtils.Ref;
 import prerna.collaboration.BrainRulesGate.Rule;
 import prerna.engine.impl.model.Room;
+import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
@@ -59,6 +62,8 @@ public final class BrainMemoryRecall {
 
 	static final int MAX_MEMORIES = 40;
 	static final int DEFAULT_PROMPT_CHARS = 4000;
+	// names of jobs whose memory did not fit, about a hundred of them
+	private static final int MAX_JOB_CHARS = 2000;
 	// a line's id, brackets, and notes beside the text
 	private static final int LINE_OVERHEAD = 60;
 
@@ -83,8 +88,8 @@ public final class BrainMemoryRecall {
 	record Line(Memory memory, String bucket) {
 	}
 
-	/** The memories that fit the budget, and how many applied but did not. */
-	record Recall(List<Line> lines, int hidden, Map<Ref, String> names) {
+	/** The memories that fit the budget, how many applied but did not, and the jobs those are about. */
+	record Recall(List<Line> lines, int hidden, Map<Ref, String> names, List<String> jobs) {
 	}
 
 	// ---- for the harness and the client ----
@@ -92,8 +97,11 @@ public final class BrainMemoryRecall {
 	/**
 	 * The Memory section that ends a thread assistant's prompt, or null when the owner has memory off. Never throws:
 	 * a failure here only costs the run its memories.
+	 *
+	 * @param subject what the chat is about, which decides what is shown when not everything fits; the same for every
+	 *                run of a chat, so the prompt stays the same too
 	 */
-	public static String promptBlock(User user, Room room) {
+	public static String promptBlock(User user, Room room, String subject) {
 		String threadId = CollaborationUtils.threadIdOf(room);
 		try {
 			Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -102,7 +110,7 @@ public final class BrainMemoryRecall {
 			}
 			List<String> chatTopics = CollaborationUtils.brainEnabled() ? BrainTopicBrief.chatTopics(user, room)
 					: List.of();
-			return render(recall(owner.getValue0(), owner.getValue1(), threadId, chatTopics, promptChars()),
+			return render(recall(owner.getValue0(), owner.getValue1(), threadId, chatTopics, subject, promptChars()),
 					CollaborationRunMode.isRoutine(room));
 		} catch (RuntimeException e) {
 			classLogger.warn("Could not recall memories for room {}; the run goes on without them", room.getId(), e);
@@ -127,13 +135,15 @@ public final class BrainMemoryRecall {
 			return result;
 		}
 		List<String> chatTopics = CollaborationUtils.brainEnabled() ? null : List.of();
+		String subject = null;
 		if (roomId != null) {
 			threadId = threadId != null ? threadId : BrainTopicRoomUtils.requireChat(user, roomId).threadId();
 			if (CollaborationUtils.brainEnabled()) {
 				chatTopics = BrainTopicBrief.chatTopics(user, roomId);
 			}
+			subject = subject(BrainMemoryReview.messages(user, roomId));
 		}
-		Recall recall = recall(owner.getValue0(), owner.getValue1(), threadId, chatTopics, promptChars());
+		Recall recall = recall(owner.getValue0(), owner.getValue1(), threadId, chatTopics, subject, promptChars());
 		for (Line line : recall.lines()) {
 			Map<String, Object> item = BrainMemoryUtils.toMap(line.memory(), recall.names());
 			item.put("bucket", line.bucket());
@@ -146,17 +156,23 @@ public final class BrainMemoryRecall {
 	}
 
 	// chatTopics replaces the thread's own topics; null keeps them
-	static Recall recall(String ownerId, String ownerType, String threadId, List<String> chatTopics, int maxChars) {
+	static Recall recall(String ownerId, String ownerType, String threadId, List<String> chatTopics, String subject,
+			int maxChars) {
 		Scope scope = scope(ownerId, ownerType, threadId, chatTopics);
 		List<Memory> active = BrainMemoryUtils.load(ownerId, ownerType, Set.of(BrainMemoryUtils.ACTIVE));
 		List<Line> lines = select(active, scope, CollaborationDbUtils.now());
-		List<Line> shown = budget(lines, maxChars);
+		// chosen by what the chat is about, then shown in prompt order
+		Set<Line> chosen = new HashSet<>(budget(relevantFirst(lines, subject), maxChars));
+		List<Line> shown = lines.stream().filter(chosen::contains).toList();
 		List<Memory> memories = new ArrayList<>();
 		for (Line line : shown) {
 			memories.add(line.memory());
 		}
+		Map<String, String> jobs = lines.size() == shown.size() ? Map.of() : CollaborationLearning.jobs(ownerId, ownerType);
 		return new Recall(shown, lines.size() - shown.size(),
-				BrainMemoryUtils.names(ownerId, ownerType, BrainMemoryUtils.allRefs(memories)));
+				BrainMemoryUtils.names(ownerId, ownerType, BrainMemoryUtils.allRefs(memories)),
+				lines.stream().filter(line -> !chosen.contains(line)).map(line -> jobs.get(line.memory().id()))
+						.filter(Objects::nonNull).distinct().toList());
 	}
 
 	// ---- the thread ----
@@ -292,6 +308,48 @@ public final class BrainMemoryRecall {
 		return thread ? THIS_THREAD : people ? PEOPLE : topics ? TOPICS : null;
 	}
 
+	/**
+	 * Pinned lines, then the ones that share words with what the chat is about, then the rest as they were. A word few
+	 * memories have says more than one that many have: a client's name against "team".
+	 */
+	static List<Line> relevantFirst(List<Line> lines, String subject) {
+		Set<String> wanted = BrainMemoryUtils.terms(subject);
+		if (wanted.isEmpty()) {
+			return lines;
+		}
+		Map<Line, Set<String>> shared = new HashMap<>();
+		Map<String, Integer> counts = new HashMap<>();
+		for (Line line : lines) {
+			Set<String> words = BrainMemoryUtils.terms(line.memory().text());
+			words.retainAll(wanted);
+			shared.put(line, words);
+			words.forEach(word -> counts.merge(word, 1, Integer::sum));
+		}
+		Map<Line, Double> scores = new HashMap<>();
+		shared.forEach((line, words) -> scores.put(line, PINNED.equals(line.bucket()) ? Double.MAX_VALUE
+				: words.stream().mapToDouble(word -> Math.log(1 + (double) lines.size() / counts.get(word))).sum()));
+		return lines.stream().sorted(Comparator.comparing(scores::get, Comparator.reverseOrder())).toList();
+	}
+
+	/** What the chat is about: the first thing the owner asked in it, or this request when it is the first. */
+	public static String subject(Room room, String userText) {
+		String first = room == null ? "" : subject(room.getMessages());
+		return first.isEmpty() ? BrainMemoryReview.ownerText(userText) : first;
+	}
+
+	static String subject(List<AbstractMessage> messages) {
+		for (AbstractMessage message : messages) {
+			if (message.hasUserAuthoredText()) {
+				String text = BrainMemoryReview.read(List.of(message), null).turns().stream()
+						.map(BrainMemoryReview.Turn::text).findFirst().orElse("");
+				if (!text.isEmpty()) {
+					return text;
+				}
+			}
+		}
+		return "";
+	}
+
 	/** The lines that fit, in order; a long memory that does not fit lets shorter ones after it in. */
 	static List<Line> budget(List<Line> lines, int maxChars) {
 		List<Line> shown = new ArrayList<>();
@@ -348,6 +406,19 @@ public final class BrainMemoryRecall {
 		if (recall.hidden() > 0) {
 			out.append("\n").append(recall.hidden()).append(recall.hidden() == 1 ? " more memory applies" :
 					" more memories apply").append(" but did not fit; use SearchMemories to find them.");
+		}
+		if (!recall.jobs().isEmpty()) {
+			// the owner may ask for one in other words, which only the model can tell
+			out.append("\nThe owner told you how they want these done: ");
+			int start = out.length();
+			for (String job : recall.jobs()) {
+				if (out.length() - start + job.length() > MAX_JOB_CHARS) {
+					break;
+				}
+				out.append(out.length() == start ? "" : "; ").append(job);
+			}
+			out.append(". When a request is one of these, whatever words it uses, first call SearchMemories with that "
+					+ "name and follow what it says.");
 		}
 		return out.toString();
 	}

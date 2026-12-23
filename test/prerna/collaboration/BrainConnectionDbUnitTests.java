@@ -47,6 +47,7 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
@@ -63,6 +64,7 @@ import prerna.util.sql.SqlQueryUtilFactory;
  * Whether the owner finished or skipped setup, as the connection state reports it, against an in-memory H2
  * Collaboration schema.
  */
+@ExtendWith(BrainOnExtension.class)
 class BrainConnectionDbUnitTests {
 
 	private Connection connection;

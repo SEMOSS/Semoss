@@ -48,7 +48,9 @@ import prerna.util.SystemDefaultEngines;
 
 /**
  * Branding and Digital Twin defaults from the "collaboration" block of the active
- * admin theme. Only the branding is passed to routines.
+ * admin theme (version 3: {@code brand.name}, {@code email.*} and
+ * {@code digitalTwinMcpAppIds}; {@link prerna.theme.ThemeMigrator} rewrites older
+ * themes at startup). Only the branding is passed to routines.
  */
 public final class CollaborationBrand {
 
@@ -128,23 +130,20 @@ public final class CollaborationBrand {
 		try {
 			JsonObject block = collaborationBlock();
 			if (block != null) {
-				name = text(block, "name", 80, DEFAULT_NAME);
-				folder = text(block, "draftFolderName", 120, null);
+				name = text(object(block, "brand"), "name", 80, DEFAULT_NAME);
 				mcpApps = mcpAppIds(block.get("digitalTwinMcpAppIds"));
-				JsonElement emailElem = block.get("email");
-				if (emailElem != null && emailElem.isJsonObject()) {
-					JsonObject styling = emailElem.getAsJsonObject();
-					for (String key : EMAIL_TEXTS) {
-						String value = text(styling, key, 100, null);
-						if (value != null) {
-							email.put(key, value);
-						}
+				JsonObject styling = object(block, "email");
+				folder = text(styling, "draftFolderName", 120, null);
+				for (String key : EMAIL_TEXTS) {
+					String value = text(styling, key, 100, null);
+					if (value != null) {
+						email.put(key, value);
 					}
-					for (String key : EMAIL_COLORS) {
-						String value = text(styling, key, 80, null);
-						if (value != null && STYLE_VALUE.matcher(value).matches()) {
-							email.put(key, value);
-						}
+				}
+				for (String key : EMAIL_COLORS) {
+					String value = text(styling, key, 80, null);
+					if (value != null && STYLE_VALUE.matcher(value).matches()) {
+						email.put(key, value);
 					}
 				}
 			}
@@ -195,6 +194,12 @@ public final class CollaborationBrand {
 		}
 		JsonElement block = theme.getAsJsonObject().get("collaboration");
 		return block != null && block.isJsonObject() ? block.getAsJsonObject() : null;
+	}
+
+	/** The object under {@code key}, or an empty one, so a missing group reads as its defaults. */
+	private static JsonObject object(JsonObject obj, String key) {
+		JsonElement elem = obj.get(key);
+		return elem != null && elem.isJsonObject() ? elem.getAsJsonObject() : new JsonObject();
 	}
 
 	private static String text(JsonObject obj, String key, int max, String fallback) {
