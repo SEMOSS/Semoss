@@ -40,6 +40,8 @@ from semoss_cost.alert_delivery import (
 )
 from semoss_cost.allocation import ExtraPool, allocate
 from semoss_cost.api import create_app
+from semoss_cost.athena_usage import AthenaReader
+from semoss_cost.athena_usage import compare_queries as compare_athena_queries
 from semoss_cost.autosync import MAX_LOOKBACK_DAYS, covered_days, plan_catchup
 from semoss_cost.aws_partition import PartitionInfo, detect_partition
 from semoss_cost.aws_prices import (
@@ -2020,6 +2022,72 @@ def create_platform_app(
             truncated_days=fetched.truncated_days,
             skipped_records=fetched.skipped_records,
         )
+        return result.model_dump(mode="json")
+
+    @app.post("/platform/aws/athena-queries")
+    def athena_queries(
+        body: QueryCompareRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        """Match each SEMOSS database query to the Athena query tagged with its id, with the
+        dollars Athena bills for that query."""
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        before = SyncWindow(start=body.window.start - timedelta(days=1), end=body.window.start)
+        after = SyncWindow(start=body.window.end, end=body.window.end + timedelta(days=1))
+        events: list[CostEvent] = []
+        for piece in (before, body.window, after):
+            with heavy_read(events_bytes(piece, EVENT_LIST_BYTES)):
+                events.extend(
+                    item.event
+                    for item in ledger.iter_cost_events(SOURCE, piece)
+                    if item.event.kind == "database"
+                )
+        session = aws_session
+        if session is None:
+            from semoss_cost.aws_usage import default_session
+
+            session = default_session()
+        reader = AthenaReader(aws_config.tag, session.client, now=now)
+        notes: list[str] = []
+        queries = []
+        try:
+            for region in aws_config.regions:
+                read = reader.read_region(region, body.window)
+                queries.extend(read.queries)
+                notes.extend(read.notes)
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            raise HTTPException(
+                status_code=502,
+                detail=f"Athena could not be read: {code or type(exc).__name__}",
+            ) from None
+        catalog = aws_catalog_for_use()
+        prices = {}
+        for region in aws_config.regions:
+            entry = (
+                IndexedCatalog(catalog).get("athena_tb", "standard", region) if catalog else None
+            )
+            if entry is not None:
+                prices[region] = entry.tiers[0].usd
+        if not prices:
+            notes.append(
+                "There is no Athena price in the price catalog, so dollars are unavailable. "
+                "Sync AWS estimates with prices first."
+            )
+        result = compare_athena_queries(
+            events,
+            queries,
+            window=body.window,
+            engine_ids=set(aws_config.athena_engines),
+            usd_per_tb=prices,
+            tolerance_seconds=body.tolerance_seconds,
+            notes=notes,
+        )
+        if not events:
+            result.notes.append(
+                "No SEMOSS database queries are synced for these dates. Sync database queries "
+                "first to compare."
+            )
         return result.model_dump(mode="json")
 
     @app.get("/platform/report-options")

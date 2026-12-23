@@ -189,6 +189,7 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_DATABRICKS_ENGINE_IDS` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at Databricks. With them, a SEMOSS query that left no tagged Databricks statement is reported; without them only tagged statements are compared. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
 | `SEMOSS_COST_AWS_BEDROCK_CALLER` | Optional text, such as the role name | Count only invocation-log records whose caller identity contains this text. Set it to the role SEMOSS runs as, so other callers in a shared account are left out. |
+| `SEMOSS_COST_AWS_ATHENA_ENGINES` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at Athena. With them, a SEMOSS query that left no tagged Athena query is reported; without them only tagged Athena queries are compared. |
 | `SEMOSS_COST_ALERT_WEBHOOK_URL` | Optional `https` URL | Send budget alerts to a chat or automation webhook (Slack, Teams incoming webhook, or anything that accepts a JSON POST). Treated as a secret: never shown by the API or logs. `http` is allowed only for a literal loopback address. |
 | `SEMOSS_COST_ALERT_SMTP_HOST` | Optional host name | Send budget alerts by email through this SMTP server. Also needs `SEMOSS_COST_ALERT_MAIL_FROM` and `SEMOSS_COST_ALERT_MAIL_TO`. |
 | `SEMOSS_COST_ALERT_SMTP_PORT` | Default `587` | SMTP port. |
@@ -322,7 +323,7 @@ ones you need from a machine that can reach them, then convert them into one sma
 
 ```bash
 REGION=us-gov-west-1   # use your region
-for offer in AmazonEC2 AmazonRDS AmazonS3 AmazonECS AmazonBedrock AmazonBedrockFoundationModels AWSELB AmazonEFS AWSSecretsManager awskms AmazonCloudWatch AmazonES AmazonElastiCache AmazonRedshift; do
+for offer in AmazonEC2 AmazonRDS AmazonS3 AmazonECS AmazonBedrock AmazonBedrockFoundationModels AWSELB AmazonEFS AWSSecretsManager awskms AmazonCloudWatch AmazonES AmazonElastiCache AmazonRedshift AmazonAthena; do
   curl -fsS -o "$offer.json" \
     "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/$offer/current/$REGION/index.json"
 done
@@ -333,7 +334,7 @@ uv run --frozen --extra aws python -m semoss_cost.aws_prices --out aws-prices.js
   --offer AWSELB=AWSELB.json --offer AmazonEFS=AmazonEFS.json \
   --offer AWSSecretsManager=AWSSecretsManager.json --offer awskms=awskms.json \
   --offer AmazonCloudWatch=AmazonCloudWatch.json --offer AmazonES=AmazonES.json \
-  --offer AmazonElastiCache=AmazonElastiCache.json --offer AmazonRedshift=AmazonRedshift.json
+  --offer AmazonElastiCache=AmazonElastiCache.json --offer AmazonRedshift=AmazonRedshift.json --offer AmazonAthena=AmazonAthena.json
 ```
 
 The EC2 file is several hundred MB; it is streamed, not loaded into memory. Copy `aws-prices.json`
@@ -385,6 +386,8 @@ section explains each action and which ones depend on a setting:
       "es:ListDomainNames", "es:DescribeDomains", "es:ListTags",
       "elasticache:DescribeCacheClusters", "elasticache:DescribeServerlessCaches",
       "elasticache:ListTagsForResource", "redshift:DescribeClusters",
+      "athena:ListWorkGroups", "athena:ListQueryExecutions", "athena:BatchGetQueryExecution",
+      "athena:ListTagsForResource", "sts:GetCallerIdentity",
       "rds:DescribeDBInstances", "rds:DescribeDBClusters", "rds:ListTagsForResource",
       "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
       "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",
@@ -420,6 +423,7 @@ What is estimated, and how:
 | OpenSearch domains | Each domain's current data, dedicated-master and UltraWarm node counts, and EBS volume size, assumed for every day of the window (a domain's creation time is not available) | Instance-hour price per node type; EBS storage per GB-month by volume type (gp2, gp3, io1, magnetic). Provisioned IOPS and throughput are not included |
 | ElastiCache | Node-based clusters: node count x hours since the cluster was created. Serverless caches: the day's consumed ECPUs and average stored size | On-demand node-hour price by node type and engine (Redis, Valkey, Memcached); the ECPU and GB-hour prices for serverless. Reserved nodes, backups and the serverless minimum size are not included |
 | Redshift | Provisioned clusters: node count x the hours CloudWatch reports the cluster running (a paused cluster reports none) | On-demand node-hour price by node type. Managed storage and serverless workgroups are not estimated |
+| Athena | Each finished query's bytes scanned, from Athena's own query history (kept 45 days), summed per day and workgroup | The per-terabyte price, applied the way Athena bills it: whole megabytes, at least 10 MB per query. Failed queries, DDL and reused results are $0. Queries on provisioned capacity, Spark and federated-query functions are not estimated |
 | EFS | The file system's current size in each storage class (Standard, Infrequent Access, Archive), assumed constant since creation | GB-month by class, prorated per day; the One Zone price when the file system is One Zone |
 
 Not estimated: provisioned IOPS and throughput, snapshots, requests, data transfer (other than the data a NAT gateway processes), S3 classes other
@@ -430,7 +434,7 @@ is priced only when its ID matches a price-list name exactly after normalization
 
 How it joins the rest of the plugin:
 
-- EC2, EBS, RDS, S3, Fargate, load balancer, NAT gateway, EFS, Secrets Manager, KMS, CloudWatch Logs, OpenSearch, ElastiCache and Redshift estimates become shared-cost pools named `aws-<service>`, allocated
+- EC2, EBS, RDS, S3, Fargate, load balancer, NAT gateway, EFS, Secrets Manager, KMS, CloudWatch Logs, OpenSearch, ElastiCache, Redshift and Athena estimates become shared-cost pools named `aws-<service>`, allocated
   across users by request count exactly like a pool you declare, in **Allocate shared infrastructure**,
   budgets and forecasts. The allocation warns when the estimates cover fewer days than the window.
 - Bedrock is **not** allocated. It is account-level model spend that SEMOSS model calls are already
@@ -637,6 +641,34 @@ views and the add-on is tested against a stand-in for the SQL API. Run one sync 
 check in Snowflake's own usage page before relying on it. The SEMOSS side that sets the query tag
 for Snowflake is a separate SEMOSS change.
 
+### Athena: exact cost per query
+
+Athena is the one AWS service whose cost is knowable one query at a time: it keeps the bytes each
+query scanned for 45 days and bills by them. The add-on reads that history for the day totals above
+and, if you want a match to SEMOSS queries, for `POST /platform/aws/athena-queries`.
+
+**How a SEMOSS query is matched.** Athena has no session tag and returns no label except the
+statement itself, so SEMOSS (with `ATHENA_QUERY_TAGS=true` on the SEMOSS side) puts a leading
+comment `/* semoss:<query id> */` in front of each `SELECT` or `WITH` it sends. Athena's history
+returns the query text along with every other field. The add-on looks only at the first characters
+for that comment, keeps the 36-character id, and drops the text on the spot: the text is never
+stored, logged or returned. Statuses are `matched`, `differs`, `semoss_only`, `athena_only` and
+`duplicate_tag`, as for Snowflake. Each matched row carries the dollars Athena bills for that one
+query. A query on provisioned capacity shows no dollars (it is billed by the DPU-hour).
+
+**Limits.** Athena returns its list roughly, not exactly, newest first, so the add-on reads a
+workgroup until it has seen ten whole pages in a row that are older than the window. A workgroup
+with more than 20,000 queries in its 45 days is reported as not estimated, never cut short. A sync
+that runs out of time inside Athena keeps the previously stored Athena lines.
+
+**Checked against a real account.** Thirty days of one workgroup (528 billed queries, 1.2 GB a day)
+came to 0.8% above Cost Explorer's figure for the same days, every day present. The estimate
+applies Athena's documented 10 MB minimum to every billed query, including those that scan nothing;
+Cost Explorer's total suggests a few of those are billed less, so treat the estimate as a slight
+overestimate on workloads with many tiny queries. The leading comment surviving in Athena's stored
+text is confirmed for line comments in existing history; the SEMOSS side that adds the block
+comment is a separate SEMOSS change and has not been run against a live Athena engine.
+
 ### Budget alerts, run-out dates and top drivers
 
 Each budget card shows where it is heading and what is driving it:
@@ -792,6 +824,8 @@ of the AWS features, grant nothing.
 | `elasticache:DescribeCacheClusters`, `elasticache:DescribeServerlessCaches` | ElastiCache clusters and serverless caches | Always |
 | `elasticache:ListTagsForResource` | The ElastiCache tag limit | Only with `SEMOSS_COST_AWS_TAG` |
 | `redshift:DescribeClusters` | Redshift clusters (their tags come with the list) | Always |
+| `athena:ListWorkGroups`, `athena:ListQueryExecutions`, `athena:BatchGetQueryExecution` | Athena workgroups and each query's bytes scanned (the response also carries the query text, which is read only for the tag and never kept) | Always |
+| `athena:ListTagsForResource`, `sts:GetCallerIdentity` | The Athena tag limit (the workgroup's ARN is built from the caller's account) | Only with `SEMOSS_COST_AWS_TAG` |
 | `rds:DescribeDBInstances` | RDS and Aurora instances and storage | Always |
 | `rds:DescribeDBClusters` | Aurora cluster storage type and tags | Always |
 | `rds:ListTagsForResource` | The RDS tag limit | Only with `SEMOSS_COST_AWS_TAG` |
@@ -822,6 +856,8 @@ and the add-on does not request it by default.
       "es:ListDomainNames", "es:DescribeDomains", "es:ListTags",
       "elasticache:DescribeCacheClusters", "elasticache:DescribeServerlessCaches",
       "elasticache:ListTagsForResource", "redshift:DescribeClusters",
+      "athena:ListWorkGroups", "athena:ListQueryExecutions", "athena:BatchGetQueryExecution",
+      "athena:ListTagsForResource", "sts:GetCallerIdentity",
       "rds:DescribeDBInstances", "rds:DescribeDBClusters", "rds:ListTagsForResource",
       "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
       "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",

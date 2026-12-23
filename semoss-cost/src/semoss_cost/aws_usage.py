@@ -19,6 +19,7 @@ from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import Field, field_validator
 
+from semoss_cost.athena_usage import MB, TB, AthenaReader, OutOfTime, day_totals
 from semoss_cost.aws_prices import (
     IndexedCatalog,
     PriceEntry,
@@ -51,6 +52,7 @@ AwsService = Literal[
     "opensearch",
     "elasticache",
     "redshift",
+    "athena",
 ]
 RDS_STORAGE_TYPES = {
     "gp2": "General Purpose",
@@ -76,6 +78,10 @@ class AwsSettings(Model):
     bedrock_caller: Annotated[str, Field(pattern=r"^[A-Za-z0-9_+=,.@:/-]{1,256}$")] | None = None
     # A sync stops starting new services once it has run this long, and says what it left out.
     sync_seconds: Annotated[int, Field(ge=10, le=3600)] = 300
+    # SEMOSS database ids that point at Athena, so a query with no tagged Athena query is found.
+    athena_engines: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")]] = Field(
+        default_factory=list, max_length=500
+    )
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AwsSettings":
@@ -137,6 +143,11 @@ class AwsSettings(Model):
             bedrock_log_group=values.get("SEMOSS_COST_AWS_BEDROCK_LOG_GROUP") or None,
             bedrock_log_region=values.get("SEMOSS_COST_AWS_BEDROCK_LOG_REGION") or None,
             bedrock_caller=values.get("SEMOSS_COST_AWS_BEDROCK_CALLER") or None,
+            athena_engines=[
+                item.strip()
+                for item in values.get("SEMOSS_COST_AWS_ATHENA_ENGINES", "").split(",")
+                if item.strip()
+            ],
         )
 
 
@@ -329,6 +340,7 @@ class AwsCollector:
         self.now = now
         self.clock = clock
         self._step_notes: list[str] = []
+        self._deadline: float | None = None
 
     # ------------------------------------------------------------------ plumbing
 
@@ -442,10 +454,12 @@ class AwsCollector:
             ("OpenSearch", ("opensearch",), self._opensearch),
             ("ElastiCache", ("elasticache",), self._elasticache),
             ("Redshift", ("redshift",), self._redshift),
+            ("Athena", ("athena",), self._athena),
         ]
         self._step_notes = []
         started = self.clock()
         budget = self.settings.sync_seconds
+        self._deadline = started + budget
         for region in self.settings.regions:
             for label, services, step in steps:
                 if self.clock() - started >= budget:
@@ -455,6 +469,11 @@ class AwsCollector:
                     continue
                 try:
                     result.lines.extend(step(region, window))
+                except OutOfTime:
+                    # a step that reads many pages stops itself: what it had is not a total
+                    result.complete = False
+                    result.not_reached.append(f"{label} in {region}")
+                    result.kept_services.extend(services)
                 except Exception as exc:  # one service's failure must not hide the others
                     code = getattr(exc, "response", {}).get("Error", {}).get("Code")
                     result.notes.append(
@@ -1002,6 +1021,44 @@ class AwsCollector:
                         f"{gb_hours} GB-hours (average size x 24)",
                     )
                 )
+        return lines
+
+    def _athena(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        entry, missing = self._price("athena_tb", "standard", region)
+        reader = AthenaReader(self.settings.tag, self._client, now=self.now)
+        deadline = self._deadline
+        read = reader.read_region(
+            region,
+            window,
+            lambda: deadline is not None and self.clock() >= deadline,
+        )
+        self._step_notes.extend(read.notes)
+        totals, reserved = day_totals(read.queries)
+        if reserved:
+            self._step_notes.append(
+                f"Athena in {region}: {reserved} queries ran on provisioned capacity, which is "
+                "billed by the DPU-hour; they are not estimated."
+            )
+        lines: list[AwsDayLine] = []
+        for total in totals:
+            terabytes = (Decimal(total.billed_bytes) / TB).quantize(Decimal("1e-12"))
+            lines.append(
+                self._line(
+                    total.day,
+                    "athena",
+                    "Data scanned",
+                    total.workgroup,
+                    None,
+                    region,
+                    terabytes,
+                    "TB",
+                    entry,
+                    missing,
+                    f"{total.queries} queries billed {Decimal(total.billed_bytes) / MB:,.1f} MB "
+                    f"({Decimal(total.scanned_bytes) / MB:,.1f} MB scanned, 10 MB minimum each) "
+                    f"= {terabytes:f} TB",
+                )
+            )
         return lines
 
     def _redshift(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
@@ -1607,6 +1664,14 @@ def service_notes(services: Iterable[str]) -> list[str]:
             "Redshift is priced as on-demand node hours for the hours CloudWatch reports the "
             "cluster running, so paused hours are not billed. Managed storage, concurrency "
             "scaling, Spectrum and serverless workgroups are not estimated."
+        )
+    if "athena" in present:
+        notes.append(
+            "Athena is priced from each query's bytes scanned, rounded up to a megabyte with a "
+            "10 MB minimum per query, for the queries Athena still lists (45 days). Failed "
+            "queries, DDL and reused results are free. The query text Athena returns is not "
+            "kept. Provisioned capacity, Spark and federated-query functions are not estimated, "
+            "and every workgroup is counted unless a tag limits it."
         )
     if "bedrock" in present:
         notes.append(
