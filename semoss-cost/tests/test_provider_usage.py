@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -856,3 +857,225 @@ def test_the_forecast_adds_a_series_per_provider_from_reported_dollars(tmp_path:
         series = found["provider:openai"]
         assert series["basis"] == "provider_reported" and "not the invoice" in series["basis_text"]
         assert series["label"] == "OpenAI (provider report)"
+
+
+def zilliz_day(day: int, *items: dict[str, Any], currency: str = "USD") -> dict[str, Any]:
+    return {
+        "intervalStart": iso(day),
+        "intervalEnd": iso(day + 1),
+        "total": 1,
+        "currency": currency,
+        "items": list(items),
+    }
+
+
+def zilliz_item(
+    kind: str = "compute", amount: object = 1.25, cluster: str | None = "in01-abc", **changes: Any
+) -> dict[str, Any]:
+    properties = {"clusterId": cluster} if cluster else {}
+    return {
+        "costType": kind,
+        "quantity": 2,
+        "unit": "CU-hour",
+        "amount": amount,
+        "properties": properties,
+        **changes,
+    }
+
+
+def zilliz_answer(*days: dict[str, Any]) -> Any:
+    return httpx.Response(200, json={"code": 200, "data": {"results": list(days)}})
+
+
+def test_zilliz_usage_becomes_cost_lines_per_cost_type_and_cluster() -> None:
+    transport = Provider(
+        zilliz_answer(
+            zilliz_day(
+                1,
+                zilliz_item("compute", 1.25),
+                zilliz_item("compute", "0.75"),
+                zilliz_item("storage", 0.1),
+                zilliz_item("data_transfer", 0.05, cluster=None),
+            ),
+            zilliz_day(2, zilliz_item("compute", 9)),
+            zilliz_day(3, zilliz_item("compute", 99)),
+        )
+    )
+    config = settings("zilliz")
+    collection = ProviderCollector(config, client_for(transport, config)).collect(WINDOW)
+    assert [
+        (line.day.day, line.item, line.scope, line.amount_usd) for line in collection.lines
+    ] == [
+        (1, "compute", "in01-abc", Decimal("2.000000")),
+        (1, "data_transfer", "", Decimal("0.050000")),
+        (1, "storage", "in01-abc", Decimal("0.100000")),
+        (2, "compute", "in01-abc", Decimal("9.000000")),
+    ]
+    assert all(line.kind == "cost" and line.model is None for line in collection.lines)
+    assert collection.lines[0].formula == "Reported by Zilliz Cloud: $2.000000"
+    [request] = transport.requests
+    assert (
+        request.method == "POST"
+        and str(request.url) == "https://api.cloud.zilliz.com/v2/usage/query"
+    )
+    assert request.headers["authorization"] == f"Bearer {KEY}"
+    assert json.loads(request.content) == {"start": iso(1), "end": iso(2)}  # end is inclusive
+    assert any("no model or collection breakdown" in note for note in collection.notes)
+    assert not any("model usage" in note for note in collection.notes)
+
+
+def test_zilliz_is_asked_once_with_an_inclusive_end_and_a_quiet_window_says_so() -> None:
+    transport = Provider(zilliz_answer())
+    config = settings("zilliz")
+    one_day = SyncWindow(start=date(2026, 12, 5), end=date(2026, 12, 6))
+    collection = ProviderCollector(config, client_for(transport, config)).collect(one_day)
+    [request] = transport.requests
+    assert json.loads(request.content) == {"start": iso(5), "end": iso(5)}
+    assert collection.lines == []
+    assert any("reported no usage" in note for note in collection.notes)
+
+
+def test_zilliz_clusters_can_be_limited_and_odd_items_are_counted_not_guessed() -> None:
+    transport = Provider(
+        zilliz_answer(
+            zilliz_day(
+                1,
+                zilliz_item("compute", 1, cluster="in01-abc"),
+                zilliz_item("compute", 5, cluster="in01-other"),
+                zilliz_item("storage", 3, cluster=None),
+                zilliz_item("compute", "lots"),
+                zilliz_item("compute", -1),
+                zilliz_item("compute", True),
+                "not an item",
+            ),
+            zilliz_day(2, zilliz_item("compute", 1), currency="CNY"),
+        )
+    )
+    config = settings("zilliz", scope_ids=["in01-abc"])
+    collection = ProviderCollector(config, client_for(transport, config)).collect(WINDOW)
+    assert [(line.scope, line.amount_usd) for line in collection.lines] == [
+        ("in01-abc", Decimal("1.000000"))
+    ]
+    assert collection.notes[0] == "5 result rows could not be read and were left out."
+
+
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [
+        (
+            httpx.Response(401),
+            "HTTP 401. Check that the key is a valid Zilliz Cloud organization owner",
+        ),
+        (httpx.Response(500), "HTTP 500."),
+        (httpx.Response(302, headers={"location": "https://evil.example/x"}), "redirect"),
+        (httpx.Response(200, json=[]), "cannot read"),
+        (httpx.Response(200, json={"data": {}}), "cannot read"),
+        (httpx.Response(200, json={"data": {"results": [1]}}), "cannot read"),
+        (
+            httpx.Response(200, json={"data": {"results": [{"intervalStart": iso(1)}]}}),
+            "cannot read",
+        ),
+        (httpx.ConnectError(f"boom {KEY}"), "Could not reach Zilliz Cloud"),
+    ],
+)
+def test_zilliz_failures_are_safe_to_show_and_never_carry_the_key(reply: Any, message: str) -> None:
+    config = settings("zilliz")
+    with pytest.raises(ProviderError, match=message) as caught:
+        ProviderCollector(config, client_for(Provider(reply), config)).collect(WINDOW)
+    assert KEY not in str(caught.value) and "evil.example" not in str(caught.value)
+
+
+def test_zilliz_refuses_more_results_than_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(provider_usage, "MAX_RESULTS", 1)
+    config = settings("zilliz")
+    answer = zilliz_answer(zilliz_day(1), zilliz_day(2))
+    with pytest.raises(ProviderError, match="more than 1 results"):
+        ProviderCollector(config, client_for(Provider(answer), config)).collect(WINDOW)
+
+
+def test_zilliz_settings_use_cluster_ids_and_refuse_models() -> None:
+    env = {
+        "SEMOSS_COST_ZILLIZ_ENABLED": "true",
+        "SEMOSS_COST_ZILLIZ_ADMIN_KEY": KEY,
+        "SEMOSS_COST_ZILLIZ_CLUSTER_IDS": "in01-abc, in01-def",
+    }
+    loaded = ProviderSettings.from_env("zilliz", env)
+    assert loaded.scope_ids == ["in01-abc", "in01-def"] and loaded.models == {}
+    with pytest.raises(ValueError, match="reports no models"):
+        ProviderSettings.from_env("zilliz", {**env, "SEMOSS_COST_ZILLIZ_MODELS": "e=m"})
+    assert ProviderSettings.from_env("zilliz", {}).enabled is False
+    client = ProviderClient(settings("zilliz"))
+    assert client.client.base_url == httpx.URL("https://api.cloud.zilliz.com")
+    client.close()
+
+
+def test_zilliz_routes_list_dollars_by_cost_type_and_have_no_comparison(tmp_path: Path) -> None:
+    transport = Provider(
+        zilliz_answer(
+            zilliz_day(
+                1,
+                zilliz_item("compute", 1.5),
+                zilliz_item("storage", 0.5),
+                zilliz_item("compute", 2, cluster="in01-two"),
+            )
+        )
+    )
+    with TestClient(
+        app_at_december(tmp_path, transport, zilliz=settings("zilliz")), base_url=ORIGIN
+    ) as client:
+        auth = login(client, "alice")
+        status = client.get("/platform/providers/status", headers=auth).json()
+        assert status["providers"]["zilliz"]["label"] == "Zilliz Cloud"
+        assert status["providers"]["zilliz"]["compares_models"] is False
+        synced = client.post(
+            "/platform/providers/sync", json={"provider": "zilliz", "window": DAY}, headers=auth
+        )
+        assert synced.status_code == 200, synced.text
+        assert synced.json()["token_lines"] == 0 and synced.json()["cost_lines"] == 3
+        estimates = client.post(
+            "/platform/providers/estimates", json={**DAY, "provider": "zilliz"}, headers=auth
+        ).json()
+        assert estimates["items"] == {"compute": "3.500000", "storage": "0.500000"}
+        assert estimates["reported_usd"] == "4.000000" and estimates["models"] == {}
+        assert KEY not in synced.text
+        refused = client.post(
+            "/platform/providers/reconciliation",
+            json={"provider": "zilliz", "window": DAY},
+            headers=auth,
+        )
+        assert refused.status_code == 422
+
+
+def test_zilliz_dollars_become_a_forecast_series(tmp_path: Path) -> None:
+    days = [FIRST + timedelta(days=i) for i in range(30)]
+    answer = httpx.Response(
+        200,
+        json={
+            "data": {
+                "results": [
+                    {
+                        "intervalStart": f"{day.isoformat()}T00:00:00Z",
+                        "currency": "USD",
+                        "items": [zilliz_item("compute", 2)],
+                    }
+                    for day in days
+                ]
+            }
+        },
+    )
+    app = app_for(
+        tmp_path,
+        FakeSemoss(),
+        providers={"zilliz": settings("zilliz")},
+        provider_transport=httpx.MockTransport(Provider(answer)),
+    )
+    window = {"start": FIRST.isoformat(), "end": (FIRST + timedelta(days=30)).isoformat()}
+    with TestClient(app, base_url=ORIGIN) as client:
+        auth = login(client, "alice")
+        sent = client.post(
+            "/platform/providers/sync", json={"provider": "zilliz", "window": window}, headers=auth
+        )
+        assert sent.status_code == 200, sent.text
+        body = client.post("/platform/forecast/series", json={"horizon_days": 7}, headers=auth)
+        found = {s["id"]: s for s in body.json()["series"]}
+        assert found["provider:zilliz"]["label"] == "Zilliz Cloud (provider report)"

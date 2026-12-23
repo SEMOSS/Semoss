@@ -128,6 +128,7 @@ from semoss_cost.platform_sessions import Session, Sessions
 from semoss_cost.provider_reconcile import reconcile_provider
 from semoss_cost.provider_usage import (
     COST_NOTES,
+    MODEL_PROVIDERS,
     PROVIDERS,
     Provider,
     ProviderClient,
@@ -228,7 +229,7 @@ class ProviderLinesRequest(LinesRequest):
 
 
 class ProviderReconcileRequest(Model):
-    provider: Provider
+    provider: Literal["openai", "anthropic"]
     window: SyncWindow
     tolerance_percent: Decimal = Field(default=Decimal(5), ge=0, le=100, allow_inf_nan=False)
 
@@ -2231,6 +2232,7 @@ def create_platform_app(
                     "label": PROVIDER_LABELS[name],
                     "scope_ids": item.scope_ids,
                     "mapped_models": len(item.models),
+                    "compares_models": name in MODEL_PROVIDERS,
                     **ledger.provider_status(name),
                 }
                 for name, item in enabled.items()
@@ -2282,11 +2284,16 @@ def create_platform_app(
                 "cached_input_tokens": sum(line.cached_input_tokens or 0 for line in mine),
                 "reported_usd": str(sum(costs, Decimal(0))) if costs else None,
             }
+        by_item: dict[str, Decimal] = {}
+        for line in lines:
+            if line.kind == "cost" and line.amount_usd is not None:
+                by_item[line.item] = by_item.get(line.item, Decimal(0)) + line.amount_usd
         paid = [line.amount_usd for line in lines if line.kind == "cost" and line.amount_usd]
         loose = [line.amount_usd for line in lines if line.kind == "cost" and not line.model]
         return {
             **page_lines(lines, window.offset),
             "models": models,
+            "items": {name: str(total) for name, total in sorted(by_item.items())},
             "reported_usd": str(sum(paid, Decimal(0)))
             if lines and any(line.kind == "cost" for line in lines)
             else None,

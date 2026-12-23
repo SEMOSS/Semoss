@@ -198,7 +198,8 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_OPENAI_PROJECT_IDS` | Optional, comma-separated | Count only these projects. Empty means everything the key can see. |
 | `SEMOSS_COST_OPENAI_MODELS` | Optional, `engine_id=model` pairs, comma-separated | Maps a SEMOSS model engine to OpenAI's model name where the names differ. Without it models are matched by name. |
 | `SEMOSS_COST_ANTHROPIC_ENABLED`, `_ADMIN_KEY`, `_ADMIN_KEY_FILE`, `_WORKSPACE_IDS`, `_MODELS` | As for OpenAI | The same settings for Anthropic. The key is an Anthropic organization admin key (`sk-ant-admin...`); the filter is by workspace id. |
-| `SEMOSS_COST_OPENAI_CA`, `SEMOSS_COST_ANTHROPIC_CA` | Optional | Trusted CA file for the provider's TLS connection. |
+| `SEMOSS_COST_ZILLIZ_ENABLED`, `_ADMIN_KEY`, `_ADMIN_KEY_FILE`, `_CLUSTER_IDS` | As for OpenAI | The same settings for Zilliz Cloud, the managed vector database. The key is a Zilliz Cloud API key of an organization owner or billing admin; the filter is by cluster id. `_MODELS` is not accepted, because Zilliz Cloud reports no models. |
+| `SEMOSS_COST_OPENAI_CA`, `SEMOSS_COST_ANTHROPIC_CA`, `SEMOSS_COST_ZILLIZ_CA` | Optional | Trusted CA file for the provider's TLS connection. |
 | `SEMOSS_COST_DATABRICKS_ENGINE_IDS` | Optional, comma-separated SEMOSS database ids | The SEMOSS databases that point at Databricks. With them, a SEMOSS query that left no tagged Databricks statement is reported; without them only tagged statements are compared. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
 | `SEMOSS_COST_AWS_BEDROCK_CALLER` | Optional text, such as the role name | Count only invocation-log records whose caller identity contains this text. Set it to the role SEMOSS runs as, so other callers in a shared account are left out. |
@@ -766,6 +767,41 @@ were not readable (whether OpenAI's cost amount is dollars, which Anthropic API 
 and Anthropic marks these two endpoints legacy), so check one synced day against the provider's own usage
 page before relying on it.
 
+### Zilliz Cloud: a managed vector database's own usage report
+
+A SEMOSS Milvus engine is often a Zilliz Cloud cluster. Zilliz Cloud reports its charges per day, which
+this adapter reads with the same provider settings and panel as OpenAI and Anthropic (off by default).
+
+**How.** One read-only call per sync: `POST https://api.cloud.zilliz.com/v2/usage/query` with a start and
+an inclusive end at midnight UTC, sent with a Zilliz Cloud API key of an organization owner or billing admin
+(a header only to that host, never to a redirect, never in a response, log line or error).
+
+**What you get.** Reported dollars per day, cost type (for example `compute`, `storage`, `read_vcu`) and
+cluster id, shown by cost type and in total, and as its own series in **Forecast from past usage**. Zilliz
+Cloud reports no model, collection or caller, so nothing is split by SEMOSS engine and there is no comparison
+with SEMOSS's record; to tie a cluster to an engine, use `..._CLUSTER_IDS` to limit the report to the cluster
+that engine uses. A charge with no cluster id (for example a data transfer) has none shown, and is left out
+when cluster ids are set. A report in another currency than USD is not read.
+
+**Not verified against a live organization.** Built from Zilliz Cloud's published reference only. The
+reference does not say whether `amount` is in dollars (assumed here), how long a range may be (a sync is at most 31 days
+here), or which key scopes can read usage, so check one synced day against Zilliz's own usage page
+before relying on it.
+
+### Other vector databases: what the add-on does not read
+
+SEMOSS's other vector engines are covered, or cannot be, for these reasons:
+
+* OpenSearch managed domains, PGVector on RDS or Aurora, and FAISS or Chroma on a host the add-on already
+  prices: costed as the AWS resource they run on.
+* **Amazon S3 Vectors:** the price list has its rates (under Amazon S3, `Vectors-*` usage types), but the
+  service reports no stored size, vector count or request count through its API, so SEMOSS cannot be priced
+  from AWS's side. Its charges appear only in the AWS bill.
+* **Pinecone:** usage dollars come only from an asynchronous cost export on the Enterprise plan. Not read.
+* **Weaviate Cloud and Azure AI Search:** no usage or billing API was found (Azure AI Search reports only
+  point-in-time size counters). Not read.
+* **Elastic Cloud:** its billing API reports ECU units, not dollars. Not read.
+
 ### Budget alerts, run-out dates and top drivers
 
 Each budget card shows where it is heading and what is driving it:
@@ -1046,13 +1082,14 @@ Use a service account that exists only for this, in each project listed in
 on GKE or the service account of a Cloud Run service). It never needs access to any dataset or table,
 and never write access to anything.
 
-### 7. OpenAI and Anthropic: an organization admin key, only if a provider report is on
+### 7. OpenAI, Anthropic and Zilliz Cloud: an organization-level key, only if a provider report is on
 
-Both providers' usage and cost reports need an organization **admin** key; an ordinary project or
+The OpenAI and Anthropic usage and cost reports need an organization **admin** key, and Zilliz Cloud's
+usage report needs an API key of an organization owner or billing admin; an ordinary project or
 workspace API key is refused. Admin keys are powerful (they can manage keys and members), so create
 one only for this add-on, store it where only the service can read it (`..._ADMIN_KEY_FILE`), rotate it
 on a schedule, and revoke it if the add-on is retired. The add-on only ever sends it to
-`api.openai.com` or `api.anthropic.com` and only for read requests.
+`api.openai.com`, `api.anthropic.com` or `api.cloud.zilliz.com` and only for read requests.
 
 ## Add the native SEMOSS menu
 
