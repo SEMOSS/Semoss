@@ -71,10 +71,10 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["provider-totals", "provider-lines", "provider-notes", "provider-models", "provider-days", "provider-compare-notes", "bigquery-match-table", "bigquery-match-notes", "bigquery-totals", "bigquery-lines", "bigquery-notes", "snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["functions-totals", "functions-lines", "functions-notes", "provider-totals", "provider-lines", "provider-notes", "provider-models", "provider-days", "provider-compare-notes", "bigquery-match-table", "bigquery-match-notes", "bigquery-totals", "bigquery-lines", "bigquery-notes", "snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
-  for (const name of ["aws", "databricks", "snowflake", "bigquery", "providers"]) byId(`${name}-more`).hidden = true;
+  for (const name of ["aws", "databricks", "snowflake", "bigquery", "providers", "functions"]) byId(`${name}-more`).hidden = true;
   byId("settings-json").value = "";
   byId("trace").textContent = "";
   byId("identity").textContent = "";
@@ -85,7 +85,7 @@ function clearPrivateWorkspace() {
 }
 
 // Every list of estimate lines is a page of the whole; a button reads the next page.
-const linePages = { aws: 0, databricks: 0, snowflake: 0, bigquery: 0, providers: 0 };
+const linePages = { aws: 0, databricks: 0, snowflake: 0, bigquery: 0, providers: 0, functions: 0 };
 function showPageNote(name, result) {
   byId(`${name}-more`).hidden = !result.truncated;
   linePages[name] = result.next_offset ?? 0;
@@ -370,6 +370,37 @@ byId("bigquery-match").addEventListener("click", () => act(async () => {
       item.amount_usd === null ? "Unavailable" : amount(item.amount_usd), item.detail]));
   byId("bigquery-match-notes").replaceChildren(...result.notes.map(note =>
     Object.assign(document.createElement("li"), { textContent: note })));
+}));
+
+async function loadFunctions(refresh = false, offset = 0) {
+  const info = await api("functions/status");
+  const panel = byId("functions");
+  if (!info.enabled) { panel.dataset.off = "true"; return; }
+  if (panel.dataset.off === "true") {
+    panel.dataset.off = "false";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }
+  byId("functions-status").textContent = info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet.";
+  if (!refresh) return;
+  const result = await api("functions/estimates", "POST", { ...windowValue(), offset });
+  table("functions-totals", ["Service", "Calls", "Failed", "Pages or audio", "Not priced", "Known estimate USD"],
+    Object.entries(result.totals).map(([name, item]) => [name === "TEXTRACT" ? "Textract" : "Transcribe", item.calls,
+      item.failed_calls, name === "TEXTRACT" ? `${count(item.pages)} pages` : `${count(item.audio_seconds)} seconds`,
+      item.unpriced_calls, item.usd === null ? "Unavailable" : amount(item.usd)]));
+  table("functions-lines", ["Day", "Service", "Engine", "Operation", "Region", "Calls", "Failed", "Estimate USD", "How it was calculated"],
+    result.lines.map(line => [line.day, line.kind === "TEXTRACT" ? "Textract" : "Transcribe", line.engine_id,
+      line.detail, line.region, line.calls, line.failed_calls,
+      line.usd === null ? "Unavailable" : amount(line.usd), line.formula]));
+  byId("functions-notes").replaceChildren(...[...showPageNote("functions", result), ...result.notes].map(note =>
+    Object.assign(document.createElement("li"), { textContent: note })));
+}
+byId("functions-sync").addEventListener("click", () => act(async () => {
+  const result = await api("functions/sync", "POST", {
+    window: windowValue(), include_open_day: byId("open-day").checked,
+  });
+  await loadFunctions(true);
+  byId("status").textContent = `Textract and Transcribe: ${result.calls} calls in ${result.lines} lines.${
+    result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
 }));
 
 const providerPick = () => byId("provider-pick").value;
@@ -661,6 +692,7 @@ async function enter(session) {
   await loadDatabricks(true).catch(() => { byId("databricks").dataset.off = "true"; });
   await loadSnowflake(true).catch(() => { byId("snowflake").dataset.off = "true"; });
   await loadBigQuery(true).catch(() => { byId("bigquery").dataset.off = "true"; });
+  await loadFunctions(true).catch(() => { byId("functions").dataset.off = "true"; });
   await loadProviders(true).catch(() => { byId("providers").dataset.off = "true"; });
   if (session.is_admin) await loadControls();
   await loadApplications();
@@ -742,6 +774,7 @@ for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener(
   if (byId("databricks").dataset.off === "false") await loadDatabricks(true);
   if (byId("snowflake").dataset.off === "false") await loadSnowflake(true);
   if (byId("bigquery").dataset.off === "false") await loadBigQuery(true);
+  if (byId("functions").dataset.off === "false") await loadFunctions(true);
   if (byId("providers").dataset.off === "false") await loadProviders(true);
   const read = result.log_rows === undefined ? "" : ` (${result.log_rows} log rows read)`;
   const dst = result.dst_adjusted
@@ -907,5 +940,5 @@ act(async () => {
   await enter(await api("session"));
 });
 
-for (const [name, load] of [["aws", loadAws], ["databricks", loadDatabricks], ["snowflake", loadSnowflake], ["bigquery", loadBigQuery], ["providers", loadProviders]])
+for (const [name, load] of [["aws", loadAws], ["databricks", loadDatabricks], ["snowflake", loadSnowflake], ["bigquery", loadBigQuery], ["providers", loadProviders], ["functions", loadFunctions]])
   byId(`${name}-more`).addEventListener("click", () => act(() => load(true, linePages[name])));

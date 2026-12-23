@@ -21,6 +21,7 @@ from semoss_cost.bigquery_usage import BigQueryDayLine
 from semoss_cost.costing import CostedEvent, Kind
 from semoss_cost.databricks_usage import DatabricksDayLine
 from semoss_cost.days import local_day
+from semoss_cost.function_usage import FunctionLine
 from semoss_cost.models import Model
 from semoss_cost.provider_usage import ProviderLine
 from semoss_cost.snowflake_usage import SnowflakeDayLine
@@ -318,6 +319,7 @@ SeriesBasis = Literal[
     "databricks_usage_estimate",
     "snowflake_usage_estimate",
     "bigquery_usage_estimate",
+    "function_usage_estimate",
     "provider_reported",
 ]
 BASIS_TEXT: dict[SeriesBasis, str] = {
@@ -330,6 +332,10 @@ BASIS_TEXT: dict[SeriesBasis, str] = {
     ),
     "bigquery_usage_estimate": (
         "BigQuery billed bytes at the price per TiB you set; an estimate, not an invoice."
+    ),
+    "function_usage_estimate": (
+        "Textract pages and Transcribe audio SEMOSS recorded, at AWS on-demand list price; "
+        "an estimate, not an invoice."
     ),
     "provider_reported": (
         "Dollars from the provider's own cost report; closer to billing than a list-price "
@@ -428,6 +434,13 @@ def bigquery_day_series(
 ) -> tuple[dict[str, dict[date, Decimal]], int]:
     """Daily dollars per project. Without a price per TiB a day is unavailable, not zero."""
     return _day_sums((line.project, line.day, line.amount_usd) for line in lines)
+
+
+def function_day_series(
+    lines: Iterable[FunctionLine],
+) -> tuple[dict[str, dict[date, Decimal]], int]:
+    """Daily dollars per function (Textract, Transcribe); a day with no price is unavailable."""
+    return _day_sums((line.kind, line.day, line.usd) for line in lines)
 
 
 def provider_day_series(

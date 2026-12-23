@@ -50,6 +50,8 @@ PriceService = Literal[
     "aurora_acu",
     "aurora_storage",
     "athena_tb",
+    "textract_page",
+    "transcribe_second",
 ]
 PriceUnit = Literal[
     "hour",
@@ -63,6 +65,8 @@ PriceUnit = Literal[
     "ecpu",
     "acu_hour",
     "tb",
+    "page",
+    "second",
 ]
 OFFER_CODES = {
     "AmazonEC2": ("ec2", "ebs", "nat_hour", "nat_gb"),
@@ -76,6 +80,8 @@ OFFER_CODES = {
     "AmazonElastiCache": ("cache_node", "cache_ecpu", "cache_gb_hour"),
     "AmazonRedshift": ("redshift_node",),
     "AmazonAthena": ("athena_tb",),
+    "AmazonTextract": ("textract_page",),
+    "transcribe": ("transcribe_second",),
     "AmazonS3": ("s3_standard",),
     "AmazonECS": ("fargate_vcpu", "fargate_gb"),
     "AmazonBedrock": ("bedrock_input", "bedrock_output"),
@@ -324,6 +330,10 @@ _SECRETS = re.compile(rf"^{_REGION_PREFIX}AWSSecretsManager-Secrets$")
 _CWL_INGEST = re.compile(rf"^{_REGION_PREFIX}DataProcessing-Bytes$")
 _CWL_STORAGE = re.compile(rf"^{_REGION_PREFIX}TimedStorage-ByteHrs$")
 _ATHENA_SCAN = re.compile(rf"^{_REGION_PREFIX}DataScannedInTB$")
+_TEXTRACT_PAGES = re.compile(
+    rf"^{_REGION_PREFIX}(?P<mode>Sync|Async)(?P<feature>Text|Tables|Forms)PagesProcessed$"
+)
+_TRANSCRIBE_AUDIO = re.compile(rf"^{_REGION_PREFIX}TranscribeAudio$")
 _OS_INSTANCE = re.compile(rf"^{_REGION_PREFIX}ESInstance:.+$")
 _OS_VOLUME = re.compile(rf"^{_REGION_PREFIX}ES:(?P<what>GP2|GP3|PIOPS|Magnetic)-Storage$")
 _CACHE_NODE = re.compile(rf"^{_REGION_PREFIX}NodeUsage:cache\..+$")
@@ -465,6 +475,27 @@ def _classify(
         # exact match: the capacity-reservation and Spark usage types are different products
         if family == "Athena Queries" and _ATHENA_SCAN.match(usage):
             return {"service": "athena_tb", "key": "standard", "region": region, "unit": "tb"}
+    elif offer == "AmazonTextract":
+        # one feature at a time (a call asking for tables and forms is billed as both); the
+        # combined, queries, layout, lending and expense usage types are other products
+        found = _TEXTRACT_PAGES.match(usage)
+        if found:
+            return {
+                "service": "textract_page",
+                "key": f"{found['mode'].lower()}_{found['feature'].lower()}",
+                "region": region,
+                "unit": "page",
+            }
+    elif offer == "transcribe":
+        # exact match: redaction, custom language model, medical and call analytics are add-ons
+        # or other products
+        if _TRANSCRIBE_AUDIO.match(usage):
+            return {
+                "service": "transcribe_second",
+                "key": "standard",
+                "region": region,
+                "unit": "second",
+            }
     elif offer == "AmazonRedshift":
         if family == "Compute Instance" and _REDSHIFT_NODE.match(usage):
             kind = _text(attributes, "instanceType")
@@ -591,6 +622,8 @@ _UNITS = {
     "ecpu": {"ElastiCacheProcessingUnit"},
     "acu_hour": {"ACU-Hr"},
     "tb": {"Terabytes", "TB"},
+    "page": {"Pages"},
+    "second": {"second", "seconds", "Second", "Seconds"},
 }
 
 
@@ -614,6 +647,8 @@ def _tiers(unit: str, term: Mapping[str, Any]) -> list[Tier] | None:
         elif offered not in _UNITS[unit]:
             return None
         tiers.append(Tier(from_quantity=begin, usd=price))
+    # the price list does not order a product's tiers; the first one is the lowest volume
+    tiers.sort(key=lambda tier: tier.from_quantity)
     return tiers or None
 
 
@@ -736,6 +771,8 @@ _API_FILTERS: dict[str, list[list[tuple[str, str]]]] = {
     ],
     "AmazonRedshift": [[("productFamily", "Compute Instance")]],
     "AmazonAthena": [[("productFamily", "Athena Queries")]],
+    "AmazonTextract": [[]],
+    "transcribe": [[]],
     "AmazonEC2": [
         [
             ("productFamily", "Compute Instance"),
