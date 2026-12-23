@@ -110,12 +110,33 @@ class AwsProvider:
 
     def status(self) -> dict[str, object]:
         catalog = self.ledger.aws_catalog()
+        partition = self.partition()
+        reach = {"yes": "available", "no": "not reachable from here", "unknown": "not verified"}
+        tag = self.settings.tag
         return {
+            "summary": f"Regions: {', '.join(self.settings.regions)}"
+            + (f"; only resources tagged {tag[0]}={tag[1]}" if tag else "")
+            + ".",
+            "details": [
+                f"{partition.label}, "
+                + (
+                    "confirmed with the credentials"
+                    if partition.decided_by == "credentials"
+                    else "taken from the configured regions"
+                )
+                + f". {' '.join(partition.notes)}",
+                *(
+                    f"{path.name}: {reach[path.reachable]}"
+                    + ("" if path.in_this_add_on else "; this add-on does not read it yet")
+                    + f". {path.detail}"
+                    for path in partition.paths
+                ),
+            ],
             "regions": self.settings.regions,
             "tag": list(self.settings.tag) if self.settings.tag else None,
             "price_api": self.settings.price_api,
             "bedrock_calls": self.settings.bedrock_log_group is not None,
-            "partition": self.partition().model_dump(mode="json"),
+            "partition": partition.model_dump(mode="json"),
             "prices": None
             if catalog is None
             else {
