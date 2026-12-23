@@ -33,6 +33,7 @@ import java.util.Map;
 
 import org.apache.commons.io.FilenameUtils;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.cluster.util.ClusterUtil;
@@ -107,7 +108,7 @@ public class ConvertFileUnoserverReactor extends AbstractReactor {
 					ClusterUtil.pushProjectFolder(project, convertedFile.getParent());
 				}
 			} else {
-				IProject project = Utility.getProject(space);
+				IProject project = Utility.getProject(ProjectSpace.projectId(space));
 				ClusterUtil.pushProjectFolder(project, convertedFile.getParent());
 			}
 		}

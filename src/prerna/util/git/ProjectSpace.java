@@ -1,0 +1,162 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
+package prerna.util.git;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+
+import org.apache.commons.io.FileUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.eclipse.jgit.api.errors.GitAPIException;
+
+import prerna.project.impl.ProjectPortalsHelper;
+import prerna.project.api.IProject;
+import prerna.util.AssetUtility;
+import prerna.util.Utility;
+
+/**
+ * A project file space, written {@code <projectId>} or
+ * {@code <projectId>::<branch>}. The branch checked out in the project's version
+ * folder is its default branch and is served as before. Every other branch has
+ * its own folder under app_root/branches.
+ */
+public record ProjectSpace(String projectId, String branch) {
+
+	private static final Logger classLogger = LogManager.getLogger(ProjectSpace.class);
+	private static final String SEPARATOR = "::";
+	private static final String BRANCHES_FOLDER = "branches";
+
+	public static ProjectSpace parse(String space) {
+		int at = space == null ? -1 : space.indexOf(SEPARATOR);
+		if (at < 0) {
+			return new ProjectSpace(space, null);
+		}
+		String branch = space.substring(at + SEPARATOR.length()).trim();
+		if (!GitBranchUtils.isValidBranchName(branch)) {
+			throw new IllegalArgumentException("'" + branch + "' is not a valid branch name");
+		}
+		return new ProjectSpace(space.substring(0, at), branch);
+	}
+
+	public static String projectId(String space) {
+		return parse(space).projectId();
+	}
+
+	/** The folder that stands in for app_root, which holds the version folder. */
+	public String appRoot() {
+		IProject project = Utility.getProject(this.projectId);
+		String name = project.getProjectName();
+		String appRoot = AssetUtility.getProjectAppRootFolder(name, this.projectId);
+		if (this.branch == null) {
+			return appRoot;
+		}
+		File main = new File(AssetUtility.getProjectVersionFolder(name, this.projectId));
+		try {
+			if (this.branch.equals(GitBranchWorkspace.currentBranch(main))) {
+				return appRoot;
+			}
+			String root = appRoot + "/" + BRANCHES_FOLDER + "/" + folderName(this.branch);
+			GitBranchWorkspace.ensure(main, new File(root, "version"), this.branch);
+			return root;
+		} catch (IOException | GitAPIException e) {
+			throw new IllegalStateException("Could not open branch '" + this.branch + "'", e);
+		}
+	}
+
+	public String versionFolder() {
+		if (this.branch == null) {
+			IProject project = Utility.getProject(this.projectId);
+			return AssetUtility.getProjectVersionFolder(project.getProjectName(), this.projectId);
+		}
+		return appRoot() + "/version";
+	}
+
+	/** After a commit in a branch folder, records it in the main repository. */
+	public void commitBack() {
+		if (this.branch == null) {
+			return;
+		}
+		IProject project = Utility.getProject(this.projectId);
+		File main = new File(AssetUtility.getProjectVersionFolder(project.getProjectName(), this.projectId));
+		try {
+			if (this.branch.equals(GitBranchWorkspace.currentBranch(main))) {
+				return;
+			}
+			GitBranchWorkspace.publishBack(main, new File(versionFolder()), this.branch);
+		} catch (IOException | GitAPIException e) {
+			throw new IllegalStateException("Could not save the commits of branch '" + this.branch + "'", e);
+		}
+	}
+
+	/**
+	 * Gets the project's folders ready for this branch to move into the main one.
+	 */
+	public void prepareToBecomeDefault() {
+		IProject project = Utility.getProject(this.projectId);
+		File main = new File(AssetUtility.getProjectVersionFolder(project.getProjectName(), this.projectId));
+		File workspace = new File(AssetUtility.getProjectAppRootFolder(project.getProjectName(), this.projectId) + "/"
+				+ BRANCHES_FOLDER + "/" + folderName(this.branch) + "/version");
+		try {
+			if (GitBranchWorkspace.hasUncommittedChanges(workspace)) {
+				throw new IllegalArgumentException(
+						"Branch '" + this.branch + "' has uncommitted changes. Commit or discard them first.");
+			}
+			GitBranchWorkspace.restoreIfOnly(main, "assets/portals/index.html",
+					ProjectPortalsHelper::differsOnlyByPublish);
+		} catch (IOException | GitAPIException e) {
+			throw new IllegalStateException("Could not prepare branch '" + this.branch + "'", e);
+		}
+	}
+
+	/** Removes the branch folder, when its branch moved into the main folder. */
+	public void removeWorkspace() {
+		IProject project = Utility.getProject(this.projectId);
+		File root = new File(AssetUtility.getProjectAppRootFolder(project.getProjectName(), this.projectId) + "/"
+				+ BRANCHES_FOLDER + "/" + folderName(this.branch));
+		try {
+			FileUtils.deleteDirectory(root);
+		} catch (IOException e) {
+			classLogger.warn("Could not remove the folder of branch '{}'", this.branch, e);
+		}
+	}
+
+	/** A folder name that is safe on disk and differs for every branch name. */
+	static String folderName(String branch) {
+		try {
+			byte[] digest = MessageDigest.getInstance("SHA-256").digest(branch.getBytes(StandardCharsets.UTF_8));
+			return branch.replaceAll("[^A-Za-z0-9_-]", "_") + "-" + HexFormat.of().formatHex(digest, 0, 4);
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+}

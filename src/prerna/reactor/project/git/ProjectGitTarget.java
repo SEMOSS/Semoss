@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.reactor.project.git;
 
+import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.util.git.ProjectSpace;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -73,20 +75,48 @@ public final class ProjectGitTarget implements GitReactorTarget {
 
 	@Override
 	public boolean userCanView(User user, String targetId) {
-		return SecurityProjectUtils.userCanViewProject(user, targetId);
+		ProjectSpace space = ProjectSpace.parse(targetId);
+		return space.branch() == null ? SecurityProjectUtils.userCanViewProject(user, space.projectId())
+				: SecurityProjectUtils.userCanEditProject(user, space.projectId());
 	}
 
 	@Override
 	public boolean userCanEdit(User user, String targetId) {
-		return SecurityProjectUtils.userCanEditProject(user, targetId);
+		return SecurityProjectUtils.userCanEditProject(user, ProjectSpace.projectId(targetId));
 	}
 
 	@Override
 	public GitTargetHandle resolve(String targetId) {
-		IProject project = Utility.getProject(targetId);
-		String versionFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, targetId,
-				project.getEngineName());
+		ProjectSpace space = ProjectSpace.parse(targetId);
+		IProject project = Utility.getProject(space.projectId());
+		String versionFolder = space.branch() == null
+				? EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, space.projectId(),
+						project.getEngineName())
+				: space.versionFolder();
 		return new GitTargetHandle(targetId, versionFolder,
-				() -> ClusterUtil.pushProjectFolder(project, versionFolder));
+				() -> ClusterUtil.pushProjectFolder(project, versionFolder), space::commitBack);
+	}
+
+	/** A new branch must not change what viewers get. */
+	@Override
+	public boolean checksOutNewBranch() {
+		return false;
+	}
+
+	/** The project's folder holds the default branch, which only authors choose. */
+	@Override
+	public void beforeCheckout(User user, String targetId, String branch) {
+		if (targetId.contains("::")) {
+			throw new SemossPixelException("A branch folder cannot switch branches");
+		}
+		if (!SecurityProjectUtils.userIsOwner(user, targetId)) {
+			throw new SemossPixelException("Only an author can change the default branch");
+		}
+		new ProjectSpace(targetId, branch).prepareToBecomeDefault();
+	}
+
+	@Override
+	public void afterCheckout(String targetId, String branch) {
+		new ProjectSpace(targetId, branch).removeWorkspace();
 	}
 }
