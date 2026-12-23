@@ -50,6 +50,7 @@ import prerna.collaboration.CollaborationAgentTools;
 import prerna.collaboration.CollaborationPrompts;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationUtils;
+import prerna.collaboration.CollaborationSkillShelf;
 import prerna.collaboration.CollaborationWikiUtils;
 import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.collaboration.WorkRoutinePreferences;
@@ -361,7 +362,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		// a toolbox replaces the built-in tools: LoadSkill is a built-in
 		// tool, and that toolbox brings its own way to find skills.
 		String availableSkillsBlock = emailReview || PlatformAgentTools.defaultToolsReplaced() ? ""
-				: buildAvailableSkillsPromptBlock(agentConfig.getWorkingDir());
+				: buildAvailableSkillsPromptBlock(ctx, room, agentConfig.getWorkingDir());
 		if (!availableSkillsBlock.isEmpty()) {
 			composed.append("\n\n").append(availableSkillsBlock);
 		}
@@ -417,7 +418,8 @@ public class SemossAgentHarness implements IAgentHarness {
 				composed.append("\n\n").append(ownerBlock);
 			}
 			// The owner's memories; null when their memory is off
-			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room);
+			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room,
+					BrainMemoryRecall.subject(room, ctx.getUserText()));
 			if (memoryBlock != null) {
 				composed.append("\n\n").append(memoryBlock);
 			}
@@ -425,7 +427,7 @@ public class SemossAgentHarness implements IAgentHarness {
 			// its index
 			if (memoryBlock != null || !CollaborationUtils.brainEnabled()) {
 				String wikiBlock = CollaborationWikiUtils.promptBlock(ctx.getInsight().getUser(),
-						CollaborationRunMode.isRoutine(room));
+						CollaborationRunMode.isRoutine(room), BrainMemoryRecall.subject(room, ctx.getUserText()));
 				if (wikiBlock != null && !wikiBlock.isBlank()) {
 					composed.append("\n\n").append(wikiBlock);
 				}
@@ -2053,10 +2055,17 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * {@link SemossHarnessPrompts#SYSTEM_PROMPT}, which is deliberately
 	 * domain-neutral and names no tools, and it ships only when at least one skill
 	 * is present.
+	 *
+	 * <p>
+	 * A Collaboration chat lists the owner's own skills only as far as they fit
+	 * ({@link CollaborationSkillShelf}); the block then says how many more there are
+	 * and how to find them.
 	 */
-	private static String buildAvailableSkillsPromptBlock(String workingDir) {
+	private static String buildAvailableSkillsPromptBlock(AgentRunContext ctx, Room room, String workingDir) {
 		// The same discovery the ListSkill tool uses
-		List<DiscoveredSkill> skills = SkillScanner.scan(workingDir);
+		List<DiscoveredSkill> all = SkillScanner.scan(workingDir);
+		List<DiscoveredSkill> skills = CollaborationSkillShelf.shown(ctx.getInsight().getUser(), room,
+				ctx.getUserText(), all);
 		logger.info("SemossAgentHarness: discovered {} skill(s) for available_skills block workingDir={}",
 				skills.size(), workingDir);
 		// No skills: no block
@@ -2088,9 +2097,13 @@ public class SemossAgentHarness implements IAgentHarness {
 				and follow what it says before writing anything. A description is all you get \
 				here; the actual patterns, parameters, and output shapes are only in the body. \
 				Loading a skill that turns out not to apply costs one tool call, so load it \
-				when unsure rather than guessing. This list is already complete -- you do not \
-				need ListSkill to discover these.\
+				when unsure rather than guessing. \
 				""");
+		int hidden = all.size() - skills.size();
+		sb.append(hidden == 0 ? "This list is already complete -- you do not need ListSkill to discover these."
+				: hidden + " more of the owner's skills are not listed here. When none above covers a recurring kind of "
+						+ "work, such as a report, write-up, or review, call ListSkill(query=\"<the kind of work>\") "
+						+ "before you start.");
 		return sb.toString();
 	}
 

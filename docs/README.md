@@ -69,6 +69,8 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 - [Development guides](development_guides/README.md)
 - [Configuration and environment](development_guides/configuration_and_environment.md)
 - [Java developer onboarding](development_guides/java_developer_onboarding.md)
+- [Sample clients for models answered on your own computer](development_guides/desktop_model_sample_client/README.md): try a `DESKTOP_CLI` model with `claude` or Ollama, with a [simple client](development_guides/desktop_model_sample_client/simple_client.py) or one that [streams](development_guides/desktop_model_sample_client/streaming_client.py).
+- [Plan: answering model calls from a person's own computer](development_guides/desktop_model_client_plan.md)
 - [How-to index](how-to-guides/README.md)
 - [Write a custom reactor](how-to-guides/writing_custom_reactors.md)
 - [Interact with databases](how-to-guides/interacting_with_databases.md)

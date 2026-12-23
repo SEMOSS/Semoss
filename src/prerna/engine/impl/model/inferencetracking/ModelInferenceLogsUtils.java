@@ -98,25 +98,49 @@ import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 
+/**
+ * Reads and writes the model inference logs database: rooms and their messages,
+ * feedback, usage, batches, and workspaces with their resources.
+ */
 public class ModelInferenceLogsUtils {
 
 	private static Logger classLogger = LogManager.getLogger(ModelInferenceLogsUtils.class);
 
+	/**
+	 * Writes a room's options as JSON for the OPTIONS column, without HTML
+	 * escaping.
+	 */
 	private static final Gson GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
 			.disableHtmlEscaping().create();
 
+	/**
+	 * The tag in a project's metadata that marks it as the project of a workspace.
+	 */
 	public static final String WORKSPACE_PROJECT_TAG = "Workspace_Project";
 
-	// Constants for Table
+	/** Most room ids one lookup by {@code roomIds} accepts. */
+	public static final int MAX_PLAYGROUND_ROOM_IDS = 200;
+
+	/**
+	 * Start of a MESSAGE column's name in a query struct, as in MESSAGE__ROOM_ID.
+	 */
 	private static final String MESSAGE_TABLE_NAME = "MESSAGE__";
+
+	/** Start of an AGENT column's name in a query struct. */
 	private static final String AGENT_TABLE_NAME = "AGENT__";
+
+	/** Start of a ROOM column's name in a query struct. */
 	private static final String ROOM_TABLE_NAME = "ROOM__";
+
+	/** Start of a FEEDBACK column's name in a query struct. */
 	private static final String FEEDBACK_TABLE_NAME = "FEEDBACK__";
 
-	// WORKSPACE_RESOURCE.RESOURCE_TYPE of a skill attached to a workspace
+	/** WORKSPACE_RESOURCE.RESOURCE_TYPE of a skill attached to a workspace. */
 	private static final String SKILL_RESOURCE_TYPE = "SKILL";
 
-	static boolean initialized = false;
+	/** The ROOM columns a {@link StoredRoom} is read from, on the table alias r. */
+	private static final String STORED_ROOM_COLUMNS = "r.ROOM_ID, r.ROOM_NAME, r.PROJECT_ID, r.PARENT_ROOM_ID, r.OPTIONS, "
+			+ "COALESCE(r.UPDATED_AT, r.DATE_CREATED) AS DATE_UPDATED";
 
 	/**
 	 * A workspace resource by the resource id and type a workspace lists it under.
@@ -137,6 +161,91 @@ public class ModelInferenceLogsUtils {
 	 *                            skill was already attached
 	 */
 	public record SkillAttachment(String workspaceResourceId, boolean created) {
+	}
+
+	/** Column a playground room list is sorted by. */
+	public enum PlaygroundRoomSort {
+		DATE_CREATED("dateCreated"), DATE_UPDATED("dateUpdated"), NAME("name");
+
+		/** The reactor key that selects this sort. */
+		private final String key;
+
+		PlaygroundRoomSort(String key) {
+			this.key = key;
+		}
+
+		/** The sort for a reactor key; an unknown or blank key is a caller error. */
+		public static PlaygroundRoomSort fromKey(String key) {
+			for (PlaygroundRoomSort sort : values()) {
+				if (sort.key.equalsIgnoreCase(key)) {
+					return sort;
+				}
+			}
+			throw new IllegalArgumentException("sortBy must be one of dateCreated, dateUpdated, name");
+		}
+	}
+
+	/**
+	 * How a playground room list is grouped; the group comes first in the order.
+	 */
+	public enum PlaygroundRoomGroup {
+		NONE("none"), AGENT("agent");
+
+		/** The reactor key that selects this grouping. */
+		private final String key;
+
+		PlaygroundRoomGroup(String key) {
+			this.key = key;
+		}
+
+		/**
+		 * The grouping for a reactor key; an unknown or blank key is a caller error.
+		 */
+		public static PlaygroundRoomGroup fromKey(String key) {
+			for (PlaygroundRoomGroup group : values()) {
+				if (group.key.equalsIgnoreCase(key)) {
+					return group;
+				}
+			}
+			throw new IllegalArgumentException("groupBy must be one of none, agent");
+		}
+	}
+
+	/**
+	 * Which playground rooms to list.
+	 *
+	 * @param search              text to find, case-insensitively; null or blank
+	 *                            lists every room
+	 * @param searchMessages      whether {@code search} also matches message text,
+	 *                            not only the room name
+	 * @param pinned              true or false to list only pinned or unpinned
+	 *                            rooms; null for both
+	 * @param roomIds             only these rooms (at most
+	 *                            {@link #MAX_PLAYGROUND_ROOM_IDS}); null for all
+	 * @param workspaceId         only rooms started with this agent; null for all
+	 * @param includeUnnamedRooms whether rooms without a name are listed
+	 * @param includeChildRooms   whether subagent rooms are listed
+	 */
+	public record PlaygroundRoomFilter(String search, boolean searchMessages, Boolean pinned,
+			Collection<String> roomIds, String workspaceId, boolean includeUnnamedRooms, boolean includeChildRooms) {
+
+		/** Every room the user started that has a message. */
+		public static PlaygroundRoomFilter all() {
+			return new PlaygroundRoomFilter(null, false, null, null, null, false, false);
+		}
+
+		/** Whether the list is narrowed to the rooms that match the search text. */
+		boolean hasSearch() {
+			return !ValueUtils.isBlank(search);
+		}
+	}
+
+	/**
+	 * A room's stored conversation and the columns read beside it, without loading
+	 * the room.
+	 */
+	public record StoredRoom(String roomId, String name, String projectId, String parentRoomId, String options,
+			String messages, Timestamp updated) {
 	}
 
 	/**
@@ -324,7 +433,7 @@ public class ModelInferenceLogsUtils {
 				bindOwner(ps, 2, userIdAndType);
 			}, rs -> rs.getInt(1) > 0));
 		} catch (Exception e) {
-			classLogger.warn("Batch ownership check failed for batch '{}': {}", providerBatchId, e.getMessage());
+			classLogger.error("Batch ownership check failed for batch '{}'", providerBatchId, e);
 		}
 		return false;
 	}
@@ -587,7 +696,7 @@ public class ModelInferenceLogsUtils {
 		}
 	}
 
-	/** USAGE HELPER FUNCTIONS */
+	/* -------- USAGE HELPER FUNCTIONS ------- */
 
 	/**
 	 * Returns raw usage rows for a model/engine, including token and request
@@ -615,7 +724,7 @@ public class ModelInferenceLogsUtils {
 		qs.addRelation(MESSAGE_TABLE_NAME + "AGENT_ID", AGENT_TABLE_NAME + "AGENT_ID", "left.join");
 		qs.addRelation(MESSAGE_TABLE_NAME + "AGENT_ID", ROOM_TABLE_NAME + "AGENT_ID", "left.join");
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MESSAGE__AGENT_ID", "==", engineId));
-		addStartDateEndDateFitler(qs, startDate, endDate);
+		addStartDateEndDateFilter(qs, startDate, endDate);
 
 		addLimitAndOffSet(qs, limit, offset);
 		// order descending
@@ -648,7 +757,7 @@ public class ModelInferenceLogsUtils {
 		qs.addSelector(new QueryColumnSelector(ROOM_TABLE_NAME + "PROJECT_ID"));
 		qs.addRelation(MESSAGE_TABLE_NAME + "AGENT_ID", ROOM_TABLE_NAME + "AGENT_ID", "left.join");
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "AGENT_ID", "==", engineId));
-		addStartDateEndDateFitler(qs, startDate, endDate);
+		addStartDateEndDateFilter(qs, startDate, endDate);
 
 		addLimitAndOffSet(qs, limit, offset);
 		qs.addGroupBy(new QueryColumnSelector(ROOM_TABLE_NAME + "PROJECT_NAME"));
@@ -665,10 +774,10 @@ public class ModelInferenceLogsUtils {
 	private static void addLimitAndOffSet(SelectQueryStruct qs, String limit, String offset) {
 		Long long_limit = -1L;
 		Long long_offset = -1L;
-		if (limit != null && !limit.trim().isEmpty()) {
+		if (!ValueUtils.isBlank(limit)) {
 			long_limit = ((Number) Double.parseDouble(limit)).longValue();
 		}
-		if (offset != null && !offset.trim().isEmpty()) {
+		if (!ValueUtils.isBlank(offset)) {
 			long_offset = ((Number) Double.parseDouble(offset)).longValue();
 		}
 		qs.setLimit(long_limit);
@@ -697,7 +806,7 @@ public class ModelInferenceLogsUtils {
 				MESSAGE_TABLE_NAME + "MESSAGE_TOKENS", "TOTAL_NUMBER_OF_TOKENS"));
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "AGENT_ID", "==", engineId));
-		addStartDateEndDateFitler(qs, startDate, endDate);
+		addStartDateEndDateFilter(qs, startDate, endDate);
 
 		addLimitAndOffSet(qs, limit, offset);
 		qs.addGroupBy(new QueryColumnSelector(MESSAGE_TABLE_NAME + "USER_NAME"));
@@ -715,8 +824,8 @@ public class ModelInferenceLogsUtils {
 	 * @param startDate inclusive start date (nullable)
 	 * @param endDate   inclusive end date (nullable)
 	 */
-	private static void addStartDateEndDateFitler(SelectQueryStruct qs, String startDate, String endDate) {
-		if ((startDate != null && !startDate.trim().isEmpty()) && (endDate != null && !endDate.trim().isEmpty())) {
+	private static void addStartDateEndDateFilter(SelectQueryStruct qs, String startDate, String endDate) {
+		if (!ValueUtils.isBlank(startDate) && !ValueUtils.isBlank(endDate)) {
 			AndQueryFilter andFilters = new AndQueryFilter();
 			andFilters.addFilter(
 					SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "DATE_CREATED", ">=", startDate));
@@ -737,8 +846,7 @@ public class ModelInferenceLogsUtils {
 		// First get a list of roomIds from Room
 		List<String> roomIdList = getRoomIdListPerProject(projectId);
 		// Second query against message to find number of unique calls? Not sure what we
-		// are tracking
-		// from projects just yet
+		// are tracking from projects just yet
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.COUNT, "MESSAGE__MESSAGE_ID",
 				"Unique_Calls"));
@@ -862,8 +970,6 @@ public class ModelInferenceLogsUtils {
 				+ "ROOM_CONTEXT, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL_ID, AGENT_TYPE, AGENT_ID, IS_ACTIVE, "
 				+ "DATE_CREATED, PROJECT_ID, PROJECT_NAME, WORKSPACE_ID, OPTIONS, PARENT_ROOM_ID) "
 				+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-		// boolean allowClob =
-		// modelInferenceLogsDb.getQueryUtil().allowClobJavaObject();
 		try {
 			QueryExecutionUtility.executeUpdate(modelInferenceLogsDb, query, ps -> {
 				int index = 1;
@@ -1224,8 +1330,6 @@ public class ModelInferenceLogsUtils {
 		// convert the time to UTC
 		ZonedDateTime dateCreatedUTC = Utility.convertZonedDateTimeToUTC(dateCreated);
 
-		// boolean allowClob =
-		// modelInferenceLogsDb.getQueryUtil().allowClobJavaObject();
 		String query = "INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_DATA, MESSAGE_METHOD, MESSAGE_TOKENS,"
 				+ " INPUT_TOKENS, OUTPUT_TOKENS, CACHE_READ_TOKENS, CACHE_CREATION_TOKENS, THINKING_TOKENS, RESPONSE_TIME,"
 				+ " DATE_CREATED, AGENT_ID, INSIGHT_ID, ROOM_ID, SESSIONID, USER_ID, USER_NAME, USER_EMAIL_ID,"
@@ -1435,6 +1539,26 @@ public class ModelInferenceLogsUtils {
 		return searchMessages(userIdAndType, projectId, keyword, -1, 0, false, false);
 	}
 
+	/**
+	 * Searches a user's messages by keyword, as
+	 * {@link #searchMessages(Pair, String, String)} does, with paging and a choice
+	 * of which rooms are searched. Only active rooms are searched, and the rooms
+	 * come back newest first, one row per room.
+	 *
+	 * @param userIdAndType       the user's id and login type; a null type matches
+	 *                            the id under any type
+	 * @param projectId           the project to search within, or null or blank to
+	 *                            search all of the user's projects
+	 * @param keyword             the text to find in message bodies
+	 * @param limit               the most rooms to return; zero or less returns
+	 *                            every match
+	 * @param offset              the number of rooms to skip; zero or less skips
+	 *                            none
+	 * @param includeUnnamedRooms whether rooms without a name are searched
+	 * @param includeChildRooms   whether subagent rooms are searched
+	 * @return one row per matching room, with its room_id, room_name and
+	 *         date_created
+	 */
 	public static List<Map<String, Object>> searchMessages(Pair<String, String> userIdAndType, String projectId,
 			String keyword, long limit, long offset, boolean includeUnnamedRooms, boolean includeChildRooms) {
 		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
@@ -1478,11 +1602,24 @@ public class ModelInferenceLogsUtils {
 		return QueryExecutionUtility.flushRsToMap(modelInferenceLogsDb, qs);
 	}
 
+	/**
+	 * Narrows a room query to the active rooms of one user: the rooms the login
+	 * owns, in the given project when there is one, with unnamed rooms and subagent
+	 * rooms left out unless they are asked for.
+	 *
+	 * @param qs                  the query to add the filters to
+	 * @param userIdAndType       the user's id and login type; a null type matches
+	 *                            the id under any type
+	 * @param projectId           the project the rooms belong to, or null or blank
+	 *                            for every project
+	 * @param includeUnnamedRooms whether rooms without a name stay in
+	 * @param includeChildRooms   whether subagent rooms stay in
+	 */
 	private static void addRoomScopeFilters(SelectQueryStruct qs, Pair<String, String> userIdAndType, String projectId,
 			boolean includeUnnamedRooms, boolean includeChildRooms) {
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ROOM__IS_ACTIVE", "==", true, PixelDataType.BOOLEAN));
-		if (projectId != null && !projectId.trim().isEmpty()) {
+		if (!ValueUtils.isBlank(projectId)) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__PROJECT_ID", "==", projectId));
 		}
 		qs.addExplicitFilter(LoginFilters.belongsToLogin("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
@@ -1753,12 +1890,63 @@ public class ModelInferenceLogsUtils {
 				false);
 	}
 
+	/**
+	 * Retrieves a user's conversation rooms with optional filtering, sorting and
+	 * paging, including a search on each room's options. Only active rooms that
+	 * hold a message are returned, and unnamed rooms and subagent rooms are left
+	 * out.
+	 *
+	 * @param userIdAndType     the user's id and login type; a null type matches
+	 *                          the id under any type
+	 * @param projectId         the project the rooms belong to, or null for every
+	 *                          project
+	 * @param limit             the most rooms to return; zero or less returns every
+	 *                          room
+	 * @param offset            the number of rooms to skip; zero or less skips none
+	 * @param sortDir           the direction to sort the creation date in, ASC or
+	 *                          DESC; null sorts DESC
+	 * @param search            text to find in the room name; null or blank lists
+	 *                          rooms whatever their name
+	 * @param pinned            true for pinned rooms only, false for rooms that are
+	 *                          not pinned, null for both
+	 * @param roomOptionsSearch text to find in the room's stored options; null or
+	 *                          blank lists rooms whatever their options
+	 * @return one row per room, with its ROOM_ID, ROOM_NAME, DATE_CREATED, PINNED
+	 *         and WORKSPACE_ID
+	 */
 	public static List<Map<String, Object>> getUserConversations(Pair<String, String> userIdAndType, String projectId,
 			long limit, long offset, String sortDir, String search, Boolean pinned, String roomOptionsSearch) {
 		return getUserConversations(userIdAndType, projectId, limit, offset, sortDir, search, pinned, roomOptionsSearch,
 				false, false);
 	}
 
+	/**
+	 * Retrieves a user's conversation rooms with optional filtering, sorting and
+	 * paging, including a search on each room's options and a choice of whether
+	 * unnamed rooms and subagent rooms are listed. Only active rooms that hold a
+	 * message are returned.
+	 *
+	 * @param userIdAndType       the user's id and login type; a null type matches
+	 *                            the id under any type
+	 * @param projectId           the project the rooms belong to, or null for every
+	 *                            project
+	 * @param limit               the most rooms to return; zero or less returns
+	 *                            every room
+	 * @param offset              the number of rooms to skip; zero or less skips
+	 *                            none
+	 * @param sortDir             the direction to sort the creation date in, ASC or
+	 *                            DESC; null sorts DESC
+	 * @param search              text to find in the room name; null or blank lists
+	 *                            rooms whatever their name
+	 * @param pinned              true for pinned rooms only, false for rooms that
+	 *                            are not pinned, null for both
+	 * @param roomOptionsSearch   text to find in the room's stored options; null or
+	 *                            blank lists rooms whatever their options
+	 * @param includeUnnamedRooms whether rooms without a name are listed
+	 * @param includeChildRooms   whether subagent rooms are listed
+	 * @return one row per room, with its ROOM_ID, ROOM_NAME, DATE_CREATED, PINNED
+	 *         and WORKSPACE_ID
+	 */
 	public static List<Map<String, Object>> getUserConversations(Pair<String, String> userIdAndType, String projectId,
 			long limit, long offset, String sortDir, String search, Boolean pinned, String roomOptionsSearch,
 			boolean includeUnnamedRooms, boolean includeChildRooms) {
@@ -1794,14 +1982,14 @@ public class ModelInferenceLogsUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ROOM__ROOM_ID", "==", subQs));
 
 		// SEARCH
-		if (search != null && !search.trim().isEmpty()) {
+		if (!ValueUtils.isBlank(search)) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__ROOM_NAME", "?like", "%" + search + "%",
 					PixelDataType.CONST_STRING));
 		}
 
 		// ROOM OPTIONS SEARCH - free-text substring match on the OPTIONS text column.
 		// Portable across H2 and PostgreSQL since OPTIONS is stored as plain text.
-		if (roomOptionsSearch != null && !roomOptionsSearch.trim().isEmpty()) {
+		if (!ValueUtils.isBlank(roomOptionsSearch)) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__OPTIONS", "?like",
 					"%" + roomOptionsSearch.trim() + "%", PixelDataType.CONST_STRING));
 		}
@@ -1831,83 +2019,6 @@ public class ModelInferenceLogsUtils {
 		sortDir = (sortDir != null) ? sortDir.trim().toUpperCase() : "DESC";
 		qs.addOrderBy(new QueryColumnOrderBySelector("ROOM__DATE_CREATED", sortDir));
 		return QueryExecutionUtility.flushRsToMap(modelInferenceLogsDb, qs);
-	}
-
-	/** Column a playground room list is sorted by. */
-	public enum PlaygroundRoomSort {
-		DATE_CREATED("dateCreated"), DATE_UPDATED("dateUpdated"), NAME("name");
-
-		private final String key;
-
-		PlaygroundRoomSort(String key) {
-			this.key = key;
-		}
-
-		/** The sort for a reactor key; an unknown or blank key is a caller error. */
-		public static PlaygroundRoomSort fromKey(String key) {
-			for (PlaygroundRoomSort sort : values()) {
-				if (sort.key.equalsIgnoreCase(key)) {
-					return sort;
-				}
-			}
-			throw new IllegalArgumentException("sortBy must be one of dateCreated, dateUpdated, name");
-		}
-	}
-
-	/**
-	 * How a playground room list is grouped; the group comes first in the order.
-	 */
-	public enum PlaygroundRoomGroup {
-		NONE("none"), AGENT("agent");
-
-		private final String key;
-
-		PlaygroundRoomGroup(String key) {
-			this.key = key;
-		}
-
-		/**
-		 * The grouping for a reactor key; an unknown or blank key is a caller error.
-		 */
-		public static PlaygroundRoomGroup fromKey(String key) {
-			for (PlaygroundRoomGroup group : values()) {
-				if (group.key.equalsIgnoreCase(key)) {
-					return group;
-				}
-			}
-			throw new IllegalArgumentException("groupBy must be one of none, agent");
-		}
-	}
-
-	/** Most room ids one lookup by {@code roomIds} accepts. */
-	public static final int MAX_PLAYGROUND_ROOM_IDS = 200;
-
-	/**
-	 * Which playground rooms to list.
-	 *
-	 * @param search              text to find, case-insensitively; null or blank
-	 *                            lists every room
-	 * @param searchMessages      whether {@code search} also matches message text,
-	 *                            not only the room name
-	 * @param pinned              true or false to list only pinned or unpinned
-	 *                            rooms; null for both
-	 * @param roomIds             only these rooms (at most
-	 *                            {@link #MAX_PLAYGROUND_ROOM_IDS}); null for all
-	 * @param workspaceId         only rooms started with this agent; null for all
-	 * @param includeUnnamedRooms whether rooms without a name are listed
-	 * @param includeChildRooms   whether subagent rooms are listed
-	 */
-	public record PlaygroundRoomFilter(String search, boolean searchMessages, Boolean pinned,
-			Collection<String> roomIds, String workspaceId, boolean includeUnnamedRooms, boolean includeChildRooms) {
-
-		/** Every room the user started that has a message. */
-		public static PlaygroundRoomFilter all() {
-			return new PlaygroundRoomFilter(null, false, null, null, null, false, false);
-		}
-
-		boolean hasSearch() {
-			return search != null && !search.trim().isEmpty();
-		}
 	}
 
 	/**
@@ -2073,8 +2184,8 @@ public class ModelInferenceLogsUtils {
 	}
 
 	/**
-	 * The dialect's text for {@code sm.MESSAGE_DATA}, readable even for legacy rows
-	 * with invalid bytes, as {@link #searchMessages} searches it.
+	 * The dialect's text for {@code sm.MESSAGE_DATA}, readable even for rows with
+	 * invalid bytes, as {@link #searchMessages} searches it.
 	 */
 	private static String searchableMessageText(AbstractSqlQueryUtil queryUtil) {
 		if (queryUtil.getDbType() == RdbmsTypeEnum.H2_DB) {
@@ -2393,6 +2504,14 @@ public class ModelInferenceLogsUtils {
 		return where.toString();
 	}
 
+	/**
+	 * Binds the values of a usage query's conditions to its statement, in order: a
+	 * timestamp as a timestamp and every other value as text.
+	 *
+	 * @param ps     the statement to bind
+	 * @param values the values, in the order of the statement's parameters
+	 * @throws SQLException if a value cannot be bound
+	 */
 	private static void bindUsageValues(PreparedStatement ps, List<Object> values) throws SQLException {
 		for (int i = 0; i < values.size(); i++) {
 			Object value = values.get(i);
@@ -2430,8 +2549,6 @@ public class ModelInferenceLogsUtils {
 					updateStmt.setTimestamp(2, Utility.getCurrentSqlTimestampUTC());
 					updateStmt.setString(3, roomId);
 					bindOwner(updateStmt, 4, userIdAndType);
-
-					// Execute update
 				}) > 0;
 			});
 		} catch (Exception e) {
@@ -2512,8 +2629,6 @@ public class ModelInferenceLogsUtils {
 					updateStmt.setString(4, engineId);
 					updateStmt.setString(5, roomId);
 					bindOwner(updateStmt, 6, userIdAndType);
-
-					// Execute update
 				}) > 0;
 			});
 		} catch (Exception e) {
@@ -2668,14 +2783,6 @@ public class ModelInferenceLogsUtils {
 		return false;
 	}
 
-	/** A room's stored conversation and the columns read beside it, without loading the room. */
-	public record StoredRoom(String roomId, String name, String projectId, String parentRoomId, String options,
-			String messages, Timestamp updated) {
-	}
-
-	private static final String STORED_ROOM_COLUMNS = "r.ROOM_ID, r.ROOM_NAME, r.PROJECT_ID, r.PARENT_ROOM_ID, r.OPTIONS, "
-			+ "COALESCE(r.UPDATED_AT, r.DATE_CREATED) AS DATE_UPDATED";
-
 	/**
 	 * One of the user's active rooms with its MESSAGES, read only: nothing is
 	 * cached, upgraded or written, so reading another chat leaves it as it was.
@@ -2706,21 +2813,31 @@ public class ModelInferenceLogsUtils {
 		return null;
 	}
 
+	/**
+	 * Builds a {@link StoredRoom} from the current row of a query that selected
+	 * {@link #STORED_ROOM_COLUMNS}.
+	 *
+	 * @param resultSet the result set, on the row to read
+	 * @param messages  the room's stored conversation, or null to leave it out
+	 * @return the room
+	 * @throws SQLException if a column cannot be read
+	 */
 	private static StoredRoom storedRoom(ResultSet resultSet, String messages) throws SQLException {
 		return new StoredRoom(resultSet.getString("ROOM_ID"), resultSet.getString("ROOM_NAME"),
-				resultSet.getString("PROJECT_ID"), resultSet.getString("PARENT_ROOM_ID"), resultSet.getString("OPTIONS"),
-				messages, resultSet.getTimestamp("DATE_UPDATED"));
+				resultSet.getString("PROJECT_ID"), resultSet.getString("PARENT_ROOM_ID"),
+				resultSet.getString("OPTIONS"), messages, resultSet.getTimestamp("DATE_UPDATED"));
 	}
 
 	/**
 	 * The user's active top-level rooms in a project whose name or stored
-	 * conversation holds a term, newest activity first, then room id; messages
-	 * are not returned. A coarse filter: the stored conversation includes system
+	 * conversation holds a term, newest activity first, then room id; messages are
+	 * not returned. A coarse filter: the stored conversation includes system
 	 * prompts and tool payloads, so callers check each candidate's cleaned text.
 	 *
 	 * @param excludeRoomId a room left out, such as the one asking; may be null
 	 * @param since         only rooms active since then; may be null
-	 * @param term          a lowercased term matched anywhere in the name or MESSAGES
+	 * @param term          a lowercased term matched anywhere in the name or
+	 *                      MESSAGES
 	 * @param afterUpdated  with afterRoomId, continue after that room (a page
 	 *                      pointer); may be null
 	 */
@@ -3135,7 +3252,8 @@ public class ModelInferenceLogsUtils {
 			QueryExecutionUtility.writeRetryingOnDuplicateKey(modelInferenceLogsDb, con -> {
 				QueryExecutionUtility.executeUpdate(con,
 						"UPDATE WORKSPACE SET NAME = ?, DESCRIPTION = ?, SYSTEM_PROMPT = ?, "
-								+ (isActive == null ? "" : "IS_ACTIVE = ?, ") + "DATE_UPDATED = ? WHERE WORKSPACE_ID = ?",
+								+ (isActive == null ? "" : "IS_ACTIVE = ?, ")
+								+ "DATE_UPDATED = ? WHERE WORKSPACE_ID = ?",
 						ps -> {
 							int index = 1;
 							ps.setString(index++, workspaceName);
@@ -3265,8 +3383,8 @@ public class ModelInferenceLogsUtils {
 	 * <p>
 	 * {@code CONFIG_JSON} carries the per-workspace agent config - system prompt
 	 * mirror, MCPs, budgets, hooks. Consumers (AgentConfigLoader,
-	 * Room.getAllToolsJsonForRoom) layer this on top of the legacy column /
-	 * WORKSPACE_RESOURCE reads.
+	 * Room.getAllToolsJsonForRoom) layer this on top of the other WORKSPACE columns
+	 * and the WORKSPACE_RESOURCE reads.
 	 *
 	 * @param workspaceId workspace identifier
 	 * @return parsed JSON object, or {@code null}
@@ -3295,18 +3413,14 @@ public class ModelInferenceLogsUtils {
 	 *         unparseable
 	 */
 	private static JSONObject parseWorkspaceConfigJson(String workspaceId, String text) {
-		if (text == null) {
-			return null;
-		}
-		String trimmed = text.trim();
-		if (trimmed.isEmpty()) {
+		String trimmed = ValueUtils.trimToNull(text);
+		if (trimmed == null) {
 			return null;
 		}
 		try {
 			return new JSONObject(trimmed);
 		} catch (Exception e) {
-			classLogger.warn("Failed to parse WORKSPACE.CONFIG_JSON for workspaceId '{}': {}", workspaceId,
-					e.getMessage());
+			classLogger.error("Failed to parse WORKSPACE.CONFIG_JSON for workspaceId '{}'", workspaceId, e);
 			return null;
 		}
 	}
@@ -4012,7 +4126,7 @@ public class ModelInferenceLogsUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "AGENT_ID", "==", agentId));
 
 		if (startDate != null && endDate != null) {
-			addStartDateEndDateFitler(qs, startDate, endDate);
+			addStartDateEndDateFilter(qs, startDate, endDate);
 		}
 
 		// GROUP BY userName, userId and userType
@@ -4059,7 +4173,7 @@ public class ModelInferenceLogsUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "AGENT_ID", "==", agentId));
 
 		if (startDate != null && endDate != null) {
-			addStartDateEndDateFitler(qs, startDate, endDate);
+			addStartDateEndDateFilter(qs, startDate, endDate);
 		}
 
 		// GROUP BY project name + id
@@ -4086,8 +4200,7 @@ public class ModelInferenceLogsUtils {
 
 		qs.addSelector(new QueryColumnSelector(MESSAGE_TABLE_NAME + "AGENT_ID", "ENGINE_ID"));
 
-		// INPUT_TOKENS / RESPONSE_TOKENS: derived from MESSAGE_TOKENS via CASE so
-		// that
+		// INPUT_TOKENS / RESPONSE_TOKENS: derived from MESSAGE_TOKENS via CASE so that
 		// records written before per-type granular columns existed are still included.
 		QueryIfSelector inputIf = QueryIfSelector.makeQueryIfSelector(
 				SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "MESSAGE_TYPE", "==", "INPUT"),
@@ -4108,8 +4221,8 @@ public class ModelInferenceLogsUtils {
 
 		// Granular token detail columns: only populated for records written after
 		// per-type tracking was introduced. Prefixed DETAIL_ so the reactor can nest
-		// them into a TOKEN_DETAIL sub-object without conflicting with the legacy
-		// names.
+		// them into a TOKEN_DETAIL sub-object without conflicting with the
+		// INPUT_TOKENS, RESPONSE_TOKENS and TOTAL_TOKENS names above.
 		qs.addSelector(
 				QueryFunctionSelector.makeCoalesceSelector(
 						QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.SUM,
@@ -4153,7 +4266,7 @@ public class ModelInferenceLogsUtils {
 
 		// Filter by date range if provided; the end date counts in full, so the range
 		// ends at the start of the next day
-		if (startDate != null && !startDate.trim().isEmpty() && endDate != null && !endDate.trim().isEmpty()) {
+		if (!ValueUtils.isBlank(startDate) && !ValueUtils.isBlank(endDate)) {
 			AndQueryFilter andFilters = new AndQueryFilter();
 			andFilters.addFilter(
 					SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "DATE_CREATED", ">=", startDate.trim()));
@@ -4216,14 +4329,14 @@ public class ModelInferenceLogsUtils {
 		qs.addRelation(MESSAGE_TABLE_NAME + "ROOM_ID", ROOM_TABLE_NAME + "ROOM_ID", "left.join");
 
 		// Optional filters
-		if (projectId != null && !projectId.trim().isEmpty()) {
+		if (!ValueUtils.isBlank(projectId)) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(ROOM_TABLE_NAME + "PROJECT_ID", "==", projectId));
 		}
 		if (userIdAndType != null && !ValueUtils.isBlank(userIdAndType.getValue0())) {
 			qs.addExplicitFilter(LoginFilters.belongsToLogin(MESSAGE_TABLE_NAME + "USER_ID",
 					MESSAGE_TABLE_NAME + "USER_TYPE", userIdAndType));
 		}
-		if (engineId != null && !engineId.trim().isEmpty()) {
+		if (!ValueUtils.isBlank(engineId)) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "AGENT_ID", "==", engineId));
 		}
 
@@ -4342,14 +4455,14 @@ public class ModelInferenceLogsUtils {
 		qs.addRelation(MESSAGE_TABLE_NAME + "ROOM_ID", ROOM_TABLE_NAME + "ROOM_ID", "left.join");
 
 		// Optional filters
-		if (projectId != null && !projectId.trim().isEmpty()) {
+		if (!ValueUtils.isBlank(projectId)) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(ROOM_TABLE_NAME + "PROJECT_ID", "==", projectId));
 		}
 		if (userIdAndType != null && !ValueUtils.isBlank(userIdAndType.getValue0())) {
 			qs.addExplicitFilter(LoginFilters.belongsToLogin(MESSAGE_TABLE_NAME + "USER_ID",
 					MESSAGE_TABLE_NAME + "USER_TYPE", userIdAndType));
 		}
-		if (engineId != null && !engineId.trim().isEmpty()) {
+		if (!ValueUtils.isBlank(engineId)) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "AGENT_ID", "==", engineId));
 		}
 
@@ -4368,8 +4481,8 @@ public class ModelInferenceLogsUtils {
 	 * @param endDate   inclusive upper bound (nullable)
 	 */
 	private static void addFeedbackDateFilter(SelectQueryStruct qs, String startDate, String endDate) {
-		boolean hasStart = startDate != null && !startDate.trim().isEmpty();
-		boolean hasEnd = endDate != null && !endDate.trim().isEmpty();
+		boolean hasStart = !ValueUtils.isBlank(startDate);
+		boolean hasEnd = !ValueUtils.isBlank(endDate);
 		if (!hasStart && !hasEnd) {
 			return;
 		}
@@ -4446,7 +4559,7 @@ public class ModelInferenceLogsUtils {
 							ps.setString(2, projectId);
 						});
 				for (String workspaceId : workspaceIds) {
-					if (workspaceId != null && !workspaceId.trim().isEmpty()) {
+					if (!ValueUtils.isBlank(workspaceId)) {
 						changeWorkspaceConfigJson(connection, modelInferenceLogsDb.getQueryUtil(), workspaceId,
 								cfg -> configWithoutSkill(cfg, projectId));
 					}

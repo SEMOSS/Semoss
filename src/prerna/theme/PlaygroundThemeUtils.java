@@ -64,7 +64,7 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 	}
 
 	/**
-	 * Returns {@code playground.globalSystemPrompt} from the currently active
+	 * Returns {@code playground.chat.globalSystemPrompt} from the currently active
 	 * theme, or {@code null} if not defined.
 	 */
 	public static String getPlaygroundGlobalSystemPrompt() {
@@ -73,7 +73,7 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 	}
 
 	/**
-	 * Returns {@code playground.systemPromptVars} from the currently active theme,
+	 * Returns {@code playground.chat.systemPromptVars} from the currently active theme,
 	 * or an empty map if not defined.
 	 * <p>
 	 * Expected JSON shape:
@@ -81,9 +81,11 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 	 * <pre>
 	 * {
 	 *   "playground": {
-	 *     "systemPromptVars": {
-	 *       "DATE": "Date();",
-	 *       "USER_INFO": "GetUserInfo();"
+	 *     "chat": {
+	 *       "systemPromptVars": {
+	 *         "DATE": "Date();",
+	 *         "USER_INFO": "GetUserInfo();"
+	 *       }
 	 *     }
 	 *   }
 	 * }
@@ -95,7 +97,7 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 	}
 
 	/**
-	 * Returns {@code playground.hide_system_messages} from the currently active
+	 * Returns {@code playground.chat.hideSystemMessages} from the currently active
 	 * theme. When enabled, playground message APIs should omit system prompt parts
 	 * from their response payloads.
 	 */
@@ -105,7 +107,7 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 	}
 
 	/**
-	 * Returns {@code playground.preChatTool} from the currently active theme, or
+	 * Returns {@code playground.chat.preChatTool} from the currently active theme, or
 	 * {@code null} when it is not set or names no toolbox or tool. Playground runs
 	 * this tool once, before a room's first message, and gives its result to the
 	 * model as a hidden note.
@@ -115,11 +117,13 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 	 * <pre>
 	 * {
 	 *   "playground": {
-	 *     "preChatTool": {
-	 *       "toolboxId": "&lt;engine or project id; defaults to defaultTools&gt;",
-	 *       "tool": "GetRoomResources",
-	 *       "args": {},
-	 *       "maxChars": 60000
+	 *     "chat": {
+	 *       "preChatTool": {
+	 *         "toolboxId": "&lt;engine or project id; defaults to defaultTools&gt;",
+	 *         "tool": "GetRoomResources",
+	 *         "args": {},
+	 *         "maxChars": 60000
+	 *       }
 	 *     }
 	 *   }
 	 * }
@@ -157,7 +161,12 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 		refreshCacheFromActiveTheme();
 	}
 
-	private static void parseThemeMap(String themeMapJson) {
+	/**
+	 * Reads the server's playground settings from a version 3 theme's
+	 * {@code playground.chat} group into the cache. {@link ThemeMigrator} rewrites
+	 * older themes at startup, so no other shape is read.
+	 */
+	static void parseThemeMap(String themeMapJson) {
 		cachedGlobalSystemPrompt = null;
 		cachedSystemPromptVars = new LinkedHashMap<>();
 		cachedHideSystemMessages = false;
@@ -171,19 +180,22 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 			if (playgroundElem == null || !playgroundElem.isJsonObject()) {
 				return;
 			}
-			JsonObject playground = playgroundElem.getAsJsonObject();
+			JsonElement chatElem = playgroundElem.getAsJsonObject().get("chat");
+			if (chatElem == null || !chatElem.isJsonObject()) {
+				return;
+			}
+			JsonObject chat = chatElem.getAsJsonObject();
 
-			cachedHideSystemMessages = getBooleanValue(playground, "hide_system_messages",
-					getBooleanValue(playground, "hideSystemMessages", false));
+			cachedHideSystemMessages = getBooleanValue(chat, "hideSystemMessages", false);
 
-			cachedPreChatTool = parsePreChatTool(playground.get("preChatTool"), playground.get("defaultTools"));
+			cachedPreChatTool = parsePreChatTool(chat.get("preChatTool"), chat.get("defaultTools"));
 
-			JsonElement globalSystemPromptElem = playground.get("globalSystemPrompt");
+			JsonElement globalSystemPromptElem = chat.get("globalSystemPrompt");
 			if (globalSystemPromptElem != null && globalSystemPromptElem.isJsonPrimitive()) {
 				cachedGlobalSystemPrompt = StringUtils.trimToNull(globalSystemPromptElem.getAsString());
 			}
 
-			JsonElement varsElem = playground.get("systemPromptVars");
+			JsonElement varsElem = chat.get("systemPromptVars");
 			if (varsElem == null || !varsElem.isJsonObject()) {
 				return;
 			}

@@ -74,7 +74,7 @@ class CollaborationUtilsUnitTests {
 	@Test
 	void theThemeCachesOnlyAppIdsAndResolvesVisibleMcpAppsForEachUserInOrder() {
 		String theme = """
-				{"collaboration":{"name":"DWork","digitalTwinMcpAppIds":[
+				{"version":3,"collaboration":{"brand":{"name":"DWork"},"digitalTwinMcpAppIds":[
 				  " travel ",null,12,true,{},["nested"],"","travel","__room__",
 				  "web-search","pixabay","reactor-help","hidden","billing"
 				]}}
@@ -108,13 +108,41 @@ class CollaborationUtilsUnitTests {
 	}
 
 	@Test
+	void theBrandReadsTheVersion3NameDraftFolderAndEmailStyling() {
+		String theme = """
+				{"version":3,"collaboration":{"brand":{"name":"Acme.Work"},"email":{
+				  "draftFolderName":"Acme drafts","header":"Acme","headerAccent":"A","preparedBy":"Prepared by Acme",
+				  "font":"Georgia, serif","accent":"#FF6600","link":"url(javascript:alert(1))","text":""
+				}}}
+				""";
+		CollaborationBrand.refresh();
+		try (var themes = mockStatic(AdminThemeUtils.class)) {
+			themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", theme));
+			assertEquals("Acme.Work", CollaborationBrand.name());
+			assertEquals("Acme drafts", CollaborationBrand.draftFolderName());
+			// an unsafe colour and a blank one keep the routines' neutral default
+			assertEquals(Map.of("header", "Acme", "headerAccent", "A", "preparedBy", "Prepared by Acme", "font",
+					"Georgia, serif", "accent", "#FF6600"), CollaborationBrand.asInputs().get("email"));
+
+			// the version 1 keys are no longer read
+			themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP",
+					"{\"collaboration\":{\"name\":\"Old\",\"draftFolderName\":\"Old drafts\"}}"));
+			CollaborationBrand.refresh();
+			assertEquals(CollaborationBrand.DEFAULT_NAME, CollaborationBrand.name());
+			assertEquals(CollaborationBrand.DEFAULT_NAME + " drafts", CollaborationBrand.draftFolderName());
+		} finally {
+			CollaborationBrand.refresh();
+		}
+	}
+
+	@Test
 	void emptyOrMalformedDefaultsNeverQueryTheWholeCatalog() {
 		User user = mock(User.class);
 		try (var themes = mockStatic(AdminThemeUtils.class); var projects = mockStatic(SecurityProjectUtils.class)) {
 			for (String theme : List.of("{}", "broken", """
-					{"collaboration":{"digitalTwinMcpAppIds":"billing"}}
+					{"version":3,"collaboration":{"digitalTwinMcpAppIds":"billing"}}
 					""", """
-					{"collaboration":{"digitalTwinMcpAppIds":[]}}
+					{"version":3,"collaboration":{"digitalTwinMcpAppIds":[]}}
 					""")) {
 				themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", theme));
 				CollaborationBrand.refresh();

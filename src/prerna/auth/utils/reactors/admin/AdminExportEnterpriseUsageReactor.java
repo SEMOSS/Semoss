@@ -337,8 +337,8 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Resolves report branding from the active, server-owned theme. The nested
-	 * {@code brand.name} takes precedence over the legacy top-level {@code name}.
+	 * Resolves report branding from the active, server-owned theme's
+	 * {@code client.brand.name} (version 3; older themes are migrated at startup).
 	 * Missing or invalid branding uses the platform default without blocking an
 	 * otherwise valid export. The returned name remains plain Unicode text and is
 	 * escaped at the output boundary, never interpolated into CSS or markup.
@@ -356,17 +356,13 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 				}
 				if (value instanceof String json && !json.isBlank()) {
 					JsonObject config = GSON.fromJson(json, JsonObject.class);
-					if (config != null) {
-						var brand = config.get("brand");
-						for (JsonObject candidate : brand != null && brand.isJsonObject()
-								? List.of(brand.getAsJsonObject(), config)
-								: List.of(config)) {
-							var name = candidate.get("name");
-							if (name != null && name.isJsonPrimitive() && name.getAsJsonPrimitive().isString()
-									&& !name.getAsString().isBlank()) {
-								return name.getAsString().strip();
-							}
-						}
+					// a version 3 theme names the platform at client.brand.name
+					var client = config == null ? null : config.get("client");
+					var brand = client != null && client.isJsonObject() ? client.getAsJsonObject().get("brand") : null;
+					var name = brand != null && brand.isJsonObject() ? brand.getAsJsonObject().get("name") : null;
+					if (name != null && name.isJsonPrimitive() && name.getAsJsonPrimitive().isString()
+							&& !name.getAsString().isBlank()) {
+						return name.getAsString().strip();
 					}
 				}
 			}

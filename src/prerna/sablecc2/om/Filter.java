@@ -47,16 +47,15 @@ public class Filter implements JavaExecutable {
 
 	private static final Logger classLogger = LogManager.getLogger(Filter.class);
 
-	private String comparator = null; //'=', '!=', '<', '<=', '>', '>=', '?like'
-	private GenRowStruct lComparison = null; //the column we want to filter
-	private GenRowStruct rComparison = null; //the values to bind the filter on
+	private String comparator = null; // '=', '!=', '<', '<=', '>', '>=', '?like'
+	private GenRowStruct lComparison = null; // the column we want to filter
+	private GenRowStruct rComparison = null; // the values to bind the filter on
 	private VarStore varStore = null;
-	
-	public Filter(GenRowStruct lComparison, String comparator, GenRowStruct rComparison)
-	{
+
+	public Filter(GenRowStruct lComparison, String comparator, GenRowStruct rComparison) {
 		this.lComparison = lComparison;
 		this.rComparison = rComparison;
-		if("<>".equals(comparator)) {
+		if ("<>".equals(comparator)) {
 			this.comparator = "!=";
 		} else {
 			this.comparator = comparator;
@@ -66,11 +65,11 @@ public class Filter implements JavaExecutable {
 	public GenRowStruct getLComparison() {
 		return lComparison;
 	}
-	
+
 	public GenRowStruct getRComparison() {
 		return rComparison;
 	}
-	
+
 	public String getComparator() {
 		return this.comparator;
 	}
@@ -78,17 +77,18 @@ public class Filter implements JavaExecutable {
 	public void setVarStore(VarStore varStore) {
 		this.varStore = varStore;
 	}
-	
+
 	/**
-	 * Method to evaluate the filter condition
-	 * Only works if all inputs are scalar values (or variables that are scalar values)
+	 * Method to evaluate the filter condition Only works if all inputs are scalar
+	 * values (or variables that are scalar values)
+	 * 
 	 * @param planner
 	 * @return
 	 */
 	public boolean evaluate() {
 		FilterEvaluator c = getFilterEvaluator();
-		//set left var
-		//set right var
+		// set left var
+		// set right var
 		NounMetadata lNoun = lComparison.getNoun(0);
 		setIfExpression(c, lNoun, "LEFT");
 		NounMetadata rNoun = rComparison.getNoun(0);
@@ -96,50 +96,52 @@ public class Filter implements JavaExecutable {
 		boolean evaluateResult = c.evaluate();
 		return evaluateResult;
 	}
-	
+
 	/**
 	 * 
 	 * @return
 	 * 
-	 * Creates new and stores, OR retrieves existing filter evaluator class we need
+	 *         Creates new and stores, OR retrieves existing filter evaluator class
+	 *         we need
 	 */
 	private FilterEvaluator getFilterEvaluator() {
 		FilterEvaluator evaluator;
-		
-		//the method string
+
+		// the method string
 		String stringMethod = buildMethodString();
-		
-		//the id associated with this filter evaluator
-		String classId = "$Filter"+stringMethod.hashCode();
-		
-		//if exists, use it
-		if(this.varStore.containsKey(classId)) {
-			evaluator = (FilterEvaluator)this.varStore.get(classId).getValue();
-		} 
-		
-		//else create a new one, store it, return
+
+		// the id associated with this filter evaluator
+		String classId = "$Filter" + stringMethod.hashCode();
+
+		// if exists, use it
+		if (this.varStore.containsKey(classId)) {
+			evaluator = (FilterEvaluator) this.varStore.get(classId).getValue();
+		}
+
+		// else create a new one, store it, return
 		else {
 			evaluator = buildFilterEvaluator(stringMethod);
 //			NounMetadata newEvaluator = new NounMetadata(evaluator, PixelDataTypes.CACHED_CLASS);
 //			this.planner.addVariable(classId, newEvaluator);
 		}
-		
+
 		return evaluator;
 	}
-	
+
 	/**
 	 * 
 	 * @param stringMethod
 	 * @return
 	 * 
-	 * This method is responsible for creating a new filter evaluator from a stringified method
+	 *         This method is responsible for creating a new filter evaluator from a
+	 *         stringified method
 	 */
 	private FilterEvaluator buildFilterEvaluator(String stringMethod) {
 		ClassPool pool = ClassPool.getDefault();
-		
+
 		CtClass cc = pool.makeClass("t" + Utility.getRandomString(12) + ".c" + Utility.getRandomString(12));
 		try {
-			// class extends FitlerEvaluator
+			// class extends FilterEvaluator
 			// it is just an abstract class with the method evaluate above
 			// so when we create a new instance
 			// we can just cast it and run the method
@@ -159,63 +161,59 @@ public class Filter implements JavaExecutable {
 		}
 		return null;
 	}
-	
-	
+
 	/**
 	 * 
 	 * @return
 	 * 
-	 * This method builds the stringified method we will need for the filter evaluator
+	 *         This method builds the stringified method we will need for the filter
+	 *         evaluator
 	 */
 	private String buildMethodString() {
-		
+
 		// string that will contain the new method to execute
 		StringBuilder method = new StringBuilder();
-		
+
 		NounMetadata lNoun = lComparison.getNoun(0);
 		NounMetadata rNoun = rComparison.getNoun(0);
-		
+
 		// get the left hand expression
 //		String lString = getIfExpressionString(planner, lNoun);
 		String lString = getIfExpressionString(lNoun, "LEFT");
 		// get the right hand expression
 //		String rString = getIfExpressionString(planner, rNoun);
 		String rString = getIfExpressionString(rNoun, "RIGHT");
-		
+
 		// generate the method evaluate
 		method.append("public boolean evaluate() {");
 //		method.append(variablesToDefineString);
-		method.append("if(" + lString + this.comparator + rString + ") {"
-				+ "return true;"
-				+ "} else {"
-				+ "return false;"
-				+ "}"
-				+ "}");
-		
+		method.append("if(" + lString + this.comparator + rString + ") {return true;} else {return false;}}");
+
 		return method.toString();
 	}
-	
+
 	/**
-	 * Method to get the left hand or right hand side of the filter
-	 * Currently only handles expressions or constant values
+	 * Method to get the left hand or right hand side of the filter Currently only
+	 * handles expressions or constant values
 	 * 
 	 * key is 'LEFT' or 'RIGHT'
+	 * 
 	 * @param grs
 	 * @return
 	 */
 	private String getIfExpressionString(NounMetadata noun, String key) {
 		Object type = noun.getValue();
 		PixelDataType metaType = noun.getNounType();
-		if(metaType == PixelDataType.LAMBDA) {
-			// lambda means it is some other reactor (ex. sum) 
+		if (metaType == PixelDataType.LAMBDA) {
+			// lambda means it is some other reactor (ex. sum)
 			// that is embedded within this filter
 			// just execute it and get the value
-			
+
 			// if the type is not a string, then it is assumed to be a number
 			// so we just return it as a string
 			NounMetadata lambdaVal = ((AbstractReactor) type).execute();
 			PixelDataType lambdaType = ((NounMetadata) lambdaVal).getNounType();
-			if(lambdaType == PixelDataType.CONST_STRING) {
+			if (lambdaType == PixelDataType.CONST_STRING) {
 //				return "\"" + lambdaVal.getValue() + "\"";
 				return getStringExpression(key);
 			} else {
@@ -224,14 +222,14 @@ public class Filter implements JavaExecutable {
 			}
 		}
 		// any other case is a constant
-		else if(metaType == PixelDataType.CONST_STRING) {
+		else if (metaType == PixelDataType.CONST_STRING) {
 //			return "\"" + type.toString() + "\"";
 			return getStringExpression(key);
-		} 
+		}
 		// in case it is a column
 		// need to check if this is actually a variable
-		else if(metaType == PixelDataType.COLUMN) {
-			if(this.varStore.containsKey(type.toString())) {
+		else if (metaType == PixelDataType.COLUMN) {
+			if (this.varStore.containsKey(type.toString())) {
 				NounMetadata varNoun = this.varStore.getEvaluatedValue(type.toString());
 				// in case the variable itself points to a lambda
 				// just re-run this method with the varNoun as input
@@ -240,67 +238,68 @@ public class Filter implements JavaExecutable {
 //				return "\"" + type.toString() + "\"";
 				return getStringExpression(key);
 			}
-		}
-		else {
-			//TODO: this could also be a boolean?
+		} else {
+			// TODO: this could also be a boolean?
 			return getDoubleExpression(key);
 		}
 	}
-	
+
 	/**
 	 * 
 	 * @param key
 	 * @return
 	 * 
-	 * Stringified code bit to get a string value from the abstract
+	 *         Stringified code bit to get a string value from the abstract
 	 */
 	public String getStringExpression(String key) {
-		return "(String)super.vars.get(\""+key+"\")";
+		return "(String)super.vars.get(\"" + key + "\")";
 	}
-	
+
 	/**
 	 * 
 	 * @param key
 	 * @return
 	 * 
-	 * Stringified code bit to get a double value from the abstract
+	 *         Stringified code bit to get a double value from the abstract
 	 */
 	public String getDoubleExpression(String key) {
-		return "((Number)super.vars.get(\""+key+"\")).doubleValue()";
+		return "((Number)super.vars.get(\"" + key + "\")).doubleValue()";
 	}
+
 	/**
 	 * 
 	 * @param grs
 	 * @return
 	 * 
-	 * This method sets the values to the evaluator (specifically through the abstract)
+	 *         This method sets the values to the evaluator (specifically through
+	 *         the abstract)
 	 */
 	private void setIfExpression(FilterEvaluator evaluator, NounMetadata noun, String key) {
 		Object type = noun.getValue();
 		PixelDataType metaType = noun.getNounType();
-		if(metaType == PixelDataType.LAMBDA) {
-			// lambda means it is some other reactor (ex. sum) 
+		if (metaType == PixelDataType.LAMBDA) {
+			// lambda means it is some other reactor (ex. sum)
 			// that is embedded within this filter
 			// just execute it and get the value
-			
+
 			// if the type is not a string, then it is assumed to be a number
 			// so we just return it as a string
 			NounMetadata lambdaVal = ((AbstractReactor) type).execute();
 			PixelDataType lambdaType = ((NounMetadata) lambdaVal).getNounType();
-			if(lambdaType == PixelDataType.CONST_STRING) {
+			if (lambdaType == PixelDataType.CONST_STRING) {
 				evaluator.setVar(key, lambdaVal.getValue().toString());
 			} else {
 				evaluator.setVar(key, lambdaVal.getValue());
 			}
 		}
 		// any other case is a constant
-		else if(metaType == PixelDataType.CONST_STRING) {
+		else if (metaType == PixelDataType.CONST_STRING) {
 			evaluator.setVar(key, type.toString());
-		} 
+		}
 		// in case it is a column
 		// need to check if this is actually a variable
-		else if(metaType == PixelDataType.COLUMN) {
-			if(this.varStore.containsKey(type.toString())) {
+		else if (metaType == PixelDataType.COLUMN) {
+			if (this.varStore.containsKey(type.toString())) {
 				NounMetadata varNoun = this.varStore.getEvaluatedValue(type.toString());
 				// in case the variable itself points to a lambda
 				// just re-run this method with the varNoun as input
@@ -308,8 +307,7 @@ public class Filter implements JavaExecutable {
 			} else {
 				evaluator.setVar(key, type.toString());
 			}
-		}
-		else {
+		} else {
 			evaluator.setVar(key, type);
 		}
 	}
@@ -318,22 +316,22 @@ public class Filter implements JavaExecutable {
 	public String getJavaSignature() {
 		Object left = lComparison.get(0);
 		Object right = rComparison.get(0);
-		
+
 		String leftSide;
 		String rightSide;
-		
-		if(left instanceof JavaExecutable) {
-			leftSide = ((JavaExecutable)left).getJavaSignature();
+
+		if (left instanceof JavaExecutable) {
+			leftSide = ((JavaExecutable) left).getJavaSignature();
 		} else {
 			leftSide = left.toString();
 		}
-		
-		if(right instanceof JavaExecutable) {
-			rightSide = ((JavaExecutable)right).getJavaSignature();
+
+		if (right instanceof JavaExecutable) {
+			rightSide = ((JavaExecutable) right).getJavaSignature();
 		} else {
 			rightSide = right.toString();
 		}
-		
+
 		return leftSide + this.comparator + rightSide;
 	}
 

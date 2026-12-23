@@ -68,6 +68,12 @@ import prerna.util.StaticBuiltinToolsCatalog;
  * are several, otherwise the first. Only an entry with an {@code input} and an
  * {@code output} rate counts, and a model has known prices when one does.
  * </p>
+ * <p>
+ * A model that each person answers with their own account
+ * ({@link ModelServingProvider#DESKTOP_CLI}) is paid there, so only the first
+ * step applies to it: it has a price here when one is listed for that serving
+ * provider.
+ * </p>
  *
  * <p>
  * Each model's entry is cached for a minute, so a call does not read
@@ -234,7 +240,8 @@ public final class ModelUsageCost {
 	 * @param modelId         the engine's model id, or null
 	 * @return the entry the engine is priced at: the serving provider's, else the
 	 *         maker's, else the first, each only with an input and an output rate;
-	 *         or null when it has no known prices
+	 *         or null when it has no known prices, as for a model answered with the
+	 *         person's own account that has no entry of its own
 	 */
 	public static Map<String, Object> priceEntry(List<?> pricing, String servingProvider, String modelProvider,
 			String modelId) {
@@ -253,8 +260,13 @@ public final class ModelUsageCost {
 		// price is the closest stand-in when the host has none, such as a Claude
 		// model served through Vertex; else only the first entry, which a catalog
 		// list keeps as the maker's, so another host's price is never borrowed
-		Map<String, Object> chosen = choose(entries, StaticBuiltinToolsCatalog.normalizeProviderKey(servingProvider),
-				modelId);
+		String host = StaticBuiltinToolsCatalog.normalizeProviderKey(servingProvider);
+		Map<String, Object> chosen = choose(entries, host, modelId);
+		// a call paid by the person's own account costs nothing here, so the maker's
+		// price is no stand-in for it
+		if (chosen == null && ModelServingProvider.DESKTOP_CLI.equals(host)) {
+			return null;
+		}
 		if (chosen == null) {
 			chosen = choose(entries, StaticBuiltinToolsCatalog.normalizeProviderKey(modelProvider), modelId);
 		}

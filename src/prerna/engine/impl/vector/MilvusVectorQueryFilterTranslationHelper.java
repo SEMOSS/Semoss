@@ -41,7 +41,7 @@ import prerna.query.querystruct.selectors.IQuerySelector;
 import prerna.query.querystruct.selectors.QueryArithmeticSelector;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-public class MilvusVectorQueryFitlerTranslationHelper {
+public class MilvusVectorQueryFilterTranslationHelper {
 
 	public StringBuilder processMilvusFilter(IQueryFilter filter) {
 		IQueryFilter.QUERY_FILTER_TYPE filterType = filter.getQueryFilterType();
