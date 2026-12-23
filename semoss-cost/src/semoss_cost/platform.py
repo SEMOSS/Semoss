@@ -1871,16 +1871,8 @@ def create_platform_app(
         ledger.save_aws_catalog(body if existing is None else existing.merged(body))
         return {"entries": len(body.entries), "sources": len(body.sources)}
 
-    @app.post("/platform/cloud/{cloud}/sync")
-    def cloud_sync(
-        cloud: CloudId, body: SyncRequest, access: Annotated[Access, Depends(administrator)]
-    ) -> dict[str, object]:
-        provider = enabled_cloud(cloud)
-        validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
-        try:
-            collection = provider.sync(body.window, now)
-        except CloudSyncRefused as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+    def sync_cloud(provider: CloudProvider, body: SyncRequest) -> dict[str, object]:
+        collection = provider.sync(body.window, now)
         ledger.save_cloud_lines(provider.id, body.window, collection)
         priced = sum(line.amount_usd is not None for line in collection.lines)
         return {
@@ -1891,6 +1883,34 @@ def create_platform_app(
             "not_reached": collection.not_reached,
             "notes": cap_notes(collection.notes),
         }
+
+    @app.post("/platform/cloud/{cloud}/sync")
+    def cloud_sync(
+        cloud: CloudId, body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        provider = enabled_cloud(cloud)
+        validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
+        try:
+            return sync_cloud(provider, body)
+        except CloudSyncRefused as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+
+    @app.post("/platform/cloud/sync")
+    def cloud_sync_all(
+        body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        """Sync every enabled cloud for the dates. One cloud failing never hides the others."""
+        providers = [provider for provider in clouds.values() if provider.enabled]
+        if not providers:
+            raise HTTPException(status_code=404, detail="No cloud estimates are enabled")
+        validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
+        results: dict[str, object] = {}
+        for provider in providers:
+            try:
+                results[provider.id] = sync_cloud(provider, body)
+            except CloudSyncRefused as exc:
+                results[provider.id] = {"error": exc.detail, "status_code": exc.status_code}
+        return {"results": results}
 
     @app.post("/platform/aws/sync")
     def aws_sync(
@@ -2240,6 +2260,58 @@ def create_platform_app(
                 "the machines and storage underneath are excluded.",
                 "A line with no price is unavailable, not zero, and is left out of totals.",
             ],
+        }
+
+    @app.post("/platform/cloud/estimates")
+    def cloud_estimates_all(
+        window: LinesRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        """Every enabled cloud's estimate for the dates, kept as separate rows per cloud."""
+        providers = [provider for provider in clouds.values() if provider.enabled]
+        if not providers:
+            raise HTTPException(status_code=404, detail="No cloud estimates are enabled")
+        lines = sorted(
+            (
+                line
+                for provider in providers
+                for line in ledger.cloud_lines(provider.id, window, provider.line_type)
+            ),
+            key=lambda line: (line.day, line.cloud, line.service, line.component, line.resource_id),
+        )
+        totals: list[dict[str, object]] = []
+        for provider in providers:
+            mine = [line for line in lines if line.cloud == provider.id]
+            totals.extend(
+                {
+                    "cloud": provider.id,
+                    "label": provider.label,
+                    "service": service,
+                    "known_usd": str(amount),
+                    "unpriced_lines": unpriced,
+                }
+                for service, (amount, unpriced) in totals_by_service(mine).items()
+            )
+        notes: list[str] = []
+        for provider in providers:
+            mine = [line for line in lines if line.cloud == provider.id]
+            notes.extend(
+                [
+                    f"{provider.label} usage estimate at {provider.price_basis}: not an invoice "
+                    "and not billed cost.",
+                    provider.exclusions,
+                    *provider.service_notes({line.service for line in mine}),
+                ]
+            )
+        notes.append("A line with no price is unavailable, not zero, and is left out of totals.")
+        if len(providers) > 1:
+            notes.append("Each cloud is its own figure; they are not added together.")
+        return {
+            **page_lines(lines, window.offset),
+            "clouds": [{"id": provider.id, "label": provider.label} for provider in providers],
+            "totals": totals,
+            "days_with_estimates": len({line.day for line in lines}),
+            "days_in_window": len(days_in(window)),
+            "notes": notes,
         }
 
     @app.post("/platform/cloud/{cloud}/estimates")

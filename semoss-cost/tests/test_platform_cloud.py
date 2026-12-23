@@ -217,3 +217,95 @@ def test_a_second_cloud_gets_routes_pools_and_a_forecast_without_any_other_chang
             )
         shared = client.post("/platform/allocations?scope=shared", json=day, headers=admin).json()
         assert shared["pool_total_usd"] == "12.000000"
+
+
+def two_clouds(tmp_path: Path, aws: AwsSettings) -> tuple[FakeAzure, TestClient]:
+    fake = FakeAzure()
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "ledger.db",
+        settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
+        transport=httpx.MockTransport(FakeSemoss()),
+        now=lambda: NOW,
+        aws=aws,
+        aws_session=aws_session(),
+        cloud_providers=[fake],
+    )
+    return fake, TestClient(app, base_url=ORIGIN)
+
+
+def test_one_page_can_sync_and_show_every_cloud_at_once(tmp_path: Path) -> None:
+    fake, client = two_clouds(tmp_path, enabled(tmp_path))
+    with client:
+        admin = login(client, "alice")
+        assert client.get("/platform/cloud").json() == [
+            {"id": "aws", "label": "AWS"},
+            {"id": "azure", "label": "Azure"},
+        ]
+        synced = client.post("/platform/cloud/sync", json={"window": WINDOW}, headers=admin)
+        assert synced.status_code == 200, synced.text
+        results = synced.json()["results"]
+        assert results["aws"]["lines"] == 1 and results["azure"]["lines"] == 2
+        assert fake.windows == [SyncWindow(start=date(2026, 12, 1), end=date(2026, 12, 2))]
+
+        body = client.post("/platform/cloud/estimates", json=WINDOW, headers=admin).json()
+        assert body["clouds"] == [{"id": "aws", "label": "AWS"}, {"id": "azure", "label": "Azure"}]
+        # one list, every line says which cloud it is from, and the clouds are never added
+        assert [(line["cloud"], line["service"]) for line in body["lines"]] == [
+            ("aws", "ec2"),
+            ("azure", "openai"),
+            ("azure", "vm"),
+        ]
+        assert [(row["label"], row["service"], row["known_usd"]) for row in body["totals"]] == [
+            ("AWS", "ec2", "6.000000"),
+            ("Azure", "openai", "3"),
+            ("Azure", "vm", "12"),
+        ]
+        assert "Each cloud is its own figure; they are not added together." in body["notes"]
+        assert any(note.startswith("AWS usage estimate at on-demand") for note in body["notes"])
+        assert any(
+            note.startswith("Azure usage estimate at pay-as-you-go") for note in body["notes"]
+        )
+        assert body["days_with_estimates"] == 1 and body["days_in_window"] == 1
+
+        # the shared cost the allocation sees is the sum of each cloud's own pools
+        for kind in ("model", "database"):
+            client.post(f"/platform/sync/{kind}", json={"window": WINDOW}, headers=admin)
+        shared = client.post(
+            "/platform/allocations?scope=shared", json=WINDOW, headers=admin
+        ).json()
+        assert (
+            shared["pool_total_usd"] == "18.000000"
+        )  # AWS ec2 6 + Azure vm 12; openai is excluded
+
+
+def test_one_cloud_failing_to_sync_does_not_hide_the_others(tmp_path: Path) -> None:
+    # AWS is on but has no price catalog, so its sync is refused; Azure still runs
+    fake, client = two_clouds(tmp_path, AwsSettings(enabled=True, regions=[REGION]))
+    with client:
+        admin = login(client, "alice")
+        synced = client.post("/platform/cloud/sync", json={"window": WINDOW}, headers=admin)
+        assert synced.status_code == 200
+        results = synced.json()["results"]
+        assert (
+            results["aws"]["status_code"] == 409
+            and "No AWS price catalog" in results["aws"]["error"]
+        )
+        assert results["azure"]["lines"] == 2
+        # the same refusal, asked for on its own, is still a 409
+        alone = client.post("/platform/cloud/aws/sync", json={"window": WINDOW}, headers=admin)
+        assert alone.status_code == 409
+        # and a window that is not allowed is refused before any cloud runs
+        open_day = {"start": "2026-12-03", "end": "2026-12-04"}
+        refused = client.post("/platform/cloud/sync", json={"window": open_day}, headers=admin)
+        assert refused.status_code == 422
+        assert len(fake.windows) == 1
+
+
+def test_the_combined_routes_say_so_when_no_cloud_is_enabled(tmp_path: Path) -> None:
+    with TestClient(app_with(tmp_path, aws=AwsSettings()), base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        for path, body in (("sync", {"window": WINDOW}), ("estimates", WINDOW)):
+            response = client.post(f"/platform/cloud/{path}", json=body, headers=admin)
+            assert response.status_code == 404
+            assert response.json()["detail"] == "No cloud estimates are enabled"
