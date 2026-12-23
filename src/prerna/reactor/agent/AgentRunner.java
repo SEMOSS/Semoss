@@ -42,7 +42,9 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.auth.User;
 import prerna.collaboration.CollaborationRunMode;
+import prerna.collaboration.CollaborationSkills;
 import prerna.collaboration.CollaborationUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
@@ -60,6 +62,7 @@ import prerna.reactor.agent.run.AgentRoomNamer;
 import prerna.reactor.agent.sandbox.EnforcementMode;
 import prerna.reactor.agent.sandbox.SandboxPolicy;
 import prerna.reactor.agent.sandbox.SandboxPolicyBuilder;
+import prerna.reactor.agent.skill.SkillProjects;
 import prerna.reactor.agent.skill.SkillStager;
 import prerna.reactor.agent.stream.AgentRunStreamService;
 import prerna.reactor.agent.stream.AgentStreamItems;
@@ -376,6 +379,12 @@ public final class AgentRunner {
 			// The agent's skills are copied into the working folder. A skill left out
 			// shows on the stream as a failed step; a failed staging is only logged
 			try {
+				if (CollaborationUtils.isAssistantRoom(room)) {
+					// a skill the owner turned off, deleted or undid is gone from their open chats too
+					User owner = insight.getUser();
+					SkillStager.unstageOthers(filePath, agentConfig.getSkills(),
+							id -> !SkillProjects.isSkillProject(id) || CollaborationSkills.isMine(owner, id));
+				}
 				reportSkillsNotLoaded(runId, SkillStager.stage(filePath, agentConfig.getSkills(), insight.getUser()));
 			} catch (Exception e) {
 				classLogger.warn("AgentRunner: skill staging failed for room='{}': {}", roomId, e.getMessage(), e);

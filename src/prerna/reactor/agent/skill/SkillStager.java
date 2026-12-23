@@ -44,7 +44,9 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
@@ -221,6 +223,39 @@ public final class SkillStager {
 
 	private enum StageOutcome {
 		STAGED, CACHED, FAILED
+	}
+
+	/**
+	 * Removes the managed copies of skills that are not among these refs and that {@code gone} says are no longer
+	 * wanted, such as one deleted since the last run.
+	 */
+	public static void unstageOthers(String workingDir, List<Map<String, String>> skillRefs, Predicate<String> gone) {
+		if (workingDir == null || workingDir.isBlank()) {
+			return;
+		}
+		Path skillsRoot = Paths.get(workingDir, CLAUDE_DIR, SKILLS_DIR);
+		if (!Files.isDirectory(skillsRoot) || Files.isSymbolicLink(skillsRoot)) {
+			return;
+		}
+		Set<String> attached = new HashSet<>();
+		if (skillRefs != null) {
+			skillRefs.stream().filter(Objects::nonNull).forEach(ref -> attached.add(ref.get("skill_id")));
+		}
+		Set<String> stale = new HashSet<>();
+		try (Stream<Path> children = Files.list(skillsRoot)) {
+			for (Path child : children.toList()) {
+				Path meta = child.resolve(SKILL_META_FILE);
+				if (Files.isRegularFile(meta) && !Files.isSymbolicLink(meta)) {
+					String skillId = new JSONObject(Files.readString(meta)).optString("skill_id", null);
+					if (skillId != null && !attached.contains(skillId) && gone.test(skillId)) {
+						stale.add(skillId);
+					}
+				}
+			}
+		} catch (IOException | RuntimeException e) {
+			logger.warn("SkillStager: could not check for detached skills at '{}': {}", skillsRoot, e.getMessage());
+		}
+		stale.forEach(skillId -> unstage(workingDir, skillId));
 	}
 
 	/** Remove only managed copies of a skill that is no longer attached. */

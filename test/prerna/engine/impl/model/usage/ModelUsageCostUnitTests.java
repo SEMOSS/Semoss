@@ -70,6 +70,17 @@ public class ModelUsageCostUnitTests {
 	}
 
 	@Test
+	void aModelPaidByThePersonsOwnAccountHasOnlyAPriceOfItsOwn() {
+		List<Object> pricing = List.of(entry("anthropic", "claude-sonnet-4-6", 3.0, 15.0));
+		assertNull(ModelUsageCost.priceEntry(pricing, "DESKTOP_CLI", "ANTHROPIC", "claude-sonnet-4-6"));
+
+		List<Object> priced = List.of(entry("anthropic", "claude-sonnet-4-6", 3.0, 15.0),
+				entry("desktop_cli", "claude-sonnet-4-6", 1.0, 2.0));
+		assertEquals(1.0, ModelUsageCost.priceEntry(priced, "DESKTOP_CLI", "ANTHROPIC", "claude-sonnet-4-6")
+				.get(ModelUsageCost.INPUT));
+	}
+
+	@Test
 	void aServingProviderEntryWithoutRatesFallsBackToTheMakers() {
 		Map<String, Object> noRates = new LinkedHashMap<>();
 		noRates.put(ModelUsageCost.SERVING_PROVIDER, "google-vertex");

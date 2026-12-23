@@ -148,7 +148,8 @@ public interface ICloudClient {
 	 * @param engineId              the engine
 	 * @param localAbsoluteFilePath the absolute path of the local folder to
 	 *                              download into
-	 * @param storageRelativePath   the folder's path in the engine's cloud folder
+	 * @param storageRelativePath   the folder's path in the engine's cloud folder,
+	 *                              or null for the engine's cloud folder itself
 	 * @throws IOException          if the transfer fails
 	 * @throws InterruptedException if the transfer is interrupted
 	 */
@@ -464,7 +465,8 @@ public interface ICloudClient {
 	 * @param projectId             the project
 	 * @param localAbsoluteFilePath the absolute path of the local folder to
 	 *                              download into
-	 * @param storageRelativePath   the folder's path in the project's cloud folder
+	 * @param storageRelativePath   the folder's path in the project's cloud folder,
+	 *                              or null for the project's cloud folder itself
 	 * @throws IOException          if the transfer fails
 	 * @throws InterruptedException if the transfer is interrupted
 	 */
@@ -523,22 +525,38 @@ public interface ICloudClient {
 	/**
 	 * Downloads a user's asset project folder and its smss file from cloud storage.
 	 * An asset project open on this node is closed for the download and opened
-	 * again after.
+	 * again after. The project's lock
+	 * ({@link prerna.util.ProjectSyncUtility#getProjectLock(String)}) is held for
+	 * the download, so on one node a pull, a push and a load of the same asset
+	 * project run one at a time.
+	 * <p>
+	 * The pull succeeds only when every file that storage lists for the project is
+	 * on this node. A project that storage holds nothing for has no files to
+	 * download, and its pull succeeds.
 	 *
 	 * @param projectId            the id of the user's asset project
 	 * @param projectAlreadyLoaded true if the asset project is open on this node
-	 * @throws IOException          if the transfer fails
+	 * @throws IOException          if storage cannot be read, or a stored file
+	 *                              could not be downloaded
 	 * @throws InterruptedException if the transfer is interrupted
 	 */
 	void pullUserAsset(String projectId, boolean projectAlreadyLoaded) throws IOException, InterruptedException;
 
 	/**
 	 * Uploads a user's asset project folder and its smss file to cloud storage. The
-	 * project is closed for the upload and opened again after.
+	 * project is closed for the upload and opened again after. The project's lock
+	 * ({@link prerna.util.ProjectSyncUtility#getProjectLock(String)}) is held for
+	 * the upload, as it is for {@link #pullUserAsset(String, boolean)}.
+	 * <p>
+	 * The upload deletes the stored files that this node does not have, so a
+	 * project whose last pull to this node failed is not uploaded until one
+	 * succeeds.
 	 *
 	 * @param projectId the id of the user's asset project
-	 * @throws IOException          if the transfer fails
-	 * @throws InterruptedException if the transfer is interrupted
+	 * @throws UserAssetPushBlockedException if the project's last pull to this node
+	 *                                       failed
+	 * @throws IOException                   if the transfer fails
+	 * @throws InterruptedException          if the transfer is interrupted
 	 */
 	void pushUserAsset(String projectId) throws IOException, InterruptedException;
 

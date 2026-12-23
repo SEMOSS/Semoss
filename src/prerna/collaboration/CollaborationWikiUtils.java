@@ -40,6 +40,8 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -51,6 +53,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.function.ToLongFunction;
 import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
@@ -83,7 +86,8 @@ public final class CollaborationWikiUtils {
 	private static final Set<String> SYSTEM_FILES = Set.of("index.md", "log.md", "schema.md");
 	private static final Pattern ARCHIVE_LOG = Pattern.compile("^log-\\d{4}\\.md$");
 	private static final Pattern INLINE_AT = Pattern.compile("\\bat\\s*:\\s*([^,}\\r\\n]+)");
-	private static final int MAX_PROMPT_INDEX_LINES = 50;
+	// "- [Title](/concepts/page.md) - summary"
+	private static final Pattern INDEX_ENTRY = Pattern.compile("^\\s*[-*] .*?\\]\\(/?([^)]+\\.md)\\)");
 	private static final int MAX_PROMPT_INDEX_CHARS = 2_500;
 	// a burst of wiki writes becomes one push this long after the first
 	private static final long PUSH_DELAY_SECONDS = 10;
@@ -97,7 +101,6 @@ public final class CollaborationWikiUtils {
 	private static final Map<String, Long> PUSHED = new ConcurrentHashMap<>();
 	private static final int MAX_RECENT_LOG_LINES = 25;
 	private static final int MAX_SUMMARY_CHARS = 180;
-	public static final int DEFAULT_MAX_ACTIVE_PAGES = 40;
 	private static final String GENERATOR = "semoss-agent/llm-wiki";
 
 	private CollaborationWikiUtils() {
@@ -241,15 +244,16 @@ public final class CollaborationWikiUtils {
 
 	/** Prompt section injected for interactive Collaboration chats (index + tool/skill hint). */
 	public static String promptBlock(User user) {
-		return promptBlock(user, false);
+		return promptBlock(user, false, null);
 	}
 
 	/**
 	 * Prompt section for the owner's knowledge wiki. When {@code indexOnly} is true
 	 * (for tool-less routines), emits only the compact index when present and omits
-	 * skill/tool update instructions. Never throws.
+	 * skill/tool update instructions. {@code request} is what the chat is about, for choosing which notes to list when
+	 * they do not all fit. Never throws.
 	 */
-	public static String promptBlock(User user, boolean indexOnly) {
+	public static String promptBlock(User user, boolean indexOnly, String request) {
 		try {
 			Path dir = wikiDir(user);
 			if (dir == null) {
@@ -265,7 +269,7 @@ public final class CollaborationWikiUtils {
 						+ "collaboration/references/wiki/llm-wiki.md and initialize it with wiki.init(...).";
 			}
 			String raw = Files.readString(index, StandardCharsets.UTF_8);
-			String capped = capIndex(raw);
+			String capped = capIndex(raw, request, path -> dir.resolve(path).toFile().lastModified());
 			if (indexOnly) {
 				return "## Owner's knowledge wiki index\n" + capped;
 			}
@@ -357,9 +361,9 @@ public final class CollaborationWikiUtils {
 				throw new IllegalArgumentException("Source captures under references/sources/ are immutable: " + rel);
 			}
 			if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS) && isActiveCompiled(rel)) {
-				int activeCount = countActivePagesLocked(root);
 				int cap = maxActivePages();
-				if (activeCount >= cap) {
+				int activeCount = cap > 0 ? countActivePagesLocked(root) : 0;
+				if (cap > 0 && activeCount >= cap) {
 					throw new IllegalArgumentException("Active notes cap reached (" + activeCount + "/" + cap
 							+ "); update an existing note or archive an inactive one first.");
 				}
@@ -413,6 +417,9 @@ public final class CollaborationWikiUtils {
 					}
 				}
 				boolean deleted = Files.deleteIfExists(target);
+				if (deleted) {
+					removeIndexEntryLocked(root, rel);
+				}
 				if (deleted && logEntry != null && !logEntry.isBlank()) {
 					prependLogLocked(root, logEntry);
 				}
@@ -580,6 +587,7 @@ public final class CollaborationWikiUtils {
 		}
 	}
 
+	/** The administrator's limit on compiled pages (COLLAB_WIKI_MAX_PAGES); 0 when there is none, as by default. */
 	public static int maxActivePages() {
 		String raw = Utility.getDIHelperProperty(Constants.COLLAB_WIKI_MAX_PAGES);
 		if (raw != null && !raw.isBlank()) {
@@ -588,7 +596,7 @@ public final class CollaborationWikiUtils {
 			} catch (NumberFormatException ignored) {
 			}
 		}
-		return DEFAULT_MAX_ACTIVE_PAGES;
+		return 0;
 	}
 
 	private static boolean isArchived(String rel) {
@@ -805,6 +813,55 @@ public final class CollaborationWikiUtils {
 		}
 	}
 
+	/** The owner's compiled pages, described as {@link #listBundle} does; without system files, sources and archives. */
+	static List<Map<String, Object>> notes(User user) {
+		@SuppressWarnings("unchecked")
+		List<Map<String, Object>> pages = (List<Map<String, Object>>) listBundle(user).get("pages");
+		return pages.stream().filter(page -> isActiveCompiled(String.valueOf(page.get("path")))).toList();
+	}
+
+	/**
+	 * Starts a note about one subject with its first fact, sets the owner's notes up first when they have none, and
+	 * returns its path. An existing page of that name gets the fact instead.
+	 */
+	static String createNote(User user, String title, String heading, String fact) {
+		synchronized (wikiLock(user)) {
+			if (!exists(user)) {
+				setupNotes(user, "initialize");
+			}
+			String clean = cleanSingleLine(title);
+			String slug = clean.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", "-").replaceAll("^-|-$", "");
+			String path = "concepts/" + (slug.isEmpty() ? "note" : slug) + ".md";
+			Path target = resolveSafe(requireWikiDir(user), path);
+			if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+				patchSection(user, path, heading, "- " + fact, "append", "**Update**: `" + path + "` learned from a chat");
+			} else {
+				String summary = "What the owner has said about " + clean + ".";
+				writePage(user, path, """
+						---
+						type: note
+						title: %s
+						description: %s
+						tags: []
+						sources: []
+						generated: { by: %s, at: %s }
+						---
+
+						# %s
+
+						## %s
+
+						- %s
+						""".formatted(clean, summary, GENERATOR,
+						Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS), clean, heading, fact),
+						"**Create**: `" + path + "` learned from a chat", true);
+				ensureIndexEntry(user, path, clean, clip(fact, MAX_SUMMARY_CHARS));
+			}
+			snapshot(user, "wiki: learned about " + clean);
+			return path;
+		}
+	}
+
 	/** Prepends a bullet entry under today's UTC {@code ## YYYY-MM-DD} heading in {@code log.md}. */
 	public static void prependLog(User user, String entry) {
 		if (entry == null || entry.isBlank()) {
@@ -884,7 +941,7 @@ public final class CollaborationWikiUtils {
 					"## Custom Templates", "",
 					"Add user-defined templates here (or via `wiki.define_template(...)`) as `- `<type>` (`<folder>/`, max <N> lines): Heading 1, Heading 2, ...`.",
 					"", "## Governance",
-					"", "- Active page cap: " + maxActivePages() + " compiled pages.",
+					"",
 					"- Always prefer `wiki.create_from_template(...)` for new pages and `wiki.patch_section(...)` for updates "
 							+ "instead of rewriting whole files.",
 					"- Omit empty sections rather than writing placeholder filler.",
@@ -1137,34 +1194,54 @@ public final class CollaborationWikiUtils {
 		return false;
 	}
 
-	private static String capIndex(String raw) {
+	/**
+	 * The index as the prompt shows it. One that does not fit keeps its headings and the entries that match the
+	 * request best, then the ones changed last, in the index's own order, and says how many more there are.
+	 */
+	static String capIndex(String raw, String request, ToLongFunction<String> changedAt) {
 		String normalized = raw == null ? "" : raw.replace("\r\n", "\n").trim();
-		if (normalized.isEmpty()) {
-			return "";
+		if (normalized.length() <= MAX_PROMPT_INDEX_CHARS) {
+			return normalized;
 		}
 		String[] lines = normalized.split("\n");
-		StringBuilder sb = new StringBuilder();
-		boolean truncated = false;
+		int used = 0;
+		List<Integer> entries = new ArrayList<>();
+		Set<Integer> shown = new HashSet<>();
 		for (int i = 0; i < lines.length; i++) {
-			if (i >= MAX_PROMPT_INDEX_LINES) {
-				truncated = true;
-				break;
+			if (INDEX_ENTRY.matcher(lines[i]).find()) {
+				entries.add(i);
+			} else if (used + lines[i].length() < MAX_PROMPT_INDEX_CHARS / 2) {
+				shown.add(i);
+				used += lines[i].length() + 1;
 			}
-			String line = lines[i];
-			int addLen = (sb.length() > 0 ? 1 : 0) + line.length();
-			if (sb.length() + addLen > MAX_PROMPT_INDEX_CHARS) {
-				truncated = true;
-				break;
-			}
-			if (sb.length() > 0) {
-				sb.append('\n');
-			}
-			sb.append(line);
 		}
-		if (truncated) {
-			sb.append("\n... (truncated; read full index.md via wiki.orient())");
+		Set<String> wanted = BrainMemoryUtils.terms(request);
+		Map<Integer, Double> scores = new HashMap<>();
+		Map<Integer, Long> changed = new HashMap<>();
+		for (int i : entries) {
+			scores.put(i, BrainMemoryUtils.score(wanted, lines[i], List.of()));
+			Matcher link = INDEX_ENTRY.matcher(lines[i]);
+			changed.put(i, link.find() ? changedAt.applyAsLong(link.group(1)) : 0L);
 		}
-		return sb.toString();
+		entries.sort(Comparator.<Integer, Double>comparing(scores::get).reversed()
+				.thenComparing(changed::get, Comparator.reverseOrder()));
+		int hidden = 0;
+		for (int i : entries) {
+			if (used + lines[i].length() + 1 <= MAX_PROMPT_INDEX_CHARS) {
+				shown.add(i);
+				used += lines[i].length() + 1;
+			} else {
+				hidden++;
+			}
+		}
+		StringBuilder out = new StringBuilder();
+		for (int i = 0; i < lines.length; i++) {
+			if (shown.contains(i)) {
+				out.append(lines[i]).append('\n');
+			}
+		}
+		return out + "(" + hidden + (hidden == 1 ? " more note is" : " more notes are")
+				+ " not shown here. When these do not cover the subject, search all of them with wiki.search(\"<word>\").)";
 	}
 
 	private static Map<String, Object> describePage(String rel, String content, Path file) {

@@ -247,7 +247,7 @@ class AdminExportEnterpriseUsageReactorUnitTests {
 			audit.when(SemossLogUtils::getEngineLevelLogger).thenReturn(classLogger);
 			String brand = "Acm\u00e9 <Research> & \"Partners\"";
 			theme.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP",
-					"{\"brand\":{\"name\":\"Acm\u00e9 <Research> & \\\"Partners\\\"\"},\"name\":\"Legacy Name\"}"));
+					"{\"version\":3,\"client\":{\"brand\":{\"name\":\"Acm\u00e9 <Research> & \\\"Partners\\\"\"}}}"));
 			String author = "Zo\u00eb Dvo\u0159\u00e1k \u2013 \u0394\u03ad\u03bb\u03c4\u03b1";
 			when(user.getPrimaryLoginToken().getName()).thenReturn(author);
 			reactor.keyValue.putAll(Map.of("view", "overview", "format", "pdf", "comparisonStartDate", "2023-03-01",
@@ -345,13 +345,16 @@ class AdminExportEnterpriseUsageReactorUnitTests {
 
 	private static Stream<Arguments> brandingThemes() {
 		return Stream.of(
-				Arguments.of(Map.of("THEME_MAP", "{\"brand\":{\"name\":\"  Acme Analytics  \"},\"name\":\"Legacy\"}"),
+				Arguments.of(Map.of("THEME_MAP", "{\"version\":3,\"client\":{\"brand\":{\"name\":\"  Acme Analytics  \"}}}"),
 						"Acme Analytics"),
-				Arguments.of(Map.of("ADMIN_THEME__THEME_MAP", "{\"brand\":{\"name\":\"Acm\u00e9\"}}"), "Acm\u00e9"),
-				Arguments.of(Map.of("THEME_MAP", "{\"name\":\"Legacy Analytics\"}"), "Legacy Analytics"),
-				Arguments.of(Map.of("THEME_MAP", "{\"brand\":{\"name\":\" \"},\"name\":\"Legacy Analytics\"}"),
-						"Legacy Analytics"),
-				Arguments.of(Map.of("THEME_MAP", "{\"brand\":{\"name\":123},\"name\":false}"), "SEMOSS"),
+				Arguments.of(Map.of("ADMIN_THEME__THEME_MAP", "{\"version\":3,\"client\":{\"brand\":{\"name\":\"Acm\u00e9\"}}}"),
+						"Acm\u00e9"),
+				// the version 1 places are no longer read
+				Arguments.of(Map.of("THEME_MAP", "{\"name\":\"Legacy Analytics\"}"), "SEMOSS"),
+				Arguments.of(Map.of("THEME_MAP", "{\"brand\":{\"name\":\"Legacy Analytics\"}}"), "SEMOSS"),
+				Arguments.of(Map.of("THEME_MAP", "{\"version\":3,\"client\":{\"brand\":{\"name\":\" \"}}}"), "SEMOSS"),
+				Arguments.of(Map.of("THEME_MAP", "{\"version\":3,\"client\":{\"brand\":{\"name\":123}}}"), "SEMOSS"),
+				Arguments.of(Map.of("THEME_MAP", "{\"version\":3,\"client\":[]}"), "SEMOSS"),
 				Arguments.of(Map.of("THEME_MAP", "invalid json"), "SEMOSS"),
 				Arguments.of(Map.of("THEME_MAP", "null"), "SEMOSS"), Arguments.of(Map.of(), "SEMOSS"));
 	}

@@ -61,12 +61,13 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 	private static final Logger classLogger = LogManager.getLogger(GetFrameFilterRange.class);
 
 	/**
-	 * Get the absolute min/max for the column and the relative min/max based on
-	 * the filters
+	 * Get the absolute min/max for the column and the relative min/max based on the
+	 * filters
 	 */
 
 	public GetFrameFilterRange() {
-		this.keysToGet = new String[] { ReactorKeysEnum.COLUMN.getKey(), ReactorKeysEnum.PANEL.getKey(), DYNAMIC_KEY , OPTIONS_CACHE_KEY};
+		this.keysToGet = new String[] { ReactorKeysEnum.COLUMN.getKey(), ReactorKeysEnum.PANEL.getKey(), DYNAMIC_KEY,
+				OPTIONS_CACHE_KEY };
 	}
 
 	@Override
@@ -85,7 +86,7 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 			String panelId = panelGrs.get(0) + "";
 			panel = this.insight.getInsightPanel(panelId);
 		}
-		
+
 		boolean dynamic = false;
 		GenRowStruct dynamicGrs = this.store.getGenRowStruct(keysToGet[2]);
 		if (dynamicGrs != null && !dynamicGrs.isEmpty()) {
@@ -97,21 +98,22 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 		if (optionsCacheGrs != null && !optionsCacheGrs.isEmpty()) {
 			optionsCache = Boolean.parseBoolean(optionsCacheGrs.get(0) + "");
 		}
-		
-		if(dynamic && optionsCache) {
+
+		if (dynamic && optionsCache) {
 			throw new IllegalArgumentException("Cannot have dynamic filters with cached options");
 		}
-		
+
 		return getFilterModel(dataframe, tableCol, dynamic, optionsCache, panel);
 	}
 
-	public NounMetadata getFilterModel(ITableDataFrame dataframe, String tableCol, boolean dynamic, boolean optionsCache, InsightPanel panel) {
+	public NounMetadata getFilterModel(ITableDataFrame dataframe, String tableCol, boolean dynamic,
+			boolean optionsCache, InsightPanel panel) {
 		DataFrameTypeEnum frameType = dataframe.getFrameType();
 		ITableDataFrame queryFrame = dataframe;
-		if(optionsCache) {
+		if (optionsCache) {
 			String uKey = dataframe.getName() + tableCol;
-			ITableDataFrame cache = this.insight.getCachedFitlerModelFrame(uKey);
-			if(cache == null) {
+			ITableDataFrame cache = this.insight.getCachedFilterModelFrame(uKey);
+			if (cache == null) {
 				SelectQueryStruct qs = new SelectQueryStruct();
 				qs.addSelector(new QueryColumnSelector(tableCol));
 				qs.setFrame(dataframe);
@@ -121,13 +123,14 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 				} catch (Exception e) {
 					classLogger.error(Constants.STACKTRACE, e);
 					throw new SemossPixelException(
-							new NounMetadata("Error occurred executing query before loading into frame", 
+							new NounMetadata("Error occurred executing query before loading into frame",
 									PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 				}
 				try {
 					cache = FrameFactory.getFrame(this.insight, frameType.getTypeAsString(), uKey);
 				} catch (Exception e) {
-					throw new IllegalArgumentException("Error occurred trying to create the cached options frame of type " + frameType, e);
+					throw new IllegalArgumentException(
+							"Error occurred trying to create the cached options frame of type " + frameType, e);
 				}
 				// insert the data for the new frame
 				IImporter importer = ImportFactory.getImporter(cache, qs, it);
@@ -138,12 +141,12 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 					throw new SemossPixelException(e.getMessage());
 				}
 				// now store this
-				insight.addCachedFitlerModelFrame(uKey, cache);
+				insight.addCachedFilterModelFrame(uKey, cache);
 			}
 			// set the new dataframe reference to the cache
 			queryFrame = cache;
 		}
-		
+
 		// store results in this map
 		Map<String, Object> retMap = new HashMap<String, Object>();
 		// first just return the info that was passed in
@@ -158,7 +161,7 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 			baseFilters.merge(panel.getPanelFilters().copy());
 			baseFiltersExcludeCol.merge(panel.getPanelFilters().copy());
 		}
-		if(optionsCache) {
+		if (optionsCache) {
 			baseFilters = baseFilters.extractColumnFilters(tableCol);
 			baseFiltersExcludeCol = new GenRowFilters();
 		} else {
@@ -178,10 +181,10 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 			QueryColumnSelector innerSelector = new QueryColumnSelector(tableCol);
 
 			SelectQueryStruct mathQS = new SelectQueryStruct();
-			if(dynamic) {
+			if (dynamic) {
 				mathQS.setImplicitFilters(baseFiltersExcludeCol);
 			}
-			
+
 			QueryFunctionSelector mathSelector = new QueryFunctionSelector();
 			mathSelector.addInnerSelector(innerSelector);
 			mathSelector.setFunction(QueryFunctionHelper.MIN);
@@ -195,7 +198,7 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 			} catch (Exception e) {
 				classLogger.error(Constants.STACKTRACE, e);
 			} finally {
-				if(it != null) {
+				if (it != null) {
 					try {
 						it.close();
 					} catch (IOException e) {
@@ -211,7 +214,7 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 			} catch (Exception e) {
 				classLogger.error(Constants.STACKTRACE, e);
 			} finally {
-				if(it != null) {
+				if (it != null) {
 					try {
 						it.close();
 					} catch (IOException e) {
@@ -229,7 +232,7 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 			} catch (Exception e) {
 				classLogger.error(Constants.STACKTRACE, e);
 			} finally {
-				if(it != null) {
+				if (it != null) {
 					try {
 						it.close();
 					} catch (IOException e) {
@@ -245,7 +248,7 @@ public class GetFrameFilterRange extends AbstractFilterReactor {
 			} catch (Exception e) {
 				classLogger.error(Constants.STACKTRACE, e);
 			} finally {
-				if(it != null) {
+				if (it != null) {
 					try {
 						it.close();
 					} catch (IOException e) {

@@ -360,7 +360,7 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		List<IQueryFilter> filters = null;
 		List<IQueryFilter> metaFilters = null;
 		StringBuilder filterBuilder = new StringBuilder();
-		MilvusVectorQueryFitlerTranslationHelper dbfilter = new MilvusVectorQueryFitlerTranslationHelper();
+		MilvusVectorQueryFilterTranslationHelper dbfilter = new MilvusVectorQueryFilterTranslationHelper();
 
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.FILTERS_KEY)) {
 			filters = (List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.FILTERS_KEY);
