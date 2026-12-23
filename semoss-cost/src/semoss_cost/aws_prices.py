@@ -49,6 +49,7 @@ PriceService = Literal[
     "redshift_node",
     "aurora_acu",
     "aurora_storage",
+    "athena_tb",
 ]
 PriceUnit = Literal[
     "hour",
@@ -61,6 +62,7 @@ PriceUnit = Literal[
     "month",
     "ecpu",
     "acu_hour",
+    "tb",
 ]
 OFFER_CODES = {
     "AmazonEC2": ("ec2", "ebs", "nat_hour", "nat_gb"),
@@ -73,6 +75,7 @@ OFFER_CODES = {
     "AmazonES": ("os_instance", "os_volume"),
     "AmazonElastiCache": ("cache_node", "cache_ecpu", "cache_gb_hour"),
     "AmazonRedshift": ("redshift_node",),
+    "AmazonAthena": ("athena_tb",),
     "AmazonS3": ("s3_standard",),
     "AmazonECS": ("fargate_vcpu", "fargate_gb"),
     "AmazonBedrock": ("bedrock_input", "bedrock_output"),
@@ -320,6 +323,7 @@ _EFS = re.compile(
 _SECRETS = re.compile(rf"^{_REGION_PREFIX}AWSSecretsManager-Secrets$")
 _CWL_INGEST = re.compile(rf"^{_REGION_PREFIX}DataProcessing-Bytes$")
 _CWL_STORAGE = re.compile(rf"^{_REGION_PREFIX}TimedStorage-ByteHrs$")
+_ATHENA_SCAN = re.compile(rf"^{_REGION_PREFIX}DataScannedInTB$")
 _OS_INSTANCE = re.compile(rf"^{_REGION_PREFIX}ESInstance:.+$")
 _OS_VOLUME = re.compile(rf"^{_REGION_PREFIX}ES:(?P<what>GP2|GP3|PIOPS|Magnetic)-Storage$")
 _CACHE_NODE = re.compile(rf"^{_REGION_PREFIX}NodeUsage:cache\..+$")
@@ -457,6 +461,10 @@ def _classify(
                 "region": region,
                 "unit": "gb_hour" if data else "ecpu",
             }
+    elif offer == "AmazonAthena":
+        # exact match: the capacity-reservation and Spark usage types are different products
+        if family == "Athena Queries" and _ATHENA_SCAN.match(usage):
+            return {"service": "athena_tb", "key": "standard", "region": region, "unit": "tb"}
     elif offer == "AmazonRedshift":
         if family == "Compute Instance" and _REDSHIFT_NODE.match(usage):
             kind = _text(attributes, "instanceType")
@@ -582,6 +590,7 @@ _UNITS = {
     "month": {"Secrets", "Keys"},
     "ecpu": {"ElastiCacheProcessingUnit"},
     "acu_hour": {"ACU-Hr"},
+    "tb": {"Terabytes", "TB"},
 }
 
 
@@ -726,6 +735,7 @@ _API_FILTERS: dict[str, list[list[tuple[str, str]]]] = {
         [("productFamily", "ElastiCache Serverless")],
     ],
     "AmazonRedshift": [[("productFamily", "Compute Instance")]],
+    "AmazonAthena": [[("productFamily", "Athena Queries")]],
     "AmazonEC2": [
         [
             ("productFamily", "Compute Instance"),

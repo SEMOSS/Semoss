@@ -664,9 +664,11 @@ def test_a_sync_that_runs_out_of_time_stops_starting_services_and_says_what_it_l
             "OpenSearch",
             "ElastiCache",
             "Redshift",
+            "Athena",
         )
     ]
     assert result.kept_services == [
+        "athena",
         "bedrock",
         "efs",
         "elasticache",
