@@ -3,6 +3,7 @@ from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import TypeVar
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -11,7 +12,7 @@ from semoss_cost.aws_prices import PriceCatalog
 from semoss_cost.aws_usage import AwsCollection, AwsDayLine
 from semoss_cost.bigquery_usage import BigQueryCollection, BigQueryDayLine
 from semoss_cost.budgets import BudgetAlert
-from semoss_cost.cloud import cap_notes
+from semoss_cost.cloud import CloudCollection, CloudDayLine, CloudId, cap_notes
 from semoss_cost.costing import (
     ControlSettings,
     CostedEvent,
@@ -32,6 +33,8 @@ from semoss_cost.ledger import ImportConflict, Ledger, MissingEntity
 from semoss_cost.provider_usage import Provider, ProviderCollection, ProviderLine
 from semoss_cost.semoss_usage import SyncWindow
 from semoss_cost.snowflake_usage import SnowflakeCollection, SnowflakeDayLine
+
+Line = TypeVar("Line", bound=CloudDayLine)
 
 
 class OperationsLedger(Ledger):
@@ -79,18 +82,18 @@ class OperationsLedger(Ledger):
                     name TEXT NOT NULL, updated_at TEXT NOT NULL,
                     PRIMARY KEY (source_id, dimension, entity_id)
                 );
-                CREATE TABLE IF NOT EXISTS aws_price_catalog (
-                    id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                CREATE TABLE IF NOT EXISTS cloud_price_catalog (
+                    cloud TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS aws_lines (
-                    day TEXT NOT NULL, service TEXT NOT NULL, component TEXT NOT NULL,
-                    resource_id TEXT NOT NULL, region TEXT NOT NULL, payload TEXT NOT NULL,
-                    PRIMARY KEY (day, service, component, resource_id, region)
+                CREATE TABLE IF NOT EXISTS cloud_lines (
+                    cloud TEXT NOT NULL, day TEXT NOT NULL, service TEXT NOT NULL,
+                    component TEXT NOT NULL, resource_id TEXT NOT NULL, region TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (cloud, day, service, component, resource_id, region)
                 );
-                CREATE TABLE IF NOT EXISTS aws_syncs (
-                    id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
-                    result TEXT NOT NULL
+                CREATE TABLE IF NOT EXISTS cloud_syncs (
+                    id TEXT PRIMARY KEY, cloud TEXT NOT NULL, completed_at TEXT NOT NULL,
+                    window TEXT NOT NULL, result TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS databricks_lines (
                     day TEXT NOT NULL, workspace_id TEXT NOT NULL, sku_name TEXT NOT NULL,
@@ -148,6 +151,7 @@ class OperationsLedger(Ledger):
                 );
             """)
         self._localize_days()
+        self._adopt_cloud_tables()
 
     def controls(self, version: int | None = None) -> StoredControls:
         with self._db() as db:
@@ -220,39 +224,82 @@ class OperationsLedger(Ledger):
                 found.update({str(row["entity_id"]): str(row["name"]) for row in rows})
         return found
 
-    def save_aws_catalog(self, catalog: PriceCatalog) -> None:
+    def _adopt_cloud_tables(self) -> None:
+        """One time: AWS estimates were kept in their own tables; they now share the cloud tables.
+
+        Copies each stored AWS row into the matching cloud table, once (a marker). The old
+        tables are left as they are, so a ledger can still be opened by the earlier version."""
+        copies = (
+            (
+                "aws_price_catalog",
+                "INSERT OR IGNORE INTO cloud_price_catalog(cloud, payload, updated_at) "
+                "SELECT 'aws', payload, updated_at FROM aws_price_catalog",
+            ),
+            (
+                "aws_lines",
+                "INSERT OR IGNORE INTO cloud_lines SELECT 'aws', day, service, component, "
+                "resource_id, region, payload FROM aws_lines",
+            ),
+            (
+                "aws_syncs",
+                "INSERT OR IGNORE INTO cloud_syncs SELECT id, 'aws', completed_at, window, "
+                "result FROM aws_syncs",
+            ),
+        )
+        with self._db() as db:
+            for table, statement in copies:
+                marker = f"cloud_tables:{table}"
+                if (
+                    db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                    ).fetchone()
+                    is None
+                    or db.execute("SELECT 1 FROM ledger_meta WHERE key=?", (marker,)).fetchone()
+                ):
+                    continue
+                db.execute(statement)
+                db.execute("INSERT INTO ledger_meta VALUES (?, 'copied')", (marker,))
+
+    def save_cloud_catalog_json(self, cloud: CloudId, payload: str) -> None:
         with self._db() as db:
             db.execute(
-                "INSERT INTO aws_price_catalog(id, payload, updated_at) VALUES (1, ?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, "
+                "INSERT INTO cloud_price_catalog(cloud, payload, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(cloud) DO UPDATE SET payload=excluded.payload, "
                 "updated_at=excluded.updated_at",
-                (catalog.model_dump_json(), datetime.now(UTC).isoformat()),
+                (cloud, payload, datetime.now(UTC).isoformat()),
             )
 
-    def aws_catalog(self) -> PriceCatalog | None:
+    def cloud_catalog_json(self, cloud: CloudId) -> str | None:
         with self._db() as db:
-            row = db.execute("SELECT payload FROM aws_price_catalog WHERE id=1").fetchone()
-        return PriceCatalog.model_validate_json(row["payload"]) if row else None
+            row = db.execute(
+                "SELECT payload FROM cloud_price_catalog WHERE cloud=?", (cloud,)
+            ).fetchone()
+        return str(row["payload"]) if row else None
 
-    def save_aws_lines(self, window: SyncWindow, collection: AwsCollection) -> str:
+    def save_cloud_lines(
+        self, cloud: CloudId, window: SyncWindow, collection: CloudCollection
+    ) -> str:
         """Replace the stored lines for the window's days with a fresh estimate."""
-        sync_id = stable_id(window.model_dump_json(), datetime.now(UTC).isoformat(), uuid4().hex)
+        sync_id = stable_id(
+            cloud, window.model_dump_json(), datetime.now(UTC).isoformat(), uuid4().hex
+        )
         with self._db() as db:
             # a service the sync ran out of time for keeps its earlier lines
             kept = collection.kept_services
             db.execute(
-                "DELETE FROM aws_lines WHERE day >= ? AND day < ?"
+                "DELETE FROM cloud_lines WHERE cloud = ? AND day >= ? AND day < ?"
                 + (f" AND service NOT IN ({','.join('?' * len(kept))})" if kept else ""),
-                (window.start.isoformat(), window.end.isoformat(), *kept),
+                (cloud, window.start.isoformat(), window.end.isoformat(), *kept),
             )
             db.executemany(
-                "INSERT OR REPLACE INTO aws_lines VALUES (?,?,?,?,?,?)",
-                [(*line.key, line.model_dump_json()) for line in collection.lines],
+                "INSERT OR REPLACE INTO cloud_lines VALUES (?,?,?,?,?,?,?)",
+                [(cloud, *line.key, line.model_dump_json()) for line in collection.lines],
             )
             db.execute(
-                "INSERT INTO aws_syncs VALUES (?,?,?,?)",
+                "INSERT INTO cloud_syncs VALUES (?,?,?,?,?)",
                 (
                     sync_id,
+                    cloud,
                     datetime.now(UTC).isoformat(),
                     window.model_dump_json(),
                     json.dumps(
@@ -266,14 +313,47 @@ class OperationsLedger(Ledger):
             )
         return sync_id
 
-    def aws_lines(self, window: SyncWindow) -> list[AwsDayLine]:
+    def cloud_lines(self, cloud: CloudId, window: SyncWindow, line_type: type[Line]) -> list[Line]:
         with self._db() as db:
             rows = db.execute(
-                "SELECT payload FROM aws_lines WHERE day >= ? AND day < ? "
+                "SELECT payload FROM cloud_lines WHERE cloud = ? AND day >= ? AND day < ? "
                 "ORDER BY day, service, component, resource_id",
-                (window.start.isoformat(), window.end.isoformat()),
+                (cloud, window.start.isoformat(), window.end.isoformat()),
             ).fetchall()
-        return [AwsDayLine.model_validate_json(row["payload"]) for row in rows]
+        return [line_type.model_validate_json(row["payload"]) for row in rows]
+
+    def cloud_status(self, cloud: CloudId) -> dict[str, object]:
+        with self._db() as db:
+            last = db.execute(
+                "SELECT completed_at, window, result FROM cloud_syncs WHERE cloud = ? "
+                "ORDER BY rowid DESC LIMIT 1",
+                (cloud,),
+            ).fetchone()
+            span = db.execute(
+                "SELECT MIN(day) AS first, MAX(day) AS last FROM cloud_lines WHERE cloud = ?",
+                (cloud,),
+            ).fetchone()
+        return {
+            "last_sync_at": last["completed_at"] if last else None,
+            "last_window": json.loads(last["window"]) if last else None,
+            "last_result": json.loads(last["result"]) if last else None,
+            "days_covered": [span["first"], span["last"]] if span and span["first"] else None,
+        }
+
+    # Typed conveniences for the AWS-only features (Bedrock, Athena) that read AWS rows.
+
+    def save_aws_catalog(self, catalog: PriceCatalog) -> None:
+        self.save_cloud_catalog_json("aws", catalog.model_dump_json())
+
+    def aws_catalog(self) -> PriceCatalog | None:
+        payload = self.cloud_catalog_json("aws")
+        return PriceCatalog.model_validate_json(payload) if payload else None
+
+    def save_aws_lines(self, window: SyncWindow, collection: AwsCollection) -> str:
+        return self.save_cloud_lines("aws", window, collection)
+
+    def aws_lines(self, window: SyncWindow) -> list[AwsDayLine]:
+        return self.cloud_lines("aws", window, AwsDayLine)
 
     def save_databricks_lines(self, window: SyncWindow, collection: DatabricksCollection) -> str:
         """Replace the stored lines for the window's days with a fresh read."""
@@ -543,19 +623,9 @@ class OperationsLedger(Ledger):
         }
 
     def aws_status(self) -> dict[str, object]:
-        with self._db() as db:
-            last = db.execute(
-                "SELECT completed_at, window, result FROM aws_syncs ORDER BY rowid DESC LIMIT 1"
-            ).fetchone()
-            span = db.execute(
-                "SELECT MIN(day) AS first, MAX(day) AS last FROM aws_lines"
-            ).fetchone()
         catalog = self.aws_catalog()
         return {
-            "last_sync_at": last["completed_at"] if last else None,
-            "last_window": json.loads(last["window"]) if last else None,
-            "last_result": json.loads(last["result"]) if last else None,
-            "days_covered": [span["first"], span["last"]] if span and span["first"] else None,
+            **self.cloud_status("aws"),
             "prices": None
             if catalog is None
             else {
