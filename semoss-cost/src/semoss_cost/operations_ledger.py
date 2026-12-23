@@ -852,7 +852,7 @@ class OperationsLedger(Ledger):
                 cursor = (last["usage_date"], last["kind"], last["event_id"])
             result = RepriceResult(
                 applied=apply,
-                run_id=run_id if apply else None,
+                run_id=run_id if apply and counts["changed"] else None,
                 controls_version=controls.version,
                 window=window,
                 kind=kind,
@@ -873,7 +873,7 @@ class OperationsLedger(Ledger):
                 ],
                 notes=[],
             )
-            if apply:
+            if apply and counts["changed"]:
                 db.execute(
                     "INSERT INTO reprice_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (

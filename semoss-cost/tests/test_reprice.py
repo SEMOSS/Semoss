@@ -98,7 +98,9 @@ def test_applying_prices_the_events_keeps_the_old_valuation_and_records_the_run(
     assert runs[0]["mode"] == "unpriced" and runs[0]["run_id"] == done.run_id
     # A second run has nothing left to do.
     again = ledger.reprice(SOURCE, WINDOW, None, "unpriced", second, apply=True, run_by="alice")
-    assert again.events_changed == 0 and len(ledger.reprice_runs(SOURCE)) == 2
+    # ...and applying again with nothing to change writes nothing and records no run
+    assert again.events_changed == 0 and again.run_id is None and again.applied
+    assert len(ledger.reprice_runs(SOURCE)) == 1
 
 
 def test_the_default_mode_leaves_events_that_already_have_a_price_alone(tmp_path: Path) -> None:
@@ -300,8 +302,18 @@ def test_the_route_previews_then_applies_against_the_previewed_version(tmp_path:
         assert after["totals"]["unpriced_events"] == 0
         assert Decimal(after["totals"]["estimated_usd"]) == Decimal("0.12")
 
+        nothing = client.post(
+            "/platform/reprice",
+            json={"window": window, "apply": True, "controls_version": 2},
+            headers=auth,
+        ).json()
+        assert nothing["events_changed"] == 0 and nothing["run_id"] is None
+        assert nothing["notes"] == [
+            "Nothing needed changing, so nothing was written and no run was recorded."
+        ]
+
         runs = client.get("/platform/reprice/runs", headers=auth).json()
-        assert len(runs) == 1 and runs[0]["run_by"].startswith("native:")
+        assert len(runs) == 1 and runs[0]["run_by"] == "alice (NATIVE)"
         assert runs[0]["result"]["newly_priced"] == 2
 
 

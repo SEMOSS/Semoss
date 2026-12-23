@@ -1342,8 +1342,9 @@ refreshes operations that already have an estimate, for when a rate was wrong. I
 - An operation that has a price never becomes unpriced because a rate was removed; it
   keeps the price it had.
 - The earlier valuation of every changed operation is kept in the ledger under the run
-  id, and the run (who, when, rates version, dates, mode and the counts) is listed under
-  Earlier repricing runs and at `GET /platform/reprice/runs`.
+  id, and the run (who, as user id and login type, when, rates version, dates, mode and the
+  counts) is listed under Earlier repricing runs and at `GET /platform/reprice/runs`. An
+  apply that changes nothing writes nothing and records no run.
 - Applying resolves the open budget alerts, as saving rates does, so budgets are judged
   again on the new prices at the next evaluation.
 
