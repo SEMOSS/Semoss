@@ -952,9 +952,15 @@ byId("series-forecast-form").addEventListener("submit", event => {
       const accuracy = f.backtest && f.backtest.status === "available"
         ? `${amount(f.backtest.mean_absolute_error_usd)} typical error over ${f.backtest.origins} tests`
         : "No backtest: too little history";
+      // The long range explanation is the same for every series, so it is a footnote under the table and a
+      // tooltip here; the Notes cell keeps only what is particular to this series.
+      const range = Object.assign(document.createElement("span"), {
+        textContent: f.low_usd === null ? "No range" : `${amount(f.low_usd)} to ${amount(f.high_usd)}`,
+        title: f.range_basis || "",
+      });
+      const notes = [...(f.beyond_test_window ? ["The horizon is longer than the test window, so the range is less certain."] : []), ...f.notes];
       return [item.label, item.basis_text, `${f.method_text} (${f.history_days} days of history)`,
-        amount(f.total_usd), f.low_usd === null ? "No range" : `${amount(f.low_usd)} to ${amount(f.high_usd)}`,
-        accuracy, [f.range_basis, ...f.notes].filter(Boolean).join(" ")];
+        amount(f.total_usd), range, accuracy, notes.join(" ")];
     });
     table("series-forecast-table",
       ["Series", "What the number is", "Method", `Next ${result.horizon_days} days USD`, "Range USD", "Backtest", "Notes"], rows);

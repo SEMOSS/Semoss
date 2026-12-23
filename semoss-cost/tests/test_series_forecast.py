@@ -77,7 +77,10 @@ def test_a_range_is_the_spread_of_the_methods_own_past_errors() -> None:
 def test_a_longer_horizon_than_the_test_window_says_so() -> None:
     result = forecast_series(days([10] * 60), 60)
     assert result.range_basis is not None and "less certain" in result.range_basis
+    assert result.beyond_test_window is True
     assert result.backtest is not None and result.backtest.horizon_days == 14
+    # a horizon inside the test window carries no such flag
+    assert forecast_series(days([10] * 60), 7).beyond_test_window is False
 
 
 def test_a_shorter_history_tests_seven_day_windows_and_a_short_one_claims_no_range() -> None:

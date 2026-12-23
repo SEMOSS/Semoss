@@ -76,6 +76,8 @@ class SeriesForecast(Model):
     high_usd: Decimal | None = None
     daily_average_usd: Decimal | None = None
     range_basis: str | None = None
+    # the horizon is longer than the test window, so the range is less certain
+    beyond_test_window: bool = False
     backtest: BacktestSummary | None = None
     scores: list[MethodScore] = []
     forecast: list[tuple[date, Decimal]] = []
@@ -289,6 +291,7 @@ def forecast_series(daily: Daily, horizon: int) -> SeriesForecast:
             high, bias = Decimal(0), "above"
         result.low_usd = (total * (1 + low)).quantize(CENT)
         result.high_usd = (total * (1 + high)).quantize(CENT)
+        result.beyond_test_window = horizon > window
         result.range_basis = (
             f"From the 10th to the 90th percentile of how far the {window}-day totals were off "
             f"in {len(pairs)} backtests of this method on this series"

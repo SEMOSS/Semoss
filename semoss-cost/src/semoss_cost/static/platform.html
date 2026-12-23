@@ -381,6 +381,9 @@
         <button type="submit">Forecast each series</button>
       </form>
       <div class="report-table"><table id="series-forecast-table"><caption>Forecast by series</caption></table></div>
+      <p class="note">Each range runs from the 10th to the 90th percentile of how far that series' own past totals
+        were off in backtests of the method chosen for it, applied to the forecast total. It is a range those tests
+        saw, not a guarantee. Hover a range to read its exact basis for that series.</p>
       <ul id="series-forecast-notes" class="notes"></ul>
     </section>
     <section id="forecast" class="panel pricing-section" data-admin data-page="explorer">
