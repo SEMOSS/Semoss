@@ -187,6 +187,23 @@ def summary(client: TestClient, auth: dict[str, str], window: dict[str, str], **
     )
 
 
+def test_the_kind_filter_takes_model_database_or_null_but_not_the_word_all(tmp_path: Path) -> None:
+    app = app_at(tmp_path / "ledger.db", two_apps())
+    with TestClient(app, base_url=ORIGIN) as client:
+        auth, window = synced_admin(client)
+        # The plugin guide documents exactly these: a missing kind is "model", null is both kinds.
+        assert summary(client, auth, window).json()["kind"] == "model"
+        both = summary(client, auth, window, kind=None)
+        assert both.status_code == 200, both.text
+        assert both.json()["kind"] is None
+        models = summary(client, auth, window, kind="model").json()["totals"]["events"]
+        databases = summary(client, auth, window, kind="database")
+        assert databases.status_code == 200
+        assert databases.json()["totals"]["events"] > 0
+        assert both.json()["totals"]["events"] == models + databases.json()["totals"]["events"]
+        assert summary(client, auth, window, kind="all").status_code == 422
+
+
 def test_an_administrator_sees_every_application_and_every_user(tmp_path: Path) -> None:
     app = app_at(tmp_path / "ledger.db", two_apps())
     with TestClient(app, base_url=ORIGIN) as client:

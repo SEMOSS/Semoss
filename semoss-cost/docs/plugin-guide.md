@@ -1252,8 +1252,9 @@ browsers ignore in a framing policy.
 ### The endpoint behind it
 
 `POST /platform/usage/applications?scope=shared|personal` returns the same figures as
-JSON for your own tooling. The body takes `window`, `kind` (`model`, `database` or
-`all`), `limit` (applications, up to 500) and `users_per_application` (up to 500).
+JSON for your own tooling. The body takes `window`, `kind` (`model` or `database`; leave it
+out for `model`, or send `null` for both kinds together; any other word, including `all`, is
+refused with `422`), `limit` (applications, up to 500) and `users_per_application` (up to 500).
 `scope=shared` needs a SEMOSS administrator and otherwise returns `403`. It uses the
 large-read limits above, answers `409` until a sync has run, and answers `422` when
 one report would hold more than 100,000 application and user combinations; choose a
