@@ -83,6 +83,7 @@ public abstract class AbstractProjectPyReactor extends AbstractReactor {
 		} else {
 			// the project's process serves the live app, so a branch runs in the user's
 			String assetsFolder = space.assetsFolder();
+			space.giveToSandbox(this.insight.getUser());
 			output = this.insight.getPyTranslator().runScriptWithExplicitAssetPaths(this.insight, code, assetsFolder,
 					new String[] { assetsFolder + "/" + Constants.PY_BASE_FOLDER });
 		}

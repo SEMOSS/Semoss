@@ -38,4 +38,10 @@ public class ProjectGitBranchesReactor extends AbstractGitBranchesReactor {
 	public ProjectGitBranchesReactor() {
 		super(ProjectGitTarget.INSTANCE);
 	}
+
+	/** Viewers only get the default branch, so they do not see what else there is. */
+	@Override
+	protected boolean requiresEditPermission() {
+		return true;
+	}
 }

@@ -242,6 +242,7 @@ public final class UploadInputUtility {
 		if (space != null && !space.isEmpty()) {
 			// will first try to assume the fileLocation does not include the
 			// /version/assets in the path
+			AssetUtility.checkReadPath(fileLocation);
 			String newPath = getFilePathForSpaceAssets(in, fileLocation, space);
 			if (newPath != null) {
 				// new format returned a valid file ... will assume this is accurate
@@ -255,6 +256,7 @@ public final class UploadInputUtility {
 
 		// this is for legacy recipes
 		fileLocation = fileLocation.replace("\\", "/").replace("INSIGHT_FOLDER", "");
+		AssetUtility.checkReadPath(fileLocation);
 		if (fileLocation.startsWith("\\") || fileLocation.startsWith("/")) {
 			fileLocation = filePrefix + fileLocation;
 		} else {
@@ -272,9 +274,16 @@ public final class UploadInputUtility {
 	 * @return
 	 */
 	private static String getFilePathForSpaceAssets(Insight in, String fileLocation, String space) {
-		IProject project = Utility.getProject(ProjectSpace.projectId(space));
-		String filePrefix = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getProjectId(), project.getProjectName());
+		String filePrefix;
+		if (ProjectSpace.parse(space).branch() != null) {
+			// also checks that the user can edit the project
+			filePrefix = AssetUtility.getRootFolderPath(in, space, true) + "/" + Constants.VERSION_FOLDER + "/"
+					+ Constants.ASSETS_FOLDER;
+		} else {
+			IProject project = Utility.getProject(space);
+			filePrefix = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
+					project.getProjectId(), project.getProjectName());
+		}
 		// replace all \ with /
 		fileLocation = fileLocation.replace("\\", "/");
 		if (fileLocation.startsWith("\\") || fileLocation.startsWith("/")) {

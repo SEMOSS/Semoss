@@ -53,13 +53,15 @@ import prerna.util.Utility;
  * A project file space, written {@code <projectId>} or
  * {@code <projectId>::<branch>}. The branch checked out in the project's version
  * folder is its default branch and is served as before. Every other branch has
- * its own folder under app_root/branches.
+ * its own folder next to app_root, because everything under app_root is open to
+ * viewers.
  */
 public record ProjectSpace(String projectId, String branch) {
 
 	private static final Logger classLogger = LogManager.getLogger(ProjectSpace.class);
 	private static final String SEPARATOR = "::";
-	private static final String BRANCHES_FOLDER = "branches";
+	/** Holds the branch folders, next to app_root. */
+	public static final String BRANCHES_FOLDER = "branches";
 
 	public static ProjectSpace parse(String space) {
 		int at = space == null ? -1 : space.indexOf(SEPARATOR);
@@ -95,9 +97,9 @@ public record ProjectSpace(String projectId, String branch) {
 			if (this.branch.equals(GitBranchWorkspace.currentBranch(main))) {
 				return appRoot;
 			}
-			String root = appRoot + "/" + BRANCHES_FOLDER + "/" + folderName(this.branch);
-			GitBranchWorkspace.ensure(main, new File(root, "version"), this.branch);
-			return root;
+			File root = branchFolder(appRoot);
+			GitBranchWorkspace.ensure(main, new File(root, Constants.VERSION_FOLDER), this.branch);
+			return root.getPath().replace("\\", "/");
 		} catch (IOException | GitAPIException e) {
 			throw new IllegalStateException("Could not open branch '" + this.branch + "'", e);
 		}
@@ -169,8 +171,9 @@ public record ProjectSpace(String projectId, String branch) {
 	public void prepareToBecomeDefault() {
 		IProject project = Utility.getProject(this.projectId);
 		File main = new File(AssetUtility.getProjectVersionFolder(project.getProjectName(), this.projectId));
-		File workspace = new File(AssetUtility.getProjectAppRootFolder(project.getProjectName(), this.projectId) + "/"
-				+ BRANCHES_FOLDER + "/" + folderName(this.branch) + "/version");
+		File workspace = new File(
+				branchFolder(AssetUtility.getProjectAppRootFolder(project.getProjectName(), this.projectId)),
+				Constants.VERSION_FOLDER);
 		try {
 			if (GitBranchWorkspace.hasUncommittedChanges(workspace)) {
 				throw new IllegalArgumentException(
@@ -186,12 +189,26 @@ public record ProjectSpace(String projectId, String branch) {
 	/** Removes the branch folder, when its branch moved into the main folder. */
 	public void removeWorkspace() {
 		IProject project = Utility.getProject(this.projectId);
-		File root = new File(AssetUtility.getProjectAppRootFolder(project.getProjectName(), this.projectId) + "/"
-				+ BRANCHES_FOLDER + "/" + folderName(this.branch));
+		File root = branchFolder(AssetUtility.getProjectAppRootFolder(project.getProjectName(), this.projectId));
 		try {
 			FileUtils.deleteDirectory(root);
 		} catch (IOException e) {
 			classLogger.warn("Could not remove the folder of branch '{}'", this.branch, e);
+		}
+	}
+
+	private File branchFolder(String appRoot) {
+		return new File(new File(new File(appRoot).getParentFile(), BRANCHES_FOLDER), folderName(this.branch));
+	}
+
+	/**
+	 * Gives the user's sandbox the folder of this branch, when it is one. The user's
+	 * edit permission is checked again there.
+	 */
+	public void giveToSandbox(User user) {
+		if (this.branch != null && user != null
+				&& Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+			user.getSandbox().grantFolder(versionFolder());
 		}
 	}
 

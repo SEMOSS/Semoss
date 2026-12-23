@@ -285,6 +285,68 @@ class SymlinkHelperUnitTests {
 		assertNull(SymlinkHelper.ProjectFolder.of(base.resolve(elsewhere), base));
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "project/Orders__1234-abcd/branches/look-1", "project/Orders__1234-abcd/branches/look-1/version",
+			"project/My__Orders__1234-abcd/branches/look-1/version/assets/py" })
+	void aBranchFolderIsTracedToItsProject(String inBranch) {
+		Path base = this.folder.resolve("semosshome");
+
+		SymlinkHelper.ProjectFolder branch = SymlinkHelper.ProjectFolder.ofBranch(base.resolve(inBranch), base);
+
+		assertEquals("1234-abcd", branch.projectId());
+		assertTrue(branch.appRoot().endsWith("branches/look-1"));
+		assertNull(SymlinkHelper.ProjectFolder.of(base.resolve(inBranch), base));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "project/Orders__1234-abcd/app_root/branches/look-1", "project/Orders__1234-abcd/branches",
+			"user/Asset__1234-abcd/branches/look-1" })
+	void aFolderOutsideABranchIsNotTakenForOne(String elsewhere) {
+		Path base = this.folder.resolve("semosshome");
+
+		assertNull(SymlinkHelper.ProjectFolder.ofBranch(base.resolve(elsewhere), base));
+	}
+
+	@Test
+	void onlyAnEditorIsGivenABranchAndLosesItWithTheirRights() throws IOException {
+		Path base = Files.createDirectories(this.folder.toRealPath().resolve("semosshome"));
+		Path appRoot = project().toRealPath();
+		Path branch = appRoot.resolveSibling("branches/look-1");
+		write(branch.resolve("version/assets/py/script.py"));
+		Path chroot = this.folder.toRealPath().resolve("chroot-user");
+		Path inChroot = chroot.resolve(branch.toString().substring(1));
+		User user = new User();
+		Properties saved = DIHelper.getInstance().getCoreProp();
+		Properties settings = new Properties();
+		settings.setProperty(Constants.BASE_FOLDER, base.toString());
+		settings.setProperty(Constants.INSIGHT_CACHE_DIR,
+				Files.createDirectories(base.resolve("InsightCache")).toString());
+		Files.createDirectories(base.resolve(Constants.PY_BASE_FOLDER));
+		DIHelper.getInstance().setCoreProp(settings);
+		try (MockedStatic<ChrootTemplate> template = Mockito.mockStatic(ChrootTemplate.class);
+				MockedStatic<AssetUtility> assets = Mockito.mockStatic(AssetUtility.class);
+				MockedStatic<SecurityProjectUtils> security = Mockito.mockStatic(SecurityProjectUtils.class)) {
+			assets.when(() -> AssetUtility.getProjectAppRootFolder(PROJECT_ID)).thenReturn(appRoot.toString());
+			SymlinkHelper helper = new SymlinkHelper(chroot.toString(), user);
+
+			assertFalse(helper.symlinkFolder(branch.resolve("version").toString()));
+			helper.symlinkProject(user, PROJECT_ID);
+			assertFalse(Files.exists(inChroot));
+
+			security.when(() -> SecurityProjectUtils.userCanEditProject(user, PROJECT_ID)).thenReturn(true);
+			assertTrue(helper.symlinkFolder(branch.resolve("version/assets/py").toString()));
+			assertTrue(Files.isSymbolicLink(inChroot));
+			assertTrue(Files.isRegularFile(inChroot.resolve("version/assets/py/script.py")));
+
+			security.when(() -> SecurityProjectUtils.userCanEditProject(user, PROJECT_ID)).thenReturn(false);
+			helper.symlinkProject(user, PROJECT_ID);
+			assertFalse(Files.exists(inChroot, LinkOption.NOFOLLOW_LINKS));
+			assertTrue(Files.isRegularFile(branch.resolve("version/assets/py/script.py")));
+		} finally {
+			DIHelper.getInstance().setCoreProp(saved);
+		}
+	}
+
 	@Test
 	void aChangeOfPermissionSwitchesBetweenTheCopyAndTheLink() throws IOException {
 		Path base = Files.createDirectories(this.folder.toRealPath().resolve("semosshome"));
