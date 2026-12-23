@@ -48,6 +48,7 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
@@ -61,6 +62,7 @@ import prerna.io.connector.ms.MicrosoftGraphSubscriptionRegistry;
 import prerna.io.connector.ms.MicrosoftGraphSubscriptionRegistry.Subscription;
 
 /** New-mail subscriptions read the mailbox with nobody watching, so only with background access and mail on. */
+@ExtendWith(BrainOnExtension.class)
 class BrainMailWebhookUnitTests {
 
 	private static final String MAILBOX = "ms-owner";

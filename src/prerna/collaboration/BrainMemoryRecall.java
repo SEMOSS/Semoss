@@ -35,6 +35,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
@@ -61,6 +62,8 @@ public final class BrainMemoryRecall {
 
 	static final int MAX_MEMORIES = 40;
 	static final int DEFAULT_PROMPT_CHARS = 4000;
+	// names of jobs whose memory did not fit, about a hundred of them
+	private static final int MAX_JOB_CHARS = 2000;
 	// a line's id, brackets, and notes beside the text
 	private static final int LINE_OVERHEAD = 60;
 
@@ -85,8 +88,8 @@ public final class BrainMemoryRecall {
 	record Line(Memory memory, String bucket) {
 	}
 
-	/** The memories that fit the budget, and how many applied but did not. */
-	record Recall(List<Line> lines, int hidden, Map<Ref, String> names) {
+	/** The memories that fit the budget, how many applied but did not, and the jobs those are about. */
+	record Recall(List<Line> lines, int hidden, Map<Ref, String> names, List<String> jobs) {
 	}
 
 	// ---- for the harness and the client ----
@@ -165,8 +168,11 @@ public final class BrainMemoryRecall {
 		for (Line line : shown) {
 			memories.add(line.memory());
 		}
+		Map<String, String> jobs = lines.size() == shown.size() ? Map.of() : CollaborationLearning.jobs(ownerId, ownerType);
 		return new Recall(shown, lines.size() - shown.size(),
-				BrainMemoryUtils.names(ownerId, ownerType, BrainMemoryUtils.allRefs(memories)));
+				BrainMemoryUtils.names(ownerId, ownerType, BrainMemoryUtils.allRefs(memories)),
+				lines.stream().filter(line -> !chosen.contains(line)).map(line -> jobs.get(line.memory().id()))
+						.filter(Objects::nonNull).distinct().toList());
 	}
 
 	// ---- the thread ----
@@ -400,6 +406,19 @@ public final class BrainMemoryRecall {
 		if (recall.hidden() > 0) {
 			out.append("\n").append(recall.hidden()).append(recall.hidden() == 1 ? " more memory applies" :
 					" more memories apply").append(" but did not fit; use SearchMemories to find them.");
+		}
+		if (!recall.jobs().isEmpty()) {
+			// the owner may ask for one in other words, which only the model can tell
+			out.append("\nThe owner told you how they want these done: ");
+			int start = out.length();
+			for (String job : recall.jobs()) {
+				if (out.length() - start + job.length() > MAX_JOB_CHARS) {
+					break;
+				}
+				out.append(out.length() == start ? "" : "; ").append(job);
+			}
+			out.append(". When a request is one of these, whatever words it uses, first call SearchMemories with that "
+					+ "name and follow what it says.");
 		}
 		return out.toString();
 	}

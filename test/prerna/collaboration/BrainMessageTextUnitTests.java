@@ -40,10 +40,12 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.collaboration.BrainRulesGate.Rule;
 
+@ExtendWith(BrainOnExtension.class)
 class BrainMessageTextUnitTests {
 
 	// Outlook desktop writes Word HTML: a paragraph per line, an empty line is an &nbsp; paragraph

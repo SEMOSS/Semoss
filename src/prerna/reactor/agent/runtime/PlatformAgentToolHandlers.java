@@ -66,6 +66,7 @@ import org.json.JSONObject;
 
 import prerna.auth.User;
 import prerna.cluster.util.ClusterUtil;
+import prerna.collaboration.CollaborationSkillShelf;
 import prerna.ds.node.NodeTranslator;
 import prerna.ds.node.NodeUtils;
 import prerna.ds.py.PyTranslator;
@@ -84,6 +85,7 @@ import prerna.util.Constants;
 import prerna.util.FileSystemUtil;
 import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.pptx.SemossPptxInspector;
 import prerna.util.sandbox.SandboxPaths;
 import prerna.util.sandbox.SandboxSettings;
@@ -106,6 +108,7 @@ final class PlatformAgentToolHandlers {
 	private static final int DEFAULT_GREP_HEAD_LIMIT = 200;
 	private static final int MAX_MULTI_EDITS = 200;
 	private static final String TODOS_FILE = "todos.json";
+	private static final int MAX_SKILL_MATCHES = 10;
 	private static final Set<String> VALID_TODO_STATUSES = Set.of("pending", "in_progress", "completed");
 	private static final Set<String> VALID_TODO_PRIORITIES = Set.of("high", "medium", "low");
 	private static final int MAX_TODO_CONTENT_LEN = 2000;
@@ -322,9 +325,13 @@ final class PlatformAgentToolHandlers {
 				objectSchema(new LinkedHashMap<>(), Collections.emptyList()), PlatformAgentToolHandlers::todoRead));
 		add(tools, handler("ListSkill", """
 				Rescans the working directory for skills and returns each name, path, and description. \
-				The available_skills block in the system prompt already lists the same set, so use \
-				this only to pick up a skill created or attached partway through the run.\
-				""", objectSchema(new LinkedHashMap<>(), Collections.emptyList()),
+				The available_skills block in the system prompt already lists the same set unless it \
+				says there are more, so use this only to find those, with query, or to pick up a \
+				skill created or attached partway through the run.\
+				""", objectSchema(props(prop("query", stringProp("""
+						Words for the kind of work, such as "vendor comparison"; lists only the skills that \
+						match, best first. Lists all when omitted.\
+						"""))), Collections.emptyList()),
 				PlatformAgentToolHandlers::listSkill));
 		add(tools,
 				handler("LoadSkill", """
@@ -1198,6 +1205,14 @@ final class PlatformAgentToolHandlers {
 					Checked:
 					- %s\
 					""".formatted(String.join("\n- ", SkillScanner.candidateHostPaths()));
+		}
+		String query = ValueUtils.trimToNull(params.get("query"));
+		if (query != null) {
+			skills = CollaborationSkillShelf.search(skills, query);
+			if (skills.isEmpty()) {
+				return "No skill matches \"" + query + "\". Try other words, or go on without one.";
+			}
+			skills = skills.subList(0, Math.min(skills.size(), MAX_SKILL_MATCHES));
 		}
 		StringBuilder out = new StringBuilder();
 		out.append("Found ").append(skills.size()).append(" skill").append(skills.size() == 1 ? "" : "s")
