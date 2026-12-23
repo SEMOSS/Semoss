@@ -37,14 +37,12 @@ import org.apache.logging.log4j.ThreadContext;
 
 import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
-import prerna.engine.api.IEngine;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.tcp.PayloadStruct;
 import prerna.tcp.client.SocketClient;
 import prerna.util.AssetUtility;
-import prerna.util.EngineUtility;
 import prerna.util.SymlinkHelper;
 import prerna.util.sandbox.ISandbox;
 import prerna.util.sandbox.SandboxSettings;
@@ -479,10 +477,8 @@ public class PyTranslator {
 		// The host folders, all from the translator's insight: its own folder, its
 		// context project's assets folder, and its user's space folder
 		final String ROOT = this.globalStoreInsight.getInsightFolder().replace('\\', '/');
-		final String APP_ROOT = this.globalStoreInsight.getContextProjectId() != null ? EngineUtility
-				.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-						this.globalStoreInsight.getContextProjectId(), this.globalStoreInsight.getContextProjectName())
-				.replace('\\', '/') : null;
+		final String contextAssets = this.globalStoreInsight.getContextAssetsFolder();
+		final String APP_ROOT = contextAssets != null ? contextAssets.replace('\\', '/') : null;
 		String userRootTmp = null;
 		try {
 			if (this.globalStoreInsight.getUser() != null) {
@@ -515,11 +511,9 @@ public class PyTranslator {
 		// With a context project, its assets folder and its py folder are put at
 		// the top of Python's import path before the script runs
 		String[] asset_paths = null;
-		if (this.globalStoreInsight.getContextProjectId() != null) {
-			String assetsDir = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-					this.globalStoreInsight.getContextProjectId(), this.globalStoreInsight.getContextProjectName());
-			String assetsPyDir = assetsDir + "/py";
-			asset_paths = new String[] { resolveForSandbox(executionInsight, assetsDir.replace('\\', '/'), false),
+		if (APP_ROOT != null) {
+			String assetsPyDir = APP_ROOT + "/py";
+			asset_paths = new String[] { resolveForSandbox(executionInsight, APP_ROOT, false),
 					resolveForSandbox(executionInsight, assetsPyDir.replace('\\', '/'), false) };
 		}
 

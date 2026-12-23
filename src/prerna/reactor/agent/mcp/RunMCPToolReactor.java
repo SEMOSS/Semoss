@@ -40,6 +40,8 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
+import prerna.util.git.ProjectSpace;
 
 public class RunMCPToolReactor extends AbstractReactor {
 
@@ -95,7 +97,12 @@ public class RunMCPToolReactor extends AbstractReactor {
 					PixelOperationType.MCP_TOOL_EXECUTION);
 		}
 
-		String engineId = resolveContextEngineId(this.keyValue.get(this.keysToGet[0].split(",")[0]));
+		String givenId = this.keyValue.get(this.keysToGet[0].split(",")[0]);
+		String engineId = resolveContextEngineId(givenId);
+		// with no id given, the tool is the one of the branch the app is open on
+		if (ValueUtils.isBlank(givenId) && this.insight.getContextProjectBranch() != null) {
+			engineId = new ProjectSpace(engineId, this.insight.getContextProjectBranch()).id();
+		}
 
 		String toolName = this.keyValue.get(this.keysToGet[1]);
 		String roomId = this.keyValue.get(ROOM_ID_KEY);

@@ -29,6 +29,7 @@ package prerna.project.impl;
 
 import java.io.File;
 import java.io.FileWriter;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -38,6 +39,7 @@ import java.util.Properties;
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.json.JSONObject;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
 
@@ -52,6 +54,7 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Owns a project's portal: whether the copy this container serves out of
@@ -257,24 +260,6 @@ public class ProjectPortalsHelper {
 	}
 
 	/**
-	 * Writes the platform's two auto-generated tags into the head of the portal's
-	 * index.html:
-	 *
-	 * <pre>
-	 * &lt;script id="semoss-sdk-importmap" type="importmap"&gt;
-	 * {"imports":{"@semoss/sdk":"/{route - optional}/{fe webapp}/libs/sdk/dist/index.mjs"}}
-	 * &lt;/script&gt;
-	 * &lt;script id="semoss-env" type="application/json"&gt;
-	 * {"APP": "&lt;project_id&gt;", "MODULE": "/{route - optional}/{context - usually just Monolith}"}
-	 * &lt;/script&gt;
-	 * </pre>
-	 *
-	 * The import map lets a portal built without a bundler write
-	 * {@code import { Insight } from "@semoss/sdk"} in a module script, and the env
-	 * script carries the app id and backend module the SDK reads on initialize.
-	 * Both are keyed by element id so republishing updates them in place.
-	 */
-	/**
 	 * Whether two versions of a portal's index.html differ only by what publishing
 	 * injects into it, so the difference is not someone's work.
 	 */
@@ -294,13 +279,30 @@ public class ProjectPortalsHelper {
 		return document.html().replaceAll("\\s+", " ").trim();
 	}
 
+	/**
+	 * Writes the platform's two auto-generated tags into the head of the portal's
+	 * index.html:
+	 *
+	 * <pre>
+	 * &lt;script id="semoss-sdk-importmap" type="importmap"&gt;
+	 * {"imports":{"@semoss/sdk":"/{route - optional}/{fe webapp}/libs/sdk/dist/index.mjs"}}
+	 * &lt;/script&gt;
+	 * &lt;script id="semoss-env" type="application/json"&gt;
+	 * {"APP": "&lt;project_id&gt;", "MODULE": "/{route - optional}/{context - usually just Monolith}"}
+	 * &lt;/script&gt;
+	 * </pre>
+	 *
+	 * The import map lets a portal built without a bundler write
+	 * {@code import { Insight } from "@semoss/sdk"} in a module script, and the env
+	 * script carries the app id and backend module the SDK reads on initialize.
+	 * Both are keyed by element id so republishing updates them in place.
+	 */
 	private void rewritePortalIndexHtml(String indexHtmlPath) {
 		File indexHtmlF = new File(indexHtmlPath);
 		if (!indexHtmlF.exists() || !indexHtmlF.isFile()) {
 			return;
 		}
 
-		String module = Utility.getApplicationRouteAndContextPath();
 		org.jsoup.nodes.Document document;
 		try {
 			document = Jsoup.parse(indexHtmlF, "UTF-8");
@@ -308,23 +310,11 @@ public class ProjectPortalsHelper {
 			// agent's editing an index.html because every change will affect future string
 			// replacement attempts
 			document.outputSettings().prettyPrint(false);
-			Element head = document.selectFirst("head");
-			if (head == null) {
+			if (!writeInjectedTags(document, this.project.getProjectId())) {
 				classLogger.warn("Portal index html has no head element, skipping rewrite {}",
 						indexHtmlF.getAbsolutePath());
 				return;
 			}
-
-			String scriptContent = "{\"APP\": \"" + this.project.getProjectId() + "\",\"MODULE\": \"" + module + "\"}";
-			Element autoGenScript = document.getElementById(PORTAL_INDEX_SCRIPT_ID);
-			if (autoGenScript == null) {
-				head.prepend("<script id=\"" + PORTAL_INDEX_SCRIPT_ID + "\" type=\"application/json\">" + scriptContent
-						+ "</script>");
-			} else {
-				autoGenScript.html(scriptContent);
-			}
-
-			writeSdkImportMap(document, head);
 
 			String newHtml = document.html();
 			try (FileWriter fw = new FileWriter(indexHtmlF, false)) {
@@ -334,6 +324,41 @@ public class ProjectPortalsHelper {
 		} catch (Exception e) {
 			classLogger.error("Failed to rewrite portal index html {}", indexHtmlF.getAbsolutePath(), e);
 		}
+	}
+
+	/**
+	 * A portal's index.html as it is served to preview a branch, with the tags
+	 * publishing would write but without changing the file.
+	 *
+	 * @param indexHtml the branch's index.html
+	 * @param space     the project and branch the page's SDK calls go to
+	 * @return the page
+	 */
+	public static String previewIndexHtml(File indexHtml, ProjectSpace space) throws IOException {
+		org.jsoup.nodes.Document document = Jsoup.parse(indexHtml, "UTF-8");
+		document.outputSettings().prettyPrint(false);
+		writeInjectedTags(document, space.id());
+		return document.html();
+	}
+
+	/** Writes the env and import map tags. False when the page has no head. */
+	private static boolean writeInjectedTags(org.jsoup.nodes.Document document, String app) {
+		Element head = document.selectFirst("head");
+		if (head == null) {
+			return false;
+		}
+		// a branch name may hold characters that would end the string or the script
+		String scriptContent = "{\"APP\": " + JSONObject.quote(app).replace("<", "\\u003c") + ",\"MODULE\": \""
+				+ Utility.getApplicationRouteAndContextPath() + "\"}";
+		Element autoGenScript = document.getElementById(PORTAL_INDEX_SCRIPT_ID);
+		if (autoGenScript == null) {
+			head.prepend("<script id=\"" + PORTAL_INDEX_SCRIPT_ID + "\" type=\"application/json\">" + scriptContent
+					+ "</script>");
+		} else {
+			autoGenScript.html(scriptContent);
+		}
+		writeSdkImportMap(document, head);
+		return true;
 	}
 
 	/**
