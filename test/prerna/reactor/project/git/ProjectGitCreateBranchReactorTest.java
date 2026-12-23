@@ -134,11 +134,11 @@ class ProjectGitCreateBranchReactorTest {
 	}
 
 	@Test
-	void createsAndChecksOutNewBranch() throws Exception {
+	void createsNewBranchWithoutChangingTheDefaultOne() throws Exception {
 		Map<String, Object> result = run("feature/example", null);
 
 		assertEquals("feature/example", result.get("branch"));
-		assertEquals("feature/example", git.getRepository().getBranch());
+		assertEquals("main", git.getRepository().getBranch());
 		assertEquals(git.getRepository().resolve("HEAD").getName(), result.get("headCommitId"));
 	}
 

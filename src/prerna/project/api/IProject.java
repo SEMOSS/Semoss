@@ -225,6 +225,37 @@ public interface IProject extends IEngine, IMCP {
 	IReactor getReactor(String reactorName);
 
 	/**
+	 * Get a reactor from the Java of one branch. It is compiled on first use and
+	 * then only by {@link #compileBranchReactors(String)}. The default branch gives
+	 * the same reactor as {@link #getReactor(String)}.
+	 * 
+	 * @param reactorName
+	 * @param branch
+	 * @return the reactor, or null when the branch does not have it
+	 */
+	@EngineAccess(AccessPermissionEnum.EDIT)
+	IReactor getBranchReactor(String reactorName, String branch);
+
+	/**
+	 * Compile the Java of one branch, without changing what the project runs unless
+	 * it is the default branch
+	 * 
+	 * @param branch
+	 * @return the compile output, or null when there is none
+	 */
+	@EngineAccess(AccessPermissionEnum.EDIT)
+	String compileBranchReactors(String branch);
+
+	/**
+	 * Get an ordered set of the reactor names of one branch
+	 * 
+	 * @param branch
+	 * @return
+	 */
+	@EngineAccess(AccessPermissionEnum.EDIT)
+	TreeSet<String> getAvailableBranchReactors(String branch);
+
+	/**
 	 * Get an ordered set of the reactor names
 	 * 
 	 * @return

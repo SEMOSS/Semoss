@@ -27,13 +27,14 @@
  *******************************************************************************/
 package prerna.reactor.project;
 
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.project.git.ProjectGitTarget;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 public class GetProjectAvailableReactorsReactor extends AbstractReactor {
 
@@ -49,12 +50,14 @@ public class GetProjectAvailableReactorsReactor extends AbstractReactor {
 		if (projectId == null || projectId.isEmpty()) {
 			throw new IllegalArgumentException("Must input an project id");
 		}
-		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
+		if (!ProjectGitTarget.INSTANCE.userCanView(this.insight.getUser(), projectId)) {
 			throw new IllegalArgumentException("Project does not exist or user does not have access to the project");
 		}
 
-		IProject project = Utility.getProject(projectId);
-		return new NounMetadata(project.getAvailableReactors(), PixelDataType.CONST_STRING);
+		ProjectSpace space = ProjectSpace.parse(projectId);
+		IProject project = Utility.getProject(space.projectId());
+		return new NounMetadata(space.branch() == null ? project.getAvailableReactors()
+				: project.getAvailableBranchReactors(space.branch()), PixelDataType.CONST_STRING);
 	}
 
 }

@@ -133,7 +133,7 @@ public record ProjectSpace(String projectId, String branch) {
 	}
 
 	/**
-	 * The project id to build or publish. The user's access must be checked on it.
+	 * The project id to publish. The user's access must be checked on it.
 	 *
 	 * @throws IllegalArgumentException when the space is a branch viewers do not get
 	 */
@@ -142,7 +142,7 @@ public record ProjectSpace(String projectId, String branch) {
 		if (parsed.branch != null && SecurityProjectUtils.userCanEditProject(user, parsed.projectId)
 				&& !parsed.isDefault()) {
 			throw new IllegalArgumentException("Branch '" + parsed.branch
-					+ "' is not the default branch, so it cannot be compiled or published. Its files are saved."
+					+ "' is not the default branch, so it cannot be published. Its files are saved."
 					+ " An author can make it the default branch, then publish.");
 		}
 		return parsed.projectId;
@@ -181,6 +181,12 @@ public record ProjectSpace(String projectId, String branch) {
 			}
 			GitBranchWorkspace.restoreIfOnly(main, "assets/portals/index.html",
 					ProjectPortalsHelper::differsOnlyByPublish);
+			File assets = new File(main, Constants.ASSETS_FOLDER);
+			if (new File(assets, "java").isDirectory()
+					&& new File(assets, "classes/compileerror.out").exists()) {
+				// built again after the switch, and would block it when it was committed
+				GitBranchWorkspace.discardFolder(main, Constants.ASSETS_FOLDER + "/classes");
+			}
 		} catch (IOException | GitAPIException e) {
 			throw new IllegalStateException("Could not prepare branch '" + this.branch + "'", e);
 		}

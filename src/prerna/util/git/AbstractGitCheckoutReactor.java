@@ -115,7 +115,7 @@ public abstract class AbstractGitCheckoutReactor extends AbstractGitWorktreeReac
 							+ String.join(", ", conflicts) + ". Commit, stage, or discard these changes first.");
 		}
 
-		this.target.afterCheckout(handle.getId(), branchName);
+		Map<String, Object> targetResult = this.target.afterCheckout(handle.getId(), branchName);
 		handle.pushToCluster();
 
 		ObjectId headCommitId = repo.resolve(Constants.HEAD);
@@ -123,6 +123,7 @@ public abstract class AbstractGitCheckoutReactor extends AbstractGitWorktreeReac
 		resultMap.put("branch", branchName);
 		resultMap.put("headCommitId", headCommitId == null ? null : headCommitId.getName());
 		resultMap.put("status", GitReactorResponseUtils.buildStatusMap(GitStatusUtils.computeStatus(repo)));
+		resultMap.putAll(targetResult);
 
 		return resultMap;
 	}

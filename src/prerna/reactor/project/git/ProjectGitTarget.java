@@ -27,25 +27,36 @@
  *******************************************************************************/
 package prerna.reactor.project.git;
 
-import prerna.sablecc2.om.execptions.SemossPixelException;
-import prerna.util.git.ProjectSpace;
+import java.io.File;
+import java.io.IOException;
+import java.util.Map;
+
+import org.apache.commons.io.FileUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
+import prerna.reactor.ProjectCustomReactorCompilator;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitReactorTarget;
 import prerna.util.git.GitTargetHandle;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Binds the shared git working-tree reactors to projects: the project pixel
  * key, project security, and the project version folder.
  */
 public final class ProjectGitTarget implements GitReactorTarget {
+
+	private static final Logger classLogger = LogManager.getLogger(ProjectGitTarget.class);
 
 	public static final GitReactorTarget INSTANCE = new ProjectGitTarget();
 
@@ -115,8 +126,33 @@ public final class ProjectGitTarget implements GitReactorTarget {
 		new ProjectSpace(targetId, branch).prepareToBecomeDefault();
 	}
 
+	/**
+	 * The files and Python of the new default branch are live at once, so its Java
+	 * is compiled too. A compile error is returned and does not undo the switch,
+	 * which may be the way back to a working version.
+	 */
 	@Override
-	public void afterCheckout(String targetId, String branch) {
-		new ProjectSpace(targetId, branch).removeWorkspace();
+	public Map<String, Object> afterCheckout(String targetId, String branch) {
+		ProjectSpace space = new ProjectSpace(targetId, branch);
+		space.removeWorkspace();
+		try {
+			File assets = new File(space.assetsFolder());
+			File classes = new File(assets, "classes");
+			if (!new File(assets, "java").exists() && new File(classes, "compileerror.out").exists()) {
+				// built from the previous branch, and would be loaded on the next start
+				FileUtils.deleteDirectory(classes);
+			}
+			IProject project = Utility.getProject(targetId);
+			project.clearClassCache();
+			project.compileReactors();
+			String output = project.getCompileOutput();
+			if (ProjectCustomReactorCompilator.isFailed(targetId) && output != null && !output.isBlank()) {
+				return Map.of("compileErrors", output);
+			}
+		} catch (IOException | RuntimeException e) {
+			classLogger.error("Could not load the Java reactors of branch '{}' in project {}", branch, targetId, e);
+			return Map.of("compileErrors", "The Java reactors could not be loaded. Compile the app to try again.");
+		}
+		return Map.of();
 	}
 }

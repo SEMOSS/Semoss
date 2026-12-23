@@ -51,6 +51,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.git.ProjectSpace;
 
 public class CompileAppReactorsReactor extends AbstractReactor {
@@ -70,7 +71,13 @@ public class CompileAppReactorsReactor extends AbstractReactor {
 
 		List<String> messages = new ArrayList<>();
 
-		if (projectId != null && !projectId.isEmpty()) {
+		String branch = branchToCompile(projectId, release);
+		if (branch != null) {
+			String id = ProjectSpace.projectId(ValueUtils.isBlank(projectId) ? insight.getContextProjectId() : projectId);
+			String output = Utility.getProject(id).compileBranchReactors(branch);
+			messages.add("Compiled reactors for branch '" + branch + "' of project '" + id + "'.");
+			messages.add(output == null ? "No compiler.out for project" : output);
+		} else if (projectId != null && !projectId.isEmpty()) {
 			projectId = ProjectSpace.publishableProjectId(this.insight.getUser(), projectId);
 			// make sure valid id for user
 			if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
@@ -113,6 +120,32 @@ public class CompileAppReactorsReactor extends AbstractReactor {
 		}
 
 		return new NounMetadata(messages, PixelDataType.VECTOR);
+	}
+
+	/**
+	 * The branch to compile on its own: the one in the id, or the one open in the
+	 * insight when no id is given.
+	 * 
+	 * @param space   the project id, with or without a branch, may be blank
+	 * @param release whether the build is to be released
+	 * @return the branch, or null to compile the default one
+	 * @throws IllegalArgumentException when a branch viewers do not get is released
+	 */
+	private String branchToCompile(String space, boolean release) {
+		ProjectSpace open = ValueUtils.isBlank(space)
+				? new ProjectSpace(this.insight.getContextProjectId(), this.insight.getContextProjectBranch())
+				: ProjectSpace.parse(space);
+		if (open.branch() == null) {
+			return null;
+		}
+		User user = this.insight.getUser();
+		if (!SecurityProjectUtils.userCanEditProject(user, open.projectId())) {
+			throw new IllegalArgumentException("Project does not exist or user does not have access to the project");
+		}
+		if (release) {
+			ProjectSpace.publishableProjectId(user, open.id());
+		}
+		return open.isDefault() ? null : open.branch();
 	}
 
 	/**

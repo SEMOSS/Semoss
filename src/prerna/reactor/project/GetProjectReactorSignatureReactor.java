@@ -35,16 +35,17 @@ import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.IReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.project.git.ProjectGitTarget;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Returns safe input metadata for one project-specific custom reactor.
@@ -79,15 +80,17 @@ public class GetProjectReactorSignatureReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Must provide a reactor name.");
 		}
 
-		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
+		if (!ProjectGitTarget.INSTANCE.userCanView(this.insight.getUser(), projectId)) {
 			throw new IllegalArgumentException("Project does not exist or user does not have access to the project.");
 		}
 
-		IProject project = Utility.getProject(projectId);
+		ProjectSpace space = ProjectSpace.parse(projectId);
+		IProject project = Utility.getProject(space.projectId());
 		if (project == null) {
 			throw new IllegalArgumentException("Project is not loaded: " + projectId);
 		}
-		IReactor reactor = project.getReactor(reactorName);
+		IReactor reactor = space.branch() == null ? project.getReactor(reactorName)
+				: project.getBranchReactor(reactorName, space.branch());
 		if (reactor == null) {
 			throw new IllegalArgumentException("Project does not contain reactor: " + reactorName);
 		}
