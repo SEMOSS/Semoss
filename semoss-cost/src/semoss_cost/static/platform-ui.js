@@ -89,7 +89,7 @@ export async function withFeedback(action, setBusy) {
   }
 }
 
-export function table(id, headings, rows) {
+export function table(id, headings, rows, empty = "No matching records. Financial amounts are not assumed to be zero.") {
   const target = byId(id);
   target.replaceChildren();
   const head = target.createTHead().insertRow();
@@ -110,7 +110,7 @@ export function table(id, headings, rows) {
   if (!rows.length) {
     const cell = body.insertRow().insertCell();
     cell.colSpan = headings.length;
-    cell.textContent = "No matching records. Financial amounts are not assumed to be zero.";
+    cell.textContent = empty;
   }
 }
 

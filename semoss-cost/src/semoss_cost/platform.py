@@ -1309,7 +1309,9 @@ def create_platform_app(
                     body.mode,
                     controls,
                     apply=body.apply,
-                    run_by=access.principal.owner,
+                    # an administrator reads this list, so name the person rather than a hash
+                    run_by=f"{access.principal.identity.user_id} "
+                    f"({access.principal.identity.login_type})",
                 )
             except ImportConflict as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
@@ -1325,12 +1327,16 @@ def create_platform_app(
                 f"{result.kept_without_rate} priced operations have no rate in the saved rates; "
                 "they keep the price they already had."
             )
-        if result.applied:
+        if result.run_id:
             result.notes.append(
                 "Budgets and allocations use the new prices; evaluate budgets again. "
                 "Each changed operation's earlier price is kept in the ledger under the run id."
             )
             announce_in_background()
+        elif result.applied:
+            result.notes.append(
+                "Nothing needed changing, so nothing was written and no run was recorded."
+            )
         return result
 
     @app.get("/platform/reprice/runs")

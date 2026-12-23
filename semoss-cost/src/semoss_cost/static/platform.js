@@ -683,6 +683,7 @@ async function enter(session) {
   const days = defaultDays();
   byId("start").value = days.monthStart;
   byId("end").value = days.tomorrow;
+  showRepriceWindow();
   byId("budget-start").value = days.monthStart;
   byId("budget-end").value = days.nextMonth;
   byId("forecast-start").value = days.today;
@@ -815,7 +816,23 @@ byId("rate-form").addEventListener("submit", event => {
   });
 });
 // Price past usage again: preview first, apply only what was previewed.
+// The dates are the page's Start and End dates, so say which ones will be used.
+function showRepriceWindow() {
+  const start = byId("start").value;
+  const end = byId("end").value;
+  const note = byId("reprice-window");
+  if (!start || !end) {
+    note.textContent = "Choose a start date and an end date above first.";
+    return;
+  }
+  const days = Math.round((Date.parse(end) - Date.parse(start)) / 86400000);
+  note.textContent = days >= 1 && days <= 31
+    ? `Dates used: ${start} up to, not including, ${end} (${days} ${days === 1 ? "day" : "days"}). Change them with Start and End above.`
+    : `The dates ${start} to ${end} are not 1 to 31 days. Choose a shorter range with Start and End above.`;
+}
+
 function forgetReprice() {
+  showRepriceWindow();
   repriceBody = null;
   byId("reprice-status").textContent = "";
   for (const id of ["reprice-result", "reprice-unpriced", "reprice-notes"]) byId(id).replaceChildren();
@@ -835,7 +852,8 @@ function renderReprice(result) {
     ["Estimated USD in these dates, after", amount(result.estimated_usd_after)],
   ]);
   table("reprice-unpriced", ["Type", "Resource", "Operations"],
-    result.still_unpriced_resources.map(item => [item.kind, item.resource_id, count(item.events)]));
+    result.still_unpriced_resources.map(item => [item.kind, item.resource_id, count(item.events)]),
+    "Every resource in these dates has a rate.");
   byId("reprice-notes").replaceChildren(...result.notes.map(note =>
     Object.assign(document.createElement("li"), { textContent: note })));
 }
@@ -846,7 +864,8 @@ async function loadRepriceRuns() {
     runs.map(run => [run.run_at.replace("T", " ").slice(0, 16), `v${run.controls_version}`,
       `${run.window.start} to ${run.window.end} (exclusive)`,
       `${run.mode === "all" ? "All estimated" : "Only unpriced"}${run.kind ? `, ${run.kind}s` : ""}`,
-      run.result.events_changed, run.run_by]));
+      run.result.events_changed, run.run_by]),
+    "No repricing has been applied yet.");
 }
 
 byId("reprice-form").addEventListener("submit", event => {
@@ -875,6 +894,7 @@ byId("reprice-apply").addEventListener("click", () => {
   });
 });
 for (const id of ["reprice-mode", "reprice-kind", "start", "end"]) byId(id).addEventListener("change", forgetReprice);
+showRepriceWindow();
 byId("pool-method").addEventListener("change", () => {
   byId("weights-field").hidden = byId("pool-method").value !== "fixed";
 });
