@@ -952,6 +952,8 @@ public class Constants {
 
 	public static final String WHITE_LIST_DOMAINS = "WHITE_LIST_DOMAINS";
 	public static final String BLACK_LIST_DOMAINS = "BLACK_LIST_DOMAINS";
+	/** The Git servers apps may be connected to. None when it is not set. */
+	public static final String GIT_REMOTE_HOSTS = "GIT_REMOTE_HOSTS";
 
 	public static final String SMSS_USER_NAME = "name";
 	public static final String SMSS_USER_EMAIL = "email";
