@@ -44,6 +44,7 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
@@ -61,6 +62,7 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
+@ExtendWith(BrainOnExtension.class)
 class BrainOutgoingEmailDbUnitTests {
 
 	private Connection connection;

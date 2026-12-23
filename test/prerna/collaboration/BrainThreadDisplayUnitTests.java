@@ -34,8 +34,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
+@ExtendWith(BrainOnExtension.class)
 class BrainThreadDisplayUnitTests {
     private Map<String,Object> read(String source, String decision, boolean display, boolean keywordHidden, boolean missing, AtomicInteger fetches) {
         try (MockedStatic<CollaborationDbUtils> db = mockStatic(CollaborationDbUtils.class, invocation -> {
