@@ -71,10 +71,10 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["bigquery-match-table", "bigquery-match-notes", "bigquery-totals", "bigquery-lines", "bigquery-notes", "snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["provider-totals", "provider-lines", "provider-notes", "provider-models", "provider-days", "provider-compare-notes", "bigquery-match-table", "bigquery-match-notes", "bigquery-totals", "bigquery-lines", "bigquery-notes", "snowflake-match-table", "snowflake-match-notes", "snowflake-totals", "snowflake-lines", "snowflake-notes", "databricks-match-table", "databricks-match-notes", "databricks-totals", "databricks-lines", "databricks-notes", "aws-totals", "aws-lines", "aws-notes", "aws-paths", "series-forecast-table", "series-forecast-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
-  for (const name of ["aws", "databricks", "snowflake", "bigquery"]) byId(`${name}-more`).hidden = true;
+  for (const name of ["aws", "databricks", "snowflake", "bigquery", "providers"]) byId(`${name}-more`).hidden = true;
   byId("settings-json").value = "";
   byId("trace").textContent = "";
   byId("identity").textContent = "";
@@ -85,7 +85,7 @@ function clearPrivateWorkspace() {
 }
 
 // Every list of estimate lines is a page of the whole; a button reads the next page.
-const linePages = { aws: 0, databricks: 0, snowflake: 0, bigquery: 0 };
+const linePages = { aws: 0, databricks: 0, snowflake: 0, bigquery: 0, providers: 0 };
 function showPageNote(name, result) {
   byId(`${name}-more`).hidden = !result.truncated;
   linePages[name] = result.next_offset ?? 0;
@@ -372,6 +372,90 @@ byId("bigquery-match").addEventListener("click", () => act(async () => {
     Object.assign(document.createElement("li"), { textContent: note })));
 }));
 
+const providerPick = () => byId("provider-pick").value;
+const providerSides = (side, name) => side
+  ? `${count(side.input_tokens)} / ${count(side.output_tokens)}` : `No ${name} usage`;
+const providerRow = (item, withDay, name) => [
+  ...(withDay ? [item.day] : []),
+  item.label,
+  item.status === "matched" ? "Matched" : item.status === "semoss_only" ? "SEMOSS only" : `${name} only`,
+  verdictText[item.verdict],
+  providerSides(item.semoss, "SEMOSS"),
+  providerSides(item.provider, name),
+  item.input_tokens ? `in ${gapText(item.input_tokens, count)}; out ${gapText(item.output_tokens, count)}` : "n/a",
+  item.semoss ? amount(item.semoss.recorded_usd) : "n/a",
+  item.provider && item.provider.reported_usd !== null ? amount(item.provider.reported_usd) : "Not reported per model",
+  item.usd ? gapText(item.usd, amount) : "n/a",
+  item.flags.join(" "),
+];
+async function loadProviders(refresh = false, offset = 0) {
+  const info = await api("providers/status");
+  const panel = byId("providers");
+  if (!info.enabled) { panel.dataset.off = "true"; return; }
+  if (panel.dataset.off === "true") {
+    panel.dataset.off = "false";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }
+  const pick = byId("provider-pick");
+  const kept = pick.value;
+  pick.replaceChildren(...Object.entries(info.providers).map(([name, item]) =>
+    Object.assign(document.createElement("option"), { value: name, textContent: item.label })));
+  if (kept in info.providers) pick.value = kept;
+  byId("providers-status").textContent = Object.values(info.providers).map(item =>
+    `${item.label}: ${item.last_sync_at ? `last sync ${when(item.last_sync_at)}` : "not synced yet"}${
+      item.scope_ids.length ? `, limited to ${item.scope_ids.length} project or workspace ids` : ""}.`).join(" ");
+  if (!refresh) return;
+  const name = providerPick();
+  const result = await api("providers/estimates", "POST", { ...windowValue(), offset, provider: name });
+  table("provider-totals", ["Model", "Requests", "Input tokens", "Output tokens", "Cached input tokens", "Reported USD"],
+    Object.entries(result.models).map(([model, item]) => [model, count(item.requests), count(item.input_tokens),
+      count(item.output_tokens), count(item.cached_input_tokens),
+      item.reported_usd === null ? "Not reported per model" : amount(item.reported_usd)]));
+  table("provider-lines", ["Day", "Kind", "Model", "Item", "Project or workspace", "Reported USD", "What the report says"],
+    result.lines.map(line => [line.day, line.kind === "cost" ? "Cost" : "Tokens", line.model || "", line.item || "",
+      line.scope || "", line.amount_usd === null ? "" : amount(line.amount_usd), line.formula]));
+  const totals = `Reported in total: ${result.reported_usd === null ? "no dollars" : amount(result.reported_usd)}${
+    result.unattributed_usd === null ? "" : `, of which ${amount(result.unattributed_usd)} is not tied to a model`}.`;
+  byId("provider-notes").replaceChildren(...[totals, ...showPageNote("providers", result), ...result.notes]
+    .map(note => Object.assign(document.createElement("li"), { textContent: note })));
+}
+byId("provider-pick").addEventListener("change", () => act(() => loadProviders(true)));
+byId("provider-sync").addEventListener("click", () => act(async () => {
+  const result = await api("providers/sync", "POST", {
+    provider: providerPick(), window: windowValue(), include_open_day: byId("open-day").checked,
+  });
+  await loadProviders(true);
+  byId("status").textContent = `${providerPick()}: ${result.token_lines} usage lines and ${
+    result.cost_lines} cost lines.${result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
+}));
+byId("provider-reconcile").addEventListener("click", () => act(async () => {
+  const name = providerPick();
+  const tolerance = Number(byId("provider-tolerance").value);
+  let result;
+  try {
+    result = await api("providers/reconciliation", "POST", {
+      provider: name, window: windowValue(), tolerance_percent: String(Number.isFinite(tolerance) ? tolerance : 5),
+    });
+  } catch (error) {
+    byId("provider-summary").textContent = "";
+    byId("provider-models").replaceChildren();
+    byId("provider-days").replaceChildren();
+    byId("provider-compare-notes").replaceChildren(Object.assign(document.createElement("li"), { textContent: error.message }));
+    return;
+  }
+  const label = byId("provider-pick").selectedOptions[0].textContent;
+  const headings = ["Model", "Match", "Result", "SEMOSS in / out tokens", `${label} in / out tokens`,
+    `Token gap (${label} minus SEMOSS)`, "SEMOSS recorded USD", `${label} reported USD`, "USD gap", "Why"];
+  table("provider-models", headings, result.models.map(item => providerRow(item, false, label)));
+  table("provider-days", ["Day", ...headings], result.days.map(item => providerRow(item, true, label)));
+  const c = result.counts;
+  byId("provider-summary").textContent = `${c.agrees} agree, ${c.differs} differ, ${c.incomplete} incomplete, ${
+    c.one_side_only} on one side only. SEMOSS recorded ${amount(result.semoss_recorded_usd)}; ${label} reported ${
+    amount(result.provider_reported_usd)}${result.unattributed_usd === null ? "" : ` (${amount(result.unattributed_usd)} not tied to a model)`}.`;
+  byId("provider-compare-notes").replaceChildren(...result.notes.map(note =>
+    Object.assign(document.createElement("li"), { textContent: note })));
+}));
+
 async function loadStatus() {
   const source = await api("status");
   byId("connection").textContent = `SEMOSS connection: ${source.connection}. ${
@@ -566,6 +650,7 @@ async function enter(session) {
   await loadDatabricks(true).catch(() => { byId("databricks").dataset.off = "true"; });
   await loadSnowflake(true).catch(() => { byId("snowflake").dataset.off = "true"; });
   await loadBigQuery(true).catch(() => { byId("bigquery").dataset.off = "true"; });
+  await loadProviders(true).catch(() => { byId("providers").dataset.off = "true"; });
   if (session.is_admin) await loadControls();
   await loadApplications();
   await loadUsers();
@@ -646,6 +731,7 @@ for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener(
   if (byId("databricks").dataset.off === "false") await loadDatabricks(true);
   if (byId("snowflake").dataset.off === "false") await loadSnowflake(true);
   if (byId("bigquery").dataset.off === "false") await loadBigQuery(true);
+  if (byId("providers").dataset.off === "false") await loadProviders(true);
   const read = result.log_rows === undefined ? "" : ` (${result.log_rows} log rows read)`;
   const dst = result.dst_adjusted
     ? ` ${result.dst_adjusted} log row${result.dst_adjusted === 1 ? "" : "s"} (a call has an input and a response row) fell in a daylight-saving change and ${
@@ -810,5 +896,5 @@ act(async () => {
   await enter(await api("session"));
 });
 
-for (const [name, load] of [["aws", loadAws], ["databricks", loadDatabricks], ["snowflake", loadSnowflake], ["bigquery", loadBigQuery]])
+for (const [name, load] of [["aws", loadAws], ["databricks", loadDatabricks], ["snowflake", loadSnowflake], ["bigquery", loadBigQuery], ["providers", loadProviders]])
   byId(`${name}-more`).addEventListener("click", () => act(() => load(true, linePages[name])));

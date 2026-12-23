@@ -5,7 +5,14 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Generator, Iterable, Iterator
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
@@ -118,6 +125,19 @@ from semoss_cost.operations_ledger import OperationsLedger
 from semoss_cost.platform_access import ApplicationGrant, MemberPage
 from semoss_cost.platform_client import PlatformClient, PlatformPrincipal, PlatformSettings
 from semoss_cost.platform_sessions import Session, Sessions
+from semoss_cost.provider_reconcile import reconcile_provider
+from semoss_cost.provider_usage import (
+    COST_NOTES,
+    PROVIDERS,
+    Provider,
+    ProviderClient,
+    ProviderCollector,
+    ProviderError,
+    ProviderSettings,
+)
+from semoss_cost.provider_usage import (
+    LABELS as PROVIDER_LABELS,
+)
 from semoss_cost.query_usage import QueryConnector
 from semoss_cost.read_budget import (
     BUDGET_EVENT_BYTES,
@@ -150,6 +170,7 @@ from semoss_cost.series_forecast import (
     databricks_day_series,
     fill_covered_days,
     forecast_series,
+    provider_day_series,
     snowflake_day_series,
 )
 from semoss_cost.snowflake_usage import (
@@ -192,6 +213,22 @@ class QueryCompareRequest(Model):
 
 
 class ReconcileRequest(Model):
+    window: SyncWindow
+    tolerance_percent: Decimal = Field(default=Decimal(5), ge=0, le=100, allow_inf_nan=False)
+
+
+class ProviderSyncRequest(Model):
+    provider: Provider
+    window: SyncWindow
+    include_open_day: bool = False
+
+
+class ProviderLinesRequest(LinesRequest):
+    provider: Provider
+
+
+class ProviderReconcileRequest(Model):
+    provider: Provider
     window: SyncWindow
     tolerance_percent: Decimal = Field(default=Decimal(5), ge=0, le=100, allow_inf_nan=False)
 
@@ -292,6 +329,8 @@ def create_platform_app(
     bigquery: BigQuerySettings | None = None,
     bigquery_transport: httpx.BaseTransport | None = None,
     bigquery_adc: Callable[[], str] | None = None,
+    providers: Mapping[str, ProviderSettings] | None = None,
+    provider_transport: httpx.BaseTransport | None = None,
     alert_settings: AlertSettings | None = None,
     alert_transport: httpx.BaseTransport | None = None,
     alert_smtp: SmtpConnect = connect_smtp,
@@ -337,6 +376,9 @@ def create_platform_app(
     databricks_config = DatabricksSettings.from_env() if databricks is None else databricks
     snowflake_config = SnowflakeSettings.from_env() if snowflake is None else snowflake
     bigquery_config = BigQuerySettings.from_env() if bigquery is None else bigquery
+    provider_config: dict[Provider, ProviderSettings] = {
+        name: (providers or {}).get(name) or ProviderSettings.from_env(name) for name in PROVIDERS
+    }
     notifier = AlertNotifier(
         AlertSettings.from_env() if alert_settings is None else alert_settings,
         transport=alert_transport,
@@ -1578,6 +1620,27 @@ def create_platform_app(
                     f"{bq_holes} BigQuery project-days have no dollar figure (no price per TiB "
                     "is set) and are left out of their series, not counted as zero."
                 )
+        for provider_name, provider_settings in provider_config.items():
+            if not provider_settings.enabled:
+                continue
+            by_provider, provider_holes = provider_day_series(
+                [line for piece in pieces for line in ledger.provider_lines(piece, provider_name)]
+            )
+            for series_name, daily in sorted(by_provider.items()):
+                results.append(
+                    SeriesResult(
+                        id=f"provider:{series_name}",
+                        label=f"{PROVIDER_LABELS[provider_name]} (provider report)",
+                        basis="provider_reported",
+                        basis_text=BASIS_TEXT["provider_reported"],
+                        forecast=forecast_series(daily, body.horizon_days),
+                    )
+                )
+            if provider_holes:
+                notes.append(
+                    f"{provider_holes} {PROVIDER_LABELS[provider_name]} days have no reported "
+                    "dollars and are left out of their series, not counted as zero."
+                )
         if not results:
             notes.append("No synced usage yet, so there is nothing to forecast.")
         notes.append(
@@ -2142,6 +2205,123 @@ def create_platform_app(
             window=body.window,
             names=names,
             settings=aws_config,
+            tolerance_percent=body.tolerance_percent,
+        )
+        return result.model_dump(mode="json")
+
+    def provider_required(provider: Provider) -> ProviderSettings:
+        found = provider_config[provider]
+        if not found.enabled:
+            raise HTTPException(
+                status_code=404, detail=f"{PROVIDER_LABELS[provider]} usage is not enabled"
+            )
+        return found
+
+    @app.get("/platform/providers/status")
+    def providers_status(
+        access: Annotated[Access, Depends(administrator)],
+    ) -> dict[str, object]:
+        enabled = {name: item for name, item in provider_config.items() if item.enabled}
+        if not enabled:
+            return {"enabled": False}
+        return {
+            "enabled": True,
+            "providers": {
+                name: {
+                    "label": PROVIDER_LABELS[name],
+                    "scope_ids": item.scope_ids,
+                    "mapped_models": len(item.models),
+                    **ledger.provider_status(name),
+                }
+                for name, item in enabled.items()
+            },
+            "basis": (
+                "Usage and dollars from each provider's own organization report; not an invoice."
+            ),
+        }
+
+    @app.post("/platform/providers/sync")
+    def providers_sync(
+        body: ProviderSyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        settings_for = provider_required(body.provider)
+        validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
+        try:
+            client = ProviderClient(settings_for, provider_transport)
+        except ProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+        try:
+            collection = ProviderCollector(settings_for, client).collect(body.window)
+        except ProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+        finally:
+            client.close()
+        ledger.save_provider_lines(body.window, collection)
+        return {
+            "provider": body.provider,
+            "lines": len(collection.lines),
+            "token_lines": sum(line.kind == "tokens" for line in collection.lines),
+            "cost_lines": sum(line.kind == "cost" for line in collection.lines),
+            "notes": cap_notes(collection.notes),
+        }
+
+    @app.post("/platform/providers/estimates")
+    def providers_estimates(
+        window: ProviderLinesRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        provider_required(window.provider)
+        lines = ledger.provider_lines(window, window.provider)
+        models: dict[str, dict[str, object]] = {}
+        for model_name in sorted({line.model for line in lines if line.model}):
+            mine = [line for line in lines if line.model == model_name]
+            costs = [line.amount_usd for line in mine if line.amount_usd is not None]
+            models[model_name] = {
+                "requests": sum(line.requests or 0 for line in mine),
+                "input_tokens": sum(line.input_tokens or 0 for line in mine),
+                "output_tokens": sum(line.output_tokens or 0 for line in mine),
+                "cached_input_tokens": sum(line.cached_input_tokens or 0 for line in mine),
+                "reported_usd": str(sum(costs, Decimal(0))) if costs else None,
+            }
+        paid = [line.amount_usd for line in lines if line.kind == "cost" and line.amount_usd]
+        loose = [line.amount_usd for line in lines if line.kind == "cost" and not line.model]
+        return {
+            **page_lines(lines, window.offset),
+            "models": models,
+            "reported_usd": str(sum(paid, Decimal(0)))
+            if lines and any(line.kind == "cost" for line in lines)
+            else None,
+            "unattributed_usd": str(sum((x for x in loose if x is not None), Decimal(0)))
+            if loose
+            else None,
+            "days_with_usage": len({line.day for line in lines}),
+            "days_in_window": len(days_in(window)),
+            "notes": [
+                f"{PROVIDER_LABELS[window.provider]}'s own organization report, for every caller "
+                "of its keys. Dollars are its report, not an invoice.",
+                COST_NOTES[window.provider],
+            ],
+        }
+
+    @app.post("/platform/providers/reconciliation")
+    def providers_reconciliation(
+        body: ProviderReconcileRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        settings_for = provider_required(body.provider)
+        try:
+            rows = semoss_rows_by_utc_day(body.window)
+        except MissingEntity:
+            raise HTTPException(
+                status_code=409,
+                detail="Sync SEMOSS model usage first: there is nothing to compare with.",
+            ) from None
+        names = ledger.names(SOURCE, "engine", {row.model_id for row in rows})
+        result = reconcile_provider(
+            body.provider,
+            rows,
+            ledger.provider_lines(body.window, body.provider),
+            window=body.window,
+            names=names,
+            settings=settings_for,
             tolerance_percent=body.tolerance_percent,
         )
         return result.model_dump(mode="json")

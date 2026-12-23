@@ -22,6 +22,7 @@ from semoss_cost.costing import CostedEvent, Kind
 from semoss_cost.databricks_usage import DatabricksDayLine
 from semoss_cost.days import local_day
 from semoss_cost.models import Model
+from semoss_cost.provider_usage import ProviderLine
 from semoss_cost.snowflake_usage import SnowflakeDayLine
 
 Method = Literal["flat-7", "flat-14", "weekday-profile", "damped-trend"]
@@ -317,6 +318,7 @@ SeriesBasis = Literal[
     "databricks_usage_estimate",
     "snowflake_usage_estimate",
     "bigquery_usage_estimate",
+    "provider_reported",
 ]
 BASIS_TEXT: dict[SeriesBasis, str] = {
     "semoss_recorded": "The cost SEMOSS itself recorded for each model call.",
@@ -328,6 +330,10 @@ BASIS_TEXT: dict[SeriesBasis, str] = {
     ),
     "bigquery_usage_estimate": (
         "BigQuery billed bytes at the price per TiB you set; an estimate, not an invoice."
+    ),
+    "provider_reported": (
+        "Dollars from the provider's own cost report; closer to billing than a list-price "
+        "estimate, but not the invoice."
     ),
 }
 
@@ -422,3 +428,12 @@ def bigquery_day_series(
 ) -> tuple[dict[str, dict[date, Decimal]], int]:
     """Daily dollars per project. Without a price per TiB a day is unavailable, not zero."""
     return _day_sums((line.project, line.day, line.amount_usd) for line in lines)
+
+
+def provider_day_series(
+    lines: Iterable[ProviderLine],
+) -> tuple[dict[str, dict[date, Decimal]], int]:
+    """Daily dollars per provider from its cost report; token lines carry no dollars."""
+    return _day_sums(
+        (line.provider, line.day, line.amount_usd) for line in lines if line.kind == "cost"
+    )
