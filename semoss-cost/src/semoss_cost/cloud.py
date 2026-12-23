@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 # providers a deployment registers, not by this list.
 CloudId = Literal["aws", "azure", "gcp"]
 
+CLOUD_LABELS: dict[CloudId, str] = {"aws": "AWS", "azure": "Azure", "gcp": "GCP"}
+
 NOTE_LIMIT = 200
 
 
@@ -87,17 +89,46 @@ class CloudSyncRefused(Exception):
 class CloudProvider(Protocol):
     """One cloud, as the routes, the forecast and the allocation engine see it."""
 
-    id: CloudId
-    label: str  # how the cloud is named on the page, for example "AWS"
-    basis: "SeriesBasis"  # the forecast series basis its estimates are filed under
-    basis_text: str
-    price_basis: str  # for example "on-demand list price"
-    # services that are shown but not allocated as shared cost (already counted elsewhere)
-    pool_excluded: frozenset[str]
-    line_type: type[CloudDayLine]
+    @property
+    def id(self) -> CloudId: ...
+
+    @property
+    def label(self) -> str:
+        """How the cloud is named on the page, for example "AWS"."""
+        ...
+
+    @property
+    def basis(self) -> "SeriesBasis":
+        """The forecast series basis its estimates are filed under."""
+        ...
+
+    @property
+    def basis_text(self) -> str: ...
+
+    @property
+    def price_basis(self) -> str:
+        """For example "on-demand list price"."""
+        ...
+
+    @property
+    def exclusions(self) -> str:
+        """What a list-price estimate leaves out, as one sentence."""
+        ...
+
+    @property
+    def pool_excluded(self) -> frozenset[str]:
+        """Services shown but not allocated as shared cost (already counted elsewhere)."""
+        ...
+
+    @property
+    def line_type(self) -> type[CloudDayLine]: ...
 
     @property
     def enabled(self) -> bool: ...
+
+    def load_prices(self) -> None:
+        """Read any configured price file into the ledger (called once at startup)."""
+        ...
 
     def status(self) -> dict[str, object]:
         """The parts of the status only this cloud knows (regions, prices, partition...)."""

@@ -12,6 +12,7 @@ from collections.abc import (
     Iterable,
     Iterator,
     Mapping,
+    Sequence,
 )
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, contextmanager
@@ -50,20 +51,9 @@ from semoss_cost.api import create_app
 from semoss_cost.athena_usage import AthenaReader
 from semoss_cost.athena_usage import compare_queries as compare_athena_queries
 from semoss_cost.autosync import MAX_LOOKBACK_DAYS, covered_days, plan_catchup
-from semoss_cost.aws_partition import PartitionInfo, detect_partition
-from semoss_cost.aws_prices import (
-    OFFER_CODES,
-    IndexedCatalog,
-    PriceCatalog,
-    fetch_prices_api,
-    load_catalog,
-)
-from semoss_cost.aws_usage import (
-    AwsCollector,
-    AwsSettings,
-    estimate_pools,
-    service_notes,
-)
+from semoss_cost.aws_prices import IndexedCatalog, PriceCatalog
+from semoss_cost.aws_provider import AwsProvider
+from semoss_cost.aws_usage import AwsSettings
 from semoss_cost.aws_usage import Session as AwsSession
 from semoss_cost.bedrock_calls import (
     MAX_TOLERANCE_SECONDS,
@@ -81,7 +71,16 @@ from semoss_cost.bigquery_usage import (
 )
 from semoss_cost.bigquery_usage import compare_queries as compare_bigquery_queries
 from semoss_cost.budgets import BudgetAlert, Driver, evaluate_budgets
-from semoss_cost.cloud import cap_notes, days_in, totals_by_service
+from semoss_cost.cloud import (
+    CLOUD_LABELS,
+    CloudId,
+    CloudProvider,
+    CloudSyncRefused,
+    cap_notes,
+    days_in,
+    estimate_pools,
+    totals_by_service,
+)
 from semoss_cost.costing import (
     Budget,
     ControlSettings,
@@ -175,8 +174,8 @@ from semoss_cost.series_forecast import (
     SeriesForecastRequest,
     SeriesResult,
     add_events,
-    aws_day_series,
     bigquery_day_series,
+    cloud_day_series,
     count_waiting_for_reprice,
     databricks_day_series,
     fill_covered_days,
@@ -362,6 +361,7 @@ def create_platform_app(
     alert_settings: AlertSettings | None = None,
     alert_transport: httpx.BaseTransport | None = None,
     alert_smtp: SmtpConnect = connect_smtp,
+    cloud_providers: Sequence[CloudProvider] = (),
 ) -> FastAPI:
     if enabled is None:
         enabled = is_cost_enabled()
@@ -401,6 +401,12 @@ def create_platform_app(
     # Reports count days in the SEMOSS timezone (the one the ledger is bound to).
     day_zone = ZoneInfo(config.timezone)
     aws_config = AwsSettings.from_env() if aws is None else aws
+    # every cloud the add-on can read, by id; each one answers the same questions
+    clouds: dict[CloudId, CloudProvider] = {
+        "aws": AwsProvider(aws_config, ledger, aws_session),
+    }
+    for added in cloud_providers:  # another cloud, supplied by whoever builds the app
+        clouds[added.id] = added
     databricks_config = DatabricksSettings.from_env() if databricks is None else databricks
     snowflake_config = SnowflakeSettings.from_env() if snowflake is None else snowflake
     bigquery_config = BigQuerySettings.from_env() if bigquery is None else bigquery
@@ -477,7 +483,8 @@ def create_platform_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         async with parent_lifespan(application):
             ledger.initialize()
-            load_price_file()
+            for provider in clouds.values():
+                provider.load_prices()
             try:
                 yield
             finally:
@@ -789,19 +796,26 @@ def create_platform_app(
             ],
         }
 
-    def aws_extra(window: SyncWindow) -> tuple[list[ExtraPool], list[str]]:
-        """Shared-cost pools measured from AWS usage for the window, with caveats."""
-        if not aws_config.enabled:
-            return [], []
-        lines = ledger.aws_lines(window)
-        pools, warnings = estimate_pools(lines)
-        covered = len({line.day for line in lines})
-        wanted = len(days_in(window))
-        if pools and covered < wanted:
-            warnings.append(
-                f"AWS usage estimates cover {covered} of {wanted} days in this window; "
-                "sync AWS usage for the remaining days."
+    def cloud_extra(window: SyncWindow) -> tuple[list[ExtraPool], list[str]]:
+        """Shared-cost pools measured from each cloud's usage for the window, with caveats."""
+        pools: list[ExtraPool] = []
+        warnings: list[str] = []
+        for provider in clouds.values():
+            if not provider.enabled:
+                continue
+            lines = ledger.cloud_lines(provider.id, window, provider.line_type)
+            found, notes = estimate_pools(
+                lines, provider.id, provider.label, provider.pool_excluded
             )
+            covered = len({line.day for line in lines})
+            wanted = len(days_in(window))
+            if found and covered < wanted:
+                notes.append(
+                    f"{provider.label} usage estimates cover {covered} of {wanted} days in this "
+                    f"window; sync {provider.label} usage for the remaining days."
+                )
+            pools.extend(found)
+            warnings.extend(notes)
         return pools, warnings
 
     def refresh_names(client: PlatformClient) -> None:
@@ -1014,7 +1028,7 @@ def create_platform_app(
                     controls,
                     budget.window,
                     [row.event for row in rows],
-                    aws_extra(budget.window)[0],
+                    cloud_extra(budget.window)[0],
                     day_zone,
                 ).shares
                 summaries.append(summarize_budget(budget, rows, shares, now=now(), zone=day_zone))
@@ -1352,9 +1366,9 @@ def create_platform_app(
             permission = scope_for(access, scope)
             controls = ledger.controls()
             events = [row.event for row in ledger.cost_events(SOURCE, window)]
-            extra, aws_warnings = aws_extra(window)
+            extra, cloud_warnings = cloud_extra(window)
             result = allocate(controls, window, events, extra, day_zone)
-            result.warnings.extend(aws_warnings)
+            result.warnings.extend(cloud_warnings)
             run_id = ledger.save_allocation(controls, window, events, result, extra)
             if permission is not None:
                 return {
@@ -1405,7 +1419,7 @@ def create_platform_app(
                 controls,
                 budget.window,
                 [row.event for row in rows],
-                aws_extra(budget.window)[0],
+                cloud_extra(budget.window)[0],
                 day_zone,
             ).shares
             one = controls.model_copy(
@@ -1652,24 +1666,30 @@ def create_platform_app(
                     f"{open_day} {names[kind].lower()} were read while their day was still "
                     "open and are not used."
                 )
-        if aws_config.enabled:
-            by_service, holes = aws_day_series(
-                [line for piece in pieces for line in ledger.aws_lines(piece)]
+        for provider in clouds.values():
+            if not provider.enabled:
+                continue
+            by_service, holes = cloud_day_series(
+                [
+                    line
+                    for piece in pieces
+                    for line in ledger.cloud_lines(provider.id, piece, provider.line_type)
+                ]
             )
             for service, daily in sorted(by_service.items()):
                 results.append(
                     SeriesResult(
-                        id=f"aws:{service}",
-                        label=f"AWS {service}",
-                        basis="aws_usage_estimate",
-                        basis_text=BASIS_TEXT["aws_usage_estimate"],
+                        id=f"{provider.id}:{service}",
+                        label=f"{provider.label} {service}",
+                        basis=provider.basis,
+                        basis_text=provider.basis_text,
                         forecast=forecast_series(daily, body.horizon_days),
                     )
                 )
             if holes:
                 notes.append(
-                    f"{holes} AWS service-days had a line without a price and are left out of "
-                    "their series, not counted as zero."
+                    f"{holes} {provider.label} service-days had a line without a price and are "
+                    "left out of their series, not counted as zero."
                 )
         if databricks_config.enabled:
             by_product, dbx_holes = databricks_day_series(
@@ -1805,121 +1825,63 @@ def create_platform_app(
     def aws_catalog_for_use() -> PriceCatalog | None:
         return ledger.aws_catalog()
 
-    partition_cache: list[PartitionInfo] = []
-
-    def aws_partition() -> PartitionInfo:
-        """The partition, confirmed once with the credentials (a failed check is retried)."""
-        if partition_cache:
-            return partition_cache[0]
-        session = aws_session
-        if session is None and aws_config.enabled:
-            try:
-                from semoss_cost.aws_usage import default_session
-
-                session = default_session()
-            except Exception:
-                session = None
-        info = detect_partition(aws_config.regions, session)
-        if info.decided_by == "credentials":
-            partition_cache.append(info)
-        return info
-
-    def refresh_aws_prices(notes: list[str]) -> None:
-        """Optional live refresh; any failure keeps the stored catalog and says so."""
-        if not (aws_config.enabled and aws_config.price_api):
-            return
-        info = aws_partition()
-        if info.decided_by == "credentials" and any(
-            path.id == "price_list_api" and path.reachable == "no" for path in info.paths
-        ):
-            notes.append(
-                f"Price List API skipped: it is not served in {info.partition}. "
-                "Using the stored price file instead."
+    def enabled_cloud(cloud: CloudId) -> CloudProvider:
+        provider = clouds.get(cloud)
+        if provider is None or not provider.enabled:
+            raise HTTPException(
+                status_code=404, detail=f"{CLOUD_LABELS[cloud]} estimates are not enabled"
             )
-            return
-        try:
-            if aws_session is not None:
-                client = aws_session.client("pricing", region_name="us-east-1")
-            else:
-                from semoss_cost.aws_usage import default_session
+        return provider
 
-                client = default_session().client("pricing", region_name="us-east-1")
-        except Exception as exc:
-            notes.append(f"Price List API unavailable: {type(exc).__name__}")
-            return
-        current = ledger.aws_catalog()
-        for region in aws_config.regions:
-            for offer in OFFER_CODES:
-                try:
-                    fresh = fetch_prices_api(client, offer, region)
-                except Exception as exc:
-                    code = getattr(exc, "response", {}).get("Error", {}).get("Code")
-                    notes.append(
-                        f"Price List API for {offer} in {region} failed: "
-                        f"{code or type(exc).__name__}"
-                    )
-                    continue
-                if fresh.entries:
-                    current = fresh if current is None else current.merged(fresh)
-        if current is not None:
-            ledger.save_aws_catalog(current)
+    @app.get("/platform/cloud")
+    def cloud_list(access: Annotated[Access, Depends(administrator)]) -> list[dict[str, object]]:
+        """The clouds this deployment can read, so one page can serve them all."""
+        return [
+            {"id": provider.id, "label": provider.label}
+            for provider in clouds.values()
+            if provider.enabled
+        ]
 
-    def load_price_file() -> None:
-        if aws_config.enabled and aws_config.price_file is not None:
-            loaded = load_catalog(aws_config.price_file)
-            existing = ledger.aws_catalog()
-            ledger.save_aws_catalog(loaded if existing is None else existing.merged(loaded))
-
-    @app.get("/platform/aws/status")
-    def aws_status(access: Annotated[Access, Depends(administrator)]) -> dict[str, object]:
-        if not aws_config.enabled:
+    @app.get("/platform/cloud/{cloud}/status")
+    def cloud_status(
+        cloud: CloudId, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        provider = clouds.get(cloud)
+        if provider is None or not provider.enabled:
             return {"enabled": False}
         return {
             "enabled": True,
-            "regions": aws_config.regions,
-            "tag": list(aws_config.tag) if aws_config.tag else None,
-            "price_api": aws_config.price_api,
-            "bedrock_calls": aws_config.bedrock_log_group is not None,
-            "partition": aws_partition().model_dump(mode="json"),
-            **ledger.aws_status(),
-            "basis": "AWS usage estimate at on-demand list price; not an invoice.",
+            "cloud": provider.id,
+            "label": provider.label,
+            **provider.status(),
+            **ledger.cloud_status(provider.id),
+            "basis": f"{provider.label} usage estimate at {provider.price_basis}; not an invoice.",
         }
+
+    @app.get("/platform/aws/status")
+    def aws_status(access: Annotated[Access, Depends(administrator)]) -> dict[str, object]:
+        return cloud_status("aws", access)
 
     @app.post("/platform/aws/prices")
     def aws_prices(
         body: PriceCatalog, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, object]:
-        if not aws_config.enabled:
-            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        enabled_cloud("aws")
         existing = ledger.aws_catalog()
         ledger.save_aws_catalog(body if existing is None else existing.merged(body))
         return {"entries": len(body.entries), "sources": len(body.sources)}
 
-    @app.post("/platform/aws/sync")
-    def aws_sync(
-        body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    @app.post("/platform/cloud/{cloud}/sync")
+    def cloud_sync(
+        cloud: CloudId, body: SyncRequest, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, object]:
-        if not aws_config.enabled:
-            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        provider = enabled_cloud(cloud)
         validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
-        notes: list[str] = []
-        refresh_aws_prices(notes)
-        catalog = aws_catalog_for_use()
-        if catalog is None:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "No AWS price catalog. Set SEMOSS_COST_AWS_PRICE_FILE "
-                    "or enable the Price List API."
-                ),
-            )
-        collection = AwsCollector(
-            aws_config, IndexedCatalog(catalog), aws_session, now=now
-        ).collect(body.window)
-        # price-catalog notes come first, but never above the note that the sync stopped early
-        lead = 1 if not collection.complete and collection.notes else 0
-        collection.notes[lead:lead] = notes
-        ledger.save_aws_lines(body.window, collection)
+        try:
+            collection = provider.sync(body.window, now)
+        except CloudSyncRefused as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+        ledger.save_cloud_lines(provider.id, body.window, collection)
         priced = sum(line.amount_usd is not None for line in collection.lines)
         return {
             "lines": len(collection.lines),
@@ -1929,6 +1891,12 @@ def create_platform_app(
             "not_reached": collection.not_reached,
             "notes": cap_notes(collection.notes),
         }
+
+    @app.post("/platform/aws/sync")
+    def aws_sync(
+        body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        return cloud_sync("aws", body, access)
 
     def databricks_required() -> None:
         if not databricks_config.enabled:
@@ -2274,13 +2242,12 @@ def create_platform_app(
             ],
         }
 
-    @app.post("/platform/aws/estimates")
-    def aws_estimates(
-        window: LinesRequest, access: Annotated[Access, Depends(administrator)]
+    @app.post("/platform/cloud/{cloud}/estimates")
+    def cloud_estimates(
+        cloud: CloudId, window: LinesRequest, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, object]:
-        if not aws_config.enabled:
-            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
-        lines = ledger.aws_lines(window)
+        provider = enabled_cloud(cloud)
+        lines = ledger.cloud_lines(provider.id, window, provider.line_type)
         return {
             **page_lines(lines, window.offset),
             "totals": {
@@ -2290,12 +2257,19 @@ def create_platform_app(
             "days_with_estimates": len({line.day for line in lines}),
             "days_in_window": len(days_in(window)),
             "notes": [
-                "AWS usage estimate at on-demand list price: not an invoice and not billed cost.",
-                "Discounts, reservations, savings plans, credits, taxes and support are excluded.",
+                f"{provider.label} usage estimate at {provider.price_basis}: not an invoice "
+                "and not billed cost.",
+                provider.exclusions,
                 "A line with no price is unavailable, not zero, and is left out of totals.",
-                *service_notes({line.service for line in lines}),
+                *provider.service_notes({line.service for line in lines}),
             ],
         }
+
+    @app.post("/platform/aws/estimates")
+    def aws_estimates(
+        window: LinesRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        return cloud_estimates("aws", window, access)
 
     def semoss_rows_by_utc_day(window: SyncWindow) -> list[NativeUsageRow]:
         """SEMOSS rows whose UTC date is in the window.
