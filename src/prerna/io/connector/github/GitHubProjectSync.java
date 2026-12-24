@@ -31,20 +31,25 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 
+import prerna.auth.utils.SecurityExternalConnectorsUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.reactor.project.git.ProjectGitRemote;
 import prerna.reactor.project.git.ProjectGitTarget;
 import prerna.util.Constants;
 import prerna.util.ProjectSyncUtility;
+import prerna.util.ValueUtils;
 import prerna.util.git.GitBranchWorkspace;
 import prerna.util.git.GitRemoteSync;
 import prerna.util.git.GitRemoteSync.Remote;
+import prerna.util.git.GitRemoteSync.Result;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.git.ProjectSpace;
 
@@ -63,6 +68,19 @@ public class GitHubProjectSync {
 
 	private static final String STAGING_DIR_PREFIX = "semoss-github-sync-";
 	private static final String ADMIN_FOLDER = ".admin";
+	private static final String GITHUB_TOKEN_USERNAME = "x-access-token";
+
+	/**
+	 * The repository an app is linked to.
+	 *
+	 * @param name          the repository's full name
+	 * @param trackedBranch the branch the server's updates come in on, or null
+	 * @param subdir        the folder of a shared repository the app is read from,
+	 *                      or null
+	 * @param signIn        gets the address and credentials when they are needed
+	 */
+	record Link(String name, String trackedBranch, String subdir, Callable<Remote> signIn) {
+	}
 
 	private GitHubProjectSync() {
 
@@ -96,7 +114,7 @@ public class GitHubProjectSync {
 	}
 
 	private static String doSyncProjectFromGitHub(String projectId, String pushedBranch) throws Exception {
-		ProjectGitRemote link = ProjectGitRemote.find(projectId);
+		Link link = findLink(projectId);
 		if (link == null) {
 			throw new IllegalArgumentException("Project " + projectId + " is not linked to a GitHub repository");
 		}
@@ -109,28 +127,58 @@ public class GitHubProjectSync {
 					pushedBranch, projectId, branch);
 			return null;
 		}
-		if (link.subdir() == null) {
-			Map<String, Object> result = link.mirror(null, new ProjectSpace(projectId, branch));
-			classLogger.info("Synced project {} from repo {}: {}", projectId, link.name(), result);
-			return (String) result.get("head");
+		return link.subdir() == null ? syncBranch(projectId, link, branch) : syncSubdir(projectId, link, branch);
+	}
+
+	static Link findLink(String projectId) {
+		Map<String, Object> link = SecurityExternalConnectorsUtils.getGitHubProjectLink(projectId);
+		if (link == null) {
+			return null;
 		}
-		return syncSubdir(link, branch);
+		String repo = (String) link.get("repoFullName");
+		if (!(link.get("installationId") instanceof Number installation) || ValueUtils.isBlank(repo)) {
+			throw new IllegalArgumentException(
+					"GitHub link for project " + projectId + " is missing installation or repository details");
+		}
+		return new Link(repo, ValueUtils.trimToNull((String) link.get("branch")),
+				ValueUtils.trimToNull((String) link.get("subdir")),
+				() -> new Remote("https://github.com/" + repo + ".git",
+						new UsernamePasswordCredentialsProvider(GITHUB_TOKEN_USERNAME,
+								GitHubAppClient.getInstallationToken(String.valueOf(installation.longValue())))));
+	}
+
+	/** Makes the tracked branch what the server has, see {@link GitRemoteSync#mirror}. */
+	private static String syncBranch(String projectId, Link link, String branch) throws Exception {
+		ProjectSpace target = new ProjectSpace(projectId, branch);
+		File main = target.mainFolder();
+		if (branch.equals(GitBranchWorkspace.currentBranch(main))) {
+			target.discardPublishChange();
+		}
+		File workspace = target.workspace();
+		Result result = GitRemoteSync.mirror(main, workspace.exists() ? workspace : null, link.signIn().call(), branch,
+				GitRemoteSync.author(null));
+		if (result.changed() && branch.equals(GitBranchWorkspace.currentBranch(main))) {
+			ProjectGitTarget.reloadJava(projectId);
+		}
+		ClusterUtil.pushProject(projectId);
+		classLogger.info("Synced project {} from repo {} branch {} to {}, saved branch {}", projectId, link.name(),
+				branch, result.head(), result.savedBranch());
+		return result.head();
 	}
 
 	/**
 	 * Copies a folder of a shared repository into the app's assets and commits it,
 	 * naming the commit it came from.
 	 */
-	private static String syncSubdir(ProjectGitRemote link, String branch) throws Exception {
-		String projectId = link.projectId();
-		Remote remote = link.remote();
+	private static String syncSubdir(String projectId, Link link, String branch) throws Exception {
+		Remote remote = link.signIn().call();
 		ProjectSpace space = subdirTarget(projectId, branch);
 		File folder = new File(space.versionFolder());
 		boolean live = space.isDefault();
 		if (live) {
 			space.discardPublishChange();
 		}
-		GitRemoteSync.commitWork(folder, "Saved before an update from the Git server", ProjectGitRemote.author(null));
+		GitRemoteSync.commitWork(folder, "Saved before an update from the Git server", GitRemoteSync.author(null));
 		String newHead;
 		File stagingDir = Files.createTempDirectory(STAGING_DIR_PREFIX).toFile();
 		try {
@@ -143,7 +191,7 @@ public class GitHubProjectSync {
 			swapAssets(source, new File(folder, Constants.ASSETS_FOLDER));
 			GitRemoteSync.commitWork(folder,
 					"sync: " + link.name() + "/" + branch + "/" + link.subdir() + " @ " + newHead,
-					ProjectGitRemote.author(null));
+					GitRemoteSync.author(null));
 			space.commitBack();
 		} catch (IOException e) {
 			throw new IOException("Subdir sync failed for project " + projectId + ": " + e.getMessage(), e);

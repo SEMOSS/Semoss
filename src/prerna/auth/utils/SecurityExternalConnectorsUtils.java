@@ -482,50 +482,6 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Gets the Git server a project is connected to with a stored token.
-	 *
-	 * @param projectId the project
-	 * @return {@code url} and {@code username}, or {@code null}
-	 */
-	public static Map<String, Object> getProjectGitRemote(String projectId) {
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECT_GIT_REMOTE__URL", "url"));
-		qs.addSelector(new QueryColumnSelector("PROJECT_GIT_REMOTE__USERNAME", "username"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT_GIT_REMOTE__PROJECT_ID", "==", projectId));
-		List<Map<String, Object>> rows = QueryExecutionUtility.flushRsToMap(SystemEngineRegistry.getSecurityDb(), qs);
-		return rows.isEmpty() ? null : rows.get(0);
-	}
-
-	/**
-	 * Saves the Git server of a project in place of the one it had.
-	 *
-	 * @param url      the address, or {@code null} to only remove the old one
-	 * @param username the user name that goes with the stored token
-	 */
-	public static void setProjectGitRemote(String projectId, String url, String username) {
-		try {
-			QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), conn -> {
-				QueryExecutionUtility.executeUpdate(conn, "DELETE FROM PROJECT_GIT_REMOTE WHERE PROJECT_ID = ?",
-						ps -> ps.setString(1, projectId));
-				if (url != null) {
-					QueryExecutionUtility.executeUpdate(conn,
-							"INSERT INTO PROJECT_GIT_REMOTE (PROJECT_ID, URL, USERNAME, CREATED_ON) VALUES (?, ?, ?, ?)",
-							ps -> {
-								ps.setString(1, projectId);
-								ps.setString(2, url);
-								ps.setString(3, username);
-								ps.setTimestamp(4, Utility.getCurrentSqlTimestampUTC());
-							});
-				}
-				return null;
-			});
-		} catch (Exception e) {
-			classLogger.error("Failed to save the Git server of project {}", projectId, e);
-			throw new SemossPixelException("Unable to save the Git server of this app", e);
-		}
-	}
-
-	/**
 	 * Builds the common selector list for {@code GITHUB_PROJECT_LINK} reads.
 	 *
 	 * @return a {@link SelectQueryStruct} selecting all project link columns
