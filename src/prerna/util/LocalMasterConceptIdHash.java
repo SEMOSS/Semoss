@@ -132,7 +132,7 @@ public class LocalMasterConceptIdHash {
 				stmt = conn.createStatement();
 				stmt.execute("DELETE FROM " + TABLE_NAME);
 				Iterator<String> keys = dataHash.keySet().iterator();
-				ps = conn.prepareStatement("INSERT KVSTORE(K, V) VALUES(?, ?)");
+				ps = conn.prepareStatement("INSERT INTO KVSTORE(K, V) VALUES(?, ?)");
 				while (keys.hasNext()) {
 					String key = keys.next();
 					String value = dataHash.get(key);
