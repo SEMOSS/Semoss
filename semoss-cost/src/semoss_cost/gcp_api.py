@@ -99,6 +99,7 @@ def default_token_provider(scopes: Sequence[str] = SCOPES) -> Callable[[], str]:
         from google.auth.transport.requests import Request
     except ImportError as exc:
         raise RuntimeError("GCP estimates need the gcp extra: uv sync --extra gcp") from exc
+    credentials: Any  # google-auth's Credentials.refresh is untyped
     try:
         credentials, _ = google.auth.default(scopes=list(scopes))
     except Exception as exc:  # google-auth raises many types; none is safe to repeat in full
