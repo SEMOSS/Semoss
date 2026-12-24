@@ -28,7 +28,7 @@ from semoss_cost.aws_usage import AwsSettings, Session, default_session
 from semoss_cost.azure_usage import AzureSettings
 from semoss_cost.bigquery_usage import BigQuerySettings
 from semoss_cost.databricks_usage import DatabricksSettings
-from semoss_cost.embedding import cookie_samesite, frame_ancestors
+from semoss_cost.embedding import base_path, cookie_samesite, frame_ancestors
 from semoss_cost.gcp_usage import GcpSettings
 from semoss_cost.malloc_tuning import arenas_from_env
 from semoss_cost.models import Model
@@ -198,6 +198,18 @@ def _embedding(findings: list[Finding], semoss: PlatformSettings | None) -> None
             ),
         ),
     )
+
+    def under(prefix: str) -> Finding | None:
+        if not prefix:
+            return None
+        return Finding(
+            area="Embedding",
+            level="ok",
+            message=f"pages are served under {prefix}; the proxy must remove that prefix "
+            "before a request reaches the add-on",
+        )
+
+    _load(findings, "Embedding", base_path, under)
     public = semoss.public_url if semoss is not None else "http://127.0.0.1:8767"
     _load(findings, "Embedding", lambda: cookie_samesite(public), lambda _: None)
 

@@ -1,4 +1,4 @@
-import { byId } from "./shared.js";
+import { byId, route, through } from "./shared.js";
 import { amount, cards, option, paceText, readWindow, renderDrivers, setReportZone, table, when, zoneName } from "./platform-ui.js";
 
 const shownName = (names, id) => names?.[id] ?? id;
@@ -16,7 +16,7 @@ const pages = [
 const aliases = { usage: "explorer", items: "explorer", allocation: "explorer", forecast: "explorer", rates: "integrations", access: "secure" };
 const contextIds = ["start", "end", "scope", "group", "kind", "filter-kind", "resource-filter", "application", "issue", "chart-basis"];
 const contextKey = session => `semoss-cost-context:${JSON.stringify(session.identity)}:${
-  location.pathname === "/admin" || (location.pathname === "/native-reports" && session.is_admin) ? "admin" : "personal"}`;
+  route() === "/admin" || (route() === "/native-reports" && session.is_admin) ? "admin" : "personal"}`;
 const text = (tag, value, className = "") => Object.assign(document.createElement(tag), { textContent: value, className });
 const displayState = value => value.replaceAll("_", " ").replace(/^\w/, letter => letter.toUpperCase());
 const dollars = value => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(Number(value));
@@ -77,8 +77,8 @@ export function mountShell(session, { reports = false, logout } = {}) {
   setReportZone(session.timezone);
   document.documentElement.classList.add("connected-theme");
   document.body.classList.add("cost-workspace");
-  const admin = session.is_admin && (reports || location.pathname === "/admin");
-  const base = admin ? "/admin" : "/my-costs";
+  const admin = session.is_admin && (reports || route() === "/admin");
+  const base = through(admin ? "/admin" : "/my-costs");
   const available = pages.filter(([id]) => id !== "commitments" || admin);
   const sidebar = document.createElement("aside");
   sidebar.className = "workspace-sidebar";
@@ -89,7 +89,7 @@ export function mountShell(session, { reports = false, logout } = {}) {
   const nav = document.createElement("nav");
   nav.setAttribute("aria-label", "Cost workspace");
   for (const [id, label, , path] of available) {
-    const anchor = link("", id === "reports" ? "/native-reports" : `${base}#${id}`);
+    const anchor = link("", id === "reports" ? through("/native-reports") : `${base}#${id}`);
     anchor.dataset.nav = id;
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -159,7 +159,7 @@ function panel(page, markup, className = "") {
 }
 
 export function mountWorkspace(session, { api, act, saveItem, removeItem, report }) {
-  const admin = location.pathname === "/admin";
+  const admin = route() === "/admin";
   const container = byId("workspace");
   const home = panel("home", `
     <div class="section-heading"><div><p class="eyebrow">YOUR COST PICTURE</p>

@@ -186,6 +186,15 @@ def test_embedding_settings_are_checked(monkeypatch: pytest.MonkeyPatch) -> None
     assert "needs an HTTPS public URL" in errors(run_checks())[0].message
 
 
+def test_a_base_path_is_reported_and_a_bad_one_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    working(monkeypatch)
+    monkeypatch.setenv("SEMOSS_COST_BASE_PATH", "/cost/")
+    found = [item.message for item in by_area(run_checks(), "Embedding")]
+    assert any("served under /cost" in text and "remove that prefix" in text for text in found)
+    monkeypatch.setenv("SEMOSS_COST_BASE_PATH", "/a/../b")
+    assert "SEMOSS_COST_BASE_PATH" in errors(run_checks())[0].message
+
+
 def test_an_enabled_provider_needs_its_package(monkeypatch: pytest.MonkeyPatch) -> None:
     working(monkeypatch)
     monkeypatch.setenv("SEMOSS_COST_AWS_ENABLED", "true")

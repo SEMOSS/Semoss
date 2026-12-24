@@ -1,4 +1,4 @@
-import { byId, fetchJSON, money } from "./shared.js";
+import { byId, fetchJSON, money, route, through } from "./shared.js";
 
 let options;
 let views = [];
@@ -8,7 +8,7 @@ let busy = false;
 let csrf = "";
 let reportContext = null;
 let clearNativeContext = null;
-const connected = location.pathname === "/native-reports";
+const connected = route() === "/native-reports";
 const api = connected ? "/platform" : "/demo";
 const form = byId("report-form");
 const request = (method, body) => ({
@@ -145,7 +145,7 @@ async function act(action) {
       invalidate();
       form.hidden = true;
       byId("views").replaceChildren();
-      location.replace("/");
+      location.replace(through("/"));
     }
     byId("error").textContent = error instanceof Error ? error.message : "Unexpected workspace error";
     byId("error").hidden = false;
@@ -265,7 +265,7 @@ act(async () => {
     byId("publishing-note").textContent = "Shared presets require SEMOSS admin and never widen a reader's permissions. Dates stay fixed until edited.";
     const stylesheet = document.createElement("link");
     stylesheet.rel = "stylesheet";
-    stylesheet.href = "/platform.css";
+    stylesheet.href = through("/platform.css");
     document.head.append(stylesheet);
     choices("source", [["local", "Connected SEMOSS model metadata"]]);
     byId("preset").querySelector('[value="sample"]').textContent = "Current month";
@@ -287,7 +287,7 @@ act(async () => {
         byId("views").replaceChildren();
         clearNativeContext();
       }
-      location.replace("/");
+      location.replace(through("/"));
     }) });
     byId("access").querySelector('[value="shared"]').disabled = !admin;
   } else {

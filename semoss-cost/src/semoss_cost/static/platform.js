@@ -1,4 +1,4 @@
-import { byId } from "./shared.js";
+import { byId, through } from "./shared.js";
 import { amount, applicationOptions, callPlatform, cards, defaultDays, option, readWindow, renderAlerts, renderUsage, setReportZone, table, when, withFeedback } from "./platform-ui.js";
 import { mountWorkspace, usageQuery } from "./platform-workspace.js";
 
@@ -24,7 +24,7 @@ async function api(path, method = "GET", body) {
   } catch (error) {
     if (error.status === 401 || error.status === 403 || error.code === "access_denied") {
       clearPrivateWorkspace();
-      location.replace("/");
+      location.replace(through("/"));
     }
     throw error;
   }
@@ -686,7 +686,7 @@ async function loadMembers() {
 }
 
 async function enter(session) {
-  if (!session.is_admin) { location.replace("/my-costs"); return; }
+  if (!session.is_admin) { location.replace(through("/my-costs")); return; }
   principal = session;
   csrf = session.csrf;
   setReportZone(session.timezone);
@@ -732,7 +732,7 @@ byId("logout").addEventListener("click", () => act(async () => {
   } finally {
     clearPrivateWorkspace();
   }
-  location.replace("/");
+  location.replace(through("/"));
 }));
 byId("application-search-form").addEventListener("submit", event => {
   event.preventDefault(); act(() => loadApplications());
@@ -933,7 +933,7 @@ byId("allocate").addEventListener("click", () => act(async () => {
   ].join(" ");
   if (result.run_id) {
     const link = document.createElement("a");
-    link.href = `/platform/allocation-runs/${encodeURIComponent(result.run_id)}`;
+    link.href = through(`/platform/allocation-runs/${encodeURIComponent(result.run_id)}`);
     link.textContent = " Open immutable allocation audit";
     link.target = "_blank";
     link.rel = "noopener";

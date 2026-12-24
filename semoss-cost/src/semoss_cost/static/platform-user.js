@@ -1,4 +1,4 @@
-import { byId } from "./shared.js";
+import { byId, through } from "./shared.js";
 import { amount, applicationOptions, callPlatform, defaultDays, option, readWindow, renderAlerts, renderUsage, setReportZone, table, withFeedback } from "./platform-ui.js";
 import { mountWorkspace, usageQuery } from "./platform-workspace.js";
 
@@ -43,7 +43,7 @@ async function api(path, method = "GET", body) {
   } catch (error) {
     if (error.status === 401 || error.code === "access_denied") {
       clearPrivate();
-      location.replace("/");
+      location.replace(through("/"));
     }
     throw error;
   }
@@ -105,7 +105,7 @@ byId("allocate").addEventListener("click", () => act(async () => {
 byId("logout").addEventListener("click", () => act(async () => {
   try { await api("session", "DELETE"); }
   finally { clearPrivate(); }
-  location.replace("/");
+  location.replace(through("/"));
 }));
 act(async () => {
   const session = await api("session");

@@ -356,11 +356,27 @@ with `Path=/` or mount the proxy under `/Monolith/cost/`), and the proxy must pa
 The Cost tab shows a plain message for a 401 (no cookie arrived) and a 403 (not an
 administrator).
 
-This path-prefix proxy serves the summary read only. The add-on's own pages ask for
-root-relative files (`/platform.css`, `/platform.js`, `/demo.css`), which are not found behind
-a `/cost/` prefix, so opening the add-on's page itself at `/cost/` shows a sign-in form with
-no styling or script. The full workspace and the framed page need their own origin or a
-location at the root of a host name. A live check through a real SEMOSS and a same-origin proxy
+The same proxy can serve the add-on's own pages (the sign-in page, the administrator and
+personal workspaces, the reports page and the framed page) if the add-on is told the prefix:
+
+```bash
+export SEMOSS_COST_BASE_PATH=/cost
+```
+
+The proxy must still remove the prefix before the request reaches the add-on (the trailing
+slash in the example above); the add-on keeps answering at its own root. With the setting,
+every link and script address in a page it sends starts with `/cost/`, its scripts send their
+calls and redirects through `/cost/`, a signed-out visitor is sent to `/cost/`, and the add-on's
+session cookie is scoped to `Path=/cost`. Without the setting nothing changes. The value is a
+plain path of up to four segments (`/cost`, `/semoss/cost`); anything else, such as a query
+or a `..` segment, stops the add-on starting, and `python -m semoss_cost check` reports it. The
+public URL (`SEMOSS_COST_PUBLIC_URL`) stays an origin without a path. A request that reaches
+the add-on with the prefix still on it is not found, so a proxy that does not strip it shows
+a missing page instead of a half-working one. The page policy is unchanged (no `<base>` tag is
+used). Checked in Chrome through a stripping proxy against the synthetic demo: sign-in,
+the administrator workspace with data, the reports page, the framed page, sign-out, the
+redirect for a signed-out visitor and the personal workspace all worked, and every request
+the pages made went through `/cost/`. A live check through a real SEMOSS and a same-origin proxy
 found the read working as designed: 401 with no SEMOSS cookie, 200 for an administrator, 403
 after switching to another account, 401 after signing out of SEMOSS, and 401 for a write that
 carries only the SEMOSS cookie. That SEMOSS set its cookie with `Path=/`.
