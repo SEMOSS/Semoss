@@ -30,6 +30,7 @@ package prerna.auth;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import prerna.util.ValueUtils;
 
@@ -44,21 +45,23 @@ public enum AccessPermissionEnum {
 
 	OWNER(1, "OWNER"), EDIT(2, "EDIT"), READ_ONLY(3, "READ_ONLY");
 
-	/** The key that holds the level on each row of a bulk permission request */
+	/**
+	 * The key that holds the level's name on each row of a bulk permission request
+	 */
 	private static final String ROW_PERMISSION_KEY = "permission";
 
 	private final int id;
-	private final String permission;
+	private final String levelName;
 
 	/**
 	 * Creates a level with the id the permission tables store and its name.
 	 *
-	 * @param id         the level's id
-	 * @param permission the level's name
+	 * @param id        the level's id
+	 * @param levelName the level's name
 	 */
-	AccessPermissionEnum(int id, String permission) {
+	AccessPermissionEnum(int id, String levelName) {
 		this.id = id;
-		this.permission = permission;
+		this.levelName = levelName;
 	}
 
 	/**
@@ -76,147 +79,109 @@ public enum AccessPermissionEnum {
 	 *
 	 * @return OWNER, EDIT or READ_ONLY
 	 */
-	public String getPermission() {
-		return this.permission;
+	public String getLevelName() {
+		return this.levelName;
 	}
 
 	/**
 	 * Whether a level id lets its holder change the project, engine or insight:
 	 * OWNER or EDIT.
 	 *
-	 * @param permission the level's id
+	 * @param levelId the level's id
 	 * @return true for 1 or 2; false for 3 and for an id that is not a level
 	 */
-	public static boolean isEditor(int permission) {
-		if (permission == 1 || permission == 2) {
-			return true;
-		}
-		return false;
+	public static boolean canEdit(int levelId) {
+		return levelId == OWNER.id || levelId == EDIT.id;
 	}
 
 	/**
 	 * Whether a level id makes its holder an owner of the project, engine or
 	 * insight.
 	 *
-	 * @param permission the level's id
+	 * @param levelId the level's id
 	 * @return true for 1; false for any other id
 	 */
-	public static boolean isOwner(int permission) {
-		if (permission == 1) {
-			return true;
-		}
-		return false;
+	public static boolean isOwner(int levelId) {
+		return levelId == OWNER.id;
 	}
 
 	/**
-	 * Returns the level with this name, ignoring case, such as {@code EDIT} for
-	 * {@code "edit"}. A name that is not a level reads as READ_ONLY;
-	 * {@link #require(String)} refuses it instead.
+	 * Checks that a level sent by a caller is one of the levels, and returns its
+	 * name the way it is stored, such as {@code EDIT} for {@code " edit "}: case
+	 * and surrounding spaces are ignored. A missing or unknown level is refused, so
+	 * a typo cannot demote anyone; {@link #getLevelIdByNameOrReadOnly(String)}
+	 * reads it as READ_ONLY instead.
 	 *
-	 * @param value the level's name
-	 * @return the level with the name, or READ_ONLY when the name is null or no
-	 *         level has it
-	 */
-	public static AccessPermissionEnum getPermissionByValue(String value) {
-		AccessPermissionEnum ep = AccessPermissionEnum.READ_ONLY;
-		for (AccessPermissionEnum perm : AccessPermissionEnum.values()) {
-			if (perm.permission.equalsIgnoreCase(value)) {
-				ep = perm;
-			}
-		}
-
-		return ep;
-	}
-
-	/**
-	 * Returns the name of the level whose id is written as this text, such as
-	 * {@code EDIT} for {@code "2"}, for an id read as text from a query row or a
-	 * request. Text that is not a level's id reads as READ_ONLY.
-	 *
-	 * @param id the level's id as text, such as {@code "2"}
-	 * @return OWNER, EDIT or READ_ONLY; READ_ONLY when the text is null or not a
-	 *         level's id
-	 */
-	public static String getPermissionValueById(String id) {
-		AccessPermissionEnum ep = AccessPermissionEnum.READ_ONLY;
-		for (AccessPermissionEnum perm : AccessPermissionEnum.values()) {
-			String permId = perm.id + "";
-			if (permId.equalsIgnoreCase(id)) {
-				ep = perm;
-				break;
-			}
-		}
-
-		return ep.getPermission();
-	}
-
-	/**
-	 * Returns the name of the level with this id, such as {@code EDIT} for 2. An id
-	 * that is not a level reads as READ_ONLY; {@link #requireById(int)} refuses it
-	 * instead, and {@link #findById(int)} returns null for it.
-	 *
-	 * @param id the level's id
-	 * @return OWNER, EDIT or READ_ONLY; READ_ONLY when the id is not a level
-	 */
-	public static String getPermissionValueById(int id) {
-		AccessPermissionEnum perm = findById(id);
-		return (perm == null ? READ_ONLY : perm).getPermission();
-	}
-
-	/**
-	 * Returns the id of the level with this name, ignoring case, such as 2 for
-	 * {@code "edit"}. A name that is not a level reads as READ_ONLY's id;
-	 * {@link #require(String)} refuses it instead.
-	 *
-	 * @param permission the level's name
-	 * @return 1, 2 or 3; 3 when the name is null or no level has it
-	 */
-	public static int getIdByPermission(String permission) {
-		AccessPermissionEnum ep = AccessPermissionEnum.READ_ONLY;
-		for (AccessPermissionEnum perm : AccessPermissionEnum.values()) {
-			if (perm.permission.equalsIgnoreCase(permission)) {
-				ep = perm;
-				break;
-			}
-		}
-
-		return ep.getId();
-	}
-
-	/**
-	 * Returns the name of the level a caller sends, such as EDIT for "edit",
-	 * ignoring case and surrounding spaces. Unlike
-	 * {@link #getIdByPermission(String)}, a missing or unknown level is refused
-	 * rather than read as READ_ONLY, so a typo cannot demote anyone.
-	 *
-	 * @param permission the level's name
+	 * @param levelName the level's name, as the caller sent it
 	 * @return OWNER, EDIT or READ_ONLY
-	 * @throws IllegalArgumentException when the level is missing or is not one of
-	 *                                  them
+	 * @throws IllegalArgumentException when the name is missing or no level has it
 	 */
-	public static String require(String permission) {
-		if (permission != null) {
-			String name = permission.trim();
-			for (AccessPermissionEnum perm : AccessPermissionEnum.values()) {
-				if (perm.permission.equalsIgnoreCase(name)) {
-					return perm.permission;
-				}
+	public static String requireValidLevelName(String levelName) {
+		String name = ValueUtils.trimToNull(levelName);
+		for (AccessPermissionEnum level : AccessPermissionEnum.values()) {
+			if (level.levelName.equalsIgnoreCase(name)) {
+				return level.levelName;
 			}
 		}
 		throw new IllegalArgumentException(
-				"The permission must be OWNER, EDIT or READ_ONLY. Received value = " + permission);
+				"The permission must be OWNER, EDIT or READ_ONLY. Received value = " + levelName);
 	}
 
 	/**
-	 * Checks the level on each row of a bulk request, as {@link #require(String)}
-	 * does, and writes the level's name back to the row's {@code permission}.
+	 * Checks the level an edit sends, as {@link #requireValidLevelName(String)}
+	 * does, or returns null when it sends none, so the edit keeps the level there
+	 * is and changes only what it does send, such as an end date. An unknown level
+	 * is still refused.
+	 *
+	 * @param levelName the level's name, or null or blank for none
+	 * @return OWNER, EDIT or READ_ONLY, or null when no level is sent
+	 * @throws IllegalArgumentException when a name is sent and no level has it
+	 */
+	public static String requireValidLevelNameIfPresent(String levelName) {
+		return ValueUtils.isBlank(levelName) ? null : requireValidLevelName(levelName);
+	}
+
+	/**
+	 * Checks the level on each row of a bulk request, as
+	 * {@link #requireValidLevelName(String)} does, and writes the level's name back
+	 * to the row's {@code permission}.
 	 *
 	 * @param <M>  the row type
 	 * @param rows the rows, or null when the request sends none
 	 * @return the rows
 	 * @throws IllegalArgumentException when a row is missing or has no valid level
 	 */
-	public static <M extends Map<String, ? super String>> List<M> requireEach(List<M> rows) {
+	public static <M extends Map<String, ? super String>> List<M> requireValidLevelNameOnEachRow(List<M> rows) {
+		return checkEachRow(rows, AccessPermissionEnum::requireValidLevelName);
+	}
+
+	/**
+	 * Checks the level on each row of a bulk edit, as
+	 * {@link #requireValidLevelNameIfPresent(String)} does: a row that sends one
+	 * gets the level's name written back to its {@code permission}, and a row that
+	 * sends none is left without one, so the person keeps their level.
+	 *
+	 * @param <M>  the row type
+	 * @param rows the rows, or null when the request sends none
+	 * @return the rows
+	 * @throws IllegalArgumentException when a row is missing or has an unknown
+	 *                                  level
+	 */
+	public static <M extends Map<String, ? super String>> List<M> requireValidLevelNameOnEachRowIfPresent(
+			List<M> rows) {
+		return checkEachRow(rows, AccessPermissionEnum::requireValidLevelNameIfPresent);
+	}
+
+	/**
+	 * Checks the level on each row of a bulk request and writes it back to the row
+	 * when there is one.
+	 *
+	 * @param checkLevelName returns the level's name, or null for a row allowed to
+	 *                       have none
+	 * @return the rows
+	 */
+	private static <M extends Map<String, ? super String>> List<M> checkEachRow(List<M> rows,
+			UnaryOperator<String> checkLevelName) {
 		if (rows == null) {
 			return null;
 		}
@@ -224,44 +189,127 @@ public enum AccessPermissionEnum {
 			if (row == null) {
 				throw new IllegalArgumentException("Each row must be an object with a permission");
 			}
-			row.put(ROW_PERMISSION_KEY, require(ValueUtils.toStringOrNull(row.get(ROW_PERMISSION_KEY))));
+			String levelName = checkLevelName.apply(ValueUtils.toStringOrNull(row.get(ROW_PERMISSION_KEY)));
+			if (levelName != null) {
+				row.put(ROW_PERMISSION_KEY, levelName);
+			}
 		}
 		return rows;
 	}
 
 	/**
-	 * Returns the level with this id: OWNER for 1, EDIT for 2 or READ_ONLY for 3.
-	 * Unlike {@link #getPermissionValueById(int)}, an unknown id is not read as
-	 * READ_ONLY, and unlike {@link #requireById(int)}, it is not refused.
+	 * Checks that a level id sent by a caller is the id of a level: 1 for OWNER, 2
+	 * for EDIT or 3 for READ_ONLY. An unknown id is refused;
+	 * {@link #getLevelByIdOrNull(int)} returns null for it instead.
 	 *
-	 * @param id the level's id
-	 * @return the level, or null when the id is not a level
+	 * @param levelId the level's id, as the caller sent it
+	 * @return the same id
+	 * @throws IllegalArgumentException when no level has the id
 	 */
-	public static AccessPermissionEnum findById(int id) {
-		for (AccessPermissionEnum perm : AccessPermissionEnum.values()) {
-			if (perm.id == id) {
-				return perm;
+	public static int requireValidLevelId(int levelId) {
+		if (getLevelByIdOrNull(levelId) == null) {
+			throw new IllegalArgumentException(
+					"The permission must be 1 (OWNER), 2 (EDIT) or 3 (READ_ONLY). Received value = " + levelId);
+		}
+		return levelId;
+	}
+
+	/**
+	 * Checks that a level sent by a caller as either its name or its id is one of
+	 * the levels, and returns it, such as {@code EDIT} for {@code "edit"} or
+	 * {@code "2"}: case and surrounding spaces are ignored. A missing or unknown
+	 * level is refused.
+	 *
+	 * @param levelNameOrId the level's name, or its id as text
+	 * @return the level
+	 * @throws IllegalArgumentException when the text is missing or is not a level's
+	 *                                  name or id
+	 */
+	public static AccessPermissionEnum requireValidLevelByNameOrId(String levelNameOrId) {
+		String nameOrId = ValueUtils.trimToNull(levelNameOrId);
+		for (AccessPermissionEnum level : AccessPermissionEnum.values()) {
+			if (level.levelName.equalsIgnoreCase(nameOrId) || String.valueOf(level.id).equals(nameOrId)) {
+				return level;
+			}
+		}
+		throw new IllegalArgumentException(
+				"The permission must be OWNER, EDIT or READ_ONLY, or its id: 1, 2 or 3. Received value = "
+						+ levelNameOrId);
+	}
+
+	/**
+	 * Returns the level with this id: OWNER for 1, EDIT for 2 or READ_ONLY for 3.
+	 *
+	 * @param levelId the level's id
+	 * @return the level, or null when no level has the id
+	 */
+	public static AccessPermissionEnum getLevelByIdOrNull(int levelId) {
+		for (AccessPermissionEnum level : AccessPermissionEnum.values()) {
+			if (level.id == levelId) {
+				return level;
 			}
 		}
 		return null;
 	}
 
 	/**
-	 * Returns the level with this id: 1 for OWNER, 2 for EDIT or 3 for READ_ONLY.
-	 * Unlike {@link #getPermissionValueById(int)}, an unknown id is refused rather
-	 * than read as READ_ONLY.
+	 * Returns the level with this name, ignoring case, such as {@code EDIT} for
+	 * {@code "edit"}. A name that is not a level reads as READ_ONLY;
+	 * {@link #requireValidLevelName(String)} refuses it instead.
 	 *
-	 * @param id the level's id
-	 * @return the level
-	 * @throws IllegalArgumentException when the id is not a level
+	 * @param levelName the level's name
+	 * @return the level, or READ_ONLY when the name is null or no level has it
 	 */
-	public static AccessPermissionEnum requireById(int id) {
-		AccessPermissionEnum perm = findById(id);
-		if (perm == null) {
-			throw new IllegalArgumentException(
-					"The permission must be 1 (OWNER), 2 (EDIT) or 3 (READ_ONLY). Received value = " + id);
+	public static AccessPermissionEnum getLevelByNameOrReadOnly(String levelName) {
+		for (AccessPermissionEnum level : AccessPermissionEnum.values()) {
+			if (level.levelName.equalsIgnoreCase(levelName)) {
+				return level;
+			}
 		}
-		return perm;
+		return READ_ONLY;
+	}
+
+	/**
+	 * Returns the id of the level with this name, ignoring case, such as 2 for
+	 * {@code "edit"}. A name that is not a level reads as READ_ONLY's id;
+	 * {@link #requireValidLevelName(String)} refuses it instead.
+	 *
+	 * @param levelName the level's name
+	 * @return 1, 2 or 3; 3 when the name is null or no level has it
+	 */
+	public static int getLevelIdByNameOrReadOnly(String levelName) {
+		return getLevelByNameOrReadOnly(levelName).id;
+	}
+
+	/**
+	 * Returns the name of the level with this id, such as {@code EDIT} for 2. An id
+	 * that is not a level reads as READ_ONLY; {@link #getLevelByIdOrNull(int)}
+	 * returns null for it instead.
+	 *
+	 * @param levelId the level's id
+	 * @return OWNER, EDIT or READ_ONLY; READ_ONLY when no level has the id
+	 */
+	public static String getLevelNameByIdOrReadOnly(int levelId) {
+		AccessPermissionEnum level = getLevelByIdOrNull(levelId);
+		return (level == null ? READ_ONLY : level).levelName;
+	}
+
+	/**
+	 * Returns the name of the level whose id is written as this text, such as
+	 * {@code EDIT} for {@code "2"}, for an id read as text from a query row or a
+	 * request. Text that is not a level's id reads as READ_ONLY.
+	 *
+	 * @param levelId the level's id as text, such as {@code "2"}
+	 * @return OWNER, EDIT or READ_ONLY; READ_ONLY when the text is null or not a
+	 *         level's id
+	 */
+	public static String getLevelNameByIdOrReadOnly(String levelId) {
+		for (AccessPermissionEnum level : AccessPermissionEnum.values()) {
+			if (String.valueOf(level.id).equals(levelId)) {
+				return level.levelName;
+			}
+		}
+		return READ_ONLY.levelName;
 	}
 
 	/**
@@ -271,14 +319,14 @@ public enum AccessPermissionEnum {
 	 *
 	 * @return a new map of every level's id to its name
 	 */
-	public static Map<Integer, String> namesById() {
-		AccessPermissionEnum[] values = AccessPermissionEnum.values();
-		Map<Integer, String> flushed = new HashMap<>(values.length);
-		for (AccessPermissionEnum e : values) {
-			flushed.put(e.id, e.permission);
+	public static Map<Integer, String> mapLevelIdsToNames() {
+		AccessPermissionEnum[] levels = AccessPermissionEnum.values();
+		Map<Integer, String> levelNamesById = new HashMap<>(levels.length);
+		for (AccessPermissionEnum level : levels) {
+			levelNamesById.put(level.id, level.levelName);
 		}
 
-		return flushed;
+		return levelNamesById;
 	}
 
 	/**
@@ -288,13 +336,97 @@ public enum AccessPermissionEnum {
 	 *
 	 * @return a new map of every level's name to its id
 	 */
-	public static Map<String, Integer> idsByName() {
-		AccessPermissionEnum[] values = AccessPermissionEnum.values();
-		Map<String, Integer> flushed = new HashMap<>(values.length);
-		for (AccessPermissionEnum e : values) {
-			flushed.put(e.permission, e.id);
+	public static Map<String, Integer> mapLevelNamesToIds() {
+		AccessPermissionEnum[] levels = AccessPermissionEnum.values();
+		Map<String, Integer> levelIdsByName = new HashMap<>(levels.length);
+		for (AccessPermissionEnum level : levels) {
+			levelIdsByName.put(level.levelName, level.id);
 		}
 
-		return flushed;
+		return levelIdsByName;
+	}
+
+	///////////////////////////////////////////////////////////////
+
+	/*
+	 * Names that custom project code may call
+	 */
+
+	/**
+	 * Returns the level's name.
+	 *
+	 * @return OWNER, EDIT or READ_ONLY
+	 * @deprecated use {@link #getLevelName()}, which names what it returns
+	 */
+	@Deprecated
+	public String getPermission() {
+		return getLevelName();
+	}
+
+	/**
+	 * Whether a level id is OWNER or EDIT.
+	 *
+	 * @param permission the level's id
+	 * @return true for 1 or 2; false for any other id
+	 * @deprecated use {@link #canEdit(int)}, which owners pass too
+	 */
+	@Deprecated
+	public static boolean isEditor(int permission) {
+		return canEdit(permission);
+	}
+
+	/**
+	 * Returns the level with this name, or READ_ONLY when no level has it.
+	 *
+	 * @param value the level's name
+	 * @return the level, or READ_ONLY
+	 * @deprecated use {@link #getLevelByNameOrReadOnly(String)}, which names what
+	 *             an unknown name reads as
+	 */
+	@Deprecated
+	public static AccessPermissionEnum getPermissionByValue(String value) {
+		return getLevelByNameOrReadOnly(value);
+	}
+
+	/**
+	 * Returns the name of the level whose id is written as this text, or READ_ONLY
+	 * when no level has it.
+	 *
+	 * @param id the level's id as text
+	 * @return OWNER, EDIT or READ_ONLY
+	 * @deprecated use {@link #getLevelNameByIdOrReadOnly(String)}, which names what
+	 *             an unknown id reads as
+	 */
+	@Deprecated
+	public static String getPermissionValueById(String id) {
+		return getLevelNameByIdOrReadOnly(id);
+	}
+
+	/**
+	 * Returns the name of the level with this id, or READ_ONLY when no level has
+	 * it.
+	 *
+	 * @param id the level's id
+	 * @return OWNER, EDIT or READ_ONLY
+	 * @deprecated use {@link #getLevelNameByIdOrReadOnly(int)}, which names what an
+	 *             unknown id reads as
+	 */
+	@Deprecated
+	public static String getPermissionValueById(int id) {
+		return getLevelNameByIdOrReadOnly(id);
+	}
+
+	/**
+	 * Returns the id of the level with this name, or READ_ONLY's id when no level
+	 * has it.
+	 *
+	 * @param permission the level's name
+	 * @return 1, 2 or 3
+	 * @deprecated use {@link #getLevelIdByNameOrReadOnly(String)}, which names what
+	 *             an unknown name reads as
+	 */
+	@Deprecated
+	public static int getIdByPermission(String permission) {
+		return getLevelIdByNameOrReadOnly(permission);
 	}
 }

@@ -472,6 +472,16 @@ public class ParameterizedSqlInterpreterUnitTests {
 		midnight.addSelector(new QueryConstantSelector(
 				new SemossDate(LocalDateTime.of(2026, 10, 1, 0, 0), ZoneOffset.UTC), "midnight"));
 		assertInstanceOf(Timestamp.class, interpreter.compile(midnight).parameters().get(0));
+		// a date whose pattern has no time is its day, whatever moment it was made from
+		SelectQueryStruct day = query();
+		day.addSelector(new QueryConstantSelector(
+				new SemossDate(LocalDateTime.of(2026, 10, 1, 12, 0).atZone(ZoneOffset.UTC), "yyyy-MM-dd"), "day"));
+		day.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter(new QueryTypedColumnSelector("ITEMS__V", SemossDataType.TIMESTAMP),
+						">=", new SemossDate(LocalDateTime.of(2026, 10, 1, 12, 0).atZone(ZoneOffset.UTC), "yyyy-MM-dd"),
+						PixelDataType.CONST_DATE));
+		assertEquals(List.of(java.sql.Date.valueOf("2026-10-01"), Timestamp.valueOf("2026-10-01 00:00:00")),
+				interpreter.compile(day).parameters());
 
 		qs.addImplicitFilter(SimpleQueryFilter.makeColToValFilter("ITEMS__V", "==", "implicit"));
 		qs.setOverrideImplicit(true);

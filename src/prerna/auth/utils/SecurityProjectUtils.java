@@ -59,7 +59,6 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.access.EngineGrantee;
 import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionErrorRules;
 import prerna.auth.access.PermissionGrant;
@@ -1104,7 +1103,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Get one login's own grant level on a project: the grant with its id and its
-	 * login type.
+	 * login type that has not ended.
 	 *
 	 * @param userId    the login's id
 	 * @param userType  the login's type, such as {@code NATIVE}; null matches the
@@ -1118,7 +1117,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Reads the level each login holds on a project, from the grant with its id and
-	 * its login type.
+	 * its login type that has not ended.
 	 *
 	 * @param logins    the logins, each its id and its login type; a null type
 	 *                  matches the id under any type
@@ -1478,7 +1477,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			String projectId) {
 		Integer levelId = CurrentPermissionLevel.levelIdOf(userId, userType,
 				PermissionTargetResource.project(projectId));
-		return levelId == null ? null : AccessPermissionEnum.findById(levelId);
+		return levelId == null ? null : AccessPermissionEnum.getLevelByIdOrNull(levelId);
 	}
 
 	/**
@@ -1622,7 +1621,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		}
 		if (hasPermission) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "==",
-					AccessPermissionEnum.getIdByPermission(permission)));
+					AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission)));
 		}
 		qs.addRelation("SMSS_USER", "PROJECTPERMISSION", "inner.join");
 		qs.addRelation("PROJECTPERMISSION", "PERMISSION", "inner.join");
@@ -1659,16 +1658,18 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a person's access to a project, as a permission batch, and tells
-	 * them. The project's editors can; only its owners change an Author's access or
-	 * give Author access.
+	 * Changes a person's level, end date or both on a project, as a permission
+	 * batch, and tells them of a new level. The project's editors can; only its
+	 * owners change an Author's access or give Author access.
 	 *
 	 * @param user             the user changing the access
 	 * @param existingUserId   the person
 	 * @param existingUserType the person's login type, for the notification
 	 * @param projectId        the project
-	 * @param newPermission    the level, by name; anything else is Read-Only
-	 * @param endDate          when the access ends, or null for never
+	 * @param newPermission    the level, by name, or null or blank to keep the one
+	 *                         the person has; anything else is Read-Only
+	 * @param endDate          when the access ends, blank for never, or null to
+	 *                         keep the end date the person has
 	 * @throws IllegalAccessException when the user cannot change the access, or the
 	 *                                person has none
 	 */
@@ -1677,7 +1678,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.project(projectId),
 				List.of(PermissionChange.change(PermissionSubject.ofUser(existingUserId, existingUserType),
 						new PermissionGrant(newPermission, endDate))),
-				PermissionBatchOptions.userMode().notifying(false, true),
+				PermissionBatchOptions.userMode().notifying(false, true).keepingLevels().keepingEndDates(),
 				new PermissionErrorRules(endDate)
 						.illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, INSUFFICIENT_PRIVILEGES)
 						.illegalAccess(PermissionProblem.ErrorCode.NO_ACCESS,
@@ -1691,20 +1692,22 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Changes many people's access to a project together, as a permission batch,
-	 * and tells them. Each request has {@code userid}, {@code permission} and
-	 * {@code type}; every row gets the same end date.
+	 * and tells them of a new level. Each request has {@code userid}, {@code type}
+	 * and {@code permission}, and one without a permission keeps the person's
+	 * level; every row gets the same end date.
 	 *
 	 * @param user      the user changing the access
 	 * @param projectId the project
 	 * @param requests  the changes
-	 * @param endDate   when the access ends, or null for never
+	 * @param endDate   when the access ends, blank for never, or null to keep the
+	 *                  end date each person has
 	 * @throws IllegalAccessException when the user cannot change people's access
 	 */
 	public static void editProjectUserPermissions(User user, String projectId, List<Map<String, String>> requests,
 			String endDate) throws IllegalAccessException {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.project(projectId),
 				PermissionBatchUtils.peopleChanges(PermissionChange.Action.CHANGE, requests, endDate),
-				PermissionBatchOptions.userMode().notifying(false, true),
+				PermissionBatchOptions.userMode().notifying(false, true).keepingLevels().keepingEndDates(),
 				new PermissionErrorRules(endDate)
 						.illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, INSUFFICIENT_PRIVILEGES)
 						.illegalArgumentWithIds(PermissionProblem.ErrorCode.NO_ACCESS,
@@ -1785,20 +1788,24 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Gives an app or an agent a permission on a project, or changes the one it
-	 * has, as a permission batch. An app's custom reactors or an agent's runs use
-	 * the permission in place of the signed in user's own, so an agent can use a
-	 * skill its users cannot open, or an app can work with another app. A project
-	 * gives access to apps and agents only, never to an engine. Only the project's
-	 * owners can, and where only admins give access to the project, only in admin
-	 * mode ({@link SecurityAdminUtils#setProjectGranteePermission}).
+	 * Gives an app or an agent a permission on a project, or changes the level, the
+	 * end date or both of the one it has, as a permission batch. An app's custom
+	 * reactors or an agent's runs use the permission in place of the signed in
+	 * user's own, so an agent can use a skill its users cannot open, or an app can
+	 * work with another app. A project gives access to apps and agents only, never
+	 * to an engine. Only the project's owners can, and where only admins give
+	 * access to the project, only in admin mode
+	 * ({@link SecurityAdminUtils#setProjectGranteePermission}).
 	 *
 	 * @param user              the user giving the access
 	 * @param granteeEngineId   the app or agent given the access
 	 * @param granteeEngineType its catalog type, {@code PROJECT}
 	 * @param projectId         the project
-	 * @param permission        the level, READ_ONLY or EDIT
-	 * @param endDate           when the access ends, or null
+	 * @param permission        the level, READ_ONLY or EDIT; null or blank keeps
+	 *                          the one it has
+	 * @param endDate           when the access ends, an ISO date and time with a
+	 *                          zone; blank for never, and null keeps the end date
+	 *                          it has, or gives new access that never ends
 	 * @throws IllegalAccessException when the user is not an owner of the project
 	 */
 	public static void setProjectGranteePermission(User user, String granteeEngineId, String granteeEngineType,
@@ -1881,7 +1888,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Builds the change that leaves an app, an agent or an engine with a grant on a
-	 * project: an add when the project gives it none now, otherwise a change.
+	 * project: an add when the project gives it none now, otherwise a change
+	 * ({@link SecurityEngineUtils#granteeChange}).
 	 *
 	 * @param granteeEngineId   the app or engine
 	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app or an
@@ -1892,11 +1900,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 */
 	static PermissionChange projectGranteePermissionChange(String granteeEngineId, String granteeEngineType,
 			String projectId, PermissionGrant grant) {
-		PermissionSubject grantee = PermissionSubject.ofEngine(granteeEngineId, granteeEngineType);
-		String catalogType = PermissionBatchUtils.catalogTypeOf(granteeEngineType);
-		boolean given = granteeEngineId != null && catalogType != null && SecurityEngine2EngineUtils
-				.getGranteePermission(new EngineGrantee(granteeEngineId.trim(), catalogType), projectId, true) != null;
-		return given ? PermissionChange.change(grantee, grant) : PermissionChange.add(grantee, grant);
+		return SecurityEngineUtils.granteeChange(granteeEngineId, granteeEngineType, projectId, true, grant);
 	}
 
 	/**
@@ -2523,7 +2527,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Checks whether a login holds a grant on a project: one with its id and its
-	 * login type.
+	 * login type that has not ended.
 	 *
 	 * @param projectId the project
 	 * @param userId    the login's id
@@ -2576,8 +2580,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME", "username"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
-		// Leaves out each login with a level on the project; a row with no level is no
-		// access, so its login stays in the list
+		// Leaves out each login with a level on the project; a row with no level or
+		// that has ended is no access, so its login stays in the list
 		qs.addExplicitFilter(getLoginsWithoutGrantFilter(securityDb, "PROJECTPERMISSION", () -> {
 			SelectQueryStruct grants = new SelectQueryStruct();
 			grants.addExplicitFilter(
@@ -3798,15 +3802,17 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 *
 	 * <p>
 	 * Once the save has committed, each requester is sent a notification and an
-	 * email. Each is sent on its own, and a failure is logged and does not undo the
-	 * save; nothing is sent when the save fails.
+	 * email, which say when the access ends. Each is sent on its own, and a failure
+	 * is logged and does not undo the save; nothing is sent when the save fails.
 	 * </p>
 	 *
 	 * @param user      the user approving
 	 * @param projectId the project
 	 * @param requests  the requests, each with {@code requestid}, {@code userid},
 	 *                  {@code type} and {@code permission}
-	 * @param endDate   when the access ends, or null
+	 * @param endDate   when the access ends, blank for never, or null to keep the
+	 *                  end date of the people who have access and give the others
+	 *                  access that never ends
 	 *
 	 * @throws IllegalAccessException when the user cannot change people's access
 	 */
@@ -3823,12 +3829,15 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (Utility.isNotificationDatabaseEnabled()) {
 			for (Map<String, String> request : requests) {
 				try {
+					// read back from the save, which may have kept the end date they had
+					String accessEndsAt = PermissionBatchUtils.readPersonEndDate(target, request.get("userid"),
+							request.get("type"));
 					NotificationDbUtils.createNotification(user, request.get("userid"), request.get("type"), projectId,
 							NotificationConstants.Type.REQUEST_APPROVAL, NotificationConstants.APP_CATALOG,
-							NotificationConstants.Priority.MEDIUM, null, request.get("permission"),
+							NotificationConstants.Priority.MEDIUM, null, request.get("permission"), accessEndsAt,
 							NotificationConstants.DisplaySurface.BELL);
 					EmailUtility.sendAccessRequestApprovalEmailNotification(user, request.get("userid"),
-							request.get("type"), projectId, request.get("permission"),
+							request.get("type"), projectId, request.get("permission"), accessEndsAt,
 							EmailUtility.RESOURCE_TYPE.PROJECT);
 				} catch (Exception e) {
 					classLogger.warn("Could not tell {} their request for project {} was approved",
@@ -3880,7 +3889,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 					NotificationDbUtils.createNotification(user, (String) request.get("userId"),
 							(String) request.get("type"), projectId, NotificationConstants.Type.REQUEST_DENIAL,
 							NotificationConstants.APP_CATALOG, NotificationConstants.Priority.MEDIUM, null,
-							AccessPermissionEnum.getPermissionValueById(permission),
+							AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission),
 							NotificationConstants.DisplaySurface.BELL);
 				} catch (Exception e) {
 					classLogger.warn("Could not tell the requester that request {} for project {} was denied",

@@ -32,21 +32,30 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.HashMap;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.utils.AbstractReactorPermissionUnitTestsSetup;
 import prerna.auth.utils.AdminSecurityGroupUtils;
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.reactor.AbstractReactor;
+import prerna.reactor.insights.RequestInsightReactor;
 import prerna.reactor.project.RequestProjectReactor;
 
 /**
- * Asking for access to an engine or a project. A person may ask when it is
- * discoverable or they can use it now, and a level a team gives them is not
- * their own, so it never stops a request.
+ * Asking for access to an engine, a project or an insight. A person may ask for
+ * an engine or a project when it is discoverable or they can use it now, and a
+ * level a team gives them is not their own, so it never stops a request. The
+ * level asked for is a level's name or its id, and anything else is refused.
  */
 class RequestAccessReactorsUnitTests extends AbstractReactorPermissionUnitTestsSetup {
 
@@ -109,5 +118,68 @@ class RequestAccessReactorsUnitTests extends AbstractReactorPermissionUnitTestsS
 		assertTrue(same.contains(REQUESTED));
 		assertEquals("READ_ONLY",
 				SecurityProjectUtils.getUserWaitingAccessRequest(this.requester, PROJECT).get("permission"));
+	}
+
+	@ParameterizedTest
+	@NullSource
+	@ValueSource(strings = { " ", "OWNR", "DISCOVERABLE", "0", "7" })
+	void aMissingOrUnknownLevelIsRefusedAndNothingIsAskedFor(String level) throws Exception {
+		SecurityEngineUtils.setEngineDiscoverable(this.owner, ENGINE, true);
+		SecurityProjectUtils.setProjectDiscoverable(this.owner, PROJECT, true);
+		String refusal = "The permission must be OWNER, EDIT or READ_ONLY, or its id: 1, 2 or 3. Received value = "
+				+ level;
+
+		assertEquals(refusal, assertThrows(IllegalArgumentException.class, () -> askForEngine(level)).getMessage());
+		assertEquals(refusal, assertThrows(IllegalArgumentException.class, () -> askForProject(level)).getMessage());
+		assertEquals(refusal, assertThrows(IllegalArgumentException.class, () -> askForInsight(level)).getMessage());
+
+		assertNull(SecurityEngineUtils.getUserWaitingAccessRequest(this.requester, ENGINE));
+		assertNull(SecurityProjectUtils.getUserWaitingAccessRequest(this.requester, PROJECT));
+		assertNull(levelAskedForOnTheInsight());
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "OWNER,OWNER", "edit,EDIT", "2,EDIT", "3,READ_ONLY" })
+	void aLevelIsAskedForByItsNameOrItsId(String sent, AccessPermissionEnum level) throws Exception {
+		SecurityEngineUtils.setEngineDiscoverable(this.owner, ENGINE, true);
+		SecurityProjectUtils.setProjectDiscoverable(this.owner, PROJECT, true);
+
+		assertTrue(askForEngine(sent).contains(REQUESTED));
+		assertTrue(askForProject(sent).contains(REQUESTED));
+		assertTrue(askForInsight(sent).contains(REQUESTED));
+
+		assertEquals(level.getLevelName(),
+				SecurityEngineUtils.getUserWaitingAccessRequest(this.requester, ENGINE).get("permission"));
+		assertEquals(level.getLevelName(),
+				SecurityProjectUtils.getUserWaitingAccessRequest(this.requester, PROJECT).get("permission"));
+		assertEquals(level.getId(), levelAskedForOnTheInsight());
+	}
+
+	private String askForEngine(String level) {
+		return ask(new RequestEngineReactor(), Map.of("engine", ENGINE), level);
+	}
+
+	private String askForProject(String level) {
+		return ask(new RequestProjectReactor(), Map.of("project", PROJECT), level);
+	}
+
+	private String askForInsight(String level) {
+		return ask(new RequestInsightReactor(), Map.of("project", PROJECT, "id", INSIGHT), level);
+	}
+
+	/**
+	 * Runs a request reactor as the requester, leaving the permission out when the
+	 * level is null.
+	 */
+	private String ask(AbstractReactor reactor, Map<String, Object> target, String level) {
+		Map<String, Object> request = new HashMap<>(target);
+		if (level != null) {
+			request.put("permission", level);
+		}
+		return String.valueOf(run(reactor, this.requester, request).getValue());
+	}
+
+	private Integer levelAskedForOnTheInsight() {
+		return SecurityInsightUtils.getUserAccessRequestInsightPermission(REQUESTER_ID, "NATIVE", PROJECT, INSIGHT);
 	}
 }

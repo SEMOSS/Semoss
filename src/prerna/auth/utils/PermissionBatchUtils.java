@@ -34,6 +34,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -133,12 +134,24 @@ import prerna.util.gson.GsonUtility;
  *
  * <p>
  * A change sets the whole access: its level, its end date, and on a model its
- * usage limit. Leaving the end date or the limit out clears it, unless the
- * options keep the limit ({@link PermissionBatchOptions#keepingModelLimits()}).
- * The limits of people's and teams' grants, and of a model's public use and
- * total, are written through {@link SecurityModelUsageLimitUtils} in the
- * batch's own transaction, so a grant and its limit are saved together or not
- * at all, and removing a grant removes its limit.
+ * usage limit. Leaving the level out is refused, and leaving the end date or
+ * the limit out clears it, unless the options keep the level
+ * ({@link PermissionBatchOptions#keepingLevels()}), the end date
+ * ({@link PermissionBatchOptions#keepingEndDates()}) or the limit
+ * ({@link PermissionBatchOptions#keepingModelLimits()}). The limits of people's
+ * and teams' grants, and of a model's public use and total, are written through
+ * {@link SecurityModelUsageLimitUtils} in the batch's own transaction, so a
+ * grant and its limit are saved together or not at all, and removing a grant
+ * removes its limit.
+ * </p>
+ *
+ * <p>
+ * Access that has ended is no access, though its row stays in the table until
+ * {@link ExpiredAccessRemoval} removes it. This is the same for a person, a
+ * team, an app, an engine and a team's member: they can be given access again,
+ * which replaces the row, and a change that keeps the end date is refused. A
+ * change that gives an end date, or a blank one, brings the access back, and a
+ * removal takes the row away.
  * </p>
  *
  * <p>
@@ -154,27 +167,34 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 
 	// a person's grant is written for one login: the statements that change or
 	// remove it end with the login's condition, loginCondition, which
-	// bindLogin binds after the target
+	// bindLogin binds after the target. A change to a grant or a membership is put
+	// together from its UPDATE, which names who makes the change, then SET_LEVEL
+	// and SET_END_DATE for what it does not keep (changedColumns), and the
+	// condition on its row
+	private static final String SET_LEVEL = ", PERMISSION=?";
+	private static final String SET_END_DATE = ", ENDDATE=?";
 	private static final String INSERT_PROJECT_USER = "INSERT INTO PROJECTPERMISSION (USERID, TYPE, PROJECTID, "
 			+ "PERMISSION, PERMISSIONGRANTEDBY, PERMISSIONGRANTEDBYTYPE, DATEADDED, ENDDATE) VALUES (?,?,?,?,?,?,?,?)";
-	private static final String UPDATE_PROJECT_USER = "UPDATE PROJECTPERMISSION SET PERMISSION=?, "
-			+ "PERMISSIONGRANTEDBY=?, PERMISSIONGRANTEDBYTYPE=?, DATEADDED=?, ENDDATE=? WHERE PROJECTID=? AND ";
+	private static final String UPDATE_PROJECT_USER = "UPDATE PROJECTPERMISSION SET PERMISSIONGRANTEDBY=?, "
+			+ "PERMISSIONGRANTEDBYTYPE=?, DATEADDED=?";
+	private static final String WHERE_PROJECT = " WHERE PROJECTID=? AND ";
 	private static final String DELETE_PROJECT_USER = "DELETE FROM PROJECTPERMISSION WHERE PROJECTID=? AND ";
 	private static final String DELETE_PROJECT_USER_INSIGHTS = "DELETE FROM USERINSIGHTPERMISSION WHERE PROJECTID=? "
 			+ "AND ";
 
 	private static final String INSERT_ENGINE_USER = "INSERT INTO ENGINEPERMISSION (USERID, TYPE, ENGINEID, PERMISSION, "
 			+ "PERMISSIONGRANTEDBY, PERMISSIONGRANTEDBYTYPE, DATEADDED, ENDDATE) VALUES (?,?,?,?,?,?,?,?)";
-	private static final String UPDATE_ENGINE_USER = "UPDATE ENGINEPERMISSION SET PERMISSION=?, PERMISSIONGRANTEDBY=?, "
-			+ "PERMISSIONGRANTEDBYTYPE=?, DATEADDED=?, ENDDATE=? WHERE ENGINEID=? AND ";
+	private static final String UPDATE_ENGINE_USER = "UPDATE ENGINEPERMISSION SET PERMISSIONGRANTEDBY=?, "
+			+ "PERMISSIONGRANTEDBYTYPE=?, DATEADDED=?";
+	private static final String WHERE_ENGINE = " WHERE ENGINEID=? AND ";
 	private static final String DELETE_ENGINE_USER = "DELETE FROM ENGINEPERMISSION WHERE ENGINEID=? AND ";
 
 	private static final String INSERT_INSIGHT_USER = "INSERT INTO USERINSIGHTPERMISSION (USERID, TYPE, PROJECTID, "
 			+ "INSIGHTID, PERMISSION, PERMISSIONGRANTEDBY, PERMISSIONGRANTEDBYTYPE, DATEADDED, ENDDATE) "
 			+ "VALUES (?,?,?,?,?,?,?,?,?)";
-	private static final String UPDATE_INSIGHT_USER = "UPDATE USERINSIGHTPERMISSION SET PERMISSION=?, "
-			+ "PERMISSIONGRANTEDBY=?, PERMISSIONGRANTEDBYTYPE=?, DATEADDED=?, ENDDATE=? WHERE PROJECTID=? "
-			+ "AND INSIGHTID=? AND ";
+	private static final String UPDATE_INSIGHT_USER = "UPDATE USERINSIGHTPERMISSION SET PERMISSIONGRANTEDBY=?, "
+			+ "PERMISSIONGRANTEDBYTYPE=?, DATEADDED=?";
+	private static final String WHERE_INSIGHT = " WHERE PROJECTID=? AND INSIGHTID=? AND ";
 	private static final String DELETE_INSIGHT_USER = "DELETE FROM USERINSIGHTPERMISSION WHERE PROJECTID=? "
 			+ "AND INSIGHTID=? AND ";
 	/** Text a change for a person gets when their id has logins of several types */
@@ -211,8 +231,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 
 	private static final String INSERT_PROJECT_GROUP = "INSERT INTO GROUPPROJECTPERMISSION (ID, TYPE, PROJECTID, "
 			+ "PERMISSION, DATEADDED, ENDDATE, PERMISSIONGRANTEDBY, PERMISSIONGRANTEDBYTYPE) VALUES (?,?,?,?,?,?,?,?)";
-	private static final String UPDATE_PROJECT_GROUP = "UPDATE GROUPPROJECTPERMISSION SET PERMISSION=?, DATEADDED=?, "
-			+ "ENDDATE=?, PERMISSIONGRANTEDBY=?, PERMISSIONGRANTEDBYTYPE=? WHERE ID=? AND TYPE=? AND PROJECTID=?";
+	private static final String UPDATE_PROJECT_GROUP = "UPDATE GROUPPROJECTPERMISSION SET PERMISSIONGRANTEDBY=?, "
+			+ "PERMISSIONGRANTEDBYTYPE=?, DATEADDED=?";
+	private static final String WHERE_PROJECT_GROUP = " WHERE ID=? AND TYPE=? AND PROJECTID=?";
 	private static final String DELETE_PROJECT_GROUP = "DELETE FROM GROUPPROJECTPERMISSION WHERE ID=? AND TYPE=? "
 			+ "AND PROJECTID=?";
 
@@ -223,9 +244,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * the teams a person's model calls are billed to; a grant with no date gets the
 	 * date of the change
 	 */
-	private static final String UPDATE_ENGINE_GROUP = "UPDATE GROUPENGINEPERMISSION SET PERMISSION=?, "
-			+ "DATEADDED=COALESCE(DATEADDED, ?), ENDDATE=?, PERMISSIONGRANTEDBY=?, PERMISSIONGRANTEDBYTYPE=? "
-			+ "WHERE ID=? AND TYPE=? AND ENGINEID=?";
+	private static final String UPDATE_ENGINE_GROUP = "UPDATE GROUPENGINEPERMISSION SET PERMISSIONGRANTEDBY=?, "
+			+ "PERMISSIONGRANTEDBYTYPE=?, DATEADDED=COALESCE(DATEADDED, ?)";
+	private static final String WHERE_ENGINE_GROUP = " WHERE ID=? AND TYPE=? AND ENGINEID=?";
 	private static final String DELETE_ENGINE_GROUP = "DELETE FROM GROUPENGINEPERMISSION WHERE ID=? AND TYPE=? "
 			+ "AND ENGINEID=?";
 
@@ -233,32 +254,43 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			+ "GRANTEEENGINEID, GRANTEEENGINETYPE, PERMISSION, DATEADDED, ENDDATE, PERMISSIONGRANTEDBY, "
 			+ "PERMISSIONGRANTEDBYTYPE) VALUES (?,?,?,?,?,?,?,?,?)";
 	private static final String SELECT_ENGINE_TYPE = "SELECT ENGINETYPE FROM ENGINE WHERE ENGINEID=?";
-	private static final String UPDATE_ENGINE_GRANTEE = "UPDATE ENGINE2ENGINEPERMISSION SET PERMISSION=?, ENDDATE=?, "
-			+ "PERMISSIONGRANTEDBY=?, PERMISSIONGRANTEDBYTYPE=? WHERE ENGINEID=? AND GRANTEEENGINEID=? "
+	private static final String UPDATE_ENGINE_GRANTEE = "UPDATE ENGINE2ENGINEPERMISSION SET PERMISSIONGRANTEDBY=?, "
+			+ "PERMISSIONGRANTEDBYTYPE=?";
+	private static final String WHERE_ENGINE_GRANTEE = " WHERE ENGINEID=? AND GRANTEEENGINEID=? "
 			+ "AND GRANTEEENGINETYPE=?";
-	private static final String DELETE_ENGINE_GRANTEE = "DELETE FROM ENGINE2ENGINEPERMISSION WHERE ENGINEID=? "
-			+ "AND GRANTEEENGINEID=? AND GRANTEEENGINETYPE=?";
+	private static final String DELETE_ENGINE_GRANTEE = "DELETE FROM ENGINE2ENGINEPERMISSION";
 
 	private static final String INSERT_INSIGHT_GROUP = "INSERT INTO GROUPINSIGHTPERMISSION (ID, TYPE, PROJECTID, "
 			+ "INSIGHTID, PERMISSION, DATEADDED, ENDDATE, PERMISSIONGRANTEDBY, PERMISSIONGRANTEDBYTYPE) "
 			+ "VALUES (?,?,?,?,?,?,?,?,?)";
-	private static final String UPDATE_INSIGHT_GROUP = "UPDATE GROUPINSIGHTPERMISSION SET PERMISSION=?, DATEADDED=?, "
-			+ "ENDDATE=?, PERMISSIONGRANTEDBY=?, PERMISSIONGRANTEDBYTYPE=? WHERE ID=? AND TYPE=? AND PROJECTID=? "
-			+ "AND INSIGHTID=?";
+	private static final String UPDATE_INSIGHT_GROUP = "UPDATE GROUPINSIGHTPERMISSION SET PERMISSIONGRANTEDBY=?, "
+			+ "PERMISSIONGRANTEDBYTYPE=?, DATEADDED=?";
+	private static final String WHERE_INSIGHT_GROUP = " WHERE ID=? AND TYPE=? AND PROJECTID=? AND INSIGHTID=?";
 	private static final String DELETE_INSIGHT_GROUP = "DELETE FROM GROUPINSIGHTPERMISSION WHERE ID=? AND TYPE=? "
 			+ "AND PROJECTID=? AND INSIGHTID=?";
 
 	private static final String INSERT_TEAM_MEMBER = "INSERT INTO CUSTOMGROUPASSIGNMENT (GROUPID, USERID, TYPE, "
 			+ "DATEADDED, ENDDATE, PERMISSIONGRANTEDBY, PERMISSIONGRANTEDBYTYPE) VALUES (?,?,?,?,?,?,?)";
+	/**
+	 * A member keeps the date they were added; only when they leave the team
+	 * changes
+	 */
+	private static final String UPDATE_TEAM_MEMBER = "UPDATE CUSTOMGROUPASSIGNMENT SET PERMISSIONGRANTEDBY=?, "
+			+ "PERMISSIONGRANTEDBYTYPE=?";
+	private static final String WHERE_TEAM_MEMBER = " WHERE GROUPID=? AND USERID=? AND TYPE=?";
 	private static final String DELETE_TEAM_MEMBER = "DELETE FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=? "
 			+ "AND TYPE=?";
+	private static final String SELECT_TEAM_MEMBER_END_DATES = "SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT"
+			+ WHERE_TEAM_MEMBER;
 	private static final String DELETE_TEAM_MANAGER = "DELETE FROM GROUPMANAGERS WHERE GROUPID=? AND USERID=? AND TYPE=?";
 
+	/** The key of an end date in the rows of the bulk engine methods */
+	private static final String END_DATE_KEY = "endDate";
 	/** The key of a usage limit in the rows of the bulk engine methods */
 	private static final String USAGE_LIMIT_KEY = "usageLimit";
 	/** Every access level, by name, the highest first */
-	private static final List<String> ALL_LEVELS = List.of(AccessPermissionEnum.OWNER.getPermission(),
-			AccessPermissionEnum.EDIT.getPermission(), AccessPermissionEnum.READ_ONLY.getPermission());
+	private static final List<String> ALL_LEVELS = List.of(AccessPermissionEnum.OWNER.getLevelName(),
+			AccessPermissionEnum.EDIT.getLevelName(), AccessPermissionEnum.READ_ONLY.getLevelName());
 	/** Why someone who is not an owner of a model cannot set a usage limit on it */
 	static final String OWNERS_SET_LIMITS = "Only owners can set usage limits";
 	/** Why an engine cannot be given access to a project */
@@ -590,24 +622,28 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads the access one row of the bulk engine methods gives: its level, its end
-	 * date and, when the row has the key, its usage limit.
+	 * Reads the access one row of the bulk engine methods gives: its level and,
+	 * when the row has their keys, its end date and its usage limit.
 	 *
 	 * @param row a row of the bulk engine methods: {@code permission},
 	 *            {@code endDate}, and on a model {@code usageLimit} (a map or JSON
-	 *            text). A {@code usageLimit} key, null included, is the grant's
-	 *            limit ({@link PermissionGrant#withUsageLimit}). A row without the
-	 *            key does not give its limit, so an add gives none and a change
-	 *            with {@link PermissionBatchOptions#keepingModelLimits()} keeps the
-	 *            current one.
+	 *            text). An {@code endDate} key, null included, is the grant's end
+	 *            date, a null read as blank for no end. A {@code usageLimit} key,
+	 *            null included, is the grant's limit
+	 *            ({@link PermissionGrant#withUsageLimit}). A row without a key does
+	 *            not give that part, so an add gives none and a change keeps the
+	 *            current one, with {@link PermissionBatchOptions#keepingEndDates()}
+	 *            for the end date and
+	 *            {@link PermissionBatchOptions#keepingModelLimits()} for the limit.
 	 * @return the access the row gives
 	 * @throws IllegalArgumentException when {@code usageLimit} is not a limit
 	 */
 	static PermissionGrant engineGrant(Map<String, ?> row) {
-		PermissionGrant grant = new PermissionGrant(ValueUtils.toStringOrNull(row.get("permission")),
-				ValueUtils.toStringOrNull(row.get("endDate")));
-		// the key, not its value, says whether the limit is given: a key with null
-		// removes an edited row's limit, while a row without the key gives none
+		// the key, not its value, says whether the end date or the limit is given: a
+		// key with null removes the one an edited person has, while a row without the
+		// key gives none
+		String endDate = row.containsKey(END_DATE_KEY) ? ValueUtils.toStringOrEmpty(row.get(END_DATE_KEY)) : null;
+		PermissionGrant grant = new PermissionGrant(ValueUtils.toStringOrNull(row.get("permission")), endDate);
 		if (row.containsKey(USAGE_LIMIT_KEY)) {
 			grant.withUsageLimit(readUsageLimit(row.get(USAGE_LIMIT_KEY)));
 		}
@@ -650,7 +686,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 *
 	 * @param rows    the people, each with {@code userid}, {@code permission} and,
 	 *                when known, {@code type}
-	 * @param endDate when the access ends, the same for every row, or null
+	 * @param endDate when the access ends, the same for every row, as
+	 *                {@link PermissionGrant#getEndDate()} reads it
 	 * @return a change for each row
 	 */
 	static List<PermissionChange> peopleChanges(PermissionChange.Action action, List<? extends Map<String, ?>> rows,
@@ -685,14 +722,22 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 
 	/**
 	 * The changes that approve access requests: each person gets the level they
-	 * asked for, by a change when they have access already and an add when they do
-	 * not. {@link PermissionBatchOptions#approving} marks the requests approved in
-	 * the same save.
+	 * asked for, by a change when they have a grant already, ended or not, and an
+	 * add when they do not. {@link PermissionBatchOptions#approving} marks the
+	 * requests approved in the same save.
+	 *
+	 * <p>
+	 * With no end date given, someone who has access keeps the one they have.
+	 * Access that has ended is given again with no end, since keeping its end date
+	 * would approve the request and give no access.
+	 * </p>
 	 *
 	 * @param target   the project, engine or insight
 	 * @param requests the requests, each with {@code userid}, the requester's login
 	 *                 {@code type} and {@code permission}
-	 * @param endDate  when the access ends, or null
+	 * @param endDate  when the access ends, blank for never, or null to keep the
+	 *                 end date of the people who have access and give the others
+	 *                 access that never ends
 	 * @return the changes
 	 */
 	static List<PermissionChange> approvalChanges(PermissionTargetResource target,
@@ -701,17 +746,20 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		for (Map<String, ?> request : requests) {
 			logins.add(requesterOf(request));
 		}
-		Map<Pair<String, String>, Integer> current = readHighestLevelIdByLogin(target, logins);
+		Map<Pair<String, String>, StoredAccess> storedAccessByLogin = readStoredAccessByLogin(target, logins);
 		List<PermissionChange> changes = new ArrayList<>();
 		for (Map<String, ?> request : requests) {
 			Pair<String, String> requester = requesterOf(request);
-			// A login whose only rows have no level maps to null and gets an add,
-			// which writeChange saves as a change of that row
-			PermissionChange.Action action = current.get(requester) != null ? PermissionChange.Action.CHANGE
-					: PermissionChange.Action.ADD;
-			changes.add(
-					new PermissionChange(action, PermissionSubject.ofUser(requester.getValue0(), requester.getValue1()),
-							new PermissionGrant(ValueUtils.toStringOrNull(request.get("permission")), endDate)));
+			// A login whose only rows have no level gets an add, which replaces them
+			StoredAccess storedAccess = storedAccessByLogin.get(requester);
+			boolean hasGrant = storedAccess != null && storedAccess.levelId() != null;
+			// A grant that has ended is still here until ExpiredAccessRemoval removes it.
+			// A blank end date takes its old one away, where null would keep it
+			boolean hasEnded = hasGrant && !storedAccess.hasAccessNow();
+			String grantEndDate = endDate == null && hasEnded ? "" : endDate;
+			changes.add(new PermissionChange(hasGrant ? PermissionChange.Action.CHANGE : PermissionChange.Action.ADD,
+					PermissionSubject.ofUser(requester.getValue0(), requester.getValue1()),
+					new PermissionGrant(ValueUtils.toStringOrNull(request.get("permission")), grantEndDate)));
 		}
 		return changes;
 	}
@@ -739,8 +787,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		String sql = requestStatement(target, APPROVE_PROJECT_REQUEST, APPROVE_ENGINE_REQUEST, APPROVE_INSIGHT_REQUEST);
 		QueryExecutionUtility.executeBatch(conn, sql, requests, (ps, request) -> {
 			int index = 1;
-			ps.setInt(index++,
-					AccessPermissionEnum.getIdByPermission(ValueUtils.toStringOrNull(request.get("permission"))));
+			ps.setInt(index++, AccessPermissionEnum
+					.getLevelIdByNameOrReadOnly(ValueUtils.toStringOrNull(request.get("permission"))));
 			ps.setString(index++, approver.getValue0());
 			ps.setString(index++, approver.getValue1());
 			ps.setString(index++, "APPROVED");
@@ -933,6 +981,26 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		}
 	}
 
+	/**
+	 * The table that holds the access given to teams on the target, which is read
+	 * for their current levels.
+	 *
+	 * @return the table of the teams given access to a project, an engine or an
+	 *         insight, or null for a team's members or managers
+	 */
+	private static String teamPermissionTable(PermissionTargetResource target) {
+		switch (target.getResourceType()) {
+		case PROJECT:
+			return "GROUPPROJECTPERMISSION";
+		case ENGINE:
+			return "GROUPENGINEPERMISSION";
+		case INSIGHT:
+			return "GROUPINSIGHTPERMISSION";
+		default:
+			return null;
+		}
+	}
+
 	/*
 	 * Validating batches: deciding, for each change, whether it can be made
 	 */
@@ -974,7 +1042,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * <li>What does each change ask for: who, which level, and until when
 	 * ({@link #readChangeFields})? A subject in the batch twice is refused.</li>
 	 * <li>What access does everyone in the batch have now
-	 * ({@link #readHighestLevelIdByLogin})? On an engine, is it a model, and which
+	 * ({@link #readStoredAccessByLogin})? On an engine, is it a model, and which
 	 * usage limits are defined on it ({@link EngineUsageLimits})?</li>
 	 * <li>Can each change be made, given the user's permissions and that access?
 	 * Each type of change has its own rules: {@link #validatePersonChange},
@@ -1058,7 +1126,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		// row that is really there. On an engine, whether it is a model and the
 		// usage limits defined on it now are read once too, so step 6 knows which
 		// limit each change leaves and whether it changes.
-		Map<Pair<String, String>, Integer> existingLevels = readHighestLevelIdByLogin(target, logins);
+		Map<Pair<String, String>, StoredAccess> storedAccessByLogin = readStoredAccessByLogin(target, logins);
 		EngineUsageLimits limits = target.getResourceType() == PermissionTargetResource.TargetResourceType.ENGINE
 				? EngineUsageLimits.read(target.getId())
 				: null;
@@ -1083,7 +1151,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			} else if (subject.getCategory() == PermissionSubject.SubjectCategory.ENGINE) {
 				validateGranteeChange(target, allowed, change, options, limits);
 			} else {
-				validatePersonChange(user, target, allowed, change, existingLevels, options, limits);
+				validatePersonChange(user, target, allowed, change, storedAccessByLogin, options, limits);
 			}
 		}
 		return validation;
@@ -1299,7 +1367,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		case INSIGHT: {
 			Integer level = adminMode ? Integer.valueOf(AccessPermissionEnum.OWNER.getId())
 					: CurrentPermissionLevel.levelIdOf(user, target);
-			allowed.setCanChangePeople(level != null && AccessPermissionEnum.isEditor(level));
+			allowed.setCanChangePeople(level != null && AccessPermissionEnum.canEdit(level));
 			allowed.setOwner(level != null && AccessPermissionEnum.isOwner(level));
 			allowed.setCanChangeTeams(allowed.isOwner());
 			allowed.setCanChangeEngines(allowed.isOwner()
@@ -1402,18 +1470,19 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Reads a change into its validation: the subject's id and type, the level it
 	 * gives and its end date. Blocks it as {@code NOT_WELL_FORMED} when something
-	 * it needs is missing, or {@code INVALID_DATE} when the end date cannot be
-	 * read. This looks only at the change and the login types read for the batch,
-	 * not at the user's permissions.
+	 * it needs is missing, or as {@link #readEndDate} says when the end date cannot
+	 * be read or has passed. This looks only at the change and the login types read
+	 * for the batch, not at the user's permissions. What a change leaves as it is,
+	 * when the options let it, is noted first ({@link #readWhatIsKept}).
 	 *
 	 * <p>
 	 * A person given access to a project, an engine or an insight is changed for
 	 * one login: a change that gives no login type takes the type of the id's sole
 	 * login, and is blocked as {@code LOGIN_TYPE_NEEDED} when the id has logins of
 	 * several types; an id with no login keeps no type, and its rows are matched by
-	 * the id alone. A team's members and managers need the login type. A team's
-	 * members and managers have no level, so they can only be added or removed, and
-	 * managers have no end date. A model's public use and total have no id; see
+	 * the id alone. A team's members and managers need the login type, and have no
+	 * level. A change to a member is to their end date; managers have none, so they
+	 * can only be added or removed. A model's public use and total have no id; see
 	 * {@link #readModelLimitChangeFields}. An app or engine on an engine has an id
 	 * and its catalog type; see {@link #readGranteeChangeFields}.
 	 * </p>
@@ -1439,7 +1508,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		}
 		validation.setSubjectId(subject.getId().trim());
 		if (subject.getCategory() == PermissionSubject.SubjectCategory.ENGINE) {
-			readGranteeChangeFields(target, validation);
+			readGranteeChangeFields(target, validation, options);
 			return;
 		}
 		boolean isTeamTarget = isTeamTarget(target);
@@ -1477,21 +1546,34 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		PermissionGrant to = change.getTo();
 		if (isTeamTarget && change.getAction() == PermissionChange.Action.CHANGE) {
-			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
-					isManagers ? "A team's managers have no access level to change"
-							: "Team members have no access level to change");
+			if (isManagers) {
+				validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
+						"A team's managers have no access level to change");
+				return;
+			}
+			// a member has only an end date, so a change that gives none, blank to remove
+			// it included, says nothing to change
+			if (to == null || to.getEndDate() == null) {
+				validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
+						"The change for " + subject.describe() + " does not say when their membership ends");
+				return;
+			}
+		}
+		readWhatIsKept(validation, options);
+		if (validation.isBlocked()) {
 			return;
 		}
-		boolean needsLevel = !isTeamTarget && change.getAction() != PermissionChange.Action.REMOVE;
-		PermissionGrant to = change.getTo();
+		boolean needsLevel = !isTeamTarget && change.getAction() != PermissionChange.Action.REMOVE
+				&& !validation.keepsLevel();
 		if (needsLevel) {
 			String level = to == null ? null : to.getLevel();
 			// Read leniently, anything but a level's name is Read-Only, as the single
 			// and bulk permission methods read it; read strictly, it is null
-			validation.setLevelId(
-					options.readsLevelsLeniently() ? Integer.valueOf(AccessPermissionEnum.getIdByPermission(level))
-							: levelIdOfName(level));
+			validation.setLevelId(options.readsLevelsLeniently()
+					? Integer.valueOf(AccessPermissionEnum.getLevelIdByNameOrReadOnly(level))
+					: levelIdOfName(level));
 			if (validation.getLevelId() == null) {
 				validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
 						"The change for " + subject.describe() + " does not say which access level to give");
@@ -1503,15 +1585,72 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					"A team's managers have no end date, so " + subject.describe() + " cannot be given one");
 			return;
 		}
-		if (change.getAction() != PermissionChange.Action.REMOVE && to != null
-				&& !ValueUtils.isBlank(to.getEndDate())) {
-			try {
-				validation.setEndDate(AbstractSecurityUtils.calculateEndDate(to.getEndDate().trim()));
-			} catch (DateTimeParseException e) {
-				validation.block(PermissionProblem.ErrorCode.INVALID_DATE,
-						"The end date " + to.getEndDate() + " for " + subject.describe() + " is not a valid date");
-			}
+		if (change.getAction() != PermissionChange.Action.REMOVE) {
+			readEndDate(validation);
 		}
+	}
+
+	/**
+	 * Reads the end date a change gives into its validation. A null or blank one
+	 * gives none. Blocks the change as {@code INVALID_DATE} when the end date
+	 * cannot be read, and as {@code END_DATE_PASSED} when it is the current time or
+	 * earlier: access given with it would be over already, and
+	 * {@link ExpiredAccessRemoval} would remove it within a minute. Taking access
+	 * away is a removal, which says so.
+	 */
+	private static void readEndDate(PermissionChangeValidation validation) {
+		PermissionGrant to = validation.getChange().getTo();
+		if (to == null || ValueUtils.isBlank(to.getEndDate())) {
+			return;
+		}
+		String subject = validation.getChange().getSubject().describe();
+		Timestamp endDate;
+		try {
+			endDate = AbstractSecurityUtils.calculateEndDate(to.getEndDate().trim());
+		} catch (DateTimeParseException e) {
+			validation.block(PermissionProblem.ErrorCode.INVALID_DATE,
+					"The end date " + to.getEndDate() + " for " + subject + " is not a valid date");
+			return;
+		}
+		if (hasEnded(endDate)) {
+			validation.block(PermissionProblem.ErrorCode.END_DATE_PASSED,
+					"The end date " + to.getEndDate() + " for " + subject + " has already passed. Choose a later one.");
+			return;
+		}
+		validation.setGivenEndDate(endDate);
+	}
+
+	/**
+	 * Notes which parts of the access a change leaves as they are, when the options
+	 * let it: the level, with {@link PermissionBatchOptions#keepingLevels()}, when
+	 * its grant gives none, and the end date, with
+	 * {@link PermissionBatchOptions#keepingEndDates()}, when its grant's is null. A
+	 * blank end date is not left out: it takes the current one away. Blocks a
+	 * change that keeps both and gives no usage limit either as
+	 * {@code NOT_WELL_FORMED}, since it says nothing to change.
+	 *
+	 * <p>
+	 * An add keeps nothing: it gives the level and the end date it names, or access
+	 * that never ends, over a row that has ended too.
+	 * </p>
+	 */
+	private static void readWhatIsKept(PermissionChangeValidation validation, PermissionBatchOptions options) {
+		PermissionChange change = validation.getChange();
+		if (change.getAction() != PermissionChange.Action.CHANGE) {
+			return;
+		}
+		PermissionGrant to = change.getTo();
+		boolean keepsLevel = options.keepsLevels() && (to == null || ValueUtils.isBlank(to.getLevel()));
+		boolean keepsEndDate = options.keepsEndDates() && (to == null || to.getEndDate() == null);
+		boolean givesLimit = to != null && to.isUsageLimitGiven();
+		if (keepsLevel && (to == null || (keepsEndDate && !givesLimit))) {
+			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
+					"The change for " + change.getSubject().describe()
+							+ " does not say what to change. Send a permission, an end date or both.");
+			return;
+		}
+		validation.setKeepsLevel(keepsLevel);
+		validation.setKeepsEndDate(keepsEndDate);
 	}
 
 	/**
@@ -1521,14 +1660,15 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * {@code EDIT}, and its end date. Blocks it as {@code NOT_WELL_FORMED} when the
 	 * target is neither an engine nor a project, when the grantee has no catalog
 	 * type or is the target itself, or when an add or a change gives an engine
-	 * access to a project, gives no level or gives {@code OWNER}, as
-	 * {@code INVALID_USAGE_LIMIT} when a project's grant carries a usage limit, and
-	 * as {@code INVALID_DATE} when its end date cannot be read. The usage limit a
+	 * access to a project, gives {@code OWNER}, or gives no level and does not keep
+	 * the current one ({@link #readWhatIsKept}), as {@code INVALID_USAGE_LIMIT}
+	 * when a project's grant carries a usage limit, and as {@link #readEndDate}
+	 * says when its end date cannot be read or has passed. The usage limit a
 	 * model's grant carries is read with the others, in
 	 * {@link #validateGrantUsageLimit}.
 	 */
-	private static void readGranteeChangeFields(PermissionTargetResource target,
-			PermissionChangeValidation validation) {
+	private static void readGranteeChangeFields(PermissionTargetResource target, PermissionChangeValidation validation,
+			PermissionBatchOptions options) {
 		PermissionChange change = validation.getChange();
 		PermissionSubject subject = change.getSubject();
 		boolean isProjectTarget = target.getResourceType() == PermissionTargetResource.TargetResourceType.PROJECT;
@@ -1561,39 +1701,39 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED, PROJECTS_GIVE_APPS_ONLY);
 			return;
 		}
+		readWhatIsKept(validation, options);
+		if (validation.isBlocked()) {
+			return;
+		}
 		PermissionGrant to = change.getTo();
-		validation.setLevelId(levelIdOfName(to == null ? null : to.getLevel()));
-		if (validation.getLevelId() == null) {
-			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
-					"The change for " + subject.describe() + " does not say which access level to give");
-			return;
+		if (!validation.keepsLevel()) {
+			validation.setLevelId(levelIdOfName(to == null ? null : to.getLevel()));
+			if (validation.getLevelId() == null) {
+				validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
+						"The change for " + subject.describe() + " does not say which access level to give");
+				return;
+			}
+			if (AccessPermissionEnum.isOwner(validation.getLevelId())) {
+				validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED, "An app or engine can be given Read-Only "
+						+ "or Editor access to an engine or a project, not Author access");
+				return;
+			}
 		}
-		if (AccessPermissionEnum.isOwner(validation.getLevelId())) {
-			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED, "An app or engine can be given Read-Only "
-					+ "or Editor access to an engine or a project, not Author access");
-			return;
-		}
+		// a change with no grant at all is blocked above
 		if (isProjectTarget && to.getUsageLimit() != null) {
 			validation.block(PermissionProblem.ErrorCode.INVALID_USAGE_LIMIT,
 					"Only a model's grants can have usage limits");
 			return;
 		}
-		if (!ValueUtils.isBlank(to.getEndDate())) {
-			try {
-				validation.setEndDate(AbstractSecurityUtils.calculateEndDate(to.getEndDate().trim()));
-			} catch (DateTimeParseException e) {
-				validation.block(PermissionProblem.ErrorCode.INVALID_DATE,
-						"The end date " + to.getEndDate() + " for " + subject.describe() + " is not a valid date");
-			}
-		}
+		readEndDate(validation);
 	}
 
 	/**
 	 * Reads a change to a model's public use limit or total, which only sets the
 	 * limit: it is a {@code CHANGE} on an engine whose {@code to} carries only
-	 * {@code usageLimit}, with no level or end date. Blocks it as
-	 * {@code NOT_WELL_FORMED} otherwise. Whether the engine is a model is checked
-	 * with the user's permissions, in {@link #validateModelLimitChange}.
+	 * {@code usageLimit}, null to remove the limit, with no level or end date.
+	 * Blocks it as {@code NOT_WELL_FORMED} otherwise. Whether the engine is a model
+	 * is checked with the user's permissions, in {@link #validateModelLimitChange}.
 	 */
 	private static void readModelLimitChangeFields(PermissionTargetResource target,
 			PermissionChangeValidation validation) {
@@ -1610,6 +1750,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			// them would never be saved; it is refused rather than dropped
 			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
 					"The change for " + subject + " sets only its usage limit, with no access level or end date");
+		} else if (!to.isUsageLimitGiven()) {
+			// the limit is all there is to change, so a change without one is refused
+			// rather than read as removing it
+			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
+					"The change for " + subject + " does not say which usage limit to set");
 		}
 	}
 
@@ -1632,6 +1777,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * {@code GIVES_AUTHOR} when a non-owner gives Author access;
 	 * {@code ENDS_LIMITED_ACCESS} when a non-owner gives a person with a usage
 	 * limit on the model an earlier end date.</li>
+	 * <li>An add or a change: {@code AUTHOR_END_DATE} when it gives an Author an
+	 * end date ({@link #enforceNoEndDateForAuthor}).</li>
 	 * <li>A removal: {@code NO_ACCESS} when the person has none to take away;
 	 * {@code CHANGES_AUTHOR} when a non-owner takes away an Author's access;
 	 * {@code ENDS_LIMITED_ACCESS} when a non-owner takes away the access of a
@@ -1641,18 +1788,17 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * not an owner sets a limit other than the current one, an add's included;
 	 * {@code INVALID_USAGE_LIMIT} when the limit cannot be defined there.</li>
 	 * </ul>
-	 * A row with no level counts as no access, and an add over it fills it in
-	 * rather than adding a second row.
+	 * What rows with no level, and rows that have ended, count as is the same as
+	 * for a team, an app or an engine ({@link #readCurrentAccess}).
 	 *
-	 * @param existingLevels each login's level in the rows that exist now, by id
-	 *                       and login type; a login whose only rows have no level
-	 *                       maps to null
-	 * @param limits         on an engine, the usage limits defined on it now; null
-	 *                       on any other target
+	 * @param storedAccessByLogin the access each login has now, by id and login
+	 *                            type; a login with no row is not in the map
+	 * @param limits              on an engine, the usage limits defined on it now;
+	 *                            null on any other target
 	 */
 	private static void validatePersonChange(User user, PermissionTargetResource target,
 			PermissionAllowedChanges allowed, PermissionChangeValidation validation,
-			Map<Pair<String, String>, Integer> existingLevels, PermissionBatchOptions options,
+			Map<Pair<String, String>, StoredAccess> storedAccessByLogin, PermissionBatchOptions options,
 			EngineUsageLimits limits) {
 		PermissionSubject subject = validation.getChange().getSubject();
 		PermissionChange.Action action = validation.getChange().getAction();
@@ -1682,13 +1828,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return;
 		}
 
-		// Step 3: what access does the person have now? Their level was read with
-		// everyone else's in the batch (step 5 of validateBatch). A row with no
-		// level counts as no access, and an add fills that row in rather than adding
-		// a second one.
-		Integer currentLevelId = existingLevels.get(login);
-		validation.setCurrentLevelId(currentLevelId);
-		validation.setHasPreferenceRow(currentLevelId == null && existingLevels.containsKey(login));
+		// Step 3: what access does the person have now? Their rows were read with
+		// everyone else's in the batch (step 5 of validateBatch).
+		Integer currentLevelId = readCurrentAccess(validation, storedAccessByLogin.get(login));
 		boolean isOwnerNow = currentLevelId != null && AccessPermissionEnum.isOwner(currentLevelId);
 		boolean givesOwner = validation.getLevelId() != null && AccessPermissionEnum.isOwner(validation.getLevelId());
 
@@ -1743,10 +1885,88 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			break;
 		}
 
-		// Step 5: on an engine, what usage limit does the change leave, and may the
+		// Step 5: is the person an Author after the change? Then the access has no end
+		// date.
+		enforceNoEndDateForAuthor(validation);
+
+		// Step 6: on an engine, what usage limit does the change leave, and may the
 		// user set it? Only owners set usage limits; anyone else keeps the current one.
 		if (!validation.isBlocked() && limits != null) {
 			validateGrantUsageLimit(target, allowed, validation, options, limits);
+		}
+	}
+
+	/**
+	 * Reads the access the subject of a change has now into its validation, from
+	 * what its rows on the target say, for a person, a team, an app or an engine. A
+	 * change that keeps the level gets the current one as the level it leaves.
+	 *
+	 * <p>
+	 * A row with no level counts as no access. A row that has ended stays in the
+	 * table until {@link ExpiredAccessRemoval} removes it. It counts as no access
+	 * to an add, which replaces it rather than adding a second one, and to a change
+	 * that keeps the end date, which would leave access that is still over. A
+	 * removal, and a change that sets the end date or takes it away, still work on
+	 * it.
+	 * </p>
+	 *
+	 * @param storedAccess the access the subject's rows on the target give, or null
+	 *                     when it has none
+	 * @return the current level's id, or null when the subject has no access to the
+	 *         change
+	 */
+	private static Integer readCurrentAccess(PermissionChangeValidation validation, StoredAccess storedAccess) {
+		boolean needsAccessNow = validation.getChange().getAction() == PermissionChange.Action.ADD
+				|| validation.keepsEndDate();
+		boolean countsAsNoAccess = storedAccess == null || (needsAccessNow && !storedAccess.hasAccessNow());
+		Integer currentLevelId = countsAsNoAccess ? null : storedAccess.levelId();
+		validation.setCurrentLevelId(currentLevelId);
+		validation.setCurrentEndDate(countsAsNoAccess ? null : storedAccess.endDate());
+		validation.setHasRowsToReplace(currentLevelId == null && storedAccess != null);
+		validation.setRenewsEndedAccess(validation.getChange().getAction() == PermissionChange.Action.CHANGE
+				&& currentLevelId != null && !storedAccess.hasAccessNow());
+		if (validation.keepsLevel()) {
+			validation.setLevelId(currentLevelId);
+		}
+		return currentLevelId;
+	}
+
+	/**
+	 * Holds a change of a person's or a team's access to the rule that an Author's
+	 * access never ends:
+	 * <ul>
+	 * <li>A change that would leave an Author with the end date it gives is blocked
+	 * as {@code AUTHOR_END_DATE}, whether it gives the level too or the subject has
+	 * it already.</li>
+	 * <li>A change that makes the subject an Author and gives no end date removes
+	 * the one it has, rather than keeping it.</li>
+	 * </ul>
+	 * An Author whose row has an end date keeps it through any other change, such
+	 * as one of their usage limit, until a change with a blank one removes it, so
+	 * access that was given for a while does not turn into lasting access unasked.
+	 *
+	 * <p>
+	 * It runs after {@link #readCurrentAccess}, which gives a change that keeps the
+	 * level the one the subject has, and which counts access that has ended as none
+	 * for a change that keeps the end date.
+	 * </p>
+	 */
+	private static void enforceNoEndDateForAuthor(PermissionChangeValidation validation) {
+		if (validation.isBlocked() || validation.getChange().getAction() == PermissionChange.Action.REMOVE
+				|| !AccessPermissionEnum.isOwner(validation.getLevelId())) {
+			return;
+		}
+		if (validation.getGivenEndDate() != null) {
+			validation.block(PermissionProblem.ErrorCode.AUTHOR_END_DATE, "An Author's access never ends, so "
+					+ validation.getChange().getSubject().describe() + " cannot be given an end date");
+			return;
+		}
+		Integer currentLevelId = validation.getCurrentLevelId();
+		boolean becomesOwner = currentLevelId == null || !AccessPermissionEnum.isOwner(currentLevelId);
+		if (becomesOwner) {
+			// with no end date of its own and none kept, the change writes that the
+			// access never ends
+			validation.setKeepsEndDate(false);
 		}
 	}
 
@@ -1782,51 +2002,12 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 */
 	private static boolean shortensLimitedAccess(PermissionTargetResource target, PermissionAllowedChanges allowed,
 			PermissionChangeValidation validation, EngineUsageLimits limits) {
-		Timestamp endDate = validation.getEndDate();
-		if (endDate == null || !hasLimitOnlyOwnersChange(target, allowed, validation, limits)) {
+		if (validation.getGivenEndDate() == null || !hasLimitOnlyOwnersChange(target, allowed, validation, limits)) {
 			return false;
 		}
-		Timestamp current = readEngineEndDate(target.getId(), validation.getSubjectId(), validation.getSubjectType());
+		OffsetDateTime current = validation.getCurrentEndDate();
 		// Access that never ends now is shortened by any end date
-		return current == null || endDate.before(current);
-	}
-
-	/**
-	 * Reads when a login's access to an engine ends, from every row it has on it:
-	 * those with its id and login type.
-	 *
-	 * @param userType the login type, or null for every row of the id
-	 * @return when a login's access to an engine ends: the latest end date among
-	 *         its rows, or null when it never ends
-	 * @throws IllegalArgumentException when the rows cannot be read
-	 */
-	private static Timestamp readEngineEndDate(String engineId, String userId, String userType) {
-		List<Timestamp> endDates;
-		try {
-			endDates = QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
-					"SELECT ENDDATE FROM ENGINEPERMISSION WHERE ENGINEID = ? AND USERID = ?"
-							+ (userType == null ? "" : " AND TYPE = ?"),
-					ps -> {
-						ps.setString(1, engineId);
-						ps.setString(2, userId);
-						if (userType != null) {
-							ps.setString(3, userType);
-						}
-					}, rs -> rs.getTimestamp(1));
-		} catch (Exception e) {
-			classLogger.error("Could not read when the access of {} to {} ends", userId, engineId, e);
-			throw new IllegalArgumentException("Could not read who has access to engine " + engineId);
-		}
-		Timestamp latest = null;
-		for (Timestamp endDate : endDates) {
-			if (endDate == null) {
-				return null;
-			}
-			if (latest == null || endDate.after(latest)) {
-				latest = endDate;
-			}
-		}
-		return latest;
+		return current == null || validation.getEndDateAfterChange().isBefore(current);
 	}
 
 	/**
@@ -1838,13 +2019,16 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * <li>An add: {@code SUBJECT_MISSING} when the team is not registered and the
 	 * options check that; {@code ALREADY_HAS_ACCESS}.</li>
 	 * <li>A change: {@code NO_ACCESS} when the team has none to change;
-	 * {@code SAME_LEVEL} when it has the level already and the options refuse
-	 * that.</li>
+	 * {@code SAME_LEVEL} when it has the level already, the change leaves its end
+	 * date alone and the options refuse that.</li>
+	 * <li>An add or a change: {@code AUTHOR_END_DATE} when it gives a team with
+	 * Author access an end date ({@link #enforceNoEndDateForAuthor}).</li>
 	 * <li>A removal: {@code NO_ACCESS} when the team has none to take away.</li>
 	 * <li>On an engine, the team limit the change leaves
 	 * ({@link #validateGrantUsageLimit}): {@code INVALID_USAGE_LIMIT} when it
 	 * cannot be defined there.</li>
 	 * </ul>
+	 * Access that has ended counts as {@link #readCurrentAccess} says.
 	 *
 	 * @param limits on an engine, the usage limits defined on it now; null on any
 	 *               other target
@@ -1860,10 +2044,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return;
 		}
 
-		// Step 2: what level does the team have now? It is read from the team's row
+		// Step 2: what access does the team have now? It is read from the team's rows
 		// on the target.
-		Integer currentLevelId = readTeamLevelId(target, validation.getSubjectId(), validation.getSubjectType());
-		validation.setCurrentLevelId(currentLevelId);
+		Integer currentLevelId = readCurrentAccess(validation,
+				readTeamStoredAccess(target, validation.getSubjectId(), validation.getSubjectType()));
 
 		// Step 3: can the change be made, given that level?
 		switch (validation.getChange().getAction()) {
@@ -1879,12 +2063,14 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			}
 			break;
 		case CHANGE:
-			// a change needs a team that has access to change, and, when the options
-			// refuse it, a level other than the one it has
+			// a change needs a team that has access to change. When the options refuse a
+			// change that would leave everything as it is, it also needs another level
+			// or an end date, a blank one that removes the team's included
 			if (currentLevelId == null) {
 				validation.block(PermissionProblem.ErrorCode.NO_ACCESS,
 						subject.describe() + " no longer has access to change");
-			} else if (options.rejectsSameLevel() && currentLevelId.equals(validation.getLevelId())) {
+			} else if (options.rejectsSameLevel() && validation.keepsEndDate() && !validation.keepsLevel()
+					&& currentLevelId.equals(validation.getLevelId())) {
 				validation.block(PermissionProblem.ErrorCode.SAME_LEVEL,
 						subject.describe() + " already has this level");
 			}
@@ -1898,7 +2084,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			break;
 		}
 
-		// Step 4: on an engine, what team limit does the change leave? Only owners
+		// Step 4: does the team have Author access after the change? Then it has no end
+		// date.
+		enforceNoEndDateForAuthor(validation);
+
+		// Step 5: on an engine, what team limit does the change leave? Only owners
 		// change teams' access, so only owners set it.
 		if (!validation.isBlocked() && limits != null) {
 			validateGrantUsageLimit(target, allowed, validation, options, limits);
@@ -1920,6 +2110,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * ({@link #validateGrantUsageLimit}): {@code INVALID_USAGE_LIMIT} when the
 	 * engine is not a model or the limit cannot be defined there.</li>
 	 * </ul>
+	 * Access that has ended counts as {@link #readCurrentAccess} says.
 	 *
 	 * @param target     the engine the change is on
 	 * @param allowed    what the user may change on the engine
@@ -1936,9 +2127,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return;
 		}
 		EngineGrantee grantee = new EngineGrantee(validation.getSubjectId(), validation.getSubjectType());
-		Integer currentLevelId = SecurityEngine2EngineUtils.getGranteePermission(grantee, target.getId(),
-				isProjectTarget(target));
-		validation.setCurrentLevelId(currentLevelId);
+		Integer currentLevelId = readCurrentAccess(validation,
+				SecurityEngine2EngineUtils.getStoredAccess(grantee, target.getId(), isProjectTarget(target)));
 		switch (validation.getChange().getAction()) {
 		case ADD:
 			if (allowed.addsAreAdminOnly() && options.enforcesAdminOnlyAdds()) {
@@ -2099,6 +2289,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		// gives none passes here too.
 		if (validation.keepsUsageLimit() || sameLimit(current, validation.getUsageLimit())) {
 			validation.keepUsageLimit(current);
+			if (limits.isModel()) {
+				validation.setLimitKey(key);
+			}
 			return;
 		}
 
@@ -2111,7 +2304,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 
 		// Step 3: may the user set this limit? Only owners set usage limits, a
 		// person's or a team's, at any level. An editor's add that gives a limit
-		// ends here too, since an add has no current limit to keep.
+		// ends here too, since an add has no current limit to keep, and so does an
+		// editor's add over an ended grant whose limit is still defined.
 		if (!allowed.canChangeModelLimits()) {
 			validation.block(PermissionProblem.ErrorCode.OWNERS_ONLY, OWNERS_SET_LIMITS);
 			return;
@@ -2134,10 +2328,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * <li>With {@link PermissionBatchOptions#keepingModelLimits()}, a change whose
 	 * grant does not give its usage limit keeps the current limit as it is, such as
 	 * a change of level only or a bulk row without a {@code usageLimit} key.</li>
-	 * <li>Otherwise the grant's {@code usageLimit}: the one a Java caller gave with
-	 * {@link PermissionGrant#withUsageLimit}, null included, or the one read from
-	 * JSON; null is no limit defined. A batch read from JSON cannot tell a null
-	 * {@code usageLimit} from one left out, and both are no limit defined.</li>
+	 * <li>Otherwise the grant's {@code usageLimit}, where null is no limit defined:
+	 * the one given with {@link PermissionGrant#withUsageLimit}, which is also how
+	 * one is read from JSON.</li>
 	 * </ol>
 	 * The limit is normalized, so rules of 0 are dropped, since 0 means no limit
 	 * defined. A removal leaves no limit.
@@ -2153,12 +2346,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			validation.setUsageLimit(null);
 			return;
 		}
-		// isUsageLimitGiven is never read from JSON, so a limit read from JSON counts
-		// as given when it is not null
-		boolean givesLimit = to.isUsageLimitGiven() || to.getUsageLimit() != null;
 		// only a change keeps a limit; an add is for someone with no grant yet, so it
 		// gives the grant's limit, or none
-		if (options.keepsModelLimits() && change.getAction() == PermissionChange.Action.CHANGE && !givesLimit) {
+		if (options.keepsModelLimits() && change.getAction() == PermissionChange.Action.CHANGE
+				&& !to.isUsageLimitGiven()) {
 			validation.keepUsageLimit(current);
 			return;
 		}
@@ -2168,16 +2359,20 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Validates adding or removing a member of a custom team, and blocks it when it
-	 * cannot be made:
+	 * Validates adding or removing a member of a custom team, or changing when
+	 * their membership ends, and blocks it when it cannot be made:
 	 * <ul>
 	 * <li>{@code NO_PERMISSION}: the user does not manage the team; or
 	 * {@code INVALID_TARGET}: the team is not a custom team, so its members come
 	 * from the login provider.</li>
 	 * <li>An add: {@code ALREADY_HAS_ACCESS} when the person is a member;
 	 * {@code SUBJECT_MISSING} when they have no account.</li>
-	 * <li>A removal: {@code NO_ACCESS} when the person is not a member.</li>
+	 * <li>A change or a removal: {@code NO_ACCESS} when the person is not a
+	 * member.</li>
 	 * </ul>
+	 * A membership that has ended counts as none to an add, which replaces it. A
+	 * new end date and a removal still work on it, until
+	 * {@link ExpiredAccessRemoval} removes it.
 	 */
 	private static void validateMemberChange(PermissionTargetResource target, PermissionAllowedChanges allowed,
 			PermissionChangeValidation validation) {
@@ -2191,22 +2386,29 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return;
 		}
 
-		// Step 2: is the person a member now?
-		boolean isMember = AdminSecurityGroupUtils.getUncheckedInstance().userInCustomGroup(target.getId(),
-				validation.getSubjectId(), validation.getSubjectType());
+		// Step 2: is the person a member now? Each of their rows on the team is a
+		// membership, with the date it ends or none
+		List<Timestamp> endDates = readMembershipEndDates(target.getId(), validation.getSubjectId(),
+				validation.getSubjectType());
+		boolean isMemberNow = endDates.stream().anyMatch(endDate -> !hasEnded(endDate));
+		validation.setHasRowsToReplace(!isMemberNow && !endDates.isEmpty());
 
 		// Step 3: can the change be made? An add needs someone who is not a member
-		// yet and has an account; a removal needs a member.
-		if (validation.getChange().getAction() == PermissionChange.Action.ADD) {
-			if (isMember) {
+		// now and has an account; a new end date and a removal need a membership,
+		// ended or not.
+		PermissionChange.Action action = validation.getChange().getAction();
+		if (action == PermissionChange.Action.ADD) {
+			if (isMemberNow) {
 				validation.block(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS,
 						subject.describe() + " is already a member");
 			} else {
 				validatePersonHasAccount(validation);
 			}
-		} else if (!isMember) {
-			validation.block(PermissionProblem.ErrorCode.NO_ACCESS,
-					subject.describe() + " is no longer a member to remove");
+		} else if (endDates.isEmpty()) {
+			validation.block(PermissionProblem.ErrorCode.NO_ACCESS, subject.describe() + " is no longer a member to "
+					+ (action == PermissionChange.Action.CHANGE ? "change" : "remove"));
+		} else {
+			validation.setRenewsEndedAccess(action == PermissionChange.Action.CHANGE && !isMemberNow);
 		}
 	}
 
@@ -2278,23 +2480,21 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Reads the rows that exist now for each login on a project, an engine or an
-	 * insight, in one query, ended or not, since a change writes over every row a
-	 * login has. A login's rows are those with its id and its login type; a login
-	 * with no login type has every row of its id. A login with more than one row
-	 * gets the highest level among them; a login whose only rows have no level maps
-	 * to null.
+	 * Reads the access each login's rows give now on a project, an engine or an
+	 * insight, in one query. Rows that have ended count too, since a change writes
+	 * over every row a login has. A login's rows are those with its id and its
+	 * login type; a login with no login type has every row of its id.
 	 *
 	 * @param logins the logins, each an id and a login type or null
-	 * @return each login's level in its rows; a login with no row is not in the map
+	 * @return each login's access; a login with no row is not in the map
 	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
-	private static Map<Pair<String, String>, Integer> readHighestLevelIdByLogin(PermissionTargetResource target,
+	private static Map<Pair<String, String>, StoredAccess> readStoredAccessByLogin(PermissionTargetResource target,
 			List<Pair<String, String>> logins) {
-		Map<Pair<String, String>, Integer> levels = new HashMap<>();
+		Map<Pair<String, String>, StoredAccess> storedAccessByLogin = new HashMap<>();
 		String table = permissionTable(target);
 		if (logins.isEmpty() || table == null) {
-			return levels;
+			return storedAccessByLogin;
 		}
 		Map<String, List<Pair<String, String>>> loginsById = new HashMap<>();
 		for (Pair<String, String> login : logins) {
@@ -2304,6 +2504,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(table + "__USERID"));
 		qs.addSelector(new QueryColumnSelector(table + "__TYPE"));
 		qs.addSelector(new QueryColumnSelector(table + "__PERMISSION"));
+		qs.addSelector(new QueryColumnSelector(table + "__ENDDATE"));
 		CurrentPermissionLevel.filterToTarget(qs, table, target);
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter(table + "__USERID", "==", new ArrayList<>(loginsById.keySet())));
@@ -2312,16 +2513,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			while (wrapper.hasNext()) {
 				Object[] row = wrapper.next().getValues();
 				String rowType = ValueUtils.toStringOrNull(row[1]);
-				Integer level = row[2] instanceof Number number ? Integer.valueOf(number.intValue()) : null;
+				StoredAccess thisRow = StoredAccess.ofRow(row[2], row[3]);
 				for (Pair<String, String> login : loginsById.getOrDefault(String.valueOf(row[0]), List.of())) {
-					if (login.getValue1() != null && !login.getValue1().equals(rowType)) {
-						continue;
-					}
-					Integer best = levels.get(login);
-					// A login's first row is kept, and a later row with a level replaces it
-					// when the kept row has no level or a lower one, which is a higher id
-					if (!levels.containsKey(login) || (level != null && (best == null || level < best))) {
-						levels.put(login, level);
+					if (login.getValue1() == null || login.getValue1().equals(rowType)) {
+						storedAccessByLogin.merge(login, thisRow, StoredAccess::with);
 					}
 				}
 			}
@@ -2329,27 +2524,75 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			classLogger.error("Could not read who has access to {}", target.describe(), e);
 			throw new IllegalArgumentException("Could not read who has access to " + target.describe());
 		}
-		return levels;
+		return storedAccessByLogin;
 	}
 
 	/**
-	 * Reads the level a team has now on a project, an engine or an insight, from
-	 * its grant there.
+	 * Reads when a person's own access to a project, an engine or an insight ends,
+	 * for the messages sent after a save, which may have kept the end date they
+	 * had.
 	 *
-	 * @return a team's current level on a project, an engine or an insight, or null
-	 *         for none
+	 * @param userId   the person's id
+	 * @param userType their login type, or null for every row of the id
+	 * @return the end date in UTC, as an ISO date and time, or null when the access
+	 *         never ends or they have none
+	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
-	private static Integer readTeamLevelId(PermissionTargetResource target, String groupId, String groupType) {
-		switch (target.getResourceType()) {
-		case PROJECT:
-			return SecurityGroupProjectUtils.getGroupProjectPermission(groupId, groupType, target.getId());
-		case ENGINE:
-			return SecurityGroupEngineUtils.getGroupDatabasePermission(groupId, groupType, target.getId());
-		case INSIGHT:
-			return SecurityGroupInsightsUtils.getGroupInsightPermission(groupId, groupType, target.getProjectId(),
-					target.getId());
-		default:
-			return null;
+	static String readPersonEndDate(PermissionTargetResource target, String userId, String userType) {
+		Pair<String, String> login = Pair.with(userId, ValueUtils.trimToNull(userType));
+		StoredAccess storedAccess = readStoredAccessByLogin(target, List.of(login)).get(login);
+		return storedAccess == null || storedAccess.endDate() == null ? null : storedAccess.endDate().toString();
+	}
+
+	/**
+	 * Reads the access a team's rows give now on a project, an engine or an
+	 * insight. Rows that have ended count too.
+	 *
+	 * @return the team's access, or null when it has no row
+	 * @throws IllegalArgumentException when the rows cannot be read
+	 */
+	private static StoredAccess readTeamStoredAccess(PermissionTargetResource target, String groupId,
+			String groupType) {
+		String table = teamPermissionTable(target);
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector(table + "__PERMISSION"));
+		qs.addSelector(new QueryColumnSelector(table + "__ENDDATE"));
+		CurrentPermissionLevel.filterToTarget(qs, table, target);
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(table + "__ID", "==", groupId));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(table + "__TYPE", "==", groupType));
+		StoredAccess storedAccess = null;
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance()
+				.getRawWrapper(SystemEngineRegistry.getSecurityDb(), qs)) {
+			while (wrapper.hasNext()) {
+				Object[] row = wrapper.next().getValues();
+				StoredAccess thisRow = StoredAccess.ofRow(row[0], row[1]);
+				storedAccess = storedAccess == null ? thisRow : storedAccess.with(thisRow);
+			}
+		} catch (Exception e) {
+			classLogger.error("Could not read the access team {} has to {}", groupId, target.describe(), e);
+			throw new IllegalArgumentException("Could not read who has access to " + target.describe());
+		}
+		return storedAccess;
+	}
+
+	/**
+	 * Reads when each membership a person has in a custom team ends, ended or not.
+	 *
+	 * @return the end date of each of the person's rows on the team, null for a
+	 *         membership that never ends; empty when they have none
+	 * @throws IllegalArgumentException when the rows cannot be read
+	 */
+	private static List<Timestamp> readMembershipEndDates(String groupId, String userId, String userType) {
+		try {
+			return QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(), SELECT_TEAM_MEMBER_END_DATES,
+					ps -> {
+						ps.setString(1, groupId);
+						ps.setString(2, userId);
+						ps.setString(3, userType);
+					}, rs -> rs.getTimestamp(1));
+		} catch (Exception e) {
+			classLogger.error("Could not read whether {} is a member of team {}", userId, groupId, e);
+			throw new IllegalArgumentException("Could not read who is in team " + groupId);
 		}
 	}
 
@@ -2358,211 +2601,281 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Writes one change from its validation: the rows of the permission table, and
-	 * on a model the usage limit the change leaves ({@link #writeUsageLimit}).
+	 * Writes one change from its validation: the rows of the permission table
+	 * ({@link #writeRows}), and on a model the usage limit the change leaves
+	 * ({@link #writeUsageLimit}), in the same transaction, so both are saved or
+	 * neither is.
 	 */
 	private static void writeChange(Connection conn, PermissionTargetResource target,
 			PermissionChangeValidation validation, Pair<String, String> grantor, Timestamp now,
 			PermissionBatchOptions options) throws Exception {
-		// an add over a row with no level fills in that row rather than adding a
-		// second one, since the tables have no key
-		PermissionChange.Action action = validation.getChange().getAction() == PermissionChange.Action.ADD
-				&& validation.hasPreferenceRow() ? PermissionChange.Action.CHANGE : validation.getChange().getAction();
-		PermissionSubject subject = validation.getChange().getSubject();
-		boolean isTeam = subject.getCategory() == PermissionSubject.SubjectCategory.TEAM;
+		// a model's public use and total have only a usage limit
+		if (isModelLimitSubject(validation.getChange().getSubject())) {
+			writeUsageLimit(conn, validation, grantor, false);
+			return;
+		}
+		PermissionChange.Action action = validation.getChange().getAction();
+		// Rows with no level, or that have ended, count as no access but are still
+		// there. An add takes them away first, as ExpiredAccessRemoval would, so the
+		// subject has one row that starts over, with its own date added, whether or not
+		// the sweep runs during the save. That date orders the teams a person's model
+		// calls are billed to, and the tables of people and teams have no key that
+		// would refuse a second row.
+		boolean isLimitGone = false;
+		if (action == PermissionChange.Action.ADD && validation.hasRowsToReplace()) {
+			isLimitGone = writeRows(conn, target, PermissionChange.Action.REMOVE, validation, grantor, now,
+					options) == 0;
+		}
+		int rowsWritten = writeRows(conn, target, action, validation, grantor, now, options);
+		// The sweep can remove an ended row after this save read it, and a change then
+		// finds no row. An approval, and a change that renews ended access, give the
+		// subject access, so they add the row instead. Any other change finds none when
+		// the access was taken away meanwhile, and does not bring it back.
+		if (rowsWritten == 0 && action == PermissionChange.Action.CHANGE
+				&& (options.getApprovedRequests() != null || validation.renewsEndedAccess())) {
+			writeRows(conn, target, PermissionChange.Action.ADD, validation, grantor, now, options);
+			isLimitGone = true;
+		}
+		// The sweep takes a grant's usage limit with its row, so a limit this change
+		// keeps is written again when the rows it found are gone. The access would
+		// otherwise come back with no limit defined.
+		writeUsageLimit(conn, validation, grantor, isLimitGone);
+	}
+
+	/**
+	 * Adds, changes or takes away the rows of a change's subject on the target: an
+	 * app's or an engine's grant, a team's manager or member, or a team's or a
+	 * person's grant. What a change keeps is left out of its update, so each row
+	 * keeps its own.
+	 *
+	 * @param action what to do to the rows, which for an add that replaces rows is
+	 *               a removal first
+	 * @return how many rows were written, 0 when a change or a removal finds none
+	 */
+	private static int writeRows(Connection conn, PermissionTargetResource target, PermissionChange.Action action,
+			PermissionChangeValidation validation, Pair<String, String> grantor, Timestamp now,
+			PermissionBatchOptions options) throws Exception {
+		if (target.getResourceType() == PermissionTargetResource.TargetResourceType.TEAM_MANAGERS) {
+			return writeTeamManager(conn, target.getId(), action, validation, grantor, now);
+		}
+		if (target.getResourceType() == PermissionTargetResource.TargetResourceType.TEAM) {
+			return writeTeamMember(conn, target.getId(), action, validation, grantor, now);
+		}
+		return switch (validation.getChange().getSubject().getCategory()) {
+		case ENGINE -> writeGranteeGrant(conn, target, action, validation, grantor, now);
+		case TEAM -> writeTeamGrant(conn, target, action, validation, grantor, now);
+		default -> writePersonGrant(conn, target, action, validation, grantor, now, options);
+		};
+	}
+
+	/**
+	 * Adds or removes a manager of a custom team. A manager has no level and no end
+	 * date, so there is nothing to change.
+	 *
+	 * @return how many rows were written
+	 */
+	private static int writeTeamManager(Connection conn, String groupId, PermissionChange.Action action,
+			PermissionChangeValidation validation, Pair<String, String> grantor, Timestamp now) throws Exception {
+		String userId = validation.getSubjectId();
+		String userType = validation.getSubjectType();
+		if (action == PermissionChange.Action.ADD) {
+			return QueryExecutionUtility.executeUpdate(conn, SecurityGroupManagerUtils.INSERT_MANAGER_QUERY, ps -> {
+				int i = 1;
+				ps.setString(i++, groupId);
+				ps.setString(i++, userId);
+				ps.setString(i++, userType);
+				ps.setTimestamp(i++, now);
+				ps.setString(i++, grantor.getValue0());
+				ps.setString(i++, grantor.getValue1());
+			});
+		}
+		return QueryExecutionUtility.executeUpdate(conn, DELETE_TEAM_MANAGER, ps -> {
+			int i = 1;
+			ps.setString(i++, groupId);
+			ps.setString(i++, userId);
+			ps.setString(i++, userType);
+		});
+	}
+
+	/**
+	 * Adds or removes a member of a custom team, or changes when their membership
+	 * ends. A member has no level.
+	 *
+	 * @return how many rows were written
+	 */
+	private static int writeTeamMember(Connection conn, String groupId, PermissionChange.Action action,
+			PermissionChangeValidation validation, Pair<String, String> grantor, Timestamp now) throws Exception {
+		String userId = validation.getSubjectId();
+		String userType = validation.getSubjectType();
+		if (action == PermissionChange.Action.ADD) {
+			return QueryExecutionUtility.executeUpdate(conn, INSERT_TEAM_MEMBER, ps -> {
+				int i = 1;
+				ps.setString(i++, groupId);
+				ps.setString(i++, userId);
+				ps.setString(i++, userType);
+				ps.setTimestamp(i++, now);
+				setNullableTimestamp(ps, i++, validation.getGivenEndDate());
+				ps.setString(i++, grantor.getValue0());
+				ps.setString(i++, grantor.getValue1());
+			});
+		}
+		if (action == PermissionChange.Action.CHANGE) {
+			String endDateColumn = validation.keepsEndDate() ? "" : SET_END_DATE;
+			return QueryExecutionUtility.executeUpdate(conn, UPDATE_TEAM_MEMBER + endDateColumn + WHERE_TEAM_MEMBER,
+					ps -> {
+						int i = 1;
+						ps.setString(i++, grantor.getValue0());
+						ps.setString(i++, grantor.getValue1());
+						if (!validation.keepsEndDate()) {
+							setNullableTimestamp(ps, i++, validation.getGivenEndDate());
+						}
+						ps.setString(i++, groupId);
+						ps.setString(i++, userId);
+						ps.setString(i++, userType);
+					});
+		}
+		return QueryExecutionUtility.executeUpdate(conn, DELETE_TEAM_MEMBER, ps -> {
+			int i = 1;
+			ps.setString(i++, groupId);
+			ps.setString(i++, userId);
+			ps.setString(i++, userType);
+		});
+	}
+
+	/**
+	 * Writes a person's grant on a project, an engine or an insight for their
+	 * login: adds it, changes its level, its end date or both, or takes it away.
+	 *
+	 * @return how many of the person's rows were written
+	 */
+	private static int writePersonGrant(Connection conn, PermissionTargetResource target,
+			PermissionChange.Action action, PermissionChangeValidation validation, Pair<String, String> grantor,
+			Timestamp now, PermissionBatchOptions options) throws Exception {
 		String id = target.getId();
 		String projectId = target.getProjectId();
 		String subjectId = validation.getSubjectId();
 		String subjectType = validation.getSubjectType();
-		// Only removals, a team's members and managers, and a model's public use
-		// and total have no level, and what they write has none, so this default
-		// is never saved
-		int level = validation.getLevelId() == null ? AccessPermissionEnum.READ_ONLY.getId() : validation.getLevelId();
-		Timestamp endDate = validation.getEndDate();
-
-		// a model's public use and total have only a usage limit
-		if (isModelLimitSubject(subject)) {
-			writeUsageLimit(conn, validation, grantor);
-			return;
-		}
-
-		if (subject.getCategory() == PermissionSubject.SubjectCategory.ENGINE) {
-			writeGranteeGrant(conn, id, isProjectTarget(target), action, new EngineGrantee(subjectId, subjectType),
-					level, endDate, grantor, now);
-			writeUsageLimit(conn, validation, grantor);
-			return;
-		}
-
-		if (target.getResourceType() == PermissionTargetResource.TargetResourceType.TEAM_MANAGERS) {
-			if (action == PermissionChange.Action.ADD) {
-				QueryExecutionUtility.executeUpdate(conn, SecurityGroupManagerUtils.INSERT_MANAGER_QUERY, ps -> {
-					int i = 1;
-					ps.setString(i++, id);
-					ps.setString(i++, subjectId);
-					ps.setString(i++, subjectType);
-					ps.setTimestamp(i++, now);
-					ps.setString(i++, grantor.getValue0());
-					ps.setString(i++, grantor.getValue1());
-				});
-			} else {
-				QueryExecutionUtility.executeUpdate(conn, DELETE_TEAM_MANAGER, ps -> {
-					int i = 1;
-					ps.setString(i++, id);
-					ps.setString(i++, subjectId);
-					ps.setString(i++, subjectType);
-				});
-			}
-			return;
-		}
-
-		if (target.getResourceType() == PermissionTargetResource.TargetResourceType.TEAM) {
-			if (action == PermissionChange.Action.ADD) {
-				QueryExecutionUtility.executeUpdate(conn, INSERT_TEAM_MEMBER, ps -> {
-					int i = 1;
-					ps.setString(i++, id);
-					ps.setString(i++, subjectId);
-					ps.setString(i++, subjectType);
-					ps.setTimestamp(i++, now);
-					setNullableTimestamp(ps, i++, endDate);
-					ps.setString(i++, grantor.getValue0());
-					ps.setString(i++, grantor.getValue1());
-				});
-			} else {
-				QueryExecutionUtility.executeUpdate(conn, DELETE_TEAM_MEMBER, ps -> {
-					int i = 1;
-					ps.setString(i++, id);
-					ps.setString(i++, subjectId);
-					ps.setString(i++, subjectType);
-				});
-			}
-			return;
-		}
-
-		if (isTeam) {
-			writeTeamGrant(conn, target, action, subjectId, subjectType, level, endDate, grantor, now);
-			// the limit is written in the grant's transaction, so both are saved or
-			// neither is
-			writeUsageLimit(conn, validation, grantor);
-			return;
-		}
-
-		// a person's grant is changed or removed for their login
 		String login = loginCondition(subjectType);
 		switch (target.getResourceType()) {
 		case PROJECT:
 			if (action == PermissionChange.Action.ADD) {
-				QueryExecutionUtility.executeUpdate(conn, INSERT_PROJECT_USER, ps -> {
+				return QueryExecutionUtility.executeUpdate(conn, INSERT_PROJECT_USER, ps -> {
 					int i = 1;
 					ps.setString(i++, subjectId);
 					setNullableString(ps, i++, subjectType);
 					ps.setString(i++, id);
-					ps.setInt(i++, level);
+					ps.setInt(i++, validation.getLevelId());
 					ps.setString(i++, grantor.getValue0());
 					ps.setString(i++, grantor.getValue1());
 					ps.setTimestamp(i++, now);
-					setNullableTimestamp(ps, i++, endDate);
+					setNullableTimestamp(ps, i++, validation.getGivenEndDate());
 				});
 			} else if (action == PermissionChange.Action.CHANGE) {
-				QueryExecutionUtility.executeUpdate(conn, UPDATE_PROJECT_USER + login, ps -> {
-					int i = 1;
-					ps.setInt(i++, level);
-					ps.setString(i++, grantor.getValue0());
-					ps.setString(i++, grantor.getValue1());
-					ps.setTimestamp(i++, now);
-					setNullableTimestamp(ps, i++, endDate);
-					ps.setString(i++, id);
-					bindLogin(ps, i, subjectId, subjectType);
-				});
+				return QueryExecutionUtility.executeUpdate(conn,
+						UPDATE_PROJECT_USER + changedColumns(validation) + WHERE_PROJECT + login, ps -> {
+							int i = 1;
+							ps.setString(i++, grantor.getValue0());
+							ps.setString(i++, grantor.getValue1());
+							ps.setTimestamp(i++, now);
+							i = bindChangedColumns(ps, i, validation);
+							ps.setString(i++, id);
+							bindLogin(ps, i, subjectId, subjectType);
+						});
 			} else {
-				QueryExecutionUtility.executeUpdate(conn, DELETE_PROJECT_USER + login, ps -> {
+				int removed = QueryExecutionUtility.executeUpdate(conn, DELETE_PROJECT_USER + login, ps -> {
 					ps.setString(1, id);
 					bindLogin(ps, 2, subjectId, subjectType);
 				});
-				// When the options ask for it, the person also loses their permissions on
-				// the project's insights, in the same transaction
-				if (options.removesInsightPermissions()) {
+				// When the options ask for it, a person taken off the project also loses
+				// their permissions on its insights, in the same transaction. An add that
+				// replaces their row gives them access, so it takes nothing else away
+				if (options.removesInsightPermissions()
+						&& validation.getChange().getAction() == PermissionChange.Action.REMOVE) {
 					QueryExecutionUtility.executeUpdate(conn, DELETE_PROJECT_USER_INSIGHTS + login, ps -> {
 						ps.setString(1, id);
 						bindLogin(ps, 2, subjectId, subjectType);
 					});
 				}
+				return removed;
 			}
-			break;
 		case ENGINE:
 			if (action == PermissionChange.Action.ADD) {
-				QueryExecutionUtility.executeUpdate(conn, INSERT_ENGINE_USER, ps -> {
+				return QueryExecutionUtility.executeUpdate(conn, INSERT_ENGINE_USER, ps -> {
 					int i = 1;
 					ps.setString(i++, subjectId);
 					setNullableString(ps, i++, subjectType);
 					ps.setString(i++, id);
-					ps.setInt(i++, level);
+					ps.setInt(i++, validation.getLevelId());
 					ps.setString(i++, grantor.getValue0());
 					ps.setString(i++, grantor.getValue1());
 					ps.setTimestamp(i++, now);
-					setNullableTimestamp(ps, i++, endDate);
+					setNullableTimestamp(ps, i++, validation.getGivenEndDate());
 				});
 			} else if (action == PermissionChange.Action.CHANGE) {
-				QueryExecutionUtility.executeUpdate(conn, UPDATE_ENGINE_USER + login, ps -> {
-					int i = 1;
-					ps.setInt(i++, level);
-					ps.setString(i++, grantor.getValue0());
-					ps.setString(i++, grantor.getValue1());
-					ps.setTimestamp(i++, now);
-					setNullableTimestamp(ps, i++, endDate);
-					ps.setString(i++, id);
-					bindLogin(ps, i, subjectId, subjectType);
-				});
+				return QueryExecutionUtility.executeUpdate(conn,
+						UPDATE_ENGINE_USER + changedColumns(validation) + WHERE_ENGINE + login, ps -> {
+							int i = 1;
+							ps.setString(i++, grantor.getValue0());
+							ps.setString(i++, grantor.getValue1());
+							ps.setTimestamp(i++, now);
+							i = bindChangedColumns(ps, i, validation);
+							ps.setString(i++, id);
+							bindLogin(ps, i, subjectId, subjectType);
+						});
 			} else {
-				QueryExecutionUtility.executeUpdate(conn, DELETE_ENGINE_USER + login, ps -> {
+				return QueryExecutionUtility.executeUpdate(conn, DELETE_ENGINE_USER + login, ps -> {
 					ps.setString(1, id);
 					bindLogin(ps, 2, subjectId, subjectType);
 				});
 			}
-			// on a model, the grant's limit, in the same transaction as the grant
-			writeUsageLimit(conn, validation, grantor);
-			break;
 		case INSIGHT:
 			if (action == PermissionChange.Action.ADD) {
-				QueryExecutionUtility.executeUpdate(conn, INSERT_INSIGHT_USER, ps -> {
+				return QueryExecutionUtility.executeUpdate(conn, INSERT_INSIGHT_USER, ps -> {
 					int i = 1;
 					ps.setString(i++, subjectId);
 					setNullableString(ps, i++, subjectType);
 					ps.setString(i++, projectId);
 					ps.setString(i++, id);
-					ps.setInt(i++, level);
+					ps.setInt(i++, validation.getLevelId());
 					ps.setString(i++, grantor.getValue0());
 					ps.setString(i++, grantor.getValue1());
 					ps.setTimestamp(i++, now);
-					setNullableTimestamp(ps, i++, endDate);
+					setNullableTimestamp(ps, i++, validation.getGivenEndDate());
 				});
 			} else if (action == PermissionChange.Action.CHANGE) {
-				QueryExecutionUtility.executeUpdate(conn, UPDATE_INSIGHT_USER + login, ps -> {
-					int i = 1;
-					ps.setInt(i++, level);
-					ps.setString(i++, grantor.getValue0());
-					ps.setString(i++, grantor.getValue1());
-					ps.setTimestamp(i++, now);
-					setNullableTimestamp(ps, i++, endDate);
-					ps.setString(i++, projectId);
-					ps.setString(i++, id);
-					bindLogin(ps, i, subjectId, subjectType);
-				});
+				return QueryExecutionUtility.executeUpdate(conn,
+						UPDATE_INSIGHT_USER + changedColumns(validation) + WHERE_INSIGHT + login, ps -> {
+							int i = 1;
+							ps.setString(i++, grantor.getValue0());
+							ps.setString(i++, grantor.getValue1());
+							ps.setTimestamp(i++, now);
+							i = bindChangedColumns(ps, i, validation);
+							ps.setString(i++, projectId);
+							ps.setString(i++, id);
+							bindLogin(ps, i, subjectId, subjectType);
+						});
 			} else {
-				QueryExecutionUtility.executeUpdate(conn, DELETE_INSIGHT_USER + login, ps -> {
+				return QueryExecutionUtility.executeUpdate(conn, DELETE_INSIGHT_USER + login, ps -> {
 					ps.setString(1, projectId);
 					ps.setString(2, id);
 					bindLogin(ps, 3, subjectId, subjectType);
 				});
 			}
-			break;
 		default:
-			break;
+			return 0;
 		}
 	}
 
-	private static void writeTeamGrant(Connection conn, PermissionTargetResource target, PermissionChange.Action action,
-			String groupId, String groupType, int level, Timestamp endDate, Pair<String, String> grantor, Timestamp now)
-			throws Exception {
+	/**
+	 * Writes a team's grant on a project, an engine or an insight: adds it, changes
+	 * its level, its end date or both, or takes it away.
+	 *
+	 * @return how many of the team's rows were written
+	 */
+	private static int writeTeamGrant(Connection conn, PermissionTargetResource target, PermissionChange.Action action,
+			PermissionChangeValidation validation, Pair<String, String> grantor, Timestamp now) throws Exception {
+		String groupId = validation.getSubjectId();
+		String groupType = validation.getSubjectType();
 		boolean isInsight = target.getResourceType() == PermissionTargetResource.TargetResourceType.INSIGHT;
 		String insert = target.getResourceType() == PermissionTargetResource.TargetResourceType.PROJECT
 				? INSERT_PROJECT_GROUP
@@ -2572,6 +2885,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				? UPDATE_PROJECT_GROUP
 				: target.getResourceType() == PermissionTargetResource.TargetResourceType.ENGINE ? UPDATE_ENGINE_GROUP
 						: UPDATE_INSIGHT_GROUP;
+		String where = target.getResourceType() == PermissionTargetResource.TargetResourceType.PROJECT
+				? WHERE_PROJECT_GROUP
+				: target.getResourceType() == PermissionTargetResource.TargetResourceType.ENGINE ? WHERE_ENGINE_GROUP
+						: WHERE_INSIGHT_GROUP;
 		String delete = target.getResourceType() == PermissionTargetResource.TargetResourceType.PROJECT
 				? DELETE_PROJECT_GROUP
 				: target.getResourceType() == PermissionTargetResource.TargetResourceType.ENGINE ? DELETE_ENGINE_GROUP
@@ -2579,7 +2896,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		String id = target.getId();
 		String projectId = target.getProjectId();
 		if (action == PermissionChange.Action.ADD) {
-			QueryExecutionUtility.executeUpdate(conn, insert, ps -> {
+			return QueryExecutionUtility.executeUpdate(conn, insert, ps -> {
 				int i = 1;
 				ps.setString(i++, groupId);
 				ps.setString(i++, groupType);
@@ -2587,20 +2904,19 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					ps.setString(i++, projectId);
 				}
 				ps.setString(i++, id);
-				ps.setInt(i++, level);
+				ps.setInt(i++, validation.getLevelId());
 				ps.setTimestamp(i++, now);
-				setNullableTimestamp(ps, i++, endDate);
+				setNullableTimestamp(ps, i++, validation.getGivenEndDate());
 				ps.setString(i++, grantor.getValue0());
 				ps.setString(i++, grantor.getValue1());
 			});
 		} else if (action == PermissionChange.Action.CHANGE) {
-			QueryExecutionUtility.executeUpdate(conn, update, ps -> {
+			return QueryExecutionUtility.executeUpdate(conn, update + changedColumns(validation) + where, ps -> {
 				int i = 1;
-				ps.setInt(i++, level);
-				ps.setTimestamp(i++, now);
-				setNullableTimestamp(ps, i++, endDate);
 				ps.setString(i++, grantor.getValue0());
 				ps.setString(i++, grantor.getValue1());
+				ps.setTimestamp(i++, now);
+				i = bindChangedColumns(ps, i, validation);
 				ps.setString(i++, groupId);
 				ps.setString(i++, groupType);
 				if (isInsight) {
@@ -2609,7 +2925,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				ps.setString(i++, id);
 			});
 		} else {
-			QueryExecutionUtility.executeUpdate(conn, delete, ps -> {
+			return QueryExecutionUtility.executeUpdate(conn, delete, ps -> {
 				int i = 1;
 				ps.setString(i++, groupId);
 				ps.setString(i++, groupType);
@@ -2627,50 +2943,86 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * keeps the type of the target giving it, {@code PROJECT} for a project or an
 	 * engine's catalog type read in the same transaction, and a change keeps the
 	 * date the access was first given.
+	 *
+	 * @return how many rows were written
 	 */
-	private static void writeGranteeGrant(Connection conn, String engineId, boolean project,
-			PermissionChange.Action action, EngineGrantee grantee, int level, Timestamp endDate,
-			Pair<String, String> grantor, Timestamp now) throws Exception {
+	private static int writeGranteeGrant(Connection conn, PermissionTargetResource target,
+			PermissionChange.Action action, PermissionChangeValidation validation, Pair<String, String> grantor,
+			Timestamp now) throws Exception {
+		String targetId = target.getId();
+		boolean project = isProjectTarget(target);
+		String granteeId = validation.getSubjectId();
+		String granteeType = validation.getSubjectType();
 		if (action == PermissionChange.Action.ADD) {
 			String engineType;
 			if (project) {
 				engineType = PermissionSubject.PROJECT_TYPE;
 			} else {
 				List<String> engineTypes = QueryExecutionUtility.queryList(conn, SELECT_ENGINE_TYPE,
-						ps -> ps.setString(1, engineId), rs -> rs.getString(1));
+						ps -> ps.setString(1, targetId), rs -> rs.getString(1));
 				engineType = engineTypes.isEmpty() ? null : engineTypes.get(0);
 			}
-			QueryExecutionUtility.executeUpdate(conn, INSERT_ENGINE_GRANTEE, ps -> {
+			return QueryExecutionUtility.executeUpdate(conn, INSERT_ENGINE_GRANTEE, ps -> {
 				int i = 1;
-				ps.setString(i++, engineId);
+				ps.setString(i++, targetId);
 				ps.setString(i++, engineType);
-				ps.setString(i++, grantee.engineId());
-				ps.setString(i++, grantee.engineType());
-				ps.setInt(i++, level);
+				ps.setString(i++, granteeId);
+				ps.setString(i++, granteeType);
+				ps.setInt(i++, validation.getLevelId());
 				ps.setTimestamp(i++, now);
-				setNullableTimestamp(ps, i++, endDate);
+				setNullableTimestamp(ps, i++, validation.getGivenEndDate());
 				ps.setString(i++, grantor.getValue0());
 				ps.setString(i++, grantor.getValue1());
-			});
-		} else if (action == PermissionChange.Action.CHANGE) {
-			QueryExecutionUtility.executeUpdate(conn, UPDATE_ENGINE_GRANTEE + granteeTargetCondition(project), ps -> {
-				int i = 1;
-				ps.setInt(i++, level);
-				setNullableTimestamp(ps, i++, endDate);
-				ps.setString(i++, grantor.getValue0());
-				ps.setString(i++, grantor.getValue1());
-				ps.setString(i++, engineId);
-				ps.setString(i++, grantee.engineId());
-				ps.setString(i++, grantee.engineType());
-			});
-		} else {
-			QueryExecutionUtility.executeUpdate(conn, DELETE_ENGINE_GRANTEE + granteeTargetCondition(project), ps -> {
-				int i = 1;
-				ps.setString(i++, engineId);
-				ps.setString(i++, grantee.engineId());
-				ps.setString(i++, grantee.engineType());
 			});
 		}
+		String where = WHERE_ENGINE_GRANTEE + granteeTargetCondition(project);
+		if (action == PermissionChange.Action.CHANGE) {
+			return QueryExecutionUtility.executeUpdate(conn, UPDATE_ENGINE_GRANTEE + changedColumns(validation) + where,
+					ps -> {
+						int i = 1;
+						ps.setString(i++, grantor.getValue0());
+						ps.setString(i++, grantor.getValue1());
+						i = bindChangedColumns(ps, i, validation);
+						ps.setString(i++, targetId);
+						ps.setString(i++, granteeId);
+						ps.setString(i++, granteeType);
+					});
+		}
+		return QueryExecutionUtility.executeUpdate(conn, DELETE_ENGINE_GRANTEE + where, ps -> {
+			int i = 1;
+			ps.setString(i++, targetId);
+			ps.setString(i++, granteeId);
+			ps.setString(i++, granteeType);
+		});
+	}
+
+	/**
+	 * The part of an update that sets what a change gives: the level and the end
+	 * date, each left out when the change keeps it, so a value someone else saves
+	 * meanwhile is not written over.
+	 *
+	 * @return the columns, whose values {@link #bindChangedColumns} binds
+	 */
+	private static String changedColumns(PermissionChangeValidation validation) {
+		return (validation.keepsLevel() ? "" : SET_LEVEL) + (validation.keepsEndDate() ? "" : SET_END_DATE);
+	}
+
+	/**
+	 * Binds the values of {@link #changedColumns}.
+	 *
+	 * @param index the first parameter the columns bind
+	 * @return the parameter after the last one bound
+	 */
+	private static int bindChangedColumns(PreparedStatement ps, int index, PermissionChangeValidation validation)
+			throws SQLException {
+		int i = index;
+		if (!validation.keepsLevel()) {
+			ps.setInt(i++, validation.getLevelId());
+		}
+		if (!validation.keepsEndDate()) {
+			setNullableTimestamp(ps, i++, validation.getGivenEndDate());
+		}
+		return i;
 	}
 
 	/**
@@ -2736,7 +3088,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * ({@link ModelUsageLimitKey#direct}, with their login type), a team's
 	 * ({@link ModelUsageLimitKey#team}), or the model's public use or total. A
 	 * removed person's grant takes the limit of its login with it. A change that
-	 * keeps the limit, or is not on a model, writes nothing.
+	 * keeps the limit writes nothing while the limit is there, and one that is not
+	 * on a model never does.
 	 *
 	 * <p>
 	 * Nothing here marks the limits changed: {@link #save} calls
@@ -2744,12 +3097,15 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * committed.
 	 * </p>
 	 *
-	 * @param by who changes it, as user id and login type
+	 * @param by          who changes it, as user id and login type
+	 * @param isLimitGone whether the grant's limit was removed with its rows after
+	 *                    this save read it, so a limit the change keeps has to be
+	 *                    written
 	 */
-	private static void writeUsageLimit(Connection conn, PermissionChangeValidation validation, Pair<String, String> by)
-			throws Exception {
+	private static void writeUsageLimit(Connection conn, PermissionChangeValidation validation, Pair<String, String> by,
+			boolean isLimitGone) throws Exception {
 		ModelUsageLimitKey key = validation.getLimitKey();
-		if (key == null || validation.keepsUsageLimit()) {
+		if (key == null || (validation.keepsUsageLimit() && !isLimitGone)) {
 			return;
 		}
 		if (key.isDirect() && validation.getChange().getAction() == PermissionChange.Action.REMOVE) {
@@ -2764,9 +3120,13 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Sends the notifications the bulk project and engine methods send for added
-	 * and changed people, as the options ask. Notifications are kept in their own
-	 * database, so a failure is logged and does not undo the save.
+	 * Sends the notifications for people given access to a project or an engine and
+	 * for people whose level or end date there changed, as the options ask. Each
+	 * says when the access ends. A change of level names the two levels, and one of
+	 * the end date alone is an {@code END_DATE_CHANGE}; a change that leaves both
+	 * as they were, such as one of the usage limit, sends none. Notifications are
+	 * kept in their own database, so a failure is logged and does not undo the
+	 * save.
 	 */
 	private static void sendNotifications(User user, PermissionBatchValidation validation,
 			PermissionBatchOptions options) {
@@ -2793,13 +3153,24 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			if (isAdd ? !options.notifiesAdds() : !options.notifiesChanges()) {
 				continue;
 			}
-			String previous = isAdd ? null : AccessPermissionEnum.getPermissionValueById(change.getCurrentLevelId());
+			boolean changesLevel = !isAdd && !change.getLevelId().equals(change.getCurrentLevelId());
+			boolean changesEndDate = !isAdd && change.changesEndDate();
+			if (!isAdd && !changesLevel && !changesEndDate) {
+				continue;
+			}
+			String type = isAdd ? NotificationConstants.Type.USER_ADDITION
+					: changesLevel ? NotificationConstants.Type.PERMISSION_CHANGE
+							: NotificationConstants.Type.END_DATE_CHANGE;
+			String previous = isAdd ? null
+					: AccessPermissionEnum.getLevelNameByIdOrReadOnly(change.getCurrentLevelId());
+			// a blank end date tells the person theirs was removed; null says nothing,
+			// since the access never ended before the change either
+			OffsetDateTime endsAt = change.getEndDateAfterChange();
+			String endDate = endsAt != null ? endsAt.toString() : changesEndDate ? "" : null;
 			try {
 				NotificationDbUtils.createNotification(user, change.getSubjectId(), change.getSubjectType(),
-						target.getId(),
-						isAdd ? NotificationConstants.Type.USER_ADDITION : NotificationConstants.Type.PERMISSION_CHANGE,
-						source, NotificationConstants.Priority.MEDIUM, previous,
-						AccessPermissionEnum.getPermissionValueById(change.getLevelId()),
+						target.getId(), type, source, NotificationConstants.Priority.MEDIUM, previous,
+						AccessPermissionEnum.getLevelNameByIdOrReadOnly(change.getLevelId()), endDate,
 						NotificationConstants.DisplaySurface.BELL);
 			} catch (Exception e) {
 				classLogger.warn("Could not send the access notification for {} on {}", change.getSubjectId(),
@@ -2845,7 +3216,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		for (Map<String, Object> row : peopleRows) {
 			Map<String, Object> person = new LinkedHashMap<>();
 			person.put("subject", personSubject(row));
-			person.put("access", isTeam ? null : grantOf(row, directLimit(limits, row)));
+			person.put("access", accessOf(target, row, limits));
 			people.add(person);
 		}
 
@@ -2856,7 +3227,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			subject.put("id", row.get("ID"));
 			subject.put("type", row.get("TYPE"));
 			Map<String, Object> access = new LinkedHashMap<>();
-			access.put("level", AccessPermissionEnum.getPermissionValueById(String.valueOf(row.get("PERMISSION"))));
+			access.put("level", AccessPermissionEnum.getLevelNameByIdOrReadOnly(String.valueOf(row.get("PERMISSION"))));
 			access.put("endDate", toIsoUtc(row.get("ENDDATE")));
 			access.put("usageLimit",
 					limits == null ? null
@@ -2984,7 +3355,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					: nameOf(row.get("ENGINEDISPLAYNAME"), row.get("ENGINENAME")));
 			subject.put("subtype", isApp ? row.get("PROJECTTYPE") : row.get("ENGINESUBTYPE"));
 			Map<String, Object> access = new LinkedHashMap<>();
-			access.put("level", AccessPermissionEnum.getPermissionValueById(String.valueOf(row.get("PERMISSION"))));
+			access.put("level", AccessPermissionEnum.getLevelNameByIdOrReadOnly(String.valueOf(row.get("PERMISSION"))));
 			access.put("endDate", toIsoUtc(row.get("ENDDATE")));
 			access.put("usageLimit", limits == null ? null
 					: limits.current(ModelUsageLimitKey.grantee(targetId, granteeId, granteeType)));
@@ -3071,7 +3442,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					: nameOf(row.get("ENGINEDISPLAYNAME"), row.get("ENGINENAME")));
 			engine.put("subtype", isProject ? row.get("PROJECTTYPE") : row.get("ENGINESUBTYPE"));
 			Map<String, Object> access = new LinkedHashMap<>();
-			access.put("level", AccessPermissionEnum.getPermissionValueById(String.valueOf(row.get("PERMISSION"))));
+			access.put("level", AccessPermissionEnum.getLevelNameByIdOrReadOnly(String.valueOf(row.get("PERMISSION"))));
 			access.put("endDate", toIsoUtc(row.get("ENDDATE")));
 			access.put("usageLimit",
 					limits.get(ModelUsageLimitKey.grantee(engineId, grantee.engineId(), grantee.engineType())));
@@ -3125,11 +3496,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 							key -> readCurrentLevelId(user, isProject ? PermissionTargetResource.project(targetId)
 									: PermissionTargetResource.engine(targetId)));
 			// The target's editors and owners see its grants; only owners change them
-			if (level == null || !AccessPermissionEnum.isEditor(level)) {
+			if (level == null || !AccessPermissionEnum.canEdit(level)) {
 				continue;
 			}
 			Map<String, Object> access = new LinkedHashMap<>();
-			access.put("level", AccessPermissionEnum.getPermissionValueById(String.valueOf(row.get("PERMISSION"))));
+			access.put("level", AccessPermissionEnum.getLevelNameByIdOrReadOnly(String.valueOf(row.get("PERMISSION"))));
 			access.put("endDate", toIsoUtc(row.get("ENDDATE")));
 			// Filled in below, for the grants of the page that are on a model
 			access.put("usageLimit", null);
@@ -3312,9 +3683,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			Map<String, Object> inTarget = targetRows.get(personKey(row));
 			Map<String, Object> copy = new LinkedHashMap<>();
 			copy.put("subject", personSubject(row));
-			copy.put("source", isTeamTarget(source) ? null : grantOf(row, directLimit(sourceLimits, row)));
-			copy.put("target", inTarget == null || isTeamTarget(target) ? null
-					: grantOf(inTarget, directLimit(targetLimits, inTarget)));
+			copy.put("source", accessOf(source, row, sourceLimits));
+			copy.put("target", inTarget == null ? null : accessOf(target, inTarget, targetLimits));
 			copy.put("inTarget", inTarget != null);
 			rows.add(copy);
 		}
@@ -3324,8 +3694,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Reads the people of a project or engine, or a custom group's members or
 	 * managers, in one shape: the keys {@code id}, {@code type}, {@code name},
-	 * {@code email}, and for a project or engine {@code permission} and
-	 * {@code end_date}. Usage limits are read apart, from
+	 * {@code email}, for a project or engine {@code permission} and
+	 * {@code end_date}, and for a group's members {@code end_date}, when their
+	 * membership ends. Usage limits are read apart, from
 	 * {@link SecurityModelUsageLimitUtils#getEngineLimits}.
 	 *
 	 * @param context for a group's members, the project or engine whose owners and
@@ -3343,13 +3714,15 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					: SecurityEngineUtils.getEngineUsers(user, from.getId(), null, null, -1, -1);
 		case TEAM: {
 			requireCanReadMembers(user, from.getId(), context, asAdmin);
-			// A member's row names the person userid, so it is copied to id, the key
-			// the rows of a project and an engine use
+			// A member's row names the person userid and the end of their membership
+			// enddate, so both are copied to id and end_date, the keys the rows of a
+			// project and an engine use
 			List<Map<String, Object>> people = new ArrayList<>();
 			for (Map<String, Object> member : AdminSecurityGroupUtils.getUncheckedInstance()
 					.getGroupMembers(from.getId(), null, -1, -1)) {
 				Map<String, Object> person = new HashMap<>(member);
 				person.put("id", member.get("userid"));
+				person.put("end_date", member.get("enddate"));
 				people.add(person);
 			}
 			return people;
@@ -3452,6 +3825,31 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		subject.put("name", person.get("name"));
 		subject.put("email", person.get("email"));
 		return subject;
+	}
+
+	/**
+	 * What a person has on a target, in the shape a batch gives it to them there.
+	 *
+	 * @param target where they have it
+	 * @param person their row from {@link #readPeople}
+	 * @param limits the usage limits on an engine, or null for any other target
+	 * @return their whole grant on a project or an engine; only the {@code endDate}
+	 *         of their membership for a group's member; null for a group's manager,
+	 *         who has neither a level nor an end date
+	 */
+	private static Map<String, Object> accessOf(PermissionTargetResource target, Map<String, Object> person,
+			EngineUsageLimits limits) {
+		switch (target.getResourceType()) {
+		case TEAM: {
+			Map<String, Object> membership = new LinkedHashMap<>();
+			membership.put("endDate", toIsoUtc(person.get("end_date")));
+			return membership;
+		}
+		case TEAM_MANAGERS:
+			return null;
+		default:
+			return grantOf(person, directLimit(limits, person));
+		}
 	}
 
 	/**

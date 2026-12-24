@@ -60,7 +60,7 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Get one login's own grant level on an engine: the grant with its id and its
-	 * login type.
+	 * login type that has not ended.
 	 *
 	 * @param userId   the login's id
 	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
@@ -120,7 +120,7 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Determine if the user is the owner of an engine: one of their logins holds
-	 * OWNER on it.
+	 * OWNER on it, on a grant that has not ended.
 	 *
 	 * @param user     the user; their logins come from the session
 	 * @param engineId the engine
@@ -133,8 +133,7 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
 		qs.addExplicitFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
 		boolean isOwner = false;
-		// Any of the logins holding OWNER is enough; the grant's end date is not
-		// checked here
+		// Any of the logins holding OWNER is enough
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
 				Object val = wrapper.next().getValues()[0];
@@ -209,7 +208,7 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 					break;
 				}
 				int permission = ((Number) val).intValue();
-				if (AccessPermissionEnum.isEditor(permission)) {
+				if (AccessPermissionEnum.canEdit(permission)) {
 					canEdit = true;
 					break;
 				}
@@ -253,7 +252,7 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Checks whether a login holds a grant on an engine: one with its id and its
-	 * login type.
+	 * login type that has not ended.
 	 *
 	 * @param engineId the engine
 	 * @param userId   the login's id
@@ -280,7 +279,7 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Reads the level each login holds on an engine, from the grant with its id and
-	 * its login type.
+	 * its login type that has not ended.
 	 *
 	 * @param logins   the logins, each its id and its login type; a null type
 	 *                 matches the id under any type
@@ -298,7 +297,8 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads the grants that some logins hold on an engine.
+	 * Reads the grants that some logins hold on an engine, leaving out the ones
+	 * that have ended.
 	 *
 	 * @param logins   the logins, each its id and its login type; a null type
 	 *                 matches the id under any type
@@ -405,7 +405,7 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 		}
 		if (hasPermission) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "==",
-					AccessPermissionEnum.getIdByPermission(permission)));
+					AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission)));
 		}
 		// Each login shows its own grant
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");

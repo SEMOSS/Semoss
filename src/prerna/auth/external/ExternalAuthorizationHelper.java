@@ -182,7 +182,7 @@ public class ExternalAuthorizationHelper {
 	private static List<Map<String, Object>> transformApiResponse(User user, String apiResponse) {
 		String defaultPermission = Utility.getDIHelperProperty(Constants.EXTERNAL_PERMISSION_MANAGEMENT_DEFAULT_PERMISSION);
 		if(defaultPermission == null || (defaultPermission=defaultPermission.trim()).isEmpty()) {
-			defaultPermission = AccessPermissionEnum.READ_ONLY.getPermission();
+			defaultPermission = AccessPermissionEnum.READ_ONLY.getLevelName();
 		}
 		IEngine.CATALOG_TYPE defaultEType = null;
 		String defaultETypeStr = Utility.getDIHelperProperty(Constants.EXTERNAL_PERMISSION_MANAGEMENT_DEFAULT_ENGINE_TYPE);

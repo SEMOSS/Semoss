@@ -348,7 +348,7 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 					if (additionalFormatting != null) {
 						cleanRow[i] = new SemossDate(strVal, additionalFormatting, Utility.getApplicationZoneIdObj());
 					} else {
-						cleanRow[i] = SemossDate.genTimeStampDateObj(strVal, Utility.getApplicationZoneIdObj());
+						cleanRow[i] = SemossDate.genDateOrTimeStampObj(strVal, Utility.getApplicationZoneIdObj());
 					}
 				}
 			} else if (type == SemossDataType.BOOLEAN) {

@@ -53,15 +53,10 @@ public class RequestEngineReactor extends AbstractReactor {
 		String permission = this.keyValue.get(this.keysToGet[1]);
 		String requestComment = this.keyValue.get(this.keysToGet[2]);
 		User user = requireUser();
-
-		// turn permission into an integer in case it was added as the string version of
-		// the value
-		int requestPermission = -1;
-		try {
-			requestPermission = Integer.parseInt(permission);
-		} catch (NumberFormatException ignore) {
-			requestPermission = AccessPermissionEnum.getPermissionByValue(permission).getId();
-		}
+		// a level that is not one of the levels is refused, before anything is read or
+		// saved
+		AccessPermissionEnum requestedLevel = AccessPermissionEnum.requireValidLevelByNameOrId(permission);
+		int requestPermission = requestedLevel.getId();
 
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
@@ -91,11 +86,11 @@ public class RequestEngineReactor extends AbstractReactor {
 				String priority = AccessPermissionEnum.isOwner(requestPermission) ? NotificationConstants.Priority.HIGH
 						: NotificationConstants.Priority.MEDIUM;
 				NotificationDbUtils.createNotification(user, userId, userType, engineId,
-						NotificationConstants.Type.USER_REQUEST, engineType, priority, null, permission,
-						NotificationConstants.DisplaySurface.BELL);
+						NotificationConstants.Type.USER_REQUEST, engineType, priority, null,
+						requestedLevel.getLevelName(), NotificationConstants.DisplaySurface.BELL);
 
-				EmailUtility.sendAccessRequestEmailNotification(user, engineId, permission, requestComment,
-						EmailUtility.RESOURCE_TYPE.ENGINE);
+				EmailUtility.sendAccessRequestEmailNotification(user, engineId, requestedLevel.getLevelName(),
+						requestComment, EmailUtility.RESOURCE_TYPE.ENGINE);
 			}
 			return NounMetadata.getSuccessNounMessage("Successfully requested access to engine '" + engineId + "'");
 		}

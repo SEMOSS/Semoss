@@ -70,6 +70,8 @@ public final class NotificationConstants {
 		public static final String USER_ADDITION = "USER_ADDITION";
 		public static final String REQUEST_APPROVAL = "REQUEST_APPROVAL";
 		public static final String PERMISSION_CHANGE = "PERMISSION_CHANGE";
+		// when someone's access ends was set, moved or removed, at the same level
+		public static final String END_DATE_CHANGE = "END_DATE_CHANGE";
 		public static final String REQUEST_DENIAL = "REQUEST_DENIAL";
 		public static final String SMSS_UPDATE = "SMSS_UPDATE";
 		public static final String ACCESS_REQUEST = "ACCESS_REQUEST";
