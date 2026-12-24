@@ -1,7 +1,7 @@
-import { byId, fetchJSON } from "./shared.js";
+import { byId, fetchJSON, through } from "./shared.js";
 import { withFeedback } from "./platform-ui.js";
 
-const enter = session => location.replace(session.is_admin ? "/admin" : "/my-costs");
+const enter = session => location.replace(through(session.is_admin ? "/admin" : "/my-costs"));
 const act = action => withFeedback(action, busy => {
   document.querySelectorAll("input,button").forEach(control => { control.disabled = busy; });
 });
@@ -15,7 +15,7 @@ byId("login-form").addEventListener("submit", event => {
   })));
 });
 act(async () => {
-  const response = await fetch("/platform/session");
+  const response = await fetch(through("/platform/session"));
   if (response.status === 401) return;
   if (!response.ok) throw new Error(`SEMOSS session could not be verified (${response.status}); sign in again.`);
   enter(await response.json());

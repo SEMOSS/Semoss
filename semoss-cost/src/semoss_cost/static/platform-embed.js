@@ -1,4 +1,4 @@
-import { byId, fetchJSON, HTTPError } from "./shared.js";
+import { byId, fetchJSON, HTTPError, through } from "./shared.js";
 import {
   amount, callPlatform, cards, defaultDays, named, readWindow, setReportZone, withFeedback, zoneName,
 } from "./platform-ui.js";
@@ -141,7 +141,7 @@ function enter(session) {
   byId("view-scope").textContent = session.is_admin
     ? "As a SEMOSS administrator you see every application and every user."
     : "You see your own usage, in the applications you can open.";
-  byId("full-link").href = session.is_admin ? "/admin" : "/my-costs";
+  byId("full-link").href = through(session.is_admin ? "/admin" : "/my-costs");
   if (!byId("start").value) {
     const days = defaultDays();
     byId("start").value = days.monthStart;
@@ -165,7 +165,7 @@ byId("logout").addEventListener("click", () => act(async () => {
 }));
 
 act(async () => {
-  const response = await fetch("/platform/session");
+  const response = await fetch(through("/platform/session"));
   if (response.status === 401) {
     await response.text();
     return showSignIn("Sign in with your SEMOSS account to see costs.");

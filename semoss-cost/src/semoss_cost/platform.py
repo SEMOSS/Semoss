@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import ConfigDict, Field, SecretStr, model_validator
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -114,9 +114,11 @@ from semoss_cost.databricks_usage import (
 from semoss_cost.days import local_day
 from semoss_cost.embedding import (
     SameSite,
+    base_path,
     content_security_policy,
     cookie_samesite,
     frame_ancestors,
+    through_proxy,
 )
 from semoss_cost.function_usage import (
     LABELS as FUNCTION_LABELS,
@@ -369,6 +371,7 @@ def create_platform_app(
     malloc_arenas: int | None = None,
     malloc_libc: object | None = None,
     embed_origins: tuple[str, ...] | None = None,
+    url_prefix: str | None = None,
     cookie_same_site: SameSite | None = None,
     spawn: Callable[[Callable[[], None]], None] = start_thread,
     enabled: bool | None = None,
@@ -459,6 +462,7 @@ def create_platform_app(
     heavy_slots = threading.BoundedSemaphore(heavy_limit)
     read_pool = ReadBudget(read_pool_bytes(read_memory_mb))
     embed_from = frame_ancestors() if embed_origins is None else embed_origins
+    prefix = base_path() if url_prefix is None else base_path(url_prefix)
     arena_cap, trimmer = tune_malloc(
         arenas_from_env() if malloc_arenas is None else checked_arenas(malloc_arenas),
         malloc_libc,
@@ -544,14 +548,14 @@ def create_platform_app(
                 secure=secure_cookie,
                 samesite=same_site,
                 max_age=900,
-                path="/",
+                path=prefix or "/",
             )
         if response.status_code == 401 and request.url.path in {
             "/admin",
             "/my-costs",
             "/native-reports",
         }:
-            response = RedirectResponse("/", status_code=303)
+            response = RedirectResponse(f"{prefix}/", status_code=303)
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["Vary"] = "Cookie"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -766,7 +770,7 @@ def create_platform_app(
                 secure=secure_cookie,
                 samesite=same_site,
                 max_age=900,
-                path="/",
+                path=prefix or "/",
             )
             return {**principal.model_dump(mode="json"), "csrf": entry.csrf}
         finally:
@@ -801,7 +805,9 @@ def create_platform_app(
             finally:
                 sessions.forget(token or "")
                 session.client.close()
-                response.delete_cookie(COOKIE, path="/", secure=secure_cookie, samesite=same_site)
+                response.delete_cookie(
+                    COOKIE, path=prefix or "/", secure=secure_cookie, samesite=same_site
+                )
         return {"logged_out": True, "semoss_logout_confirmed": upstream}
 
     @app.get("/platform/status")
@@ -2993,26 +2999,29 @@ def create_platform_app(
         ledger.delete_report_view(view_owner(access, visibility), view_id, expected_version)
         return {"deleted": True}
 
+    def page(name: str) -> Response:
+        return HTMLResponse(through_proxy((STATIC / name).read_text(encoding="utf-8"), prefix))
+
     @app.get("/", include_in_schema=False)
-    def index() -> FileResponse:
-        return FileResponse(STATIC / "platform-login.html")
+    def index() -> Response:
+        return page("platform-login.html")
 
     @app.get("/admin", include_in_schema=False)
-    def admin_page(access: Annotated[Access, Depends(administrator)]) -> FileResponse:
-        return FileResponse(STATIC / "platform.html")
+    def admin_page(access: Annotated[Access, Depends(administrator)]) -> Response:
+        return page("platform.html")
 
     @app.get("/my-costs", include_in_schema=False)
-    def personal_page(access: Annotated[Access, Depends(authenticated)]) -> FileResponse:
-        return FileResponse(STATIC / "platform-user.html")
+    def personal_page(access: Annotated[Access, Depends(authenticated)]) -> Response:
+        return page("platform-user.html")
 
     @app.get("/embed/applications", include_in_schema=False)
-    def embedded_applications() -> FileResponse:
+    def embedded_applications() -> Response:
         # The page signs in and loads data itself, so the cost view can sit in a frame.
-        return FileResponse(STATIC / "platform-embed.html")
+        return page("platform-embed.html")
 
     @app.get("/native-reports", include_in_schema=False)
-    def reports(access: Annotated[Access, Depends(authenticated)]) -> FileResponse:
-        return FileResponse(STATIC / "reports.html")
+    def reports(access: Annotated[Access, Depends(authenticated)]) -> Response:
+        return page("reports.html")
 
     @app.get("/{asset}", include_in_schema=False)
     def static_file(asset: str) -> FileResponse:
