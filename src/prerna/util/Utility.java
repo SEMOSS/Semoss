@@ -218,14 +218,6 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @return
-	 */
-	public static String getCsvInsightCacheDir() {
-		return getDIHelperProperty(Constants.CSV_INSIGHT_CACHE_FOLDER);
-	}
-
-	/**
 	 * Get any property from DIHelper
 	 * 
 	 * @param prop
@@ -315,7 +307,6 @@ public final class Utility {
 		while (keys.hasNext()) {
 			String key = (String) keys.next();
 			String value = paramHash.get(key);
-//			classLogger.debug("Replacing " + key + "<<>>" + value + query.indexOf("@" + key + "@"));
 			if (!value.equalsIgnoreCase(Constants.EMPTY)) {
 				query = query.replace("@" + key + "@", value);
 			}

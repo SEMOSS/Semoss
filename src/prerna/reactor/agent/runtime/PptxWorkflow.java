@@ -47,6 +47,7 @@ import org.json.JSONObject;
 import prerna.collaboration.CollaborationUtils;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.exceptions.AgentCancelledException;
+import prerna.reactor.agent.skill.SkillStager;
 
 /**
  * Run-owned PPTX state machine. Model text cannot advance or complete these
@@ -80,7 +81,10 @@ final class PptxWorkflow {
 
 		JSONObject review(String file, List<Integer> slides, String instructions, String engine) throws Exception;
 
-		/** Why this run cannot visually review without an explicit engine, e.g. no vision model; null when it can. */
+		/**
+		 * Why this run cannot visually review without an explicit engine, e.g. no
+		 * vision model; null when it can.
+		 */
 		default String reviewUnavailable() {
 			return null;
 		}
@@ -151,7 +155,9 @@ final class PptxWorkflow {
 				&& CollaborationUtils.isCollaborationRoom(ctx.getRoom());
 	}
 
-	/** Whether this run already saved workflow state, i.e. started before a pause. */
+	/**
+	 * Whether this run already saved workflow state, i.e. started before a pause.
+	 */
 	static boolean started(AgentRunContext ctx) {
 		return ctx.getRunId() != null && Files.exists(Path.of(ctx.getAgentConfig().getWorkingDir())
 				.resolve(".semoss/pptx-workflow/" + ctx.getRunId() + "/state.json"));
@@ -178,7 +184,9 @@ final class PptxWorkflow {
 		return workflow;
 	}
 
-	/** Older Office pages import every COMPLETED run over its current library entry. */
+	/**
+	 * Older Office pages import every COMPLETED run over its current library entry.
+	 */
 	void configureDelivery(Map<String, Object> params) {
 		proposalDeliverySupported = params == null || !params.containsKey(PptxEditContext.PARAM)
 				|| Boolean.TRUE.equals(params.get(PptxEditContext.PROPOSALS_PARAM));
@@ -193,8 +201,11 @@ final class PptxWorkflow {
 	}
 
 	boolean hasInput(String file) {
-		try { return edit.isInput(root.relativize(resolve(file, ".pptx")).toString()); }
-		catch (Exception e) { return false; }
+		try {
+			return edit.isInput(root.relativize(resolve(file, ".pptx")).toString());
+		} catch (Exception e) {
+			return false;
+		}
 	}
 
 	static Map<String, Object> editToolDefinition() {
@@ -270,23 +281,30 @@ final class PptxWorkflow {
 	}
 
 	JSONObject applyEdits(Map<String, Object> args, int round) {
-		if (isTerminal()) return toolResult();
+		if (isTerminal())
+			return toolResult();
 		JSONArray plan = PptxStructuredEdits.validate(args.get("operations"), edit.contract());
 		try {
 			String script = "pptx-edit-" + stateDirectory.getFileName() + ".js";
 			String output = edit.contract().getString("filePath");
 			if (generator != null && !generator.equals(script))
-				throw new IllegalArgumentException("Continue the existing BuildPptx generator during this repair cycle");
+				throw new IllegalArgumentException(
+						"Continue the existing BuildPptx generator during this repair cycle");
 			if (file != null && args.get("engine") != null && !String.valueOf(args.get("engine")).equals(engine))
 				throw new IllegalArgumentException("Keep the original vision engine during a repair cycle");
 			Files.createDirectories(stateDirectory);
 			Files.writeString(resolve(script, ".js"), PptxStructuredEdits.generator(editSnapshot(), output, plan));
 			Map<String, Object> buildArgs = new LinkedHashMap<>(Map.of("generator", script, "filePath", output,
 					"expectedSlides", edit.contract().getInt("slideCount")));
-			for (String key : List.of("instructions", "engine")) if (args.containsKey(key)) buildArgs.put(key, args.get(key));
+			for (String key : List.of("instructions", "engine"))
+				if (args.containsKey(key))
+					buildArgs.put(key, args.get(key));
 			return build(buildArgs, round);
-		} catch (RuntimeException e) { throw e; }
-		catch (Exception e) { throw new IllegalArgumentException("Cannot apply slide edits: " + e.getMessage(), e); }
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalArgumentException("Cannot apply slide edits: " + e.getMessage(), e);
+		}
 	}
 
 	private void restore() {
@@ -379,9 +397,9 @@ final class PptxWorkflow {
 				? " Visual review is disabled for this agent: BuildPptx validates structure only, so keep text within"
 						+ " the documented component limits and do not wait for review findings."
 				: reviewUnavailable == null ? ""
-				: " Visual review is unavailable in this run (" + reviewUnavailable
-						+ "). BuildPptx still checks structure, but no reviewer will look at the slides: keep text within"
-						+ " the documented component limits and do not wait for review findings.";
+						: " Visual review is unavailable in this run (" + reviewUnavailable
+								+ "). BuildPptx still checks structure, but no reviewer will look at the slides: keep text within"
+								+ " the documented component limits and do not wait for review findings.";
 		if (repairStarted < 0) {
 			return "PPTX phase: " + phase
 					+ ". For an existing deck call PreparePptxEdit first, use ApplyPptxEdits for supported operations or its snapshot with BuildPptx for other edits. For a new deck save your generator, then BuildPptx."
@@ -415,7 +433,8 @@ final class PptxWorkflow {
 			JSONArray introduced = introducedErrors(validation);
 			if (!introduced.isEmpty() || validation.optInt("slides") != slides) {
 				return structuralFailure("Structural validation failed: " + (introduced.isEmpty()
-						? "expected " + slides + " slides but found " + validation.optInt("slides") : introduced), round);
+						? "expected " + slides + " slides but found " + validation.optInt("slides")
+						: introduced), round);
 			}
 			Path source = resolve(file, ".pptx");
 			String actualHash = hash(source);
@@ -432,7 +451,8 @@ final class PptxWorkflow {
 			if (preservation != null) {
 				validation.put("preservation", preservation);
 			}
-			List<Integer> scope = preservation != null ? new ArrayList<>(slideSet(preservation.getJSONArray("reviewSlides")))
+			List<Integer> scope = preservation != null
+					? new ArrayList<>(slideSet(preservation.getJSONArray("reviewSlides")))
 					: reviews == 0 ? allSlides() : changedSlides(packageHashes, nextHashes);
 			sourceHash = actualHash;
 			generatorHash = actualGeneratorHash;
@@ -593,8 +613,9 @@ final class PptxWorkflow {
 		if (!isTerminal()) {
 			finalizeDelivery(lastBuildError != null ? "The edited presentation could not be saved: " + lastBuildError
 					: text != null && text.contains("<tool_call>")
-					? "The model returned literal tool-call text before the workflow completed."
-					: "No completed build was submitted by the author.", 0);
+							? "The model returned literal tool-call text before the workflow completed."
+							: "No completed build was submitted by the author.",
+					0);
 		}
 	}
 
@@ -763,7 +784,8 @@ final class PptxWorkflow {
 		JSONObject assessment = savedValidation == null ? null : savedValidation.optJSONObject("preservation");
 		if (available && proposal()) {
 			reason = "Saved a separate proposed revision for inspection. The accepted presentation should remain unchanged. "
-					+ String.join(" ", assessment.getJSONArray("warnings").toList().stream().map(String::valueOf).toList())
+					+ String.join(" ",
+							assessment.getJSONArray("warnings").toList().stream().map(String::valueOf).toList())
 					+ (reason == null ? "" : " " + reason);
 		}
 		if (reason == null && !available) {
@@ -784,13 +806,17 @@ final class PptxWorkflow {
 		completionWarning = available && completionError == null ? reason : null;
 		phase = completionError != null ? "incomplete"
 				: completionWarning != null ? "delivered_with_warnings" : "delivered";
-		StringBuilder text = new StringBuilder(
-				available ? "Saved " + (roomLinks ? "[" + file + "](room://" + file.replace("%", "%25").replace(" ", "%20")
-						.replace("#", "%23").replace("?", "%3F").replace("(", "%28").replace(")", "%29") + ")"
+		StringBuilder text = new StringBuilder(available
+				? "Saved " + (roomLinks
+						? "[" + file + "](room://"
+								+ file.replace("%", "%25").replace(" ", "%20").replace("#", "%23").replace("?", "%3F")
+										.replace("(", "%28").replace(")", "%29")
+								+ ")"
 						: "`" + file + "`") + " (" + slides + " slides). Structural checks passed."
-						: "Unable to deliver a validated PowerPoint" + (file == null ? "." : ": `" + file + "`."));
+				: "Unable to deliver a validated PowerPoint" + (file == null ? "." : ": `" + file + "`."));
 		if (available && edit.active()) {
-			text.append(" The original input is retained. A package change assessment is included in the workflow report.");
+			text.append(
+					" The original input is retained. A package change assessment is included in the workflow report.");
 		}
 		if (completionError != null) {
 			text.append("\n\nIncomplete: ").append(completionError);
@@ -910,8 +936,7 @@ final class PptxWorkflow {
 		JSONObject assessment = savedValidation == null ? null : savedValidation.optJSONObject("preservation");
 		return new JSONObject().put("status", artifactAvailable ? "available" : "unavailable").put("filePath", file)
 				.put("sourceHash", artifactAvailable ? sourceHash : null).put("slideCount", slides)
-				.put("disposition", proposal() ? "proposal" : "revision")
-				.put("editAssessment", assessment)
+				.put("disposition", proposal() ? "proposal" : "revision").put("editAssessment", assessment)
 				.put("structuralValidation", artifactAvailable ? "passed" : "not_verified");
 	}
 
@@ -975,7 +1000,7 @@ final class PptxWorkflow {
 		}
 		Path result = root.resolve(relative).normalize();
 		if (!result.startsWith(root) || result.startsWith(root.resolve(".semoss"))
-				|| result.startsWith(root.resolve(".claude"))) {
+				|| result.startsWith(root.resolve(SkillStager.STAGING_DIR))) {
 			throw new IllegalArgumentException(
 					"Output and generator must be ordinary files within the working directory");
 		}
