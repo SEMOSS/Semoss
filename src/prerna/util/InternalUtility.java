@@ -36,10 +36,8 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
-import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.net.URLConnection;
 import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -1494,17 +1492,6 @@ public final class InternalUtility {
 				// engine owlFileName
 				FileUtils.writeStringToFile(owlFile, owl);
 				prop.replace(Constants.OWL, owlFile.getAbsolutePath());
-
-				// give the properties back
-				// write the properties file as well
-				// File propFile = new File(engineDir.getAbsolutePath() + File.separator +
-				// engineId + ".smss");
-				// write the propfile also into it
-				// prop.put("PROP_FILE_LOCATION", propFile.getAbsolutePath());
-				// FileWriter fw = new FileWriter(propFile);
-				// prop.list(new PrintWriter(fw));
-				// fw.flush();
-				// fw.close();
 			}
 		} catch (Exception ex) {
 			classLogger.error("Failed to read engine metadata from SMSS file: {}", ex.getMessage(), ex);
@@ -1731,32 +1718,6 @@ public final class InternalUtility {
 			}
 		}
 		return null;
-	}
-
-	/**
-	 * Downloads the text at a URL into a file, line by line.
-	 * 
-	 * @param urlString
-	 * @param filePath
-	 */
-	public static void copyURLtoFile(String urlString, String filePath) {
-		try (PrintWriter out = new PrintWriter(filePath)) {
-			URL url = new URL(urlString);
-			URLConnection conn = url.openConnection();
-			BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-			String inputLine;
-
-			// write file
-			while ((inputLine = in.readLine()) != null) {
-				out.write(inputLine + System.getProperty("line.separator"));
-			}
-			out.close();
-			in.close();
-		} catch (MalformedURLException mue) {
-			classLogger.error("Failed to copy URL content to file: {}", mue.getMessage(), mue);
-		} catch (IOException ioe) {
-			classLogger.error("Failed to copy URL content to file: {}", ioe.getMessage(), ioe);
-		}
 	}
 
 	/**

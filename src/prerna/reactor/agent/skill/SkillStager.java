@@ -58,8 +58,9 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.pipeline.AgentRunOperation;
 
 /**
- * Materializes attached skills into a working directory so Claude Code's
- * {@code .claude/skills/} discovery picks them up at agent run time.
+ * Materializes attached skills into {@value #STAGED_SKILLS_DIR} under a working
+ * directory, where Claude Code and the SEMOSS harness ({@link SkillScanner})
+ * both discover them at agent run time.
  *
  * <p>
  * For each skill ref in the merged {@code agentConfig.getSkills()} list, this
@@ -69,11 +70,10 @@ import prerna.engine.impl.pipeline.AgentRunOperation;
  * {@link SkillProjects#resolve} (SKILL.md frontmatter under the project's
  * {@code version/assets/public/} or legacy {@code version/assets/skill/}
  * folder).</li>
- * <li>Checks the existing {@code .skill-meta} sidecar at
- * {@code <workingDir>/.claude/skills/<slug>/.skill-meta}. If the source
- * folder's fingerprint (every entry's path and every file's content) matches
- * the one recorded when it was last staged, the cache hits and the copy is
- * skipped.</li>
+ * <li>Checks the existing {@code .skill-meta} sidecar in the skill's own folder
+ * under {@link #STAGED_SKILLS_DIR}. If the source folder's fingerprint (every
+ * entry's path and every file's content) matches the one recorded when it was
+ * last staged, the cache hits and the copy is skipped.</li>
  * <li>Otherwise: wipes any previously-staged skill folder for this slug, copies
  * the source folder over, then writes the {@code .skill-meta} sidecar.</li>
  * </ol>
@@ -83,18 +83,27 @@ import prerna.engine.impl.pipeline.AgentRunOperation;
  * continues.
  *
  * <p>
- * On-disk layout matches what
- * {@link prerna.reactor.agent.AppBuilderHarnessConfiguration} writes for
- * project-local skills, so Claude Code's skill discovery treats both sources
- * identically. When two attached skills resolve to the same slug, the first one
- * staged wins and the duplicate is skipped with a warning.
+ * Skills kept in that folder by the project itself are discovered the same way.
+ * When two attached skills resolve to the same slug, the first one staged wins
+ * and the duplicate is skipped with a warning.
  */
 public final class SkillStager {
 
 	private static final Logger logger = LogManager.getLogger(SkillStager.class);
 
-	private static final String CLAUDE_DIR = ".claude";
-	private static final String SKILLS_DIR = "skills";
+	/**
+	 * Folder in the working directory that holds what the platform stages for a
+	 * run, such as the attached skills. An agent's own files are kept out of it.
+	 * Claude Code looks for a project's skills under this name only.
+	 */
+	public static final String STAGING_DIR = ".claude";
+	/**
+	 * Where attached skills are staged, relative to the working directory. The
+	 * platform skills under {@code project/} and the agent docs spell this path
+	 * out, and {@link SkillScanner#SKILL_HOST_DIRS} lists it, so all of them have
+	 * to match it.
+	 */
+	public static final String STAGED_SKILLS_DIR = STAGING_DIR + "/skills";
 	private static final String SKILL_META_FILE = ".skill-meta";
 	private static final String FINGERPRINT_ALGORITHM = "SHA-256";
 	/**
@@ -121,11 +130,11 @@ public final class SkillStager {
 	}
 
 	/**
-	 * Stage every skill ref in {@code skillRefs} under
-	 * {@code <workingDir>/.claude/skills/}. Nothing is staged when
-	 * {@code workingDir} is blank or {@code skillRefs} is empty. A skill is staged
-	 * only when the person can view it or the agent whose run this is was given it
-	 * ({@code AgentRunOperation}); that is checked before the skill is loaded.
+	 * Stage every skill ref in {@code skillRefs} under {@link #STAGED_SKILLS_DIR}
+	 * in {@code workingDir}. Nothing is staged when {@code workingDir} is blank or
+	 * {@code skillRefs} is empty. A skill is staged only when the person can view
+	 * it or the agent whose run this is was given it ({@code AgentRunOperation});
+	 * that is checked before the skill is loaded.
 	 *
 	 * @param workingDir agent's working directory
 	 * @param skillRefs  merged skill references: each map should contain
@@ -142,7 +151,7 @@ public final class SkillStager {
 			return notLoaded;
 		}
 
-		Path skillsRoot = Paths.get(workingDir, CLAUDE_DIR, SKILLS_DIR);
+		Path skillsRoot = Paths.get(workingDir, STAGED_SKILLS_DIR);
 		try {
 			Files.createDirectories(skillsRoot);
 		} catch (IOException e) {
@@ -226,14 +235,15 @@ public final class SkillStager {
 	}
 
 	/**
-	 * Removes the managed copies of skills that are not among these refs and that {@code gone} says are no longer
-	 * wanted, such as one deleted since the last run.
+	 * Removes the managed copies of skills that are not among these refs and that
+	 * {@code gone} says are no longer wanted, such as one deleted since the last
+	 * run.
 	 */
 	public static void unstageOthers(String workingDir, List<Map<String, String>> skillRefs, Predicate<String> gone) {
 		if (workingDir == null || workingDir.isBlank()) {
 			return;
 		}
-		Path skillsRoot = Paths.get(workingDir, CLAUDE_DIR, SKILLS_DIR);
+		Path skillsRoot = Paths.get(workingDir, STAGED_SKILLS_DIR);
 		if (!Files.isDirectory(skillsRoot) || Files.isSymbolicLink(skillsRoot)) {
 			return;
 		}
@@ -263,7 +273,7 @@ public final class SkillStager {
 		if (workingDir == null || workingDir.isBlank() || skillId == null || skillId.isBlank()) {
 			return;
 		}
-		Path skillsRoot = Paths.get(workingDir, CLAUDE_DIR, SKILLS_DIR);
+		Path skillsRoot = Paths.get(workingDir, STAGED_SKILLS_DIR);
 		if (!Files.isDirectory(skillsRoot) || Files.isSymbolicLink(skillsRoot)) {
 			return;
 		}

@@ -151,6 +151,17 @@ class SkillStagerUnitTests {
 		assertEquals("newer reference", Files.readString(staged("references/older.md")));
 	}
 
+	@Test
+	void aStagedSkillIsFoundByTheScanner() throws IOException {
+		writeSkill();
+
+		stageMySkill();
+
+		List<String> found = SkillScanner.scan(workingDir.toString()).stream()
+				.map(SkillScanner.DiscoveredSkill::getDirectory).toList();
+		assertEquals(List.of(SkillStager.STAGED_SKILLS_DIR + "/" + SLUG), found);
+	}
+
 	/**
 	 * Writes a skill whose SKILL.md is the newest file and whose reference is
 	 * older.

@@ -117,12 +117,6 @@ public class Constants {
 	public static final String TYPE_URI = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 	public static final String DEFAULT_PROPERTY_CLASS = "Relation/Contains";
 
-	// public static final String DISPLAY_NAME = "DISPLAY_NAME";
-	// public static final String DEFAULT_DISPLAY_CLASS = "DisplayName";
-	// public static final String DEFAULT_DISPLAY_NAME = "DisplayName";
-	// public static String DISPLAY_URI = Constants.BASE_URI +
-	// Constants.DEFAULT_DISPLAY_CLASS + "/";
-
 	public static final String DEFAULT_PHYSICAL_NAME = "PhysicalName";
 
 	public static String BASE_URI = "http://semoss.org/ontologies/";
@@ -393,7 +387,6 @@ public class Constants {
 
 	public static final String URL_PARAM = "URL_PARAM";
 	public static final String PROPS = "PROPS";
-	// public static final String TYPE_URI = "TYPE_URI";
 	public static final String INSIGHT = "INSIGHT";
 	public static final String LABEL = "LABEL";
 	public static final String OUTPUT = "OUTPUT";
@@ -410,7 +403,6 @@ public class Constants {
 	public static final String URI_BASE = "URI_BASE";
 
 	public static final String INSIGHT_CACHE_DIR = "INSIGHT_CACHE_DIR";
-	public static final String CSV_INSIGHT_CACHE_FOLDER = "CSV_INSIGHT_CACHE_FOLDER";
 	public static final String USER_ASSETS = "user_assets";
 
 	// question modification
@@ -599,9 +591,6 @@ public class Constants {
 	public static final String PIPELINE_SOURCE_FILTER = "PIPELINE_SOURCE_FILTER";
 	@Deprecated
 	public static final String WIDGET_TAB_SHARE_EXPORT_LIST = "WIDGET_TAB_SHARE_EXPORT_LIST";
-	// @Deprecated
-	// public static final String WIDGET_TAB_EXPORT_DASHBOARD =
-	// "WIDGET_TAB_EXPORT_DASHBOARD";
 
 	public static final String SESSION_ID_KEY = "SESSION_ID_KEY";
 	public static final String AUTH_WHITELIST_FILE = "whitelist";
@@ -638,13 +627,6 @@ public class Constants {
 
 	// SOLR specific
 	public static final String RELOAD_INSIGHTS = "RELOAD_INSIGHTS";
-	// public static final String SOLR_RELOAD = "SOLR_RELOAD";
-	// public static final String SOLR_EXPORT = "SOLR_EXPORT";
-	// public static final String SOLR_SYSTEM_VAR_KEY = "solr.solr.home";
-	// public static final String SOLR_HOME_DIR = "Solr";
-	// this is used for both the index engine and solr enigne
-	// public static final String SOLR_URL = "SOLR_BASE_URL";
-	// public static final String SOLR_CORE_NAME = "SOLR_CORE_NAME";
 
 	@Deprecated
 	public static final String VALUE = "VALUE";
@@ -1051,7 +1033,7 @@ public class Constants {
 	// true = after a chat goes quiet, the assistant learns skills and notes from
 	// what the owner asked for in it; false (default) = it learns memories only
 	public static final String COLLAB_LEARNING = "COLLAB_LEARNING";
-	// max active compiled pages in the owner's llm-wiki notes bundle; no limit when unset
+	// max active compiled pages in the owner's llm-wiki notes; no limit when unset
 	public static final String COLLAB_WIKI_MAX_PAGES = "COLLAB_WIKI_MAX_PAGES";
 	public static final String COLLAB_PERSONA_MAX_ACTIVE = "COLLAB_PERSONA_MAX_ACTIVE";
 	public static final String COLLAB_PERSONA_MAX_STORAGE_MB = "COLLAB_PERSONA_MAX_STORAGE_MB";

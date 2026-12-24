@@ -85,15 +85,16 @@ public final class AgentConfig {
 	private final String workingDir;
 	private final String agentFilesDir;
 
-	// A Digital Twin, the display name of the person it answers about, whether that person is the one running it,
-	// and their persona as a section of its prompt
+	// A Digital Twin, the display name of the person it answers about, whether that
+	// person is the one running it, and their persona as a section of its prompt
 	private final boolean digitalTwin;
 	private final String digitalTwinOwner;
 	private final boolean digitalTwinOwnChat;
 	private final String digitalTwinPersona;
 
-	// What the Collaboration Agent is told in its owner's own chat, where it is their own Digital Twin: who it is
-	// and the parts of their persona it thinks with
+	// What the Collaboration Agent is told in its owner's
+	// own chat, where it is their own Digital Twin: who
+	// it is and the parts of their persona it thinks with
 	private final String mainTwinPrompt;
 
 	// MCP tool projects (union of WORKSPACE_RESOURCE + room.options.mcp[])
@@ -116,9 +117,8 @@ public final class AgentConfig {
 	private final List<IToolHook> toolHooks;
 
 	// Named subagent specs (resolved from CONFIG_JSON.subagents[]; never null,
-	// empty when none configured).
-	// Semoss harness synthesizes one MCP tool per spec; CLI harnesses ignore this
-	// field.
+	// empty when none configured). Semoss harness synthesizes one MCP tool per
+	// spec; CLI harnesses ignore this field.
 	private final List<SubAgentSpec> subagents;
 
 	AgentConfig(Builder b) {
@@ -154,7 +154,7 @@ public final class AgentConfig {
 		this.digitalTwinOwnChat = b.digitalTwinOwnChat;
 		this.digitalTwinPersona = b.digitalTwinPersona;
 		this.mainTwinPrompt = b.mainTwinPrompt;
-		this.mcps =b.mcps != null ? Collections.unmodifiableList(new ArrayList<>(b.mcps)) : Collections.emptyList();
+		this.mcps = b.mcps != null ? Collections.unmodifiableList(new ArrayList<>(b.mcps)) : Collections.emptyList();
 		this.skills = b.skills != null ? Collections.unmodifiableList(new ArrayList<>(b.skills))
 				: Collections.emptyList();
 		this.budgets = b.budgets != null ? b.budgets : Budgets.defaults();
@@ -277,7 +277,10 @@ public final class AgentConfig {
 		return agentParams;
 	}
 
-	/** Whether server clock data should accompany the dynamic conversation-tail runtime notes. */
+	/**
+	 * Whether server clock data should accompany the dynamic conversation-tail
+	 * runtime notes.
+	 */
 	public boolean includeCurrentTime() {
 		return includeCurrentTime;
 	}
@@ -366,17 +369,17 @@ public final class AgentConfig {
 	}
 
 	/**
-	 * Whether the person running a Digital Twin is the person it answers about,
-	 * its creator: their own chat with their own twin. False for any other agent.
+	 * Whether the person running a Digital Twin is the person it answers about, its
+	 * creator: their own chat with their own twin. False for any other agent.
 	 */
 	public boolean isDigitalTwinOwnChat() {
 		return digitalTwinOwnChat;
 	}
 
 	/**
-	 * The persona of the person a Digital Twin answers about, as the section of
-	 * its prompt that goes before its rules. {@code null} for any other agent, for
-	 * a twin whose owner has no persona, and for one they switched it off for.
+	 * The persona of the person a Digital Twin answers about, as the section of its
+	 * prompt that goes before its rules. {@code null} for any other agent, for a
+	 * twin whose owner has no persona, and for one they switched it off for.
 	 */
 	public String getDigitalTwinPersona() {
 		return digitalTwinPersona;
@@ -385,8 +388,8 @@ public final class AgentConfig {
 	/**
 	 * What a person's own Digital Twin is told about itself: who it is, then the
 	 * parts of their persona it thinks with. Set only for the Collaboration Agent
-	 * in that person's own chat; {@code null} for any other agent or room, and
-	 * for every Digital Twin a person shares.
+	 * in that person's own chat; {@code null} for any other agent or room, and for
+	 * every Digital Twin a person shares.
 	 */
 	public String getMainTwinPrompt() {
 		return mainTwinPrompt;
@@ -412,7 +415,8 @@ public final class AgentConfig {
 	 * <p>
 	 * Each entry includes {@code skill_id} and an optional {@code pinned_version}.
 	 * {@link prerna.reactor.agent.skill.SkillStager} consumes this list to
-	 * materialize the working copy under {@code .claude/skills/}.
+	 * materialize the working copy under
+	 * {@value prerna.reactor.agent.skill.SkillStager#STAGED_SKILLS_DIR}.
 	 */
 	public List<Map<String, String>> getSkills() {
 		return skills;
@@ -721,10 +725,9 @@ public final class AgentConfig {
 	// Nested: SubAgentSpawnPolicy — depth + spawn-count caps for subagent sprawl.
 	public static final class SubAgentSpawnPolicy {
 
-		// Default depth cap. 0 disables spawning, 1 = root only, 2 = root + one nested
-		// level, etc.
-		// Workspaces opt into deeper trees via
-		// CONFIG_JSON.spawn_policy.max_subagent_depth.
+		// Default depth cap. 0 disables spawning, 1 = root only, 2 =
+		// root + one nested level, etc. Workspaces opt into deeper
+		// trees via CONFIG_JSON.spawn_policy.max_subagent_depth.
 		public static final int DEFAULT_MAX_SUBAGENT_DEPTH = 1;
 		// Lifetime cap across the whole tree under one root.
 		public static final int DEFAULT_MAX_SUBAGENTS_PER_RUN = 10;

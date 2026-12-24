@@ -102,7 +102,7 @@
 			<directory>InsightCache</directory>
 			<outputDirectory>InsightCache</outputDirectory>
 			<includes>
-				<include>CSV_Insights/</include>
+				<include>.gitkeep</include>
 			</includes>
 		</fileSet>
 		<fileSet>
