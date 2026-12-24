@@ -333,6 +333,29 @@ Model metadata reads succeeded but returned no model rows; no LLM/provider calls
 were made to manufacture an example. Consequently, real model billing and
 long-history forecast accuracy are not established by this local check.
 
+## Connected workspace demo with synthetic data
+
+To see the whole connected workspace, including AWS, Azure and GCP side by side, without a
+SEMOSS instance or any cloud account:
+
+```bash
+uv run --frozen python -m semoss_cost.platform_demo
+```
+
+It listens on `127.0.0.1:8768` only. Sign in as `alice` (a SEMOSS administrator), `bob` or
+`carol` with any password. It loads the last 28 closed days first (`--days 1-31`, or
+`--no-prime` to start empty and press the sync buttons yourself) into a new temporary
+database (`--database` to choose one, `--port` to change the port).
+
+A small stand-in answers the SEMOSS calls the add-on makes with generated model calls and
+database queries for three applications and three people. One synthetic provider class,
+used once per cloud, returns day lines in the same shape the real AWS, Azure and GCP readers
+return, so the cloud panel, shared-cost pools, forecast series and budgets work on them
+exactly as on real estimates. One AWS Bedrock model has no price on purpose, to show that a
+missing price is unavailable, not zero. Every status and note says the data is synthetic.
+The numbers are made up: they show the interface, not a real cost, and no network call to a
+cloud or to SEMOSS is made.
+
 ## Interactive demo
 
 ```bash

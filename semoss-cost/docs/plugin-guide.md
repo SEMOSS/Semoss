@@ -28,6 +28,7 @@ costs. It does **not** collect or reconcile cloud invoices.
 | Connected cost service | Native SEMOSS authentication, itemized reporting, pricing, allocations, budgets, and forecasts | Off |
 | Optional native menu | Opens the connected plugin from SEMOSS in a new tab | Hidden |
 | Synthetic demo | Independent demonstration with fabricated billing data, normally on port 8766 | Separate application |
+| Connected workspace demo | The connected workspace with generated SEMOSS usage and synthetic AWS, Azure and GCP estimates, no accounts needed (`python -m semoss_cost.platform_demo`, port 8768) | Separate application |
 
 The connected service normally uses `http://127.0.0.1:8767` during local
 development. Its entry point is `semoss_cost.platform:create_platform_app`.
