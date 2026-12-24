@@ -210,4 +210,45 @@ class UrlAccessRulesUnitTests {
 				() -> UrlAccessRules.checkAddresses("some.host", resolved, false));
 		assertThrows(IllegalArgumentException.class, () -> UrlAccessRules.checkUrl("http://localhost:8080/"));
 	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.1.5", "169.254.169.254", "100.64.0.1",
+			"0.0.0.0", "198.18.0.1", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "fd12:3456::1",
+			"::ffff:10.1.2.3", "64:ff9b::a01:203", "2002:a01:203::1" })
+	void anExternalAgentCannotBeOnAnAddressThatIsNotPublic(String address) throws Exception {
+		InetAddress[] resolved = { InetAddress.getByName(address) };
+
+		assertThrows(IllegalArgumentException.class,
+				() -> UrlAccessRules.checkExternalAgentAddresses("agent.example.com", resolved));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "93.184.216.34", "2606:2800:220:1::1", "64:ff9b::5db8:d822" })
+	void anExternalAgentCanBeOnAPublicAddress(String address) throws Exception {
+		InetAddress[] resolved = { InetAddress.getByName(address) };
+
+		assertDoesNotThrow(() -> UrlAccessRules.checkExternalAgentAddresses("agent.example.com", resolved));
+	}
+
+	@Test
+	void everyAddressOfAnExternalAgentMustBePublic() throws Exception {
+		InetAddress[] resolved = { InetAddress.getByName("93.184.216.34"), InetAddress.getByName("10.1.2.3") };
+
+		assertThrows(IllegalArgumentException.class,
+				() -> UrlAccessRules.checkExternalAgentAddresses("agent.example.com", resolved));
+	}
+
+	@Test
+	void anAdminCanListHostsAndRangesForExternalAgents() throws Exception {
+		this.rdfMap.setProperty(Constants.EXTERNAL_AGENT_PRIVATE_HOSTS, "agents.corp.example, 10.20.0.0/16");
+		InetAddress[] listed = { InetAddress.getByName("10.20.1.1") };
+		InetAddress[] other = { InetAddress.getByName("10.21.1.1") };
+
+		assertDoesNotThrow(() -> UrlAccessRules.checkExternalAgentAddresses("any.example.com", listed));
+		assertDoesNotThrow(() -> UrlAccessRules.checkExternalAgentAddresses("one.agents.corp.example", other));
+		assertThrows(IllegalArgumentException.class,
+				() -> UrlAccessRules.checkExternalAgentAddresses("any.example.com", other));
+		assertEquals(true, UrlAccessRules.isPrivateAgentHost("10.20.3.4"));
+		assertEquals(false, UrlAccessRules.isPrivateAgentHost("10.21.3.4"));
+	}
 }

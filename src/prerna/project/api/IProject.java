@@ -77,6 +77,15 @@ public interface IProject extends IEngine, IMCP {
 	String MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS = "MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS";
 	String MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB = "MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB";
 
+	/** The address of the external agent a WORKSPACE project stands for. */
+	String A2A_ENDPOINT = "A2A_ENDPOINT";
+	/** How the external agent is signed in to: none, bearer or api_key. */
+	String A2A_AUTH_TYPE = "A2A_AUTH_TYPE";
+	/** The header an external agent's API key is sent in. */
+	String A2A_AUTH_HEADER = "A2A_AUTH_HEADER";
+	/** The bearer token or API key sent to an external agent. */
+	String A2A_AUTH_TOKEN = "A2A_AUTH_TOKEN";
+
 	String BLOCK_FILE_NAME = "blocks.json";
 
 	/**
@@ -508,6 +517,31 @@ public interface IProject extends IEngine, IMCP {
 			}
 		}
 		return sandboxSecrets;
+	}
+
+	/**
+	 * Where an external agent is and how it is signed in to: the A2A settings, and
+	 * no other setting. The platform calls the agent with them for everyone who can
+	 * open it; a project's custom code reads them only for its owners, as it does
+	 * the rest of its settings.
+	 *
+	 * @return a copy holding only the A2A settings, empty when there are none
+	 */
+	@IgnoreEngineLogging
+	@EngineAccess(value = AccessPermissionEnum.READ_ONLY, projectCode = AccessPermissionEnum.OWNER)
+	default Properties getExternalAgentSettings() {
+		Properties externalAgent = new Properties();
+		Properties smssProp = getSmssProp();
+		if (smssProp == null) {
+			return externalAgent;
+		}
+		for (String key : new String[] { A2A_ENDPOINT, A2A_AUTH_TYPE, A2A_AUTH_HEADER, A2A_AUTH_TOKEN }) {
+			String value = smssProp.getProperty(key);
+			if (value != null) {
+				externalAgent.setProperty(key, value);
+			}
+		}
+		return externalAgent;
 	}
 
 }

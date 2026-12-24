@@ -123,6 +123,7 @@ public class GetWorkspaceReactor extends AbstractReactor {
 		}
 
 		current.put("display_name", SecurityProjectUtils.getProjectDisplayNameForId(workspaceId));
+		current.put("external_agent", SecurityProjectUtils.isExternalAgent(workspaceId));
 
 		try {
 			AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, workspaceId);

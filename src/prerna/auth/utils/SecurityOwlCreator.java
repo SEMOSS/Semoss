@@ -320,7 +320,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 
 		// the metadata values set on a project, such as its description, markdown and tags, one row
 		// per value; the metadata reactors accept only the keys in PROJECTMETAKEYS. The server-only
-		// key digital_twin (SecurityProjectUtils.DIGITAL_TWIN_METAKEY) marks a Digital Twin
+		// key digital_twin (SecurityProjectUtils.DIGITAL_TWIN_METAKEY) marks a Digital Twin,
+		// and external_agent (SecurityProjectUtils.EXTERNAL_AGENT_METAKEY) an agent that runs elsewhere
 		addTable("PROJECTMETA", Arrays.asList(
 				Pair.with("PROJECTID", VARCHAR_255),
 				Pair.with("METAKEY", VARCHAR_255),

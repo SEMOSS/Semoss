@@ -124,12 +124,15 @@ public final class HttpHelperUtility {
 
 	private static final StackWalker CALLERS = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
+	/** How long a client waits to connect to an external agent, in seconds. */
+	private static final int EXTERNAL_AGENT_CONNECT_SECONDS = 10;
+
 	/**
 	 * The methods that hand out a client. A project's custom reactor uses the
 	 * request methods instead.
 	 */
 	private static final Set<String> CLIENT_BUILDERS = Set.of("getCustomClient", "getPlatformClient",
-			"getSystemClient");
+			"getSystemClient", "getExternalAgentClient");
 
 	/**
 	 * Checks the host of every request a client sends, including each redirect it
@@ -177,7 +180,7 @@ public final class HttpHelperUtility {
 	 */
 	public static CloseableHttpClient getCustomClient(CookieStore cookieStore, String keyStore, String keyStorePass,
 			String keyPass, Timeout timeout) {
-		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, Set.of(), true);
+		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, Set.of(), true, false);
 	}
 
 	/**
@@ -224,7 +227,7 @@ public final class HttpHelperUtility {
 	 */
 	public static CloseableHttpClient getSystemClient(CookieStore cookieStore, String keyStore, String keyStorePass,
 			String keyPass, Timeout timeout) {
-		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, Set.of(), false);
+		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, Set.of(), false, false);
 	}
 
 	/**
@@ -263,7 +266,7 @@ public final class HttpHelperUtility {
 	 */
 	public static CloseableHttpClient getPlatformClient(CookieStore cookieStore, String keyStore, String keyStorePass,
 			String keyPass, Timeout timeout) {
-		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, platformServiceHosts(), true);
+		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, platformServiceHosts(), true, false);
 	}
 
 	/**
@@ -304,6 +307,20 @@ public final class HttpHelperUtility {
 	}
 
 	/**
+	 * A client that calls an external agent, whose address a person entered. It
+	 * checks the server's certificate, applies the whitelist and the blacklist, and
+	 * connects only to a public address or one an admin listed
+	 * ({@link UrlAccessRules#checkExternalAgentAddresses}). It follows no redirect,
+	 * so a sign in is never carried to another host.
+	 *
+	 * @param readTimeout how long a request waits for each read
+	 * @return the client, for the caller to close
+	 */
+	public static CloseableHttpClient getExternalAgentClient(Timeout readTimeout) {
+		return buildClient(null, null, null, null, readTimeout, Set.of(), false, true);
+	}
+
+	/**
 	 * Builds a client that takes the JVM's proxy settings, can load client key
 	 * material for mutual TLS, and applies the whitelist and the blacklist to every
 	 * request and to every address a host resolves to. It either trusts every
@@ -319,10 +336,15 @@ public final class HttpHelperUtility {
 	 *                      not apply to; empty for none
 	 * @param trustAll      true to trust every certificate without checking host
 	 *                      names; false to check both against the JVM's truststore
+	 * @param externalAgent true for a client that calls an external agent: its host
+	 *                      must have a public address or be listed by an admin, and
+	 *                      it follows no redirect, repeats no request by itself and
+	 *                      connects within {@value #EXTERNAL_AGENT_CONNECT_SECONDS}
+	 *                      seconds
 	 * @return configured {@link CloseableHttpClient}
 	 */
 	private static CloseableHttpClient buildClient(CookieStore cookieStore, String keyStore, String keyStorePass,
-			String keyPass, Timeout timeout, Set<String> platformHosts, boolean trustAll) {
+			String keyPass, Timeout timeout, Set<String> platformHosts, boolean trustAll, boolean externalAgent) {
 		Caller caller = caller();
 		boolean projectCaller = caller.isProjectCode();
 		if (projectCaller && CLIENT_BUILDERS.contains(caller.entered())) {
@@ -375,15 +397,19 @@ public final class HttpHelperUtility {
 
 		PoolingHttpClientConnectionManager connectionManager = PoolingHttpClientConnectionManagerBuilder.create()
 				.setTlsSocketStrategy(tlsStrategy)
-				.setDnsResolver(new RuleCheckingDnsResolver(projectCaller, platformHosts)).build();
+				.setDnsResolver(new RuleCheckingDnsResolver(projectCaller, platformHosts, externalAgent)).build();
 
-		connectionManager.setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(timeout).build());
+		connectionManager.setDefaultConnectionConfig(ConnectionConfig.custom()
+				.setConnectTimeout(externalAgent ? Timeout.ofSeconds(EXTERNAL_AGENT_CONNECT_SECONDS) : timeout).build());
 
 		HttpClientBuilder builder = HttpClients.custom().useSystemProperties();
 		if (cookieStore != null) {
 			builder.setDefaultCookieStore(cookieStore);
 		}
 		builder.setConnectionManager(connectionManager);
+		if (externalAgent) {
+			builder.disableRedirectHandling().disableAutomaticRetries();
+		}
 		builder.setDefaultRequestConfig(
 				RequestConfig.custom().setConnectionRequestTimeout(timeout).setResponseTimeout(timeout).build());
 		builder.addRequestInterceptorFirst(platformHosts.isEmpty() ? URL_RULES : (request, entity, context) -> {
@@ -455,6 +481,7 @@ public final class HttpHelperUtility {
 
 		private final boolean projectCaller;
 		private final Set<String> platformHosts;
+		private final boolean externalAgent;
 
 		/**
 		 * A resolver for one client.
@@ -462,10 +489,13 @@ public final class HttpHelperUtility {
 		 * @param projectCaller whether a project's custom reactor asked for the client
 		 * @param platformHosts hosts of the platform's own services that the address
 		 *                      rules do not apply to; empty for none
+		 * @param externalAgent whether the client calls an external agent, whose host
+		 *                      must have a public address or be listed by an admin
 		 */
-		RuleCheckingDnsResolver(boolean projectCaller, Set<String> platformHosts) {
+		RuleCheckingDnsResolver(boolean projectCaller, Set<String> platformHosts, boolean externalAgent) {
 			this.projectCaller = projectCaller;
 			this.platformHosts = platformHosts;
+			this.externalAgent = externalAgent;
 		}
 
 		@Override
@@ -473,6 +503,9 @@ public final class HttpHelperUtility {
 			InetAddress[] addresses = SystemDefaultDnsResolver.INSTANCE.resolve(host);
 			if (host == null || !this.platformHosts.contains(host)) {
 				UrlAccessRules.checkAddresses(host, addresses, this.projectCaller);
+			}
+			if (this.externalAgent) {
+				UrlAccessRules.checkExternalAgentAddresses(host, addresses);
 			}
 			return addresses;
 		}

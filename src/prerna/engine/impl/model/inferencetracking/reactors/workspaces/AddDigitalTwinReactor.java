@@ -48,7 +48,7 @@ public class AddDigitalTwinReactor extends AddWorkspaceReactor {
 	@Override
 	public NounMetadata execute() {
 		PersonaWorkspaces.requireCapacity(requireUser());
-		return createWorkspace(true);
+		return createWorkspace((user, project) -> SecurityProjectUtils.markDigitalTwin(user, project.getProjectId()));
 	}
 
 	@Override

@@ -51,6 +51,17 @@ public interface IAgentHarness {
     }
 
     /**
+     * Whether the harness calls a model of the platform. One that does not runs
+     * without a model: none is picked, checked or saved on its room, and
+     * {@link AgentRunContext#getModelEngine()} is null.
+     *
+     * @return true when a run needs a model
+     */
+    default boolean usesModel() {
+        return true;
+    }
+
+    /**
      * Execute the agentic loop and return a rich result.
      *
      * @param ctx fully-resolved context containing Room, model engine, insight, and parameters

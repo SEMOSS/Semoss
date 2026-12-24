@@ -127,7 +127,10 @@ public final class AgentRunContext {
 		return room;
 	}
 
-	/** The run's model engine, which AgentRunner resolves before the config. */
+	/**
+	 * The run's model engine, which AgentRunner resolves before the config. Null
+	 * for a harness that calls no model ({@link IAgentHarness#usesModel()}).
+	 */
 	public IModelEngine getModelEngine() {
 		return modelEngine;
 	}
@@ -281,8 +284,10 @@ public final class AgentRunContext {
 		// Live state
 		/** The run's room; required. */
 		private Room room;
-		/** The run's model engine; required. */
+		/** The run's model engine; required unless the run uses no model. */
 		private IModelEngine modelEngine;
+		/** Whether the run's harness calls a model. */
+		private boolean usesModel = true;
 		/** The run's insight; required. */
 		private Insight insight;
 		/** The room owner's user id and login type. */
@@ -331,6 +336,12 @@ public final class AgentRunContext {
 		/** Sets the run's model engine. */
 		public Builder modelEngine(IModelEngine modelEngine) {
 			this.modelEngine = modelEngine;
+			return this;
+		}
+
+		/** Sets whether the run's harness calls a model; it does by default. */
+		public Builder usesModel(boolean usesModel) {
+			this.usesModel = usesModel;
 			return this;
 		}
 
@@ -450,14 +461,15 @@ public final class AgentRunContext {
 		 * directory, model params and caps the deprecated setters gave.
 		 *
 		 * @return the context
-		 * @throws IllegalStateException when the room, model engine, insight or
-		 *                               question is missing
+		 * @throws IllegalStateException when the room, insight or question is missing,
+		 *                               or the model engine of a run that uses one
 		 */
 		public AgentRunContext build() {
-			// The room, model engine, insight and question are required
+			// The room, insight and question are required, and the model engine
+			// unless the harness calls none
 			if (room == null)
 				throw new IllegalStateException("room is required");
-			if (modelEngine == null)
+			if (usesModel && modelEngine == null)
 				throw new IllegalStateException("modelEngine is required");
 			if (insight == null)
 				throw new IllegalStateException("insight is required");
