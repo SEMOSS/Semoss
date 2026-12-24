@@ -1,4 +1,5 @@
-from datetime import UTC, date, datetime
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -60,13 +61,19 @@ def test_lookback_is_bounded(days: int) -> None:
         plan_catchup(set(), TODAY, UTC_ZONE, days)
 
 
-def autosync_app(path: Path, upstream: FakeSemoss, days: int, jobs: list) -> TestClient:  # type: ignore[type-arg]
+def autosync_app(
+    path: Path,
+    upstream: FakeSemoss,
+    days: int,
+    jobs: list,  # type: ignore[type-arg]
+    clock: Callable[[], datetime] | None = None,
+) -> TestClient:
     app = create_platform_app(
         enabled=True,
         database_path=path,
         settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
         transport=httpx.MockTransport(upstream),
-        now=lambda: NOW,
+        now=clock or (lambda: NOW),
         autosync_days=days,
         spawn=jobs.append,
     )
@@ -84,9 +91,9 @@ def test_admin_login_collects_missing_days_once(tmp_path: Path) -> None:
         assert status["autosync"]["state"] == "idle"
         assert status["autosync"]["windows_synced"] == 2
         assert set(status["syncs"]) == {"model", "database"}
+        # the same SEMOSS login is the same session, so it does not start a second catch-up
         login(client, "alice")
-        jobs.pop()()
-        assert client.get("/platform/status").json()["autosync"]["windows_synced"] == 0
+        assert jobs == []
 
 
 def test_only_administrators_trigger_collection(tmp_path: Path) -> None:
@@ -106,9 +113,11 @@ def test_disabled_by_default(tmp_path: Path) -> None:
 
 def test_session_ending_stops_catch_up_quietly(tmp_path: Path) -> None:
     jobs: list = []  # type: ignore[type-arg]
-    with autosync_app(tmp_path / "ledger.db", FakeSemoss(), 2, jobs) as client:
-        auth = login(client, "alice")
-        assert client.delete("/platform/session", headers=auth).status_code == 200
+    moment = [NOW]
+    with autosync_app(tmp_path / "ledger.db", FakeSemoss(), 2, jobs, lambda: moment[0]) as client:
+        login(client, "alice")
+        # a session is kept for 15 minutes; one that has ended stops the catch-up quietly
+        moment[0] = NOW + timedelta(minutes=16)
         jobs.pop()()
         login(client, "alice")
         autosync = client.get("/platform/status").json()["autosync"]

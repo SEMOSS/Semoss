@@ -13,13 +13,18 @@ function showSignIn(message) {
   byId("view").hidden = true;
   byId("sign-in").hidden = false;
   byId("status").textContent = message;
-  byId("password").value = "";
+  fetchJSON("/platform/signin").then(help => {
+    if (!help.login_url) return;
+    const link = byId("semoss-link");
+    link.href = help.login_url;
+    link.hidden = false;
+  }).catch(() => {});
 }
 
-// A 401 anywhere means the 15 minute session ended; ask for the password again in place.
+// A 401 anywhere means SEMOSS no longer accepts this browser's session; say so in place.
 const guarded = async call => {
   try { return await call(); } catch (error) {
-    if (error instanceof HTTPError && error.status === 401) { showSignIn("Your session ended. Sign in again."); return null; }
+    if (error instanceof HTTPError && error.status === 401) { showSignIn("Your SEMOSS session ended. Sign in to SEMOSS, then reload."); return null; }
     throw error;
   }
 };
@@ -133,7 +138,6 @@ async function load() {
 
 function enter(session) {
   state.session = session;
-  byId("logout").hidden = session.shared_login === true;
   setReportZone(session.timezone);
   byId("sign-in").hidden = true;
   byId("view").hidden = false;
@@ -150,26 +154,14 @@ function enter(session) {
   return load();
 }
 
-byId("login-form").addEventListener("submit", event => {
-  event.preventDefault();
-  const credentials = { username: byId("username").value, password: byId("password").value };
-  byId("password").value = "";
-  act(async () => enter(await fetchJSON("/platform/login", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(credentials),
-  })));
-});
 byId("filters").addEventListener("submit", event => { event.preventDefault(); act(load); });
-byId("logout").addEventListener("click", () => act(async () => {
-  await callPlatform("session", state.session.csrf, "DELETE");
-  showSignIn("Signed out.");
-}));
 
 act(async () => {
   const response = await fetch(through("/platform/session"));
   if (response.status === 401) {
     await response.text();
-    return showSignIn("Sign in with your SEMOSS account to see costs.");
+    return showSignIn("You are not signed in to SEMOSS.");
   }
-  if (!response.ok) throw new Error(`SEMOSS session could not be verified (${response.status}); sign in again.`);
+  if (!response.ok) throw new Error(`SEMOSS session could not be verified (${response.status}); reload to try again.`);
   await enter(await response.json());
 });

@@ -1,18 +1,15 @@
 """Letting the SEMOSS web client show the cost view inside its own page.
 
 Only the pages under /embed/ may be framed, and only by the origins an operator names.
-Everything else keeps refusing to be framed. Sign-in cookies stay SameSite=Strict, which
-browsers send to a framed page when it is on the same site as the page around it (for
-example SEMOSS at semoss.example.com and the cost add-on at cost.example.com). A different
-site needs SameSite=None, which browsers increasingly block for framed pages; keep the two
-on one site."""
+Everything else keeps refusing to be framed. The add-on has no sign-in of its own: it acts as
+the SEMOSS login the browser already holds, so the framed page works only where the browser
+sends SEMOSS's session cookie to the add-on. That is the case when the add-on is served under
+the same address as SEMOSS (see SEMOSS_COST_BASE_PATH), or on a host the cookie is scoped to."""
 
 import os
 import re
-from typing import Literal
 from urllib.parse import urlsplit
 
-SameSite = Literal["strict", "lax", "none"]
 # The only pages that may be framed. An exact list, so an unknown path under /embed/
 # (a 404, a traversal attempt) is never given a framing policy.
 EMBED_PAGES = frozenset({"/embed/applications"})
@@ -55,17 +52,6 @@ def frame_ancestors(raw: str | None = None) -> tuple[str, ...]:
     if len(found) > MAX_ANCESTORS:
         raise ValueError(f"SEMOSS_COST_FRAME_ANCESTORS allows at most {MAX_ANCESTORS} origins")
     return found
-
-
-def cookie_samesite(public_url: str, raw: str | None = None) -> SameSite:
-    """SameSite for the sign-in cookie (SEMOSS_COST_COOKIE_SAMESITE, default strict)."""
-    value = os.environ.get("SEMOSS_COST_COOKIE_SAMESITE", "strict") if raw is None else raw
-    value = value.strip().lower() or "strict"
-    if value not in ("strict", "lax", "none"):
-        raise ValueError("SEMOSS_COST_COOKIE_SAMESITE must be strict, lax or none")
-    if value == "none" and urlsplit(public_url).scheme != "https":
-        raise ValueError("SEMOSS_COST_COOKIE_SAMESITE=none needs an HTTPS public URL")
-    return value  # type: ignore[return-value]
 
 
 BASE_PATH = re.compile(r"/[A-Za-z0-9._~-]{1,64}(?:/[A-Za-z0-9._~-]{1,64}){0,3}")

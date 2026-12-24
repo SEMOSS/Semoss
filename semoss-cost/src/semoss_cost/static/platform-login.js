@@ -2,21 +2,23 @@ import { byId, fetchJSON, through } from "./shared.js";
 import { withFeedback } from "./platform-ui.js";
 
 const enter = session => location.replace(through(session.is_admin ? "/admin" : "/my-costs"));
-const act = action => withFeedback(action, busy => {
-  document.querySelectorAll("input,button").forEach(control => { control.disabled = busy; });
-});
 
-byId("login-form").addEventListener("submit", event => {
-  event.preventDefault();
-  const credentials = { username: byId("username").value, password: byId("password").value };
-  byId("password").value = "";
-  act(async () => enter(await fetchJSON("/platform/login", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(credentials),
-  })));
-});
-act(async () => {
+// There is no sign-in here. A visitor with a SEMOSS session goes straight in; anyone else is
+// told to sign in to SEMOSS, which is where credentials are entered.
+withFeedback(async () => {
   const response = await fetch(through("/platform/session"));
-  if (response.status === 401) return;
-  if (!response.ok) throw new Error(`SEMOSS session could not be verified (${response.status}); sign in again.`);
+  if (response.status === 401) {
+    await response.text();
+    byId("status").textContent = "You are not signed in to SEMOSS.";
+    byId("sign-in").hidden = false;
+    const help = await fetchJSON("/platform/signin").catch(() => ({}));
+    if (help.login_url) {
+      const link = byId("semoss-link");
+      link.href = help.login_url;
+      link.hidden = false;
+    }
+    return;
+  }
+  if (!response.ok) throw new Error(`SEMOSS session could not be verified (${response.status}); reload to try again.`);
   enter(await response.json());
-});
+}, () => {});

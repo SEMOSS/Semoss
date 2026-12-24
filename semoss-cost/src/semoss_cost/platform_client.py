@@ -1,5 +1,4 @@
 import os
-import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal, Self
@@ -40,7 +39,9 @@ class PlatformSettings(Model):
     ca_file: Path | None = Field(default=None, exclude=True)
     timezone: str = "UTC"
     session_cookie_name: str = Field(default="monolith", pattern=r"^[A-Za-z0-9_-]{1,100}$")
-    use_semoss_session: bool = True
+    # Optional: where a signed-out visitor goes to sign in. It is SEMOSS's own page; the add-on
+    # never asks for a password.
+    login_url: str | None = None
 
     @model_validator(mode="after")
     def safe_urls(self) -> Self:
@@ -61,6 +62,17 @@ class PlatformSettings(Model):
                 raise ValueError("Use HTTPS URLs, or literal loopback HTTP, without credentials")
         if urlsplit(self.public_url).path:
             raise ValueError("The public URL must be an origin without a path")
+        if self.login_url is not None:
+            shown = urlsplit(self.login_url)
+            if (
+                shown.scheme not in ("https", "http")
+                or not shown.hostname
+                or shown.username is not None
+                or shown.password is not None
+                or any(ord(c) <= 32 for c in self.login_url)
+                or (shown.scheme == "http" and shown.hostname not in ("127.0.0.1", "::1"))
+            ):
+                raise ValueError("The SEMOSS sign-in address must be HTTPS, or loopback HTTP")
         try:
             ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, ValueError) as exc:
@@ -84,8 +96,7 @@ class PlatformSettings(Model):
             ca_file=Path(ca) if ca else None,
             timezone=values.get("SEMOSS_COST_PLATFORM_TIMEZONE", "UTC"),
             session_cookie_name=values.get("SEMOSS_COST_PLATFORM_COOKIE_NAME", "monolith"),
-            use_semoss_session=values.get("SEMOSS_COST_USE_SEMOSS_SESSION", "true").lower()
-            not in ("0", "false", "no", "off"),
+            login_url=values.get("SEMOSS_COST_PLATFORM_LOGIN_URL", "").strip() or None,
         )
 
     @property
@@ -145,24 +156,8 @@ class PlatformClient:
         if "X-CSRF-Token" not in self.client.headers:
             raise ConnectorError("csrf_unavailable", "SEMOSS did not provide a CSRF token.")
 
-    def login(self, username: str, password: SecretStr) -> PlatformPrincipal:
-        self._fetch_csrf()
-        result = self._request(
-            "POST",
-            "/api/auth/login",
-            data={
-                "username": username,
-                "password": password.get_secret_value(),
-                "disableRedirect": "true",
-            },
-        )
-        if not isinstance(result, dict) or result.get("success") not in (True, "true"):
-            raise ConnectorError("access_denied", "SEMOSS native sign-in failed.", 401)
-        self._fetch_csrf()
-        return self.principal()
-
     def adopt(self, cookie_value: str) -> PlatformPrincipal:
-        """Use the SEMOSS session the browser already holds instead of asking for a password."""
+        """Act as the SEMOSS session the browser already holds. The add-on never sees a password."""
         host = urlsplit(self.settings.base_url).hostname or ""
         self.client.cookies.set(
             self.settings.session_cookie_name, cookie_value, domain=host, path="/"
@@ -230,13 +225,6 @@ class PlatformClient:
         if not cookie or not csrf:
             raise ConnectorError("access_denied", "SEMOSS session is unavailable.", 401)
         name = self.settings.session_cookie_name
-        if not re.search(r"(?:^|;\s*)" + re.escape(name) + r"=[^;\s]+", cookie):
-            raise ConnectorError(
-                "cookie_name_mismatch",
-                f"SEMOSS signed in, but its session cookie is not named '{name}'. "
-                "Set SEMOSS_COST_PLATFORM_COOKIE_NAME to the name your SEMOSS uses "
-                "(often JSESSIONID or monolith).",
-            )
         try:
             return SemossSource(
                 name="Connected SEMOSS",
@@ -254,11 +242,6 @@ class PlatformClient:
 
     def close(self) -> None:
         self.client.close()
-
-    def logout(self) -> None:
-        result = self._request("GET", "/api/auth/logout/ALL?disableRedirect=true")
-        if not isinstance(result, dict) or result.get("success") not in (True, "true"):
-            raise ConnectorError("logout_failed", "SEMOSS did not confirm upstream logout.")
 
     def applications(
         self,

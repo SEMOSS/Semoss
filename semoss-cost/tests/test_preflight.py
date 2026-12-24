@@ -183,7 +183,22 @@ def test_embedding_settings_are_checked(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("SEMOSS_COST_FRAME_ANCESTORS", "https://semoss.example.com")
     assert "1 origin(s) may frame" in by_area(run_checks(), "Embedding")[0].message
     monkeypatch.setenv("SEMOSS_COST_COOKIE_SAMESITE", "none")
-    assert "needs an HTTPS public URL" in errors(run_checks())[0].message
+    monkeypatch.setenv("SEMOSS_COST_USE_SEMOSS_SESSION", "false")
+    notes = [item for item in by_area(run_checks(), "Embedding") if item.level == "warn"]
+    assert errors(run_checks()) == []
+    assert len(notes) == 2 and all("no longer used" in item.message for item in notes)
+    assert any("SEMOSS_COST_COOKIE_SAMESITE" in item.message for item in notes)
+    assert any("SEMOSS_COST_USE_SEMOSS_SESSION" in item.message for item in notes)
+
+
+def test_a_bad_sign_in_address_is_an_error_and_a_good_one_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    working(monkeypatch)
+    monkeypatch.setenv("SEMOSS_COST_PLATFORM_LOGIN_URL", "https://semoss.example.com/login")
+    assert errors(run_checks()) == []
+    monkeypatch.setenv("SEMOSS_COST_PLATFORM_LOGIN_URL", "http://semoss.example.com/login")
+    assert "sign-in address" in errors(run_checks())[0].message
 
 
 def test_a_base_path_is_reported_and_a_bad_one_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -378,11 +393,14 @@ def test_reasons_never_repeat_a_value() -> None:
 
 def test_platform_settings_read_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SEMOSS_COST_PLATFORM_URL", "https://semoss.example.com/Monolith/")
-    monkeypatch.setenv("SEMOSS_COST_USE_SEMOSS_SESSION", "off")
+    monkeypatch.setenv("SEMOSS_COST_PLATFORM_LOGIN_URL", "https://semoss.example.com/")
     monkeypatch.setenv("SEMOSS_COST_PLATFORM_COOKIE_NAME", "session")
     settings = PlatformSettings.from_env()
     assert settings.base_url == "https://semoss.example.com/Monolith"
-    assert (settings.use_semoss_session, settings.session_cookie_name) == (False, "session")
+    assert (settings.login_url, settings.session_cookie_name) == (
+        "https://semoss.example.com/",
+        "session",
+    )
     assert settings.ca_file is None
     with pytest.raises(ValueError, match="SEMOSS_COST_PLATFORM_URL"):
         PlatformSettings.from_env({})

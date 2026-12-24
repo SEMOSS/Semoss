@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error, Locator, Page, Response, expect, sync_playwright
+from semoss_login import SemossLogin
 
 from semoss_cost.platform_client import PlatformPrincipal
 
@@ -33,13 +34,17 @@ def submit(
 
 
 def sign_in(page: Page, account: str) -> PlatformPrincipal:
+    """Sign in to SEMOSS (the add-on has no sign-in of its own) and open the add-on with that
+    session, as a browser served from the same address as SEMOSS would."""
     credentials = json.loads((RUNTIME / f"{account}.json").read_text())
-    expect(page.locator("#sign-in")).to_be_visible()
-    page.get_by_role("textbox", name="Native username", exact=True).fill(credentials["username"])
-    page.get_by_role("textbox", name="Password", exact=True).fill(credentials["password"])
-    with page.expect_response(lambda response: response.url == BASE + "/platform/login") as pending:
-        page.get_by_role("button", name="Sign in", exact=True).click()
-    assert pending.value.ok, "Native browser sign-in failed"
+    login = SemossLogin(
+        credentials["username"], credentials["password"], ca_file=RUNTIME / "readiness-ca.pem"
+    )
+    page.context.clear_cookies()
+    page.context.add_cookies(
+        [{"name": login.cookie_name, "value": login.cookie, "domain": "127.0.0.1", "path": "/"}]
+    )
+    page.goto(BASE + "/")
     expect(page).to_have_url(BASE + ("/admin" if account == "admin" else "/my-costs"))
     expect(page.locator("#status")).to_contain_text("Connected.")
     session = page.request.get("/platform/session")
@@ -204,10 +209,8 @@ def main() -> None:
             page.goto(BASE)
             expect(page.locator("#status")).to_contain_text("Connected.")
             page.get_by_role("link", name="Cost Explorer", exact=True).click()
-            session = page.request.get("/platform/session").json()
-            assert page.request.delete(
-                "/platform/session", headers={"X-Cost-CSRF": session["csrf"], "Origin": BASE}
-            ).ok
+            # SEMOSS ending the login (here: dropping its cookie) ends the page's access
+            page.context.clear_cookies()
             page.get_by_role("button", name="Run usage report", exact=True).click()
             expect(page).to_have_url(BASE + "/")
             expect(page.locator("#sign-in")).to_be_visible()

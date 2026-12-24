@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import SecretStr
+from semoss_login import SemossLogin
 
 from semoss_cost.platform_client import PlatformClient, PlatformSettings
 
@@ -43,6 +43,7 @@ def main() -> None:
     }
     month_end = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
     clients: dict[str, httpx.Client] = {}
+    logins: dict[str, SemossLogin] = {}
     identities: dict[str, dict[str, str]] = {}
     try:
         for name, credentials in accounts.items():
@@ -50,17 +51,15 @@ def main() -> None:
                 base_url=args.url, trust_env=False, follow_redirects=False, timeout=90
             )
             clients[name] = client
-            login = client.post(
-                "/platform/login",
-                json={
-                    "username": credentials["username"],
-                    "password": credentials["password"],
-                },
+            # the add-on has no sign-in: sign in to SEMOSS, then hand over its session cookie
+            logins[name] = SemossLogin(
+                credentials["username"],
+                credentials["password"],
+                ca_file=args.runtime / "readiness-ca.pem",
             )
-            login.raise_for_status()
-            session = login.json()
+            client.headers.update(logins[name].give_to(client))
+            session = client.get("/platform/session").json()
             identities[name] = session["identity"]
-            client.headers.update({"X-Cost-CSRF": session["csrf"], "Origin": args.url})
             assert session["is_admin"] == (name == "admin")
         admin, reader = clients["admin"], clients["reader"]
         configured = admin.get("/platform/controls")
@@ -108,7 +107,7 @@ def main() -> None:
             }
             saved = admin.put("/platform/controls?expected_version=0", json=definition)
             saved.raise_for_status()
-        for name, credentials in accounts.items():
+        for name in accounts:
             native = PlatformClient(
                 PlatformSettings(
                     base_url="https://localhost:8443/Monolith",
@@ -116,12 +115,11 @@ def main() -> None:
                 )
             )
             try:
-                native.login(credentials["username"], SecretStr(credentials["password"]))
+                native.adopt(logins[name].cookie)
                 native.pixel(
                     f"SqlQuery(database=[{json.dumps(engines[name])}],"
                     'query=["SELECT 1 AS COST_FRAMEWORK_ACCEPTANCE"],limit=[1]);'
                 )
-                native.logout()
             finally:
                 native.close()
         for kind in ("model", "database"):
@@ -218,10 +216,10 @@ def main() -> None:
         print(
             "Validation pricing is illustrative, not measured cloud or local infrastructure cost."
         )
-        for client in clients.values():
-            client.delete("/platform/session").raise_for_status()
+        for name, client in clients.items():
+            logins[name].sign_out()
             assert client.get("/platform/session").status_code == 401
-        print("PASS: both cost-workspace sessions signed out")
+        print("PASS: signing out of SEMOSS ends both cost-workspace sessions")
     finally:
         for client in clients.values():
             client.close()

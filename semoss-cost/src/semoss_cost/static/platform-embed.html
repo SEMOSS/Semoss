@@ -10,19 +10,15 @@
   <p id="status" role="status" aria-live="polite">Checking your SEMOSS session...</p>
   <p id="error" role="alert" hidden></p>
   <section id="sign-in" class="panel pricing-section" hidden>
-    <h2>Sign in with SEMOSS</h2>
-    <form id="login-form" class="toolbar">
-      <label>Native username<input id="username" autocomplete="username" required maxlength="512"></label>
-      <label>Password<input id="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
-      <button type="submit">Sign in</button>
-    </form>
-    <p class="note">The cost view signs in to SEMOSS separately from this page. Passwords are not stored.</p>
+    <h2>Sign in to SEMOSS first</h2>
+    <p>The cost view has no sign-in of its own. It uses the SEMOSS session of this browser, so sign in
+      to SEMOSS, then reload this page.</p>
+    <p><a id="semoss-link" href="#" target="_top" rel="noopener noreferrer" hidden>Open SEMOSS</a></p>
   </section>
   <div id="view" hidden>
     <header class="embed-head">
       <div><h1 id="view-title">Cost by application</h1><p id="view-scope" class="note"></p></div>
-      <nav aria-label="Cost view"><a id="full-link" href="/my-costs" target="_blank" rel="noopener noreferrer">Open the full cost center</a>
-        <button id="logout" type="button">Sign out</button></nav>
+      <nav aria-label="Cost view"><a id="full-link" href="/my-costs" target="_blank" rel="noopener noreferrer">Open the full cost center</a></nav>
     </header>
     <form id="filters" class="toolbar">
       <label>Start date<input id="start" type="date" required></label>

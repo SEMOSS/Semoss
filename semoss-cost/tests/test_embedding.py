@@ -17,7 +17,6 @@ from semoss_cost import platform as platform_module
 from semoss_cost.embedding import (
     checked_origin,
     content_security_policy,
-    cookie_samesite,
     frame_ancestors,
 )
 from semoss_cost.platform import create_platform_app
@@ -64,22 +63,6 @@ def test_the_setting_lists_origins_without_repeats_and_has_a_limit(
     many = " ".join(f"https://h{n}.example" for n in range(9))
     with pytest.raises(ValueError, match="at most"):
         frame_ancestors(many)
-
-
-def test_cookies_stay_strict_unless_asked_and_none_needs_https(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("SEMOSS_COST_COOKIE_SAMESITE", raising=False)
-    assert cookie_samesite("http://127.0.0.1:8767") == "strict"
-    assert cookie_samesite("http://127.0.0.1:8767", "LAX") == "lax"
-    assert cookie_samesite("https://cost.example.com", "none") == "none"
-    assert cookie_samesite("http://127.0.0.1:8767", " ") == "strict"
-    with pytest.raises(ValueError, match="HTTPS"):
-        cookie_samesite("http://127.0.0.1:8767", "none")
-    with pytest.raises(ValueError, match="strict, lax or none"):
-        cookie_samesite("https://cost.example.com", "sometimes")
-    monkeypatch.setenv("SEMOSS_COST_COOKIE_SAMESITE", "lax")
-    assert cookie_samesite("https://cost.example.com") == "lax"
 
 
 def test_only_embed_pages_can_be_framed_and_only_by_named_origins() -> None:
@@ -129,26 +112,12 @@ def test_the_embed_page_is_served_without_signing_in_and_is_frameable_only_when_
         assert client.post("/platform/usage/applications", json={}).status_code == 401
 
 
-def test_the_cookie_policy_follows_the_setting(tmp_path: Path) -> None:
-    with TestClient(build(tmp_path / "a.db"), base_url=ORIGIN) as client:
-        cookie = client.post(
-            "/platform/login", json={"username": "alice", "password": "test-only"}
-        ).headers["set-cookie"]
-        assert "samesite=strict" in cookie.lower()
-    secure = PlatformSettings(
-        base_url="https://semoss.example/Monolith", public_url="https://cost.example.com"
-    )
-    app = build(tmp_path / "b.db", settings=secure, cookie_same_site="none")
-    with TestClient(app, base_url="https://cost.example.com") as client:
-        response = client.post(
-            "/platform/login",
-            json={"username": "alice", "password": "test-only"},
-            headers={"Origin": "https://cost.example.com"},
-        )
-        cookie = response.headers["set-cookie"].lower()
-        assert "samesite=none" in cookie and "secure" in cookie
-    with pytest.raises(ValueError, match="HTTPS"):
-        build(tmp_path / "c.db", cookie_same_site="none")
+def test_the_add_on_sets_no_cookie_of_its_own_even_when_embedded(tmp_path: Path) -> None:
+    app = build(tmp_path / "a.db", embed_origins=(SEMOSS_UI,))
+    with TestClient(app, base_url=ORIGIN) as client:
+        client.cookies.set("monolith", "alice", domain="127.0.0.1", path="/")
+        for path in ("/", "/embed/applications", "/platform/session", "/admin"):
+            assert "set-cookie" not in client.get(path).headers, path
 
 
 def two_apps() -> FakeSemoss:

@@ -1,4 +1,3 @@
-import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -11,17 +10,22 @@ from semoss_cost.platform_client import PlatformClient
 
 PER_OWNER_LIMIT = 5
 TOTAL_LIMIT = 256
+SESSION_MINUTES = 15
 
 
 @dataclass
 class Session:
+    """What the add-on holds for one SEMOSS login: a connection that acts as that user.
+
+    The add-on has no sign-in of its own. A session is found by a digest of the SEMOSS session
+    cookie the browser sent, so it exists only while that cookie does, and it is rechecked with
+    SEMOSS on every request."""
+
     client: PlatformClient
-    csrf: str
     expires_at: datetime
     owner: str = ""
     lock: Lock = field(default_factory=Lock)
-    # Digest of the SEMOSS cookie this session was adopted from; empty for a password sign-in.
-    adopted_digest: str = ""
+    digest: str = ""
 
 
 class Sessions:
@@ -30,79 +34,63 @@ class Sessions:
         self._entries: dict[str, Session] = {}
         self._lock = Lock()
 
-    def add(
-        self, client: PlatformClient, owner: str = "", adopted_digest: str = ""
-    ) -> tuple[str, Session]:
-        """Store a session. One user can hold PER_OWNER_LIMIT; a new sign-in beyond that
-        replaces that user's own oldest session, so nobody can crowd out other people."""
+    def add(self, client: PlatformClient, owner: str, digest: str) -> Session:
+        """Keep a session for this SEMOSS cookie. One user can hold PER_OWNER_LIMIT; one more
+        replaces that user's own oldest, so nobody can crowd out other people."""
         with self._lock:
-            expired = [
-                token for token, entry in self._entries.items() if entry.expires_at <= self.now()
-            ]
-        for token in expired:
-            self.remove(token)
+            now = self.now()
+            expired = [key for key, entry in self._entries.items() if entry.expires_at <= now]
+        for key in expired:
+            self.remove(key)
         with self._lock:
-            mine = [token for token, entry in self._entries.items() if entry.owner == owner]
-        for token in mine[: max(0, len(mine) - PER_OWNER_LIMIT + 1)]:
-            self.remove(token)
+            mine = [key for key, entry in self._entries.items() if entry.owner == owner]
+        for key in mine[: max(0, len(mine) - PER_OWNER_LIMIT + 1)]:
+            self.remove(key)
         with self._lock:
             if len(self._entries) >= TOTAL_LIMIT:
                 raise HTTPException(status_code=429, detail="Local session capacity reached")
-            token = secrets.token_urlsafe(32)
             entry = Session(
-                client,
-                secrets.token_urlsafe(32),
-                self.now() + timedelta(minutes=15),
-                owner,
-                adopted_digest=adopted_digest,
+                client, self.now() + timedelta(minutes=SESSION_MINUTES), owner, digest=digest
             )
-            self._entries[token] = entry
-            return token, entry
+            self._entries[digest] = entry
+            return entry
 
     @contextmanager
-    def use(self, token: str | None) -> Iterator[Session]:
+    def use(self, digest: str | None) -> Iterator[Session]:
         with self._lock:
-            entry = self._entries.get(token or "")
+            entry = self._entries.get(digest or "")
         if entry is None:
             raise HTTPException(status_code=401, detail="Sign in with SEMOSS")
         with entry.lock:
             with self._lock:
-                present = self._entries.get(token or "") is entry
+                present = self._entries.get(digest or "") is entry
             if not present or entry.expires_at <= self.now():
-                self.forget(token or "")
+                self.forget(digest or "")
                 entry.client.close()
-                raise HTTPException(
-                    status_code=401, detail="SEMOSS Cost session expired; sign in again"
-                )
+                raise HTTPException(status_code=401, detail="Sign in with SEMOSS")
             yield entry
 
-    def adopted_digest(self, token: str | None) -> str | None:
-        """The SEMOSS-cookie digest of a live session, or None when there is no such session."""
+    def find(self, digest: str) -> str | None:
+        """The key of the live session already held for this SEMOSS cookie, so parallel page
+        loads share one connection instead of each asking SEMOSS again."""
         with self._lock:
-            entry = self._entries.get(token or "")
-        return None if entry is None else entry.adopted_digest
-
-    def find_adopted(self, digest: str) -> str | None:
-        """The live session already adopted from this SEMOSS cookie, so parallel page loads
-        share one session instead of each signing in to SEMOSS again."""
-        with self._lock:
-            for token, entry in self._entries.items():
-                if entry.adopted_digest == digest and entry.expires_at > self.now():
-                    return token
+            entry = self._entries.get(digest)
+            if entry is not None and entry.expires_at > self.now():
+                return digest
         return None
 
-    def forget(self, token: str) -> Session | None:
+    def forget(self, digest: str) -> Session | None:
         with self._lock:
-            return self._entries.pop(token, None)
+            return self._entries.pop(digest, None)
 
-    def remove(self, token: str) -> None:
-        entry = self.forget(token)
+    def remove(self, digest: str) -> None:
+        entry = self.forget(digest)
         if entry is not None:
             with entry.lock:
                 entry.client.close()
 
     def close(self) -> None:
         with self._lock:
-            tokens = list(self._entries)
-        for token in tokens:
-            self.remove(token)
+            keys = list(self._entries)
+        for key in keys:
+            self.remove(key)

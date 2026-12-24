@@ -22,6 +22,8 @@ ORIGIN = "http://127.0.0.1:8767"
 
 
 class FakeSemoss:
+    # a second administrator lets a test hold two different SEMOSS logins at once
+    admins = ("alice", "alice-two")
     admin = True
     unavailable = False
     logout_fails = False
@@ -70,8 +72,8 @@ class FakeSemoss:
                 return httpx.Response(500)
             return httpx.Response(200, json={"success": True})
         if request.url.path.endswith("/isAdminUser"):
-            return httpx.Response(200, json=self.admin and user == "alice")
-        if "/auth/admin/" in request.url.path and not (self.admin and user == "alice"):
+            return httpx.Response(200, json=self.admin and user in self.admins)
+        if "/auth/admin/" in request.url.path and not (self.admin and user in self.admins):
             return httpx.Response(403)
         if request.url.path.endswith("/getProjects"):
             if self.reject_permissions:
@@ -187,11 +189,18 @@ class FakeSemoss:
 
 
 def login(client: TestClient, name: str) -> dict[str, str]:
-    response = client.post("/platform/login", json={"username": name, "password": "test-only"})
+    """Be signed in to SEMOSS as ``name`` (the add-on has no sign-in of its own) and read the
+    token a page sends with a change."""
+    client.cookies.set("monolith", name, domain="127.0.0.1", path="/")
+    response = client.get("/platform/session")
     assert response.status_code == 200
-    assert "upstream-csrf" not in response.text and "test-only" not in response.text
-    assert "httponly" in response.headers["set-cookie"].lower()
+    assert "upstream-csrf" not in response.text and "monolith" not in response.text
+    assert "set-cookie" not in response.headers
     return {"X-Cost-CSRF": response.json()["csrf"], "Origin": ORIGIN}
+
+
+def sign_out_of_semoss(client: TestClient) -> None:
+    client.cookies.delete("monolith", domain="127.0.0.1", path="/")
 
 
 def app_at(path: Path, upstream: FakeSemoss) -> FastAPI:
@@ -285,7 +294,7 @@ def test_real_authority_scopes_controls_trace_and_revocation(tmp_path: Path) -> 
         assert "alice" not in str(personal)
         upstream.admin = False
         assert alice.get("/platform/controls").status_code == 403
-        assert alice.delete("/platform/session", headers=auth).status_code == 200
+        sign_out_of_semoss(alice)
         assert alice.get("/platform/session").status_code == 401
 
 
@@ -366,21 +375,34 @@ def test_budgets_saved_views_and_forecasts_keep_native_scope(tmp_path: Path) -> 
         assert forecast.json()["backtest"]["status"] == "insufficient_history"
 
 
-def test_bad_login_input_and_native_cookies_are_never_reflected(tmp_path: Path) -> None:
-    app = app_at(tmp_path / "ledger.db", FakeSemoss())
+def test_there_is_no_add_on_sign_in_and_the_semoss_cookie_is_never_reflected(
+    tmp_path: Path,
+) -> None:
+    upstream = FakeSemoss()
+    app = app_at(tmp_path / "ledger.db", upstream)
     with TestClient(app, base_url=ORIGIN) as client:
-        response = client.post("/platform/login", json={"password": "private-password"})
-        assert response.status_code == 422
-        assert "private-password" not in response.text
+        # No route takes a password, so one can never be posted here, let alone stored.
+        for path in ("/platform/login", "/platform/logout"):
+            response = client.post(path, json={"username": "alice", "password": "private-password"})
+            assert response.status_code == 404 and "private-password" not in response.text
+        assert client.delete("/platform/session").status_code in (404, 405)
         assert client.get("/data/instance/admin.json").status_code == 404
+        # A write from another site is refused before anything else happens.
+        client.cookies.set("monolith", "alice", domain="127.0.0.1", path="/")
         assert (
-            client.post(
-                "/platform/login",
+            client.put(
+                "/platform/controls",
                 headers={"Origin": "http://attacker.example"},
-                json={"username": "alice", "password": "x"},
+                json={},
             ).status_code
             == 403
         )
+        # A cookie SEMOSS does not accept gives a plain 401 that does not echo the cookie.
+        upstream.unavailable = True
+        client.cookies.set("monolith", "stolen-session-value", domain="127.0.0.1", path="/")
+        refused = client.get("/platform/session")
+        assert refused.status_code == 401 and "stolen-session-value" not in refused.text
+        assert "set-cookie" not in refused.headers
 
 
 def test_allocations_hide_other_users_and_keep_an_auditable_snapshot(tmp_path: Path) -> None:
@@ -423,13 +445,17 @@ def test_allocations_hide_other_users_and_keep_an_auditable_snapshot(tmp_path: P
         assert client.get(f"/platform/allocation-runs/{result['run_id']}").status_code == 403
 
 
-def test_local_signout_does_not_depend_on_refreshing_the_upstream_identity(tmp_path: Path) -> None:
+def test_an_unavailable_semoss_is_refused_and_signing_out_of_semoss_ends_access(
+    tmp_path: Path,
+) -> None:
     upstream = FakeSemoss()
     with TestClient(app_at(tmp_path / "ledger.db", upstream), base_url=ORIGIN) as client:
-        auth = login(client, "alice")
+        login(client, "alice")
         upstream.unavailable = True
         assert client.get("/platform/session").status_code == 403
-        assert client.delete("/platform/session", headers=auth).status_code == 200
+        upstream.unavailable = False
+        assert client.get("/platform/session").status_code == 200
+        sign_out_of_semoss(client)
         assert client.get("/platform/session").status_code == 401
 
 
@@ -452,10 +478,7 @@ def test_default_off_registers_no_plugin_routes_or_database(
         ):
             assert client.get(path).status_code == 404
         assert client.post("/platform/workspace", json={}).status_code == 404
-        assert (
-            client.post("/platform/login", json={"username": "x", "password": "x"}).status_code
-            == 404
-        )
+        assert client.get("/platform/signin").status_code == 404
     assert not database.parent.exists()
     monkeypatch.setenv("SEMOSS_COST_ENABLED", "maybe")
     with pytest.raises(ValueError, match="SEMOSS_COST_ENABLED"):
@@ -917,7 +940,8 @@ def test_extra_large_reads_wait_then_get_a_retry_later_answer(
 
     with TestClient(app, base_url=ORIGIN) as first, TestClient(app, base_url=ORIGIN) as second:
         auth, window = synced_admin(first)
-        other = login(second, "alice")
+        # another person: one SEMOSS login shares one connection, so it would wait its turn
+        other = login(second, "bob")
         monkeypatch.setattr(OperationsLedger, "iter_cost_events", slow)
         results: list[int] = []
         worker = threading.Thread(
@@ -929,7 +953,7 @@ def test_extra_large_reads_wait_then_get_a_retry_later_answer(
         )
         worker.start()
         assert entered.wait(10)
-        busy = second.post("/platform/usage?scope=shared", json={"window": window}, headers=other)
+        busy = second.post("/platform/usage", json={"window": window}, headers=other)
         assert busy.status_code == 503
         assert busy.headers["retry-after"] == "5"
         # A cheap request is not blocked by the busy slot.
@@ -939,9 +963,7 @@ def test_extra_large_reads_wait_then_get_a_retry_later_answer(
         assert results == [200]
         monkeypatch.setattr(OperationsLedger, "iter_cost_events", real)
         assert (
-            second.post(
-                "/platform/usage?scope=shared", json={"window": window}, headers=other
-            ).status_code
+            second.post("/platform/usage", json={"window": window}, headers=other).status_code
             == 200
         )
 
@@ -971,7 +993,7 @@ def window_json() -> dict[str, str]:
     return {"start": "2026-12-01", "end": "2026-12-02"}
 
 
-def test_a_wrong_cookie_name_is_a_clear_502_not_a_bare_500(tmp_path: Path) -> None:
+def test_a_cookie_under_another_name_is_a_plain_401_that_names_the_setting(tmp_path: Path) -> None:
     app = create_platform_app(
         enabled=True,
         database_path=tmp_path / "ledger.db",
@@ -982,32 +1004,17 @@ def test_a_wrong_cookie_name_is_a_clear_502_not_a_bare_500(tmp_path: Path) -> No
         now=lambda: NOW,
     )
     with TestClient(app, base_url=ORIGIN) as client:
-        auth = login(client, "alice")
-        response = client.post("/platform/sync/model", json={"window": window_json()}, headers=auth)
-        assert response.status_code == 502
-        assert response.json()["code"] == "cookie_name_mismatch"
+        # The browser holds SEMOSS's cookie under another name than the one configured, so the
+        # add-on never sees it: a plain 401 that names the setting to check.
+        client.cookies.set("monolith", "alice", domain="127.0.0.1", path="/")
+        response = client.get("/platform/session")
+        assert response.status_code == 401
         assert "SEMOSS_COST_PLATFORM_COOKIE_NAME" in response.json()["detail"]
-        assert "JSESSIONID" in response.json()["detail"]
         assert "monolith=" not in response.text
-
-
-def test_one_user_cannot_crowd_out_others_by_signing_in_repeatedly(tmp_path: Path) -> None:
-    app = app_at(tmp_path / "ledger.db", FakeSemoss())
-    with TestClient(app, base_url=ORIGIN) as bob, TestClient(app, base_url=ORIGIN) as loop:
-        bob_auth = login(bob, "bob")
-        # Far past the old shared limit of 64: each new sign-in only replaces alice's oldest.
-        for _ in range(80):
-            assert (
-                loop.post(
-                    "/platform/login", json={"username": "alice", "password": "test-only"}
-                ).status_code
-                == 200
-            )
-        assert loop.get("/platform/session").status_code == 200
-        assert bob.get("/platform/session").status_code == 200
-        assert bob.post(
-            "/platform/usage", json={"window": window_json()}, headers=bob_auth
-        ).status_code in (200, 409)
+        # Under the configured name it works.
+        client.cookies.clear()
+        client.cookies.set("JSESSIONID", "alice", domain="127.0.0.1", path="/")
+        assert client.get("/platform/session").status_code == 200
 
 
 class _Closable:
@@ -1025,13 +1032,15 @@ def test_the_total_session_limit_still_applies_but_one_owner_replaces_their_own_
     monkeypatch.setattr(platform_sessions, "TOTAL_LIMIT", 2)
     sessions = platform_sessions.Sessions(lambda: NOW)
     one, two = _Closable(), _Closable()
-    sessions.add(one, "a")  # type: ignore[arg-type]
-    sessions.add(two, "b")  # type: ignore[arg-type]
+    sessions.add(one, "a", "digest-1")  # type: ignore[arg-type]
+    sessions.add(two, "b", "digest-2")  # type: ignore[arg-type]
     with pytest.raises(Exception, match="capacity"):
-        sessions.add(_Closable(), "c")  # type: ignore[arg-type]
+        sessions.add(_Closable(), "c", "digest-3")  # type: ignore[arg-type]
     monkeypatch.setattr(platform_sessions, "PER_OWNER_LIMIT", 1)
-    sessions.add(_Closable(), "a")  # type: ignore[arg-type]
+    sessions.add(_Closable(), "a", "digest-4")  # type: ignore[arg-type]
     assert one.closed and not two.closed
+    # Someone holding many SEMOSS sessions only ever replaces their own oldest.
+    assert sessions.find("digest-2") == "digest-2" and sessions.find("digest-1") is None
 
 
 def test_the_connected_app_does_not_publish_its_schema_to_anonymous_callers(
@@ -1057,7 +1066,7 @@ def test_the_ledger_file_is_private_and_an_older_open_file_is_tightened(tmp_path
         assert stat.S_IMODE(fresh.stat().st_mode) == 0o600
 
 
-def test_a_ledger_bound_to_another_semoss_fails_at_sign_in_not_on_first_use(
+def test_a_ledger_bound_to_another_semoss_fails_on_the_first_request_not_later(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "ledger.db"
@@ -1077,29 +1086,11 @@ def test_a_ledger_bound_to_another_semoss_fails_at_sign_in_not_on_first_use(
         now=lambda: NOW,
     )
     with TestClient(other, base_url=ORIGIN) as client:
-        response = client.post(
-            "/platform/login", json={"username": "alice", "password": "test-only"}
-        )
+        browser_login(client, "alice")
+        response = client.get("/platform/session")
         assert response.status_code == 409
         assert "new source ID" in response.json()["detail"]
-        assert client.get("/platform/session").status_code == 401
-
-
-def test_signing_out_succeeds_locally_even_when_semoss_does_not_confirm(tmp_path: Path) -> None:
-    upstream = FakeSemoss()
-    with TestClient(app_at(tmp_path / "ledger.db", upstream), base_url=ORIGIN) as client:
-        auth = login(client, "alice")
-        upstream.logout_fails = True
-        response = client.delete("/platform/session", headers=auth)
-        assert response.status_code == 200
-        assert response.json() == {"logged_out": True, "semoss_logout_confirmed": False}
-        assert client.get("/platform/session").status_code == 401
-        auth = login(client, "alice")
-        upstream.logout_fails = False
-        assert client.delete("/platform/session", headers=auth).json() == {
-            "logged_out": True,
-            "semoss_logout_confirmed": True,
-        }
+        assert client.get("/platform/session").status_code == 409
 
 
 def test_the_personal_view_says_when_its_own_calls_are_hidden_by_lost_app_access(
@@ -1162,7 +1153,7 @@ def browser_login(client: TestClient, name: str) -> None:
     client.cookies.set("monolith", name, domain="127.0.0.1", path="/")
 
 
-def test_semoss_login_is_adopted_without_a_second_sign_in(tmp_path: Path) -> None:
+def test_the_semoss_login_is_the_only_login_and_the_add_on_sets_no_cookie(tmp_path: Path) -> None:
     upstream = FakeSemoss()
     app = app_at(tmp_path / "ledger.db", upstream)
     with TestClient(app, base_url=ORIGIN) as alice, TestClient(app, base_url=ORIGIN) as bob:
@@ -1173,45 +1164,87 @@ def test_semoss_login_is_adopted_without_a_second_sign_in(tmp_path: Path) -> Non
         assert first.status_code == 200
         body = first.json()
         assert body["identity"] == {"user_id": "alice", "login_type": "NATIVE"}
-        assert body["is_admin"] is True and body["shared_login"] is True
-        assert "httponly" in first.headers["set-cookie"].lower()
+        assert body["is_admin"] is True and "shared_login" not in body
+        # The add-on sets no cookie of its own and leaks neither SEMOSS's token nor its cookie.
+        assert "set-cookie" not in first.headers
         assert "upstream-csrf" not in first.text and "monolith" not in first.text
-        # The add-on cookie now carries the session, and a page load adopts too.
         again = alice.get("/platform/session")
         assert again.json()["csrf"] == body["csrf"] and "set-cookie" not in again.headers
         assert alice.get("/admin", follow_redirects=False).status_code == 200
         other = bob.get("/platform/session").json()
         assert other["identity"]["user_id"] == "bob" and other["is_admin"] is False
         assert other["csrf"] != body["csrf"]
-        headers = {"X-Cost-CSRF": body["csrf"], "Origin": ORIGIN}
         assert alice.get("/platform/applications").status_code == 200
-        # Signing out ends only the add-on session, never the user's SEMOSS login.
-        ended = alice.delete("/platform/session", headers=headers)
-        assert ended.json() == {"logged_out": True, "semoss_logout_confirmed": True}
-        assert "/auth/logout" not in "".join(upstream.paths)
+        # Nothing here ever signs the user out of SEMOSS.
+        assert not any(
+            path.endswith("/logout/ALL") or "/auth/login" in path for path in upstream.paths
+        )
 
 
-def test_adoption_is_get_only_and_follows_the_semoss_login(tmp_path: Path) -> None:
+def test_a_change_needs_the_token_derived_from_the_semoss_session(tmp_path: Path) -> None:
+    app = app_at(tmp_path / "ledger.db", FakeSemoss())
+    with TestClient(app, base_url=ORIGIN) as client, TestClient(app, base_url=ORIGIN) as bob:
+        auth = login(client, "alice")
+        window = {"window": {"start": "2026-12-01", "end": "2026-12-02"}}
+        sync = "/platform/sync/model"
+        # A page on another site can make the browser send the cookie but cannot read the token.
+        assert client.post(sync, json=window, headers={"Origin": ORIGIN}).status_code == 403
+        wrong = {"X-Cost-CSRF": "0" * 64, "Origin": ORIGIN}
+        assert client.post(sync, json=window, headers=wrong).status_code == 403
+        # Another user's token does not work for this one.
+        elsewhere = login(bob, "bob")
+        assert client.post(sync, json=window, headers=elsewhere).status_code == 403
+        assert client.post(sync, json=window, headers=auth).status_code == 200
+
+
+def test_the_session_follows_the_semoss_login(tmp_path: Path) -> None:
     upstream = FakeSemoss()
     app = app_at(tmp_path / "ledger.db", upstream)
     with TestClient(app, base_url=ORIGIN) as client:
         browser_login(client, "alice")
-        # A write never starts a session: the page has to read its CSRF token first.
-        assert client.delete("/platform/session", headers={"Origin": ORIGIN}).status_code == 401
         assert client.get("/platform/session").status_code == 200
         # Another SEMOSS account in the same browser must not inherit alice's session.
         browser_login(client, "bob")
         switched = client.get("/platform/session").json()
         assert switched["identity"]["user_id"] == "bob"
-        # Signing out of SEMOSS ends the add-on session at the next request.
-        client.cookies.delete("monolith", domain="127.0.0.1", path="/")
+        # Signing out of SEMOSS ends access at the next request.
+        sign_out_of_semoss(client)
         assert client.get("/platform/session").status_code == 401
-        # A password sign-in is unaffected by the SEMOSS cookie changing.
-        auth = login(client, "alice")
-        browser_login(client, "bob")
-        assert client.get("/platform/session").json()["shared_login"] is False
-        assert client.delete("/platform/session", headers=auth).status_code == 200
-        assert any(path.endswith("/logout/ALL") for path in upstream.paths)
+        # A write needs the SEMOSS cookie too, and adopts it without a prior read.
+        browser_login(client, "alice")
+        assert (
+            client.put("/platform/controls", json={}, headers={"Origin": ORIGIN}).status_code == 403
+        )
+
+
+def test_a_login_semoss_ended_stops_working_on_the_very_next_request(tmp_path: Path) -> None:
+    upstream = FakeSemoss()
+    app = app_at(tmp_path / "ledger.db", upstream)
+    with TestClient(app, base_url=ORIGIN) as client:
+        browser_login(client, "alice")
+        assert client.get("/platform/session").status_code == 200
+        # SEMOSS stops accepting the cookie (its own sign-out or timeout) while the add-on
+        # still holds the session it made from it.
+        upstream.unavailable = True
+        assert client.get("/platform/session").status_code in (401, 403)
+        upstream.unavailable = False
+        assert client.get("/platform/session").status_code == 200
+
+
+def test_where_to_sign_in_is_semoss_never_the_add_on(tmp_path: Path) -> None:
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "ledger.db",
+        settings=PlatformSettings(
+            base_url="https://semoss.example/Monolith", login_url="https://semoss.example/"
+        ),
+        transport=httpx.MockTransport(FakeSemoss()),
+        now=lambda: NOW,
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/platform/signin").json() == {"login_url": "https://semoss.example/"}
+    with TestClient(app_at(tmp_path / "plain.db", FakeSemoss()), base_url=ORIGIN) as client:
+        assert client.get("/platform/signin").json() == {"login_url": None}
 
 
 def test_refused_semoss_cookie_is_not_retried_for_a_while(tmp_path: Path) -> None:
@@ -1230,19 +1263,8 @@ def test_refused_semoss_cookie_is_not_retried_for_a_while(tmp_path: Path) -> Non
         assert client.get("/platform/session").status_code == 200
 
 
-def test_adoption_can_be_turned_off_and_ignores_unusable_cookies(tmp_path: Path) -> None:
+def test_an_unusable_cookie_is_refused_without_asking_semoss(tmp_path: Path) -> None:
     upstream = FakeSemoss()
-    off = create_platform_app(
-        enabled=True,
-        database_path=tmp_path / "off.db",
-        settings=PlatformSettings(
-            base_url="https://semoss.example/Monolith", use_semoss_session=False
-        ),
-        transport=httpx.MockTransport(upstream),
-    )
-    with TestClient(off, base_url=ORIGIN) as client:
-        browser_login(client, "alice")
-        assert client.get("/platform/session").status_code == 401
     with TestClient(app_at(tmp_path / "on.db", upstream), base_url=ORIGIN) as client:
         browser_login(client, "a" * 5000)
         assert client.get("/platform/session").status_code == 401

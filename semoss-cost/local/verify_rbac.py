@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
-from pydantic import SecretStr
+from semoss_login import SemossLogin
 
 from semoss_cost.platform_client import PlatformClient, PlatformSettings
 
@@ -29,8 +29,14 @@ def main() -> None:
         )
     )
     clients: dict[str, httpx.Client] = {}
+    logins: dict[str, SemossLogin] = {}
     try:
-        native.login(accounts["admin"]["username"], SecretStr(accounts["admin"]["password"]))
+        logins["admin"] = SemossLogin(
+            accounts["admin"]["username"],
+            accounts["admin"]["password"],
+            ca_file=RUNTIME / "readiness-ca.pem",
+        )
+        native.adopt(logins["admin"].cookie)
         if not fixture_path.exists():
             if not args.create_fixture:
                 raise RuntimeError(
@@ -58,12 +64,14 @@ def main() -> None:
         for role, credentials in accounts.items():
             client = httpx.Client(base_url=BASE, trust_env=False, timeout=60)
             clients[role] = client
-            response = client.post(
-                "/platform/login", json={key: credentials[key] for key in ("username", "password")}
-            )
-            response.raise_for_status()
-            identities[role] = response.json()["identity"]
-            client.headers.update({"X-Cost-CSRF": response.json()["csrf"], "Origin": BASE})
+            if role not in logins:
+                logins[role] = SemossLogin(
+                    credentials["username"],
+                    credentials["password"],
+                    ca_file=RUNTIME / "readiness-ca.pem",
+                )
+            client.headers.update(logins[role].give_to(client))
+            identities[role] = client.get("/platform/session").json()["identity"]
         admin, reader = clients["admin"], clients["reader"]
         assert admin.get("/admin").status_code == 200
         assert reader.get("/admin").status_code == 403
@@ -118,9 +126,8 @@ def main() -> None:
         print(
             "Left the dedicated test project with a READ_ONLY reader grant; no app usage fabricated"
         )
-        for client in clients.values():
-            client.delete("/platform/session").raise_for_status()
-        native.logout()
+        for login in logins.values():
+            login.sign_out()
     finally:
         native.close()
         for client in clients.values():
