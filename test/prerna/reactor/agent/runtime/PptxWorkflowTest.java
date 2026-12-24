@@ -65,6 +65,7 @@ import prerna.collaboration.CollaborationUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
+import prerna.om.Insight;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.config.AgentConfig;
 
@@ -565,6 +566,8 @@ class PptxWorkflowTest {
 		});
 		var ctx = mock(AgentRunContext.class);
 		when(ctx.getRoom()).thenReturn(room);
+		// a run always belongs to an insight, whose user decides which skills are offered
+		when(ctx.getInsight()).thenReturn(mock(Insight.class));
 		when(ctx.getParamMap()).thenReturn(Map.of());
 		when(ctx.isResumeMode()).thenReturn(true);
 		when(ctx.getMaxTurns()).thenReturn(40);
