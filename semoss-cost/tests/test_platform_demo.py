@@ -188,6 +188,26 @@ def test_prime_loads_every_source_and_the_demo_page_serves(tmp_path: Path) -> No
         assert Decimal(usage["totals"]["estimated_usd"]) > 0
 
 
+def test_the_demo_has_owners_who_each_see_only_their_own_application(tmp_path: Path) -> None:
+    app = create_demo_platform_app(tmp_path / "demo.db", now=lambda: datetime.now(UTC), port=PORT)
+    prime(app, PORT, 3)
+    today = datetime.now(UTC).date()
+    query = f"start={(today - timedelta(days=3)).isoformat()}&end={today.isoformat()}"
+    seen = {}
+    with TestClient(app, base_url=ORIGIN) as client:
+        for name in ("alice", "bob", "carol"):
+            signed_in(client, name)
+            reply = client.get(f"/platform/owned/summary?{query}")
+            assert reply.status_code == 200, reply.text
+            seen[name] = [item["label"] for item in reply.json()["applications"]]
+    # an administrator owns nothing unless they are granted Owner; reading all is a separate view
+    assert seen == {
+        "alice": [],
+        "bob": ["Support assistant"],
+        "carol": ["Research workbench"],
+    }
+
+
 def test_priming_a_database_that_already_has_rates_keeps_them(tmp_path: Path) -> None:
     app = create_demo_platform_app(tmp_path / "demo.db", now=lambda: datetime.now(UTC), port=PORT)
     prime(app, PORT, 2)

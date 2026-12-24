@@ -1,6 +1,6 @@
 import json
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Generator
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TypeVar
@@ -774,7 +774,7 @@ class OperationsLedger(Ledger):
 
     def iter_cost_events(
         self, source_id: str, window: SyncWindow, scope: Scope | None = None
-    ) -> Iterator[CostedEvent]:
+    ) -> Generator[CostedEvent, None, None]:
         """Yield matching events one at a time so a large window is never held whole."""
         query = (
             "SELECT payload FROM cost_events WHERE source_id=? AND usage_date>=? AND usage_date<?"
