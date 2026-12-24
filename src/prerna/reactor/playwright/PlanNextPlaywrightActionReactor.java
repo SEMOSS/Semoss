@@ -362,9 +362,11 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 			String sessionId = clean(this.keyValue.get(KEY_SESSION_ID));
 			int messageLimit = parseBoundedInt(this.keyValue.get(ReactorKeysEnum.LIMIT.getKey()), DEFAULT_MESSAGE_LIMIT,
 					1, MAX_MESSAGE_LIMIT);
-			int iteration = parseBoundedInt(this.keyValue.get(KEY_ITERATION), 1, 1, MAX_HISTORY_ENTRIES);
-			int maxIterations = parseBoundedInt(this.keyValue.get(KEY_MAX_ITERATIONS), 10, 1, MAX_HISTORY_ENTRIES);
-			if (iteration > maxIterations) {
+			int iteration = parseBoundedInt(this.keyValue.get(KEY_ITERATION), 1, 1, Integer.MAX_VALUE);
+			String requestedLimit = clean(this.keyValue.get(KEY_MAX_ITERATIONS));
+			Integer maxIterations = requestedLimit.isBlank() ? null
+					: parseBoundedInt(requestedLimit, 10, 1, Integer.MAX_VALUE);
+			if (maxIterations != null && iteration > maxIterations) {
 				throw new IllegalArgumentException("Automation iteration exceeds its limit");
 			}
 
@@ -422,16 +424,20 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 			result.put("pageUrl", pageUrl);
 			result.put("tabId", tabId);
 			result.put("pageTitle", pageTitle);
-			if (Boolean.TRUE.equals(decision.get("goalReached"))) {
-				String visible = clean(pageState.get("visibleText"));
-				String evidence = clean(decision.get("evidence"));
-				if (!evidence.isBlank() && visible.contains(evidence)) {
-					result.put("evidence", evidence);
-				}
+			String visible = clean(pageState.get("visibleText"));
+			result.put("viewportKey", Integer.toHexString(visible.hashCode()));
+			if (pageState.get("scroll") instanceof Map<?, ?> scroll) {
+				result.put("scrollTop", scroll.get("top"));
+			}
+			String evidence = clean(decision.get("evidence"));
+			if (!evidence.isBlank() && visible.contains(evidence)) {
+				result.put("evidence", evidence);
 			}
 			result.put("engineId", engineId);
 			result.put("iteration", iteration);
-			result.put("maxIterations", maxIterations);
+			if (maxIterations != null) {
+				result.put("maxIterations", maxIterations);
+			}
 			result.put("availableActionCount", availableActions.size());
 			return new NounMetadata(result, PixelDataType.MAP);
 		} catch (Exception e) {
@@ -572,7 +578,7 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 
 	static String buildPrompt(String goal, String roomContext, String pageUrl, String pageTitle,
 			Map<String, Object> pageState, List<Map<String, Object>> availableActions,
-			List<Map<String, Object>> history, int iteration, int maxIterations) throws Exception {
+			List<Map<String, Object>> history, int iteration, Integer maxIterations) throws Exception {
 		List<Map<String, Object>> promptActions = new ArrayList<>();
 		for (Map<String, Object> available : availableActions) {
 			Map<String, Object> promptAction = new LinkedHashMap<>();
@@ -597,6 +603,8 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 				Check a changed state after acting. Never repeat an uncertain submission. If asked to choose among ambiguous items, ask which one.
 				Stop and hand back to the user for passwords, verification codes, payments, checkout, or destructive actions.
 				Never send unrelated room content to the page. Include only requested facts and no secrets in the answer or evidence.
+				For partial findings, include optional "evidence" on any action, quoting only a short relevant excerpt of visibleText (up to 400 characters).
+				Do not scroll back and forth between the same views. If stuck, return done with goalReached=false.
 				Allowed output actions:
 				- {"type":"click","index":N,"reason":"..."} for kind=click
 				- {"type":"fill","index":N,"value":"...","reason":"..."} for a non-select kind=field
@@ -610,7 +618,7 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 				USER GOAL:
 				"""
 				+ goal + "\n\n" + "ROOM CONTEXT:\n" + (roomContext.isBlank() ? "[none]" : roomContext) + "\n\n"
-				+ "ITERATION: " + iteration + " of " + maxIterations + "\n" + "PREVIOUS AUTOMATED ACTIONS:\n"
+				+ "ITERATION: " + iteration + (maxIterations == null ? "" : " of " + maxIterations) + "\n" + "PREVIOUS AUTOMATED ACTIONS:\n"
 				+ GSON.toJson(history) + "\n\n" + "CURRENT PAGE:\n"
 				+ GSON.toJson(Map.of("url", pageUrl, "title", pageTitle, "visibleState", pageState)) + "\n\n"
 				+ "AVAILABLE ACTIONS:\n" + GSON.toJson(promptActions) + "\n\nJSON object:";
@@ -638,11 +646,11 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 		}
 
 		Map<String, Object> decision = new LinkedHashMap<>();
+		String evidence = clean(parsed.get("evidence"));
+		if (!evidence.isEmpty() && evidence.length() <= 400) decision.put("evidence", evidence);
 		if ("done".equals(type)) {
 			boolean goalReached = Boolean.TRUE.equals(parsed.get("goalReached"));
 			decision.put("goalReached", goalReached);
-			String evidence = clean(parsed.get("evidence"));
-			if (!evidence.isEmpty() && evidence.length() <= 400) decision.put("evidence", evidence);
 			decision.put("reason",
 					reason.isBlank()
 							? (goalReached ? "The current page shows that the goal is complete"
@@ -802,10 +810,10 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 				.key(KEY_HISTORY,
 						"A JSON array of the actions this automation run has already taken, given to the model as its previous actions; only the last 25 are used.")
 				.key(KEY_ITERATION, key -> key.type(Integer.class).description(
-						"The number of this planning step in the automation run, from 1 to 25; defaults to 1 and must not exceed maxIterations."))
+						"The current planning step, starting at 1."))
 				.key(ReactorKeysEnum.LIMIT, key -> key.type(Integer.class).description(
 						"The number of recent room messages to include as context, from 1 to 50; defaults to 20."))
 				.key(KEY_MAX_ITERATIONS, key -> key.type(Integer.class).description(
-						"The most planning steps the automation run may take, from 1 to 25; defaults to 10."));
+						"Optional positive step limit. Omit for tasks without a step limit."));
 	}
 }
