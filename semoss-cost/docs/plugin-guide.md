@@ -331,6 +331,15 @@ with `Path=/` or mount the proxy under `/Monolith/cost/`), and the proxy must pa
 The Cost tab shows a plain message for a 401 (no cookie arrived) and a 403 (not an
 administrator).
 
+This path-prefix proxy serves the summary read only. The add-on's own pages ask for
+root-relative files (`/platform.css`, `/platform.js`, `/demo.css`), which are not found behind
+a `/cost/` prefix, so opening the add-on's page itself at `/cost/` shows a sign-in form with
+no styling or script. The full workspace and the framed page need their own origin or a
+location at the root of a host name. A live check through a real SEMOSS and a same-origin proxy
+found the read working as designed: 401 with no SEMOSS cookie, 200 for an administrator, 403
+after switching to another account, 401 after signing out of SEMOSS, and 401 for a write that
+carries only the SEMOSS cookie. That SEMOSS set its cookie with `Path=/`.
+
 ### AWS usage estimates (no Cost Explorer or billing access)
 
 Some AWS accounts cannot use Cost Explorer or billing APIs, for example accounts in
