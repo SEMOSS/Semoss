@@ -407,19 +407,12 @@ def create_platform_app(
             return {"status": "ok", "cost_enabled": False}
 
         return disabled
-    config = settings or PlatformSettings(
-        base_url=os.environ["SEMOSS_COST_PLATFORM_URL"],
-        public_url=os.environ.get("SEMOSS_COST_PUBLIC_URL", "http://127.0.0.1:8767"),
-        ca_file=(
-            Path(os.environ["SEMOSS_COST_PLATFORM_CA"])
-            if os.environ.get("SEMOSS_COST_PLATFORM_CA")
-            else None
-        ),
-        timezone=os.environ.get("SEMOSS_COST_PLATFORM_TIMEZONE", "UTC"),
-        session_cookie_name=os.environ.get("SEMOSS_COST_PLATFORM_COOKIE_NAME", "monolith"),
-        use_semoss_session=os.environ.get("SEMOSS_COST_USE_SEMOSS_SESSION", "true").lower()
-        not in ("0", "false", "no", "off"),
-    )
+    if settings is None:
+        # Settings come from the environment: say every problem at once, in plain words.
+        from semoss_cost.preflight import require_valid_environment
+
+        require_valid_environment()
+    config = settings or PlatformSettings.from_env()
     lookback = autosync_days_from_env() if autosync_days is None else autosync_days
     if not 0 <= lookback <= MAX_LOOKBACK_DAYS:
         raise ValueError(f"autosync_days must be 0-{MAX_LOOKBACK_DAYS}")

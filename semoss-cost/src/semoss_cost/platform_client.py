@@ -1,4 +1,6 @@
+import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlencode, urlsplit
@@ -64,6 +66,27 @@ class PlatformSettings(Model):
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError("A valid IANA source timezone is required") from exc
         return self
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Self:
+        """The SEMOSS connection from SEMOSS_COST_PLATFORM_* and SEMOSS_COST_PUBLIC_URL."""
+        values = os.environ if env is None else env
+        base = values.get("SEMOSS_COST_PLATFORM_URL", "").strip()
+        if not base:
+            raise ValueError(
+                "Set SEMOSS_COST_PLATFORM_URL to the address SEMOSS answers on, "
+                "for example https://semoss.example.com/Monolith"
+            )
+        ca = values.get("SEMOSS_COST_PLATFORM_CA", "").strip()
+        return cls(
+            base_url=base,
+            public_url=values.get("SEMOSS_COST_PUBLIC_URL", "http://127.0.0.1:8767"),
+            ca_file=Path(ca) if ca else None,
+            timezone=values.get("SEMOSS_COST_PLATFORM_TIMEZONE", "UTC"),
+            session_cookie_name=values.get("SEMOSS_COST_PLATFORM_COOKIE_NAME", "monolith"),
+            use_semoss_session=values.get("SEMOSS_COST_USE_SEMOSS_SESSION", "true").lower()
+            not in ("0", "false", "no", "off"),
+        )
 
     @property
     def pixel_url(self) -> str:

@@ -250,9 +250,14 @@ export SEMOSS_COST_PLATFORM_CA="$PWD/data/instance/readiness-ca.pem"
 export SEMOSS_COST_PLATFORM_TIMEZONE=UTC
 export SEMOSS_COST_PUBLIC_URL=http://127.0.0.1:8767
 export SEMOSS_COST_DB="$PWD/data/instance/platform.db"
-uv run --frozen uvicorn semoss_cost.platform:create_platform_app \
-  --factory --host 127.0.0.1 --port 8767
+uv run --frozen python -m semoss_cost check   # every settings problem at once, no network
+uv run --frozen python -m semoss_cost serve --host 127.0.0.1 --port 8767
 ```
+
+`serve` runs the same check first and exits with a plain list instead of a traceback.
+`check --online` also makes two read-only calls (SEMOSS, and the AWS partition).
+See the [plugin guide](docs/plugin-guide.md#start-the-service). Running `uvicorn
+semoss_cost.platform:create_platform_app --factory` directly still works.
 
 Do not start a second process if the control center is already running.
 The protected, ignored [runtime directory](data/instance/) contains
