@@ -12,6 +12,30 @@ class Application(Model):
     id: SourceID
     name: SourceID
     global_access: Annotated[bool, Field(strict=True)]
+    # The caller's own effective role, as SEMOSS reports it for a non-administrator's list (a
+    # direct grant or a group grant, whichever is higher). None when SEMOSS did not say.
+    role: ApplicationRole | None = None
+
+
+ROLES: dict[str, ApplicationRole] = {
+    "1": "OWNER",
+    "2": "EDIT",
+    "3": "READ_ONLY",
+    "OWNER": "OWNER",
+    "EDIT": "EDIT",
+    "READ_ONLY": "READ_ONLY",
+}
+
+
+def application_role(value: object) -> ApplicationRole | None:
+    """SEMOSS's permission level (1 owner, 2 edit, 3 read only) or name, or None if unclear.
+
+    Anything unexpected reads as no role, never as owner."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | str):
+        return ROLES.get(str(value).strip().upper())
+    return None
 
 
 class DirectoryUser(Model):

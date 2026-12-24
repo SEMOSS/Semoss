@@ -86,6 +86,19 @@ class FakeSemoss:
             ids = request.url.params.get_list("projectId")
             if ids:
                 projects = [project for project in projects if project["project_id"] in ids]
+            if "/auth/admin/" not in request.url.path:
+                # a non-administrator's list says what the caller's own role is (1 owner,
+                # 2 edit, 3 read only); a global project with no grant carries none
+                levels = {"OWNER": 1, "EDIT": 2, "READ_ONLY": 3}
+                projects = [
+                    {
+                        **project,
+                        "permission": levels.get(
+                            self.grants.get((str(project["project_id"]), user, "NATIVE"), "")
+                        ),
+                    }
+                    for project in projects
+                ]
             start = int(request.url.params.get("offset", "0"))
             limit = int(request.url.params.get("limit", "25"))
             return httpx.Response(200, json=projects[start : start + limit])

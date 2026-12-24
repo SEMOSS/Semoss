@@ -14,6 +14,7 @@ from semoss_cost.platform_access import (
     ApplicationGrant,
     DirectoryUser,
     MemberPage,
+    application_role,
     directory_identity,
     metadata_rows,
 )
@@ -262,6 +263,7 @@ class PlatformClient:
                         "id": row.get("project_id"),
                         "name": row.get("project_display_name") or row.get("project_name"),
                         "global_access": row.get("project_global"),
+                        "role": None if admin else application_role(row.get("permission")),
                     }
                 )
                 for row in metadata_rows(payload, limit)
@@ -277,21 +279,29 @@ class PlatformClient:
                 "invalid_access_metadata", "SEMOSS returned incompatible application metadata."
             ) from exc
 
-    def allowed_applications(self) -> set[str]:
-        allowed: set[str] = set()
+    def my_applications(self) -> list[Application]:
+        """Every application this login can open, each with the login's own role."""
+        found: dict[str, Application] = {}
         for offset in range(0, 10_000, 250):
             page = self.applications(admin=False, limit=250, offset=offset, search="")
-            ids = {app.id for app in page}
-            if allowed & ids:
+            if found.keys() & {app.id for app in page}:
                 raise ConnectorError(
                     "unstable_permissions", "SEMOSS application access changed; retry the read."
                 )
-            allowed.update(ids)
+            found.update({app.id: app for app in page})
             if len(page) < 250:
-                return allowed
+                return list(found.values())
         raise ConnectorError(
             "permission_limit", "SEMOSS application lookup exceeds the 10000-application limit."
         )
+
+    def allowed_applications(self) -> set[str]:
+        return {app.id for app in self.my_applications()}
+
+    def owned_applications(self) -> dict[str, str]:
+        """Application ID to name, for the applications this login owns (SEMOSS's Owner role,
+        called Author in its interface). Edit and read-only roles are not owners."""
+        return {app.id: app.name for app in self.my_applications() if app.role == "OWNER"}
 
     def users(self, *, search: str, limit: int, offset: int) -> list[DirectoryUser]:
         params = urlencode({"filterWord": search, "limit": limit, "offset": offset})

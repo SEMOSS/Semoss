@@ -340,6 +340,34 @@ found the read working as designed: 401 with no SEMOSS cookie, 200 for an admini
 after switching to another account, 401 after signing out of SEMOSS, and 401 for a write that
 carries only the SEMOSS cookie. That SEMOSS set its cookie with `Path=/`.
 
+### An owner's summary of their own applications
+
+`GET /platform/owned/summary?start=YYYY-MM-DD&end=YYYY-MM-DD` answers a question the
+administrator-only reports cannot: what are the applications I own costing? Any signed-in
+person can call it, not only administrators, and it is a `GET`, so a page on the SEMOSS origin
+can use the SEMOSS login it already holds, as with the cloud summary above.
+
+An application is listed only when SEMOSS reports the caller's own role on it as Owner (its
+interface calls the role Author), whether the grant is direct or through a group. Edit and
+read-only roles are not owners, and a role SEMOSS does not state is never treated as owner.
+For each application the reply has its totals, one entry per day, totals per kind (model or
+database) and the most used resources, summed over everyone who used the application. It
+never lists a user or an individual operation, so being an owner does not reveal who did
+what; an administrator's shared reports remain the only way to see that. Recorded cost and
+usage estimate are separate fields and are never added together, and an amount nobody could
+price is `null`, which means unavailable, never zero. A day with no usage has
+`has_usage: false`. Before the first sync the reply says `synced: false` rather than showing
+zero. Cloud-account cost is not split by application and stays administrator-only.
+
+`limit` (1 to 200 applications, default 50) and `resources_per_application` (1 to 50, default
+10) bound the reply. An application that used more than 2,000 distinct resources in the window
+keeps exact totals but lists only the first 2,000 resources and says so in
+`resources_truncated`.
+
+The list route `GET /platform/applications` now also carries each application's `role` for the
+caller (`OWNER`, `EDIT`, `READ_ONLY`, or `null` when SEMOSS did not say, and always `null` in
+the administrator's all-applications list).
+
 ### AWS usage estimates (no Cost Explorer or billing access)
 
 Some AWS accounts cannot use Cost Explorer or billing APIs, for example accounts in
@@ -1567,7 +1595,9 @@ there is no separate cost-plugin grant database. Confirmation is required.
 New grants have no expiry; edits to existing expiring grants are refused rather
 than silently extending access.
 
-Application ownership does not grant access to other users' itemized costs.
+Application ownership does not grant access to other users' itemized costs. An owner
+can read their applications' summed totals (`/platform/owned/summary`), which list no
+user and no individual operation.
 Only SEMOSS administrators can request all-user financial reports. Revoking a
 direct grant takes effect on subsequent reads, but does not remove independent
 group/public access. Own application-unassigned operations remain visible.

@@ -56,13 +56,15 @@ ENGINES = {
     "model-fast": ("Synthetic fast model", Decimal(3)),
     "model-large": ("Synthetic large model", Decimal(15)),
 }
-# who may open which application (an administrator may open all of them)
+# who may open which application (an administrator may open all of them); bob owns the
+# support assistant and carol owns the research workbench, so each sees an owner's summary
 GRANTS = {
-    ("app-support", "bob"): "EDIT",
+    ("app-support", "bob"): "OWNER",
     ("app-research", "bob"): "READ_ONLY",
-    ("app-research", "carol"): "EDIT",
+    ("app-research", "carol"): "OWNER",
     ("app-claims", "carol"): "READ_ONLY",
 }
+LEVELS = {"OWNER": 1, "EDIT": 2, "READ_ONLY": 3}
 
 
 def unit_noise(*parts: object) -> Decimal:
@@ -247,7 +249,13 @@ class DemoSemoss:
 
     def projects(self, request: httpx.Request, user: str, admin: bool) -> httpx.Response:
         listed = [
-            {"project_id": key, "project_name": name, "project_global": False}
+            {
+                "project_id": key,
+                "project_name": name,
+                "project_global": False,
+                # a non-administrator's list says what that person's own role is
+                **({} if admin else {"permission": LEVELS[self.grants[(key, user)]]}),
+            }
             for key, name in APPLICATIONS.items()
             if admin or (key, user) in self.grants
         ]

@@ -323,6 +323,8 @@ def autosync_days_from_env() -> int:
 MAX_HEAVY_READS = 64
 # Application x user combinations one by-application report keeps in memory (about 1 KB each).
 MAX_APPLICATION_USER_PAIRS = 100_000
+# Distinct resources one owned application keeps in memory while a summary is built.
+MAX_OWNED_RESOURCES = 2_000
 HEAVY_READ_WAIT_SECONDS = 10.0
 BACKGROUND_WAIT_SECONDS = 120.0
 
@@ -1285,6 +1287,134 @@ def create_platform_app(
                 *([hidden_note(hidden[0])] if hidden[0] else []),
             ],
             "hidden_by_access": hidden[0],
+        }
+
+    @app.get("/platform/owned/summary")
+    def owned_summary(
+        window: Annotated[SyncWindow, Query()],
+        access: Annotated[Access, Depends(authenticated)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        resources_per_application: Annotated[int, Query(ge=1, le=50)] = 10,
+    ) -> dict[str, object]:
+        """Usage of the applications the caller owns, for the owner to read and no one else.
+
+        A GET, so a page served from the SEMOSS origin can call it with the login it already
+        holds. An application counts only when SEMOSS says the caller's own role on it is
+        Owner. Each application shows totals, days, kinds and resources, summed over everyone
+        who used it; it never lists a user or an individual operation. Recorded cost and usage
+        estimate stay separate, and an amount nobody could price is unavailable, not zero."""
+        owned = access.session.client.owned_applications()
+        days = days_in(window)
+        synced = bool(ledger.sync_status(SOURCE))
+        per_application: dict[str, CostAccumulator] = {key: CostAccumulator() for key in owned}
+        per_day: dict[str, dict[date, CostAccumulator]] = {key: {} for key in owned}
+        per_kind: dict[str, dict[str, CostAccumulator]] = {key: {} for key in owned}
+        per_resource: dict[str, dict[tuple[str | None, str], CostAccumulator]] = {
+            key: {} for key in owned
+        }
+        capped: set[str] = set()
+        if synced and owned:
+            with heavy_read():
+                with closing(ledger.iter_cost_events(SOURCE, window)) as rows:
+                    for row in rows:
+                        event = row.event
+                        application = event.application_id
+                        if application is None or application not in owned:
+                            continue
+                        day = local_day(event.occurred_at, day_zone)
+                        per_application[application].add(row)
+                        per_day[application].setdefault(day, CostAccumulator()).add(row)
+                        per_kind[application].setdefault(event.kind, CostAccumulator()).add(row)
+                        slot = (event.resource_id, event.kind)
+                        kept = per_resource[application]
+                        if slot in kept or len(kept) < MAX_OWNED_RESOURCES:
+                            kept.setdefault(slot, CostAccumulator()).add(row)
+                        else:
+                            capped.add(application)
+
+        def figures(summary: CostSummary) -> dict[str, object]:
+            return {
+                "events": summary.events,
+                "recorded_usd": None
+                if summary.recorded_usd is None
+                else str(money(summary.recorded_usd)),
+                "estimated_usd": None
+                if summary.estimated_usd is None
+                else str(money(summary.estimated_usd)),
+                "unpriced_events": summary.unpriced_events,
+                "failures": summary.failures,
+            }
+
+        def spend(summary: CostSummary) -> Decimal:
+            return max(summary.recorded_usd or Decimal(0), summary.estimated_usd or Decimal(0))
+
+        empty = CostAccumulator()
+        results = {key: value.result() for key, value in per_application.items()}
+        ranked = sorted(owned, key=lambda key: (-spend(results[key]), owned[key], key))
+        shown = ranked[:limit]
+        engines = {
+            resource for key in shown for resource, _ in per_resource[key] if resource is not None
+        }
+        names = ledger.names(SOURCE, "engine", engines)
+        entries: list[dict[str, object]] = []
+        for key in shown:
+            resources = sorted(
+                per_resource[key].items(),
+                key=lambda item: (
+                    -spend(item[1].result()),
+                    item[0][0] or "",
+                    item[0][1],
+                ),
+            )
+            entries.append(
+                {
+                    "application_id": key,
+                    "label": owned[key],
+                    "totals": figures(results[key]),
+                    "days": [
+                        {
+                            "day": day.isoformat(),
+                            **figures(per_day[key].get(day, empty).result()),
+                            "has_usage": day in per_day[key],
+                        }
+                        for day in days
+                    ],
+                    "kinds": [
+                        {"kind": kind, **figures(accumulator.result())}
+                        for kind, accumulator in sorted(per_kind[key].items())
+                    ],
+                    "resources": [
+                        {
+                            "resource_id": resource,
+                            "label": names.get(resource, resource)
+                            if resource is not None
+                            else "[unassigned]",
+                            "kind": kind,
+                            **figures(accumulator.result()),
+                        }
+                        for (resource, kind), accumulator in resources[:resources_per_application]
+                    ],
+                    "total_resources": len(per_resource[key]),
+                    "resources_truncated": key in capped,
+                }
+            )
+        return {
+            "window": {"start": window.start.isoformat(), "end": window.end.isoformat()},
+            "timezone": config.timezone,
+            "synced": synced,
+            "total_applications": len(owned),
+            "applications": entries,
+            "notes": [
+                "Shows the applications where SEMOSS gives you the Owner role, directly or "
+                "through a group. Edit and read-only roles are not shown.",
+                "Each figure is summed over everyone who used the application; no user or "
+                "individual operation is listed.",
+                "Recorded cost and usage estimate are separate views and are never added "
+                "together. An amount nobody could price is unavailable, not zero.",
+                "Cloud-account cost is not split by application and is shown to administrators "
+                "only.",
+                "No SQL text, prompt or response content is collected.",
+            ],
         }
 
     @app.get("/platform/trace/{kind}/{event_id}")
