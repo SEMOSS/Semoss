@@ -50,6 +50,17 @@ class EmailUtilityUnitTests {
 	}
 
 	@Test
+	void anEmailSaysWhenAccessEndsInUtc() {
+		assertEquals("March 31, 2027 at 3:59 AM UTC", EmailUtility.describeAccessEnd("2027-03-31T03:59:59Z"));
+		assertEquals("January 1, 2099 at 12:00 AM UTC", EmailUtility.describeAccessEnd("2099-01-01T00:00Z"));
+	}
+
+	@Test
+	void anEmailSaysThatAccessWithNoEndDateNeverEnds() {
+		assertEquals("Never", EmailUtility.describeAccessEnd(null));
+	}
+
+	@Test
 	void metadataDefensivelyCopiesArrays() {
 		String original = METADATA.toRecipients()[0];
 		TO[0] = "changed@example.com";

@@ -126,6 +126,8 @@ public enum AuditEventType {
 	GROUP_DELETE(GROUP_ADMIN, HIGH),
 	/** A member was added to a custom team */
 	GROUP_MEMBER_ADD(GROUP_ADMIN, MEDIUM),
+	/** The end date of a member of a custom team was changed or removed */
+	GROUP_MEMBER_UPDATE(GROUP_ADMIN, MEDIUM),
 	/** A member was removed from a custom team */
 	GROUP_MEMBER_REMOVE(GROUP_ADMIN, MEDIUM),
 	/** A manager was added to a custom team */

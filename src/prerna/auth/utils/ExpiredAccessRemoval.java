@@ -458,7 +458,7 @@ public final class ExpiredAccessRemoval {
 				details.put("endDate", endDate.toLocalDateTime().toString());
 			}
 			if (level != null) {
-				event.oldValue(Map.of("permission", AccessPermissionEnum.getPermissionValueById(level)));
+				event.oldValue(Map.of("permission", AccessPermissionEnum.getLevelNameByIdOrReadOnly(level)));
 			}
 			UserAuditTrailUtils.recordEvent(event.details(details));
 		} catch (RuntimeException e) {

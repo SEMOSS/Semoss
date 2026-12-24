@@ -225,7 +225,7 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 		}
 
 		if (bestGroupDatabasePermission != null) {
-			return AccessPermissionEnum.isEditor(bestGroupDatabasePermission);
+			return AccessPermissionEnum.canEdit(bestGroupDatabasePermission);
 		}
 
 		return false;
@@ -459,16 +459,19 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a team's access to an engine, as a permission batch, keeping its team
-	 * limit on a model and the date it was first given access. Only the engine's
-	 * owners can.
+	 * Changes a team's level, end date or both on an engine, as a permission batch,
+	 * keeping what is not given, its team limit on a model and the date it was
+	 * first given access. Only the engine's owners can.
 	 *
 	 * @param user          the user changing the access
 	 * @param groupId       the team
 	 * @param groupType     the team's type
 	 * @param engineId      the engine
-	 * @param newPermission the level, by name; anything else is Read-Only
-	 * @param endDate       when the access ends, or null
+	 * @param newPermission the level, by name, or null or blank to keep the one the
+	 *                      team has; anything else is Read-Only
+	 * @param endDate       when the access ends, an ISO date and time with a zone;
+	 *                      blank removes the end date the team has, and null keeps
+	 *                      it
 	 * @throws IllegalAccessException when the user is not one of the engine's
 	 *                                owners
 	 */
@@ -477,7 +480,8 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.engine(engineId),
 				List.of(PermissionChange.change(PermissionSubject.ofTeam(groupId, groupType),
 						new PermissionGrant(newPermission, endDate))),
-				PermissionBatchOptions.userMode().keepingTeamType().keepingModelLimits(),
+				PermissionBatchOptions.userMode().keepingTeamType().keepingLevels().keepingModelLimits()
+						.keepingEndDates(),
 				new PermissionErrorRules(endDate).illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, OWNERS_ONLY)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 								"Attempting to modify database permission for a group who does not currently have access to the database"));
@@ -617,7 +621,8 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__ID"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__TYPE"));
 		{
-			// leave out the groups that already have access
+			// leave out the groups that already have access; a grant that has ended is
+			// none, so its team can be given access again
 			SelectQueryStruct attachedQs = new SelectQueryStruct();
 			// A team is its id and type together, so on both sides the two columns
 			// are joined into one value to compare
@@ -625,6 +630,7 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 					"GROUPENGINEPERMISSION__TYPE", "GROUPKEY"));
 			attachedQs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__ENGINEID", "==", engineId));
+			attachedQs.addExplicitFilter(getUnexpiredFilter("GROUPENGINEPERMISSION__ENDDATE"));
 			qs.addExplicitFilter(SimpleQueryFilter.makeQuerySelectorToSubQuery(
 					QueryFunctionSelector.makeConcat2ColumnsFunction("SMSS_GROUP__ID", "SMSS_GROUP__TYPE", "GROUPKEY"),
 					"!=", attachedQs));

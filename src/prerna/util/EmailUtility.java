@@ -29,8 +29,11 @@ package prerna.util;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Callable;
@@ -85,6 +88,7 @@ public class EmailUtility {
 	private static final String INSIGHT_NAME_REPLACEMENT = "$insightName$";
 	private static final String ENGINE_TYPE_REPLACEMENT = "$engineType$";
 	private static final String PERMISSION_REPLACEMENT = "$permission$";
+	private static final String ACCESS_ENDS_REPLACEMENT = "$accessEnds$";
 	private static final String USER_NAME_REPLACEMENT = "$userName$";
 	private static final String USER_EMAIL_REPLACEMENT = "$userEmail$";
 	private static final String REQUEST_REASON_REPLACEMENT = "$requestReason$";
@@ -93,6 +97,15 @@ public class EmailUtility {
 	private static final String PROJECT_BLOCK_REPLACEMENT = "$projectBlock$";
 
 	private static final String DEFAULT_REQUEST_REASON = "I'd like access, please.";
+
+	/** What an email says of access with no end date */
+	private static final String NEVER_ENDS = "Never";
+	/**
+	 * How an email writes when access ends: in UTC, and saying so, since the
+	 * readers' time zones are not known
+	 */
+	private static final DateTimeFormatter ACCESS_ENDS_FORMAT = DateTimeFormatter
+			.ofPattern("MMMM d, yyyy 'at' h:mm a 'UTC'", Locale.ENGLISH);
 
 	public enum RESOURCE_TYPE {
 		PROJECT, ENGINE
@@ -402,7 +415,7 @@ public class EmailUtility {
 
 		String permission = requestedPermission;
 		if (permission != null && permission.length() == 1) {
-			permission = AccessPermissionEnum.getPermissionValueById(permission);
+			permission = AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission);
 		}
 		if (requestComment == null || requestComment.isEmpty()) {
 			requestComment = DEFAULT_REQUEST_REASON;
@@ -467,7 +480,7 @@ public class EmailUtility {
 
 		String permission = requestedPermission;
 		if (permission != null && permission.length() == 1) {
-			permission = AccessPermissionEnum.getPermissionValueById(permission);
+			permission = AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission);
 		}
 		if (requestComment == null || requestComment.isEmpty()) {
 			requestComment = DEFAULT_REQUEST_REASON;
@@ -503,10 +516,13 @@ public class EmailUtility {
 	 *                               known
 	 * @param engineId
 	 * @param affectedUserPermission
+	 * @param affectedUserEndDate    when that person's access ends, in UTC as an
+	 *                               ISO date and time, or null for never
 	 * @param accessRequestType
 	 */
 	public static void sendAccessRequestApprovalEmailNotification(User currentUser, String affectedUserId,
-			String affectedUserType, String engineId, String affectedUserPermission, RESOURCE_TYPE accessRequestType) {
+			String affectedUserType, String engineId, String affectedUserPermission, String affectedUserEndDate,
+			RESOURCE_TYPE accessRequestType) {
 		SMTPFunctionEngine mailEngine = SocialPropertiesUtil.getInstance().getSmtpEngine();
 		if (mailEngine == null) {
 			return;
@@ -543,6 +559,7 @@ public class EmailUtility {
 
 		Map<String, String> emailReplacements = SocialPropertiesUtil.getInstance().getEmailStaticProps();
 		emailReplacements.put(PERMISSION_REPLACEMENT, affectedUserPermission);
+		emailReplacements.put(ACCESS_ENDS_REPLACEMENT, describeAccessEnd(affectedUserEndDate));
 		emailReplacements.put(USER_NAME_REPLACEMENT, userName);
 		emailReplacements.put(USER_EMAIL_REPLACEMENT, userEmail);
 		emailReplacements.put(ACTION_CREATEDBY_USERNAME_REPLACEMENT, createdBy);
@@ -573,6 +590,18 @@ public class EmailUtility {
 		String message = EmailUtility.fillEmailComponents(template, emailReplacements);
 		mailEngine.sendEmail(recipients.toArray(new String[0]), null, null,
 				SocialPropertiesUtil.getInstance().getSmtpSender(), subject, message, true, null);
+	}
+
+	/**
+	 * Writes when someone's access ends, as an email shows it.
+	 *
+	 * @param endDate the end date in UTC, as an ISO date and time, or null for
+	 *                never
+	 * @return the date and time, such as {@code March 31, 2027 at 3:59 AM UTC}, or
+	 *         {@code Never}
+	 */
+	static String describeAccessEnd(String endDate) {
+		return ValueUtils.isBlank(endDate) ? NEVER_ENDS : OffsetDateTime.parse(endDate).format(ACCESS_ENDS_FORMAT);
 	}
 
 	/**

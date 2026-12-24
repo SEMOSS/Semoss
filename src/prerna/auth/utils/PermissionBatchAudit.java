@@ -131,16 +131,22 @@ final class PermissionBatchAudit {
 		};
 		Map<String, Object> details = new LinkedHashMap<>();
 		PermissionGrant grant = change.getTo();
-		if (grant != null && grant.getEndDate() != null) {
+		if (grant != null && !ValueUtils.isBlank(grant.getEndDate())) {
 			details.put("endDate", grant.getEndDate());
+		} else if (change.getAction() == PermissionChange.Action.CHANGE && !validation.keepsEndDate()) {
+			// a change that gives no end date, and does not keep the one there was,
+			// leaves access that never ends
+			details.put("neverEnds", true);
 		}
 		AuditEvent event;
 		if (isGroup(target.resource())) {
 			boolean managers = target.resource().getResourceType() == TargetResourceType.TEAM_MANAGERS;
-			boolean added = change.getAction() == PermissionChange.Action.ADD;
-			AuditEventType teamChange = managers
-					? (added ? AuditEventType.GROUP_MANAGER_ADD : AuditEventType.GROUP_MANAGER_REMOVE)
-					: (added ? AuditEventType.GROUP_MEMBER_ADD : AuditEventType.GROUP_MEMBER_REMOVE);
+			AuditEventType teamChange = switch (change.getAction()) {
+			case ADD -> managers ? AuditEventType.GROUP_MANAGER_ADD : AuditEventType.GROUP_MEMBER_ADD;
+			// managers have nothing to change, so only a member's end date is
+			case CHANGE -> AuditEventType.GROUP_MEMBER_UPDATE;
+			case REMOVE -> managers ? AuditEventType.GROUP_MANAGER_REMOVE : AuditEventType.GROUP_MEMBER_REMOVE;
+			};
 			event = event(user, options, teamChange, target).subject(validation.getSubjectId(),
 					validation.getSubjectType(), null);
 			details.put("groupType", SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE);
@@ -172,11 +178,11 @@ final class PermissionBatchAudit {
 			}
 			if (validation.getCurrentLevelId() != null) {
 				event.oldValue(Map.of("permission",
-						AccessPermissionEnum.getPermissionValueById(validation.getCurrentLevelId())));
+						AccessPermissionEnum.getLevelNameByIdOrReadOnly(validation.getCurrentLevelId())));
 			}
 			if (change.getAction() != PermissionChange.Action.REMOVE && validation.getLevelId() != null) {
 				event.newValue(
-						Map.of("permission", AccessPermissionEnum.getPermissionValueById(validation.getLevelId())));
+						Map.of("permission", AccessPermissionEnum.getLevelNameByIdOrReadOnly(validation.getLevelId())));
 			}
 		}
 		UserAuditTrailUtils.recordEvent(event.details(details));

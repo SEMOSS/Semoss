@@ -27,10 +27,20 @@
  *******************************************************************************/
 package prerna.date;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.sql.Timestamp;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -42,7 +52,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import org.junit.jupiter.api.Test;
 
+import prerna.util.Utility;
+
 public class SemossDateUnitTests {
+    private static final String TIMESTAMP_PATTERN = "yyyy-MM-dd HH:mm:ss";
+    private static final ZoneId NEW_YORK = ZoneId.of("America/New_York");
+
     SemossDate reactor;
     ZoneId zoneId = ZoneId.systemDefault();
 
@@ -209,6 +224,16 @@ public class SemossDateUnitTests {
     }
 
     @Test
+    void getQueryDateTime_isTheStartOfTheDayWhenThePatternHasNoTime() {
+        ZonedDateTime moment = ZonedDateTime.of(2026, 3, 4, 5, 6, 7, 0, ZoneId.of("Asia/Tokyo"));
+
+        assertEquals(LocalDateTime.of(2026, 3, 4, 0, 0), new SemossDate(moment, "yyyy-MM-dd").getQueryDateTime());
+        assertEquals(LocalDateTime.of(2026, 3, 4, 5, 6, 7),
+                new SemossDate(moment, "dd/MM/yyyy HH:mm:ss").getQueryDateTime());
+        assertNull(new SemossDate("not a date", "yyyy-MM-dd", ZoneId.of("UTC")).getQueryDateTime());
+    }
+
+    @Test
     void toStringTest() {
         ZonedDateTime time = ZonedDateTime.now();
         reactor = new SemossDate(time);
@@ -254,6 +279,55 @@ public class SemossDateUnitTests {
     }
 
     @Test
+    void genDateObj_andGenTimeStampDateObj_eachReadTheirOwnText() {
+        assertNull(SemossDate.genDateObj("2024-03-15 10:30:00", NEW_YORK));
+        assertNull(SemossDate.genTimeStampDateObj("2024-03-15", NEW_YORK));
+
+        assertEquals("2024-03-15 ::: yyyy-MM-dd", SemossDate.genDateObj(" 2024-03-15 ", NEW_YORK).testToString());
+        assertEquals("2024-03-15T10:30:00.123Z ::: yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+                SemossDate.genTimeStampDateObj("2024-03-15T10:30:00.123Z", NEW_YORK).testToString());
+    }
+
+    @Test
+    void genDateOrTimeStampObj_readsADateAloneAsTheStartOfItsDay() {
+        assertEquals(LocalDateTime.of(2024, 3, 15, 0, 0),
+                SemossDate.genDateOrTimeStampObj("3/15/2024", NEW_YORK).getLocalDateTime());
+        assertEquals(LocalDateTime.of(2024, 3, 15, 14, 30),
+                SemossDate.genDateOrTimeStampObj("3/15/2024 2:30 PM", NEW_YORK).getLocalDateTime());
+        assertNull(SemossDate.genDateOrTimeStampObj("abcd", NEW_YORK));
+        assertNull(SemossDate.genDateOrTimeStampObj(null, NEW_YORK));
+    }
+
+    @Test
+    void aDayItsMonthDoesNotHave_isNotADate() {
+        assertNull(SemossDate.genDateObj("02/31/2024", NEW_YORK));
+        assertNull(new SemossDate("02/31/2024", "MM/dd/yyyy", NEW_YORK).getZonedDateTime());
+        assertEquals(LocalDate.of(2024, 2, 29), new SemossDate("02/29/2024", "MM/dd/yyyy", NEW_YORK).getLocalDate());
+        assertNull(new SemossDate("02/29/2023", "MM/dd/yyyy", NEW_YORK).getZonedDateTime());
+    }
+
+    @Test
+    void getTimeForTimestamp_readsTheTimeInTheZoneGiven() {
+        long time = ZonedDateTime.of(2024, 3, 15, 10, 30, 0, 0, NEW_YORK).toInstant().toEpochMilli();
+        assertEquals(time, SemossDate.getTimeForTimestamp("2024-03-15 10:30:00", NEW_YORK));
+        assertEquals(time, SemossDate.getTimeForTimestamp("2024-03-15 10:30:00", TIMESTAMP_PATTERN, NEW_YORK));
+        assertEquals(time, SemossDate.getTimeForTimestamp("2024-03-15 10:30:00", "", NEW_YORK));
+
+        long day = ZonedDateTime.of(2024, 3, 15, 0, 0, 0, 0, NEW_YORK).toInstant().toEpochMilli();
+        assertEquals(day, SemossDate.getTimeForTimestamp("2024-03-15", NEW_YORK));
+        assertNull(SemossDate.getTimeForTimestamp("abcd", NEW_YORK));
+    }
+
+    @Test
+    void getFormattedTimestamp_keepsTheFractionOfASecond() {
+        assertEquals("2024-03-15 10:30:45.123",
+                SemossDate.genTimeStampDateObj("3/15/2024 10:30:45.123", NEW_YORK).getFormattedTimestamp());
+        assertEquals("2024-03-15 10:30:00",
+                SemossDate.genTimeStampDateObj("2024-03-15 10:30", NEW_YORK).getFormattedTimestamp());
+        assertNull(new SemossDate("abcd", "yyyy-MM-dd", NEW_YORK).getFormattedTimestamp());
+    }
+
+    @Test
     void compareTo() {
         ZonedDateTime time = ZonedDateTime.now();
         
@@ -294,5 +368,157 @@ public class SemossDateUnitTests {
         reactor = new SemossDate(time);
         assertNotNull(reactor.hashCode());
         assertInstanceOf(Integer.class, reactor.hashCode());
+    }
+
+    @Test
+    void datesThatAreNotValidHaveTheSameHashCode() {
+        SemossDate empty = new SemossDate("", null, NEW_YORK);
+        SemossDate unreadable = new SemossDate("nope", "yyyy-MM-dd", NEW_YORK);
+
+        assertEquals(empty, unreadable);
+        assertEquals(empty.hashCode(), unreadable.hashCode());
+    }
+
+    @Test
+    void testToString_showsTheDateMadeFromATimeAndAPatternThatCannotWriteIt() {
+        ZonedDateTime time = ZonedDateTime.of(2024, 3, 15, 10, 30, 0, 0, NEW_YORK);
+
+        assertEquals("2024-03-15 10:30:00 ::: yyyy-MM-dd HH:mm:ss", new SemossDate(time).testToString());
+        assertEquals("null ::: nope", new SemossDate(time, "nope").testToString());
+        assertEquals("nope ::: yyyy-MM-dd", new SemossDate("nope", "yyyy-MM-dd", NEW_YORK).testToString());
+    }
+
+    ///
+    /// a date never changes
+    ///
+
+    /**
+     * ValueUtils.isImmutable lets the copies of a query share a date, so nothing in
+     * a date may be able to change. A new field must be final and hold a type that
+     * never changes. formattedDate is the one exception: it keeps text that is the
+     * same every time it is worked out.
+     */
+    @Test
+    void theClassAndItsFieldsAreFinal() {
+        assertTrue(Modifier.isFinal(SemossDate.class.getModifiers()));
+
+        List<String> changeable = new ArrayList<>();
+        for (Field field : SemossDate.class.getDeclaredFields()) {
+            if (!Modifier.isStatic(field.getModifiers()) && !Modifier.isFinal(field.getModifiers())) {
+                changeable.add(field.getName());
+            }
+        }
+        assertEquals(List.of("formattedDate"), changeable);
+    }
+
+    @Test
+    void changingTheDateItWasMadeFromOrGaveOutDoesNotChangeIt() {
+        Instant instant = Instant.parse("2024-03-15T14:30:00Z");
+        Date date = Date.from(instant);
+        Timestamp timestamp = Timestamp.valueOf("2024-03-15 10:30:00");
+        SemossDate fromDate = new SemossDate(date, TIMESTAMP_PATTERN, NEW_YORK);
+        SemossDate fromTimestamp = new SemossDate(timestamp, NEW_YORK, TIMESTAMP_PATTERN);
+
+        date.setTime(0);
+        timestamp.setTime(0);
+        fromDate.getDate().setTime(0);
+
+        for (SemossDate made : List.of(fromDate, fromTimestamp)) {
+            assertEquals(instant, made.getZonedDateTime().toInstant());
+            assertEquals("2024-03-15 10:30:00", made.getFormattedDate());
+        }
+    }
+
+    ///
+    /// Java serialization
+    ///
+
+    @Test
+    void javaSerializationKeepsADateThatWasNeverFormatted() throws Exception {
+        // to the nanosecond, which the pattern leaves out
+        SemossDate made = new SemossDate(ZonedDateTime.of(2024, 3, 15, 10, 30, 0, 123456789, NEW_YORK));
+
+        SemossDate read = readBack(write(made));
+
+        assertEquals(made.getZonedDateTime(), read.getZonedDateTime());
+        assertEquals(TIMESTAMP_PATTERN, read.getPattern());
+        assertEquals(NEW_YORK, read.getZoneId());
+        assertEquals("2024-03-15 10:30:00", read.getFormattedDate());
+    }
+
+    @Test
+    void javaSerializationKeepsTheTextOfADateMadeFromTextAndADateThatIsNotValid() throws Exception {
+        SemossDate text = readBack(write(new SemossDate("3/5/24", "M/d/yy", NEW_YORK)));
+        assertEquals("3/5/24", text.getFormattedDate());
+        assertEquals(LocalDate.of(2024, 3, 5), text.getLocalDate());
+
+        SemossDate notValid = readBack(write(new SemossDate("nope", "yyyy-MM-dd", NEW_YORK)));
+        assertNull(notValid.getZonedDateTime());
+        assertEquals("nope ::: yyyy-MM-dd", notValid.testToString());
+    }
+
+    @Test
+    void aSavedDateThatHoldsOnlyItsTextIsReadFromTheText() throws Exception {
+        // a serialized date with a text, a pattern and a zone, and no date and time
+        byte[] saved = Base64.getDecoder().decode(
+                "rO0ABXNyABZwcmVybmEuZGF0ZS5TZW1vc3NEYXRlAAAAAAAAAAECAANMAAdwYXR0ZXJudAASTGphdmEvbGFuZy9T"
+                        + "dHJpbmc7TAAHc3RyRGF0ZXEAfgABTAAGem9uZUlkdAASTGphdmEvdGltZS9ab25lSWQ7eHB0ABN5eXl5LU1NLWRk"
+                        + "IEhIOm1tOnNzdAATMjAyNC0wMy0xNSAxMDozMDowMHNyAA1qYXZhLnRpbWUuU2VylV2EuhsiSLIMAAB4cHcTBwAQ"
+                        + "QW1lcmljYS9OZXdfWW9ya3g=");
+
+        SemossDate read = readBack(saved);
+
+        assertEquals(ZonedDateTime.of(2024, 3, 15, 10, 30, 0, 0, NEW_YORK), read.getZonedDateTime());
+        assertEquals("2024-03-15 10:30:00", read.getFormattedDate());
+        assertEquals(TIMESTAMP_PATTERN, read.getPattern());
+    }
+
+    ///
+    /// the constructors that take the application's zone
+    ///
+
+    /**
+     * Queries and the projects' own code call these, so they stay and give the same
+     * date as the ones that name the zone.
+     */
+    @Test
+    void theConstructorsWithoutAZoneUseTheApplicationsZone() {
+        ZoneId zone = ZoneId.of(Utility.getApplicationZoneId());
+        Instant instant = Instant.parse("2024-03-15T14:30:00Z");
+        Long time = instant.toEpochMilli();
+        Date date = Date.from(instant);
+        LocalDate day = LocalDate.of(2024, 3, 15);
+        LocalDateTime dayAndTime = LocalDateTime.of(2024, 3, 15, 10, 30);
+
+        assertSameDate(new SemossDate(instant, zone), new SemossDate(date));
+        assertSameDate(new SemossDate("2024-03-15", "yyyy-MM-dd", zone), new SemossDate("2024-03-15", "yyyy-MM-dd"));
+        assertSameDate(new SemossDate(date, "yyyy-MM-dd", zone), new SemossDate(date, "yyyy-MM-dd"));
+        assertSameDate(new SemossDate(instant, zone), new SemossDate(instant));
+        assertSameDate(new SemossDate(time, zone), new SemossDate(time));
+        assertSameDate(new SemossDate(time, true, zone), new SemossDate(time, true));
+        assertSameDate(new SemossDate(time, "yyyy-MM-dd", zone), new SemossDate(time, "yyyy-MM-dd"));
+        assertSameDate(new SemossDate(day, zone), new SemossDate(day));
+        assertSameDate(new SemossDate(dayAndTime, zone), new SemossDate(dayAndTime));
+    }
+
+    private static void assertSameDate(SemossDate expected, SemossDate actual) {
+        assertEquals(expected.getZonedDateTime(), actual.getZonedDateTime());
+        assertEquals(expected.getPattern(), actual.getPattern());
+        assertEquals(expected.getZoneId(), actual.getZoneId());
+        assertEquals(expected.getFormattedDate(), actual.getFormattedDate());
+    }
+
+    private static byte[] write(SemossDate date) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(date);
+        }
+        return bytes.toByteArray();
+    }
+
+    private static SemossDate readBack(byte[] bytes) throws IOException, ClassNotFoundException {
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes))) {
+            return (SemossDate) in.readObject();
+        }
     }
 }

@@ -673,6 +673,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("ENDDATE", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255)));
+		addIndex(OwlIndex.of("CUSTOMGROUPASSIGNMENT_USERID_TYPE_INDEX", "CUSTOMGROUPASSIGNMENT", "USERID", "TYPE"));
+		addIndex(OwlIndex.of("CUSTOMGROUPASSIGNMENT_GROUPID_INDEX", "CUSTOMGROUPASSIGNMENT", "GROUPID"));
 
 		// the managers of custom teams: one row per manager, the team by GROUPID and the person by
 		// USERID and TYPE, with who made them a manager and when. Outside admin mode, only a team's
@@ -697,6 +699,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("ENDDATE", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255)));
+		addIndex(OwlIndex.of("GROUPENGINEPERMISSION_ENGINEID_INDEX", "GROUPENGINEPERMISSION", "ENGINEID"));
+		addIndex(OwlIndex.of("GROUPENGINEPERMISSION_ID_TYPE_INDEX", "GROUPENGINEPERMISSION", "ID", "TYPE"));
 
 		// a permission an engine gives an app or another engine, one row per ENGINEID,
 		// GRANTEEENGINEID and GRANTEEENGINETYPE, which ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE
@@ -731,6 +735,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("ENDDATE", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255)));
+		addIndex(OwlIndex.of("GROUPPROJECTPERMISSION_PROJECTID_INDEX", "GROUPPROJECTPERMISSION", "PROJECTID"));
+		addIndex(OwlIndex.of("GROUPPROJECTPERMISSION_ID_TYPE_INDEX", "GROUPPROJECTPERMISSION", "ID", "TYPE"));
 
 		// a team's grant on an insight (PROJECTID and INSIGHTID), as GROUPENGINEPERMISSION is on an
 		// engine: the team (ID and TYPE), the level, who gave it and when, and when it ends
@@ -744,6 +750,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("ENDDATE", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255)));
+		addIndex(OwlIndex.of("GROUPINSIGHTPERMISSION_PROJECTID_INDEX", "GROUPINSIGHTPERMISSION", "PROJECTID"));
+		addIndex(OwlIndex.of("GROUPINSIGHTPERMISSION_ID_TYPE_INDEX", "GROUPINSIGHTPERMISSION", "ID", "TYPE"));
 
 		// external connectors: the OAuth clients admins add so people can sign in to Jira,
 		// Salesforce and ServiceNow, the GitHub App and the projects linked to repositories, and

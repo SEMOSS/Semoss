@@ -1775,7 +1775,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 				MockedStatic<EmailUtility> emails = mockStatic(EmailUtility.class)) {
 			utility.when(Utility::isNotificationDatabaseEnabled).thenReturn(true);
 			notifications.when(() -> NotificationDbUtils.createNotification(any(), any(), any(), any(), any(), any(),
-					any(), any(), any(), any())).thenAnswer(invocation -> {
+					any(), any(), any(), any(), any())).thenAnswer(invocation -> {
 						// the save has committed: no transaction holds the connection, and
 						// a read sees the grant and the approval
 						assertFalse(insideSecurityTransaction());
@@ -1789,9 +1789,9 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 			notifications.verify(() -> NotificationDbUtils.createNotification(eq(user), eq("secondid"), eq("NATIVE"),
 					eq("testId"), eq(NotificationConstants.Type.REQUEST_APPROVAL), eq("database"), any(), isNull(),
-					eq("EDIT"), any()), times(1));
+					eq("EDIT"), isNull(), any()), times(1));
 			emails.verify(() -> EmailUtility.sendAccessRequestApprovalEmailNotification(user, "secondid", "NATIVE",
-					"testId", "EDIT", EmailUtility.RESOURCE_TYPE.ENGINE), times(1));
+					"testId", "EDIT", null, EmailUtility.RESOURCE_TYPE.ENGINE), times(1));
 		}
 	}
 
@@ -1903,7 +1903,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 				MockedStatic<NotificationDbUtils> notifications = mockStatic(NotificationDbUtils.class)) {
 			utility.when(Utility::isNotificationDatabaseEnabled).thenReturn(true);
 			notifications.when(() -> NotificationDbUtils.createNotification(any(), any(), any(), any(), any(), any(),
-					any(), any(), any(), any())).thenAnswer(invocation -> {
+					any(), any(), any(), any(), any())).thenAnswer(invocation -> {
 						// the save has committed: no transaction holds the connection, and
 						// a read sees everyone it added
 						assertFalse(insideSecurityTransaction());
@@ -1916,8 +1916,10 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 			SecurityEngineUtils.addEngineUserPermissions(user, "testId", permissions);
 
-			notifications.verify(() -> NotificationDbUtils.createNotification(any(), any(), any(), eq("testId"),
-					eq(NotificationConstants.Type.USER_ADDITION), any(), any(), any(), any(), any()), times(2));
+			notifications.verify(
+					() -> NotificationDbUtils.createNotification(any(), any(), any(), eq("testId"),
+							eq(NotificationConstants.Type.USER_ADDITION), any(), any(), any(), any(), isNull(), any()),
+					times(2));
 		}
 	}
 
@@ -1959,7 +1961,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 				MockedStatic<NotificationDbUtils> notifications = mockStatic(NotificationDbUtils.class)) {
 			utility.when(Utility::isNotificationDatabaseEnabled).thenReturn(true);
 			notifications.when(() -> NotificationDbUtils.createNotification(any(), any(), any(), any(), any(), any(),
-					any(), any(), any(), any())).thenAnswer(invocation -> {
+					any(), any(), any(), any(), any())).thenAnswer(invocation -> {
 						// the save has committed: no transaction holds the connection, and
 						// a read sees the change
 						assertFalse(insideSecurityTransaction());
@@ -1972,7 +1974,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 			notifications.verify(() -> NotificationDbUtils.createNotification(eq(user), eq("secondid"), any(),
 					eq("testId"), eq(NotificationConstants.Type.PERMISSION_CHANGE), eq("database"), any(),
-					eq("READ_ONLY"), eq("EDIT"), any()), times(1));
+					eq("READ_ONLY"), eq("EDIT"), isNull(), any()), times(1));
 		}
 	}
 

@@ -193,6 +193,27 @@ public class SecurityOwlCreatorUnitTests extends AbstractSecurityUtilsUnitTestsS
 		assertEquals(names.size(), Set.copyOf(names).size());
 	}
 
+	/**
+	 * A permission check looks up a person's custom teams by their login, and a
+	 * team's grants by the engine or project. The team's own pages, and the lists
+	 * of what a person reaches through their teams, look up its members and its
+	 * grants by the team.
+	 */
+	@Test
+	void testIndexes_theTeamTablesAreIndexedOnThePersonTheTeamAndTheResource() {
+		Map<String, Set<List<String>>> columnsByIndexedTable = creator.getIndexes().stream()
+				.filter(index -> index.tableName().equals("CUSTOMGROUPASSIGNMENT")
+						|| index.tableName().startsWith("GROUP") && index.tableName().endsWith("PERMISSION"))
+				.collect(Collectors.groupingBy(OwlIndex::tableName,
+						Collectors.mapping(OwlIndex::columns, Collectors.toSet())));
+
+		List<String> team = List.of("ID", "TYPE");
+		assertEquals(Map.of("CUSTOMGROUPASSIGNMENT", Set.of(List.of("USERID", "TYPE"), List.of("GROUPID")),
+				"GROUPENGINEPERMISSION", Set.of(List.of("ENGINEID"), team), "GROUPPROJECTPERMISSION",
+				Set.of(List.of("PROJECTID"), team), "GROUPINSIGHTPERMISSION", Set.of(List.of("PROJECTID"), team)),
+				columnsByIndexedTable);
+	}
+
 	@Test
 	void testIndexes_theInsightFrameIndexesAreOnInsightFrames() {
 		List<String> indexTables = creator.getIndexes().stream()

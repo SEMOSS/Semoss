@@ -38,6 +38,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionErrorRules;
 import prerna.auth.access.PermissionGrant;
@@ -68,10 +69,11 @@ import prerna.util.ValueUtils;
  * managers add and remove its members, which gives those people whatever access
  * resource owners have given the group, and add and remove its other managers.
  * They can see which projects and engines the group has access to, but only the
- * resources' owners change that. Admins can do everything a manager can, for
- * every custom group, in admin mode: through the methods that take the admin
- * group utilities. Outside admin mode an admin is an ordinary user. Groups of
- * other types take their members from the login, so they have no managers.
+ * resources' owners change that, and they can see the group's Team Total, which
+ * only admins set. Admins can do everything a manager can, for every custom
+ * group, in admin mode: through the methods that take the admin group
+ * utilities. Outside admin mode an admin is an ordinary user. Groups of other
+ * types take their members from the login, so they have no managers.
  * </p>
  *
  * <p>
@@ -95,6 +97,7 @@ public class SecurityGroupManagerUtils extends AbstractSecurityUtils {
 
 	private static final String GROUP_ID_REQUIRED = "Must define the group id";
 	private static final String USER_ID_REQUIRED = "Must define the user id";
+	private static final String END_DATE_REQUIRED = "Must define the end date, blank for a membership that never ends";
 	private static final String MANAGERS_ONLY = "Only this group's managers and admins can view or change it";
 
 	/**
@@ -672,6 +675,21 @@ public class SecurityGroupManagerUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * Reads a custom group's Team Total, the ceiling admins set on the group's use
+	 * across all models, so its managers know what its members can use together.
+	 *
+	 * @param user    the user, who must be one of the group's managers
+	 * @param groupId the custom group
+	 * @return the group's total across all models, or null for no limit defined
+	 * @see SecurityModelUsageLimitUtils#getTeamTotal(String, String)
+	 * @throws IllegalAccessException when the user cannot manage the group
+	 */
+	public static ModelUsageLimit getTeamTotal(User user, String groupId) throws IllegalAccessException {
+		checkCanManageGroup(user, groupId);
+		return SecurityModelUsageLimitUtils.getTeamTotal(groupId, CUSTOM_GROUP_TYPE);
+	}
+
+	/**
 	 * Adds a member to a custom group, as a permission batch.
 	 *
 	 * @param user     the manager making the change
@@ -705,14 +723,51 @@ public class SecurityGroupManagerUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Adds or removes a member as a permission batch, once the caller's permissions
-	 * have been checked, with these methods' own messages.
+	 * Changes when a member's place in a custom group ends, as a permission batch.
+	 *
+	 * @param user     the manager making the change
+	 * @param groupId  the custom group
+	 * @param userId   the member's user id
+	 * @param userType the member's login type
+	 * @param endDate  when the membership ends, an ISO date and time with a zone,
+	 *                 or blank for never
+	 * @throws IllegalAccessException   when the user does not manage the group
+	 * @throws IllegalArgumentException when no end date is given, it cannot be
+	 *                                  read, or the person is not a member
+	 */
+	public static void editGroupMemberEndDate(User user, String groupId, String userId, String userType, String endDate)
+			throws Exception {
+		checkCanManageGroup(null, user, groupId);
+		changeMember(user, false, PermissionChange.Action.CHANGE, groupId, userId, userType, endDate);
+	}
+
+	/**
+	 * {@link #editGroupMemberEndDate(User, String, String, String, String)} for an
+	 * admin, who proves it with the admin group utilities, so it is not checked
+	 * again.
+	 *
+	 * @param adminGroupUtils the admin group utilities, from
+	 *                        {@link AdminSecurityGroupUtils#getInstance(User)}
+	 * @throws IllegalAccessException when no admin group utilities are passed
+	 */
+	public static void editGroupMemberEndDate(AdminSecurityGroupUtils adminGroupUtils, User user, String groupId,
+			String userId, String userType, String endDate) throws Exception {
+		requireAdmin(adminGroupUtils);
+		checkCanManageGroup(adminGroupUtils, user, groupId);
+		changeMember(user, true, PermissionChange.Action.CHANGE, groupId, userId, userType, endDate);
+	}
+
+	/**
+	 * Adds or removes a member, or changes when their membership ends, as a
+	 * permission batch, once the caller's permissions have been checked, with these
+	 * methods' own messages.
 	 */
 	private static void changeMember(User user, boolean asAdmin, PermissionChange.Action action, String groupId,
 			String userId, String userType, String endDate) throws IllegalAccessException {
 		String type;
-		// Adding reads the login type before the user id and removing reads the id
-		// first, so a request missing both is told about a different value in each
+		// Adding reads the login type before the user id, while changing and removing
+		// read the id first, so a request missing both is told about a different value
+		// in each
 		if (action == PermissionChange.Action.ADD) {
 			type = normalizeUserType(userType);
 			ValueUtils.requireNonBlank(userId, USER_ID_REQUIRED);
@@ -720,7 +775,13 @@ public class SecurityGroupManagerUtils extends AbstractSecurityUtils {
 			ValueUtils.requireNonBlank(userId, USER_ID_REQUIRED);
 			type = normalizeUserType(userType);
 		}
-		String end = endDate == null || endDate.trim().isEmpty() ? null : endDate.trim();
+		// An end date is all a change is about, so one that gives none is refused
+		// rather than read as a membership that never ends. A blank one says that, and
+		// stays blank so the audit trail records the end date as removed
+		if (action == PermissionChange.Action.CHANGE && endDate == null) {
+			throw new IllegalArgumentException(END_DATE_REQUIRED);
+		}
+		String end = action == PermissionChange.Action.CHANGE ? endDate.trim() : ValueUtils.trimToNull(endDate);
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.team(groupId),
 				List.of(new PermissionChange(action, PermissionSubject.ofUser(userId, type),
 						new PermissionGrant(null, end))),

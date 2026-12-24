@@ -288,14 +288,32 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void saveBatches_aGrantThatLeavesItsLimitOutHasNoLimitDefined() throws Exception {
+	void saveBatches_aChangeThatLeavesItsLimitOutKeepsItAndANullOneRemovesIt() throws Exception {
 		SecurityAccessPermissionBatchUtils.saveBatches(owner,
 				List.of(modelBatch(changeWith("readerid", "READ_ONLY", tokensADay(5000)))));
 
-		SecurityAccessPermissionBatchUtils.saveBatches(owner,
-				List.of(modelBatch(PermissionChange.change(user("readerid"), new PermissionGrant("EDIT", null)))));
+		SecurityAccessPermissionBatchUtils.saveBatches(owner, readerBatch("{\"level\":\"EDIT\"}"));
+		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", null, MODEL_ID));
+		assertSameLimit(tokensADay(5000), direct("readerid"));
 
+		SecurityAccessPermissionBatchUtils.saveBatches(owner, readerBatch("{\"usageLimit\":null}"));
+		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", null, MODEL_ID));
 		assertNull(direct("readerid"));
+	}
+
+	@Test
+	void saveBatches_aLimitAloneKeepsTheLevelAndTheEndDate() throws Exception {
+		SecurityEngineUtils.editEngineUserPermission(owner, "readerid", NATIVE, MODEL_ID, "EDIT",
+				"2099-01-01T00:00:00Z");
+
+		SecurityAccessPermissionBatchUtils.saveBatches(owner,
+				readerBatch("{\"usageLimit\":{\"rules\":[{\"metric\":\"TOKENS\",\"amount\":5000,"
+						+ "\"window\":\"DAY\",\"counts\":\"EACH_PERSON\"}]}}"));
+
+		assertSameLimit(tokensADay(5000), direct("readerid"));
+		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", null, MODEL_ID));
+		assertEquals(Timestamp.valueOf("2099-01-01 00:00:00"), UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ENDDATE FROM ENGINEPERMISSION WHERE USERID=? AND ENGINEID=?", "readerid", MODEL_ID));
 	}
 
 	@Test
@@ -400,9 +418,12 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 				changeWith("readerid", "EDIT", tokensADay(99)), addWith("memberid", "EDIT", tokensADay(5)))));
 		assertBlocked(changes.get(0), "Only owners can set usage limits");
 		assertBlocked(changes.get(1), "Only owners can set usage limits");
-		// leaving the limit out is a change to it too
+		// removing the limit is a change to it too
 		assertBlocked(changes(validate(editor, modelBatch(changeWith("readerid", "EDIT", null)))).get(0),
 				"Only owners can set usage limits");
+		// leaving it out is not
+		assertAllowed(changes(validate(editor,
+				modelBatch(PermissionChange.change(user("readerid"), new PermissionGrant("EDIT", null))))).get(0));
 
 		// the same limit is no change to it, and is kept
 		assertAllowed(changes(validate(editor, modelBatch(changeWith("readerid", "EDIT", tokensADay(10))))).get(0));
@@ -559,6 +580,14 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 				"The change for the model's total sets only its usage limit, with no access level or end date");
 		assertBlocked(changes(validate(owner, modelBatch(eachPersonTotal))).get(0),
 				"A model's total has shared rules only");
+		// with nothing but a limit to change, one that is left out is not read as
+		// removing it
+		assertBlocked(
+				changes(validate(owner,
+						modelBatch(PermissionChange.change(new PermissionSubject(SubjectCategory.PUBLIC, null, null),
+								new PermissionGrant()))))
+						.get(0),
+				"The change for public use does not say which usage limit to set");
 		assertBlocked(
 				changes(validate(owner, modelBatch(publicUse(sharedTokens(1)), publicUse(sharedTokens(2))))).get(1),
 				"public use is in the batch more than once");
@@ -887,6 +916,17 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 	private static PermissionChange modelTotal(ModelUsageLimit limit) {
 		return PermissionChange.change(new PermissionSubject(SubjectCategory.MODEL, null, null),
 				new PermissionGrant().withUsageLimit(limit));
+	}
+
+	/**
+	 * A batch as the pages send it, with one change to the reader's access.
+	 *
+	 * @param to what the change gives, as JSON
+	 */
+	private static List<PermissionBatch> readerBatch(String to) {
+		return SecurityAccessPermissionBatchUtils.readBatches("[{\"target\":{\"resourceType\":\"ENGINE\",\"id\":\""
+				+ MODEL_ID + "\"},\"changes\":[{\"action\":\"CHANGE\",\"subject\":{\"category\":\"USER\","
+				+ "\"id\":\"readerid\",\"type\":\"" + NATIVE + "\"},\"to\":" + to + "}]}]");
 	}
 
 	private static PermissionBatch modelBatch(PermissionChange... changes) {

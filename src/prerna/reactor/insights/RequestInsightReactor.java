@@ -37,6 +37,12 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EmailUtility;
 import prerna.util.Utility;
 
+/**
+ * Asks for access to an insight at a level, for its editors to approve or deny.
+ */
+// TODO: an insight has no setting that says whether people without access may find
+// it, as a discoverable project or engine does, so access to any insight can be
+// asked for. Add the setting and check it here if insights are shared this way again
 public class RequestInsightReactor extends AbstractReactor {
 	public RequestInsightReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.ID.getKey(),
@@ -51,6 +57,10 @@ public class RequestInsightReactor extends AbstractReactor {
 		String permission = this.keyValue.get(this.keysToGet[2]);
 		String requestComment = this.keyValue.get(this.keysToGet[3]);
 		User user = requireUser();
+		// a level that is not one of the levels is refused, before anything is read or
+		// saved
+		AccessPermissionEnum requestedLevel = AccessPermissionEnum.requireValidLevelByNameOrId(permission);
+		int requestPermission = requestedLevel.getId();
 
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
@@ -59,15 +69,9 @@ public class RequestInsightReactor extends AbstractReactor {
 		Integer currentUserPermission = SecurityInsightUtils.getUserInsightPermission(userId, userType, projectId,
 				insightId);
 		// make sure requesting new level of permission
-		int requestPermission = -1;
-		try {
-			requestPermission = Integer.parseInt(permission);
-		} catch (NumberFormatException ignore) {
-			requestPermission = AccessPermissionEnum.getPermissionByValue(permission).getId();
-		}
 		if (currentUserPermission != null && requestPermission == currentUserPermission) {
 			throw new IllegalArgumentException(
-					"This user already has access to this project with the given permission level");
+					"This user already has access to this insight with the given permission level");
 		}
 
 		// check user pending permission
@@ -88,8 +92,8 @@ public class RequestInsightReactor extends AbstractReactor {
 //					NotificationConstants.Type.USER_REQUEST, NotificationConstants.APP_CATALOG, priority, null,
 //					permission);
 
-			EmailUtility.sendInsightAccessRequestEmailNotification(user, projectId, insightId, permission,
-					requestComment);
+			EmailUtility.sendInsightAccessRequestEmailNotification(user, projectId, insightId,
+					requestedLevel.getLevelName(), requestComment);
 		}
 		return NounMetadata.getSuccessNounMessage("Successfully requested the insight");
 	}

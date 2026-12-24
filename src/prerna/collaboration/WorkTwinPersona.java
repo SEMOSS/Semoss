@@ -296,7 +296,7 @@ public final class WorkTwinPersona {
 			}
 			AccessPermissionEnum level = SecurityProjectUtils.getCurrentProjectLevelOfPerson(creator.getValue0(),
 					creator.getValue1(), projectId);
-			if (level == null || !AccessPermissionEnum.isEditor(level.getId())) {
+			if (level == null || !AccessPermissionEnum.canEdit(level.getId())) {
 				return null;
 			}
 			return block(creator.getValue0(), creator.getValue1(), projectId, ownerName);

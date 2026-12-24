@@ -1228,7 +1228,9 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * @param newUserId           the person
 	 * @param newUserType         the person's login type
 	 * @param requestedPermission the level, by name
-	 * @param endDate             when the access ends, or null
+	 * @param endDate             when the access ends, or null for no end on access
+	 *                            this gives, and to keep the end date of access it
+	 *                            changes
 	 * @return the engines and projects by what was done for each
 	 */
 	public static Map<String, Object> giveAccessToDependencies(User requester, String catalogId, String newUserId,
@@ -1249,7 +1251,9 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * @param newUserId           the person
 	 * @param newUserType         the person's login type
 	 * @param requestedPermission the level, by name
-	 * @param endDate             when the access ends, or null
+	 * @param endDate             when the access ends, or null for no end on access
+	 *                            this gives, and to keep the end date of access it
+	 *                            changes
 	 * @param usageLimit          the person's model usage limit on each model given
 	 *                            or changed, or null for no limit defined
 	 * @return the engines and projects by what was done for each
@@ -1298,7 +1302,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 */
 	private static Map<String, Object> giveAccessToEachDependency(User requester, String catalogId, String newUserId,
 			String newUserType, String requestedPermission, String endDate, PermissionGrant limit) {
-		int requestedLevelId = AccessPermissionEnum.getIdByPermission(requestedPermission);
+		int requestedLevelId = AccessPermissionEnum.getLevelIdByNameOrReadOnly(requestedPermission);
 		boolean requesterIsAdmin = SecurityAdminUtils.userIsAdmin(requester);
 
 		List<String> alreadyHaveAccess = new ArrayList<>();
@@ -1361,7 +1365,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 				requestAlreadyExists.add(dependencyId);
 				classLogger.info("user has already requested {} access to {} and the request is pending.",
 						requestedPermission, dependencyId);
-			} else if (requesterLevelId == null || !AccessPermissionEnum.isEditor(requesterLevelId)) {
+			} else if (requesterLevelId == null || !AccessPermissionEnum.canEdit(requesterLevelId)) {
 				// The requester is Read-Only or has no access on the dependency, so they
 				// cannot give access there, and its owners are asked instead
 				try {
@@ -1489,8 +1493,8 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a person's access to an engine a project depends on. Their usage
-	 * limit is kept unless one is given.
+	 * Changes a person's access to an engine a project depends on. Their end date
+	 * and their usage limit are kept unless one is given.
 	 *
 	 * @param limit on a model, the limit the propagation gives; null for none
 	 */

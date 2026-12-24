@@ -294,6 +294,32 @@ public class SecurityUserProjectUtilsUnitTests extends AbstractSecurityUtilsUnit
 		assertFalse(SecurityUserProjectUtils.checkUserHasAccessToProject("pid1", user2Id, null));
 	}
 
+	@Test
+	void aGrantGivesNothingFromItsEndDateOnWhileItsRowIsStillThere() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
+		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
+		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
+		User editor = UnitTestSecurityAuthUtils.createUser("editor", false);
+		String editorId = editor.getAccessToken(AuthProvider.NATIVE).getId();
+		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user, "pid1", user2Id, "OWNER");
+		assertTrue(SecurityUserProjectUtils.userIsOwner(user2, "pid1"));
+		// a grant that ends in two days counts
+		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user, "pid1", editorId, "EDIT");
+		assertTrue(SecurityUserProjectUtils.userCanEditProject(editor, "pid1"));
+
+		UnitTestSecurityAuthUtils.endGrantYesterday("PROJECTPERMISSION", "PROJECTID", "pid1", user2Id);
+		UnitTestSecurityAuthUtils.endGrantYesterday("PROJECTPERMISSION", "PROJECTID", "pid1", editorId);
+
+		assertFalse(SecurityUserProjectUtils.userCanEditProject(editor, "pid1"));
+		assertFalse(SecurityUserProjectUtils.userIsOwner(user2, "pid1"));
+		assertFalse(SecurityUserProjectUtils.userCanEditProject(user2, "pid1"));
+		assertFalse(SecurityUserProjectUtils.userCanViewProject(user2, "pid1"));
+		assertNull(SecurityUserProjectUtils.getUserProjectPermission(user2, "pid1"));
+		assertNull(SecurityUserProjectUtils.getUserProjectPermission(user2Id, null, "pid1"));
+		assertFalse(SecurityUserProjectUtils.checkUserHasAccessToProject("pid1", user2Id, null));
+	}
+
 	///
 	/// getProjectUsers
 	///

@@ -41,6 +41,8 @@ import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
 
 import java.sql.Connection;
+import java.sql.Timestamp;
+import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -143,7 +145,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
 		assertEquals(AccessPermissionEnum.EDIT.getId(),
-				SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+				SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID).levelId());
 		assertEquals(AccessPermissionEnum.EDIT,
 				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
@@ -173,7 +175,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 		SecurityEngineUtils.removeEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID);
 
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
 
@@ -192,7 +194,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 					.setEngineGranteePermission(notAnOwner, APP_ID, APP, ENGINE_ID, "EDIT", null));
 			assertEquals(SecurityEngineUtils.GRANTEES_NEED_OWNER, refusal.getMessage());
 		}
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
 
 	@Test
@@ -203,7 +205,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 			assertThrows(IllegalAccessException.class,
 					() -> SecurityEngineUtils.removeEngineGranteePermission(notAnOwner, APP_ID, APP, ENGINE_ID));
 		}
-		assertNotNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNotNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
 
 	@Test
@@ -236,7 +238,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 		assertThrows(IllegalArgumentException.class,
 				() -> adminUtils.setEngineGranteePermission(APP_ID, APP, "no-such-engine", "EDIT", admin, null));
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), "no-such-engine"));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), "no-such-engine"));
 		IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
 				() -> adminUtils.getEngineGranteePermissions("no-such-engine"));
 		assertEquals("Engine no-such-engine does not exist", refusal.getMessage());
@@ -248,7 +250,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 				() -> SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "OWNER", null));
 
 		assertTrue(refusal.getMessage().contains("not Author access"), refusal.getMessage());
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
 
 	@Test
@@ -257,7 +259,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 				APP, ENGINE_ID, "everything", null));
 		assertThrows(IllegalArgumentException.class,
 				() -> SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, null, null));
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
 
 	@Test
@@ -275,7 +277,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 						new PermissionGrant("EDIT", null).withUsageLimit(appLimit(1_000, 100)))));
 
 		assertEquals(PermissionProblem.ErrorCode.INVALID_USAGE_LIMIT, problemOf(owner, batch).getErrorCode());
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
 
 	@Test
@@ -351,7 +353,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 						new PermissionGrant("READ_ONLY", null).withUsageLimit(twoRulesForTheSameThing))));
 
 		assertEquals(PermissionProblem.ErrorCode.INVALID_USAGE_LIMIT, problemOf(owner, batch).getErrorCode());
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), MODEL_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), MODEL_ID));
 	}
 
 	@Test
@@ -376,20 +378,39 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 	void anEndDateThatCannotBeReadIsRefused() {
 		assertThrows(IllegalArgumentException.class, () -> SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID,
 				APP, ENGINE_ID, "EDIT", "the end of the month"));
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void aPermissionThatHasEndedIsNotInEffect() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT",
-				ZonedDateTime.now().minusDays(1).toString());
+		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		endAppGrant(APP_ID);
 		SecurityEngineUtils.setEngineGranteePermission(owner, OTHER_APP_ID, APP, ENGINE_ID, "EDIT",
 				ZonedDateTime.now().plusDays(1).toString());
 
-		assertNotNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNotNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 		assertEquals(AccessPermissionEnum.EDIT,
 				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(OTHER_APP_ID), ENGINE_ID));
+	}
+
+	@Test
+	void aPermissionThatHasEndedIsInEffectAgainOnceItsEndDateIsMovedOrRemoved() throws Exception {
+		EngineGrantee app = EngineGrantee.ofApp(APP_ID);
+		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+
+		for (String endDate : List.of("2099-01-01T00:00:00Z", "")) {
+			endAppGrant(APP_ID);
+			assertNull(SecurityEngineAccessUtils.getGranteePermission(app, ENGINE_ID));
+			assertEquals(
+					new StoredAccess(AccessPermissionEnum.EDIT.getId(), false,
+							OffsetDateTime.parse("2021-01-01T00:00:00Z")),
+					SecurityEngine2EngineUtils.getStoredAccess(app, ENGINE_ID));
+
+			SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, null, endDate);
+
+			assertEquals(AccessPermissionEnum.EDIT, SecurityEngineAccessUtils.getGranteePermission(app, ENGINE_ID));
+		}
 	}
 
 	@Test
@@ -423,7 +444,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 				.of(PermissionChange.add(PermissionSubject.ofEngine(APP_ID, APP), new PermissionGrant("EDIT", null))));
 		try (MockedStatic<SecurityEngine2EngineUtils> lookups = mockStatic(SecurityEngine2EngineUtils.class,
 				CALLS_REAL_METHODS)) {
-			lookups.when(() -> SecurityEngine2EngineUtils.getGranteePermission(any(EngineGrantee.class), eq(ENGINE_ID),
+			lookups.when(() -> SecurityEngine2EngineUtils.getStoredAccess(any(EngineGrantee.class), eq(ENGINE_ID),
 					eq(false))).thenReturn(null).thenCallRealMethod();
 
 			assertEquals(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS, problemOf(owner, batch).getErrorCode());
@@ -442,7 +463,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		try (MockedStatic<SecurityEngine2EngineUtils> lookups = mockStatic(SecurityEngine2EngineUtils.class,
 				CALLS_REAL_METHODS)) {
 			// both checks read no access, so neither explains the refused row
-			lookups.when(() -> SecurityEngine2EngineUtils.getGranteePermission(any(EngineGrantee.class), eq(ENGINE_ID),
+			lookups.when(() -> SecurityEngine2EngineUtils.getStoredAccess(any(EngineGrantee.class), eq(ENGINE_ID),
 					eq(false))).thenReturn(null);
 
 			Exception failure = assertThrows(Exception.class,
@@ -515,7 +536,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityProjectUtils.removeProjectGranteePermission(editor, AGENT_ID, APP, SKILL_ID));
 		SecurityProjectUtils.removeProjectGranteePermission(owner, AGENT_ID, APP, SKILL_ID);
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(AGENT_ID), SKILL_ID, true));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(AGENT_ID), SKILL_ID, true));
 	}
 
 	@Test
@@ -544,8 +565,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		PermissionProblem refused = problemOf(owner, engineOnASkill);
 		assertEquals(PermissionProblem.ErrorCode.NOT_WELL_FORMED, refused.getErrorCode());
 		assertEquals(PermissionBatchUtils.PROJECTS_GIVE_APPS_ONLY, refused.getMessage());
-		assertNull(
-				SecurityEngine2EngineUtils.getGranteePermission(new EngineGrantee(VECTOR_ID, VECTOR), SKILL_ID, true));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(new EngineGrantee(VECTOR_ID, VECTOR), SKILL_ID, true));
 		assertEquals(PermissionProblem.ErrorCode.NO_ACCESS, problemOf(owner, removeIt).getErrorCode());
 	}
 
@@ -617,7 +637,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 		SecurityProjectUtils.deleteProject(owner, SKILL_ID);
 
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(AGENT_ID), SKILL_ID, true));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(AGENT_ID), SKILL_ID, true));
 	}
 
 	@Test
@@ -722,7 +742,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 		SecurityEngineUtils.deleteEngine(owner, ENGINE_ID);
 
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
 
@@ -732,7 +752,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 		SecurityProjectUtils.deleteProject(stranger, APP_ID);
 
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
 
 	@Test
@@ -741,7 +761,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 		EngineGrantee vectors = new EngineGrantee(VECTOR_ID, VECTOR);
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
-				SecurityEngine2EngineUtils.getGranteePermission(vectors, MODEL_ID));
+				SecurityEngine2EngineUtils.getStoredAccess(vectors, MODEL_ID).levelId());
 		assertEquals(AccessPermissionEnum.READ_ONLY, SecurityEngineAccessUtils.getGranteePermission(vectors, MODEL_ID));
 		assertTrue(SecurityEngineAccessUtils.givesAGranteePermission(MODEL_ID));
 		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(VECTOR_ID), MODEL_ID));
@@ -771,7 +791,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 				.setEngineGranteePermission(owner, VECTOR_ID, "MODEL", MODEL_ID, "READ_ONLY", null));
 
 		assertEquals(SecurityEngineUtils.GRANTEE_DOES_NOT_EXIST, refusal.getMessage());
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(new EngineGrantee(VECTOR_ID, "MODEL"), MODEL_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(new EngineGrantee(VECTOR_ID, "MODEL"), MODEL_ID));
 	}
 
 	@Test
@@ -803,7 +823,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 				() -> SecurityEngineUtils.removeEngineGranteePermission(owner, VECTOR_ID, APP, ENGINE_ID));
 
 		assertEquals(SecurityEngineUtils.GRANTEE_HAS_NO_ACCESS, refusal.getMessage());
-		assertNotNull(SecurityEngine2EngineUtils.getGranteePermission(new EngineGrantee(VECTOR_ID, VECTOR), ENGINE_ID));
+		assertNotNull(SecurityEngine2EngineUtils.getStoredAccess(new EngineGrantee(VECTOR_ID, VECTOR), ENGINE_ID));
 	}
 
 	@Test
@@ -938,7 +958,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 		SecurityEngineUtils.deleteEngine(stranger, VECTOR_ID);
 
-		assertNull(SecurityEngine2EngineUtils.getGranteePermission(new EngineGrantee(VECTOR_ID, VECTOR), MODEL_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(new EngineGrantee(VECTOR_ID, VECTOR), MODEL_ID));
 		assertNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.grantee(MODEL_ID, VECTOR_ID, VECTOR)));
 		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.grantee(MODEL_ID, APP_ID, APP)));
 	}
@@ -974,6 +994,18 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 				.queryList(securityDb, "SELECT ID FROM MODELUSAGELIMIT WHERE LIMITTYPE = 'PROJECT'", ps -> {
 				}, rs -> rs.getString(1)).size());
 		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.grantee(MODEL_ID, APP_ID, APP)));
+	}
+
+	/** Ends an app's permission on the engine long ago, leaving its row there. */
+	private void endAppGrant(String appId) throws Exception {
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"UPDATE ENGINE2ENGINEPERMISSION SET ENDDATE=? WHERE GRANTEEENGINEID=? AND ENGINEID=?", ps -> {
+					ps.setTimestamp(1, Timestamp.valueOf("2021-01-01 00:00:00"));
+					ps.setString(2, appId);
+					ps.setString(3, ENGINE_ID);
+				});
+		// the permissions read before are kept for a while, unless one was saved since
+		SecurityModelUsageLimitUtils.markChanged();
 	}
 
 	private static ModelUsageLimit appLimit(long forTheApp, long forEachUser) {

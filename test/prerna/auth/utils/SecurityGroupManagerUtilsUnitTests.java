@@ -61,9 +61,13 @@ import org.mockito.MockedStatic;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.access.ModelUsageLimit;
+import prerna.auth.access.ModelUsageLimitKey;
+import prerna.auth.access.ModelUsageLimitRule;
 import prerna.date.SemossDate;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
 /**
@@ -89,6 +93,9 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	private static final String DIRECTORY_USER_ID = "directory-user";
 	private static final String PROJECT_ID = "pid1";
 	private static final String ENGINE_ID = "eid1";
+	/** An end date far off, and the same moment as the tables store it, in UTC */
+	private static final String END_DATE = "2099-01-01T05:00:00+05:00";
+	private static final Timestamp STORED_END_DATE = Timestamp.valueOf("2099-01-01 00:00:00");
 
 	private static final Set<String> MANAGER_KEYS = Set.of("userid", "type", "dateadded", "name", "username", "email");
 
@@ -763,6 +770,8 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 				() -> SecurityGroupManagerUtils.addUserToGroup(none, admin, GROUP_ID, OUTSIDER_ID, NATIVE, null));
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.removeUserFromGroup(none, GROUP_ID, OUTSIDER_ID, NATIVE));
+		assertThrows(IllegalAccessException.class, () -> SecurityGroupManagerUtils.editGroupMemberEndDate(none, admin,
+				GROUP_ID, OUTSIDER_ID, NATIVE, END_DATE));
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.addGroupManager(none, admin, GROUP_ID, OUTSIDER_ID, NATIVE));
 		assertThrows(IllegalAccessException.class,
@@ -822,6 +831,58 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		IllegalAccessException e = assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.getEnginesForGroup(admin, NON_CUSTOM_GROUP_ID, null, 0, 0));
 		assertEquals(MANAGERS_ONLY, e.getMessage());
+	}
+
+	///
+	/// getTeamTotal
+	///
+
+	@Test
+	void getTeamTotal_showsAManagerTheTotalOfTheirGroupAlone() throws Exception {
+		assertNull(SecurityGroupManagerUtils.getTeamTotal(manager, GROUP_ID));
+		saveTeamTotal(GROUP_ID, CUSTOM, 1000);
+		saveTeamTotal(OTHER_GROUP_ID, CUSTOM, 2000);
+		// a login provider's group can have the same name as the custom group
+		saveTeamTotal(GROUP_ID, MICROSOFT, 3000);
+
+		ModelUsageLimit total = SecurityGroupManagerUtils.getTeamTotal(manager, GROUP_ID);
+
+		assertFalse(total.isUnlimited());
+		assertEquals(List.of(1000L), total.getRules().stream().map(ModelUsageLimitRule::getAmount).toList());
+	}
+
+	@Test
+	void getTeamTotal_deniesUsersWhoCannotManageTheGroup() throws Exception {
+		saveTeamTotal(GROUP_ID, CUSTOM, 1000);
+		saveTeamTotal(OTHER_GROUP_ID, CUSTOM, 2000);
+		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, null);
+
+		// being a member of the group is not enough
+		IllegalAccessException e = assertThrows(IllegalAccessException.class,
+				() -> SecurityGroupManagerUtils.getTeamTotal(outsider, GROUP_ID));
+		assertEquals(MANAGERS_ONLY, e.getMessage());
+		assertThrows(IllegalAccessException.class,
+				() -> SecurityGroupManagerUtils.getTeamTotal(manager, OTHER_GROUP_ID));
+		assertThrows(IllegalAccessException.class,
+				() -> SecurityGroupManagerUtils.getTeamTotal(admin, NON_CUSTOM_GROUP_ID));
+	}
+
+	@ParameterizedTest
+	@NullAndEmptySource
+	void getTeamTotal_requiresTheGroupId(String groupId) {
+		assertThrows(IllegalArgumentException.class, () -> SecurityGroupManagerUtils.getTeamTotal(manager, groupId));
+	}
+
+	/**
+	 * Saves a team's total of shared tokens a day.
+	 */
+	private static void saveTeamTotal(String groupId, String type, long tokensADay) throws Exception {
+		ModelUsageLimit limit = ModelUsageLimit.of(List.of(new ModelUsageLimitRule(ModelUsageLimitRule.Metric.TOKENS,
+				tokensADay, ModelUsageLimitRule.Window.DAY, ModelUsageLimitRule.Counts.SHARED)));
+		QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), connection -> {
+			SecurityModelUsageLimitUtils.setLimit(connection, ModelUsageLimitKey.teamTotal(groupId, type), limit, null);
+			return null;
+		});
 	}
 
 	///
@@ -915,6 +976,76 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	///
+	/// editGroupMemberEndDate
+	///
+
+	@Test
+	void editGroupMemberEndDate_managerSetsMovesAndRemovesIt() throws Exception {
+		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, null);
+		Object added = memberValue("DATEADDED", OUTSIDER_ID);
+
+		SecurityGroupManagerUtils.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, "native", END_DATE);
+		assertEquals(STORED_END_DATE, memberEndDate(OUTSIDER_ID));
+		assertNotNull(
+				SecurityGroupManagerUtils.getGroupMembers(manager, GROUP_ID, null, 0, 0).getFirst().get("enddate"));
+
+		SecurityGroupManagerUtils.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, NATIVE,
+				"2098-06-30T12:00:00Z");
+		assertEquals(Timestamp.valueOf("2098-06-30 12:00:00"), memberEndDate(OUTSIDER_ID));
+
+		SecurityGroupManagerUtils.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, NATIVE, " ");
+		assertNull(memberEndDate(OUTSIDER_ID));
+		Map<String, Object> member = SecurityGroupManagerUtils.getGroupMembers(manager, GROUP_ID, null, 0, 0)
+				.getFirst();
+		assertTrue(member.containsKey("enddate"));
+		assertNull(member.get("enddate"));
+
+		// the member stays the same one, added when they were
+		assertEquals(added, memberValue("DATEADDED", OUTSIDER_ID));
+		assertEquals(List.of(OUTSIDER_ID + ":" + NATIVE), UnitTestGroupTables.members(securityDb, GROUP_ID));
+	}
+
+	@Test
+	void editGroupMemberEndDate_changesOnlyTheMatchingLogin() throws Exception {
+		UnitTestGroupTables.insertUser(securityDb, OUTSIDER_ID, MICROSOFT);
+		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, null);
+		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, MICROSOFT, null);
+
+		SecurityGroupManagerUtils.editGroupMemberEndDate(groups, admin, GROUP_ID, OUTSIDER_ID, MICROSOFT, END_DATE);
+
+		assertEquals(STORED_END_DATE, memberEndDate(OUTSIDER_ID, MICROSOFT));
+		assertNull(memberEndDate(OUTSIDER_ID, NATIVE));
+	}
+
+	@Test
+	void editGroupMemberEndDate_refusesARequestThatGivesNone() throws Exception {
+		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, END_DATE);
+
+		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+				() -> SecurityGroupManagerUtils.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, NATIVE, null));
+
+		assertEquals("Must define the end date, blank for a membership that never ends", e.getMessage());
+		assertEquals(STORED_END_DATE, memberEndDate(OUTSIDER_ID));
+	}
+
+	@Test
+	void editGroupMemberEndDate_validatesAndChecksRights() throws Exception {
+		assertEquals("User outsiderid does not have access to group team",
+				assertThrows(IllegalArgumentException.class, () -> SecurityGroupManagerUtils
+						.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, NATIVE, END_DATE)).getMessage());
+
+		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, END_DATE);
+		assertEquals("The end date not-a-date is not a valid date",
+				assertThrows(IllegalArgumentException.class, () -> SecurityGroupManagerUtils
+						.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, NATIVE, "not-a-date")).getMessage());
+		// a member who does not manage the team cannot make their own place last
+		assertThrows(IllegalAccessException.class,
+				() -> SecurityGroupManagerUtils.editGroupMemberEndDate(outsider, GROUP_ID, OUTSIDER_ID, NATIVE, ""));
+
+		assertEquals(STORED_END_DATE, memberEndDate(OUTSIDER_ID));
+	}
+
+	///
 	/// removeUserFromGroup
 	///
 
@@ -982,7 +1113,17 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	private Object memberEndDate(String userId) throws Exception {
+		return memberValue("ENDDATE", userId);
+	}
+
+	private Object memberEndDate(String userId, String userType) throws Exception {
 		return UnitTestGroupTables.queryValue(securityDb,
-				"SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=?", GROUP_ID, userId);
+				"SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=? AND TYPE=?", GROUP_ID, userId,
+				userType);
+	}
+
+	private Object memberValue(String column, String userId) throws Exception {
+		return UnitTestGroupTables.queryValue(securityDb,
+				"SELECT " + column + " FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=?", GROUP_ID, userId);
 	}
 }
