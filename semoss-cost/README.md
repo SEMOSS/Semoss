@@ -352,7 +352,10 @@ database queries for three applications and three people. One synthetic provider
 used once per cloud, returns day lines in the same shape the real AWS, Azure and GCP readers
 return, so the cloud panel, shared-cost pools, forecast series and budgets work on them
 exactly as on real estimates. One AWS Bedrock model has no price on purpose, to show that a
-missing price is unavailable, not zero. Every status and note says the data is synthetic.
+missing price is unavailable, not zero. It also saves one rate
+(0.0125 USD per query-second for the synthetic warehouse, version 1 of the saved rates) so the
+Home page shows a usage estimate instead of unpriced database queries; a database that already
+has saved rates keeps them. Every status and note says the data is synthetic.
 The numbers are made up: they show the interface, not a real cost, and no network call to a
 cloud or to SEMOSS is made.
 

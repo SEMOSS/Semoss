@@ -36,6 +36,7 @@ from fastapi.testclient import TestClient
 
 from semoss_cost.aws_usage import AwsSettings
 from semoss_cost.cloud import CLOUD_LABELS, CloudCollection, CloudDayLine, CloudId, days_in, money
+from semoss_cost.costing import ControlSettings, ResourceRate
 from semoss_cost.platform import create_platform_app
 from semoss_cost.platform_client import PlatformSettings
 from semoss_cost.semoss_usage import SyncWindow
@@ -704,6 +705,22 @@ def create_demo_platform_app(
     )
 
 
+# The one rate the demo saves: the generated database queries record no cost, so without a rate
+# every one of them would show as unpriced. Per second of query time, an assumption like any rate.
+DEMO_RATES = ControlSettings(
+    change_note="Demo rate for the synthetic warehouse; not a real price.",
+    rates=[
+        ResourceRate(
+            resource_id="demo-warehouse",
+            kind="database",
+            unit="query_second",
+            price=Decimal("0.0125"),
+            note="Synthetic demo assumption, not a provider invoice",
+        )
+    ],
+)
+
+
 def prime(app: FastAPI, port: int, days: int) -> dict[str, int]:
     """Sign in as the administrator in-process and load the last ``days`` closed days."""
     today = datetime.now(UTC).date()
@@ -714,6 +731,15 @@ def prime(app: FastAPI, port: int, days: int) -> dict[str, int]:
         signed = client.post("/platform/login", json={"username": ADMIN, "password": "demo"})
         signed.raise_for_status()
         headers = {"X-Cost-CSRF": signed.json()["csrf"], "Origin": origin}
+        # rates apply when usage is imported, so save them before the first sync, and only on a
+        # database that has none (a reused database keeps whatever its owner saved)
+        if client.get("/platform/controls").json()["version"] == 0:
+            saved = client.put(
+                "/platform/controls?expected_version=0",
+                json=DEMO_RATES.model_dump(mode="json"),
+                headers=headers,
+            )
+            saved.raise_for_status()
         for kind in ("model", "database"):
             reply = client.post(f"/platform/sync/{kind}", json={"window": window}, headers=headers)
             reply.raise_for_status()
