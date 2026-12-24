@@ -127,8 +127,6 @@ def test_it_is_a_get_that_needs_a_login_and_a_sane_window(tmp_path: Path) -> Non
             "start=2026-12-03&end=2026-12-01",
             "start=2026-12-01&end=2026-12-01",
             "start=2026-10-01&end=2026-12-01",
-            f"{WINDOW}&limit=0",
-            f"{WINDOW}&resources_per_application=51",
         ):
             assert c.get(f"/platform/owned/summary?{query}").status_code == 422, query
 
@@ -200,3 +198,56 @@ def test_a_resource_cap_drops_new_resources_but_never_miscounts_listed_ones(
         [resource] = application["resources"]
         assert resource["resource_id"] == "model" and resource["events"] == 2
         assert resource["recorded_usd"] == "0.002000"
+
+
+def test_the_two_bounds_are_accepted_in_range_and_really_bound_the_reply(tmp_path: Path) -> None:
+    upstream = upstream_with_usage()
+    upstream.grants[("app-two", "bob", "NATIVE")] = "OWNER"
+    upstream.model_rows.append(model_row("b2", "bob", "app-two", 9000) | {"MODEL_ID": "other"})
+    with TestClient(app_at(tmp_path / "ledger.db", upstream), base_url=ORIGIN) as c:
+        synced(c)
+        login(c, "bob")
+        both = c.get(f"/platform/owned/summary?{WINDOW}").json()
+        assert both["total_applications"] == 2 and len(both["applications"]) == 2
+        # the busier application first, then the cap
+        assert [item["application_id"] for item in both["applications"]] == ["app-two", "app-one"]
+        capped = c.get(f"/platform/owned/summary?{WINDOW}&limit=1")
+        assert capped.status_code == 200, capped.text
+        body = capped.json()
+        assert body["total_applications"] == 2
+        assert [item["application_id"] for item in body["applications"]] == ["app-two"]
+        for value in ("1", "50"):
+            reply = c.get(f"/platform/owned/summary?{WINDOW}&resources_per_application={value}")
+            assert reply.status_code == 200, reply.text
+        [one] = c.get(
+            f"/platform/owned/summary?{WINDOW}&limit=1&resources_per_application=1"
+        ).json()["applications"]
+        assert len(one["resources"]) == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "limit=0",
+        "limit=201",
+        "limit=abc",
+        "resources_per_application=0",
+        "resources_per_application=51",
+    ],
+)
+def test_a_bound_out_of_range_is_refused_for_its_value_not_as_an_unknown_parameter(
+    tmp_path: Path, extra: str
+) -> None:
+    with TestClient(app_at(tmp_path / "ledger.db", upstream_with_usage()), base_url=ORIGIN) as c:
+        login(c, "bob")
+        reply = c.get(f"/platform/owned/summary?{WINDOW}&{extra}")
+        assert reply.status_code == 422
+        assert {item["type"] for item in reply.json()["detail"]} != {"extra_forbidden"}, reply.text
+
+
+def test_an_unknown_query_parameter_is_still_refused(tmp_path: Path) -> None:
+    with TestClient(app_at(tmp_path / "ledger.db", upstream_with_usage()), base_url=ORIGIN) as c:
+        login(c, "bob")
+        reply = c.get(f"/platform/owned/summary?{WINDOW}&applicaton_id=app-one")
+        assert reply.status_code == 422
+        assert reply.json()["detail"][0]["type"] == "extra_forbidden"
