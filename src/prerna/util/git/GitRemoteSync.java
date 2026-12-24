@@ -363,6 +363,17 @@ public final class GitRemoteSync {
 		}
 	}
 
+	/** What {@link #commitWork} would commit. */
+	public static Set<String> uncommittedWork(File folder) throws IOException, GitAPIException {
+		try (Git git = Git.open(folder)) {
+			Status status = git.status().call();
+			Set<String> files = new TreeSet<>(status.getUncommittedChanges());
+			files.addAll(status.getUntracked());
+			files.removeIf(path -> !isWork(path));
+			return files;
+		}
+	}
+
 	private static boolean isWork(String path) {
 		return !isIn(path, ADMIN_FOLDER) && !isIn(path, CLASSES_FOLDER) && !GitUtils.isIgnore(path);
 	}

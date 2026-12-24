@@ -43,6 +43,8 @@ import org.eclipse.jgit.api.MergeCommand.FastForwardMode;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.transport.FetchResult;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.TrackingRefUpdate;
@@ -130,6 +132,41 @@ public final class GitBranchWorkspace {
 			throws IOException, GitAPIException {
 		try (Git git = Git.open(mainFolder)) {
 			git.branchCreate().setName(branch).setStartPoint(startPoint).call();
+		}
+	}
+
+	/**
+	 * How many commits are on this branch and nowhere else, neither on another branch
+	 * nor on the Git server as of the last fetch.
+	 */
+	public static int commitsOnlyOn(File mainFolder, String branch) throws IOException {
+		String name = Constants.R_HEADS + branch;
+		try (Git git = Git.open(mainFolder); RevWalk walk = new RevWalk(git.getRepository())) {
+			Repository repo = git.getRepository();
+			walk.markStart(walk.parseCommit(repo.exactRef(name).getObjectId()));
+			for (Ref ref : repo.getRefDatabase().getRefsByPrefix(Constants.R_HEADS, Constants.R_REMOTES)) {
+				if (!ref.getName().equals(name) && ref.getObjectId() != null) {
+					walk.markUninteresting(walk.parseCommit(ref.getObjectId()));
+				}
+			}
+			int count = 0;
+			while (walk.next() != null) {
+				count++;
+			}
+			return count;
+		}
+	}
+
+	/**
+	 * Deletes a branch of the main repository, but not the Git server's copy of it.
+	 *
+	 * @return the commit it was on, which a new branch can start from to get it back
+	 */
+	public static String deleteBranch(File mainFolder, String branch) throws IOException, GitAPIException {
+		try (Git git = Git.open(mainFolder)) {
+			ObjectId tip = git.getRepository().resolve(Constants.R_HEADS + branch);
+			git.branchDelete().setBranchNames(branch).setForce(true).call();
+			return tip.name();
 		}
 	}
 
