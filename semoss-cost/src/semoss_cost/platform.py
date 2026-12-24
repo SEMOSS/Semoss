@@ -628,9 +628,11 @@ def create_platform_app(
                 principal = session.client.principal()
             except ConnectorError as exc:
                 if exc.code == "access_denied":
-                    # SEMOSS no longer accepts this cookie (signed out, or the login ended)
+                    # SEMOSS no longer accepts this cookie (signed out, or the login ended).
+                    # Say so the same way the next request will, instead of a 403 then a 401.
                     sessions.forget(digest)
                     session.client.close()
+                    raise HTTPException(status_code=401, detail="Sign in with SEMOSS") from exc
                 raise
             ledger.check_semoss_binding(SOURCE, config.pixel_url, config.timezone)
             yield Access(digest, session, principal)
@@ -2948,7 +2950,10 @@ def create_platform_app(
         return page("platform-login.html")
 
     @app.get("/admin", include_in_schema=False)
-    def admin_page(access: Annotated[Access, Depends(administrator)]) -> Response:
+    def admin_page(access: Annotated[Access, Depends(authenticated)]) -> Response:
+        if not access.principal.is_admin:
+            # a page, not an API: send a person who is not an administrator to their own view
+            return RedirectResponse(f"{prefix}/my-costs", status_code=303)
         return page("platform.html")
 
     @app.get("/my-costs", include_in_schema=False)

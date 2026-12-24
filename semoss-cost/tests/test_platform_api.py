@@ -451,9 +451,14 @@ def test_an_unavailable_semoss_is_refused_and_signing_out_of_semoss_ends_access(
     upstream = FakeSemoss()
     with TestClient(app_at(tmp_path / "ledger.db", upstream), base_url=ORIGIN) as client:
         login(client, "alice")
+        # SEMOSS stops accepting the cookie: one plain answer, 401, the first time and after
         upstream.unavailable = True
-        assert client.get("/platform/session").status_code == 403
+        first = client.get("/platform/session")
+        assert (first.status_code, first.json()["detail"]) == (401, "Sign in with SEMOSS")
+        assert client.get("/platform/session").status_code == 401
         upstream.unavailable = False
+        # a refused cookie is remembered for a short while; a fresh SEMOSS login is not
+        browser_login(client, "alice-two")
         assert client.get("/platform/session").status_code == 200
         sign_out_of_semoss(client)
         assert client.get("/platform/session").status_code == 401
@@ -526,7 +531,10 @@ def test_admin_and_personal_pages_and_native_grants(tmp_path: Path) -> None:
         assert ("app-two", "bob", "NATIVE") not in upstream.grants
         assert upstream.grants[("app-one", "bob", "MICROSOFT")] == "EDIT"
         reader = login(client, "bob")
-        assert client.get("/admin").status_code == 403
+        # the page sends a person who is not an administrator to their own view; the API says 403
+        moved = client.get("/admin", follow_redirects=False)
+        assert (moved.status_code, moved.headers["location"]) == (303, "/my-costs")
+        assert client.get("/platform/controls").status_code == 403
         assert client.get("/my-costs").status_code == 200
         assert client.get("/platform/users").status_code == 403
         assert client.get(path).status_code == 403
@@ -1226,7 +1234,7 @@ def test_a_login_semoss_ended_stops_working_on_the_very_next_request(tmp_path: P
         # SEMOSS stops accepting the cookie (its own sign-out or timeout) while the add-on
         # still holds the session it made from it.
         upstream.unavailable = True
-        assert client.get("/platform/session").status_code in (401, 403)
+        assert client.get("/platform/session").status_code == 401
         upstream.unavailable = False
         assert client.get("/platform/session").status_code == 200
 
