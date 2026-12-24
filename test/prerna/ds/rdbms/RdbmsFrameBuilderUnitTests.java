@@ -367,9 +367,9 @@ public class RdbmsFrameBuilderUnitTests {
             doNothing().when(ps).setDate(anyInt(), any(java.sql.Date.class));
             doNothing().when(ps).setNull(anyInt(), eq(java.sql.Types.DATE));
 
-            staticDate.when(() -> SemossDate.genTimeStampDateObj("2026-01-01 09:00:00")).thenReturn(mockDate);
+            staticDate.when(() -> SemossDate.genDateOrTimeStampObj("2026-01-01 09:00:00", null)).thenReturn(mockDate);
             when(mockDate.getDate()).thenReturn(date).thenReturn(date);
-            staticDate.when(() -> SemossDate.genTimeStampDateObj("")).thenReturn(null);
+            staticDate.when(() -> SemossDate.genDateOrTimeStampObj("", null)).thenReturn(null);
             doNothing().when(ps).setTimestamp(anyInt(), any(java.sql.Timestamp.class));
             doNothing().when(ps).setNull(anyInt(), eq(java.sql.Types.TIMESTAMP));
 

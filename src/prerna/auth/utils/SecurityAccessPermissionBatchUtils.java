@@ -38,16 +38,23 @@ import java.util.Set;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonDeserializationContext;
+import com.google.gson.JsonDeserializer;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
 import prerna.auth.access.GranteePermissionQuery;
+import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitPath;
 import prerna.auth.access.ModelUsageLimitPath.Reason;
 import prerna.auth.access.ModelUsageLimitPath.Step;
 import prerna.auth.access.ModelUsageLimitPath.StepLimitType;
 import prerna.auth.access.PermissionBatch;
+import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.usage.ModelUsagePathView;
@@ -91,6 +98,12 @@ public final class SecurityAccessPermissionBatchUtils {
 			+ "limits apply to someone";
 	private static final String PATH_USERS_ONLY = "You do not have access to this model";
 
+	/** Reads batches, telling a field a grant leaves out from one that is null */
+	private static final Gson BATCH_READER = GsonUtility.getDefaultGson().newBuilder()
+			.registerTypeAdapter(PermissionGrant.class,
+					(JsonDeserializer<PermissionGrant>) (json, type, context) -> readGrant(json, context))
+			.create();
+
 	private SecurityAccessPermissionBatchUtils() {
 
 	}
@@ -100,6 +113,12 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * {@code {"target": {...}, "changes": [{"action", "subject", "to"}]}}, with the
 	 * field names of {@link PermissionBatch} and the classes it holds.
 	 *
+	 * <p>
+	 * A change keeps what its {@code to} leaves out: the level, the end date or, on
+	 * a model, the usage limit. An {@code endDate} of null or blank takes the end
+	 * date away, and a {@code usageLimit} of null takes the limit away.
+	 * </p>
+	 *
 	 * @param json the batches
 	 * @return the batches
 	 * @throws IllegalArgumentException when the text is not a list of batches
@@ -108,13 +127,43 @@ public final class SecurityAccessPermissionBatchUtils {
 		ValueUtils.requireNonBlank(json, "Must define the permission batches");
 		List<PermissionBatch> batches;
 		try {
-			batches = GsonUtility.getDefaultGson().fromJson(json, new TypeToken<List<PermissionBatch>>() {
+			batches = BATCH_READER.fromJson(json, new TypeToken<List<PermissionBatch>>() {
 			}.getType());
 		} catch (JsonParseException e) {
 			throw new IllegalArgumentException("The permission batches are not valid: " + e.getMessage());
 		}
 		PermissionBatchUtils.requireBatches(batches);
 		return batches;
+	}
+
+	/**
+	 * Reads the {@code to} of a change sent as JSON. Whether it has a field, not
+	 * the field's value, says whether the grant gives it: an {@code endDate} of
+	 * null is read as a blank one, which takes the end date away, and a
+	 * {@code usageLimit} of null as no limit defined.
+	 *
+	 * @param json    the grant
+	 * @param context reads the values of its fields
+	 * @return the grant, with only the fields it has given
+	 * @throws JsonParseException when it is not an object, or a value cannot be
+	 *                            read
+	 */
+	private static PermissionGrant readGrant(JsonElement json, JsonDeserializationContext context) {
+		if (!json.isJsonObject()) {
+			throw new JsonParseException("The access a change gives must be an object");
+		}
+		JsonObject sent = json.getAsJsonObject();
+		String level = context.deserialize(sent.get("level"), String.class);
+		String endDate = null;
+		if (sent.has("endDate")) {
+			endDate = ValueUtils.toStringOrEmpty(context.deserialize(sent.get("endDate"), String.class));
+		}
+		PermissionGrant grant = new PermissionGrant(level, endDate);
+		if (sent.has("usageLimit")) {
+			ModelUsageLimit usageLimit = context.deserialize(sent.get("usageLimit"), ModelUsageLimit.class);
+			grant.withUsageLimit(usageLimit);
+		}
+		return grant;
 	}
 
 	/**
@@ -180,8 +229,9 @@ public final class SecurityAccessPermissionBatchUtils {
 	 *               managers
 	 * @return {@code people}: the people given access directly, or the group's
 	 *         members or managers, each with {@code subject} and {@code access}
-	 *         (null for a group); {@code teams}: the groups that have access, in
-	 *         the same shape, and none for a group;
+	 *         (for a group's members only the {@code endDate} of their membership,
+	 *         and null for its managers); {@code teams}: the groups that have
+	 *         access, in the same shape, and none for a group;
 	 *         {@code allowedPermissionChanges}: whether the user can change
 	 *         people's access or the group's members or managers
 	 *         ({@code canChangePeople}), give or change Author access
@@ -272,9 +322,11 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * @param target the project, engine, custom group's members or custom group's
 	 *               managers being changed
 	 * @return one row per person, with {@code subject} (category, id, type, name,
-	 *         email), {@code source} (their access on the source, or null for a
-	 *         group's members), {@code target} (their access on the target, or
-	 *         null) and {@code inTarget}; on an engine, each access carries its
+	 *         email), {@code source} (their access on the source), {@code target}
+	 *         (their access on the target, or null when they are not in it) and
+	 *         {@code inTarget}. The access of a group's member is only the
+	 *         {@code endDate} of their membership, and a group's manager has none,
+	 *         so theirs is null. On an engine, each access carries its
 	 *         {@code usageLimit}, so a copy between models can keep it
 	 * @throws IllegalAccessException when the user cannot see the source's or the
 	 *                                target's people

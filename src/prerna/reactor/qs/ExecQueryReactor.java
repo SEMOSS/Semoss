@@ -220,7 +220,7 @@ public class ExecQueryReactor extends AbstractReactor {
 	 */
 	private boolean canEdit(User user, String engineId) {
 		if (engineId != null && engineId.equals(this.callerEngineId)) {
-			return this.callerLevel != null && AccessPermissionEnum.isEditor(this.callerLevel.getId());
+			return this.callerLevel != null && AccessPermissionEnum.canEdit(this.callerLevel.getId());
 		}
 		return SecurityEngineUtils.userCanEditEngine(user, engineId);
 	}

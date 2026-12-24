@@ -115,8 +115,8 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		// create project as user
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
-		// end date within reason
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		// end date within reason; an Author's access has none
+		String endDate = "OWNER".equals(permissionType) ? null : ZonedDateTime.now().plusDays(2).toString();
 
 		// assign permsission
 		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", permissionType,
@@ -127,7 +127,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	public void testUserGroupCanViewProjectUserGroupHasPermissionButExpired() throws IllegalAccessException {
+	public void testUserGroupCanViewProjectUserGroupHasPermissionButExpired() throws Exception {
 		// create test user
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
@@ -140,11 +140,9 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		// create project as user
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
-		// end date within reason
-		String endDate = ZonedDateTime.now().minusDays(2).toString();
-
-		// assign permsission
-		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "1", endDate);
+		// assign permission, which has since ended
+		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "READ_ONLY", null);
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPPROJECTPERMISSION", "PROJECTID", "pid1", "groupId1");
 
 		ExpiredAccessRemoval.removeAllEndedAccess();
 
@@ -199,8 +197,8 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		// create project as user
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
-		// end date within reason
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		// end date within reason; an Author's access has none
+		String endDate = "OWNER".equals(permissionType) ? null : ZonedDateTime.now().plusDays(2).toString();
 
 		// assign permsission
 		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", permissionType,
@@ -215,7 +213,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	public void testUserGroupCanEditProjectUserGroupHasPermissionButExpired() throws IllegalAccessException {
+	public void testUserGroupCanEditProjectUserGroupHasPermissionButExpired() throws Exception {
 		// create test user
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
@@ -228,11 +226,9 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		// create project as user
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
-		// end date within reason
-		String endDate = ZonedDateTime.now().minusDays(2).toString();
-
-		// assign permsission
-		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "1", endDate);
+		// assign permission, which has since ended
+		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "READ_ONLY", null);
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPPROJECTPERMISSION", "PROJECTID", "pid1", "groupId1");
 
 		ExpiredAccessRemoval.removeAllEndedAccess();
 
@@ -274,8 +270,8 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		// create project as user
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
-		// end date within reason
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		// end date within reason; an Author's access has none
+		String endDate = "OWNER".equals(permissionType) ? null : ZonedDateTime.now().plusDays(2).toString();
 
 		// assign permsission
 		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", permissionType,
@@ -367,12 +363,11 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "OWNER", endDate);
+		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "OWNER", null);
 
 		// try to giver user2 permissions as user2. Not allowed
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> SecurityGroupProjectUtils
-				.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "OWNER", endDate));
+				.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "OWNER", null));
 		assertEquals("This group already has access to this project. Please edit the existing permission level.",
 				e.getMessage());
 	}
@@ -384,8 +379,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "OWNER", endDate);
+		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "OWNER", null);
 
 		assertEquals(1, SecurityGroupProjectUtils.getGroupProjectPermission("groupId1", "CUSTOM", "pid1").intValue());
 	}
@@ -572,10 +566,8 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createProject("pid2", "pname2", user);
 
-		// minus days to go back 2 days
-		String endDate = ZonedDateTime.now().minusDays(2).toString();
-		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "EDIT", endDate);
-		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId2", "CUSTOM", "pid2", "EDIT", endDate);
+		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "EDIT", null);
+		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId2", "CUSTOM", "pid2", "EDIT", null);
 
 		List<String> projectIds = SecurityGroupProjectUtils.getAllUserGroupProjects(user);
 		assertTrue(projectIds.contains("pid1"));

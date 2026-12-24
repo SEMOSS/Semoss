@@ -96,12 +96,14 @@ public class TrinoSqlInterpreter extends SqlInterpreter {
 	}
 
 	/**
-	 * Writes a date year first, since it may be shown in any pattern.
+	 * Writes a date year first, since it may be shown in any pattern. The time is
+	 * written when the date has one other than midnight.
 	 */
 	@Override
 	protected String formatDate(Object value, SemossDataType dateType) {
 		if (value instanceof SemossDate date && date.getZonedDateTime() != null) {
-			return date.getFormatted(date.dateHasTimeNotZero() ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd");
+			return date.getFormatted(
+					date.patternHasTime() && date.dateHasTimeNotZero() ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd");
 		}
 		return super.formatDate(value, dateType);
 	}

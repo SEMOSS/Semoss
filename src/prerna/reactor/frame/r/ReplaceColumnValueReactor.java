@@ -154,7 +154,7 @@ public class ReplaceColumnValueReactor extends AbstractRFrameReactor {
 					}
 
 					script.append(columnSelect + "[is.na(" + columnSelect + ")] <- as.POSIXct(\""
-							+ newD.getFormatted("yyyy-MM-dd HH:mm:ss") + "\");");
+							+ newD.getFormattedTimestamp() + "\");");
 				} else {
 					SemossDate oldD = SemossDate.genTimeStampDateObj(oldValue);
 					SemossDate newD = SemossDate.genTimeStampDateObj(newValue);
@@ -170,8 +170,7 @@ public class ReplaceColumnValueReactor extends AbstractRFrameReactor {
 					}
 
 					script.append(columnSelect + "[" + columnSelect + " == " + QUOTE + oldD.getFormatted("yyyy-MM-dd")
-							+ QUOTE + "] <- as.POSIXct(" + QUOTE + newD.getFormatted("yyyy-MM-dd HH:mm:ss") + QUOTE
-							+ ");");
+							+ QUOTE + "] <- as.POSIXct(" + QUOTE + newD.getFormattedTimestamp() + QUOTE + ");");
 				}
 
 			} else if (sType == SemossDataType.STRING) {

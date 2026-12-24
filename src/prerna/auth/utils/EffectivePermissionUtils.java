@@ -27,8 +27,6 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -184,7 +182,7 @@ public class EffectivePermissionUtils extends AbstractSecurityUtils {
 		for (Map<String, Object> group : groups) {
 			String groupId = String.valueOf(group.get("ID"));
 			String groupType = String.valueOf(group.get("TYPE"));
-			String level = AccessPermissionEnum.getPermissionValueById(String.valueOf(group.get("PERMISSION")));
+			String level = AccessPermissionEnum.getLevelNameByIdOrReadOnly(String.valueOf(group.get("PERMISSION")));
 			if (hasEnded(group.get("ENDDATE"))) {
 				continue;
 			}
@@ -403,18 +401,6 @@ public class EffectivePermissionUtils extends AbstractSecurityUtils {
 		return members;
 	}
 
-	/**
-	 * Whether an end date as stored is before the current time in UTC; a null end
-	 * date never passes.
-	 *
-	 * @param endDate an end date as stored, in UTC, or null
-	 * @return whether it has passed
-	 */
-	private static boolean hasEnded(Object endDate) {
-		String iso = PermissionBatchUtils.toIsoUtc(endDate);
-		return iso != null && OffsetDateTime.parse(iso).isBefore(OffsetDateTime.now(ZoneOffset.UTC));
-	}
-
 	/** A person and the sources of their access */
 	private static final class Person {
 		final Map<String, Object> subject = new LinkedHashMap<>();
@@ -447,7 +433,7 @@ public class EffectivePermissionUtils extends AbstractSecurityUtils {
 			// The highest level, which is the lowest id, comes first, so the first
 			// source gives the person's level
 			sources.sort(Comparator.comparingInt(
-					source -> AccessPermissionEnum.getIdByPermission(String.valueOf(source.get("level")))));
+					source -> AccessPermissionEnum.getLevelIdByNameOrReadOnly(String.valueOf(source.get("level")))));
 			Map<String, Object> row = new LinkedHashMap<>();
 			row.put("subject", subject);
 			row.put("level", sources.get(0).get("level"));

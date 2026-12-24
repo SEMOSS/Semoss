@@ -37,7 +37,6 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -1401,11 +1400,11 @@ public final class ParameterizedSqlInterpreter {
 	 * scalar objects.
 	 *
 	 * <p>
-	 * ZonedDateTime and SemossDate conversions retain local date/time fields;
-	 * OffsetDateTime retains its offset, and Instant is converted with
-	 * Timestamp.from. Copies of supported mutable JDBC date/timestamp inputs are
-	 * made during this normalization, independently of the later parameter-list
-	 * snapshot.
+	 * ZonedDateTime and SemossDate conversions retain local date/time fields, and a
+	 * SemossDate whose pattern has no time is the start of its day; OffsetDateTime
+	 * retains its offset, and Instant is converted with Timestamp.from. Copies of
+	 * supported mutable JDBC date/timestamp inputs are made during this
+	 * normalization, independently of the later parameter-list snapshot.
 	 *
 	 * @param input scalar to normalize; null remains null
 	 * @param type  optional comparison type used for textual and SEMOSS date
@@ -1437,11 +1436,10 @@ public final class ParameterizedSqlInterpreter {
 			};
 		}
 		if (input instanceof SemossDate date) {
-			LocalDateTime local = Objects.requireNonNull(date.getZonedDateTime(), "date").toLocalDateTime();
-			return type == SemossDataType.DATE
-					|| type == null && !date.patternHasTime() && local.toLocalTime().equals(LocalTime.MIDNIGHT)
-							? java.sql.Date.valueOf(local.toLocalDate())
-							: Timestamp.valueOf(local);
+			LocalDateTime local = Objects.requireNonNull(date.getQueryDateTime(), "date");
+			return type == SemossDataType.DATE || type == null && !date.patternHasTime()
+					? java.sql.Date.valueOf(local.toLocalDate())
+					: Timestamp.valueOf(local);
 		}
 		if (input instanceof Timestamp timestamp) {
 			return Timestamp.valueOf(timestamp.toLocalDateTime());

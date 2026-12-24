@@ -76,10 +76,11 @@ class AdminSecurityGroupUtilsCustomGroupUnitTests extends AbstractSecurityUtilsU
 	private static final String EMPTY_ID_MESSAGE = "The group id cannot be null or empty";
 	private static final String APOSTROPHE_MESSAGE = "Group names cannot contain an apostrophe (')";
 
-	private static final Set<String> MEMBER_KEYS = Set.of("userid", "type", "dateadded", "name", "username", "email");
+	private static final Set<String> MEMBER_KEYS = Set.of("userid", "type", "dateadded", "enddate", "name", "username",
+			"email");
 	private static final Set<String> NON_MEMBER_KEYS = Set.of("id", "type", "name", "username", "email");
 	private static final List<String> REMOVED_KEYS = List.of("phone", "phoneextension", "countrycode", "admin",
-			"publisher", "exporter", "enddate", "groupid", "permissiongrantedby", "permissiongrantedbytype");
+			"publisher", "exporter", "groupid", "permissiongrantedby", "permissiongrantedbytype");
 
 	private IRDBMSEngine securityDb;
 	private List<String> tables = new ArrayList<>();
@@ -317,6 +318,7 @@ class AdminSecurityGroupUtilsCustomGroupUnitTests extends AbstractSecurityUtilsU
 		Map<String, Object> row = members.getFirst();
 		assertEquals(MEMBER_KEYS, row.keySet());
 		assertNoRemovedKeys(row);
+		assertNull(row.get("enddate"));
 		assertEquals(MEMBER_ID, row.get("userid"));
 		assertEquals(NATIVE, row.get("type"));
 		assertEquals("membername", row.get("name"));

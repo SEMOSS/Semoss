@@ -84,7 +84,7 @@ final class SecurityEngine2EngineUtils {
 
 	// %s keeps the row of an engine target or of a project target
 	private static final String GRANTEE_PERMISSION = """
-			SELECT P.PERMISSION FROM ENGINE2ENGINEPERMISSION P \
+			SELECT P.PERMISSION, P.ENDDATE FROM ENGINE2ENGINEPERMISSION P \
 			WHERE P.GRANTEEENGINEID = ? AND P.GRANTEEENGINETYPE = ? AND P.ENGINEID = ? AND %s""";
 
 	// The target and the grantee are each named from PROJECT when their type is
@@ -131,30 +131,30 @@ final class SecurityEngine2EngineUtils {
 	}
 
 	/**
-	 * Reads the level an engine gives an app or another engine, as stored, whether
+	 * Reads the access an engine gives an app or another engine, as stored, whether
 	 * or not it has ended.
 	 *
 	 * @param grantee  the app or engine
 	 * @param engineId the engine giving the permission
-	 * @return the level's id, or null when the engine gives the grantee none
+	 * @return what the grantee's row says, or null when the engine gives it none
 	 */
-	static Integer getGranteePermission(EngineGrantee grantee, String engineId) {
-		return getGranteePermission(grantee, engineId, false);
+	static StoredAccess getStoredAccess(EngineGrantee grantee, String engineId) {
+		return getStoredAccess(grantee, engineId, false);
 	}
 
 	/**
-	 * Reads the level an engine or a project gives an app or an engine, as stored,
+	 * Reads the access an engine or a project gives an app or an engine, as stored,
 	 * whether or not it has ended.
 	 *
 	 * @param grantee  the app or engine
 	 * @param targetId the engine or project giving the permission
 	 * @param project  whether the target is a project
-	 * @return the level's id, or null when the target gives the grantee none
+	 * @return what the grantee's row says, or null when the target gives it none
 	 */
-	static Integer getGranteePermission(EngineGrantee grantee, String targetId, boolean project) {
+	static StoredAccess getStoredAccess(EngineGrantee grantee, String targetId, boolean project) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
-			List<Integer> levels = QueryExecutionUtility.queryList(securityDb,
+			List<StoredAccess> rows = QueryExecutionUtility.queryList(securityDb,
 					GRANTEE_PERMISSION.formatted(targetCondition(project)), ps -> {
 						ps.setString(1, grantee.engineId());
 						ps.setString(2, grantee.engineType());
@@ -163,9 +163,9 @@ final class SecurityEngine2EngineUtils {
 						// getInt reads a null level as 0, so wasNull tells a missing
 						// level apart
 						int level = rs.getInt(1);
-						return rs.wasNull() ? null : level;
+						return StoredAccess.ofRow(rs.wasNull() ? null : level, rs.getTimestamp(2));
 					});
-			return levels.isEmpty() ? null : levels.get(0);
+			return rows.isEmpty() ? null : rows.get(0);
 		} catch (Exception e) {
 			classLogger.error("Unable to read the permission {} {} gives {} {}", project ? "project" : "engine",
 					targetId, grantee.engineType(), grantee.engineId(), e);
@@ -371,7 +371,7 @@ final class SecurityEngine2EngineUtils {
 	}
 
 	private static AccessPermissionEnum levelOfStoredId(Object storedId) {
-		return storedId instanceof Number id ? AccessPermissionEnum.findById(id.intValue()) : null;
+		return storedId instanceof Number id ? AccessPermissionEnum.getLevelByIdOrNull(id.intValue()) : null;
 	}
 
 }
