@@ -282,6 +282,27 @@ def has_issue(row: CostedEvent, issue: Issue) -> bool:
     return row.event.application_id is None
 
 
+class OwnedSummaryQuery(Model):
+    """The query string of the owner summary: the window and its two optional bounds.
+
+    One model, not a window plus loose parameters: FastAPI reads a model declared with
+    ``Query()`` as the whole query string, so a separate ``limit`` would be refused as extra."""
+
+    start: date
+    end: date
+    limit: Annotated[int, Field(ge=1, le=200, strict=False)] = 50
+    resources_per_application: Annotated[int, Field(ge=1, le=50, strict=False)] = 10
+
+    @model_validator(mode="after")
+    def reads_a_valid_window(self) -> Self:
+        SyncWindow(start=self.start, end=self.end)  # 1-31 days, end exclusive, or it is refused
+        return self
+
+    @property
+    def window(self) -> SyncWindow:
+        return SyncWindow(start=self.start, end=self.end)
+
+
 class ApplicationUsageQuery(Model):
     window: SyncWindow
     kind: Kind | None = "model"
@@ -1291,10 +1312,8 @@ def create_platform_app(
 
     @app.get("/platform/owned/summary")
     def owned_summary(
-        window: Annotated[SyncWindow, Query()],
+        query: Annotated[OwnedSummaryQuery, Query()],
         access: Annotated[Access, Depends(authenticated)],
-        limit: Annotated[int, Query(ge=1, le=200)] = 50,
-        resources_per_application: Annotated[int, Query(ge=1, le=50)] = 10,
     ) -> dict[str, object]:
         """Usage of the applications the caller owns, for the owner to read and no one else.
 
@@ -1303,6 +1322,8 @@ def create_platform_app(
         Owner. Each application shows totals, days, kinds and resources, summed over everyone
         who used it; it never lists a user or an individual operation. Recorded cost and usage
         estimate stay separate, and an amount nobody could price is unavailable, not zero."""
+        window = query.window
+        limit, resources_per_application = query.limit, query.resources_per_application
         owned = access.session.client.owned_applications()
         days = days_in(window)
         synced = bool(ledger.sync_status(SOURCE))
