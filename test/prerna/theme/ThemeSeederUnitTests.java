@@ -36,6 +36,8 @@ import java.io.StringReader;
 
 import org.junit.jupiter.api.Test;
 
+import com.google.gson.JsonParser;
+
 import prerna.collaboration.CollaborationBrand;
 import prerna.util.JdbcTestDatabase;
 
@@ -135,8 +137,11 @@ class ThemeSeederUnitTests {
 				var brand = org.mockito.Mockito.mockStatic(CollaborationBrand.class);
 				var in = ThemeSeeder.class.getResourceAsStream("default-themes.json")) {
 			String json = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+			int shipped = JsonParser.parseString(json).getAsJsonObject().getAsJsonArray("themes").size();
+			assertTrue(shipped > 0);
 			assertTrue(run(db, json));
-			assertEquals("2", db.value("SELECT COUNT(*) FROM ADMIN_THEME").toString());
+			// every shipped theme is saved as a row of its own
+			assertEquals(String.valueOf(shipped), db.value("SELECT COUNT(*) FROM ADMIN_THEME").toString());
 			// the UI hides a theme saved with any other version, so every shipped theme is the current one
 			assertEquals("0",
 					db.value("SELECT COUNT(*) FROM ADMIN_THEME WHERE THEME_MAP NOT LIKE '{\"version\":3,%'").toString());
