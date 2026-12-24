@@ -87,12 +87,37 @@ export SEMOSS_COST_PLATFORM_CA="$PWD/data/instance/readiness-ca.pem"
 export SEMOSS_COST_DB="$PWD/data/instance/platform.db"
 ```
 
-Then start the service:
+Check the settings before starting. The check reads the same environment the
+service reads and lists every problem at once, naming each setting and never
+printing its value:
 
 ```bash
-uv run --frozen uvicorn semoss_cost.platform:create_platform_app \
-  --factory --host 127.0.0.1 --port 8767 --workers 1
+uv run --frozen python -m semoss_cost check
+uv run --frozen python -m semoss_cost check --online
 ```
+
+The first form makes no network calls. It reports a missing or malformed
+setting, a certificate file that cannot be loaded, a database path that cannot
+be written, a provider switched on without the Python package it needs (with the
+`uv sync --extra ...` that installs it), and AWS regions from more than one
+partition. `--online` adds two read-only calls: one request to SEMOSS to prove
+it can be reached and its certificate trusted, and, when AWS is on, an STS
+identity call to confirm the credentials belong to the same partition as the
+configured regions. The account and ARN that STS returns are never printed.
+The command exits 0 when the add-on can start and 1 when it cannot. While
+`SEMOSS_COST_ENABLED` is not `true` the add-on starts regardless, so problems
+are shown as warnings.
+
+Then start the service. `serve` runs the same check first and, if anything is
+wrong, prints the list and exits without a traceback:
+
+```bash
+uv run --frozen python -m semoss_cost serve --host 127.0.0.1 --port 8767
+```
+
+It runs one worker. Starting `uvicorn semoss_cost.platform:create_platform_app
+--factory --workers 1` directly still works; a bad setting then stops it with the
+same list as the exception message.
 
 Do not launch a second process if the plugin is already running. The command runs
 in the foreground; use your approved process manager with the same environment
