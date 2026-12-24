@@ -732,6 +732,7 @@ def test_a_partial_sync_keeps_the_earlier_lines_of_what_it_never_read(tmp_path: 
     stored = {(item.service, item.resource_id) for item in ledger.aws_lines(window)}
     assert stored == {("ec2", "new"), ("s3", "bucket")}  # ec2 replaced, s3 kept
     assert ledger.aws_status()["last_result"]["complete"] is False  # type: ignore[index]
+    assert ledger.aws_status()["last_result"]["not_reached"] == [f"S3 in {REGION}"]  # type: ignore[index]
     ledger.save_aws_lines(window, AwsCollection(lines=[line("2026-12-01", "ec2", "n2", "4")]))
     assert {(item.service, item.resource_id) for item in ledger.aws_lines(window)} == {
         ("ec2", "n2")

@@ -156,7 +156,7 @@ button: signing out of SEMOSS ends access at the next request.
 - A change (a `PUT`, `POST` or `DELETE`) also needs the token a page reads from
   `GET /platform/session`. It is derived from the SEMOSS cookie with a secret held only in the
   process, so a page on another site that makes the browser send the cookie still cannot
-  change anything. Same-origin checks on the `Origin` header apply as before.
+  change anything. A change that carries an `Origin` header from another site is refused; one with no `Origin` header (a script, not a browser) is allowed, because it still needs the token and the SEMOSS cookie.
 - A cookie SEMOSS refuses is remembered for 30 seconds so stray cookies cannot make the
   add-on call SEMOSS repeatedly.
 - The add-on never sees a password and never signs the user out of SEMOSS.

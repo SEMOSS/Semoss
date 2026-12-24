@@ -306,6 +306,7 @@ class OperationsLedger(Ledger):
                         {
                             "lines": len(collection.lines),
                             "complete": collection.complete,
+                            "not_reached": [item[:200] for item in collection.not_reached[:50]],
                             "notes": cap_notes(collection.notes),
                         }
                     ),
