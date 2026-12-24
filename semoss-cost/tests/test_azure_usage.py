@@ -414,7 +414,8 @@ def test_one_service_failing_never_hides_the_others_and_never_names_the_subscrip
         "Managed disks in subscription ...5555 was not estimated: AuthorizationFailed"
         in result.notes
     )
-    assert "Blob storage in subscription ...5555 was not estimated: RuntimeError" in result.notes
+    assert "Blob storage in subscription ...5555 was not estimated: the call failed" in result.notes
+    assert "RuntimeError" not in " ".join(result.notes)
     assert SUB not in json.dumps(result.model_dump(mode="json"))
 
 

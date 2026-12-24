@@ -35,6 +35,7 @@ from semoss_cost.azure_prices import (
     vm_key,
 )
 from semoss_cost.cloud import CloudCollection, CloudDayLine, days_in, money
+from semoss_cost.failures import plain_failure
 from semoss_cost.models import Model
 from semoss_cost.semoss_usage import SyncWindow
 
@@ -155,6 +156,44 @@ class ArmError(Exception):
         super().__init__(f"{status} {code}")
         self.status = status
         self.code = code
+
+
+# azure-identity and azure-core raise these when no token can be had (matched by name, because
+# the packages are an optional extra and may not be installed)
+_NO_IDENTITY = frozenset({"CredentialUnavailableError"})
+_IDENTITY_REFUSED = frozenset({"ClientAuthenticationError"})
+_IDENTITY_UNREACHABLE = frozenset({"ServiceRequestError", "ServiceResponseError"})
+
+
+def _error_names(exc: BaseException) -> set[str]:
+    return {cls.__name__ for cls in type(exc).__mro__}
+
+
+def refused_or_unreachable(exc: BaseException) -> bool:
+    """True when a read says nothing about one service: Azure refused the identity (a 401, or
+    no token could be had), or Azure could not be reached at all. An answer that names another
+    problem (not allowed, not found, throttled) is not this."""
+    if isinstance(exc, ArmError):
+        return exc.status == 401
+    return bool(
+        _error_names(exc) & (_NO_IDENTITY | _IDENTITY_REFUSED | _IDENTITY_UNREACHABLE)
+        or isinstance(exc, httpx.TransportError)
+    )
+
+
+def why_unread(exc: BaseException) -> str:
+    """The reason in words; never the library's own text, which can name tenants and accounts."""
+    if isinstance(exc, ArmError):
+        return "Azure rejected the credentials (invalid, expired, or for another tenant)"
+    names = _error_names(exc)
+    if names & _NO_IDENTITY:
+        return "no usable Azure credentials were found for the identity this add-on runs as"
+    if names & _IDENTITY_REFUSED:
+        return "Azure would not give this add-on an access token for its identity"
+    if names & _IDENTITY_UNREACHABLE:
+        return "Azure sign-in could not be reached"
+    reason = plain_failure(exc)
+    return "Azure could not be reached" if reason == "the call failed" else reason
 
 
 class ArmClient(Protocol):
@@ -465,12 +504,16 @@ class AzureCollector:
         started = self.clock()
         budget = self.settings.sync_seconds
         self._deadline = started + budget
+        timed_out: list[str] = []
+        refused: list[str] = []
+        reasons: list[str] = []
         for subscription in self.settings.subscriptions:
             label = f"subscription ...{subscription[-4:]}"
             for step_label, services, step in steps:
                 if self.clock() - started >= budget:
                     result.complete = False
                     result.not_reached.append(f"{step_label} in {label}")
+                    timed_out.append(f"{step_label} in {label}")
                     result.kept_services.extend(services)
                     continue
                 try:
@@ -479,9 +522,20 @@ class AzureCollector:
                     # a step that reads many resources stops itself: what it had is not a total
                     result.complete = False
                     result.not_reached.append(f"{step_label} in {label}")
+                    timed_out.append(f"{step_label} in {label}")
                     result.kept_services.extend(services)
                 except Exception as exc:  # one service's failure must not hide the others
-                    code = exc.code if isinstance(exc, ArmError) else type(exc).__name__
+                    if refused_or_unreachable(exc):
+                        # the identity was refused or Azure was not reachable: nothing was read,
+                        # so this is not a result and what was stored must not be wiped
+                        result.complete = False
+                        result.not_reached.append(f"{step_label} in {label}")
+                        refused.append(f"{step_label} in {label}")
+                        result.kept_services.extend(services)
+                        if (why := why_unread(exc)) not in reasons:
+                            reasons.append(why)
+                        continue
+                    code = exc.code if isinstance(exc, ArmError) else plain_failure(exc)
                     result.notes.append(f"{step_label} in {label} was not estimated: {code}")
         result.notes.extend(self.prices.notes)
         result.notes.extend(self._step_notes)
@@ -490,13 +544,22 @@ class AzureCollector:
                 result.notes.append(line.note)
         if not result.complete:
             result.kept_services = sorted(set(result.kept_services))
-            result.notes.insert(
-                0,
-                f"The sync stopped after {budget} seconds, so this was not read: "
-                f"{', '.join(result.not_reached)}. What was stored earlier for those services is "
-                "kept and may be out of date. Sync a shorter window, or raise "
-                "SEMOSS_COST_AZURE_SYNC_SECONDS.",
-            )
+            if refused:
+                result.notes.insert(
+                    0,
+                    f"Nothing was read for {', '.join(refused)}: {'; '.join(reasons)}. "
+                    "What was stored earlier for those services is kept and may be out of "
+                    "date. Check the identity this add-on runs as and its access to the "
+                    "subscription.",
+                )
+            if timed_out:
+                result.notes.insert(
+                    0,
+                    f"The sync stopped after {budget} seconds, so this was not read: "
+                    f"{', '.join(timed_out)}. What was stored earlier for those services is "
+                    "kept and may be out of date. Sync a shorter window, or raise "
+                    "SEMOSS_COST_AZURE_SYNC_SECONDS.",
+                )
         return result
 
     def _list(self, subscription: str, provider: str, kind: str, version: str) -> Iterator[Any]:

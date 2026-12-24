@@ -18,11 +18,13 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import httpx
 from pydantic import Field, field_validator
 
 from semoss_cost.athena_usage import OutOfTime
 from semoss_cost.aws_prices import tiered_cost
 from semoss_cost.cloud import CloudCollection, CloudDayLine, days_in, money
+from semoss_cost.failures import plain_failure
 from semoss_cost.gcp_api import (
     COMPUTE_HOST,
     MAX_PAGES,
@@ -205,6 +207,29 @@ def _number(value: object) -> float | None:
     return None
 
 
+# what GcpApiError codes mean "the identity was not accepted" (as opposed to "not allowed")
+_REFUSED_CODES = frozenset({"UNAUTHENTICATED", "TOKEN_REFRESH_FAILED", "NO_TOKEN"})
+
+
+def refused_or_unreachable(exc: BaseException) -> bool:
+    """True when a read says nothing about one service: Google refused the identity (a 401, or
+    no access token could be had), or Google could not be reached at all. An answer that names
+    another problem (permission denied, not found, throttled) is not this."""
+    if isinstance(exc, GcpApiError):
+        return exc.status == 401 or exc.code in _REFUSED_CODES
+    return isinstance(exc, httpx.TransportError)
+
+
+def why_unread(exc: BaseException) -> str:
+    """The reason in words; never the library's own text, which can name projects and accounts."""
+    if isinstance(exc, GcpApiError):
+        if exc.code in ("TOKEN_REFRESH_FAILED", "NO_TOKEN"):
+            return "Google would not give this add-on an access token for its identity"
+        return "Google rejected the credentials (invalid or expired)"
+    reason = plain_failure(exc)
+    return "Google could not be reached" if reason == "the call failed" else reason
+
+
 class Series(Model):
     labels: dict[str, str]
     points: list[tuple[datetime, float]]
@@ -369,11 +394,15 @@ class GcpCollector:
         started = self.clock()
         budget = self.settings.sync_seconds
         self._deadline = started + budget
+        timed_out: list[str] = []
+        refused: list[str] = []
+        reasons: list[str] = []
         for project in self.settings.projects:
             for label, services, step in steps:
                 if self.clock() - started >= budget:
                     result.complete = False
                     result.not_reached.append(f"{label} in {project}")
+                    timed_out.append(f"{label} in {project}")
                     result.kept_services.extend(services)
                     continue
                 try:
@@ -381,9 +410,20 @@ class GcpCollector:
                 except OutOfTime:
                     result.complete = False
                     result.not_reached.append(f"{label} in {project}")
+                    timed_out.append(f"{label} in {project}")
                     result.kept_services.extend(services)
                 except Exception as exc:  # one service's failure must not hide the others
-                    code = exc.code if isinstance(exc, GcpApiError) else type(exc).__name__
+                    if refused_or_unreachable(exc):
+                        # the identity was refused or Google was not reachable: nothing was
+                        # read, so this is not a result and what was stored must not be wiped
+                        result.complete = False
+                        result.not_reached.append(f"{label} in {project}")
+                        refused.append(f"{label} in {project}")
+                        result.kept_services.extend(services)
+                        if (why := why_unread(exc)) not in reasons:
+                            reasons.append(why)
+                        continue
+                    code = exc.code if isinstance(exc, GcpApiError) else plain_failure(exc)
                     result.notes.append(f"{label} in {project} was not estimated: {code}")
         result.notes.extend(self._step_notes)
         for line in result.lines:
@@ -391,13 +431,22 @@ class GcpCollector:
                 result.notes.append(line.note)
         if not result.complete:
             result.kept_services = sorted(set(result.kept_services))
-            result.notes.insert(
-                0,
-                f"The sync stopped after {budget} seconds, so this was not read: "
-                f"{', '.join(result.not_reached)}. What was stored earlier for those services is "
-                "kept and may be out of date. Sync a shorter window, or raise "
-                "SEMOSS_COST_GCP_SYNC_SECONDS.",
-            )
+            if refused:
+                result.notes.insert(
+                    0,
+                    f"Nothing was read for {', '.join(refused)}: {'; '.join(reasons)}. "
+                    "What was stored earlier for those services is kept and may be out of "
+                    "date. Check the service account this add-on runs as and its access to "
+                    "the project.",
+                )
+            if timed_out:
+                result.notes.insert(
+                    0,
+                    f"The sync stopped after {budget} seconds, so this was not read: "
+                    f"{', '.join(timed_out)}. What was stored earlier for those services is "
+                    "kept and may be out of date. Sync a shorter window, or raise "
+                    "SEMOSS_COST_GCP_SYNC_SECONDS.",
+                )
         return result
 
     # ------------------------------------------------------------------ compute engine
@@ -417,6 +466,8 @@ class GcpCollector:
                     f"/machineTypes/{machine_type}"
                 )
             except GcpApiError as exc:
+                if refused_or_unreachable(exc):
+                    raise  # the identity was refused part-way: collect() reports it, not a note
                 # one machine type Google will not describe must not hide the other instances
                 self._note(f"Machine type {machine_type} in {zone} could not be read: {exc.code}")
                 self._machines[slot] = None

@@ -532,6 +532,14 @@ from the other partition), or cannot be reached, nothing was read, so the sync r
 reachable but refuses one call (for example access denied) is still a note on an otherwise
 complete sync. `python -m semoss_cost check --online` names the problem.
 
+The Azure and GCP syncs behave the same way. Azure refusing the identity (a 401, or no token
+could be had from its sign-in library) or being unreachable, and Google refusing the identity
+(a 401, or no access token) or being unreachable, make that step `not_reached`, keep its stored
+lines, and lead the notes with what was refused in words. The first note ends by naming what to
+check: the identity the add-on runs as for Azure, the service account for GCP. A step that is
+reachable but not allowed (`AuthorizationFailed`, `PERMISSION_DENIED`) is still a note. No note
+carries a library's own text or an exception class name.
+
 **Long lists of lines.** The estimate, Databricks, Snowflake, BigQuery and model provider lists return up to 500 lines
 at a time. Each reply carries `total_lines`, `returned_lines`, `offset`, `truncated` and
 `next_offset`, plus a `page_note` that says which lines it shows. Send `offset` with the dates
