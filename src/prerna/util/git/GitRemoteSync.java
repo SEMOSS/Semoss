@@ -29,11 +29,9 @@ package prerna.util.git;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -41,7 +39,6 @@ import java.util.stream.Collectors;
 
 import org.eclipse.jgit.api.AddCommand;
 import org.eclipse.jgit.api.Git;
-import org.eclipse.jgit.api.MergeResult;
 import org.eclipse.jgit.api.ResetCommand.ResetType;
 import org.eclipse.jgit.api.RmCommand;
 import org.eclipse.jgit.api.Status;
@@ -50,25 +47,21 @@ import org.eclipse.jgit.api.errors.TransportException;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.PersonIdent;
-import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.lib.StoredConfig;
-import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
-import org.eclipse.jgit.revwalk.RevWalkUtils;
-import org.eclipse.jgit.revwalk.filter.RevFilter;
 import org.eclipse.jgit.transport.CredentialsProvider;
-import org.eclipse.jgit.transport.PushResult;
 import org.eclipse.jgit.transport.RefSpec;
-import org.eclipse.jgit.transport.RemoteRefUpdate;
-import org.eclipse.jgit.treewalk.TreeWalk;
-import org.eclipse.jgit.treewalk.filter.PathFilter;
+
+import prerna.auth.AccessToken;
+import prerna.auth.User;
+import prerna.util.ValueUtils;
 
 /**
- * Sends an app's branches to a Git server and brings them back. The main
- * repository talks to the server and holds every branch. A branch that is not
- * checked out there is worked on in its own folder, see
+ * Brings a Git server's branches into an app, and commits the files saved in it.
+ * The main repository talks to the server and holds every branch. A branch that
+ * is not checked out there is worked on in its own folder, see
  * {@link GitBranchWorkspace}.
  *
  * <p>
@@ -89,11 +82,7 @@ public final class GitRemoteSync {
 	public record Result(String head, boolean changed, String savedBranch) {
 	}
 
-	/** Commits on one side only, or null for a branch the server does not have. */
-	public record Distance(int ahead, int behind) {
-	}
-
-	/** The two sides changed the same files. Nothing was changed. */
+	/** Two branches changed the same files. Nothing was changed. */
 	public static final class ConflictException extends IllegalStateException {
 
 		private static final long serialVersionUID = 1L;
@@ -120,17 +109,13 @@ public final class GitRemoteSync {
 
 	}
 
-	/** Signs in and reads the list of branches, to find out whether that works. */
-	public static void test(File main, Remote remote) throws IOException, GitAPIException {
-		try (Git git = Git.open(main)) {
-			StoredConfig config = git.getRepository().getConfig();
-			followRedirects(config, remote);
-			config.save();
-			git.lsRemote().setRemote(remote.url()).setHeads(true).setCredentialsProvider(remote.credentials())
-					.setTimeout(TIMEOUT_SECONDS).call();
-		} catch (TransportException e) {
-			throw unreachable(e);
-		}
+	/** The person who made the change, not the account that sends it. */
+	public static PersonIdent author(User user) {
+		AccessToken token = user == null ? null : user.getAccessToken(user.getPrimaryLogin());
+		String name = token == null ? null : token.getResolvedUsername();
+		String email = token == null ? null : token.getEmail();
+		return new PersonIdent(ValueUtils.isBlank(name) ? "SEMOSS" : name,
+				ValueUtils.isBlank(email) ? "semoss@semoss.org" : email);
 	}
 
 	/** Reads the server's branches. The app's own branches do not change. */
@@ -142,96 +127,6 @@ public final class GitRemoteSync {
 		} catch (TransportException e) {
 			throw unreachable(e);
 		}
-	}
-
-	/**
-	 * Commits what was saved but not committed, and sends the branch to the server.
-	 *
-	 * @param work the folder the branch is checked out in, which may be the main one
-	 */
-	public static Result push(File main, File work, Remote remote, String branch, String message, PersonIdent author)
-			throws IOException, GitAPIException {
-		commitWork(work, message, author);
-		if (!work.equals(main)) {
-			GitBranchWorkspace.publishBack(main, work, branch);
-		}
-		try (Git git = Git.open(main)) {
-			ObjectId tip = git.getRepository().resolve(Constants.R_HEADS + branch);
-			if (tip == null) {
-				throw new IllegalArgumentException("Branch '" + branch + "' has no commits to push");
-			}
-			assertNoSettings(git.getRepository(), tip, branch);
-			pointAt(git, remote);
-			ObjectId before = git.getRepository().resolve(REMOTE_REFS + branch);
-			String ref = Constants.R_HEADS + branch;
-			for (PushResult result : git.push().setRemote(Constants.DEFAULT_REMOTE_NAME)
-					.setRefSpecs(new RefSpec(ref + ":" + ref)).setCredentialsProvider(remote.credentials())
-					.setTimeout(TIMEOUT_SECONDS).call()) {
-				for (RemoteRefUpdate update : result.getRemoteUpdates()) {
-					assertAccepted(update, branch, result.getMessages());
-				}
-			}
-			StoredConfig config = git.getRepository().getConfig();
-			config.setString("branch", branch, "remote", Constants.DEFAULT_REMOTE_NAME);
-			config.setString("branch", branch, "merge", ref);
-			config.save();
-			return new Result(tip.name(), !tip.equals(before), null);
-		} catch (TransportException e) {
-			throw unreachable(e);
-		}
-	}
-
-	/**
-	 * Combines the server's commits, as of the last {@link #fetch}, with the ones made
-	 * here. Nothing changes when the two cannot be combined.
-	 *
-	 * @param work the folder the branch is checked out in, which may be the main one
-	 */
-	public static Result merge(File main, File work, String branch, PersonIdent author)
-			throws IOException, GitAPIException {
-		ObjectId incoming = incoming(main, branch);
-		if (incoming == null) {
-			throw new IllegalArgumentException("Branch '" + branch + "' is not on the Git server yet. Push it first.");
-		}
-		Result result;
-		try (Git git = Git.open(work)) {
-			Repository repo = git.getRepository();
-			if (!work.equals(main)) {
-				git.fetch().setRemote(main.toURI().toString())
-						.setRefSpecs(new RefSpec("+" + REMOTE_REFS + branch + ":refs/remotes/server/" + branch)).call();
-			}
-			ObjectId head = repo.resolve(Constants.HEAD);
-			if (contains(repo, head, incoming)) {
-				return new Result(head.name(), false, null);
-			}
-			Set<String> changed = git.status().call().getUncommittedChanges();
-			if (!changed.isEmpty()) {
-				throw new IllegalArgumentException("Branch '" + branch + "' has changes that are not committed: "
-						+ String.join(", ", new TreeSet<>(changed)) + ". Commit or discard them, then pull again.");
-			}
-			MergeResult merge = git.merge().include(incoming).setCommit(false).call();
-			switch (merge.getMergeStatus()) {
-			case FAST_FORWARD, FAST_FORWARD_SQUASHED, ALREADY_UP_TO_DATE, MERGED -> {
-			}
-			case MERGED_NOT_COMMITTED -> git.commit().setMessage("Merge '" + branch + "' from the Git server")
-					.setAuthor(author).setCommitter(author).setSign(false).call();
-			case CONFLICTING -> {
-				Set<String> files = new TreeSet<>(merge.getConflicts().keySet());
-				git.reset().setMode(ResetType.HARD).call();
-				throw new ConflictException(List.copyOf(files), "The Git server and this app both changed: "
-						+ String.join(", ", files) + ". Nothing was pulled. Create a branch from '" + branch
-						+ "', push it, and combine the two on the Git server. Or pull the server's version, which"
-						+ " keeps yours on a branch of its own.");
-			}
-			default -> throw new IllegalStateException("Could not pull '" + branch + "': " + merge.getMergeStatus()
-					+ (merge.getFailingPaths() == null ? "" : " in " + merge.getFailingPaths().keySet()));
-			}
-			result = new Result(repo.resolve(Constants.HEAD).name(), true, null);
-		}
-		if (!work.equals(main)) {
-			GitBranchWorkspace.publishBack(main, work, branch);
-		}
-		return result;
 	}
 
 	/**
@@ -297,43 +192,6 @@ public final class GitRemoteSync {
 	}
 
 	/**
-	 * Adds a branch that is only on the server, as of the last {@link #fetch}. It is
-	 * not checked out.
-	 *
-	 * @return whether it was added
-	 */
-	public static boolean addFromServer(File main, String branch) throws IOException, GitAPIException {
-		ObjectId incoming = incoming(main, branch);
-		try (Git git = Git.open(main)) {
-			if (incoming == null || git.getRepository().resolve(Constants.R_HEADS + branch) != null) {
-				return false;
-			}
-		}
-		GitBranchWorkspace.createBranch(main, branch, incoming.name());
-		return true;
-	}
-
-	/** How far a branch and the server's copy are apart, as of the last fetch. */
-	public static Distance distance(File main, String branch) throws IOException {
-		try (Git git = Git.open(main); RevWalk walk = new RevWalk(git.getRepository())) {
-			ObjectId here = git.getRepository().resolve(Constants.R_HEADS + branch);
-			ObjectId there = git.getRepository().resolve(REMOTE_REFS + branch);
-			if (here == null || there == null) {
-				return null;
-			}
-			RevCommit local = walk.parseCommit(here);
-			RevCommit server = walk.parseCommit(there);
-			walk.setRevFilter(RevFilter.MERGE_BASE);
-			walk.markStart(local);
-			walk.markStart(server);
-			RevCommit base = walk.next();
-			walk.reset();
-			walk.setRevFilter(RevFilter.ALL);
-			return new Distance(RevWalkUtils.count(walk, local, base), RevWalkUtils.count(walk, server, base));
-		}
-	}
-
-	/**
 	 * Commits saved files, leaving out the app's settings and its compiled classes.
 	 */
 	public static void commitWork(File folder, String message, PersonIdent author) throws IOException, GitAPIException {
@@ -386,19 +244,9 @@ public final class GitRemoteSync {
 		StoredConfig config = git.getRepository().getConfig();
 		config.setString("remote", Constants.DEFAULT_REMOTE_NAME, "url", remote.url());
 		config.setString("remote", Constants.DEFAULT_REMOTE_NAME, "fetch", "+refs/heads/*:" + REMOTE_REFS + "*");
-		followRedirects(config, remote);
 		// never materialize a symbolic link from the server as a real link on disk
 		config.setBoolean("core", null, "symlinks", false);
 		config.save();
-	}
-
-	/**
-	 * A redirect could lead to a server no admin allowed. GitHub redirects a renamed
-	 * repository.
-	 */
-	private static void followRedirects(StoredConfig config, Remote remote) {
-		config.setString("http", null, "followRedirects",
-				remote.url().startsWith("https://github.com/") ? "initial" : "false");
 	}
 
 	private static ObjectId incoming(File main, String branch) throws IOException {
@@ -434,59 +282,6 @@ public final class GitRemoteSync {
 				.collect(Collectors.toSet());
 		if (!paths.isEmpty()) {
 			git.clean().setCleanDirectories(true).setPaths(paths).call();
-		}
-	}
-
-	/**
-	 * Refuses to send the app's own settings to a server other people can read.
-	 * Checks every commit the server does not have, because a file that was removed
-	 * again is still in the history.
-	 */
-	private static void assertNoSettings(Repository repo, ObjectId tip, String branch) throws IOException {
-		try (RevWalk walk = new RevWalk(repo)) {
-			walk.markStart(walk.parseCommit(tip));
-			for (Ref ref : repo.getRefDatabase().getRefsByPrefix(REMOTE_REFS)) {
-				walk.markUninteresting(walk.parseCommit(ref.getObjectId()));
-			}
-			Set<ObjectId> checked = new HashSet<>();
-			for (RevCommit commit : walk) {
-				try (TreeWalk tree = new TreeWalk(repo)) {
-					tree.addTree(commit.getTree());
-					tree.setFilter(PathFilter.create(ADMIN_FOLDER));
-					tree.setRecursive(true);
-					while (tree.next()) {
-						ObjectId file = tree.getObjectId(0);
-						if (checked.add(file) && hasSettings(new String(repo.open(file).getBytes(), StandardCharsets.UTF_8))) {
-							throw new IllegalStateException("Branch '" + branch + "' has " + tree.getPathString()
-									+ " in commit " + commit.name().substring(0, 7)
-									+ ", which can hold sign in secrets, so it was not pushed. Start a branch from an"
-									+ " earlier commit and leave that file out.");
-						}
-					}
-				}
-			}
-		}
-	}
-
-	/** Every app starts with a settings file in which all lines are comments. */
-	private static boolean hasSettings(String text) {
-		return text.lines().map(String::trim).anyMatch(line -> !line.isEmpty() && !line.startsWith("#"));
-	}
-
-	/**
-	 * @param messages what the server printed, which says why for a protected branch
-	 */
-	private static void assertAccepted(RemoteRefUpdate update, String branch, String messages) {
-		switch (update.getStatus()) {
-		case OK, UP_TO_DATE -> {
-		}
-		case REJECTED_NONFASTFORWARD, REJECTED_REMOTE_CHANGED -> throw new IllegalStateException(
-				"The Git server has newer commits on '" + branch + "'. Pull them first, then push again.");
-		default -> {
-			String reason = messages != null && !messages.isBlank() ? messages.strip()
-					: String.valueOf(update.getMessage() == null ? update.getStatus() : update.getMessage());
-			throw new IllegalStateException("The Git server did not accept '" + branch + "': " + reason);
-		}
 		}
 	}
 

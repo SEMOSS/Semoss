@@ -100,7 +100,6 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.reactor.IReactor;
 import prerna.reactor.ProjectCustomReactorCompilator;
 import prerna.reactor.frame.r.util.TCPRTranslator;
-import prerna.reactor.project.git.ProjectGitConnection;
 import prerna.sablecc2.NotebookExecution;
 import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.lexer.LexerException;
@@ -497,7 +496,6 @@ public class Project implements IProject {
 		ISecrets secretStore = SecretsFactory.getSecretConnector();
 		if (secretStore != null) {
 			secretStore.deleteEngineSecrets(getCatalogType(), this.projectId, this.projectName);
-			ProjectGitConnection.deleteToken(this.projectId);
 		}
 	}
 

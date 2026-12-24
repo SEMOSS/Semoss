@@ -830,15 +830,6 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		addIndex(OwlIndex.of("IX_GHPL_REPO", "GITHUB_PROJECT_LINK", "REPO_ID"));
 		addIndex(OwlIndex.of("IX_GHPL_INSTALL", "GITHUB_PROJECT_LINK", "INSTALLATION_ID"));
 
-		// the Git server repository a project is connected to with a stored token, one row per
-		// project (PROJECT_ID): its address and the user name that goes with the token. The token
-		// is in the secret store, never here. A project with a GITHUB_PROJECT_LINK has no row
-		addTable("PROJECT_GIT_REMOTE", Arrays.asList(
-				Pair.with("PROJECT_ID", VARCHAR_255),
-				Pair.with("URL", "VARCHAR(1024)"),
-				Pair.with("USERNAME", VARCHAR_255),
-				Pair.with("CREATED_ON", TIMESTAMP_DATATYPE_NAME)));
-
 		// the Microsoft sign in a person saves so Collaboration can read their mailbox while they
 		// are signed out: one row per Microsoft login (USER_ID, and USER_TYPE, its login type,
 		// MICROSOFT), which IX_MSGC_USER_UNIQUE keeps on USER_ID, with their email, the access

@@ -35,6 +35,7 @@ import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.lib.PersonIdent;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityExternalConnectorsUtils;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -46,7 +47,7 @@ import prerna.util.git.ProjectSpace;
 /**
  * Merges a branch into the app's default one. Its files, Python and Java are used
  * at once, as with any change to the default branch, and its pages after the next
- * publish. An app with a Git server merges there, where the team reviews.
+ * publish. An app linked to GitHub merges there, where the team reviews.
  */
 public class ProjectGitMergeBranchReactor extends AbstractProjectBranchReactor {
 
@@ -61,11 +62,11 @@ public class ProjectGitMergeBranchReactor extends AbstractProjectBranchReactor {
 	@Override
 	protected void run(User user, ProjectSpace branch, File main, String defaultBranch, Map<String, Object> result)
 			throws IOException, GitAPIException {
-		if (ProjectGitRemote.find(branch.projectId()) != null) {
-			throw new SemossPixelException("This app is connected to a Git server. Push '" + branch.branch()
-					+ "', merge it there, then pull '" + defaultBranch + "'.");
+		if (SecurityExternalConnectorsUtils.getGitHubProjectLink(branch.projectId()) != null) {
+			throw new SemossPixelException("This app is linked to a GitHub repository, so its branches are merged on"
+					+ " GitHub and not here.");
 		}
-		PersonIdent author = ProjectGitRemote.author(user);
+		PersonIdent author = GitRemoteSync.author(user);
 		String saved = "Saved before merging '" + branch.branch() + "'";
 		File work = new File(branch.versionFolder());
 		GitRemoteSync.commitWork(work, saved, author);

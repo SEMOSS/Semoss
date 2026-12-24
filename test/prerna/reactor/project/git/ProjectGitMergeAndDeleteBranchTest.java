@@ -60,6 +60,7 @@ import org.mockito.MockedStatic;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityExternalConnectorsUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.om.Insight;
@@ -91,7 +92,7 @@ class ProjectGitMergeAndDeleteBranchTest {
 	private MockedStatic<AssetUtility> assets;
 	private MockedStatic<SecurityProjectUtils> security;
 	private MockedStatic<ClusterUtil> cluster;
-	private MockedStatic<ProjectGitRemote> remote;
+	private MockedStatic<SecurityExternalConnectorsUtils> connectors;
 
 	@BeforeEach
 	void setUp() throws Exception {
@@ -116,8 +117,8 @@ class ProjectGitMergeAndDeleteBranchTest {
 		this.security = mockStatic(SecurityProjectUtils.class);
 		this.security.when(() -> SecurityProjectUtils.userCanEditProject(any(), anyString())).thenReturn(true);
 		this.cluster = mockStatic(ClusterUtil.class);
-		this.remote = mockStatic(ProjectGitRemote.class, CALLS_REAL_METHODS);
-		this.remote.when(() -> ProjectGitRemote.find("p1")).thenReturn(null);
+		this.connectors = mockStatic(SecurityExternalConnectorsUtils.class);
+		this.connectors.when(() -> SecurityExternalConnectorsUtils.getGitHubProjectLink("p1")).thenReturn(null);
 
 		AccessToken token = new AccessToken();
 		token.setProvider(AuthProvider.NATIVE);
@@ -132,7 +133,7 @@ class ProjectGitMergeAndDeleteBranchTest {
 
 	@AfterEach
 	void tearDown() {
-		this.remote.close();
+		this.connectors.close();
 		this.cluster.close();
 		this.security.close();
 		this.assets.close();
@@ -223,12 +224,12 @@ class ProjectGitMergeAndDeleteBranchTest {
 	}
 
 	@Test
-	void anAppWithAGitServerMergesThere() throws Exception {
-		this.remote.when(() -> ProjectGitRemote.find("p1")).thenReturn(
-				new ProjectGitRemote("p1", "GIT", "team/app", "https://git.example.com/team/app.git", null, null, null));
+	void anAppLinkedToGitHubMergesThere() throws Exception {
+		this.connectors.when(() -> SecurityExternalConnectorsUtils.getGitHubProjectLink("p1"))
+				.thenReturn(Map.of("repoFullName", "team/app"));
 		write(work(), PAGE, "look");
 		SemossPixelException refused = assertThrows(SemossPixelException.class, () -> merge(LOOK, false));
-		assertTrue(refused.getMessage().contains("merge it there"), refused.getMessage());
+		assertTrue(refused.getMessage().contains("merged on GitHub"), refused.getMessage());
 		assertEquals("page", read(this.main, PAGE));
 	}
 
