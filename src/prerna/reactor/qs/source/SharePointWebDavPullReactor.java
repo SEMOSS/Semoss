@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.util.Map;
 
 import org.apache.commons.io.FileUtils;
+import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.poi.main.helper.CSVFileHelper;
@@ -40,13 +41,16 @@ import prerna.poi.main.helper.FileHelperUtil;
 import prerna.query.querystruct.CsvQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.reactor.qs.AbstractQueryStructReactor;
-import prerna.util.Constants;
+import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Reads a csv file from a SharePoint folder that is mounted on the server. The
+ * file is copied to the insight folder, and the import deletes the copy.
+ */
 public class SharePointWebDavPullReactor extends AbstractQueryStructReactor {
 
-	// private String[] keysToGet;
-	private static final String CLASS_NAME = SharePointWebDavPullReactor.class.getName();
+	private static final Logger classLogger = LogManager.getLogger(SharePointWebDavPullReactor.class);
 
 	public SharePointWebDavPullReactor() {
 		this.keysToGet = new String[] { "path" };
@@ -54,27 +58,25 @@ public class SharePointWebDavPullReactor extends AbstractQueryStructReactor {
 
 	@Override
 	protected SelectQueryStruct createQueryStruct() {
-
 		// get keys
-		Logger logger = getLogger(CLASS_NAME);
 		organizeKeys();
 		String filePath = this.keyValue.get(this.keysToGet[0]);
 		if (filePath == null || filePath.length() <= 0) {
 			throw new IllegalArgumentException("Need to specify file path");
 		}
 
-		String filePathDest = Utility.getDIHelperProperty(Constants.INSIGHT_CACHE_DIR) + "\\"
-				+ Utility.getDIHelperProperty(Constants.CSV_INSIGHT_CACHE_FOLDER);
-		filePathDest += "\\" + Utility.getRandomString(10) + ".csv";
-		filePathDest = filePathDest.replace("\\", "/");
+		// the copy goes into the insight folder
+		String filePathDest = Utility.normalizePath(this.insight.getInsightFolder()) + DIR_SEPARATOR
+				+ Utility.getRandomString(10) + ".csv";
 		try {
 			File source = new File(filePath);
 			File destination = new File(filePathDest);
 			FileUtils.copyFile(source, destination);
-		} catch (IOException e1) {
-
-			// TODO Auto-generated catch block
-			logger.error(Constants.STACKTRACE, e1);
+		} catch (IOException e) {
+			classLogger.error("Failed to copy the SharePoint file {}", Utility.cleanLogString(filePath), e);
+			// nothing imports a failed copy, so remove what was written of it
+			FileSystemUtil.deleteFileIfExists(filePathDest);
+			throw new IllegalArgumentException("Could not read the SharePoint file", e);
 		}
 		// get datatypes
 		CSVFileHelper helper = new CSVFileHelper();
@@ -91,11 +93,13 @@ public class SharePointWebDavPullReactor extends AbstractQueryStructReactor {
 		helper.clear();
 		qs.merge(this.qs);
 		qs.setFilePath(filePathDest);
+		// a download is fetched again on every run, so the import deletes the file once
+		// its rows are in the frame
+		qs.setSource(CsvQueryStruct.ORIG_SOURCE.API_CALL);
 		qs.setDelimiter(',');
 		qs.setColumnTypes(dataTypes);
 		qs.setAdditionalTypes(additionalDataTypes);
 		return qs;
-
 	}
 
 }

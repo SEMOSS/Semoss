@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -131,6 +132,13 @@ class HttpHelperUtilityUnitTests {
 		server.createContext("/redirect", exchange -> {
 			exchange.getResponseHeaders().add("Location", "http://blocked.invalid/next");
 			exchange.sendResponseHeaders(302, -1);
+			exchange.close();
+		});
+		server.createContext("/broken-off", exchange -> {
+			// promises more than it sends, then closes the connection
+			exchange.sendResponseHeaders(200, 100);
+			exchange.getResponseBody().write("half".getBytes(StandardCharsets.UTF_8));
+			exchange.getResponseBody().flush();
 			exchange.close();
 		});
 		server.createContext("/slow", exchange -> {
@@ -499,6 +507,24 @@ class HttpHelperUtilityUnitTests {
 				() -> HttpHelperUtility.getRequestReader(baseUrl + "/redirect", null, LIMIT));
 
 		assertTrue(refused.getMessage().contains("blocked.invalid"), refused.getMessage());
+	}
+
+	@Test
+	void aDownloadIsSavedWithTheClientGiven(@TempDir Path folder) throws IOException {
+		File saved = HttpHelperUtility.getRequestFileDownload(HttpHelperUtility.getSystemClient(), baseUrl + "/header",
+				Map.of("X-Probe", "probe-value"), folder.toString(), "probe.txt");
+
+		assertEquals(folder.resolve("probe.txt"), saved.toPath());
+		assertEquals("probe-value", Files.readString(saved.toPath()));
+	}
+
+	@Test
+	void aDownloadThatBreaksOffLeavesNoFile(@TempDir Path folder) {
+		assertThrows(IllegalArgumentException.class,
+				() -> HttpHelperUtility.getRequestFileDownload(HttpHelperUtility.getSystemClient(),
+						baseUrl + "/broken-off", null, folder.toString(), "half.txt"));
+
+		assertEquals(0, folder.toFile().list().length);
 	}
 
 	@Test

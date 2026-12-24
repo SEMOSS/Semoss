@@ -27,10 +27,14 @@
  *******************************************************************************/
 package prerna.configure;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.InputStream;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -40,7 +44,6 @@ import java.util.Properties;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import prerna.SemossUnitTest;
 
 public class MeUnitTests extends SemossUnitTest {
@@ -52,68 +55,81 @@ public class MeUnitTests extends SemossUnitTest {
 	void setup() throws Exception {
 		reactor = new Me();
 
-		homePath = tempDir.resolve("semoss");
+		// every test configures an install folder of its own
+		Path installDir = Files.createTempDirectory(tempDir, "install");
+
+		homePath = installDir.resolve("semoss");
 		Files.createDirectory(homePath);
 
-		rHome = tempDir.resolve("r");
+		rHome = installDir.resolve("r");
 		Files.createDirectory(rHome);
 
-		rLib = tempDir.resolve("rLib");
+		rLib = installDir.resolve("rLib");
 		Files.createDirectory(rLib);
 
-		rdll = tempDir.resolve("rDll");
+		rdll = installDir.resolve("rDll");
 		Files.createDirectory(rdll);
 
-		jriDll = tempDir.resolve("jri");
+		jriDll = installDir.resolve("jri");
 		Files.createDirectory(jriDll);
 
-		temp = tempDir.resolve("tomcat");
+		temp = installDir.resolve("tomcat");
 		Files.createDirectory(temp);
-		confDir = tempDir.resolve(temp + File.separator + "conf");
+		confDir = installDir.resolve(temp + File.separator + "conf");
 		Files.createDirectory(confDir);
-		bin = tempDir.resolve(temp + File.separator + "bin");
+		bin = installDir.resolve(temp + File.separator + "bin");
 		Files.createDirectories(bin);
-		temp = tempDir.resolve(temp + File.separator + "webapps");
+		temp = installDir.resolve(temp + File.separator + "webapps");
 		Files.createDirectory(temp);
-		temp = tempDir.resolve(temp + File.separator + "Monolith");
+		temp = installDir.resolve(temp + File.separator + "Monolith");
 		Files.createDirectory(temp);
-		webINF = tempDir.resolve(temp + File.separator + "WEB-INF");
+		webINF = installDir.resolve(temp + File.separator + "WEB-INF");
 		Files.createDirectory(webINF);
 
-		temp = tempDir.resolve(homePath + File.separator + "config");
+		temp = installDir.resolve(homePath + File.separator + "config");
 		Files.createDirectories(temp);
-		openBrowser = tempDir.resolve(temp + File.separator + "openBrowser.bat");
+		openBrowser = installDir.resolve(temp + File.separator + "openBrowser.bat");
 		openBrowser = Files.createFile(openBrowser);
 
-		configured = tempDir.resolve(homePath + File.separator + "configured.txt");
+		configured = installDir.resolve(homePath + File.separator + "configured.txt");
 		configured = Files.createFile(configured);
 
-		setPath = tempDir.resolve(homePath + File.separator + "setPath.bat");
+		setPath = installDir.resolve(homePath + File.separator + "setPath.bat");
 		setPath = Files.createFile(setPath);
 
-		setenv = tempDir.resolve(bin + File.separator + "setenv.bat");
+		setenv = installDir.resolve(bin + File.separator + "setenv.bat");
 		setenv = Files.createFile(setenv);
 
-		rdfTemp = tempDir.resolve(homePath + File.separator + "RDF_Map.prop");
+		rdfTemp = installDir.resolve(homePath + File.separator + "RDF_Map.prop");
 		URL url = Me.class.getResource("test_RDF_Map.prop");
 		Path p = Paths.get(url.toURI());
 		rdfTemp = Files.copy(p, rdfTemp);
 
-		webxmlTemp = tempDir.resolve(webINF + File.separator + "web.xml");
+		webxmlTemp = installDir.resolve(webINF + File.separator + "web.xml");
 		url = Me.class.getResource("test_web.xml");
 		p = Paths.get(url.toURI());
 		webxmlTemp = Files.copy(p, webxmlTemp);
 
-		server = tempDir.resolve(confDir + File.separator + "server.xml");
+		server = installDir.resolve(confDir + File.separator + "server.xml");
 		url = Me.class.getResource("test_server.xml");
 		p = Paths.get(url.toURI());
 		server = Files.copy(p, server);
 
-		temp = tempDir;
+		temp = installDir;
 	}
 
-	// @Test Ignoring because can get stuck in waiting for user input when finding
-	// port.
+	@Test
+	void theWrongNumberOfArgumentsShowsTheUsage() {
+		String[] tooFew = { homePath.toString() };
+		String[] tooMany = { "a", "b", "c", "d", "e", "f" };
+
+		for (String[] args : new String[][] { null, {}, tooFew, tooMany }) {
+			IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> Me.main(args));
+			assertTrue(error.getMessage().startsWith("Usage:"), error.getMessage());
+		}
+	}
+
+	@Test
 	void mainTest() throws Exception {
 		int idx = 0;
 		String tempDirString = temp.toAbsolutePath().toString().replace(File.separator, "/");
@@ -121,7 +137,15 @@ public class MeUnitTests extends SemossUnitTest {
 				rLib.toAbsolutePath().toString(), rdll.toAbsolutePath().toString(),
 				jriDll.toAbsolutePath().toString() };
 
-		reactor.main(args);
+		// the tool asks for a port when the ones it tries are taken, so have an answer
+		// ready
+		InputStream console = System.in;
+		System.setIn(new ByteArrayInputStream("5999\n".getBytes(StandardCharsets.UTF_8)));
+		try {
+			Me.main(args);
+		} finally {
+			System.setIn(console);
+		}
 
 		// Checks resulting RDF_Map.prop
 		Properties p = new Properties();

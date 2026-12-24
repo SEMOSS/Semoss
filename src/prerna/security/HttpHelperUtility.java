@@ -815,21 +815,47 @@ public final class HttpHelperUtility {
 	 */
 	public static File getRequestFileDownload(String url, Map<String, String> headerMap, String keyStore,
 			String keyStorePass, String keyPass, String saveFilePath, String saveFileName, Timeout timeout) {
-		final String savePath = callerPath(saveFilePath);
-		String fileName = saveFileName;
-		if (fileName == null) {
-			// if not passed in, see if we can grab it from the URL
-			String[] pathSeparated = url.split("/");
-			fileName = pathSeparated[pathSeparated.length - 1];
-			if (fileName == null || fileName.trim().isEmpty()) {
-				throw new IllegalArgumentException("Cannot infer a file name from URL '" + forMessage(url)
-						+ "'. Provide saveFileName explicitly.");
-			}
-		}
-		final String resolvedFileName = fileName;
+		return getRequestFileDownload(getCustomClient(null, keyStore, keyStorePass, keyPass, timeout), url, headerMap,
+				saveFilePath, saveFileName);
+	}
 
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
-				timeout)) {
+	/**
+	 * Same as
+	 * {@link #getRequestFileDownload(String, Map, String, String, String, String, String)},
+	 * with the client given. {@link #getSystemClient()} checks the server's
+	 * certificate, and
+	 * {@link #getCustomClient(CookieStore, String, String, String)} trusts it. The
+	 * client is closed when the download is done. A download that breaks off leaves
+	 * no file behind.
+	 *
+	 * @param httpClient   the client to send the request with, which this closes
+	 * @param url          source URL
+	 * @param headerMap    optional request headers
+	 * @param saveFilePath destination directory path
+	 * @param saveFileName optional destination file name
+	 * @return saved file reference
+	 * @throws HttpStatusException      if the endpoint returns a non-2xx status
+	 * @throws IllegalArgumentException if the destination directory cannot be
+	 *                                  created, the URL cannot be reached, the URL
+	 *                                  does not include a file name when none is
+	 *                                  provided, or malware is detected
+	 */
+	public static File getRequestFileDownload(CloseableHttpClient httpClient, String url, Map<String, String> headerMap,
+			String saveFilePath, String saveFileName) {
+		try (httpClient) {
+			final String savePath = callerPath(saveFilePath);
+			String fileName = saveFileName;
+			if (fileName == null) {
+				// if not passed in, see if we can grab it from the URL
+				String[] pathSeparated = url.split("/");
+				fileName = pathSeparated[pathSeparated.length - 1];
+				if (fileName == null || fileName.trim().isEmpty()) {
+					throw new IllegalArgumentException("Cannot infer a file name from URL '" + forMessage(url)
+							+ "'. Provide saveFileName explicitly.");
+				}
+			}
+			final String resolvedFileName = fileName;
+
 			HttpGet httpGet = new HttpGet(toUri(url));
 			if (headerMap != null && !headerMap.isEmpty()) {
 				for (String key : headerMap.keySet()) {
@@ -892,6 +918,9 @@ public final class HttpHelperUtility {
 					} catch (IOException e) {
 						classLogger.error("Failed while reading or scanning downloaded file content from URL: {}",
 								forMessage(url), e);
+						// the file holds only part of the content; its unique name means it is this
+						// download's own
+						FileUtils.deleteQuietly(savedFile);
 						throw new IllegalArgumentException("Failed to read or save downloaded content from URL '"
 								+ forMessage(url) + "' to '" + savedFile.getAbsolutePath() + "'.", e);
 					}
