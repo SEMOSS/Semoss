@@ -62,6 +62,7 @@ import prerna.om.ThreadStore;
 import prerna.reactor.agent.AgentRunner;
 import prerna.reactor.agent.AgentUserContent;
 import prerna.reactor.agent.ClaudeCodeAgentHarness;
+import prerna.reactor.agent.a2a.ExternalAgents;
 import prerna.reactor.agent.runtime.SemossAgentHarness;
 import prerna.reactor.agent.stream.AgentRunStreamService;
 import prerna.reactor.agent.stream.AgentStreamItems;
@@ -228,6 +229,9 @@ public final class AgentRunService {
 		if (ModelInferenceLogsUtils.isRoomInActive(Pair.with(userId, userType), request.getRoomId())) {
 			throw new IllegalStateException(ROOM_CLOSED_MESSAGE);
 		}
+		// Callers name the same harness for every agent, so an external agent's own is
+		// set here, before the run is recorded
+		request = withAgentHarness(request, Pair.with(userId, userType));
 		// The AGENT_RUN row, SUBMITTED, with the user's id and login type
 		AgentRunStore.insertSubmitted(runId, request, userId, userType);
 		// A harness that publishes stream items gets the run's live stream on this
@@ -1127,6 +1131,49 @@ public final class AgentRunService {
 		return snapshot;
 	}
 
+	/**
+	 * The request with the harness its agent needs: the external agents' one when
+	 * the agent it names, or else the one its room is bound to, runs outside the
+	 * platform.
+	 *
+	 * @param request what to run
+	 * @param user    the run's user, who owns the room
+	 * @return the request, changed only for an external agent
+	 * @throws IllegalArgumentException when an external agent is run as a subagent
+	 */
+	private static AgentRunRequest withAgentHarness(AgentRunRequest request, Pair<String, String> user) {
+		String workspaceId = ValueUtils.trimToNull(request.getWorkspaceId());
+		if (workspaceId == null) {
+			workspaceId = ValueUtils.trimToNull(request.getParamMap().get(AgentRunner.PARAM_WORKSPACE_ID));
+		}
+		if (workspaceId == null) {
+			List<Map<String, Object>> options = ModelInferenceLogsUtils.getRoomOptions(request.getRoomId(), user);
+			workspaceId = options == null || options.isEmpty() ? null
+					: AgentRunner.extractWorkspaceIdFromOptionField(roomWorkspace(options.get(0)));
+		}
+		String harnessType = ExternalAgents.harnessFor(workspaceId, request.getHarnessType());
+		if (!ExternalAgents.isExternalHarness(harnessType)) {
+			return request;
+		}
+		if (request.getParentRunId() != null) {
+			throw new IllegalArgumentException("An external agent cannot be used as a subagent yet");
+		}
+		return request.withHarnessType(harnessType);
+	}
+
+	/** The workspace field of a room's options, from the row that holds them, or null. */
+	private static Object roomWorkspace(Map<String, Object> row) {
+		return row.get("OPTIONS") instanceof Map<?, ?> options ? options.get("workspace") : null;
+	}
+
+	/**
+	 * Whether a harness keeps its conversation in the room's messages, so the turn
+	 * of a run that was stopped or failed is saved there too.
+	 */
+	static boolean keepsTurnsInRoom(String harnessType) {
+		return isSemossHarness(harnessType) || ExternalAgents.isExternalHarness(harnessType);
+	}
+
 	/** Whether a harness type names the SEMOSS harness, as a blank type does. */
 	static boolean isSemossHarness(String harnessType) {
 		return harnessType == null || harnessType.trim().isEmpty()
@@ -1135,11 +1182,11 @@ public final class AgentRunService {
 
 	/**
 	 * Whether a run of the harness publishes items to its live stream: the SEMOSS
-	 * harness does, and so does the CLI harness whose activity is mapped to the
-	 * same items.
+	 * harness does, and so do the CLI harness whose activity is mapped to the same
+	 * items and the harness for external agents.
 	 */
 	private static boolean supportsCanonicalStreaming(String harnessType) {
-		return isSemossHarness(harnessType)
+		return isSemossHarness(harnessType) || ExternalAgents.isExternalHarness(harnessType)
 				|| ClaudeCodeAgentHarness.NAME.equalsIgnoreCase(ValueUtils.trimToNull(harnessType));
 	}
 

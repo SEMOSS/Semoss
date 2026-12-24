@@ -242,6 +242,18 @@ public final class AgentRunRequest {
 	}
 
 	/**
+	 * Returns a copy that runs with another harness.
+	 *
+	 * @param harnessType the harness's name, or null for the default
+	 * @return the copy
+	 */
+	public AgentRunRequest withHarnessType(String harnessType) {
+		return new AgentRunRequest(roomId, input, engineIdFallback, harnessType, workspaceId, maxTurns, maxReflections,
+				paramMap, agentParamMap, mediaInputPaths, mediaUrls, insight, resumeMode, parentRunId, completionMode,
+				ownerAuthType, continuationChildRunId, continuationDepth, humanExecutorLabel, delivery);
+	}
+
+	/**
 	 * Returns a copy sent while another run works in its room.
 	 *
 	 * @param delivery {@link #DELIVERY_STEER} or {@link #DELIVERY_AFTER}; null for

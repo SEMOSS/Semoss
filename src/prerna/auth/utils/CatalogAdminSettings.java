@@ -54,7 +54,8 @@ import prerna.util.ValueUtils;
  * <p>
  * One more setting, {@value #EXTERNAL_MCP_SETTING}, covers projects of every
  * type: when it is true, only admins can point a project's MCP at an external
- * MCP server.
+ * MCP server. {@value #EXTERNAL_AGENT_SETTING} does the same for connecting an
+ * agent that runs outside the platform.
  * <p>
  * The methods that answer start with {@code adminOnly}, so project reactor code
  * can still ask them (see {@link prerna.util.SemossClassLoader}).
@@ -69,8 +70,14 @@ public final class CatalogAdminSettings {
 	 */
 	public static final String EXTERNAL_MCP_SETTING = "ADMIN_ONLY_PROJECT_EXTERNAL_MCP";
 
+	/**
+	 * The RDF_Map setting that keeps connecting an external agent, one that runs
+	 * outside the platform, for admins.
+	 */
+	public static final String EXTERNAL_AGENT_SETTING = "ADMIN_ONLY_WORKSPACE_EXTERNAL_AGENT";
+
 	// what the last load read; replaced whole, so a reader sees one load's values
-	static volatile Loaded loaded = new Loaded(Collections.emptyMap(), false);
+	static volatile Loaded loaded = new Loaded(Collections.emptyMap(), false, false);
 
 	/**
 	 * The admin only settings one load read.
@@ -78,8 +85,9 @@ public final class CatalogAdminSettings {
 	 * @param operations  the operations kept for admins, by resource
 	 * @param externalMcp whether only admins can point a project at an external MCP
 	 *                    server
+	 * @param externalAgent whether only admins can connect an external agent
 	 */
-	record Loaded(Map<Resource, Set<Operation>> operations, boolean externalMcp) {
+	record Loaded(Map<Resource, Set<Operation>> operations, boolean externalMcp, boolean externalAgent) {
 	}
 
 	/**
@@ -209,7 +217,8 @@ public final class CatalogAdminSettings {
 			operations.put(resource, Collections.unmodifiableSet(kept));
 		}
 		boolean externalMcp = ValueUtils.parseBoolean(settings.apply(EXTERNAL_MCP_SETTING), false);
-		loaded = new Loaded(Collections.unmodifiableMap(operations), externalMcp);
+		boolean externalAgent = ValueUtils.parseBoolean(settings.apply(EXTERNAL_AGENT_SETTING), false);
+		loaded = new Loaded(Collections.unmodifiableMap(operations), externalMcp, externalAgent);
 	}
 
 	/**
@@ -257,6 +266,16 @@ public final class CatalogAdminSettings {
 	 */
 	public static boolean adminOnlyExternalMcp() {
 		return loaded.externalMcp();
+	}
+
+	/**
+	 * Whether only admins can connect an external agent, or point one at another
+	 * address.
+	 *
+	 * @return true when only admins can
+	 */
+	public static boolean adminOnlyExternalAgent() {
+		return loaded.externalAgent();
 	}
 
 	/**

@@ -58,6 +58,7 @@ import prerna.engine.api.IEngine;
 import prerna.engine.impl.SmssUtilities;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
+import prerna.project.impl.ProjectExternalAgent;
 import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -134,6 +135,8 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		File smssFile = null;
 		Properties projectProperties = null;
 		JsonObject agentMetadata = null;
+		// whether the uploaded project is an agent that runs outside the platform
+		boolean externalAgent = false;
 		// unzip files to temp project folder
 		boolean error = false;
 		try {
@@ -190,6 +193,8 @@ public class UploadProjectAppReactor extends AbstractReactor {
 				ProjectRemoteMCP.requireUserCanSet(user, uploadedMcpEndpoint,
 						ownedProjectMCPEndpoint(user, projectProperties.getProperty(Constants.PROJECT)));
 			}
+			externalAgent = ProjectExternalAgent.requireUserCanUpload(user, projectProperties,
+					ownedProject(user, projectProperties.getProperty(Constants.PROJECT)));
 			agentMetadata = AgentProjectArchiveUtils.readAgent(randomTempUnzipF, projectProperties);
 		} catch (SemossPixelException e) {
 			error = true;
@@ -366,6 +371,12 @@ public class UploadProjectAppReactor extends AbstractReactor {
 				}
 			}
 
+			// A new external agent is marked as one; a replaced project takes or loses
+			// the mark with its new smss
+			if (externalAgent || replacingExistingProject) {
+				SecurityProjectUtils.setExternalAgent(user, projectId, externalAgent);
+			}
+
 			// see if we have any metadata to load
 			{
 				File metadataFile = new File(
@@ -498,6 +509,23 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		}
 		IProject project = Utility.getProject(projectId);
 		return project == null ? null : project.getRemoteMCPEndpoint();
+	}
+
+	/**
+	 * An existing project the user owns, which an upload naming the same project id
+	 * replaces.
+	 *
+	 * @param user      the signed in user
+	 * @param projectId the project id the uploaded smss names
+	 * @return the project, or null when it does not exist or the user does not own
+	 *         it
+	 */
+	private static IProject ownedProject(User user, String projectId) {
+		if (projectId == null || !SecurityProjectUtils.projectExists(projectId)
+				|| !SecurityProjectUtils.userIsOwner(user, projectId)) {
+			return null;
+		}
+		return Utility.getProject(projectId);
 	}
 
 	/**

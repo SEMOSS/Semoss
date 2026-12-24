@@ -290,6 +290,9 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 			if (!Boolean.TRUE.equals(targetWorkspace.get("is_active"))) {
 				throw new IllegalArgumentException("Subagent workspace is inactive: " + targetWorkspaceId);
 			}
+			if (SecurityProjectUtils.isExternalAgent(targetWorkspaceId)) {
+				throw new IllegalArgumentException("An external agent cannot be used as a subagent yet");
+			}
 
 			String targetName = targetWorkspace.get("name").toString().trim();
 			targetName = targetName.isEmpty() ? null : targetName;
