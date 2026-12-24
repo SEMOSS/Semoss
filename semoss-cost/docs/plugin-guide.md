@@ -88,8 +88,10 @@ export SEMOSS_COST_DB="$PWD/data/instance/platform.db"
 ```
 
 Check the settings before starting. The check reads the same environment the
-service reads and lists every problem at once, naming each setting and never
-printing its value:
+service reads and lists every problem at once, naming each setting. It shows the
+SEMOSS address and the database path (a wrong one is the usual mistake) and
+describes failures in words; it never prints a key, token or password, and never
+the AWS account:
 
 ```bash
 uv run --frozen python -m semoss_cost check
@@ -100,10 +102,13 @@ The first form makes no network calls. It reports a missing or malformed
 setting, a certificate file that cannot be loaded, a database path that cannot
 be written, a provider switched on without the Python package it needs (with the
 `uv sync --extra ...` that installs it), and AWS regions from more than one
-partition. `--online` adds two read-only calls: one request to SEMOSS to prove
+partition. For AWS it also warns when the first sync would be refused for lack
+of prices: no price file, in a partition where the Price List API is not served,
+or neither a price file nor the API turned on. `--online` adds two read-only calls: one request to SEMOSS to prove
 it can be reached and its certificate trusted, and, when AWS is on, an STS
 identity call to confirm the credentials belong to the same partition as the
-configured regions. The account and ARN that STS returns are never printed.
+configured regions; credentials that belong to the other partition are named as
+that. The account and ARN that STS returns are never printed.
 The command exits 0 when the add-on can start and 1 when it cannot. While
 `SEMOSS_COST_ENABLED` is not `true` the add-on starts regardless, so problems
 are shown as warnings.
@@ -512,6 +517,13 @@ naming each service it never read. Lines already stored for those services are k
 deleted, and may be out of date. A service already running when the budget ends is allowed to
 finish. Sync a shorter window, or raise the budget, to cover what was left.
 
+**A sync whose credentials were refused.** If AWS rejects the credentials (wrong, expired, or
+from the other partition), or cannot be reached, nothing was read, so the sync returns
+`complete: false` with each service in `not_reached`, a first note that says why in words, and
+`lines: 0`. Lines already stored for those services are kept, not deleted. A service that is
+reachable but refuses one call (for example access denied) is still a note on an otherwise
+complete sync. `python -m semoss_cost check --online` names the problem.
+
 **Long lists of lines.** The estimate, Databricks, Snowflake, BigQuery and model provider lists return up to 500 lines
 at a time. Each reply carries `total_lines`, `returned_lines`, `offset`, `truncated` and
 `next_offset`, plus a `page_note` that says which lines it shows. Send `offset` with the dates
@@ -629,7 +641,8 @@ sync for the dates, and it is shown per model and per day.
 - **Failed calls are not counted.** A call that fails before SEMOSS gets a response (for example,
   access denied on a model the account cannot use) leaves a SEMOSS room but no message rows. The
   add-on reads only what SEMOSS logs, so such a call is not an event and the failure count
-  under-reports. Bedrock's own error logs and metrics are the place to see those.
+  under-reports. Bedrock's own error logs and metrics are the place to see those. The same holds
+  for any provider: a call that is refused or fails before SEMOSS logs it leaves no event.
 - **Cache and thinking tokens.** When SEMOSS reports no cache or thinking tokens for a call, the
   add-on does not count them and marks the event as having unreported special tokens. A cost that
   depends on them is not covered by the estimate.

@@ -218,16 +218,42 @@ def test_a_missing_module_check_never_raises() -> None:
 
 
 def test_government_regions_say_what_that_partition_leaves_out(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     working(monkeypatch)
     monkeypatch.setenv("SEMOSS_COST_AWS_ENABLED", "true")
     monkeypatch.setenv("SEMOSS_COST_AWS_REGIONS", "us-gov-west-1")
     found = by_area(run_checks(), "AWS")
-    assert [item.level for item in found] == ["ok", "ok", "note"]
-    assert "no Cost Explorer or Price List API" in found[2].message
+    assert [item.level for item in found] == ["ok", "ok", "warn", "note"]
+    assert "Price List API is not served in this partition" in found[2].message
+    assert "SEMOSS_COST_AWS_PRICE_FILE" in found[2].message
+    assert "no Cost Explorer or Price List API" in found[3].message
+    prices = tmp_path / "prices.json"
+    prices.write_text("{}")
+    monkeypatch.setenv("SEMOSS_COST_AWS_PRICE_FILE", str(prices))
+    assert [item.level for item in by_area(run_checks(), "AWS")] == ["ok", "ok", "note"]
+    monkeypatch.delenv("SEMOSS_COST_AWS_PRICE_FILE")
+    monkeypatch.setenv("SEMOSS_COST_AWS_PRICE_API", "true")
+    # turning the API on does not help where it is not served
+    assert "warn" in [item.level for item in by_area(run_checks(), "AWS")]
+    monkeypatch.delenv("SEMOSS_COST_AWS_PRICE_API")
     monkeypatch.setenv("SEMOSS_COST_AWS_REGIONS", "us-east-1")
+    found = by_area(run_checks(), "AWS")
+    assert [item.level for item in found] == ["ok", "ok", "warn"]
+    assert (
+        "neither SEMOSS_COST_AWS_PRICE_FILE nor SEMOSS_COST_AWS_PRICE_API=true" in found[2].message
+    )
+    monkeypatch.setenv("SEMOSS_COST_AWS_PRICE_API", "true")
     assert [item.level for item in by_area(run_checks(), "AWS")] == ["ok", "ok"]
+
+
+def test_a_price_file_that_is_not_there_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    aws_on(monkeypatch, "us-east-1")
+    monkeypatch.setenv("SEMOSS_COST_AWS_PRICE_FILE", str(tmp_path / "missing.json"))
+    [problem] = [item for item in errors(run_checks()) if item.area == "AWS"]
+    assert "does not exist or cannot be read" in problem.message
 
 
 def reply(status: int) -> httpx.MockTransport:
@@ -239,7 +265,10 @@ def test_online_reaches_semoss_and_reports_what_it_could_not(
 ) -> None:
     working(monkeypatch)
     found = by_area(run_checks(online=True, transport=reply(302)), "SEMOSS")
-    assert found[-1].message == "SEMOSS answered (HTTP 302)"
+    assert found[-1].level == "ok"
+    assert found[-1].message.startswith("reached the SEMOSS address (HTTP 302 ")
+    sick = by_area(run_checks(online=True, transport=reply(502)), "SEMOSS")
+    assert sick[-1].level == "error" and "HTTP 502" in sick[-1].message
 
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] self signed")
@@ -253,7 +282,10 @@ def test_online_reaches_semoss_and_reports_what_it_could_not(
         raise httpx.ConnectError("connection refused")
 
     plain = by_area(run_checks(online=True, transport=httpx.MockTransport(reset)), "SEMOSS")
-    assert plain[-1].message == "cannot reach SEMOSS (ConnectError)"
+    assert plain[-1].message == (
+        "cannot reach SEMOSS: the connection was refused or the host could not be reached"
+    )
+    assert "ConnectError" not in plain[-1].message
     assert by_area(run_checks(online=True, transport=reply(200)), "Online")[0].level == "note"
 
 
@@ -304,11 +336,12 @@ def test_online_says_when_the_credentials_could_not_be_confirmed(
     aws_on(monkeypatch, "us-east-1")
     broken = FakeSession(sts=RuntimeError("expired token " + SECRET))
     out = run_checks(online=True, transport=reply(200), session=broken)
-    assert "could not be confirmed" in errors(out)[0].message
+    assert "Could not confirm the partition" in errors(out)[0].message
+    assert "RuntimeError" not in render(out)
     assert SECRET not in render(out)
     unknown = FakeSession(sts=FakeClient(get_caller_identity={"Arn": "nonsense"}))
     out = run_checks(online=True, transport=reply(200), session=unknown)
-    assert "could not be confirmed" in errors(out)[0].message
+    assert "did not name a partition" in errors(out)[0].message
 
 
 def test_online_reports_a_session_that_cannot_start(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -334,12 +367,13 @@ def test_reasons_never_repeat_a_value() -> None:
     assert reason(FileNotFoundError(2, "No such file or directory", "/x/key")) == (
         "cannot read /x/key: No such file or directory"
     )
-    assert reason(OSError()) == "cannot read: OSError"
+    assert reason(OSError()) == "cannot read: the file cannot be read"
     assert reason(ValueError("SEMOSS_COST_X must be 1-4")) == "SEMOSS_COST_X must be 1-4"
     assert reason(ValueError(f"invalid literal for int(): '{SECRET}'")) == (
         "a value is not a valid number"
     )
-    assert reason(KeyError(SECRET)) == "unexpected KeyError"
+    assert reason(KeyError(SECRET)) == "the call failed"
+    assert "profile" in reason(type("ProfileNotFound", (Exception,), {})(SECRET))
 
 
 def test_platform_settings_read_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -389,4 +423,67 @@ def test_serve_refuses_a_bad_setup_without_a_traceback_and_starts_a_good_one(
         "127.0.0.1",
         9000,
         1,
+    )
+
+
+def test_a_bad_certificate_file_is_one_problem_not_two(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    working(monkeypatch)
+    bad = tmp_path / "ca.pem"
+    bad.write_text("not a certificate")
+    monkeypatch.setenv("SEMOSS_COST_PLATFORM_CA", str(bad))
+
+    def boom(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("SEMOSS must not be probed with a certificate file that cannot load")
+
+    found = errors(run_checks(online=True, transport=httpx.MockTransport(boom)))
+    assert [item.area for item in found] == ["SEMOSS"]
+    assert "ConnectError" not in found[0].message and "SSLError" not in found[0].message
+
+
+def test_a_mixed_partition_message_appears_once_even_when_checked_online(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aws_on(monkeypatch, "us-east-1,us-gov-west-1")
+    out = run_checks(
+        online=True, transport=reply(200), session=sts(f"arn:aws:iam::{ACCOUNT}:role/semoss")
+    )
+    mixed = [item for item in errors(out) if "different partitions" in item.message]
+    assert len(mixed) == 1
+
+
+def test_credentials_from_the_other_partition_are_called_that_online(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_failures import TwoPartitions
+
+    aws_on(monkeypatch, "us-gov-west-1")
+    out = run_checks(online=True, transport=reply(200), session=TwoPartitions("aws"))
+    [problem] = [item for item in errors(out) if item.area == "AWS"]
+    assert "credentials are in aws but the configured regions are in aws-us-gov" in problem.message
+    assert "ClientError" not in problem.message and ACCOUNT not in render(out)
+
+
+def test_a_missing_profile_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    aws_on(monkeypatch, "us-east-1")
+
+    def fail() -> None:
+        raise type("ProfileNotFound", (Exception,), {})("secret " + SECRET)
+
+    monkeypatch.setattr(preflight, "default_session", fail)
+    [problem] = [item for item in errors(run_checks(online=True, transport=reply(200)))]
+    assert problem.message == (
+        "cannot start an AWS session: the AWS profile named in the environment was not found"
+    )
+
+
+def test_nothing_online_is_reported_unless_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    aws_on(monkeypatch, "us-east-1")
+    assert by_area(run_checks(), "Online") == []
+    assert by_area(
+        run_checks(
+            online=True, transport=reply(200), session=sts(f"arn:aws:iam::{ACCOUNT}:role/x")
+        ),
+        "Online",
     )

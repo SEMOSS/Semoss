@@ -6,9 +6,10 @@ few read-only calls: it asks SEMOSS for its address and, when AWS is on, asks ST
 partition the credentials belong to. Nothing is written or created: the database file
 is only checked for a place to live.
 
-What is printed is the name of the setting and what is wrong with it. A value is never
-printed, because several settings are secrets, and the account behind AWS credentials is
-never printed either.
+What is printed is the name of the setting and what is wrong with it. The SEMOSS address and
+the database path are shown, because a wrong one is the usual mistake; a key, token or
+password is never printed, and neither is the account behind AWS credentials. Failures are
+described in words, not by the name of the library's exception.
 """
 
 import importlib.util
@@ -29,6 +30,7 @@ from semoss_cost.azure_usage import AzureSettings
 from semoss_cost.bigquery_usage import BigQuerySettings
 from semoss_cost.databricks_usage import DatabricksSettings
 from semoss_cost.embedding import base_path, cookie_samesite, frame_ancestors
+from semoss_cost.failures import plain_failure
 from semoss_cost.gcp_usage import GcpSettings
 from semoss_cost.malloc_tuning import arenas_from_env
 from semoss_cost.models import Model
@@ -73,13 +75,13 @@ def reason(exc: BaseException) -> str:
         )
     if isinstance(exc, OSError):
         name = f" {exc.filename}" if exc.filename else ""
-        return f"cannot read{name}: {exc.strerror or type(exc).__name__}"
+        return f"cannot read{name}: {exc.strerror or 'the file cannot be read'}"
     if isinstance(exc, ValueError):
         text = str(exc)
         if text.startswith(("invalid literal", "could not convert")):
             return "a value is not a valid number"
         return text
-    return f"unexpected {type(exc).__name__}"
+    return plain_failure(exc)
 
 
 def _missing_module(name: str) -> bool:
@@ -141,24 +143,28 @@ def _switch(findings: list[Finding]) -> bool | None:
     return _load(findings, "Switch", is_cost_enabled, done)
 
 
-def _semoss(findings: list[Finding]) -> PlatformSettings | None:
+def _semoss(findings: list[Finding]) -> tuple[PlatformSettings | None, bool]:
+    """The SEMOSS connection, and whether its certificate file (if any) can be loaded."""
+
     def done(item: PlatformSettings) -> Finding:
         return Finding(area="SEMOSS", level="ok", message=f"connects to {item.base_url}")
 
     settings = _load(findings, "SEMOSS", PlatformSettings.from_env, done)
+    trusted = True
     if settings is not None and settings.ca_file is not None:
         try:
             ssl.create_default_context(cafile=str(settings.ca_file))
-        except (OSError, ssl.SSLError) as exc:
+        except (OSError, ssl.SSLError):
+            trusted = False
             findings.append(
                 Finding(
                     area="SEMOSS",
                     level="error",
-                    message=f"SEMOSS_COST_PLATFORM_CA is not a usable certificate file "
-                    f"({type(exc).__name__})",
+                    message="SEMOSS_COST_PLATFORM_CA is not a usable certificate file "
+                    "(missing, unreadable, or not a PEM certificate)",
                 )
             )
-    return settings
+    return settings, trusted
 
 
 def _numbers(findings: list[Finding]) -> None:
@@ -228,6 +234,17 @@ def _provider(
 
     settings = _load(findings, area, load, done)
     if settings is not None and getattr(settings, "enabled", False):
+        price_file = getattr(settings, "price_file", None)
+        if isinstance(price_file, Path) and not (
+            price_file.is_file() and os.access(price_file, os.R_OK)
+        ):
+            findings.append(
+                Finding(
+                    area=area,
+                    level="error",
+                    message=f"the price file {price_file} does not exist or cannot be read",
+                )
+            )
         for module, extra in modules:
             if _missing_module(module):
                 findings.append(
@@ -257,6 +274,23 @@ def _aws(findings: list[Finding]) -> AwsSettings | None:
     findings.extend(Finding(area="AWS", level="error", message=note) for note in info.notes)
     if not info.notes:
         findings.append(Finding(area="AWS", level="ok", message=f"regions are in {info.label}"))
+    if settings.price_file is None:
+        later = " (unless prices were uploaded earlier)"
+        if info.partition == "aws-us-gov":
+            why = (
+                "SEMOSS_COST_AWS_PRICE_FILE is not set and the Price List API is not served in "
+                "this partition, so the first AWS sync will be refused" + later + ": build a "
+                "price file with `python -m semoss_cost.aws_prices` and set it"
+            )
+        elif not settings.price_api:
+            why = (
+                "neither SEMOSS_COST_AWS_PRICE_FILE nor SEMOSS_COST_AWS_PRICE_API=true is set, "
+                "so the first AWS sync will be refused" + later
+            )
+        else:
+            why = ""
+        if why:
+            findings.append(Finding(area="AWS", level="warn", message=why))
     if info.partition == "aws-us-gov":
         findings.append(
             Finding(
@@ -271,6 +305,18 @@ def _aws(findings: list[Finding]) -> AwsSettings | None:
     return settings
 
 
+def _without_repeats(findings: list[Finding]) -> list[Finding]:
+    """The same finding once: two checks can notice the same cause."""
+    seen: set[tuple[str, str, str]] = set()
+    kept: list[Finding] = []
+    for item in findings:
+        key = (item.area, item.level, item.message)
+        if key not in seen:
+            seen.add(key)
+            kept.append(item)
+    return kept
+
+
 def run_checks(
     *,
     online: bool = False,
@@ -280,7 +326,7 @@ def run_checks(
     """Every check, in the order an operator meets them. Never raises."""
     findings: list[Finding] = []
     switched_on = _switch(findings)
-    semoss = _semoss(findings)
+    semoss, trusted = _semoss(findings)
     findings.append(_database(os.environ))
     _numbers(findings)
     _embedding(findings, semoss)
@@ -307,7 +353,8 @@ def run_checks(
 
     _load(findings, "Alerts", AlertSettings.from_env, alerts)
     if online:
-        findings.extend(_online(semoss, aws, transport, session))
+        findings.extend(_online(semoss if trusted else None, aws, transport, session))
+    findings = _without_repeats(findings)
     if switched_on is False:
         # An add-on that is off never reads these settings, so they cannot stop it starting.
         return [
@@ -360,13 +407,25 @@ def _reach(semoss: PlatformSettings, transport: httpx.BaseTransport | None) -> F
     except (OSError, ssl.SSLError, httpx.HTTPError) as exc:
         hint = ""
         if "CERTIFICATE_VERIFY_FAILED" in str(exc):
-            hint = ": SEMOSS's certificate is not trusted; set SEMOSS_COST_PLATFORM_CA"
+            hint = " (set SEMOSS_COST_PLATFORM_CA to the certificate SEMOSS's is signed by)"
         return Finding(
             area="SEMOSS",
             level="error",
-            message=f"cannot reach SEMOSS ({type(exc).__name__}){hint}",
+            message=f"cannot reach SEMOSS: {plain_failure(exc)}{hint}",
         )
-    return Finding(area="SEMOSS", level="ok", message=f"SEMOSS answered (HTTP {status})")
+    if status >= 500:
+        return Finding(
+            area="SEMOSS",
+            level="error",
+            message=f"something answered at the SEMOSS address but with a server error "
+            f"(HTTP {status}); SEMOSS or the proxy in front of it is not healthy",
+        )
+    return Finding(
+        area="SEMOSS",
+        level="ok",
+        message=f"reached the SEMOSS address (HTTP {status} for its home page; any answer "
+        "below 500 means the address and certificate work)",
+    )
 
 
 def _identity(aws: AwsSettings, session: Session | None) -> Finding:
@@ -380,8 +439,8 @@ def _identity(aws: AwsSettings, session: Session | None) -> Finding:
         return Finding(
             area="AWS",
             level="error",
-            message="the credentials could not be confirmed with AWS: "
-            + (" ".join(info.notes) or "no answer from STS"),
+            message=" ".join(info.notes)
+            or "AWS did not say which partition the credentials are in",
         )
     if info.notes:
         return Finding(area="AWS", level="error", message=" ".join(info.notes))

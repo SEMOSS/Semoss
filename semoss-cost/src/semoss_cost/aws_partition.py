@@ -17,6 +17,7 @@ are linked to, and the Price List API is only served from commercial endpoints.
 from typing import Any, Literal
 
 from semoss_cost.aws_usage import Session
+from semoss_cost.failures import REJECTED_CODES, aws_code, plain_failure
 from semoss_cost.models import Model
 
 Partition = Literal[
@@ -190,6 +191,28 @@ def _caller_partition(session: Session, region: str) -> Partition | None:
     return partition_from_arn(arn) if isinstance(arn, str) else None
 
 
+# One region of each partition the add-on can be asked to read, for finding out which one a
+# set of rejected credentials belongs to.
+PROBE_REGIONS: tuple[tuple[Partition, str], ...] = (
+    ("aws", "us-east-1"),
+    ("aws-us-gov", "us-gov-west-1"),
+)
+
+
+def _other_partition(session: Session, tried: Partition) -> Partition | None:
+    """Where rejected credentials work instead, when they are valid in the other partition."""
+    for partition, region in PROBE_REGIONS:
+        if partition == tried:
+            continue
+        try:
+            found = _caller_partition(session, region)
+        except Exception:
+            continue
+        if found is not None:
+            return found
+    return None
+
+
 def detect_partition(regions: list[str], session: Session | None) -> PartitionInfo:
     """Decide the partition and list the cost paths it leaves open.
 
@@ -206,26 +229,33 @@ def detect_partition(regions: list[str], session: Session | None) -> PartitionIn
     partition: Partition = from_regions[0] if from_regions else "aws"
     decided_by: Literal["credentials", "regions"] = "regions"
     if session is not None and regions:
+        failure: Exception | None = None
         try:
             confirmed = _caller_partition(session, regions[0])
         except Exception as exc:
-            notes.append(
-                f"Could not confirm the partition with the credentials ({type(exc).__name__}); "
-                "it is taken from the configured regions."
+            failure = exc
+            # refused credentials may simply belong to the other partition: ask there
+            confirmed = (
+                _other_partition(session, partition) if aws_code(exc) in REJECTED_CODES else None
             )
-        else:
-            if confirmed is None:
+        if confirmed is None:
+            if failure is not None:
+                notes.append(
+                    "Could not confirm the partition with the credentials "
+                    f"({plain_failure(failure)}); it is taken from the configured regions."
+                )
+            else:
                 notes.append(
                     "The credentials did not name a partition; it is taken from the regions."
                 )
-            else:
-                decided_by = "credentials"
-                if confirmed != partition:
-                    notes.append(
-                        f"The credentials are in {confirmed} but the configured regions are in "
-                        f"{partition}. Calls to those regions will be refused until they match."
-                    )
-                partition = confirmed
+        else:
+            decided_by = "credentials"
+            if confirmed != partition:
+                notes.append(
+                    f"The credentials are in {confirmed} but the configured regions are in "
+                    f"{partition}. Calls to those regions will be refused until they match."
+                )
+            partition = confirmed
     return PartitionInfo(
         partition=partition,
         label=LABELS.get(partition, f"Partition {partition}"),
