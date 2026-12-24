@@ -2,7 +2,14 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from test_platform_api import ORIGIN, FakeSemoss, app_at, browser_login, login
+from test_platform_api import (
+    ORIGIN,
+    FakeSemoss,
+    app_at,
+    browser_login,
+    login,
+    sign_out_of_semoss,
+)
 
 from semoss_cost.platform_access import application_role
 
@@ -42,7 +49,7 @@ def synced(client: TestClient) -> None:
     for kind in ("model", "database"):
         reply = client.post(f"/platform/sync/{kind}", json={"window": window}, headers=admin)
         assert reply.status_code == 200, reply.text
-    client.delete("/platform/session", headers=admin)
+    sign_out_of_semoss(client)
 
 
 def test_an_owner_sees_their_application_summed_over_every_user(tmp_path: Path) -> None:

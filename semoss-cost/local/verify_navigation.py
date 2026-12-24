@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from playwright._impl._api_structures import SetCookieParam
 from playwright.sync_api import Request, expect, sync_playwright
-from pydantic import SecretStr
+from semoss_login import SemossLogin
 from verify_browser import BASE, RUNTIME, record_page_error, sign_in
 
 from semoss_cost.platform_client import PlatformClient, PlatformSettings
@@ -33,9 +33,12 @@ def verify_navigation(enabled: bool) -> None:
                 client = PlatformClient(settings)
                 try:
                     credentials = json.loads((RUNTIME / f"{account}.json").read_text())
-                    principal = client.login(
-                        credentials["username"], SecretStr(credentials["password"])
+                    login = SemossLogin(
+                        credentials["username"],
+                        credentials["password"],
+                        ca_file=RUNTIME / "readiness-ca.pem",
                     )
+                    principal = client.adopt(login.cookie)
                     context = browser.new_context(
                         base_url=BASE,
                         ignore_https_errors=True,
@@ -93,8 +96,6 @@ def verify_navigation(enabled: bool) -> None:
                             signed_in = sign_in(cost_page, account)
                             assert signed_in.identity == principal.identity
                             assert signed_in.is_admin == principal.is_admin
-                            cost_page.get_by_role("button", name="Sign out", exact=True).click()
-                            expect(cost_page).to_have_url(BASE + "/")
                             cost_page.close()
                         else:
                             expect(link).to_have_count(0)
@@ -105,7 +106,7 @@ def verify_navigation(enabled: bool) -> None:
                         )
                     finally:
                         context.close()
-                    client.logout()
+                    login.sign_out()
                 finally:
                     client.close()
         finally:

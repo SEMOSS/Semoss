@@ -279,16 +279,7 @@ act(async () => {
     clearNativeContext = () => clearContext(session);
     if (admin && reportContext.scope === "shared") byId("access").value = "shared";
     document.querySelector("main > nav").remove();
-    mountShell(session, { reports: true, logout: () => act(async () => {
-      try { await fetchJSON("/platform/session", request("DELETE")); }
-      finally {
-        invalidate();
-        form.hidden = true;
-        byId("views").replaceChildren();
-        clearNativeContext();
-      }
-      location.replace(through("/"));
-    }) });
+    mountShell(session, { reports: true });
     byId("access").querySelector('[value="shared"]').disabled = !admin;
   } else {
     byId("workspace-badge").textContent = "SYNTHETIC WORKSPACE / NO REAL PLATFORM OR CLOUD CALLS";

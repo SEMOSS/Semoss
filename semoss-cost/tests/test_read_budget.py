@@ -158,7 +158,7 @@ def test_two_big_reports_take_turns_instead_of_sharing_the_memory(
     app = small_pool_app(tmp_path / "ledger.db", monkeypatch)
     with TestClient(app, base_url=ORIGIN) as first, TestClient(app, base_url=ORIGIN) as second:
         auth, window = synced_admin(first)
-        other = login(second, "alice")
+        other = login(second, "alice-two")
         entered, release = hold_first_read(monkeypatch)
         results: list[int] = []
         worker = threading.Thread(

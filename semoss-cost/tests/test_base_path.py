@@ -112,21 +112,12 @@ def test_served_under_a_prefix_the_pages_cookies_and_redirects_follow_it(tmp_pat
         assert client.get("/embed/applications").status_code == 200
         redirect = client.get("/admin", follow_redirects=False)
         assert (redirect.status_code, redirect.headers["location"]) == (303, "/cost/")
-        signed = client.post("/platform/login", json={"username": "alice", "password": "test-only"})
-        assert "path=/cost" in signed.headers["set-cookie"].lower()
-        assert "path=/;" not in signed.headers["set-cookie"].lower()
-        # The browser would send the cookie to /cost/...; the test client talks to the
-        # add-on behind the proxy, so it sends the same cookie by hand.
-        held = next(iter(client.cookies.jar))
-        headers = {
-            "X-Cost-CSRF": signed.json()["csrf"],
-            "Origin": ORIGIN,
-            "Cookie": f"{held.name}={held.value}",
-        }
-        admin = client.get("/admin", headers=headers)
-        assert 'src="/cost/platform.js"' in admin.text
-        out = client.delete("/platform/session", headers=headers)
-        assert "path=/cost" in out.headers["set-cookie"].lower()
+        # the add-on has no sign-in, so it sets no cookie whose path could need the prefix
+        client.cookies.set("monolith", "alice", domain="127.0.0.1", path="/")
+        signed = client.get("/platform/session")
+        assert signed.status_code == 200 and "set-cookie" not in signed.headers
+        admin = client.get("/admin")
+        assert 'src="/cost/platform.js"' in admin.text and "set-cookie" not in admin.headers
 
 
 def test_without_a_prefix_nothing_changes(tmp_path: Path) -> None:
@@ -135,8 +126,6 @@ def test_without_a_prefix_nothing_changes(tmp_path: Path) -> None:
         assert home.text == (STATIC / "platform-login.html").read_text(encoding="utf-8")
         assert "cost-base" not in home.text
         assert client.get("/admin", follow_redirects=False).headers["location"] == "/"
-        signed = client.post("/platform/login", json={"username": "alice", "password": "test-only"})
-        assert "path=/;" in signed.headers["set-cookie"].lower()
         login(client, "alice")
 
 

@@ -197,8 +197,6 @@ def main() -> None:
             expect(page.locator("#status")).to_contain_text("Choose filters")
             page.get_by_role("link", name="Home", exact=True).click()
             expect(page.locator("#page-title")).to_have_text("Home")
-            submit(page, "Sign out", "/platform/session", "DELETE")
-            expect(page).to_have_url(BASE + "/", timeout=15000)
             sign_in(page, "reader")
             expect(page.locator("#page-title")).to_have_text("Home")
             expect(page.get_by_role("link", name="Commitments", exact=True)).to_have_count(0)
@@ -224,8 +222,6 @@ def main() -> None:
                 page.get_by_role("link", name=title, exact=True).click()
                 expect(page.locator("#page-title")).to_have_text(title)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            submit(page, "Sign out", "/platform/session", "DELETE")
-            expect(page).to_have_url(BASE + "/", timeout=15000)
             assert not errors, f"Uncaught browser errors: {errors}"
             print(
                 "PASS: Home-to-Secure journey, persistent context, role isolation and mobile layout"

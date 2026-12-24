@@ -26,17 +26,19 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import parse_qs
 
 import httpx
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Query, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.testclient import TestClient
 
 from semoss_cost.aws_usage import AwsSettings
 from semoss_cost.cloud import CLOUD_LABELS, CloudCollection, CloudDayLine, CloudId, days_in, money
 from semoss_cost.costing import ControlSettings, ResourceRate
+from semoss_cost.embedding import base_path
 from semoss_cost.platform import create_platform_app
 from semoss_cost.platform_client import PlatformSettings
 from semoss_cost.semoss_usage import SyncWindow
@@ -168,7 +170,7 @@ class DemoSemoss:
         path = request.url.path
         cookie = request.headers.get("cookie", "")
         user = cookie.split("monolith=")[-1].split(";")[0] if "monolith=" in cookie else ""
-        if user == "prelogin":
+        if user not in USERS:
             user = ""
         admin = user == ADMIN
         if path.endswith("/fetchCsrf"):
@@ -693,12 +695,14 @@ def create_demo_platform_app(
     port: int = PORT,
 ) -> FastAPI:
     clock = now or (lambda: datetime.now(UTC))
-    return create_platform_app(
+    prefix = base_path()  # where a reverse proxy serves the demo, if it does
+    app = create_platform_app(
         enabled=True,
         database_path=database_path,
         settings=PlatformSettings(
             base_url="https://semoss.example/Monolith",
             public_url=f"http://127.0.0.1:{port}",
+            login_url=f"http://127.0.0.1:{port}{prefix}/demo/signin",
         ),
         transport=httpx.MockTransport(DemoSemoss()),
         now=clock,
@@ -711,6 +715,28 @@ def create_demo_platform_app(
         # the demo's own settings, so a real deployment's environment cannot leak into it
         autosync_days=0,
     )
+
+    # Stand-in for SEMOSS's own sign-in page. The add-on has no sign-in, so the demo needs
+    # something that plays SEMOSS: it sets the session cookie the fake SEMOSS above accepts.
+    @app.get("/demo/signin", response_model=None)
+    def demo_signin(user: Annotated[str | None, Query(max_length=32)] = None) -> Response:
+        if user is None:
+            links = "".join(
+                f'<li><a href="{prefix}/demo/signin?user={name}">{name}</a></li>' for name in USERS
+            )
+            return HTMLResponse(
+                "<!doctype html><title>Stand-in SEMOSS sign-in</title>"
+                "<h1>Stand-in for the SEMOSS sign-in page</h1>"
+                "<p>Synthetic demo. Pick a persona; alice is the administrator.</p>"
+                f"<ul>{links}</ul>"
+            )
+        if user not in USERS:
+            return HTMLResponse("Unknown demo user", status_code=404)
+        reply = RedirectResponse(f"{prefix}/", status_code=303)
+        reply.set_cookie("monolith", user, httponly=True, samesite="lax", path="/")
+        return reply
+
+    return app
 
 
 # The one rate the demo saves: the generated database queries record no cost, so without a rate
@@ -736,7 +762,9 @@ def prime(app: FastAPI, port: int, days: int) -> dict[str, int]:
     origin = f"http://127.0.0.1:{port}"
     counts: dict[str, int] = {}
     with TestClient(app, base_url=origin) as client:
-        signed = client.post("/platform/login", json={"username": ADMIN, "password": "demo"})
+        # the add-on has no sign-in: act as the SEMOSS session of the administrator persona
+        client.cookies.set("monolith", ADMIN, domain="127.0.0.1", path="/")
+        signed = client.get("/platform/session")
         signed.raise_for_status()
         headers = {"X-Cost-CSRF": signed.json()["csrf"], "Origin": origin}
         # rates apply when usage is imported, so save them before the first sync, and only on a
@@ -775,7 +803,7 @@ def main(argv: list[str] | None = None) -> None:
         counts = prime(app, args.port, args.days)
         print("Loaded synthetic data:", ", ".join(f"{k} {v}" for k, v in counts.items()))
     print(f"Synthetic demo (no real SEMOSS or cloud): http://127.0.0.1:{args.port}/")
-    print("Sign in as alice (administrator), bob or carol with any password.")
+    print(f"Pick alice (administrator), bob or carol at http://127.0.0.1:{args.port}/demo/signin")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
 

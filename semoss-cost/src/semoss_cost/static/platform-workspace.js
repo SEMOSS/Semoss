@@ -73,7 +73,7 @@ export function usageQuery() {
   };
 }
 
-export function mountShell(session, { reports = false, logout } = {}) {
+export function mountShell(session, { reports = false } = {}) {
   setReportZone(session.timezone);
   document.documentElement.classList.add("connected-theme");
   document.body.classList.add("cost-workspace");
@@ -107,17 +107,9 @@ export function mountShell(session, { reports = false, logout } = {}) {
   if (legacyNav) {
     foot.append(...legacyNav.childNodes);
     legacyNav.remove();
-  } else if (logout && !session.shared_login) {
-    const button = text("button", "Sign out");
-    button.id = "logout";
-    button.type = "button";
-    button.addEventListener("click", logout);
-    foot.append(button);
   }
   foot.append(text("p", "Metadata, not a cloud bill.", "note"));
   sidebar.append(brand, nav, foot);
-  // The user signed in to SEMOSS, not to this add-on, so SEMOSS owns the sign-out.
-  if (session.shared_login) foot.querySelector("#logout")?.remove();
   document.querySelector("main").before(sidebar);
   const heading = document.querySelector("header h1");
   heading.id = "page-title";
@@ -251,7 +243,7 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
     <div class="section-heading"><h2>Report context</h2><span id="context-scope" class="status-chip"></span></div>
     <p id="context-summary" class="note"></p>
     <details id="context-details"><summary>Edit dates &amp; filters</summary>
-      <p id="filter-notice" class="note">Dates and filters are kept in this tab for this account, and cleared on sign-out.</p>
+      <p id="filter-notice" class="note">Dates and filters are kept in this tab for this account, and cleared when SEMOSS ends the session.</p>
     </details>`, "context-panel");
   filters.querySelector("details").append(byId("usage-form"));
   container.prepend(filters);

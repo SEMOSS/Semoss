@@ -29,7 +29,7 @@ from semoss_cost.aws_usage import AwsSettings, Session, default_session
 from semoss_cost.azure_usage import AzureSettings
 from semoss_cost.bigquery_usage import BigQuerySettings
 from semoss_cost.databricks_usage import DatabricksSettings
-from semoss_cost.embedding import base_path, cookie_samesite, frame_ancestors
+from semoss_cost.embedding import base_path, frame_ancestors
 from semoss_cost.failures import plain_failure
 from semoss_cost.gcp_usage import GcpSettings
 from semoss_cost.malloc_tuning import arenas_from_env
@@ -43,6 +43,7 @@ Level = Literal["ok", "note", "warn", "error"]
 T = TypeVar("T")
 
 PROBE_SECONDS = 10.0
+RETIRED = ("SEMOSS_COST_USE_SEMOSS_SESSION", "SEMOSS_COST_COOKIE_SAMESITE")
 TITLES: dict[str, str] = {"openai": "OpenAI", "anthropic": "Anthropic", "zilliz": "Zilliz"}
 SYMBOLS: dict[str, str] = {"ok": "ok   ", "note": "note ", "warn": "WARN ", "error": "ERROR"}
 
@@ -188,7 +189,7 @@ def _numbers(findings: list[Finding]) -> None:
         findings.append(Finding(area="Limits", level="ok", message="numeric settings are in range"))
 
 
-def _embedding(findings: list[Finding], semoss: PlatformSettings | None) -> None:
+def _embedding(findings: list[Finding]) -> None:
     _load(
         findings,
         "Embedding",
@@ -216,8 +217,16 @@ def _embedding(findings: list[Finding], semoss: PlatformSettings | None) -> None
         )
 
     _load(findings, "Embedding", base_path, under)
-    public = semoss.public_url if semoss is not None else "http://127.0.0.1:8767"
-    _load(findings, "Embedding", lambda: cookie_samesite(public), lambda _: None)
+    for name in RETIRED:
+        if os.environ.get(name):
+            findings.append(
+                Finding(
+                    area="Embedding",
+                    level="warn",
+                    message=f"{name} is no longer used: the add-on has no sign-in of its own and "
+                    "acts as the SEMOSS login the browser already holds",
+                )
+            )
 
 
 def _provider(
@@ -329,7 +338,7 @@ def run_checks(
     semoss, trusted = _semoss(findings)
     findings.append(_database(os.environ))
     _numbers(findings)
-    _embedding(findings, semoss)
+    _embedding(findings)
     aws = _aws(findings)
     _provider(findings, "Azure", AzureSettings.from_env, (("azure.identity", "azure"),))
     _provider(findings, "GCP", GcpSettings.from_env, (("google.auth", "gcp"),))

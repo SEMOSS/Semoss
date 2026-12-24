@@ -2,7 +2,7 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
 from semoss_cost.platform_access import ApplicationGrant
 from semoss_cost.platform_client import PlatformClient, PlatformSettings
@@ -26,11 +26,9 @@ def test_native_auth_csrf_rotation_identity_and_permission_revalidation() -> Non
                     "Set-Cookie": "monolith=approved; Path=/Monolith; Secure; HttpOnly",
                 },
             )
-        assert request.headers["cookie"] == "monolith=approved"
+        # one session, even if SEMOSS repeats its cookie under its own path
+        assert set(request.headers["cookie"].split("; ")) == {"monolith=approved"}
         assert request.headers["x-csrf-token"].startswith("csrf-")
-        if request.url.path.endswith("/login"):
-            assert parse_qs(request.content.decode())["password"] == ["test-secret"]
-            return httpx.Response(200, json={"success": True})
         if request.url.path.endswith("/isAdminUser"):
             return httpx.Response(200, json=admin)
         expression = parse_qs(request.content.decode())["expression"][0]
@@ -53,7 +51,8 @@ def test_native_auth_csrf_rotation_identity_and_permission_revalidation() -> Non
         PlatformSettings(base_url="https://semoss.example/Monolith"),
         transport=httpx.MockTransport(respond),
     )
-    principal = client.login("not-the-trusted-id", SecretStr("test-secret"))
+    # the add-on is handed the browser's SEMOSS session; it is never given a password
+    principal = client.adopt("approved")
     assert principal.identity.user_id == "upstream-id"
     assert principal.is_admin
     assert "not-retained" not in principal.model_dump_json()
@@ -78,27 +77,36 @@ def test_remote_plaintext_and_credential_urls_are_rejected(base: str) -> None:
         PlatformSettings(base_url=base)
 
 
-def test_missing_csrf_and_upstream_login_failure_are_not_success() -> None:
+def test_a_missing_csrf_token_is_not_success() -> None:
     client = PlatformClient(
         PlatformSettings(base_url="https://semoss.example/Monolith"),
         transport=httpx.MockTransport(lambda _: httpx.Response(200, json={})),
     )
     with pytest.raises(ConnectorError, match="CSRF"):
-        client.login("alice", SecretStr("never-logged"))
+        client.adopt("never-logged")
     client.close()
 
 
-def test_invalid_timezone_and_unconfirmed_logout_fail_explicitly() -> None:
+def test_an_invalid_timezone_fails_explicitly() -> None:
     with pytest.raises(ValidationError, match="IANA"):
         PlatformSettings(base_url="https://semoss.example/Monolith", timezone="invalid/zone")
-    client = PlatformClient(
-        PlatformSettings(base_url="https://semoss.example/Monolith"),
-        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"success": False})),
-    )
-    with pytest.raises(ConnectorError, match="logout") as error:
-        client.logout()
-    assert error.value.code == "logout_failed"
-    client.close()
+
+
+def test_the_sign_in_address_is_a_plain_https_or_loopback_link() -> None:
+    base = "https://semoss.example/Monolith"
+    shown = PlatformSettings(base_url=base, login_url="https://semoss.example/SemossWeb/#/login")
+    assert shown.login_url == "https://semoss.example/SemossWeb/#/login"
+    assert PlatformSettings(base_url=base, login_url="http://127.0.0.1:9000/in").login_url
+    assert PlatformSettings(base_url=base).login_url is None
+    for bad in (
+        "http://semoss.example/login",
+        "https://user:pw@semoss.example/login",
+        "javascript:alert(1)",
+        "https://semoss.example/a b",
+        "//semoss.example/login",
+    ):
+        with pytest.raises(ValidationError, match="sign-in address"):
+            PlatformSettings(base_url=base, login_url=bad)
 
 
 @pytest.mark.parametrize(

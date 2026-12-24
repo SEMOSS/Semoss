@@ -27,8 +27,10 @@ WINDOW = {"start": "2026-11-23", "end": "2026-12-21"}  # 28 closed days
 
 
 def signed_in(client: TestClient, name: str = "alice") -> dict[str, str]:
-    response = client.post("/platform/login", json={"username": name, "password": "anything"})
+    client.cookies.set("monolith", name, domain="127.0.0.1", path="/")
+    response = client.get("/platform/session")
     assert response.status_code == 200, response.text
+    assert "set-cookie" not in response.headers
     return {"X-Cost-CSRF": response.json()["csrf"], "Origin": ORIGIN}
 
 
@@ -96,12 +98,22 @@ def test_only_an_administrator_may_read_or_sync_the_clouds(tmp_path: Path) -> No
             == 403
         )
     with demo(tmp_path) as client:
-        assert (
-            client.post(
-                "/platform/login", json={"username": "mallory", "password": "x"}
-            ).status_code
-            >= 400
-        )
+        # an unknown person is not signed in, whatever cookie they hold
+        client.cookies.set("monolith", "mallory", domain="127.0.0.1", path="/")
+        assert client.get("/platform/session").status_code >= 400
+
+
+def test_the_demo_stands_in_for_the_semoss_sign_in_page(tmp_path: Path) -> None:
+    with demo(tmp_path) as client:
+        assert client.get("/platform/session").status_code == 401
+        assert client.get("/platform/signin").json()["login_url"].endswith("/demo/signin")
+        page = client.get("/demo/signin")
+        assert page.status_code == 200 and "alice" in page.text and "bob" in page.text
+        assert client.get("/demo/signin?user=mallory").status_code == 404
+        chosen = client.get("/demo/signin?user=bob", follow_redirects=False)
+        assert (chosen.status_code, chosen.headers["location"]) == (303, "/")
+        assert "httponly" in chosen.headers["set-cookie"].lower()
+        assert client.get("/platform/session").json()["identity"]["user_id"] == "bob"
 
 
 def test_a_person_sees_only_the_applications_they_can_open() -> None:
@@ -224,7 +236,7 @@ def test_the_launcher_listens_on_loopback_only_and_checks_its_arguments(
     monkeypatch.setattr(platform_demo.uvicorn, "run", lambda app, **kwargs: served.update(kwargs))
     platform_demo.main(["--no-prime", "--database", str(tmp_path / "d.db"), "--port", "8769"])
     assert served["host"] == "127.0.0.1" and served["port"] == 8769
-    assert "Sign in as alice" in capsys.readouterr().out
+    assert "/demo/signin" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         platform_demo.main(["--days", "0"])
     primed = datetime.now(UTC).date() - timedelta(days=1)

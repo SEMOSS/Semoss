@@ -102,11 +102,6 @@ byId("allocate").addEventListener("click", () => act(async () => {
   table("shares", ["Pool", "Allocated USD", "Method", "Controls version"],
     result.shares.map(row => [row.pool_id, amount(row.amount_usd), row.method, row.controls_version]));
 }));
-byId("logout").addEventListener("click", () => act(async () => {
-  try { await api("session", "DELETE"); }
-  finally { clearPrivate(); }
-  location.replace(through("/"));
-}));
 act(async () => {
   const session = await api("session");
   csrf = session.csrf;

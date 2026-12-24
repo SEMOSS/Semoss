@@ -16,7 +16,7 @@ calculation, RBAC, disabling the plugin, and troubleshooting.
 and infrastructure allocations remain separate. The only billing adapter is
 `fixture`; there is no live AWS/Azure/GCP billing collector, CloudWatch collector,
 automatically verified provider price catalog, or invoice reconciliation.
-Native username/password login is implemented, not production SSO. Do not use
+The add-on has no login of its own: it uses the SEMOSS login the browser already holds. Do not use
 synthetic data or the local validation prices for financial reporting.
 
 ## Connected control center
@@ -51,7 +51,7 @@ bar and card also carries its text label.
 
 Dates, grouping, filters and chart measure survive navigation/reload in the same
 browser tab, scoped to the SEMOSS identity and administrator/personal workspace.
-They are cleared on sign-out; report results and session tokens are not stored
+They are cleared when SEMOSS ends the login; report results and session tokens are not stored
 there. On Home, open **Edit dates & filters** to change the context, then **Run
 usage report**. Explorer and Integrations expand those controls automatically.
 Reports reuse the context's dates and compatible application/model filters;
@@ -87,13 +87,13 @@ part of an unmodified SEMOSS release.** The optional native-menu installation
 below connects the same flag to SEMOSS's sidebar; setting an environment variable
 alone does not install a frontend integration that is absent from an existing image.
 
-When enabled, the shared sign-in page redirects according to SEMOSS's current role:
+When enabled, the start page redirects a browser that holds a SEMOSS login according to SEMOSS's current role (a browser without one is told to sign in to SEMOSS first):
 
 - **[Administrator console](http://127.0.0.1:8767/admin):** native application
   and user search, direct application grants, all-user itemized reports, prices,
   pools, budgets, imports, and forecasts. Its HTML route and management APIs
   both require SEMOSS administrator permission. Opening a protected page without
-  an active plugin session returns to sign-in; API requests still return HTTP 401.
+  a SEMOSS login returns to the start page; API requests still return HTTP 401.
 - **[My costs](http://127.0.0.1:8767/my-costs):** a separate user interface with
   application/date/type filters, grouped totals, paginated operation line items,
   quantities, statuses, saved pricing explanations, personal allocation shares,
@@ -111,7 +111,7 @@ rather than silently making them permanent. Manage their expiry in SEMOSS.
 Personal line-item totals, traces, and saved AI report execution are filtered
 server-side by exact identity and current accessible applications returned by
 SEMOSS. Group/public access is delegated to SEMOSS, not reimplemented. Revocation
-takes effect on the next read without requiring another sign-in. Removing a
+takes effect on the next read. Removing a
 direct grant does not remove independent group or public access. Application
 ownership never authorizes other people's cost items; only SEMOSS administrators
 can request all-user financial reports. Own operations without an application ID
@@ -175,7 +175,7 @@ changed sidebar/component files. This is not a clean full-project type-check.
 
 ### Six connected workflows
 
-1. **Native reporting:** sign in with a SEMOSS native account. Identity and admin
+1. **Native reporting:** sign in to SEMOSS as usual. Identity and admin
    permission come from SEMOSS and are rechecked for authenticated requests.
    Ordinary users see only their exact user ID + login type. Administrators can
    sync metadata and select all-user reports. The
@@ -289,14 +289,20 @@ Settings:
   disabled. The example trusts this instance's development certificate.
 - `SEMOSS_COST_PLATFORM_TIMEZONE`: IANA timezone of source timestamps, default
   `UTC`. Imports are bound to the source URL and timezone.
-- `SEMOSS_COST_PLATFORM_COOKIE_NAME`: upstream cookie name, default `monolith`;
-  configure it explicitly for an instance using a different cookie.
+- `SEMOSS_COST_PLATFORM_COOKIE_NAME`: SEMOSS's session-cookie name, default `monolith`;
+  configure it explicitly for an instance using a different cookie. The add-on reads this
+  cookie on every request.
+- `SEMOSS_COST_PLATFORM_LOGIN_URL`: optional address of SEMOSS's own sign-in page, linked from
+  the start page for a visitor who is not signed in.
 - `SEMOSS_COST_DB`: persistent ledger path. The connected default is
   `data/platform.db`; the example uses the permission-restricted instance directory.
 
-The browser receives an HttpOnly, SameSite=Strict add-on cookie and a write-CSRF
-token, never the upstream SEMOSS cookie. Sessions are in memory, expire after
-15 minutes, and require sign-in after a restart. Run one worker. Controls,
+The add-on has no sign-in, no password form and sets no cookie. It acts as the SEMOSS
+login the browser already holds, so it must be served where the browser sends SEMOSS's session
+cookie (the same address, for example behind the same ingress with `SEMOSS_COST_BASE_PATH`).
+A write-CSRF token derived from that cookie is read from `GET /platform/session`. Connections
+are in memory, checked with SEMOSS on every request, expire after 15 minutes, and are rebuilt
+from the cookie after a restart. Run one worker. Controls,
 imports, revisions, allocations, report definitions, and alerts persist in SQLite.
 Changed rates apply to newly valued operations. Historical operations are priced again only when an administrator previews and applies "Price past usage again", which keeps each earlier valuation and records the run.
 Keep the directory private and use SQLite-aware backups.
@@ -309,12 +315,12 @@ Compose requests 6 GiB for SEMOSS and 128 MiB for ingress.
 
 ### Connected API
 
-All `/platform` routes except login require a native session. Writes also require
+All `/platform` routes except `GET /platform/signin` require a SEMOSS login. Writes also require
 `X-Cost-CSRF`. Personal scope is the default; `scope=shared` requires SEMOSS admin.
 
 | Routes | Purpose |
 | --- | --- |
-| `POST /platform/login`; `GET/DELETE /platform/session` | Native sign-in, permission refresh, and sign-out |
+| `GET /platform/signin`; `GET /platform/session` | Where to sign in to SEMOSS (no credentials are taken here); who the SEMOSS login is, with the write token and a permission refresh |
 | `GET /platform/applications` | Paginated native accessible applications; `scope=shared` is admin-only |
 | `GET /platform/users` | Admin-only bounded native user search; returns identity pairs, not full user records |
 | `GET/POST/PUT/DELETE /platform/applications/{id}/members` | Admin-only native direct-grant listing, add, edit and revoke; no local RBAC persistence |
@@ -347,8 +353,8 @@ SEMOSS instance or any cloud account:
 uv run --frozen python -m semoss_cost.platform_demo
 ```
 
-It listens on `127.0.0.1:8768` only. Sign in as `alice` (a SEMOSS administrator), `bob` or
-`carol` with any password. It loads the last 28 closed days first (`--days 1-31`, or
+It listens on `127.0.0.1:8768` only. Open `/demo/signin`, a stand-in for the SEMOSS sign-in page, and pick `alice` (a SEMOSS
+administrator), `bob` or `carol`; the demo has no passwords at all. It loads the last 28 closed days first (`--days 1-31`, or
 `--no-prime` to start empty and press the sync buttons yourself) into a new temporary
 database (`--database` to choose one, `--port` to change the port).
 
@@ -1205,7 +1211,7 @@ There is no remote CI configured because this directory is not a Git repository.
 The commands above are the intended future CI gates.
 
 Connected tests also cover exact identities, permission revocation, stale-session
-sign-out, atomic metadata imports, cost snapshots, missing quantities, conservative
+refusal, atomic metadata imports, cost snapshots, missing quantities, conservative
 allocation, audit access, alert lifecycle, and forecasting without invented history.
 Workspace tests also verify recorded/estimated separation, review scope and
 restart persistence, commitment proration, budget windows and overruns, live

@@ -726,14 +726,6 @@ async function enter(session) {
   byId("status").textContent = "Connected. Explore authorized costs, review data gaps and manage your assumptions.";
 }
 
-byId("logout").addEventListener("click", () => act(async () => {
-  try {
-    await api("session", "DELETE");
-  } finally {
-    clearPrivateWorkspace();
-  }
-  location.replace(through("/"));
-}));
 byId("application-search-form").addEventListener("submit", event => {
   event.preventDefault(); act(() => loadApplications());
 });
