@@ -81,6 +81,7 @@ from semoss_cost.cloud import (
     cap_notes,
     days_in,
     estimate_pools,
+    money,
     totals_by_service,
 )
 from semoss_cost.costing import (
@@ -2276,6 +2277,67 @@ def create_platform_app(
                 "Discounts, commitments, promotions and the cloud provider's own charges for "
                 "the machines and storage underneath are excluded.",
                 "A line with no price is unavailable, not zero, and is left out of totals.",
+            ],
+        }
+
+    @app.get("/platform/cloud/summary")
+    def cloud_summary(
+        window: Annotated[SyncWindow, Query()], access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        """A display-ready read of every enabled cloud for another page to draw.
+
+        Read-only and a GET, so a page served from the same origin as SEMOSS can call it with
+        the SEMOSS login it already holds. Each cloud is its own series (a day with no priced
+        line is unavailable, never zero) and nothing is added across clouds. With no cloud
+        enabled it answers with an empty list, not an error, so a page can say so."""
+        providers = [provider for provider in clouds.values() if provider.enabled]
+        days = days_in(window)
+        summary: list[dict[str, object]] = []
+        for provider in providers:
+            lines = ledger.cloud_lines(provider.id, window, provider.line_type)
+            known: dict[date, Decimal] = {}
+            unpriced: dict[date, int] = {}
+            for line in lines:
+                unpriced.setdefault(line.day, 0)
+                if line.amount_usd is None:
+                    unpriced[line.day] += 1
+                else:
+                    known[line.day] = known.get(line.day, Decimal(0)) + line.amount_usd
+            summary.append(
+                {
+                    "id": provider.id,
+                    "label": provider.label,
+                    "basis": f"{provider.label} usage estimate at {provider.price_basis}; "
+                    "not an invoice.",
+                    "days": [
+                        {
+                            "day": day.isoformat(),
+                            "known_usd": str(money(known[day])) if day in known else None,
+                            "unpriced_lines": unpriced.get(day, 0),
+                        }
+                        for day in days
+                    ],
+                    "services": [
+                        {
+                            "service": service,
+                            "known_usd": str(money(amount)),
+                            "unpriced_lines": missing,
+                        }
+                        for service, (amount, missing) in totals_by_service(lines).items()
+                    ],
+                    "days_with_estimates": len(unpriced),
+                    "notes": [
+                        provider.exclusions,
+                        *provider.service_notes({line.service for line in lines}),
+                    ],
+                }
+            )
+        return {
+            "window": {"start": window.start.isoformat(), "end": window.end.isoformat()},
+            "clouds": summary,
+            "notes": [
+                "A line with no price is unavailable, not zero, and is left out of totals.",
+                "Each cloud is its own figure; they are not added together.",
             ],
         }
 

@@ -300,6 +300,37 @@ The ledger keeps these in `cloud_price_catalog`, `cloud_lines` and `cloud_syncs`
 cloud. Rows from the earlier `aws_price_catalog`, `aws_lines` and `aws_syncs` tables are copied
 over once on first start. The old tables are left in place and are never read again.
 
+### A native cloud summary for another page (same-origin proxy)
+
+`GET /platform/cloud/summary?start=YYYY-MM-DD&end=YYYY-MM-DD` (administrators only, 1 to 31
+days, the end exclusive) returns what a page needs to draw every enabled cloud without
+reading line by line: per cloud its label, its basis sentence, one entry per day
+(`known_usd` and `unpriced_lines`), totals per service, how many days have any estimate, and
+the cloud's caveats. Each cloud is its own series and nothing is added across clouds. A day
+with no priced line has `known_usd: null`, which means unavailable, never zero. With no cloud
+enabled the answer is an empty `clouds` list, not an error, so the page can say so. It is a
+read and a `GET`, so a page served from the same origin as SEMOSS can call it with the SEMOSS
+login it already holds (see "Using the SEMOSS login" above); it has no CORS and needs none.
+
+The semoss-ui Cost tab uses it. To turn that on, have the reverse proxy in front of SEMOSS send
+a path on the SEMOSS origin to the add-on, and name that path in the client's
+`cost-plugin.json` (`"apiPath": "/cost/"`). For example with nginx:
+
+```nginx
+location /cost/ {
+    proxy_pass http://127.0.0.1:8767/;   # the trailing slash drops the /cost prefix
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Two things must hold for the read to be signed in. The SEMOSS cookie's `Path` has to cover
+the proxy path (a cookie set with `Path=/Monolith` is not sent to `/cost/`, so either set it
+with `Path=/` or mount the proxy under `/Monolith/cost/`), and the proxy must pass the
+`Cookie` header through. The add-on sets nothing for this page except its own session cookie.
+The Cost tab shows a plain message for a 401 (no cookie arrived) and a 403 (not an
+administrator).
+
 ### AWS usage estimates (no Cost Explorer or billing access)
 
 Some AWS accounts cannot use Cost Explorer or billing APIs, for example accounts in
