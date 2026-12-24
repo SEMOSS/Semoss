@@ -321,7 +321,7 @@ public abstract class AbstractSqlQueryReactor extends AbstractReactor {
 		if (level == null) {
 			throw new SemossPixelException("User does not have permission to query this database");
 		}
-		if (route.requiresEdit && !AccessPermissionEnum.isEditor(level.getId())) {
+		if (route.requiresEdit && !AccessPermissionEnum.canEdit(level.getId())) {
 			throw new SemossPixelException("User does not have permission to modify this database");
 		}
 	}

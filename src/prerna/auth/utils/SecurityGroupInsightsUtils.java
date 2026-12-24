@@ -112,7 +112,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean userGroupCanEditInsight(User user, String projectId, String insightId) {
 		Integer permission = bestTeamInsightPermission(user, projectId, insightId);
-		return permission != null && AccessPermissionEnum.isEditor(permission);
+		return permission != null && AccessPermissionEnum.canEdit(permission);
 	}
 
 	/**
@@ -303,16 +303,19 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a team's access to an insight, as a permission batch. Only the
-	 * insight's owners can.
+	 * Changes a team's level, end date or both on an insight, as a permission
+	 * batch, keeping what is not given. Only the insight's owners can.
 	 *
 	 * @param user          the user changing the access
 	 * @param groupId       the team
 	 * @param groupType     the team's type
 	 * @param projectId     the project the insight belongs to
 	 * @param insightId     the insight
-	 * @param newPermission the level, by name; anything else is Read-Only
-	 * @param endDate       when the access ends, or null
+	 * @param newPermission the level, by name, or null or blank to keep the one the
+	 *                      team has; anything else is Read-Only
+	 * @param endDate       when the access ends, an ISO date and time with a zone;
+	 *                      blank removes the end date the team has, and null keeps
+	 *                      it
 	 * @throws IllegalAccessException when the user is not one of the insight's
 	 *                                owners
 	 */
@@ -321,7 +324,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.insight(projectId, insightId),
 				List.of(PermissionChange.change(PermissionSubject.ofTeam(groupId, groupType),
 						new PermissionGrant(newPermission, endDate))),
-				PermissionBatchOptions.userMode().keepingTeamType(),
+				PermissionBatchOptions.userMode().keepingTeamType().keepingLevels().keepingEndDates(),
 				new PermissionErrorRules(endDate).illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, OWNERS_ONLY)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 								"Attempting to modify insight permission for a group who does not currently have access to the insight"));
@@ -358,8 +361,8 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	 * @param limit     page size, or 0 or less for all
 	 * @param offset    rows to skip
 	 * @return the groups, with the keys {@code ID}, {@code TYPE},
-	 *         {@code PERMISSION} and {@code DATEADDED}, as the project and engine
-	 *         versions return them
+	 *         {@code PERMISSION}, {@code DATEADDED} and {@code ENDDATE}, as the
+	 *         project and engine versions return them
 	 * @throws IllegalAccessException when the user cannot view the insight
 	 */
 	public static List<Map<String, Object>> getGroupsWithAccessToInsight(User user, String projectId, String insightId,
@@ -371,6 +374,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__TYPE"));
 		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__PERMISSION"));
 		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__DATEADDED"));
+		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__ENDDATE"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPINSIGHTPERMISSION__ID"));
 		addInsightFilters(qs, projectId, insightId);
 		if (limit > 0) {
@@ -425,13 +429,15 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__ID"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__TYPE"));
 		{
-			// leave out the groups that already have access
+			// leave out the groups that already have access; a grant that has ended is
+			// none, so its team can be given access again
 			// A team is its id and type together, so both are joined into one key to
 			// compare
 			SelectQueryStruct attachedQs = new SelectQueryStruct();
 			attachedQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction("GROUPINSIGHTPERMISSION__ID",
 					"GROUPINSIGHTPERMISSION__TYPE", "GROUPKEY"));
 			addInsightFilters(attachedQs, projectId, insightId);
+			attachedQs.addExplicitFilter(getUnexpiredFilter("GROUPINSIGHTPERMISSION__ENDDATE"));
 			qs.addExplicitFilter(SimpleQueryFilter.makeQuerySelectorToSubQuery(
 					QueryFunctionSelector.makeConcat2ColumnsFunction("SMSS_GROUP__ID", "SMSS_GROUP__TYPE", "GROUPKEY"),
 					"!=", attachedQs));

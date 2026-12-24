@@ -132,7 +132,8 @@ class GroupCatalogAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		assertEquals(1, rows.size());
 		assertEquals("shared", rows.getFirst().get(kind + "_id"));
 		assertPermission(kind, rows.getFirst(), permission, null);
-		assertEquals(List.of(AccessPermissionEnum.getPermissionValueById(permission)), levelInEffect(kind, "shared"));
+		assertEquals(List.of(AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission)),
+				levelInEffect(kind, "shared"));
 		assertEquals("shared", info(kind, "shared").get(kind + "_id"));
 		assertThrows(IllegalArgumentException.class, () -> info(kind, "unshared"));
 	}
@@ -153,7 +154,7 @@ class GroupCatalogAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		}
 		List<Map<String, Object>> rows = list(kind, Map.of());
 		assertEquals(1, rows.size());
-		assertPermission(kind, rows.getFirst(), 2, AccessPermissionEnum.getIdByPermission(directPermission));
+		assertPermission(kind, rows.getFirst(), 2, AccessPermissionEnum.getLevelIdByNameOrReadOnly(directPermission));
 		assertEquals("shared", info(kind, "shared").get(kind + "_id"));
 	}
 
@@ -433,7 +434,7 @@ class GroupCatalogAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	private List<String> levelInEffect(String kind, String id) {
 		AccessPermissionEnum level = kind.equals("engine") ? SecurityEngineUtils.getCurrentUserEngineLevel(member, id)
 				: SecurityProjectUtils.getCurrentUserProjectLevel(member, id);
-		return level == null ? List.of() : List.of(level.getPermission());
+		return level == null ? List.of() : List.of(level.getLevelName());
 	}
 
 	private void setDiscoverable(String kind, String id, boolean discoverable) throws Exception {

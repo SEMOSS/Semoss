@@ -1474,8 +1474,10 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				}
 			} else {
 				SemossDate value = SemossDate.genTimeStampDateObj(o + "");
-				if (value != null) {
-					return value.getFormatted("yyyy-MM-dd HH:mm:ss");
+				// Text with an offset names an exact moment, so it goes to the database as
+				// it is, which knows the zone of its own column
+				if (value != null && !value.getPattern().contains("X")) {
+					return value.getFormattedTimestamp();
 				}
 			}
 		}

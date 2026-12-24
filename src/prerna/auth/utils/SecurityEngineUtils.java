@@ -635,7 +635,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Get one login's own grant level on an engine: the grant with its id and its
-	 * login type.
+	 * login type that has not ended.
 	 *
 	 * @param userId   the login's id
 	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
@@ -680,15 +680,17 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 *
 	 * <p>
 	 * Once the save has committed, each requester is sent a notification and an
-	 * email. Each is sent on its own, and a failure is logged and does not undo the
-	 * save; nothing is sent when the save fails.
+	 * email, which say when the access ends. Each is sent on its own, and a failure
+	 * is logged and does not undo the save; nothing is sent when the save fails.
 	 * </p>
 	 *
 	 * @param user     the user approving
 	 * @param engineId the engine
 	 * @param requests the requests, each with {@code requestid}, {@code userid},
 	 *                 {@code type} and {@code permission}
-	 * @param endDate  when the access ends, or null
+	 * @param endDate  when the access ends, blank for never, or null to keep the
+	 *                 end date of the people who have access and give the others
+	 *                 access that never ends
 	 *
 	 * @throws IllegalAccessException when the user cannot change people's access
 	 */
@@ -709,12 +711,15 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			}
 			for (Map<String, String> request : requests) {
 				try {
+					// read back from the save, which may have kept the end date they had
+					String accessEndsAt = PermissionBatchUtils.readPersonEndDate(target, request.get("userid"),
+							request.get("type"));
 					NotificationDbUtils.createNotification(user, request.get("userid"), request.get("type"), engineId,
 							NotificationConstants.Type.REQUEST_APPROVAL, engineType,
-							NotificationConstants.Priority.MEDIUM, null, request.get("permission"),
+							NotificationConstants.Priority.MEDIUM, null, request.get("permission"), accessEndsAt,
 							NotificationConstants.DisplaySurface.BELL);
 					EmailUtility.sendAccessRequestApprovalEmailNotification(user, request.get("userid"),
-							request.get("type"), engineId, request.get("permission"),
+							request.get("type"), engineId, request.get("permission"), accessEndsAt,
 							EmailUtility.RESOURCE_TYPE.ENGINE);
 				} catch (Exception e) {
 					classLogger.warn("Could not tell {} their request for engine {} was approved",
@@ -769,7 +774,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 					NotificationDbUtils.createNotification(user, (String) request.get("userId"),
 							(String) request.get("type"), engineId, NotificationConstants.Type.REQUEST_DENIAL,
 							engineType, NotificationConstants.Priority.MEDIUM, null,
-							AccessPermissionEnum.getPermissionValueById(permission),
+							AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission),
 							NotificationConstants.DisplaySurface.BELL);
 				} catch (Exception e) {
 					classLogger.warn("Could not tell the requester that request {} for engine {} was denied",
@@ -1061,7 +1066,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		}
 		if (hasPermission) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "==",
-					AccessPermissionEnum.getIdByPermission(permission)));
+					AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission)));
 		}
 		// Each login counts its own grant
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
@@ -1131,16 +1136,19 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a person's access to an engine, as a permission batch, and tells
-	 * them. The engine's editors can; only its owners change an Author's access or
-	 * give Author access, and only its owners change a usage limit.
+	 * Changes a person's level, end date and usage limit on an engine, as a
+	 * permission batch, and tells them of a new level. The engine's editors can;
+	 * only its owners change an Author's access or give Author access, and only its
+	 * owners change a usage limit.
 	 *
 	 * @param user             the user changing the access
 	 * @param existingUserId   the person
 	 * @param existingUserType the person's login type, for the notification
 	 * @param engineId         the engine
-	 * @param newPermission    the level, by name; anything else is Read-Only
-	 * @param endDate          when the access ends, or null for never
+	 * @param newPermission    the level, by name, or null or blank to keep the one
+	 *                         the person has; anything else is Read-Only
+	 * @param endDate          when the access ends, blank for never, or null to
+	 *                         keep the end date the person has
 	 * @param usageLimit       the person's model usage limit on a model engine, or
 	 *                         null for no limit defined
 	 * @throws IllegalAccessException when the user cannot change the access, or is
@@ -1151,27 +1159,31 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			throws IllegalAccessException {
 		saveEngineUserChange(user, existingUserId, existingUserType, engineId,
 				new PermissionGrant(newPermission, endDate).withUsageLimit(usageLimit),
-				PermissionBatchOptions.userMode().notifying(false, true), endDate);
+				PermissionBatchOptions.userMode().notifying(false, true).keepingLevels().keepingEndDates(), endDate);
 	}
 
 	/**
-	 * Changes a person's level and end date on an engine, as a permission batch,
-	 * and tells them. Their model usage limit stays as it is. The engine's editors
-	 * can; only its owners change an Author's access or give Author access.
+	 * Changes a person's level, end date or both on an engine, as a permission
+	 * batch, and tells them of a new level. Their model usage limit stays as it is.
+	 * The engine's editors can; only its owners change an Author's access or give
+	 * Author access.
 	 *
 	 * @param user             the user changing the access
 	 * @param existingUserId   the person
 	 * @param existingUserType the person's login type, for the notification
 	 * @param engineId         the engine
-	 * @param newPermission    the level, by name; anything else is Read-Only
-	 * @param endDate          when the access ends, or null for never
+	 * @param newPermission    the level, by name, or null or blank to keep the one
+	 *                         the person has; anything else is Read-Only
+	 * @param endDate          when the access ends, blank for never, or null to
+	 *                         keep the end date the person has
 	 * @throws IllegalAccessException when the user cannot change the access
 	 */
 	public static void editEngineUserPermission(User user, String existingUserId, String existingUserType,
 			String engineId, String newPermission, String endDate) throws IllegalAccessException {
 		saveEngineUserChange(user, existingUserId, existingUserType, engineId,
-				new PermissionGrant(newPermission, endDate),
-				PermissionBatchOptions.userMode().notifying(false, true).keepingModelLimits(), endDate);
+				new PermissionGrant(newPermission, endDate), PermissionBatchOptions.userMode().notifying(false, true)
+						.keepingLevels().keepingModelLimits().keepingEndDates(),
+				endDate);
 	}
 
 	private static void saveEngineUserChange(User user, String existingUserId, String existingUserType, String engineId,
@@ -1192,11 +1204,12 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Changes many people's access to an engine together, as a permission batch,
-	 * and tells them. Each entry has {@code userid}, {@code permission}, and
-	 * optionally {@code type}, {@code endDate} and, on a model, {@code usageLimit},
-	 * which only the engine's owners change. An entry without {@code usageLimit}
-	 * keeps the person's current limit, and one whose {@code usageLimit} is null
-	 * removes it.
+	 * and tells them of a new level. Each entry has {@code userid}, and optionally
+	 * {@code type}, {@code permission}, {@code endDate} and, on a model,
+	 * {@code usageLimit}, which only the engine's owners change. An entry without
+	 * one of the last three keeps what the person has, and has to give at least one
+	 * of them. A null or blank {@code endDate}, or a null {@code usageLimit},
+	 * removes the one the person has.
 	 *
 	 * @param user       the user changing the access
 	 * @param engineId   the engine
@@ -1207,7 +1220,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			throws IllegalAccessException {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.engine(engineId),
 				PermissionBatchUtils.engineChanges(PermissionChange.Action.CHANGE, permission),
-				PermissionBatchOptions.userMode().notifying(false, true).keepingModelLimits(),
+				PermissionBatchOptions.userMode().notifying(false, true).keepingLevels().keepingModelLimits()
+						.keepingEndDates(),
 				new PermissionErrorRules()
 						.illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, INSUFFICIENT_PRIVILEGES)
 						.illegalArgumentWithIds(PermissionProblem.ErrorCode.NO_ACCESS,
@@ -1292,20 +1306,24 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Gives an app or another engine a permission on an engine, or changes the one
-	 * it has, as a permission batch. An app's custom reactors, or the other
-	 * engine's own code, use the permission in place of the signed in user's own,
-	 * so an app can write to a database for people who have no access to it
-	 * themselves, and a vector database can embed with the model it is given. Only
-	 * the engine's owners can, and where only admins give access to the engine,
-	 * only in admin mode ({@link SecurityAdminUtils#setEngineGranteePermission}).
+	 * Gives an app or another engine a permission on an engine, or changes the
+	 * level, the end date or both of the one it has, as a permission batch. An
+	 * app's custom reactors, or the other engine's own code, use the permission in
+	 * place of the signed in user's own, so an app can write to a database for
+	 * people who have no access to it themselves, and a vector database can embed
+	 * with the model it is given. Only the engine's owners can, and where only
+	 * admins give access to the engine, only in admin mode
+	 * ({@link SecurityAdminUtils#setEngineGranteePermission}).
 	 *
 	 * @param user              the user giving the access
 	 * @param granteeEngineId   the app or engine given the access
 	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app
 	 * @param engineId          the engine
-	 * @param permission        the level, READ_ONLY or EDIT
-	 * @param endDate           when the access ends, or null
+	 * @param permission        the level, READ_ONLY or EDIT; null or blank keeps
+	 *                          the one it has
+	 * @param endDate           when the access ends, an ISO date and time with a
+	 *                          zone; blank for never, and null keeps the end date
+	 *                          it has, or gives new access that never ends
 	 * @throws IllegalAccessException when the user is not an owner of the engine
 	 */
 	public static void setEngineGranteePermission(User user, String granteeEngineId, String granteeEngineType,
@@ -1313,7 +1331,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.engine(engineId),
 				List.of(granteePermissionChange(granteeEngineId, granteeEngineType, engineId,
 						new PermissionGrant(permission, endDate))),
-				PermissionBatchOptions.bulkAccessManagement(false).keepingModelLimits(), granteeErrorRules(endDate));
+				PermissionBatchOptions.bulkAccessManagement(false), granteeErrorRules(endDate));
 	}
 
 	/**
@@ -1328,8 +1346,11 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * @param granteeEngineId   the app or engine given the access
 	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app
 	 * @param engineId          the model
-	 * @param permission        the level, READ_ONLY or EDIT
-	 * @param endDate           when the access ends, or null
+	 * @param permission        the level, READ_ONLY or EDIT; null or blank keeps
+	 *                          the one it has
+	 * @param endDate           when the access ends, an ISO date and time with a
+	 *                          zone; blank for never, and null keeps the end date
+	 *                          it has, or gives new access that never ends
 	 * @param usageLimit        the App Limit or Engine Limit, or null for no limit
 	 *                          defined
 	 * @throws IllegalAccessException when the user is not an owner of the model
@@ -1370,7 +1391,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Builds the change that leaves an app or another engine with a grant on an
-	 * engine: an add when the engine gives it none now, otherwise a change.
+	 * engine: an add when the engine gives it none now, otherwise a change
+	 * ({@link #granteeChange}).
 	 *
 	 * @param granteeEngineId   the app or engine
 	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app
@@ -1382,13 +1404,33 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 */
 	static PermissionChange granteePermissionChange(String granteeEngineId, String granteeEngineType, String engineId,
 			PermissionGrant grant) {
+		return granteeChange(granteeEngineId, granteeEngineType, engineId, false, grant);
+	}
+
+	/**
+	 * Builds the change that leaves an app or an engine with a grant on an engine
+	 * or a project. It is a change when the grantee has access now, and an add when
+	 * it has none. A grant that has ended stays in its table until
+	 * {@link ExpiredAccessRemoval} removes it: it is changed only by a grant that
+	 * says when it ends, a blank end date included, and any other gives the access
+	 * again.
+	 *
+	 * @param targetId the engine or project
+	 * @param project  whether the target is a project
+	 * @return the change
+	 */
+	static PermissionChange granteeChange(String granteeEngineId, String granteeEngineType, String targetId,
+			boolean project, PermissionGrant grant) {
 		PermissionSubject grantee = PermissionSubject.ofEngine(granteeEngineId, granteeEngineType);
 		// The stored row is looked up with the type read as the batch reads it,
 		// trimmed and in upper case, and with the id trimmed
 		String catalogType = PermissionBatchUtils.catalogTypeOf(granteeEngineType);
-		boolean given = granteeEngineId != null && catalogType != null && SecurityEngine2EngineUtils
-				.getGranteePermission(new EngineGrantee(granteeEngineId.trim(), catalogType), engineId) != null;
-		return given ? PermissionChange.change(grantee, grant) : PermissionChange.add(grantee, grant);
+		StoredAccess stored = granteeEngineId == null || catalogType == null ? null
+				: SecurityEngine2EngineUtils.getStoredAccess(new EngineGrantee(granteeEngineId.trim(), catalogType),
+						targetId, project);
+		boolean isChange = stored != null && stored.levelId() != null
+				&& (stored.hasAccessNow() || grant.getEndDate() != null);
+		return isChange ? PermissionChange.change(grantee, grant) : PermissionChange.add(grantee, grant);
 	}
 
 	/**
@@ -1856,8 +1898,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME", "username"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
-		// Leaves out each login with a level on the engine; a row with no level is no
-		// access, so its login stays in the list
+		// Leaves out each login with a level on the engine; a row with no level or that
+		// has ended is no access, so its login stays in the list
 		qs.addExplicitFilter(getLoginsWithoutGrantFilter(securityDb, "ENGINEPERMISSION", () -> {
 			SelectQueryStruct grants = new SelectQueryStruct();
 			grants.addExplicitFilter(
@@ -3045,7 +3087,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 						String permission = (String) permissionMap.get("permission");
 						ps.setString(1, userId);
 						ps.setString(2, userType);
-						ps.setInt(3, AccessPermissionEnum.getIdByPermission(permission));
+						ps.setInt(3, AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission));
 						ps.setString(4, (String) permissionMap.get("engineId"));
 						ps.setTimestamp(5, currentTimestamp);
 					});

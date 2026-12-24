@@ -29,6 +29,7 @@ package prerna.notifications;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.startsWith;
@@ -294,6 +295,28 @@ class NotificationDbUtilsUnitTests {
 			assertEquals(1L, db.value("SELECT COUNT(*) FROM NOTIFICATION_EVENT WHERE AUDIENCE_ID='author'"));
 			verify(db.connection, times(1)).commit();
 			verify(db.engine, times(2)).getConnection();
+		}
+	}
+
+	@Test
+	void aNotificationKeepsWhenTheAccessEnds() throws Exception {
+		try (var db = new JdbcTestDatabase(); var engines = mockStatic(prerna.auth.utils.SecurityEngineUtils.class)) {
+			schema(db);
+			var actor = mock(prerna.auth.User.class, RETURNS_DEEP_STUBS);
+			when(actor.getLogins()).thenReturn(java.util.List.of(prerna.auth.AuthProvider.NATIVE));
+			when(actor.getAccessToken(prerna.auth.AuthProvider.NATIVE).getId()).thenReturn("actor");
+
+			NotificationDbUtils.createNotification(actor, "affected", "NATIVE", "engine", "END_DATE_CHANGE",
+					"ENGINE_CATALOG", "NORMAL", "EDIT", "EDIT", "2099-01-01T00:00Z", "BELL");
+			String ending = String.valueOf(db.value("SELECT METADATA_JSON FROM NOTIFICATION_EVENT"));
+			assertTrue(ending.contains("\"affectedUserEndDate\":\"2099-01-01T00:00Z\""), ending);
+
+			// with nothing to say about an end date, it says nothing
+			db.execute("DELETE FROM NOTIFICATION_EVENT");
+			NotificationDbUtils.createNotification(actor, "affected", "NATIVE", "engine", "USER_REQUEST",
+					"ENGINE_CATALOG", "NORMAL", null, "EDIT", "BELL");
+			String request = String.valueOf(db.value("SELECT METADATA_JSON FROM NOTIFICATION_EVENT"));
+			assertFalse(request.contains("affectedUserEndDate"), request);
 		}
 	}
 

@@ -108,7 +108,8 @@ final class OwnAccessRequests {
 		Map<String, Object> request = new LinkedHashMap<>();
 		request.put("id", row.get("ID"));
 		Object level = row.get("PERMISSION");
-		request.put("permission", level == null ? null : AccessPermissionEnum.getPermissionValueById(level.toString()));
+		request.put("permission",
+				level == null ? null : AccessPermissionEnum.getLevelNameByIdOrReadOnly(level.toString()));
 		request.put("comment", row.get("REQUEST_REASON"));
 		request.put("requestedAt", PermissionBatchUtils.toIsoUtc(row.get("REQUEST_TIMESTAMP")));
 		return request;

@@ -254,17 +254,26 @@ engineId=<model id>&granteeEngineId=<guardrail id>&granteeEngineType=GUARDRAIL&p
 
 Leaving `usageLimit` out keeps the limit the grantee has, and an empty `usageLimit` removes it.
 
+### Changing the level or the end date
+
+`setEngineGranteePermission` and `setProjectGranteePermission` also change a permission the grantee has. Send `permission`, `endDate` or both: the one left out stays as it is, and an empty `endDate` removes the end date, so the permission does not end. The first time a grantee is given a permission, `permission` is required, and without an `endDate` it never ends. An `endDate` is in the future: one that has passed is refused.
+
+```
+POST /Monolith/api/auth/engine/setEngineGranteePermission
+engineId=<engine id>&granteeEngineId=<app id>&granteeEngineType=PROJECT&endDate=<ISO date and time with a zone>
+```
+
 The endpoints are Monolith's, beside the ones for people and teams. An owner uses `/auth/engine` and `/auth/project`, and an admin in admin mode uses `/auth/admin/engine` and `/auth/admin/project` on any engine or project:
 
 | Endpoint | Who calls it | Form or query fields | What it does |
 | --- | --- | --- | --- |
-| `POST /auth/engine/setEngineGranteePermission` | An owner of the engine | `engineId`, `granteeEngineId`, `granteeEngineType`, `permission`, and optionally `endDate` and `usageLimit`, the grantee's limit on a model | Gives the app or engine the level, or changes the one it has |
+| `POST /auth/engine/setEngineGranteePermission` | An owner of the engine | `engineId`, `granteeEngineId`, `granteeEngineType`, `permission`, `endDate`, and `usageLimit`, the grantee's limit on a model | Gives the app or engine a permission, which needs `permission`, or changes what is sent of the one it has |
 | `POST /auth/engine/removeEngineGranteePermission` | An owner of the engine | `engineId`, `granteeEngineId`, `granteeEngineType` | Takes the permission away |
 | `GET /auth/engine/getEngineGranteePermissions` | An editor or owner of the engine | `engineId` | Lists the apps and engines the engine gives a permission to |
 | `POST /auth/admin/engine/setEngineGranteePermission` | An admin | The same fields | The same, on any engine |
 | `POST /auth/admin/engine/removeEngineGranteePermission` | An admin | The same fields | The same, on any engine |
 | `GET /auth/admin/engine/getEngineGranteePermissions` | An admin | `engineId` | The same, on any engine |
-| `POST /auth/project/setProjectGranteePermission` | An owner of the project | `projectId`, `granteeEngineId`, `granteeEngineType` (`PROJECT`), `permission`, and optionally `endDate` | Gives the app or agent the level, or changes the one it has |
+| `POST /auth/project/setProjectGranteePermission` | An owner of the project | `projectId`, `granteeEngineId`, `granteeEngineType` (`PROJECT`), `permission`, `endDate` | Gives the app or agent a permission, which needs `permission`, or changes what is sent of the one it has |
 | `POST /auth/project/removeProjectGranteePermission` | An owner of the project | `projectId`, `granteeEngineId`, `granteeEngineType` | Takes the permission away |
 | `GET /auth/project/getProjectGranteePermissions` | An editor or owner of the project | `projectId` | Lists the apps, agents and engines the project gives a permission to |
 | `POST /auth/admin/project/setProjectGranteePermission`, `removeProjectGranteePermission`, `GET getProjectGranteePermissions` | An admin | The same fields | The same, on any project |
@@ -279,6 +288,8 @@ The permission is part of the permission batch model ([prerna.auth.access](../..
                "subject": {"category": "ENGINE", "id": "<app id>", "type": "PROJECT"},
                "to": {"level": "EDIT", "endDate": null, "usageLimit": null}}]}]
 ```
+
+A `CHANGE` sends in `to` only what changes: a field left out stays as it is, and `"endDate": null` or `"usageLimit": null` removes that one.
 
 `getPermissions` on an engine or a project returns its apps, agents and engines as `engines`, each with its type, its name (the display name when it has one), its subtype (an engine's subtype, or a project's type, such as `CODE`, `BLOCKS` or `WORKSPACE` for an agent), and its level, end date and, on a model, limit. Only the editors and owners of the engine or project, and admin mode, see them: `allowedPermissionChanges.canViewEngines` says whether the user does, and anyone else gets an empty list. `allowedPermissionChanges.canChangeEngines` says whether the user can change them.
 
@@ -328,6 +339,8 @@ Guarded by [EngineGranteePermissionUnitTests](../../test/prerna/auth/utils/Engin
 | Taking the permission away, or deleting the grantee, removes its limit | `takingAnAppsPermissionAwayRemovesItsLimit`, `deletingTheAppRemovesItsLimits`, `deletingAnEngineRemovesThePermissionsItWasGivenAndTheirLimits` |
 | A grantee is in a batch once, and is added once | `anAppIsInABatchOnce`, `aBatchThatAddsAnAppTwiceInARowIsRefusedTheSecondTime` |
 | A permission has an optional end date, and one that has ended is not in effect | `anEndDateThatCannotBeReadIsRefused`, `aPermissionThatHasEndedIsNotInEffect` |
+| A permission that has ended is in effect again once its end date is moved or removed | `aPermissionThatHasEndedIsInEffectAgainOnceItsEndDateIsMovedOrRemoved` |
+| A change keeps the level, the end date or the limit it does not send, and one that sends none of them is refused | `anEditChangesWhatItSendsAndKeepsTheRest`, `anEditThatSendsNothingIsRefused`, `aUsageLimitIsChangedAloneAndKeepsTheLevelAndTheEndDate` in [AccessEditAndEndDateUnitTests](../../test/prerna/auth/utils/AccessEditAndEndDateUnitTests.java) |
 | A permission that has ended is removed with its limit and recorded as ended | `anEndedAppOrEnginePermissionTakesItsLimitWithIt`, `anEndedGrantNamesWhoHadItAndTheLevel` |
 | A batch sent as JSON gives an app a permission | `aBatchSentAsJsonGivesAnAppAPermission` |
 | An engine's permissions list its apps and engines with their types, and tell an owner they can change them | `theEnginesPermissionsListItsApps`, `theEnginesPermissionsListItsAppsAndEnginesWithTheirTypes`, `onlyAnOwnerIsToldTheyCanChangeTheApps`, `aProjectThatGivesNoPermissionListsNoApps` |

@@ -92,7 +92,7 @@ public record EngineAccessDecision(EngineAccessReason reason, EngineGrantee gran
 	 */
 	static EngineAccessDecision person(UserAccess access, EngineGrantee grantee) {
 		Map<String, Object> details = new LinkedHashMap<>();
-		details.put("level", access.level().getPermission());
+		details.put("level", access.level().getLevelName());
 		details.put("teamId", access.teamId());
 		details.put("teamType", access.teamType());
 		EngineAccessReason reason = switch (access.source()) {
@@ -119,7 +119,7 @@ public record EngineAccessDecision(EngineAccessReason reason, EngineGrantee gran
 	static EngineAccessDecision delegated(AccessPermissionEnum level, EngineGrantee given, String via,
 			EngineGrantee callingEngine, EngineGrantee grantee) {
 		Map<String, Object> details = new LinkedHashMap<>();
-		details.put("level", level.getPermission());
+		details.put("level", level.getLevelName());
 		details.put("granteeId", given.engineId());
 		details.put("granteeType", given.engineType());
 		details.put("via", via);

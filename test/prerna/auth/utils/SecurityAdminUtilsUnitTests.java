@@ -1473,7 +1473,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", adminUser);
 
 		// isAddNew=false means grant access to all existing projects
-		instance.grantAllProjects("user2id", null, "READ_ONLY", false, adminUser);
+		instance.grantAllProjects("user2id", null, "READ_ONLY", false, adminUser, null);
 
 		// Verify no exception was thrown and user has projects in their access list
 		List<String> userProjects = instance.getProjectsUserHasExplicitAccess("user2id", null);
@@ -1491,7 +1491,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		UnitTestSecurityAuthUtils.createEngine("engine2", "Engine Two", adminUser);
 
 		// isAddNew=false means grant access to all existing engines
-		instance.grantAllEngines("user2id", null, "READ_ONLY", false, null, adminUser);
+		instance.grantAllEngines("user2id", null, "READ_ONLY", false, null, adminUser, null);
 
 		// Verify no exception was thrown and user has engines in their access list
 		List<String> userEngines = instance.getEnginesUserHasExplicitAccess("user2id", null, null);
@@ -1583,7 +1583,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		perm2.put("permission", "READ_ONLY");
 		permissions.add(perm2);
 
-		instance.addProjectUserPermissions("project1", permissions, adminUser);
+		instance.addProjectUserPermissions("project1", permissions, adminUser, null);
 
 		assertTrue(SecurityProjectUtils.userCanViewProject(user2, "project1"));
 		assertTrue(SecurityProjectUtils.userCanViewProject(user3, "project1"));
@@ -1950,7 +1950,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight2", "Insight Two", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 
-		instance.grantAllProjectInsights("project1", "user2id", null, "READ_ONLY", adminUser);
+		instance.grantAllProjectInsights("project1", "user2id", null, "READ_ONLY", adminUser, null);
 
 		// Verify user now has access to insights
 		assertTrue(SecurityInsightUtils.userCanViewInsight(user2, "project1", "insight1"));

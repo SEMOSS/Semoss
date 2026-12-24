@@ -67,7 +67,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		// if user is owner
 		// they can do whatever they want
 		if (SecurityUserProjectUtils.userIsOwner(user, projectId)) {
-			return AccessPermissionEnum.OWNER.getPermission();
+			return AccessPermissionEnum.OWNER.getLevelName();
 		}
 
 		SelectQueryStruct qs = new SelectQueryStruct();
@@ -80,7 +80,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 			if (wrapper.hasNext()) {
 				Object val = wrapper.next().getValues()[0];
 				if (val != null && val instanceof Number) {
-					userPermission = AccessPermissionEnum.getPermissionValueById(((Number) val).intValue());
+					userPermission = AccessPermissionEnum.getLevelNameByIdOrReadOnly(((Number) val).intValue());
 				}
 			}
 		} catch (Exception e) {
@@ -92,7 +92,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 
 		// A public insight the user holds no grant on is Read-Only
 		if (SecurityInsightUtils.insightIsGlobal(projectId, insightId)) {
-			return AccessPermissionEnum.READ_ONLY.getPermission();
+			return AccessPermissionEnum.READ_ONLY.getLevelName();
 		}
 
 		return null;
@@ -154,7 +154,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 					break;
 				}
 				int permission = ((Number) val).intValue();
-				if (AccessPermissionEnum.isEditor(permission)) {
+				if (AccessPermissionEnum.canEdit(permission)) {
 					canEdit = true;
 					break;
 				}
@@ -329,7 +329,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		}
 		if (hasPermission) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "==",
-					AccessPermissionEnum.getIdByPermission(permission)));
+					AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission)));
 		}
 		// Joined to SMSS_USER for each login's own grant, and to PERMISSION for the
 		// level's name
@@ -379,7 +379,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		}
 		if (hasPermission) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "==",
-					AccessPermissionEnum.getIdByPermission(permission)));
+					AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission)));
 		}
 		qs.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "inner.join");
 		qs.addRelation("USERINSIGHTPERMISSION", "PERMISSION", "inner.join");

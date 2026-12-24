@@ -226,7 +226,7 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		}
 
 		if (bestGroupDatabasePermission != null) {
-			return AccessPermissionEnum.isEditor(bestGroupDatabasePermission);
+			return AccessPermissionEnum.canEdit(bestGroupDatabasePermission);
 		}
 
 		return false;
@@ -442,15 +442,18 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a team's access to a project, as a permission batch. Only the
-	 * project's owners can.
+	 * Changes a team's level, end date or both on a project, as a permission batch,
+	 * keeping what is not given. Only the project's owners can.
 	 *
 	 * @param user          the user changing the access
 	 * @param groupId       the team
 	 * @param groupType     the team's type
 	 * @param projectId     the project
-	 * @param newPermission the level, by name; anything else is Read-Only
-	 * @param endDate       when the access ends, or null
+	 * @param newPermission the level, by name, or null or blank to keep the one the
+	 *                      team has; anything else is Read-Only
+	 * @param endDate       when the access ends, an ISO date and time with a zone;
+	 *                      blank removes the end date the team has, and null keeps
+	 *                      it
 	 * @throws IllegalAccessException when the user is not one of the project's
 	 *                                owners
 	 */
@@ -459,7 +462,7 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.project(projectId),
 				List.of(PermissionChange.change(PermissionSubject.ofTeam(groupId, groupType),
 						new PermissionGrant(newPermission, endDate))),
-				PermissionBatchOptions.userMode().keepingTeamType(),
+				PermissionBatchOptions.userMode().keepingTeamType().keepingLevels().keepingEndDates(),
 				new PermissionErrorRules(endDate).illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, OWNERS_ONLY)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 								"Attempting to modify group project permission for a group who does not currently have access to the project"));
@@ -601,7 +604,8 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__ID"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__TYPE"));
 		{
-			// leave out the groups that already have access
+			// leave out the groups that already have access; a grant that has ended is
+			// none, so its team can be given access again
 			// A team is its id and type together, so both are joined into one key to
 			// compare
 			SelectQueryStruct attachedQs = new SelectQueryStruct();
@@ -609,6 +613,7 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 					"GROUPPROJECTPERMISSION__TYPE", "GROUPKEY"));
 			attachedQs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PROJECTID", "==", projectId));
+			attachedQs.addExplicitFilter(getUnexpiredFilter("GROUPPROJECTPERMISSION__ENDDATE"));
 			qs.addExplicitFilter(SimpleQueryFilter.makeQuerySelectorToSubQuery(
 					QueryFunctionSelector.makeConcat2ColumnsFunction("SMSS_GROUP__ID", "SMSS_GROUP__TYPE", "GROUPKEY"),
 					"!=", attachedQs));

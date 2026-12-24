@@ -39,6 +39,8 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -835,6 +837,16 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 		Timestamp ts = AbstractSecurityUtils.calculateEndDate(nowString);
 		// probably figure out a better way to test the timestamp is in utc.
 		assertNotNull(ts);
+	}
+
+	@Test
+	void anEndDateHasEndedOnceItPassesInUtcAndNoEndDateNeverEnds() {
+		LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+
+		assertTrue(AbstractSecurityUtils.hasEnded(Timestamp.valueOf(now)));
+		assertTrue(AbstractSecurityUtils.hasEnded(Timestamp.valueOf(now.minusMinutes(1))));
+		assertFalse(AbstractSecurityUtils.hasEnded(Timestamp.valueOf(now.plusMinutes(1))));
+		assertFalse(AbstractSecurityUtils.hasEnded(null));
 	}
 
 	@Test

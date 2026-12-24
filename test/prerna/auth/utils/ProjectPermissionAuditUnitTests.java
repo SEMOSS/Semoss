@@ -29,6 +29,7 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -53,6 +54,11 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 
 import prerna.auth.User;
+import prerna.auth.access.PermissionBatch;
+import prerna.auth.access.PermissionChange;
+import prerna.auth.access.PermissionGrant;
+import prerna.auth.access.PermissionSubject;
+import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.QueryExecutionUtility;
@@ -136,6 +142,83 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 	}
 
 	@Test
+	void anEditRecordsTheEndDateItSetsOrThatTheAccessNeverEndsAndNothingWhenItKeepsIt() throws Exception {
+		String endDate = "2099-01-01T00:00:00Z";
+		List<JsonObject> events = new ArrayList<>();
+		try (var utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
+				var audit = mockStatic(UserAuditTrailUtils.class)) {
+			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
+			audit.when(() -> UserAuditTrailUtils.recordEvent(any())).thenAnswer(invocation -> {
+				events.add(AUDIT_JSON.toJsonTree(invocation.getArgument(0)).getAsJsonObject());
+				return null;
+			});
+
+			SecurityProjectUtils.editProjectUserPermission(actor, MEMBER, "NATIVE", PROJECT, "EDIT", endDate);
+			SecurityProjectUtils.editProjectUserPermission(actor, MEMBER, "NATIVE", PROJECT, "READ_ONLY", null);
+			SecurityProjectUtils.editProjectUserPermission(actor, MEMBER, "NATIVE", PROJECT, "READ_ONLY", "");
+		}
+
+		List<JsonObject> details = events.stream().map(event -> event.getAsJsonObject("detailsRaw")).toList();
+		assertEquals(3, details.size());
+		assertEquals(endDate, details.get(0).get("endDate").getAsString());
+		assertFalse(details.get(0).has("neverEnds"));
+		assertFalse(details.get(1).has("endDate"));
+		assertFalse(details.get(1).has("neverEnds"));
+		assertFalse(details.get(2).has("endDate"));
+		assertTrue(details.get(2).get("neverEnds").getAsBoolean());
+	}
+
+	@Test
+	void anEditOfTheEndDateAloneRecordsTheLevelItKeepsAndTheEndDate() throws Exception {
+		String endDate = "2099-01-01T00:00:00Z";
+		String appId = "auditapp";
+		UnitTestSecurityAuthUtils.createProject(appId, "Audit app", actor);
+		SecurityProjectUtils.setProjectGranteePermission(actor, appId, PermissionSubject.PROJECT_TYPE, PROJECT, "EDIT",
+				null);
+		List<JsonObject> events = new ArrayList<>();
+		try (var utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
+				var audit = mockStatic(UserAuditTrailUtils.class)) {
+			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
+			audit.when(() -> UserAuditTrailUtils.recordEvent(any()))
+					.thenAnswer(call -> events.add(AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject()));
+
+			SecurityProjectUtils.editProjectUserPermission(actor, MEMBER, "NATIVE", PROJECT, null, endDate);
+			SecurityProjectUtils.setProjectGranteePermission(actor, appId, PermissionSubject.PROJECT_TYPE, PROJECT,
+					null, endDate);
+		}
+
+		assertEquals(2, events.size());
+		List<String> levels = List.of("READ_ONLY", "EDIT");
+		for (int i = 0; i < events.size(); i++) {
+			JsonObject event = events.get(i);
+			assertEquals(levels.get(i), event.getAsJsonObject("oldValueRaw").get("permission").getAsString());
+			assertEquals(levels.get(i), event.getAsJsonObject("newValueRaw").get("permission").getAsString());
+			assertEquals(endDate, event.getAsJsonObject("detailsRaw").get("endDate").getAsString());
+		}
+	}
+
+	@Test
+	void aBatchChangeThatRemovesTheEndDateRecordsThatTheAccessNeverEnds() throws Exception {
+		SecurityProjectUtils.editProjectUserPermission(actor, MEMBER, "NATIVE", PROJECT, "READ_ONLY",
+				"2099-01-01T00:00:00Z");
+		List<JsonObject> events = new ArrayList<>();
+		try (var utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
+				var audit = mockStatic(UserAuditTrailUtils.class)) {
+			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
+			audit.when(() -> UserAuditTrailUtils.recordEvent(any()))
+					.thenAnswer(call -> events.add(AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject()));
+
+			SecurityAccessPermissionBatchUtils.saveBatches(actor,
+					List.of(new PermissionBatch(PermissionTargetResource.project(PROJECT),
+							List.of(PermissionChange.change(PermissionSubject.ofUser(MEMBER, "NATIVE"),
+									new PermissionGrant("READ_ONLY", ""))))));
+		}
+
+		assertEquals(1, events.size());
+		assertTrue(events.get(0).getAsJsonObject("detailsRaw").get("neverEnds").getAsBoolean());
+	}
+
+	@Test
 	void repeatedGrantAllDoesNotWriteOrAuditANoOp() {
 		UnitTestSecurityAuthUtils.createEngine("auditengine", "Audit engine", actor);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(actor, MEMBER, "auditengine", "READ_ONLY");
@@ -143,12 +226,39 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 		try (var utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
 				var audit = mockStatic(UserAuditTrailUtils.class)) {
 			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
-			assertDoesNotThrow(() -> admin.grantAllProjects(MEMBER, null, "EDIT", true, actor));
-			assertDoesNotThrow(() -> admin.grantAllEngines(MEMBER, null, "EDIT", true, null, actor));
+			assertDoesNotThrow(() -> admin.grantAllProjects(MEMBER, null, "EDIT", true, actor, null));
+			assertDoesNotThrow(() -> admin.grantAllEngines(MEMBER, null, "EDIT", true, null, actor, null));
 			audit.verifyNoInteractions();
 			assertEquals(3, SecurityProjectUtils.getUserProjectPermission(MEMBER, null, PROJECT));
 			assertEquals(3, SecurityEngineUtils.getUserEnginePermission(MEMBER, null, "auditengine"));
 		}
+	}
+
+	@Test
+	void auditsAChangeOfWhenAMembershipEnds() throws Exception {
+		AdminSecurityGroupUtils groups = AdminSecurityGroupUtils.getInstance(actor);
+		groups.addGroup(actor, "auditteam", "CUSTOM", "Audit team");
+		SecurityGroupManagerUtils.addUserToGroup(groups, actor, "auditteam", MEMBER, "NATIVE", null);
+		List<JsonObject> events = new ArrayList<>();
+		try (var utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
+				var audit = mockStatic(UserAuditTrailUtils.class)) {
+			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
+			audit.when(() -> UserAuditTrailUtils.recordEvent(any()))
+					.thenAnswer(call -> events.add(AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject()));
+
+			SecurityGroupManagerUtils.editGroupMemberEndDate(groups, actor, "auditteam", MEMBER, "NATIVE",
+					"2099-01-01T00:00:00Z");
+			SecurityGroupManagerUtils.editGroupMemberEndDate(groups, actor, "auditteam", MEMBER, "NATIVE", "");
+		}
+
+		assertEquals(2, events.size());
+		for (JsonObject event : events) {
+			assertEquals("GROUP_MEMBER_UPDATE", event.get("eventType").getAsString());
+			assertEquals(MEMBER, event.get("subjectUserId").getAsString());
+			assertEquals("auditteam", event.get("targetId").getAsString());
+		}
+		assertEquals("2099-01-01T00:00:00Z", events.get(0).getAsJsonObject("detailsRaw").get("endDate").getAsString());
+		assertTrue(events.get(1).getAsJsonObject("detailsRaw").get("neverEnds").getAsBoolean());
 	}
 
 	@Test

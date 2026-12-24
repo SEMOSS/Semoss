@@ -196,6 +196,20 @@ public class NotificationDbUtils {
 	}
 
 	/**
+	 * Notifies the catalog's authors and the affected user, with nothing to say
+	 * about when that user's access ends, such as a request or a denied one.
+	 *
+	 * @see #createNotification(User, String, String, String, String, String,
+	 *      String, String, String, String, String)
+	 */
+	public static void createNotification(User loggedInUser, String affectedUserId, String affectedUserType,
+			String catalogId, String notificationType, String notificationSource, String priority,
+			String affectedUserPreviousRole, String affectedUserNewRole, String displaySurface) {
+		createNotification(loggedInUser, affectedUserId, affectedUserType, catalogId, notificationType,
+				notificationSource, priority, affectedUserPreviousRole, affectedUserNewRole, null, displaySurface);
+	}
+
+	/**
 	 * Adapter for existing access-request notification producers. Notifies the
 	 * catalog's authors and the affected user.
 	 *
@@ -204,10 +218,30 @@ public class NotificationDbUtils {
 	 * rows for every recipient are then inserted in one write on the notification
 	 * database, so either every recipient is notified or none is. A failed write is
 	 * logged and not thrown.
+	 * </p>
+	 *
+	 * @param loggedInUser             who made the change
+	 * @param affectedUserId           the person whose access it is, or null when
+	 *                                 the notification is about the catalog item
+	 * @param affectedUserType         that person's login type
+	 * @param catalogId                the project or the engine
+	 * @param notificationType         one of {@link NotificationConstants.Type}
+	 * @param notificationSource       {@link NotificationConstants#APP_CATALOG} for
+	 *                                 a project, else the engine's type
+	 * @param priority                 one of {@link NotificationConstants.Priority}
+	 * @param affectedUserPreviousRole the level the person had, or null
+	 * @param affectedUserNewRole      the level the person has or asks for, or null
+	 * @param affectedUserEndDate      when the person's access ends, in UTC as an
+	 *                                 ISO date and time; blank when the change
+	 *                                 removed its end date; null when there is
+	 *                                 nothing to say
+	 * @param displaySurface           one of
+	 *                                 {@link NotificationConstants.DisplaySurface}
 	 */
 	public static void createNotification(User loggedInUser, String affectedUserId, String affectedUserType,
 			String catalogId, String notificationType, String notificationSource, String priority,
-			String affectedUserPreviousRole, String affectedUserNewRole, String displaySurface) {
+			String affectedUserPreviousRole, String affectedUserNewRole, String affectedUserEndDate,
+			String displaySurface) {
 		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
 		List<Map<String, Object>> authorRecipients = NotificationConstants.APP_CATALOG
 				.equalsIgnoreCase(notificationSource) ? SecurityProjectUtils.getProjectAuthors(catalogId)
@@ -246,7 +280,7 @@ public class NotificationDbUtils {
 		String targetType = NotificationConstants.Scope.APP.equals(scopeType) ? NotificationConstants.Target.APP
 				: NotificationConstants.Target.NONE;
 		String metadataJson = buildLegacyMetadata(affectedUserId, affectedUserType, affectedUserPreviousRole,
-				affectedUserNewRole, notificationType, notificationSource);
+				affectedUserNewRole, affectedUserEndDate, notificationType, notificationSource);
 
 		List<Map<String, Object>> notified = new ArrayList<>();
 		for (Map<String, Object> recipient : recipients) {
@@ -657,6 +691,8 @@ public class NotificationDbUtils {
 		row.put("notification_usertype", getMetadataString(metadata, "affectedUserType"));
 		row.put("user_existingrole", getMetadataString(metadata, "affectedUserPreviousRole"));
 		row.put("user_newrole", getMetadataString(metadata, "affectedUserNewRole"));
+		// blank when the change removed the end date
+		row.put("user_enddate", getMetadataString(metadata, "affectedUserEndDate"));
 		row.put("notification_createdby", getString(rs, "CREATED_BY"));
 		row.put("notification_createdby_type", getString(rs, "CREATED_BY_TYPE"));
 		row.put("type", getString(rs, "TYPE"));
@@ -1063,13 +1099,14 @@ public class NotificationDbUtils {
 	}
 
 	private static String buildLegacyMetadata(String affectedUserId, String affectedUserType,
-			String affectedUserPreviousRole, String affectedUserNewRole, String legacyNotificationType,
-			String legacyNotificationSource) {
+			String affectedUserPreviousRole, String affectedUserNewRole, String affectedUserEndDate,
+			String legacyNotificationType, String legacyNotificationSource) {
 		JsonObject metadata = new JsonObject();
 		addJsonProperty(metadata, "affectedUserId", affectedUserId);
 		addJsonProperty(metadata, "affectedUserType", affectedUserType);
 		addJsonProperty(metadata, "affectedUserPreviousRole", affectedUserPreviousRole);
 		addJsonProperty(metadata, "affectedUserNewRole", affectedUserNewRole);
+		addJsonProperty(metadata, "affectedUserEndDate", affectedUserEndDate);
 		addJsonProperty(metadata, "legacyNotificationType", legacyNotificationType);
 		addJsonProperty(metadata, "legacyNotificationSource", legacyNotificationSource);
 		return metadata.toString();

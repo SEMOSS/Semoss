@@ -28,17 +28,35 @@
 package prerna.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import prerna.date.SemossDate;
 
 /**
  * Checks reading text that must be there, objects as trimmed text, fallbacks
@@ -50,6 +68,28 @@ class ValueUtilsUnitTests {
 	private static final String MESSAGE = "Must define the group id";
 
 	private static final String EM_SPACE = "\u2003";
+
+	@Test
+	void isImmutable_isTrueForValuesThatCanNeverChange() {
+		List<Object> values = List.of("text", true, 'c', 1, 2L, 3.5, 4.5f, (short) 5, (byte) 6, new BigDecimal("7.5"),
+				BigInteger.TEN, TimeUnit.DAYS, new UUID(1, 2), LocalDate.of(2026, 1, 2), Instant.EPOCH,
+				new SemossDate(ZonedDateTime.of(2026, 1, 2, 3, 4, 5, 0, ZoneOffset.UTC)));
+
+		for (Object value : values) {
+			assertTrue(ValueUtils.isImmutable(value), value.getClass().getName());
+		}
+	}
+
+	@Test
+	void isImmutable_isFalseForValuesThatCanChangeAndForNull() {
+		List<Object> values = List.of(new AtomicInteger(1), new Date(0), new Timestamp(0), new int[] { 1 },
+				new StringBuilder("text"), new ArrayList<>(), Map.of());
+
+		for (Object value : values) {
+			assertFalse(ValueUtils.isImmutable(value), value.getClass().getName());
+		}
+		assertFalse(ValueUtils.isImmutable(null));
+	}
 
 	@Test
 	void requireNonBlank_returnsTheTextTrimmed() {

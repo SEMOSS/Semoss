@@ -295,12 +295,10 @@ public class SecurityGroupInsightsUtilsUnitTests extends AbstractSecurityUtilsUn
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		SecurityGroupInsightsUtils.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER",
-				endDate);
+		SecurityGroupInsightsUtils.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER", null);
 
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> SecurityGroupInsightsUtils
-				.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER", endDate));
+				.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER", null));
 		assertEquals("This group already has access to this insight. Please edit the existing permission level.",
 				e.getMessage());
 	}
@@ -317,9 +315,7 @@ public class SecurityGroupInsightsUtilsUnitTests extends AbstractSecurityUtilsUn
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		SecurityGroupInsightsUtils.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER",
-				endDate);
+		SecurityGroupInsightsUtils.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER", null);
 
 		assertEquals(1,
 				SecurityGroupInsightsUtils.getGroupInsightPermission("groupId1", "CUSTOM", "pid1", "iid1").intValue());
@@ -528,6 +524,7 @@ public class SecurityGroupInsightsUtilsUnitTests extends AbstractSecurityUtilsUn
 		assertEquals(1, groups.size());
 		assertEquals("attached", groups.get(0).get("ID"));
 		assertEquals("CUSTOM", groups.get(0).get("TYPE"));
+		assertTrue(groups.get(0).containsKey("ENDDATE"));
 		assertEquals(1L, SecurityGroupInsightsUtils.getNumGroupsWithAccessToInsight(admin, "pid1", "iid1"));
 		List<Object> available = SecurityGroupInsightsUtils
 				.getAvailableGroupsForInsight(admin, "pid1", "iid1", null, 0, 0).stream().map(row -> row.get("id"))

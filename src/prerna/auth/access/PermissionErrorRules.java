@@ -48,8 +48,9 @@ import java.util.function.Supplier;
  * {@link #toException(List)} uses the first rule, in the order they were added,
  * that any of the problems matches. Problems no rule matches get the messages
  * every method shares: only admins can give access, someone does not exist,
- * someone is listed twice, or an end date cannot be read. Anything else gets
- * the batch's own {@link PermissionBatchException}.
+ * someone is listed twice, or an end date cannot be read, has passed already or
+ * is given to an Author. Anything else gets the batch's own
+ * {@link PermissionBatchException}.
  * </p>
  */
 public final class PermissionErrorRules {
@@ -168,7 +169,8 @@ public final class PermissionErrorRules {
 	 * Picks the exception for the problems: the first rule, in the order added,
 	 * that any problem matches, or else the shared messages for admin-only adds,
 	 * people listed twice, people whose login type is needed, people who do not
-	 * exist, and end dates that cannot be read.
+	 * exist, and end dates that cannot be read, have passed already or are given to
+	 * an Author.
 	 *
 	 * @param problems every problem found, the first one first
 	 * @return the exception the method throws for them, or null for the batch's own
@@ -201,6 +203,10 @@ public final class PermissionErrorRules {
 			if (problem.getErrorCode() == PermissionProblem.ErrorCode.INVALID_DATE) {
 				return new IllegalArgumentException(
 						endDate == null ? problem.getMessage() : "The end date " + endDate + " is not a valid date");
+			}
+			if (problem.getErrorCode() == PermissionProblem.ErrorCode.END_DATE_PASSED
+					|| problem.getErrorCode() == PermissionProblem.ErrorCode.AUTHOR_END_DATE) {
+				return new IllegalArgumentException(problem.getMessage());
 			}
 		}
 		return null;

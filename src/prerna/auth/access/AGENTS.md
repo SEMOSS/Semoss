@@ -64,11 +64,14 @@ What validating a batch finds (built while saving; saving works from these)
   only a usage limit. On an engine, `PermissionSubject.ofEngine(id, type)` is an
   app, with the type `PROJECT`, whose custom reactors use the engine, or another
   engine, with its catalog type, whose own code uses it.
-- `PermissionGrant` is the whole access the subject ends up with: a level, an end
-  date, and on a model a usage limit (`usageLimit`, a `ModelUsageLimit`, or
-  null for no limit defined). Leaving the end date or the limit out clears it;
-  it is never merged with what the subject has now, unless the options keep the
-  limit.
+- `PermissionGrant` is the access a change gives: a level, an end date, and on a
+  model a usage limit (`usageLimit`, a `ModelUsageLimit`, or null for no limit
+  defined). An add needs a level, and without an end date or a limit it never
+  ends and has no limit. What a change leaves out stays as the subject has it
+  when the options keep it: the level with `keepingLevels()`, the end date with
+  `keepingEndDates()` and the limit with `keepingModelLimits()`. Bulk Access
+  Management keeps all three. Without those options a change needs a level, and
+  leaving out the end date or the limit clears it.
 - `PermissionChange` ties an action, a subject and a grant together:
   `PermissionChange.add(subject, grant)`, `change(subject, grant)`,
   `remove(subject)`, or `forPeople(action, logins, grant)` for the same change
@@ -113,10 +116,18 @@ What validating a batch finds (built while saving; saving works from these)
 
 - Levels are `OWNER`, `EDIT` and `READ_ONLY`. The UI calls `OWNER` Author.
   An endpoint checks each level it is sent before it calls a single or bulk
-  permission method: `AccessPermissionEnum.require` for one level,
-  `requireEach` for the rows of a bulk request, and `requireById` for a team
-  level sent as 1 to 3. Each refuses a missing or unknown level with an
-  `IllegalArgumentException`, which the endpoint answers with 400.
+  permission method: `AccessPermissionEnum.requireValidLevelName` for one level,
+  `requireValidLevelNameOnEachRow` for the rows of a bulk request, and
+  `requireValidLevelId` for a team level sent as 1 to 3. Each refuses a missing or
+  unknown level with an `IllegalArgumentException`, which the endpoint answers
+  with 400. An edit that may leave the level out uses
+  `requireValidLevelNameIfPresent` or `requireValidLevelNameOnEachRowIfPresent`.
+  The reactors that ask for access (`RequestEngine`, `RequestProject` and
+  `RequestInsight`) take a level's name or its id, through
+  `requireValidLevelByNameOrId`, and refuse anything else.
+  A lookup whose name ends in `OrReadOnly` never refuses, and reads an unknown
+  level as `READ_ONLY`, so an endpoint or a reactor does not use one for a
+  level it is sent.
 - End dates are ISO dates and times with a zone, stored in UTC, or null for never.
   Access whose end date has passed is removed by `ExpiredAccessRemoval`, which
   every server runs once a minute from a random start, from every table above,
@@ -124,6 +135,77 @@ What validating a batch finds (built while saving; saving works from these)
   removal with SEMOSS as the actor and the action `PERMISSION_EXPIRED`: a
   `PERMISSION_DELETE` for a grant, naming the person, team or app and the level,
   and a `GROUP_MEMBER_REMOVE` for a place in a team.
+- Access ends at its end date, not when its row is removed. The filters that
+  pick a person's grants, `AbstractSecurityUtils.getUserGrantsFilter`,
+  `getLoginsGrantsFilter` and `getLoginGrantsFilter`, and the one that picks
+  their teams' grants, `getUserGroupPermissionFilter`, leave out a row whose end
+  date has passed. A query that decides what someone can use picks the rows with
+  them rather than matching `USERID` itself. The lists of people without access
+  to a project, an engine or an insight, which
+  `AbstractSecurityUtils.getLoginsWithoutGrantFilter` picks, include a person
+  whose access has ended, and the logins an admin action changes because they
+  have access leave them out. So an admin action on everyone gives that person
+  access as it does anyone without it, and one on the people with access leaves
+  them alone. The lists of people a page shows for a project, an engine or an
+  insight have the row, with its end date, until it is removed.
+- An admin action that sets many grants to one level takes an optional end date
+  for all of them: changing everyone with access, adding everyone, and giving
+  one person every project, engine or insight (`SecurityAdminUtils`). Without
+  one, each grant already in effect keeps the end date it has, and each new
+  grant never ends.
+- An edit of one named person, of a list of them, of a team, or of an app or
+  engine takes a level, an end date or both, and keeps the one it does not give.
+  So changing a level alone never makes temporary access last for good, and an
+  end date can be set without sending the level. On a model, a usage limit can be
+  sent alone too. An edit that gives none of them is refused ("does not say what
+  to change. Send a permission, an end date or both."). A null or blank level is
+  one that is not given, and an unknown one is refused. A null end date is one
+  that is not given, and a blank one removes the end date. In the rows of the
+  bulk engine methods the `endDate` key says whether one is given: a row without
+  the key keeps the end date, and a row where it is null or blank removes it.
+- An edit writes only what it gives, so an edit of the level and one of the end
+  date made at the same time both hold. A screen sends only what the user
+  changed, so saving a level never puts back an end date or a usage limit that
+  someone else has changed since the screen was loaded.
+- An end date has to be in the future. One that has passed is refused wherever
+  an end date is given ("The end date X for user Y has already passed. Choose a
+  later one.", `END_DATE_PASSED`). To end access now, remove it.
+- An Author's access never ends: an owner is an owner until someone changes or
+  removes them. Giving `OWNER` with an end date, or giving a person or a team
+  who is an Author an end date, is refused (`AUTHOR_END_DATE`), and so is
+  approving a request for `OWNER` with one. Making a person or a team with an
+  end date an Author removes the end date with the same change. An Author's
+  grant that carries an end date can have it removed, and any other change to it
+  keeps the end date, so access never becomes lasting without someone choosing
+  it.
+- Access that has ended is in effect again once an edit moves its end date or
+  removes it, at the level it had unless the edit gives one. A level alone is
+  refused for a person or a team whose access has ended, whether or not the row
+  is removed yet, since there is no access to change. For an app or engine a
+  level alone gives the access anew, with no end date.
+- Approving an access request follows the same rule for someone who has access
+  already, and gives anyone else access that never ends unless the approval has
+  an end date. A grant that has ended and is not removed yet does not keep its
+  date: `PermissionBatchUtils.approvalChanges` gives that person access with no
+  end.
+- An endpoint reads the optional `endDate` of its form in Monolith. One that
+  edits people's or a team's access or a team member's end date, sets an app's
+  or engine's access, or approves access requests, uses
+  `ResourceUtility.readEndDateOrRemoval`, which tells a blank one, which removes
+  the end date, from one that was not sent. Every other endpoint uses
+  `ResourceUtility.readEndDate`, which reads both as none. Both
+  keep the `+` of an offset such as `+05:00`.
+- Giving a person access to a project, an engine or an insight over a row of
+  theirs that has ended, or has no level, replaces that row with one that has
+  the new level and end date, so there is never a second one. When
+  `ExpiredAccessRemoval` removes the row between the save's check and its write,
+  the add, the approval of a request, or the edit that puts the access in effect
+  again writes a new row in the same transaction, with the usage limit it keeps,
+  which is removed with the row.
+- A team's access, a place in a team, and an app's or engine's access that have
+  ended count as none in the same way: a team is offered to what its access to
+  has ended, and adding it, or a member whose membership has ended, replaces the
+  row. `StoredAccess` reads one row's level and whether it is in effect.
 - A person's grant is kept for one login: its user id and its login type
   (`USERID` and `TYPE`). On `TEAM` and `TEAM_MANAGERS` a person needs a login
   type, which must match an account. On `PROJECT`, `ENGINE` and `INSIGHT` a
@@ -138,8 +220,13 @@ What validating a batch finds (built while saving; saving works from these)
   until that person's first sign in, which gives the account and its rows the
   type of that login.
 - A team subject always needs its type.
-- `TEAM` and `TEAM_MANAGERS` take only `ADD` and `REMOVE`; they have no level
-  to change.
+- `TEAM` takes `ADD`, `CHANGE` and `REMOVE`. Members have no level, so a
+  `CHANGE` sets when their membership ends: `to.endDate`, or a blank one, or null
+  in JSON, for never. The member keeps the date they were added.
+  `SecurityGroupManagerUtils.editGroupMemberEndDate` saves one, and refuses a
+  change that gives no end date at all.
+- `TEAM_MANAGERS` takes only `ADD` and `REMOVE`; managers have no level and no
+  end date to change.
 - A model's `PUBLIC` use and `MODEL` total take only `CHANGE`, on an `ENGINE`
   target that is a model, with `to: {"usageLimit": ...}` and no level or end
   date. Making a model public is still `setEngineGlobal`.
@@ -188,9 +275,9 @@ Where those permissions come from, as
   a project's dependencies with a person reads it, so a level a team already
   gives them is not given again.
 - `SecurityEngineUtils.getUserEnginePermission` and
-  `SecurityProjectUtils.getUserProjectPermission` read the person's own stored
-  row alone, by id and login type, for the code that decides between adding a
-  row and changing one.
+  `SecurityProjectUtils.getUserProjectPermission` read the person's own grant
+  alone, by id and login type, when it has not ended, for the code that decides
+  between giving access and changing it.
 - A user who is not an owner cannot give themselves access or change their
   own, such as to move or drop its end date; they can only leave.
 - On a model, only owners set usage limits: anyone's, their own included, team
@@ -246,6 +333,10 @@ that reads it.
   anyone with a grant. The single methods that take no limit keep the one the
   grantee has (`keepingModelLimits()`). Removing the grant, or deleting the
   grantee, removes the limit.
+- `setEngineGranteePermission` and `setProjectGranteePermission` give a grantee
+  its permission or edit the one it has. Giving one needs a level. An edit takes
+  a level, an end date or both, like an edit of a person's, and keeps the one it
+  does not give.
 - Only the owners of the engine or project, directly or through a team, and
   admin mode make the change (`PermissionAllowedChanges.canChangeEngines`).
   Where only admins give access to the engine or project, only admin mode adds
@@ -276,6 +367,11 @@ that reads it.
   `canChangeEngines`. Only the editors and owners of the engine or project, and
   admin mode, see them (`PermissionBatchUtils.canViewEngines`); anyone else
   gets an empty list.
+- `getPermissions` on a team's members gives each one's `access` with only the
+  `endDate` of their membership, or null in it for never, which a `CHANGE` can
+  send back as it is. A team's managers have no end date, so their `access` is
+  null. `getPermissionsToCopy` gives a member's `source` and `target` the same
+  way, so a copy into another team can keep the date.
 - `getPermissions` on a project or an engine returns `accessToEngines`, the
   other side of `engines`: the engines and projects that give the app, agent or
   engine a permission, each with its `target` (`resourceType` `ENGINE` or
@@ -529,9 +625,10 @@ where Dana edits the project, Alice has Read-Only access and Bob has none.
 3. **`save` validates the batch.** `validateBatch` makes a
    `PermissionBatchValidation`, reads Dana's `PermissionAllowedChanges` on the
    project (`readPermissionAllowedChanges`), reads each change
-   (`readChangeFields`), reads the rows Alice and Bob have now
-   (`readHighestLevelIdByLogin`: each login's highest level among its rows), and
-   validates each `PermissionChangeValidation` (`validatePersonChange`).
+   (`readChangeFields`), reads the access Alice and Bob have now
+   (`readStoredAccessByLogin`: each login's highest level among its rows, and
+   whether one of them gives access now), and validates each `PermissionChangeValidation`
+   (`validatePersonChange`).
    Removing Alice is fine. Removing Bob is blocked with `NO_ACCESS`, since he
    has no access to remove.
 4. **`save` stops before writing anything.** It collects every
@@ -547,11 +644,24 @@ who needs one, validates again, writes every change in one transaction, and
 once it has committed records the audit trail (`PermissionBatchAudit`) and
 sends the notifications, and the error rules are never used. Each notification
 is written on its own, so one that fails is logged and does not undo the save,
-and a save that fails sends none. The audit trail gets one event per change of
-access, or a summary the caller records when the options say
-`withSummaryAudit()`, and one `USAGE_LIMIT_UPDATE` event per usage limit a
-change sets, changes or removes, summary or not. A database failure rolls the
-transaction back, and `saveChanges` reports it as a `WRITE_FAILED` problem.
+and a save that fails sends none.
+
+A notification says what the person can do now and when it ends. An add, a
+change of level (`PERMISSION_CHANGE`), a change of the end date alone
+(`END_DATE_CHANGE`) and an approved request carry the end date in effect after
+the save as `user_enddate`: a UTC ISO date and time, an empty string when the
+change removed the end date, or null when the access never ended and still does
+not. A change that leaves the level and the end date as they were, such as one
+of a usage limit, notifies nobody. The email about an approved request has the
+same date on its "Access Ends" line.
+
+The audit trail gets one event per change of access, or a summary the caller
+records when the options say `withSummaryAudit()`. The event of a change of a
+grant or of a team membership says when it ends (`endDate`) or that it never
+does (`neverEnds`), and neither when the end date is kept. There is also one
+`USAGE_LIMIT_UPDATE` event per usage limit a change sets, changes or removes,
+summary or not. A database failure rolls the transaction back, and `saveChanges`
+reports it as a `WRITE_FAILED` problem.
 
 Bulk Access Management takes the same path from step 3, through
 `SecurityAccessPermissionBatchUtils.saveBatches`, which calls `save` with
@@ -565,8 +675,19 @@ Batches sent as JSON use these classes' field names:
 [{"target": {"resourceType": "PROJECT", "id": "abc"},
   "changes": [{"action": "ADD",
                "subject": {"category": "USER", "id": "jdoe", "type": "NATIVE"},
-               "to": {"level": "EDIT", "endDate": null}}]}]
+               "to": {"level": "EDIT", "endDate": null}},
+              {"action": "CHANGE",
+               "subject": {"category": "USER", "id": "asmith", "type": "NATIVE"},
+               "to": {"level": "READ_ONLY"}}]}]
 ```
+
+In a `CHANGE`, `to` holds only what changes. `readBatches` goes by whether a
+field is there: a field that is left out stays as the subject has it, and
+`"endDate": null` and `"usageLimit": null` remove the end date and the limit.
+The second change above sets only the level, whatever end date asmith has by
+then. A change with none of the three is refused, and so are a change of a
+team member with no `endDate` and one of a model's public use or total with no
+`usageLimit`, which are the one thing each can change.
 
 ## Options
 
@@ -577,7 +698,7 @@ It starts from one of three factories, then turns on what a caller needs:
 
 | Factory | Used by | What it does |
 |---|---|---|
-| `bulkAccessManagement(adminMode)` | Bulk Access Management | Notifies every add and change, takes only a level's name as a level, checks the admin-only add settings, and in admin mode checks that the target exists |
+| `bulkAccessManagement(adminMode)` | Bulk Access Management | Notifies every add and change, takes only a level's name as a level, keeps the level, the end date and the usage limit a change does not give, checks the admin-only add settings, and in admin mode checks that the target exists |
 | `userMode()` | The single and bulk permission methods | Notifies nobody, reads levels as those methods read them, and leaves the admin-only add settings to the endpoints |
 | `adminMode()` | The methods of `SecurityAdminUtils` and `AdminSecurityGroupUtils` | `userMode()` in admin mode |
 
@@ -586,14 +707,16 @@ The builders each keep one method's behavior:
 | Builder | What it turns on |
 |---|---|
 | `notifying(adds, changes)` | Notifications for adds, changes, or both |
-| `keepingModelLimits()` | A change on an engine whose grant does not give its usage limit keeps the limit of the person's or the team's grant |
+| `keepingModelLimits()` | A change on an engine whose grant does not give its usage limit keeps the limit of the person's, team's, app's or engine's grant |
+| `keepingLevels()` | A change whose grant has a null or blank level keeps the level the person, team, app or engine has; one that gives no level, end date or usage limit is refused |
+| `keepingEndDates()` | A change whose grant has a null end date keeps the end date the person, team, app or engine has, and a blank one removes it |
 | `allowingSelfRemoval()` | Anyone can take away their own access to a project or an engine |
 | `removingInsightPermissions()` | Taking someone off a project takes their insight permissions too |
 | `withoutTeamExistsCheck()` | A team need not be registered to be given access |
 | `keepingTeamType()` | A team's type is stored as given |
-| `rejectingSameLevel()` | Giving a team the level it has is refused |
+| `rejectingSameLevel()` | Giving a team the level it has is refused, unless the change gives an end date or a blank one that removes the team's |
 | `grantedBy(id, type)` | Who the rows say gave the access, when it is not the user |
-| `approving(target, requests)` | The target's own access requests are marked approved in the same transaction, and people who have access already keep their usage limit |
+| `approving(target, requests)` | The target's own access requests are marked approved in the same transaction, and people who have access already keep their usage limit, and their end date unless the approval gives one |
 
 `PermissionBatchUtils` reads them through the accessors, such as `isAdminMode()`
 and `notifiesAdds()`.
@@ -616,7 +739,10 @@ the batch's own transaction through `SecurityModelUsageLimitUtils.setLimit`.
   subject type, or else the one login type `SMSS_USER` has for the user id.
   Read a grant's limit with `SecurityModelUsageLimitUtils.findDirectLimit`,
   which matches the login type asked.
-- Removing a login's grant removes the limit kept with its login type. A change that leaves the limit as it is writes nothing.
+- Removing a login's grant removes the limit kept with its login type. A change
+  that leaves the limit as it is writes nothing, unless `ExpiredAccessRemoval`
+  removed the grant and its limit during the save: the limit is then written
+  again with the grant.
 - A key has one `MODELUSAGELIMIT` row: `setLimit` deletes every row the
   key has, its rules first, and writes one new row. Should two writes at the
   same time leave two, reads use the one changed last.
@@ -789,8 +915,9 @@ new PermissionErrorRules(endDate)
 The rules are checked in the order they are added, and the first one that any
 problem matches is used. Problems no rule matches get the messages every
 method shares: only admins can give access, someone does not exist, someone is
-listed twice, or an end date cannot be read (naming the end date given to the
-constructor). Anything else gets the batch's own `PermissionBatchException`.
+listed twice, an end date cannot be read (naming the end date given to the
+constructor), has passed, or is given to an Author. Anything else gets the
+batch's own `PermissionBatchException`.
 
 ## Invariants
 
@@ -846,6 +973,12 @@ Tests live in `test/prerna/auth/utils`:
   reads and admin mode, through `SecurityAccessPermissionBatchUtils`.
 - `PermissionBatchUtilsSaveChangesUnitTests`: the options and rules the single
   and bulk permission methods share.
+- `AccessEditAndEndDateUnitTests`: every method that gives, edits or removes the
+  access of a person, a team, an app or an engine, against the same table of
+  levels and end dates: what is kept, access that has ended, and what happens
+  when another save or `ExpiredAccessRemoval` runs during it. A new method that
+  edits access belongs in its list.
+- `StoredAccessUnitTests`: when a stored row counts as access.
 - `PermissionBatchUtilsUsageLimitUnitTests`: usage limits on a model's grants,
   its public use and its total: how they are read, who may set them, what is
   refused, the engine user methods and project propagation, and the reads.
