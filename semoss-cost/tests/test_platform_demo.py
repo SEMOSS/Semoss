@@ -170,8 +170,31 @@ def test_prime_loads_every_source_and_the_demo_page_serves(tmp_path: Path) -> No
     app = create_demo_platform_app(tmp_path / "demo.db", now=lambda: datetime.now(UTC), port=PORT)
     counts = prime(app, PORT, 3)
     assert counts["model"] > 0 and counts["database"] > 0 and counts["cloud lines"] > 0
+    today = datetime.now(UTC).date()
+    window = {"start": (today - timedelta(days=3)).isoformat(), "end": today.isoformat()}
     with TestClient(app, base_url=ORIGIN) as client:
         assert client.get("/").status_code == 200
+        admin = signed_in(client)
+        saved = client.get("/platform/controls").json()
+        assert saved["version"] == 1
+        assert [(r["resource_id"], r["unit"]) for r in saved["definition"]["rates"]] == [
+            ("demo-warehouse", "query_second")
+        ]
+        usage = client.post(
+            "/platform/usage?scope=shared", json={"window": window}, headers=admin
+        ).json()
+        # every generated database query is priced by the saved rate: none is left unavailable
+        assert usage["totals"]["unpriced_events"] == 0
+        assert Decimal(usage["totals"]["estimated_usd"]) > 0
+
+
+def test_priming_a_database_that_already_has_rates_keeps_them(tmp_path: Path) -> None:
+    app = create_demo_platform_app(tmp_path / "demo.db", now=lambda: datetime.now(UTC), port=PORT)
+    prime(app, PORT, 2)
+    prime(app, PORT, 2)  # a second run must not fail on a stale version or save the rates again
+    with TestClient(app, base_url=ORIGIN) as client:
+        signed_in(client)
+        assert client.get("/platform/controls").json()["version"] == 1
 
 
 def test_the_launcher_listens_on_loopback_only_and_checks_its_arguments(
