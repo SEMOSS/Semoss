@@ -212,12 +212,15 @@ public record ProjectSpace(String projectId, String branch) {
 				ProjectPortalsHelper::differsOnlyByPublish);
 	}
 
+	/** Removes the branch folder with everything in it that was not committed. */
+	public void deleteWorkspace() throws IOException {
+		FileUtils.deleteDirectory(workspace().getParentFile());
+	}
+
 	/** Removes the branch folder, when its branch moved into the main folder. */
 	public void removeWorkspace() {
-		IProject project = Utility.getProject(this.projectId);
-		File root = branchFolder(AssetUtility.getProjectAppRootFolder(project.getProjectName(), this.projectId));
 		try {
-			FileUtils.deleteDirectory(root);
+			deleteWorkspace();
 		} catch (IOException e) {
 			classLogger.warn("Could not remove the folder of branch '{}'", this.branch, e);
 		}
