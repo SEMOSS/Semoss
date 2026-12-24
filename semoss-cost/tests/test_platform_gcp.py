@@ -177,7 +177,11 @@ def test_a_failed_price_fetch_is_a_note_and_a_stored_catalog_still_prices(tmp_pa
         admin = login(client, "alice")
         result = client.post("/platform/cloud/gcp/sync", json={"window": WINDOW}, headers=admin)
         assert result.status_code == 200 and result.json()["priced_lines"] == 0
-        assert "Cloud Billing Catalog for compute failed: LookupError" in result.json()["notes"]
+        assert any(
+            note.startswith("Cloud Billing Catalog for compute failed: ")
+            and "is not in the Cloud Billing catalog" in note
+            for note in result.json()["notes"]
+        )
 
 
 def test_a_stopped_sync_keeps_its_own_note_first() -> None:

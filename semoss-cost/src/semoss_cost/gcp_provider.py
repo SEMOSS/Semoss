@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 
 from semoss_cost.cloud import CloudCollection, CloudId, CloudSyncRefused
+from semoss_cost.failures import plain_failure
 from semoss_cost.gcp_api import ApiClient, GcpApiError, default_client
 from semoss_cost.gcp_prices import (
     GROUPS,
@@ -138,8 +139,10 @@ class GcpProvider:
                     fresh = fetch_prices_api(client, group, now=now)
                 except GcpApiError as exc:
                     notes.append(f"Cloud Billing Catalog for {group} failed: {exc.code}")
+                except LookupError as exc:  # our own wording: which service was not found
+                    notes.append(f"Cloud Billing Catalog for {group} failed: {exc}")
                 except Exception as exc:
-                    notes.append(f"Cloud Billing Catalog for {group} failed: {type(exc).__name__}")
+                    notes.append(f"Cloud Billing Catalog for {group} failed: {plain_failure(exc)}")
                 else:
                     catalog = fresh if catalog is None else catalog.merged(fresh)
             if catalog is not None and catalog is not stored:

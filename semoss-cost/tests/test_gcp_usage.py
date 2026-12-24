@@ -540,7 +540,7 @@ def test_one_service_failing_never_hides_the_others_and_names_only_google_status
     assert [line.service for line in result.lines] == ["disk"]
     assert result.notes == [
         f"Compute Engine instances in {PROJECT} was not estimated: PERMISSION_DENIED",
-        f"Cloud Storage in {PROJECT} was not estimated: RuntimeError",
+        f"Cloud Storage in {PROJECT} was not estimated: the call failed",
     ]
     assert "secret detail" not in str(result.notes)
     nothing = collect(FakeGoogle())
