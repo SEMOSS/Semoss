@@ -28,12 +28,17 @@
 package prerna.util;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.time.temporal.Temporal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+
+import prerna.date.SemossDate;
 
 /**
  * Reading loosely typed values: text that may be missing or blank, text that
@@ -50,6 +55,26 @@ public final class ValueUtils {
 
 	private ValueUtils() {
 
+	}
+
+	/**
+	 * Check whether a value can never change once it is made, so it can be shared
+	 * where a copy would otherwise be needed: text, a number, a boolean, a
+	 * character, an enum, a UUID, a {@link SemossDate}, or a {@code java.time} date
+	 * or time. Any other type counts as one that can change, such as a collection,
+	 * an array or a {@link java.util.Date}.
+	 *
+	 * @param value the value
+	 * @return whether it can never change; false for null
+	 */
+	public static boolean isImmutable(Object value) {
+		// The number types are named one by one, since a Number such as an
+		// AtomicInteger can change
+		return value instanceof String || value instanceof Boolean || value instanceof Character
+				|| value instanceof Integer || value instanceof Long || value instanceof Double
+				|| value instanceof Float || value instanceof Short || value instanceof Byte
+				|| value instanceof BigDecimal || value instanceof BigInteger || value instanceof Enum<?>
+				|| value instanceof UUID || value instanceof SemossDate || value instanceof Temporal;
 	}
 
 	/**

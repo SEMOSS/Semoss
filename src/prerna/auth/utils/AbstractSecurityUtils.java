@@ -36,7 +36,9 @@ import java.security.spec.InvalidKeySpecException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1256,7 +1258,8 @@ public abstract class AbstractSecurityUtils {
 
 	/**
 	 * Keep the rows of a person permission table that grant any of the user's
-	 * logins: a row whose id and login type match one of them.
+	 * logins now: a row whose id and login type match one of them and that has not
+	 * ended.
 	 *
 	 * @param user            the user; their logins come from the session
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
@@ -1274,8 +1277,8 @@ public abstract class AbstractSecurityUtils {
 	}
 
 	/**
-	 * Keep the rows of a person permission table that grant any of the given
-	 * logins, each as {@link #getLoginGrantsFilter} keeps them.
+	 * Keep the rows of a person permission table that grant any of the given logins
+	 * now, each as {@link #getLoginGrantsFilter} keeps them.
 	 *
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
 	 *                        USERINSIGHTPERMISSION
@@ -1286,14 +1289,15 @@ public abstract class AbstractSecurityUtils {
 	static IQueryFilter getLoginsGrantsFilter(String permissionTable, Collection<Pair<String, String>> logins) {
 		OrQueryFilter anyLogin = new OrQueryFilter();
 		for (Pair<String, String> login : logins) {
-			anyLogin.addFilter(getLoginGrantsFilter(permissionTable, login.getValue0(), login.getValue1()));
+			anyLogin.addFilter(getLoginRowsFilter(permissionTable, login.getValue0(), login.getValue1()));
 		}
 		if (anyLogin.isEmpty()) {
 			// No logins must never become an unrestricted query.
 			return new SimpleQueryFilter(new NounMetadata(1, PixelDataType.CONST_INT), "==",
 					new NounMetadata(0, PixelDataType.CONST_INT));
 		}
-		return anyLogin;
+		// The end date is checked once, for the rows of every login
+		return leaveOutEndedGrants(permissionTable, anyLogin);
 	}
 
 	/**
@@ -1329,9 +1333,12 @@ public abstract class AbstractSecurityUtils {
 	}
 
 	/**
-	 * Keep the rows of a person permission table that grant one login: the rows
-	 * with its id and its login type. With no login type given, every row of the id
-	 * is kept.
+	 * Keep the rows of a person permission table that grant one login now: the rows
+	 * with its id and its login type that have not ended. With no login type given,
+	 * the rows of the id under any type are kept. A row whose end date has passed
+	 * is left out from that moment, whether or not {@link ExpiredAccessRemoval} has
+	 * removed it yet. A row with no level is kept, so a query that needs a level
+	 * checks {@code PERMISSION} itself.
 	 *
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
 	 *                        USERINSIGHTPERMISSION
@@ -1341,6 +1348,36 @@ public abstract class AbstractSecurityUtils {
 	 * @return the filter
 	 */
 	static IQueryFilter getLoginGrantsFilter(String permissionTable, String userId, String userType) {
+		return leaveOutEndedGrants(permissionTable, getLoginRowsFilter(permissionTable, userId, userType));
+	}
+
+	/**
+	 * Narrows a filter on a permission table to the rows that have not ended, by
+	 * their {@code ENDDATE}.
+	 *
+	 * @param permissionTable the permission table the filter is on
+	 * @param rows            the filter to narrow
+	 * @return a filter for the rows it keeps that have not ended
+	 */
+	private static IQueryFilter leaveOutEndedGrants(String permissionTable, IQueryFilter rows) {
+		AndQueryFilter inEffect = new AndQueryFilter();
+		inEffect.addFilter(rows);
+		inEffect.addFilter(getUnexpiredFilter(permissionTable + "__ENDDATE"));
+		return inEffect;
+	}
+
+	/**
+	 * Keep every row of a person permission table that is one login's, ended or
+	 * not: the rows with its id and its login type.
+	 *
+	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
+	 *                        USERINSIGHTPERMISSION
+	 * @param userId          the login's id
+	 * @param userType        the login's type, such as {@code NATIVE}; null matches
+	 *                        the id under any type
+	 * @return the filter
+	 */
+	private static IQueryFilter getLoginRowsFilter(String permissionTable, String userId, String userType) {
 		SimpleQueryFilter id = SimpleQueryFilter.makeColToValFilter(permissionTable + "__USERID", "==", userId);
 		if (userType == null) {
 			return id;
@@ -1354,9 +1391,9 @@ public abstract class AbstractSecurityUtils {
 	/**
 	 * Keep the SMSS_USER logins that hold none of the grants a query over a person
 	 * permission table selects, such as the rows of one engine that give a level. A
-	 * row grants a login when it has the login's id and its login type. The login
-	 * types the grants hold are read first, so the filter has one subquery for each
-	 * of them.
+	 * row grants a login when it has the login's id and its login type and has not
+	 * ended, so a person whose access has ended is kept. The login types the grants
+	 * hold are read first, so the filter has one subquery for each of them.
 	 *
 	 * @param securityDb      the security database
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
@@ -1367,16 +1404,23 @@ public abstract class AbstractSecurityUtils {
 	 */
 	static IQueryFilter getLoginsWithoutGrantFilter(IRDBMSEngine securityDb, String permissionTable,
 			Supplier<SelectQueryStruct> grants) {
+		// A row that has ended gives no access, though it stays in the table until
+		// ExpiredAccessRemoval removes it
+		Supplier<SelectQueryStruct> grantsInEffect = () -> {
+			SelectQueryStruct qs = grants.get();
+			qs.addExplicitFilter(getUnexpiredFilter(permissionTable + "__ENDDATE"));
+			return qs;
+		};
 		AndQueryFilter noGrant = new AndQueryFilter();
 		// A row grants only the login of its type; a row still waiting for its type,
 		// as the first admin's do until their first sign in, grants none
-		SelectQueryStruct typesQs = grants.get();
+		SelectQueryStruct typesQs = grantsInEffect.get();
 		typesQs.setDistinct(true);
 		typesQs.addSelector(new QueryColumnSelector(permissionTable + "__TYPE"));
 		typesQs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "!=", null, PixelDataType.NULL_VALUE));
 		for (String type : QueryExecutionUtility.flushToListString(securityDb, typesQs)) {
-			SelectQueryStruct typed = grants.get();
+			SelectQueryStruct typed = grantsInEffect.get();
 			typed.addSelector(new QueryColumnSelector(permissionTable + "__USERID"));
 			typed.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "==", type));
 			OrQueryFilter otherTypeOrNoGrant = new OrQueryFilter();
@@ -1555,6 +1599,31 @@ public abstract class AbstractSecurityUtils {
 		active.addFilter(SimpleQueryFilter.makeColToValFilter(endDateColumn, ">",
 				new SemossDate(Utility.getCurrentZonedDateTimeUTC()), PixelDataType.CONST_TIMESTAMP));
 		return active;
+	}
+
+	/**
+	 * Whether a permission or membership read from its table has ended, by the rule
+	 * {@link #getUnexpiredFilter} keeps rows with: its end date is the current time
+	 * in UTC or earlier. One with no end date never ends.
+	 *
+	 * @param endDate an end date as stored, in UTC, or null
+	 * @return whether it has ended
+	 */
+	static boolean hasEnded(Object endDate) {
+		OffsetDateTime end = toEndDateInUtc(endDate);
+		return end != null && !end.isAfter(OffsetDateTime.now(ZoneOffset.UTC));
+	}
+
+	/**
+	 * Reads an end date as the moment it stands for, so two of them can be compared
+	 * whatever class each was read as.
+	 *
+	 * @param endDate an end date as stored, in UTC, or null
+	 * @return the moment, or null for access that never ends
+	 */
+	static OffsetDateTime toEndDateInUtc(Object endDate) {
+		String iso = PermissionBatchUtils.toIsoUtc(endDate);
+		return iso == null ? null : OffsetDateTime.parse(iso);
 	}
 
 	/**

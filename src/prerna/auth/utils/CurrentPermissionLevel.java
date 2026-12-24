@@ -129,7 +129,7 @@ final class CurrentPermissionLevel {
 	 */
 	static boolean canEdit(User user, PermissionTargetResource target) {
 		Integer level = levelIdOfOrNullOnError(user, target);
-		return level != null && AccessPermissionEnum.isEditor(level);
+		return level != null && AccessPermissionEnum.canEdit(level);
 	}
 
 	/**
@@ -417,7 +417,7 @@ final class CurrentPermissionLevel {
 	 */
 	static UserAccess toUserAccess(LevelAndTeam levelAndTeam, BooleanSupplier isPublic) {
 		if (levelAndTeam != null) {
-			AccessPermissionEnum level = AccessPermissionEnum.findById(levelAndTeam.levelId());
+			AccessPermissionEnum level = AccessPermissionEnum.getLevelByIdOrNull(levelAndTeam.levelId());
 			if (level != null) {
 				return levelAndTeam.teamId() == null ? UserAccess.direct(level)
 						: UserAccess.team(level, levelAndTeam.teamId(), levelAndTeam.teamType());
@@ -493,7 +493,10 @@ final class CurrentPermissionLevel {
 
 	/**
 	 * Keeps a query on a user or group permission table to the grants in effect
-	 * now: rows with a level whose grant has not ended.
+	 * now: rows with a level whose grant has not ended. The filters that pick a
+	 * person's rows, such as {@link AbstractSecurityUtils#getUserGrantsFilter},
+	 * leave out ended grants too. The ones that pick their teams' rows here,
+	 * {@link #currentTeamsFilter} and {@link #customTeamsFilter}, do not.
 	 *
 	 * @param qs    the query
 	 * @param table the permission table it reads

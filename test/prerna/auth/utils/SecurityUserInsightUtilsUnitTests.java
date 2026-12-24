@@ -113,6 +113,24 @@ public class SecurityUserInsightUtilsUnitTests extends AbstractSecurityUtilsUnit
 		assertEquals("EDIT", permission);
 	}
 
+	@Test
+	void aGrantGivesNothingFromItsEndDateOnWhileItsRowIsStillThere() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
+		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
+		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1",
+				List.of(Map.of("userid", user2Id, "permission", "EDIT")), null);
+		assertTrue(SecurityUserInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
+
+		UnitTestSecurityAuthUtils.endGrantYesterday("USERINSIGHTPERMISSION", "INSIGHTID", "iid1", user2Id);
+
+		assertFalse(SecurityUserInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
+		assertFalse(SecurityUserInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
+		assertNull(SecurityUserInsightUtils.getActualUserInsightPermission(user2, "pid1", "iid1"));
+	}
+
 	///
 	/// userCanViewInsight
 	///

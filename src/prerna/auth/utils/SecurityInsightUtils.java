@@ -563,7 +563,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Get one login's own grant level on an insight: the grant with its id and its
-	 * login type.
+	 * login type that has not ended.
 	 *
 	 * @param userId    the login's id
 	 * @param userType  the login's type, such as {@code NATIVE}; null matches the
@@ -597,7 +597,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Reads the level each login holds on an insight, from the grant with its id
-	 * and its login type.
+	 * and its login type that has not ended.
 	 *
 	 * @param logins    the logins, each its id and its login type; a null type
 	 *                  matches the id under any type
@@ -1439,7 +1439,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		if (SecurityProjectUtils.getUserProjectPermission(newUserId, newUserType, projectId) == null) {
 			batches.add(new PermissionBatch(PermissionTargetResource.project(projectId),
 					List.of(PermissionChange.add(PermissionSubject.ofUser(newUserId, newUserType),
-							new PermissionGrant(AccessPermissionEnum.READ_ONLY.getPermission(), endDate)))));
+							new PermissionGrant(AccessPermissionEnum.READ_ONLY.getLevelName(), endDate)))));
 		}
 		batches.add(new PermissionBatch(PermissionTargetResource.insight(projectId, insightId), List.of(PermissionChange
 				.add(PermissionSubject.ofUser(newUserId, newUserType), new PermissionGrant(permission, endDate)))));
@@ -1474,8 +1474,9 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a person's access to an insight, as a permission batch. The insight's
-	 * editors can; only its owners change an Author's access or give Author access.
+	 * Changes a person's level, end date or both on an insight, as a permission
+	 * batch. The insight's editors can; only its owners change an Author's access
+	 * or give Author access.
 	 *
 	 * @param user             the user changing the access
 	 * @param existingUserId   the person
@@ -1483,8 +1484,10 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 *                         takes the type of the id's sole login
 	 * @param projectId        the project the insight belongs to
 	 * @param insightId        the insight
-	 * @param newPermission    the level, by name; anything else is Read-Only
-	 * @param endDate          when the access ends, or null for never
+	 * @param newPermission    the level, by name, or null or blank to keep the one
+	 *                         the person has; anything else is Read-Only
+	 * @param endDate          when the access ends, blank for never, or null to
+	 *                         keep the end date the person has
 	 * @throws IllegalAccessException when the user cannot change the access
 	 */
 	public static void editInsightUserPermission(User user, String existingUserId, String existingUserType,
@@ -1492,7 +1495,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.insight(projectId, insightId),
 				List.of(PermissionChange.change(PermissionSubject.ofUser(existingUserId, existingUserType),
 						new PermissionGrant(newPermission, endDate))),
-				PermissionBatchOptions.userMode(),
+				PermissionBatchOptions.userMode().keepingLevels().keepingEndDates(),
 				new PermissionErrorRules(endDate)
 						.illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, INSUFFICIENT_PRIVILEGES)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS, NO_ACCESS)
@@ -1504,21 +1507,23 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Changes many people's access to an insight together, as a permission batch.
-	 * Each request has {@code userid} and {@code permission}; every row gets the
-	 * same end date. Only the insight's owners give Author access.
+	 * Each request has {@code userid} and {@code permission}, and one without a
+	 * permission keeps the person's level; every row gets the same end date. Only
+	 * the insight's owners give Author access.
 	 *
 	 * @param user      the user changing the access
 	 * @param projectId the project the insight belongs to
 	 * @param insightId the insight
 	 * @param requests  the changes
-	 * @param endDate   when the access ends, or null for never
+	 * @param endDate   when the access ends, blank for never, or null to keep the
+	 *                  end date each person has
 	 * @throws IllegalAccessException when the user cannot change people's access
 	 */
 	public static void editInsightUserPermissions(User user, String projectId, String insightId,
 			List<Map<String, String>> requests, String endDate) throws IllegalAccessException {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.insight(projectId, insightId),
 				PermissionBatchUtils.peopleChanges(PermissionChange.Action.CHANGE, requests, endDate),
-				PermissionBatchOptions.userMode(),
+				PermissionBatchOptions.userMode().keepingLevels().keepingEndDates(),
 				new PermissionErrorRules(endDate)
 						.illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION,
 								"Insufficient privileges to modify insight permissions.")
@@ -2672,8 +2677,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME", "username"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
-		// Leaves out each login with a level on the insight; a row with no level is no
-		// access, so its login stays in the list
+		// Leaves out each login with a level on the insight; a row with no level or
+		// that has ended is no access, so its login stays in the list
 		qs.addExplicitFilter(getLoginsWithoutGrantFilter(securityDb, "USERINSIGHTPERMISSION", () -> {
 			SelectQueryStruct grants = new SelectQueryStruct();
 			grants.addExplicitFilter(
@@ -2862,7 +2867,9 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * @param insightId the insight
 	 * @param requests  the requests, each with {@code requestid}, {@code userid}
 	 *                  and {@code permission}
-	 * @param endDate   when the access ends, or null
+	 * @param endDate   when the access ends, blank for never, or null to keep the
+	 *                  end date of the people who have access and give the others
+	 *                  access that never ends
 	 *
 	 * @throws IllegalAccessException when the user cannot change people's access
 	 */

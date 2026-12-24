@@ -108,7 +108,7 @@ public class ListWorkspacesReactor extends AbstractReactor {
 					workspace.put("permission", workspaceMeta.get("permission"));
 					workspace.put("number_collaborators", (long) workspaceMeta.get("number_collaborators"));
 				} else { // will remove at some point - for legacy workspaces
-					workspace.put("permission", AccessPermissionEnum.OWNER.getPermission());
+					workspace.put("permission", AccessPermissionEnum.OWNER.getLevelName());
 					workspace.put("number_collaborators", 1);
 				}
 			}
@@ -135,7 +135,7 @@ public class ListWorkspacesReactor extends AbstractReactor {
 				long userCount = SecurityProjectUtils.getProjectUsersCount(user, projectId, null, null);
 				Map<String, Object> meta = new HashMap<>();
 				meta.put("number_collaborators", userCount);
-				meta.put("permission", AccessPermissionEnum.getPermissionValueById(permission));
+				meta.put("permission", AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission));
 				sharedWorkspaceMetadata.put(projectId, meta);
 			} catch (IllegalAccessException e) {
 				e.printStackTrace();

@@ -544,7 +544,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * @param limit      page size, or 0 or less for all
 	 * @param offset     rows to skip
 	 * @return the members, with the keys {@code userid}, {@code type},
-	 *         {@code dateadded}, {@code name}, {@code username} and {@code email}
+	 *         {@code dateadded}, {@code enddate} when their membership ends or null
+	 *         for never, {@code name}, {@code username} and {@code email}
 	 */
 	public List<Map<String, Object>> getGroupMembers(String groupId, String searchTerm, long limit, long offset) {
 		if (!groupExists(groupId, "CUSTOM")) {
@@ -555,6 +556,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__USERID"));
 		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__TYPE"));
 		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__DATEADDED"));
+		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__ENDDATE"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
@@ -633,13 +635,15 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
 		// Leave out each user whose id and type, joined into one value, match a
-		// member row, so another login with the same id is still listed
+		// member row that has not ended, so another login with the same id, and
+		// someone whose membership has ended, are still listed
 		{
 			SelectQueryStruct exisitngMembersQs = new SelectQueryStruct();
 			exisitngMembersQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction(
 					"CUSTOMGROUPASSIGNMENT__USERID", "CUSTOMGROUPASSIGNMENT__TYPE", "UUID"));
 			exisitngMembersQs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__GROUPID", "==", groupId));
+			exisitngMembersQs.addExplicitFilter(getUnexpiredFilter("CUSTOMGROUPASSIGNMENT__ENDDATE"));
 
 			// add the subqs to the main qs
 			qs.addExplicitFilter(SimpleQueryFilter.makeQuerySelectorToSubQuery(
@@ -677,7 +681,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.project(projectId),
 				List.of(PermissionChange.add(PermissionSubject.ofTeam(groupId, groupType),
-						new PermissionGrant(AccessPermissionEnum.getPermissionValueById(permission), endDate))),
+						new PermissionGrant(AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission), endDate))),
 				PermissionBatchOptions.adminMode().keepingTeamType(),
 				new PermissionErrorRules(endDate)
 						.illegalArgument(PermissionProblem.ErrorCode.SUBJECT_MISSING,
@@ -685,36 +689,40 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 						.illegalArgument(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS,
 								() -> "Group " + groupId + " already has access to project " + projectId
 										+ " with permission = "
-										+ AccessPermissionEnum.getPermissionValueById(
+										+ AccessPermissionEnum.getLevelNameByIdOrReadOnly(
 												groupProjectPermission(groupId, groupType, projectId)))
 						.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
 								"Error occurred adding the group permission"));
 	}
 
 	/**
-	 * Changes a team's access to a project in admin mode, as a permission batch.
-	 * The team must not have the level already.
+	 * Changes a team's level, end date or both on a project in admin mode, as a
+	 * permission batch, keeping what is not given. A change that gives no end date
+	 * must give a level other than the one the team has.
 	 *
 	 * @param user       the admin
 	 * @param groupId    the team
 	 * @param groupType  the team's type
 	 * @param projectId  the project
-	 * @param permission the level's id; anything but 1, 2 or 3 is Read-Only
-	 * @param endDate    when the access ends, or null
+	 * @param permission the level's id, or null to keep the one the team has;
+	 *                   anything but 1, 2 or 3 is Read-Only
+	 * @param endDate    when the access ends, an ISO date and time with a zone;
+	 *                   blank removes the end date the team has, and null keeps it
 	 */
 	public void editGroupProjectPermission(User user, String groupId, String groupType, String projectId,
-			int permission, String endDate) {
+			Integer permission, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.project(projectId),
 				List.of(PermissionChange.change(PermissionSubject.ofTeam(groupId, groupType),
-						new PermissionGrant(AccessPermissionEnum.getPermissionValueById(permission), endDate))),
-				PermissionBatchOptions.adminMode().keepingTeamType().rejectingSameLevel(),
+						new PermissionGrant(levelName(permission), endDate))),
+				PermissionBatchOptions.adminMode().keepingTeamType().rejectingSameLevel().keepingLevels()
+						.keepingEndDates(),
 				new PermissionErrorRules(endDate)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 								"Group " + groupId + " does not currently have access to project " + projectId
 										+ " to edit")
 						.illegalArgument(PermissionProblem.ErrorCode.SAME_LEVEL,
 								() -> "Group " + groupId + " already has permission level "
-										+ AccessPermissionEnum.getPermissionValueById(
+										+ AccessPermissionEnum.getLevelNameByIdOrReadOnly(
 												groupProjectPermission(groupId, groupType, projectId))
 										+ " to project " + projectId)
 						.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -945,6 +953,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(groupProjectPermission + "ID", "==", groupId));
 			subQs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter(groupProjectPermission + "TYPE", "==", groupType));
+			// a grant that has ended is no access, so its project can be added again
+			subQs.addExplicitFilter(getUnexpiredFilter(groupProjectPermission + "ENDDATE"));
 			// filter out from engine list
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery(projectPrefix + "PROJECTID", "!=", subQs));
 		}
@@ -990,48 +1000,51 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 */
 	public void addGroupEnginePermission(User user, String groupId, String groupType, String engineId, int permission,
 			String endDate, ModelUsageLimit usageLimit) {
-		PermissionBatchUtils
-				.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId),
-						List.of(PermissionChange.add(PermissionSubject.ofTeam(groupId, groupType),
-								new PermissionGrant(AccessPermissionEnum.getPermissionValueById(permission), endDate)
-										.withUsageLimit(usageLimit))),
-						PermissionBatchOptions.adminMode().keepingTeamType(),
-						new PermissionErrorRules(endDate)
-								.illegalArgument(PermissionProblem.ErrorCode.SUBJECT_MISSING,
-										"Group " + groupId + " with type " + groupType + " does not exist")
-								.illegalArgument(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS,
-										() -> "Group " + groupId + " already has access to engine " + engineId
-												+ " with permission = "
-												+ AccessPermissionEnum.getPermissionValueById(
-														groupEnginePermission(groupId, groupType, engineId)))
-								.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
-										"Error occurred adding the group permission"));
+		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId),
+				List.of(PermissionChange.add(PermissionSubject.ofTeam(groupId, groupType),
+						new PermissionGrant(AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission), endDate)
+								.withUsageLimit(usageLimit))),
+				PermissionBatchOptions.adminMode().keepingTeamType(),
+				new PermissionErrorRules(endDate)
+						.illegalArgument(PermissionProblem.ErrorCode.SUBJECT_MISSING,
+								"Group " + groupId + " with type " + groupType + " does not exist")
+						.illegalArgument(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS,
+								() -> "Group " + groupId + " already has access to engine " + engineId
+										+ " with permission = "
+										+ AccessPermissionEnum.getLevelNameByIdOrReadOnly(
+												groupEnginePermission(groupId, groupType, engineId)))
+						.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
+								"Error occurred adding the group permission"));
 	}
 
 	/**
-	 * Changes a team's access to an engine in admin mode, as a permission batch.
-	 * The team must not have the level already.
+	 * Changes a team's level, end date or both on an engine in admin mode, as a
+	 * permission batch, keeping what is not given. A change that gives no end date
+	 * must give a level other than the one the team has.
 	 *
 	 * @param user       the admin
 	 * @param groupId    the team
 	 * @param groupType  the team's type
 	 * @param engineId   the engine
-	 * @param permission the level's id; anything but 1, 2 or 3 is Read-Only
-	 * @param endDate    when the access ends, or null
+	 * @param permission the level's id, or null to keep the one the team has;
+	 *                   anything but 1, 2 or 3 is Read-Only
+	 * @param endDate    when the access ends, an ISO date and time with a zone;
+	 *                   blank removes the end date the team has, and null keeps it
 	 */
-	public void editGroupEnginePermission(User user, String groupId, String groupType, String engineId, int permission,
-			String endDate) {
+	public void editGroupEnginePermission(User user, String groupId, String groupType, String engineId,
+			Integer permission, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId),
 				List.of(PermissionChange.change(PermissionSubject.ofTeam(groupId, groupType),
-						new PermissionGrant(AccessPermissionEnum.getPermissionValueById(permission), endDate))),
-				PermissionBatchOptions.adminMode().keepingTeamType().rejectingSameLevel().keepingModelLimits(),
+						new PermissionGrant(levelName(permission), endDate))),
+				PermissionBatchOptions.adminMode().keepingTeamType().rejectingSameLevel().keepingLevels()
+						.keepingModelLimits().keepingEndDates(),
 				new PermissionErrorRules(endDate)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 								"Group " + groupId + " does not currently have access to engine " + engineId
 										+ " to edit")
 						.illegalArgument(PermissionProblem.ErrorCode.SAME_LEVEL,
 								() -> "Group " + groupId + " already has permission level "
-										+ AccessPermissionEnum.getPermissionValueById(
+										+ AccessPermissionEnum.getLevelNameByIdOrReadOnly(
 												groupEnginePermission(groupId, groupType, engineId))
 										+ " to engine " + engineId)
 						.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -1224,6 +1237,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(groupEnginePermission + "ID", "==", groupId));
 			subQs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter(groupEnginePermission + "TYPE", "==", groupType));
+			// a grant that has ended is no access, so its engine can be added again
+			subQs.addExplicitFilter(getUnexpiredFilter(groupEnginePermission + "ENDDATE"));
 			// filter out from engine list
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery(enginePrefix + "ENGINEID", "!=", subQs));
 		}
@@ -1270,6 +1285,17 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	/*
 	 * Useful methods as utility
 	 */
+
+	/**
+	 * The name of the level an edit of a team's access gives.
+	 *
+	 * @param permission the level's id, or null for an edit that keeps the level
+	 * @return the level's name, Read-Only for an id that is not a level, or null
+	 *         when no level is given
+	 */
+	private static String levelName(Integer permission) {
+		return permission == null ? null : AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission.intValue());
+	}
 
 	/**
 	 * Whether the login with this id and type is assigned to the custom team,

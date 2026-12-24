@@ -40,6 +40,7 @@ import prerna.date.SemossDate;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
+import prerna.util.ValueUtils;
 import prerna.util.gson.GsonUtility;
 
 public class NounMetadata implements Serializable {
@@ -132,16 +133,52 @@ public class NounMetadata implements Serializable {
 		return "NOUN META DATA ::: " + this.value + "";
 	}
 
+	/**
+	 * Copies the noun, so that changing the copy's value does not change this one.
+	 * A value that can never change, such as text, a number or a date, is shared
+	 * with the copy, and a collection of such values is copied into a new list. Any
+	 * other value, such as a selector or a map, is written to JSON and read back. A
+	 * noun of type {@link PixelDataType#NULL_VALUE} is returned as it is.
+	 *
+	 * @return the copy
+	 */
 	public NounMetadata copy() {
 		// I cannot copy a null noun
 		if (this.noun == PixelDataType.NULL_VALUE) {
 			return this;
 		}
 
+		if (canShareWithCopy(this.value)) {
+			return new NounMetadata(this.value, this.noun, this.opType);
+		}
+		// The values are shared but the list is new, since a filter adds and removes
+		// values in its own list
+		if (this.value instanceof Collection<?> values && values.stream().allMatch(NounMetadata::canShareWithCopy)) {
+			return new NounMetadata(new ArrayList<>(values), this.noun, this.opType);
+		}
+
 		Gson gson = GsonUtility.getDefaultGson();
 		String str = gson.toJson(this);
 		NounMetadata n = gson.fromJson(str, NounMetadata.class);
 		return n;
+	}
+
+	/**
+	 * Whether a copy can hold the same value object: a null, or a value that can
+	 * never change. A {@code Double} that is not finite and a date that is not
+	 * valid are left to the JSON copy, which reads both as null.
+	 *
+	 * @param value the noun's value, or one value of its collection
+	 * @return whether the copy can share it
+	 */
+	private static boolean canShareWithCopy(Object value) {
+		if (value instanceof Double number && !Double.isFinite(number)) {
+			return false;
+		}
+		if (value instanceof SemossDate date && date.getZonedDateTime() == null) {
+			return false;
+		}
+		return value == null || ValueUtils.isImmutable(value);
 	}
 
 	//////////////////////////////////////////////////////////////////////////////////////////////////////

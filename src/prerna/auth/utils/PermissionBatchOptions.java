@@ -54,7 +54,7 @@ final class PermissionBatchOptions {
 	 * Whether in admin mode, where every change the shape and the current access
 	 * allow is allowed
 	 */
-	private boolean adminMode;
+	private final boolean adminMode;
 	/** Whether the caller records one bulk audit summary after the shared save. */
 	private boolean summaryAudit;
 	/** Whether people given access to a project or engine are notified */
@@ -63,8 +63,8 @@ final class PermissionBatchOptions {
 	private boolean notifyChanges = true;
 	/**
 	 * Whether a level is read as
-	 * {@link prerna.auth.AccessPermissionEnum#getIdByPermission} reads it, so
-	 * anything but a level's name is Read-Only
+	 * {@link prerna.auth.AccessPermissionEnum#getLevelIdByNameOrReadOnly} reads it,
+	 * so anything but a level's name is Read-Only
 	 */
 	private boolean lenientLevels;
 	/**
@@ -72,6 +72,16 @@ final class PermissionBatchOptions {
 	 * the limit of the person's or the team's grant rather than clearing it
 	 */
 	private boolean keepModelLimits;
+	/**
+	 * Whether a change whose grant gives no end date keeps the one the person, the
+	 * team, the app or the engine has rather than clearing it
+	 */
+	private boolean keepEndDates;
+	/**
+	 * Whether a change whose grant gives no level keeps the level the person, the
+	 * team, the app or the engine has rather than being refused
+	 */
+	private boolean keepLevels;
 	/**
 	 * Whether people may take away their own access to a project or engine,
 	 * whatever their level
@@ -96,7 +106,10 @@ final class PermissionBatchOptions {
 	 * label
 	 */
 	private boolean keepTeamType;
-	/** Whether giving a team the level it already has is refused */
+	/**
+	 * Whether giving a team the level it already has is refused, when the change
+	 * leaves its end date alone too
+	 */
 	private boolean rejectSameLevel;
 	/**
 	 * Who the rows say gave the access, when it is not the user: an id and a login
@@ -111,8 +124,8 @@ final class PermissionBatchOptions {
 	 */
 	private List<? extends Map<String, ?>> approvedRequests;
 
-	private PermissionBatchOptions() {
-
+	private PermissionBatchOptions(boolean adminMode) {
+		this.adminMode = adminMode;
 	}
 
 	/**
@@ -120,12 +133,12 @@ final class PermissionBatchOptions {
 	 *
 	 * @param adminMode whether in admin mode
 	 * @return Bulk Access Management's options: every add and change notifies, only
-	 *         a level's name is a level, and in admin mode the target must exist
+	 *         a level's name is a level, a change keeps the level, the end date and
+	 *         the usage limit it does not give, and in admin mode the target must
+	 *         exist
 	 */
 	static PermissionBatchOptions bulkAccessManagement(boolean adminMode) {
-		PermissionBatchOptions options = new PermissionBatchOptions();
-		options.adminMode = adminMode;
-		return options;
+		return new PermissionBatchOptions(adminMode).keepingLevels().keepingEndDates().keepingModelLimits();
 	}
 
 	/**
@@ -153,7 +166,7 @@ final class PermissionBatchOptions {
 	}
 
 	private static PermissionBatchOptions permissionMethod(boolean adminMode) {
-		PermissionBatchOptions options = bulkAccessManagement(adminMode);
+		PermissionBatchOptions options = new PermissionBatchOptions(adminMode);
 		options.notifyAdds = false;
 		options.notifyChanges = false;
 		options.lenientLevels = true;
@@ -184,17 +197,63 @@ final class PermissionBatchOptions {
 	 * grant as it is. A grant that gives its limit, null included, sets it.
 	 *
 	 * <p>
-	 * The engine methods that edit a person's or a team's level and end date,
-	 * single and bulk, turn it on, so an edit that does not mention the limit keeps
-	 * it. That also lets an editor change a level there, since only owners may
-	 * change a limit. Only a {@code CHANGE} keeps one; an add gives the limit its
-	 * grant gives.
+	 * Bulk Access Management, and the engine methods that edit a person's or a
+	 * team's level and end date, single and bulk, turn it on, so an edit that does
+	 * not mention the limit keeps it. That also lets an editor change a level
+	 * there, since only owners may change a limit. Only a {@code CHANGE} keeps one;
+	 * an add gives the limit its grant gives.
 	 * </p>
 	 *
 	 * @return these options
 	 */
 	PermissionBatchOptions keepingModelLimits() {
 		this.keepModelLimits = true;
+		return this;
+	}
+
+	/**
+	 * A change of a person's, a team's, an app's or an engine's access whose grant
+	 * has a null end date keeps the end date it has. A grant with an end date sets
+	 * it, and one with a blank end date removes the one there is, so the access
+	 * never ends.
+	 *
+	 * <p>
+	 * Bulk Access Management, the methods that edit people's access, one person, a
+	 * list of them or everyone with access, the ones that edit a team's, the ones
+	 * that set an app's or an engine's, and the ones that approve access requests
+	 * turn it on, so a change of level alone does not make access that was given
+	 * for a while last for good. Only a {@code CHANGE} keeps an end date; an add
+	 * with none gives access that never ends, over a row that has ended too. A
+	 * change that makes a person or a team an Author keeps none, since an Author's
+	 * access never ends.
+	 * </p>
+	 *
+	 * @return these options
+	 */
+	PermissionBatchOptions keepingEndDates() {
+		this.keepEndDates = true;
+		return this;
+	}
+
+	/**
+	 * A change of a person's, a team's, an app's or an engine's access whose grant
+	 * has a null or blank level keeps the level it has, so an end date can be set,
+	 * moved or removed on its own. The level is left out of what is written, so one
+	 * that someone else saves meanwhile stays.
+	 *
+	 * <p>
+	 * Bulk Access Management, the methods that edit the access of one person, a
+	 * list of them or a team, and the ones that set an app's or an engine's, turn
+	 * it on with {@link #keepingEndDates()}: each takes a level, an end date or
+	 * both, and a change that gives nothing to change is refused as
+	 * {@code NOT_WELL_FORMED}. Only a {@code CHANGE} keeps a level; an add has to
+	 * give one.
+	 * </p>
+	 *
+	 * @return these options
+	 */
+	PermissionBatchOptions keepingLevels() {
+		this.keepLevels = true;
 		return this;
 	}
 
@@ -245,10 +304,13 @@ final class PermissionBatchOptions {
 	}
 
 	/**
-	 * Refuses, as {@code SAME_LEVEL}, a change that gives a team the level it
-	 * already has.
+	 * Refuses, as {@code SAME_LEVEL}, a change that would leave a team's access as
+	 * it is: one that gives the level it already has and, with
+	 * {@link #keepingEndDates()}, no end date. Giving a date, or a blank one that
+	 * removes the team's, is a change even at the same level.
 	 *
-	 * @return these options, where giving a team the level it has is refused
+	 * @return these options, where giving a team the level it has, and no end date,
+	 *         is refused
 	 */
 	PermissionBatchOptions rejectingSameLevel() {
 		this.rejectSameLevel = true;
@@ -274,7 +336,8 @@ final class PermissionBatchOptions {
 	 * the target's own requests are marked; a request of another project, engine or
 	 * insight is left as it is. A request asks only for a level, so a person who
 	 * has access already keeps their usage limit on a model
-	 * ({@link #keepingModelLimits()}).
+	 * ({@link #keepingModelLimits()}), and their end date unless the approval gives
+	 * one ({@link #keepingEndDates()}).
 	 *
 	 * @param target   the project, engine or insight
 	 * @param requests the requests, each with {@code requestid} and
@@ -285,6 +348,7 @@ final class PermissionBatchOptions {
 		this.approvedTarget = target;
 		this.approvedRequests = requests;
 		this.keepModelLimits = true;
+		this.keepEndDates = true;
 		return this;
 	}
 
@@ -318,6 +382,14 @@ final class PermissionBatchOptions {
 
 	boolean keepsModelLimits() {
 		return keepModelLimits;
+	}
+
+	boolean keepsEndDates() {
+		return keepEndDates;
+	}
+
+	boolean keepsLevels() {
+		return keepLevels;
 	}
 
 	boolean allowsSelfRemoval() {

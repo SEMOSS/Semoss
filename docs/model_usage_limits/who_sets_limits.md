@@ -18,6 +18,9 @@ Unlimited.
 | Team Total | `SecurityModelUsageLimitUtils.setTeamTotal` | admins |
 | General Platform Limit | `SecurityModelUsageLimitUtils.setPlatformDefault` | admins |
 
+The managers of a custom team can read its Team Total, through
+`SecurityGroupManagerUtils.getTeamTotal`, and its page shows it to them.
+
 An owner can be one through a team: `CurrentPermissionLevel.levelIdOf` counts the
 user's own grant and the grants of every team they are in. Admin entry points
 take a `SecurityAdminUtils`, which `SecurityAdminUtils.getInstance(user)` returns
@@ -54,6 +57,8 @@ The grant and its limit are written in one transaction. After the commit,
 | `editEngineUserPermissions` (a row without the key) | keeps the limit | |
 | `addEngineUserPermission(s)` | | no limit |
 | Team grants, and the admin versions of the above | keeps the limit | no limit |
+
+An edit can also send `usageLimit` alone, which keeps the level and the end date.
 
 A batch change that keeps a limit sends the current limit back; the Bulk Access
 Management page does this for every staged grant. Legacy BI calls the engine

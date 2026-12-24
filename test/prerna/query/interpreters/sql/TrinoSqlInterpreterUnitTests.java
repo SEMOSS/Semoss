@@ -34,6 +34,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -128,8 +129,12 @@ class TrinoSqlInterpreterUnitTests {
 		assertEquals("DATE '2026-12-28'", interpreter.getFormatedObject("DATE", List.of("2026-12-28"), ">"));
 		assertEquals("TIMESTAMP '2026-12-28 05:00:00' , DATE '2026-12-29'",
 				interpreter.getFormatedObject("TIMESTAMP", List.of("2026-12-28 05:00:00", "2026-12-29"), "=="));
-		assertEquals("TIMESTAMP '2026-12-28 05:00'",
+		assertEquals("TIMESTAMP '2026-12-28 05:00:00'",
 				interpreter.getFormatedObject("TIMESTAMP", List.of("2026-12-28T05:00"), ">"));
+		assertEquals("TIMESTAMP '2026-12-28 05:00:00.125'",
+				interpreter.getFormatedObject("TIMESTAMP", List.of("2026-12-28 05:00:00.125"), "=="));
+		assertEquals("TIMESTAMP '2026-12-28 05:00:00Z'",
+				interpreter.getFormatedObject("TIMESTAMP", List.of("2026-12-28T05:00:00Z"), "=="));
 		assertEquals("DATE '2026-12-28' , TIMESTAMP '2026-12-28 05:30:00'",
 				interpreter
 						.getFormatedObject("DATE",
@@ -137,6 +142,14 @@ class TrinoSqlInterpreterUnitTests {
 										new SemossDate("12/28/2026 05:30", "MM/dd/yyyy HH:mm", ZoneId.of("UTC"))),
 								"=="));
 		assertEquals("DATE 'it''s'", interpreter.getFormatedObject("DATE", List.of("it's"), ">"));
+	}
+
+	@Test
+	void aDateWhosePatternHasNoTimeIsComparedAsItsDay() {
+		var interpreter = new TrinoSqlInterpreter(engine(RdbmsTypeEnum.TRINO));
+		var moment = ZonedDateTime.of(2026, 12, 28, 5, 30, 0, 0, ZoneId.of("UTC"));
+		assertEquals("DATE '2026-12-28' , TIMESTAMP '2026-12-28 05:30:00'", interpreter.getFormatedObject("DATE",
+				List.of(new SemossDate(moment, "yyyy-MM-dd"), new SemossDate(moment, "yyyy-MM-dd HH:mm:ss")), "=="));
 	}
 
 	@Test

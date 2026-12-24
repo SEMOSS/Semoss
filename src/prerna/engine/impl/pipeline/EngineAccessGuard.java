@@ -425,7 +425,7 @@ final class EngineAccessGuard {
 		}
 		if (required == AccessPermissionEnum.READ_ONLY && SecurityEngineAccessUtils.isPublic(engineId)) {
 			return EngineAccessDecision.of(EngineAccessReason.PUBLIC, "level",
-					AccessPermissionEnum.READ_ONLY.getPermission());
+					AccessPermissionEnum.READ_ONLY.getLevelName());
 		}
 		return null;
 	}
@@ -594,7 +594,7 @@ final class EngineAccessGuard {
 	private static EngineAccessRefusedException refused(String engineId, boolean project, Method method,
 			AccessPermissionEnum required, User user, Caller caller) {
 		String kind = project ? "Project " : "Engine ";
-		String level = required.getPermission();
+		String level = required.getLevelName();
 		if (user == null && caller.kind() == CallerKind.PLATFORM) {
 			classLogger.warn("Refused {} on {}{}: the platform made the call with no signed in user and outside a "
 					+ "platform operation, from {}", method.getName(), kind, engineId, caller.className());

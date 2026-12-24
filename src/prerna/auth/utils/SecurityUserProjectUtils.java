@@ -69,7 +69,7 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Get one login's own grant level on a project: the grant with its id and its
-	 * login type.
+	 * login type that has not ended.
 	 *
 	 * @param userId    the login's id
 	 * @param userType  the login's type, such as {@code NATIVE}; null matches the
@@ -130,7 +130,7 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Determine if the user is the owner of a project: one of their logins holds
-	 * OWNER on it.
+	 * OWNER on it, on a grant that has not ended.
 	 *
 	 * @param user      the user; their logins come from the session
 	 * @param projectId the project
@@ -217,7 +217,7 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 					break;
 				}
 				int permission = ((Number) val).intValue();
-				if (AccessPermissionEnum.isEditor(permission)) {
+				if (AccessPermissionEnum.canEdit(permission)) {
 					canEdit = true;
 					break;
 				}
@@ -260,7 +260,7 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Checks whether a login holds a grant on a project: one with its id and its
-	 * login type.
+	 * login type that has not ended.
 	 *
 	 * @param projectId the project
 	 * @param userId    the login's id
@@ -324,7 +324,7 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 		}
 		if (hasPermission) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "==",
-					AccessPermissionEnum.getIdByPermission(permission)));
+					AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission)));
 		}
 		// Joined to SMSS_USER for each login's own grant, and to PERMISSION for the
 		// level's name
