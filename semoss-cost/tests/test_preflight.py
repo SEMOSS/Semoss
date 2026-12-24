@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import stat
 from pathlib import Path
@@ -22,6 +23,12 @@ from semoss_cost.preflight import (
 
 ACCOUNT = "123456789012"
 SECRET = "sk-very-secret-value"
+
+
+needs_boto3 = pytest.mark.skipif(
+    importlib.util.find_spec("boto3") is None,
+    reason="needs the aws extra: uv sync --extra aws",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -232,6 +239,7 @@ def test_a_missing_module_check_never_raises() -> None:
     assert preflight._missing_module("os") is False
 
 
+@needs_boto3
 def test_government_regions_say_what_that_partition_leaves_out(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -262,6 +270,7 @@ def test_government_regions_say_what_that_partition_leaves_out(
     assert [item.level for item in by_area(run_checks(), "AWS")] == ["ok", "ok"]
 
 
+@needs_boto3
 def test_a_price_file_that_is_not_there_is_an_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -325,6 +334,7 @@ def aws_on(monkeypatch: pytest.MonkeyPatch, regions: str) -> None:
     monkeypatch.setenv("SEMOSS_COST_AWS_REGIONS", regions)
 
 
+@needs_boto3
 def test_online_confirms_the_partition_with_the_credentials_and_prints_no_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -345,6 +355,7 @@ def test_online_confirms_the_partition_with_the_credentials_and_prints_no_accoun
     assert ACCOUNT not in render(wrong)
 
 
+@needs_boto3
 def test_online_says_when_the_credentials_could_not_be_confirmed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -359,6 +370,7 @@ def test_online_says_when_the_credentials_could_not_be_confirmed(
     assert "did not name a partition" in errors(out)[0].message
 
 
+@needs_boto3
 def test_online_reports_a_session_that_cannot_start(monkeypatch: pytest.MonkeyPatch) -> None:
     aws_on(monkeypatch, "us-east-1")
 
@@ -471,6 +483,7 @@ def test_a_mixed_partition_message_appears_once_even_when_checked_online(
     assert len(mixed) == 1
 
 
+@needs_boto3
 def test_credentials_from_the_other_partition_are_called_that_online(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -483,6 +496,7 @@ def test_credentials_from_the_other_partition_are_called_that_online(
     assert "ClientError" not in problem.message and ACCOUNT not in render(out)
 
 
+@needs_boto3
 def test_a_missing_profile_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> None:
     aws_on(monkeypatch, "us-east-1")
 

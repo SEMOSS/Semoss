@@ -217,6 +217,7 @@ def adc_token() -> str:
         raise BigQueryError(
             "SEMOSS_COST_BIGQUERY_ADC needs the google-auth package: install semoss-cost[gcp]."
         ) from None
+    credentials: Any  # google-auth's Credentials.refresh is untyped
     try:
         credentials, _ = google.auth.default(scopes=[SCOPE])
         credentials.refresh(Request())

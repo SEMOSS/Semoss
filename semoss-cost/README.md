@@ -1191,10 +1191,12 @@ The latest imported correction wins; there is no provider revision-order check.
 ## Validation
 
 ```bash
-uv run --frozen pytest -q
+# The suite is meant to run with every extra installed (aws, azure, gcp); tests that need an
+# extra skip without it, and mypy only sees the optional packages' types with it.
+uv run --frozen --all-extras --group dev pytest -q
 uv run --frozen ruff check src tests local
 uv run --frozen ruff format --check src tests local
-uv run --frozen mypy src
+uv run --frozen --all-extras --group dev mypy src
 ```
 
 Tests exercise validation and pure attribution without IO. API/storage integration
