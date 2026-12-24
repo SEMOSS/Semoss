@@ -24,6 +24,7 @@ from semoss_cost.aws_usage import (
     service_notes,
 )
 from semoss_cost.cloud import CloudCollection, CloudId, CloudSyncRefused
+from semoss_cost.failures import aws_code, plain_failure
 from semoss_cost.operations_ledger import OperationsLedger
 from semoss_cost.semoss_usage import SyncWindow
 from semoss_cost.series_forecast import BASIS_TEXT, SeriesBasis
@@ -83,7 +84,7 @@ class AwsProvider:
             session = self.session if self.session is not None else default_session()
             client = session.client("pricing", region_name="us-east-1")
         except Exception as exc:
-            notes.append(f"Price List API unavailable: {type(exc).__name__}")
+            notes.append(f"Price List API unavailable: {plain_failure(exc)}")
             return
         current = self.ledger.aws_catalog()
         for region in self.settings.regions:
@@ -91,10 +92,9 @@ class AwsProvider:
                 try:
                     fresh = fetch_prices_api(client, offer, region)
                 except Exception as exc:
-                    code = getattr(exc, "response", {}).get("Error", {}).get("Code")
                     notes.append(
                         f"Price List API for {offer} in {region} failed: "
-                        f"{code or type(exc).__name__}"
+                        f"{aws_code(exc) or plain_failure(exc)}"
                     )
                     continue
                 if fresh.entries:
@@ -151,11 +151,7 @@ class AwsProvider:
         self.refresh_prices(notes)
         catalog = self.ledger.aws_catalog()
         if catalog is None:
-            raise CloudSyncRefused(
-                409,
-                "No AWS price catalog. Set SEMOSS_COST_AWS_PRICE_FILE "
-                "or enable the Price List API.",
-            )
+            raise CloudSyncRefused(409, self.no_catalog_message(notes))
         collection = AwsCollector(
             self.settings, IndexedCatalog(catalog), self.session, now=now
         ).collect(window)
@@ -163,6 +159,30 @@ class AwsProvider:
         lead = 1 if not collection.complete and collection.notes else 0
         collection.notes[lead:lead] = notes
         return collection
+
+    def no_catalog_message(self, notes: list[str]) -> str:
+        """Why there is no price catalog, and the one thing that fixes it in this partition."""
+        info = self.partition()
+        api_closed = any(
+            path.id == "price_list_api" and path.reachable == "no" for path in info.paths
+        )
+        head = "No AWS price catalog."
+        if api_closed:
+            return (
+                f"{head} The Price List API is not served in {info.partition}, so a price file "
+                "is needed: build one with `python -m semoss_cost.aws_prices` and set "
+                "SEMOSS_COST_AWS_PRICE_FILE to it."
+            )
+        if self.settings.price_api:
+            tried = f" ({'; '.join(notes[:2])})" if notes else ""
+            return (
+                f"{head} The Price List API was tried and gave no prices{tried}. Fix that, or "
+                "set SEMOSS_COST_AWS_PRICE_FILE to a price file."
+            )
+        return (
+            f"{head} Set SEMOSS_COST_AWS_PRICE_FILE to a price file, or turn on the Price "
+            "List API with SEMOSS_COST_AWS_PRICE_API=true."
+        )
 
     def service_notes(self, services: Iterable[str]) -> list[str]:
         return service_notes(services)

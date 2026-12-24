@@ -249,7 +249,9 @@ def test_price_api_refresh_merges_prices_and_reports_failures(tmp_path: Path) ->
     with TestClient(app_with(tmp_path, aws=settings, session=session), base_url=ORIGIN) as client:
         admin = login(client, "alice")
         synced = client.post("/platform/aws/sync", json={"window": WINDOW}, headers=admin).json()
-        assert synced["notes"] == [f"Price List API for AmazonRDS in {REGION} failed: RuntimeError"]
+        assert synced["notes"] == [
+            f"Price List API for AmazonRDS in {REGION} failed: the call failed"
+        ]
         status = client.get("/platform/aws/status").json()
         assert status["prices"]["entries"] == 2  # file price plus the refreshed S3 price
         assert ("pricing", "us-east-1") in session.requested
@@ -262,7 +264,7 @@ def test_unreachable_price_api_keeps_the_stored_catalog(tmp_path: Path) -> None:
     with TestClient(app_with(tmp_path, aws=settings, session=session), base_url=ORIGIN) as client:
         admin = login(client, "alice")
         synced = client.post("/platform/aws/sync", json={"window": WINDOW}, headers=admin).json()
-        assert synced["notes"] == ["Price List API unavailable: RuntimeError"]
+        assert synced["notes"] == ["Price List API unavailable: the call failed"]
         assert synced["priced_lines"] == 1
 
 

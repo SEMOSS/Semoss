@@ -36,6 +36,7 @@ from semoss_cost.cloud import (
 )
 from semoss_cost.cloud import estimate_pools as cloud_estimate_pools
 from semoss_cost.costing import CostPool
+from semoss_cost.failures import aws_code, plain_failure, unreadable
 from semoss_cost.models import Model
 from semoss_cost.semoss_usage import SyncWindow
 
@@ -444,11 +445,15 @@ class AwsCollector:
         started = self.clock()
         budget = self.settings.sync_seconds
         self._deadline = started + budget
+        timed_out: list[str] = []
+        refused: list[str] = []
+        reasons: list[str] = []
         for region in self.settings.regions:
             for label, services, step in steps:
                 if self.clock() - started >= budget:
                     result.complete = False
                     result.not_reached.append(f"{label} in {region}")
+                    timed_out.append(f"{label} in {region}")
                     result.kept_services.extend(services)
                     continue
                 try:
@@ -457,11 +462,22 @@ class AwsCollector:
                     # a step that reads many pages stops itself: what it had is not a total
                     result.complete = False
                     result.not_reached.append(f"{label} in {region}")
+                    timed_out.append(f"{label} in {region}")
                     result.kept_services.extend(services)
                 except Exception as exc:  # one service's failure must not hide the others
-                    code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+                    if unreadable(exc):
+                        # the credentials were refused or AWS was not reachable: nothing was
+                        # read, so this is not a result and what was stored must not be wiped
+                        result.complete = False
+                        result.not_reached.append(f"{label} in {region}")
+                        refused.append(f"{label} in {region}")
+                        result.kept_services.extend(services)
+                        if (why := plain_failure(exc)) not in reasons:
+                            reasons.append(why)
+                        continue
                     result.notes.append(
-                        f"{label} in {region} was not estimated: {code or type(exc).__name__}"
+                        f"{label} in {region} was not estimated: "
+                        f"{aws_code(exc) or plain_failure(exc)}"
                     )
         result.notes.extend(self._step_notes)
         for line in result.lines:
@@ -469,13 +485,22 @@ class AwsCollector:
                 result.notes.append(line.note)
         if not result.complete:
             result.kept_services = sorted(set(result.kept_services))
-            result.notes.insert(
-                0,
-                f"The sync stopped after {budget} seconds, so this was not read: "
-                f"{', '.join(result.not_reached)}. What was stored earlier for those services is "
-                "kept and may be out of date. Sync a shorter window, or raise "
-                "SEMOSS_COST_AWS_SYNC_SECONDS.",
-            )
+            if refused:
+                result.notes.insert(
+                    0,
+                    f"Nothing was read for {', '.join(refused)}: {'; '.join(reasons)}. "
+                    "What was stored earlier for those services is kept and may be out of "
+                    "date. Check the credentials and regions with "
+                    "`python -m semoss_cost check --online`.",
+                )
+            if timed_out:
+                result.notes.insert(
+                    0,
+                    f"The sync stopped after {budget} seconds, so this was not read: "
+                    f"{', '.join(timed_out)}. What was stored earlier for those services is "
+                    "kept and may be out of date. Sync a shorter window, or raise "
+                    "SEMOSS_COST_AWS_SYNC_SECONDS.",
+                )
         summary = unpriced_models_note(result.lines)
         if summary:
             # the unpriced-models summary leads, unless the sync stopped early: then the

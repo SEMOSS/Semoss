@@ -83,7 +83,8 @@ def test_an_unconfirmed_check_falls_back_to_the_regions_and_says_so() -> None:
     failing = FakeSession(sts=RuntimeError("no network"))
     info = detect_partition(["us-gov-west-1"], failing)
     assert (info.partition, info.decided_by) == ("aws-us-gov", "regions")
-    assert any("Could not confirm" in note and "RuntimeError" in note for note in info.notes)
+    assert any("Could not confirm" in note and "the call failed" in note for note in info.notes)
+    assert not any("RuntimeError" in note for note in info.notes)
     silent = detect_partition(["us-east-1"], FakeSession())
     assert silent.decided_by == "regions"
     assert any("did not name a partition" in note for note in silent.notes)
