@@ -64,7 +64,7 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 
 	@Override
 	public NounMetadata execute() {
-		return createWorkspace((user, project) -> {
+		return createWorkspace((user, workspaceId, project) -> {
 		});
 	}
 
@@ -74,11 +74,12 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 		/**
 		 * Finishes the new workspace.
 		 *
-		 * @param user    the signed in user, who owns it
-		 * @param project the workspace's project
+		 * @param user        the signed in user, who owns it
+		 * @param workspaceId the workspace's id
+		 * @param project     the workspace's project
 		 * @throws Exception when it cannot be finished, which removes the workspace
 		 */
-		void finish(User user, IProject project) throws Exception;
+		void finish(User user, String workspaceId, IProject project) throws Exception;
 	}
 
 	/**
@@ -135,7 +136,7 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 					workspaceName, workspaceDescription, workspaceSystemPrompt, workspaceResources,
 					configJsonWithCoreFields(workspaceSystemPrompt, engines, projectDependencies, skillIds,
 							useDefaultToolsProvided, useDefaultTools));
-			lastStep.finish(user, workspaceProject);
+			lastStep.finish(user, workspaceId, workspaceProject);
 		} catch (Exception e) {
 			classLogger.error("Failed to create workspace '{}' (ID: {}).", workspaceName, workspaceId, e);
 			if (workspaceProject != null) {
