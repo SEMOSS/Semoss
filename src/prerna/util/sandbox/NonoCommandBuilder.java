@@ -101,7 +101,25 @@ final class NonoCommandBuilder {
 	static List<String> forPythonWorker(Options opts, NonoWorkspace workspace, Path serverDirectory, String pythonExe,
 			String pyBase, String port, String prefix, String timeout, String loggerLevel, Path udsPath,
 			Path secretsDir, ProxyAccess proxy) {
+		return forPythonWorker(opts, workspace, serverDirectory, pythonExe, pyBase, port, prefix, timeout, loggerLevel,
+				udsPath, secretsDir, proxy, Set.of(), false);
+	}
+
+	/**
+	 * Builds the {@code nono run} command for a persistent Python socket worker that may also use
+	 * some host folders where they are.
+	 *
+	 * @param foldersInPlace host folders the worker may read and write
+	 * @param engineOwned    true when the worker runs an engine's own python
+	 */
+	static List<String> forPythonWorker(Options opts, NonoWorkspace workspace, Path serverDirectory, String pythonExe,
+			String pyBase, String port, String prefix, String timeout, String loggerLevel, Path udsPath,
+			Path secretsDir, ProxyAccess proxy, Set<String> foldersInPlace, boolean engineOwned) {
 		List<String> cmd = basePrefix(opts, workspace, false);
+		for (String folder : foldersInPlace) {
+			cmd.add("--allow");
+			cmd.add(folder);
+		}
 		if (proxy != null) {
 			cmd.add("--block-net");
 			cmd.add("--allow-connect-port");
@@ -150,6 +168,9 @@ final class NonoCommandBuilder {
 		cmd.add(udsPath.toAbsolutePath().normalize().toString());
 		cmd.add("--allowed-client-pid");
 		cmd.add(Long.toString(ProcessHandle.current().pid()));
+		if (engineOwned) {
+			cmd.add("--engine_owned");
+		}
 		return cmd;
 	}
 

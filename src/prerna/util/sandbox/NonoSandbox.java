@@ -141,17 +141,21 @@ public final class NonoSandbox extends AbstractSandbox {
 
 		String baseFolder = Utility.getBaseFolder().replace("\\", "/");
 		String pyBase = baseFolder + "/" + Constants.PY_BASE_FOLDER;
-		String pythonExe = ClientProcessWrapper.getPythonExecutable();
+		String pythonExe = spec.venvPath() == null || spec.venvPath().isBlank()
+				? ClientProcessWrapper.getPythonExecutable()
+				: spec.venvPath();
 		Path udsPath = workspace.ioDir().resolve("w.sock");
 		Path consoleLog = workspace.ioDir().resolve("console.txt");
 
 		// Replay any paths granted before the worker existed into rw/ or ro/ before launching.
 		helper.setTransport(transporter);
 
-		boolean phantomSecrets = SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean();
-		NonoCommandBuilder.Options baseOpts = currentOptions();
+		// Project secrets belong to user workers. An engine has its own settings, and
+		// reaches the services it was made to call, so its network stays open.
+		boolean phantomSecrets = !spec.engineOwned() && SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean();
+		NonoCommandBuilder.Options baseOpts = spec.engineOwned() ? engineOptions() : currentOptions();
 		classLogger.info("nono network: {}", NonoCommandBuilder.describeNetwork(baseOpts));
-		if (baseOpts.allowNetwork() && baseOpts.allowDomains() != null && !baseOpts.allowDomains().isEmpty()) {
+		if (!spec.engineOwned() && baseOpts.allowNetwork() && baseOpts.allowDomains() != null && !baseOpts.allowDomains().isEmpty()) {
 			classLogger.warn("NONO_ALLOW_ALL_NETWORK=true, so NONO_ALLOW_DOMAINS {} is ignored", baseOpts.allowDomains());
 		}
 		NonoSecrets.Bundle secretBundle = null;
@@ -178,7 +182,7 @@ public final class NonoSandbox extends AbstractSandbox {
 				classLogger.warn("Project SANDBOX_SECRETS are active, so this worker is limited to the secret hosts "
 						+ "even though NONO_ALLOW_ALL_NETWORK=true (set NONO_PHANTOM_SECRETS=false to keep all network)");
 			}
-		} else {
+		} else if (!spec.engineOwned()) {
 			secretsDir = JailSecrets.ensureFolder(helper.getUserChrootFolder());
 		}
 
@@ -200,7 +204,8 @@ public final class NonoSandbox extends AbstractSandbox {
 		NonoCommandBuilder.ProxyAccess proxyAccess = secretProxy == null ? null
 				: new NonoCommandBuilder.ProxyAccess(secretProxy.port(), secretProxy.pkiDir());
 		List<String> cmd = NonoCommandBuilder.forPythonWorker(opts, workspace, serverDirectoryPath, pythonExe, pyBase,
-				spec.port() + "", prefix, spec.timeout(), spec.loggerLevel(), udsPath, secretsDir, proxyAccess);
+				spec.port() + "", prefix, spec.timeout(), spec.loggerLevel(), udsPath, secretsDir, proxyAccess,
+				helper.getFoldersInPlace(), spec.engineOwned());
 
 		classLogger.info("Starting nono-sandboxed python worker with ::: {}", cmd);
 		ProcessBuilder pb = new ProcessBuilder(cmd);
@@ -502,6 +507,12 @@ public final class NonoSandbox extends AbstractSandbox {
 		return new NonoCommandBuilder.Options(SandboxSettings.NONO_CLI.value(), allowNet,
 				NonoCommandBuilder.parseCsv(SandboxSettings.NONO_ALLOW_DOMAINS.configured()),
 				NonoCommandBuilder.parseCsv(SandboxSettings.NONO_READ_PATHS.configured()));
+	}
+
+	/** An engine's options: the configured ones, with the network open. */
+	private static NonoCommandBuilder.Options engineOptions() {
+		NonoCommandBuilder.Options opts = currentOptions();
+		return new NonoCommandBuilder.Options(opts.nonoCli(), true, List.of(), opts.extraReadPaths());
 	}
 
 	private static boolean awaitUdsReady(Process process, Path udsPath, long timeoutMs) {
