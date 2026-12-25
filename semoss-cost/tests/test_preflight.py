@@ -58,8 +58,8 @@ def test_a_working_setup_reports_ready_and_every_provider_off(
     working(monkeypatch)
     findings = run_checks()
     assert errors(findings) == []
-    assert (
-        by_area(findings, "SEMOSS")[0].message == "connects to https://semoss.example.com/Monolith"
+    assert by_area(findings, "SEMOSS")[0].message.startswith(
+        "address is https://semoss.example.com/Monolith (not contacted"
     )
     assert {item.message for item in by_area(findings, "AWS")} == {"off"}
     text = render(findings)

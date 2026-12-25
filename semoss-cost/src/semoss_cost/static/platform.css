@@ -10,7 +10,7 @@ pre { padding: 1rem; background: #f1f5f9; border-radius: .5rem; color: #17283b; 
 .alert-card { border-left: 4px solid #ab6515; padding: .75rem 1rem; margin: .75rem 0; background: #fff8e8; color: #4a3208; }
 .alert-card p { margin: .25rem 0; }
 .toolbar { flex-wrap: wrap; }
-td { overflow-wrap: anywhere; max-width: 32rem; }
+td { overflow-wrap: anywhere; word-break: break-word; max-width: 32rem; }
 td button { white-space: nowrap; }
 summary { cursor: pointer; font-weight: 700; }
 @media (max-width: 700px) { .form-grid { grid-template-columns: 1fr; } }

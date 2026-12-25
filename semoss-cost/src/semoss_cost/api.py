@@ -1,3 +1,4 @@
+import html
 import logging
 import os
 import secrets
@@ -10,7 +11,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import TypeAdapter, ValidationError
 
@@ -151,11 +152,26 @@ def create_app(
         return JSONResponse(status_code=503, content={"detail": "Cost ledger storage unavailable"})
 
     @app.exception_handler(ConnectorError)
-    async def connector_failure(request: Request, exc: ConnectorError) -> JSONResponse:
+    async def connector_failure(request: Request, exc: ConnectorError) -> Response:
         logger.warning("SEMOSS connector failed: %s", exc.code)
+        fix = fix_for(exc.code, exc.kind)
+        if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+            # a person opening a page sees words, not a JSON body
+            steps = "".join(f"<li>{html.escape(step)}</li>" for step in fix)
+            return HTMLResponse(
+                status_code=exc.status_code,
+                content=(
+                    '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+                    "<title>SEMOSS cost: cannot reach SEMOSS</title></head><body>"
+                    "<h1>The cost pages cannot get what they need from SEMOSS</h1>"
+                    f"<p>{html.escape(str(exc))}</p>"
+                    + (f"<h2>To fix</h2><ol>{steps}</ol>" if steps else "")
+                    + "<p>Reload this page once it is fixed.</p></body></html>"
+                ),
+            )
         return JSONResponse(
             status_code=exc.status_code,
-            content={"code": exc.code, "detail": str(exc), "fix": fix_for(exc.code, exc.kind)},
+            content={"code": exc.code, "detail": str(exc), "fix": fix},
         )
 
     @app.get("/health")

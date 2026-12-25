@@ -158,6 +158,13 @@ class AwsProvider:
         # price-catalog notes come first, but never above the note that the sync stopped early
         lead = 1 if not collection.complete and collection.notes else 0
         collection.notes[lead:lead] = notes
+        if collection.not_reached and collection.notes and not collection.lines:
+            # refused credentials may be valid in the other partition: say so when it is known
+            mismatch = [
+                note for note in self.partition().notes if note.startswith("The credentials are in")
+            ]
+            if mismatch:
+                collection.notes.insert(1, mismatch[0])
         return collection
 
     def no_catalog_message(self, notes: list[str]) -> str:

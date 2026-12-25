@@ -1097,8 +1097,43 @@ def test_a_ledger_bound_to_another_semoss_fails_on_the_first_request_not_later(
         browser_login(client, "alice")
         response = client.get("/platform/session")
         assert response.status_code == 409
-        assert "new source ID" in response.json()["detail"]
+        detail = response.json()["detail"]
+        # it says which setting to change, and does not echo either address
+        assert "different SEMOSS URL" in detail and "SEMOSS_COST_DB" in detail
+        assert "SEMOSS_COST_PLATFORM_URL" in detail and "other-semoss" not in detail
         assert client.get("/platform/session").status_code == 409
+
+
+def test_the_preflight_says_before_the_start_that_the_ledger_belongs_to_another_semoss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from semoss_cost.preflight import run_checks
+
+    path = tmp_path / "ledger.db"
+    with TestClient(app_at(path, FakeSemoss()), base_url=ORIGIN) as client:
+        auth = login(client, "alice")
+        client.post("/platform/sync/model", json={"window": window_json()}, headers=auth)
+    monkeypatch.setenv("SEMOSS_COST_ENABLED", "true")
+    monkeypatch.setenv("SEMOSS_COST_DB", str(path))
+    base = PlatformSettings(base_url="https://semoss.example/Monolith")
+    monkeypatch.setenv("SEMOSS_COST_PLATFORM_URL", base.base_url)
+
+    def database_findings() -> list[str]:
+        return [
+            f.message
+            for f in run_checks()
+            if f.area == "Database" and f.level == "error" and "different SEMOSS" in f.message
+        ]
+
+    # the same address and timezone as the ledger was made with: nothing to say
+    assert database_findings() == []
+    monkeypatch.setenv("SEMOSS_COST_PLATFORM_TIMEZONE", "America/New_York")
+    (timezone,) = database_findings()
+    assert "different SEMOSS timezone" in timezone and "SEMOSS_COST_DB" in timezone
+    monkeypatch.delenv("SEMOSS_COST_PLATFORM_TIMEZONE")
+    monkeypatch.setenv("SEMOSS_COST_PLATFORM_URL", "https://other-semoss.example/Monolith")
+    (url,) = database_findings()
+    assert "different SEMOSS URL" in url and "other-semoss" not in url
 
 
 def test_the_personal_view_says_when_its_own_calls_are_hidden_by_lost_app_access(
@@ -1287,3 +1322,38 @@ def test_other_login_providers_are_accepted(tmp_path: Path) -> None:
         browser_login(client, "alice")
         body = client.get("/platform/session").json()
         assert body["identity"] == {"user_id": "alice", "login_type": "MICROSOFT"}
+
+
+def test_a_page_says_why_when_semoss_cannot_be_reached_and_the_api_still_answers_json(
+    tmp_path: Path,
+) -> None:
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "ledger.db",
+        settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
+        transport=httpx.MockTransport(down),
+        now=lambda: NOW,
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        browser_login(client, "alice")
+        for path in ("/admin", "/my-costs"):
+            page = client.get(path, headers={"Accept": "text/html"})
+            assert page.status_code == 502, path
+            assert page.headers["content-type"].startswith("text/html")
+            assert "cannot get what they need from SEMOSS" in page.text and "To fix" in page.text
+            assert "SEMOSS_COST_PLATFORM_URL" in page.text and "<script" not in page.text
+        api = client.get("/platform/session")
+        assert api.status_code == 502 and api.json()["fix"]
+
+
+def test_the_report_page_opens_on_an_empty_ledger_instead_of_a_404(tmp_path: Path) -> None:
+    with TestClient(app_at(tmp_path / "ledger.db", FakeSemoss()), base_url=ORIGIN) as client:
+        auth = login(client, "alice")
+        for scope in ("personal", "shared"):
+            response = client.get(f"/platform/report-options?scope={scope}", headers=auth)
+            assert response.status_code == 200, scope
+            body = response.json()
+            assert body["applications"] == [] and body["models"] == [] and body["users"] == []

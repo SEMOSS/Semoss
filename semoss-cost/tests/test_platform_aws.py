@@ -328,3 +328,20 @@ def test_a_short_list_of_lines_is_not_marked_cut(tmp_path: Path) -> None:
         reply = client.post("/platform/aws/estimates", json=WINDOW, headers=admin).json()
         assert (reply["truncated"], reply["next_offset"], reply["page_note"]) == (False, None, None)
         assert (reply["total_lines"], reply["returned_lines"]) == (1, 1)
+
+
+def test_call_matching_without_a_log_group_names_the_setting_that_turns_it_on(
+    tmp_path: Path,
+) -> None:
+    body = {"window": WINDOW}
+    with TestClient(app_with(tmp_path, aws=AwsSettings()), base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        off = client.post("/platform/aws/bedrock-calls", json=body, headers=admin)
+        assert off.status_code == 404 and "SEMOSS_COST_AWS_ENABLED=true" in off.json()["detail"]
+    other = tmp_path / "on"
+    other.mkdir()
+    with TestClient(app_with(other, aws=enabled(other)), base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        missing = client.post("/platform/aws/bedrock-calls", json=body, headers=admin)
+        assert missing.status_code == 404
+        assert "SEMOSS_COST_AWS_BEDROCK_LOG_GROUP" in missing.json()["detail"]

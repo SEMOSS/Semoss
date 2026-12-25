@@ -1699,7 +1699,9 @@ def service_notes(services: Iterable[str]) -> list[str]:
         notes.append(
             "Bedrock is estimated from the token counts CloudWatch reports, so cache "
             "read and write tokens, a model whose tokens CloudWatch does not report, and "
-            "other regions can be missing and the total can be well below the invoice; "
+            "other regions can be missing, and for some models the count AWS bills can be far "
+            "larger than the count CloudWatch reports. The total can therefore be well below "
+            "the invoice, by a large factor for such a model. Do not present it as a bill: "
             "compare with Cost Explorer (the Amazon Bedrock services) before relying on it."
         )
     return notes

@@ -18,6 +18,7 @@ Every row lists what it ``needs`` even when it works, so permissions can be gran
 first sync rather than found by a failed one.
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -534,12 +535,22 @@ def _service_row(
         )
     if state == "refused":
         reason = next((str(item.get("reason")) for item in steps if item["state"] == "refused"), "")
+        # AWS can tell when the credentials are fine but belong to the other partition
+        other = next(
+            (
+                found.group(0)
+                for detail in map(str, cloud.status.get("details") or [])
+                if (found := re.search(r"The credentials are in .*? until they match\.", detail))
+            ),
+            None,
+        )
         return SetupRow(
             **base,
             state="action",
             why=f"The credentials were not accepted ({reason}). Nothing was read for "
             f"{where('refused')}, and the last stored values are kept.",
             fix=[
+                *([other] if other else []),
                 f"Check {who}: it must exist, be current and belong to the right "
                 f"{_BELONGS[cloud.id]}.",
                 "Run `python -m semoss_cost check --online` on the host to test it, then sync "

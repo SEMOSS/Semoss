@@ -14,6 +14,7 @@ described in words, not by the name of the library's exception.
 
 import importlib.util
 import os
+import sqlite3
 import ssl
 from collections.abc import Callable, Mapping
 from functools import partial
@@ -112,6 +113,47 @@ def _database(env: Mapping[str, str]) -> Finding:
     return Finding(area="Database", level="ok", message=f"{path} will be created on first start")
 
 
+# the id the connected workspace files its SEMOSS under (platform.SOURCE; not imported here)
+_LEDGER_SOURCE = "local"
+
+
+def _ledger_binding(env: Mapping[str, str], settings: PlatformSettings) -> Finding | None:
+    """An existing ledger file belongs to one SEMOSS address and timezone. Starting it with
+    another would answer 409 to every request, so say so before the start."""
+    path = Path(env.get("SEMOSS_COST_DB", "data/platform.db")).expanduser().resolve()
+    if not path.is_file():
+        return None
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = db.execute(
+                "SELECT pixel_url, timezone FROM semoss_sources WHERE id=?", (_LEDGER_SOURCE,)
+            ).fetchone()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None  # not a ledger yet, or one the next start will migrate
+    if row is None:
+        return None
+    different = [
+        name
+        for name, then, now in (
+            ("URL", row[0], settings.pixel_url),
+            ("timezone", row[1], settings.timezone),
+        )
+        if then != now
+    ]
+    if not different:
+        return None
+    return Finding(
+        area="Database",
+        level="error",
+        message=f"{path} was made for a different SEMOSS {' and '.join(different)}, so every "
+        "request would be refused (409). Point SEMOSS_COST_DB at a new file, or set "
+        "SEMOSS_COST_PLATFORM_URL and SEMOSS_COST_PLATFORM_TIMEZONE back to what they were",
+    )
+
+
 def _load(
     findings: list[Finding], area: str, load: Callable[[], T], done: Callable[[T], Finding | None]
 ) -> T | None:
@@ -148,7 +190,11 @@ def _semoss(findings: list[Finding]) -> tuple[PlatformSettings | None, bool]:
     """The SEMOSS connection, and whether its certificate file (if any) can be loaded."""
 
     def done(item: PlatformSettings) -> Finding:
-        return Finding(area="SEMOSS", level="ok", message=f"connects to {item.base_url}")
+        return Finding(
+            area="SEMOSS",
+            level="ok",
+            message=f"address is {item.base_url} (not contacted; add --online to test it)",
+        )
 
     settings = _load(findings, "SEMOSS", PlatformSettings.from_env, done)
     trusted = True
@@ -337,6 +383,8 @@ def run_checks(
     switched_on = _switch(findings)
     semoss, trusted = _semoss(findings)
     findings.append(_database(os.environ))
+    if semoss is not None and (mismatch := _ledger_binding(os.environ, semoss)) is not None:
+        findings.append(mismatch)
     _numbers(findings)
     _embedding(findings)
     aws = _aws(findings)

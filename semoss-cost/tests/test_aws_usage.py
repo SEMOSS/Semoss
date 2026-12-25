@@ -684,6 +684,11 @@ def test_a_sync_that_runs_out_of_time_stops_starting_services_and_says_what_it_l
     assert result.notes[0].startswith("The sync stopped after 10 seconds")
     assert all(name in result.notes[0] for name in result.not_reached)
     assert not any("EC2 and EBS" in name for name in result.not_reached)
+    # every step that was not reached also has its own "timed_out" entry, so a reader of the steps
+    # never has to compare them with the not-reached list to learn what was skipped
+    skipped = [f"{item.step} in {item.scope}" for item in result.steps if item.state == "timed_out"]
+    assert skipped == result.not_reached
+    assert [item.state for item in result.steps].count("read") == 1
 
 
 def test_a_sync_within_its_budget_is_complete() -> None:
