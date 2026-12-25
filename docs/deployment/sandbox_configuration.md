@@ -17,7 +17,7 @@ appends a missing key instead.
 | --- | --- | --- |
 | `CHROOT_ENABLE`, `CHROOT_DIR`, `CHROOT_SYMLINK_PATHS`, `SANDBOX_MODE`, `SANDBOX_PATH`, `SANDBOX_ENV_ALLOWLIST`, `NAMESPACE_SCRUB_ENV`, `NAMESPACE_EXEC_FALLBACK` | same name (`SANDBOX_MODE` also accepts `CHROOT_SANDBOX_MODE`) | `setChroot.sh` |
 | `NAMESPACE_IO_DIR` | the old name `SANDBOX_IO_DIR` (still honoured with a deprecation warning) | `setChroot.sh` |
-| `NAMESPACE_ALLOW_NETWORK`, `INSIGHT_CACHE_DIR` | none yet: set them in `RDF_Map.prop` | - |
+| `SANDBOX_ENGINES`, `NAMESPACE_ALLOW_NETWORK`, `INSIGHT_CACHE_DIR` | none yet: set them in `RDF_Map.prop` | - |
 | `ULIMIT_PROCESS` | same name | `setUlimit.sh` |
 | `PY_SERVER_USER` | same name | `setPy.sh` |
 | `AGENT_SANDBOX_*` | see script | `setSandbox.sh` |
@@ -39,6 +39,37 @@ Two keys decide. `CHROOT_ENABLE` says whether user python is jailed at all; `SAN
 `SANDBOX_MODE=OFF` and `SANDBOX_MODE=SECCOMP_ONLY` are not modes. They behave as `FAKECHROOT`, and
 the server logs a warning. Only `CHROOT_ENABLE=false` turns jailing off.
 
+## Jailing engines
+
+The python of function, guardrail, vector database and model engines runs unjailed, as a child of
+Tomcat, unless `SANDBOX_ENGINES=true`. It also needs `CHROOT_ENABLE=true` and `SANDBOX_MODE`
+`FAKECHROOT` or `NONO`. The other modes have no engine jail: the server logs a warning and leaves
+engines on the host. Restart the server after changing it, since a running engine keeps the process
+it has.
+
+Each engine gets a jail of its own under `CHROOT_DIR`, which is deleted when the engine closes. In it
+the engine has:
+
+- its own folder, to read and write
+- a cache for what it downloads, such as Hugging Face models, in `engine-cache/<engine id>` in the
+  SEMOSS home. It is deleted with the engine
+- copies of the caller's files that a call names. A function or guardrail engine's changes are copied
+  back
+- the whole network. `NONO_ALLOW_DOMAINS` and `NONO_ALLOW_ALL_NETWORK` do not apply to engines
+
+Check these before you turn it on:
+
+- **Keys and cloud sign-in from the server's environment**, such as an AWS role, do not reach an
+  engine. Put the keys in the engine's own settings. In nono, `SANDBOX_ENV_ALLOWLIST` can pass named
+  variables; fakechroot has no such setting.
+- **Models, key files and certificates elsewhere on the server** are not visible, and neither is the
+  server account's Hugging Face cache. Each engine downloads its own copy, so a server without
+  internet access cannot load models that way.
+- **GPU**: the jail does not grant access to one.
+- **Starting programs** from an engine's python is blocked in fakechroot, as it is for user python.
+- fakechroot rewrites paths and is not a kernel boundary. Prefer nono for engines that run uploaded
+  code.
+
 ## Settings
 
 "Applies to" is `common` (every jail), one mode, or `agent` (the Claude Code and Copilot CLI
@@ -50,6 +81,7 @@ sandbox, which is separate from the user-code jail).
 | --- | --- | --- |
 | `CHROOT_ENABLE` | `false` | Master switch for jailing user python, the agent bash tool and project-reactor file access |
 | `SANDBOX_MODE` | `FAKECHROOT` | `FAKECHROOT`, `NAMESPACE` (alias `NSJAIL`), `NONO` or `OPENSHELL` |
+| `SANDBOX_ENGINES` | `false` | `true` also jails the python of each engine, in `FAKECHROOT` and `NONO` only. See [Jailing engines](#jailing-engines) |
 | `CHROOT_DIR` | none | Folder holding each user's chroot folder and the shared template. Required when `CHROOT_ENABLE` is true |
 | `SANDBOX_PATH` | none | Executable directories visible inside the jail, separated by the OS path separator |
 | `ULIMIT_PROCESS` | none | Virtual memory cap in KB (`ulimit -v`) for workers. Not used by `OPENSHELL`; see `OPENSHELL_MEMORY` |
