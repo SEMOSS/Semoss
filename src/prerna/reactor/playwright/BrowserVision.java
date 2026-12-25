@@ -43,6 +43,7 @@ import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.MessageInputMedia;
 import prerna.engine.impl.model.message.ResponseMessage;
 import prerna.om.Insight;
+import prerna.util.FileSystemUtil;
 
 final class BrowserVision {
 	private BrowserVision() {}
@@ -72,6 +73,12 @@ final class BrowserVision {
 		} catch (RuntimeException unavailable) {
 			return null;
 		}
+	}
+
+	static Map<String, String> save(String folder, MessageInputMedia image) {
+		String path = "/screenshots/" + UUID.randomUUID() + ".jpg";
+		FileSystemUtil.saveAssetFilesBase64(folder, List.of(path), List.of(image.getBase64Data()), true, false);
+		return Map.of("path", path, "mimeType", "image/jpeg");
 	}
 
 	static ResponseMessage ask(Insight insight, IModelEngine model, String prompt, MessageInputMedia image) {
