@@ -171,8 +171,11 @@
       <ul id="cloud-details" class="notes"></ul>
       <div class="toolbar"><button type="button" id="cloud-sync">Sync cloud usage for the selected dates</button></div>
       <div class="report-table"><table id="cloud-totals"><caption>Estimate by service</caption></table></div>
-      <div class="report-table"><table id="cloud-lines"><caption>Estimate lines for the dates</caption></table></div>
-      <div class="toolbar"><button type="button" id="cloud-more" hidden>Show the next lines</button></div>
+      <details id="cloud-lines-box">
+        <summary id="cloud-lines-summary">Estimate lines for the dates</summary>
+        <div class="report-table"><table id="cloud-lines"><caption>Estimate lines for the dates</caption></table></div>
+        <div class="toolbar"><button type="button" id="cloud-more" hidden>Show the next lines</button></div>
+      </details>
       <ul id="cloud-notes" class="notes"></ul>
       <div id="aws-extras" hidden>
       <h3>Bedrock check against SEMOSS</h3>

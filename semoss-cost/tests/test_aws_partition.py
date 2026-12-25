@@ -148,4 +148,8 @@ def test_a_sync_skips_the_price_api_where_it_cannot_work(tmp_path: Path) -> None
         assert any(
             "Price List API skipped" in note and "aws-us-gov" in note for note in result["notes"]
         )
+        # the fallback it names is the catalog that is stored, not a file that may not exist
+        skipped = next(note for note in result["notes"] if "Price List API skipped" in note)
+        assert skipped.endswith("Using the price catalog already stored.")
+        assert "price file" not in skipped
         assert ("pricing", "us-east-1") not in session.requested

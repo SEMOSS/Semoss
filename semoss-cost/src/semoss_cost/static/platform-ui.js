@@ -229,7 +229,17 @@ const ALERT_KINDS = {
 
 // ``budgetNames`` maps a budget id to its name; without one the id is shown.
 export function renderAlerts(alerts, acknowledge, budgetNames = {}) {
-  byId("alerts").replaceChildren(...alerts.map(alert => {
+  // An alert that is resolved is history. The same budget and kind recur once per version of the
+  // controls, so only the latest of each is kept, and all of them sit in a closed section.
+  const active = alerts.filter(alert => !alert.resolved);
+  const latest = new Map();
+  for (const alert of alerts.filter(item => item.resolved)) {
+    const key = `${alert.budget_id}/${alert.kind}`;
+    const seen = latest.get(key);
+    if (!seen || String(alert.evaluated_at) > String(seen.evaluated_at)) latest.set(key, alert);
+  }
+  const history = [...latest.values()];
+  const draw = alert => {
     const box = document.createElement("article");
     box.className = "alert-card";
     const heading = document.createElement("strong");
@@ -247,7 +257,16 @@ export function renderAlerts(alerts, acknowledge, budgetNames = {}) {
     if (alert.drivers?.length) box.append(renderDrivers(alert.drivers));
     box.append(button);
     return box;
-  }));
+  };
+  const shown = active.map(draw);
+  if (history.length) {
+    const closed = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = `Resolved or historical alerts (${history.length}, the latest of each kind per budget)`;
+    closed.append(summary, ...history.map(draw));
+    shown.push(closed);
+  }
+  byId("alerts").replaceChildren(...shown);
   if (!alerts.length) byId("alerts").textContent =
     "No authorized saved alerts. This does not prove usage is within budget; an administrator must evaluate current data.";
 }

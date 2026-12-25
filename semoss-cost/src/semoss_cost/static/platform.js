@@ -178,6 +178,8 @@ async function loadCloud(refresh = false, offset = 0) {
       line.resource_name ? `${line.resource_name} (${line.resource_id})` : line.resource_id,
       `${Number(line.quantity).toLocaleString(undefined, { maximumFractionDigits: 3 })} ${line.unit}`,
       amount(line.unit_usd), amount(line.amount_usd), line.note ? `${line.formula}. ${line.note}` : line.formula]));
+  byId("cloud-lines-summary").textContent = `Estimate lines for the dates (${
+    result.lines.length === result.total_lines ? result.total_lines : `${result.lines.length} of ${result.total_lines}`}); open to read them`;
   byId("cloud-notes").replaceChildren(...[...showPageNote("cloud", result), ...result.notes].map(note => item(note)));
   if (aws) await loadBedrock();
 }
@@ -1030,13 +1032,15 @@ byId("series-forecast-form").addEventListener("submit", event => {
         : "No backtest: too little history";
       // The long range explanation is the same for every series, so it is a footnote under the table and a
       // tooltip here; the Notes cell keeps only what is particular to this series.
+      // a series built from the priced part only is a floor: say so beside the number, not only in the notes
+      const floor = f.priced_part_only;
       const range = Object.assign(document.createElement("span"), {
-        textContent: f.low_usd === null ? "No range" : `${amount(f.low_usd)} to ${amount(f.high_usd)}`,
+        textContent: f.low_usd === null ? "No range" : `${amount(f.low_usd)} to ${amount(f.high_usd)}${floor ? " (of the priced part)" : ""}`,
         title: f.range_basis || "",
       });
       const notes = [...(f.beyond_test_window ? ["The horizon is longer than the test window, so the range is less certain."] : []), ...f.notes];
       return [item.label, item.basis_text, `${f.method_text} (${f.history_days} days of history)`,
-        amount(f.total_usd), range, accuracy, notes.join(" ")];
+        floor ? `at least ${amount(f.total_usd)}` : amount(f.total_usd), range, accuracy, notes.join(" ")];
     });
     table("series-forecast-table",
       ["Series", "What the number is", "Method", `Next ${result.horizon_days} days USD`, "Range USD", "Backtest", "Notes"], rows);

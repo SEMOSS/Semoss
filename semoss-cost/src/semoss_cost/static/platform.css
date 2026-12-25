@@ -300,7 +300,12 @@ summary { cursor: pointer; font-weight: 700; }
 .cost-workspace .budget-card .note { font-size: 12px; margin: 4px 0 0; }
 .cost-workspace #budget-form { margin-top: 20px; }
 .cost-workspace #budget-form > button { margin-top: 18px; }
-.cost-workspace #budgets-table td, .cost-workspace #budgets-table th { text-align: left; }
+.cost-workspace #budgets-table { table-layout: fixed; width: 100%; }
+.cost-workspace #budgets-table td, .cost-workspace #budgets-table th { text-align: left; white-space: normal; overflow-wrap: anywhere; max-width: none; }
+.cost-workspace #budgets-table th:nth-child(1) { width: 24%; }
+.cost-workspace #budgets-table th:nth-child(2) { width: 22%; }
+.cost-workspace #budgets-table th:nth-child(3) { width: 12%; }
+.cost-workspace #budgets-table th:nth-child(4) { width: 18%; }
 .cost-workspace #budgets-table td:nth-child(3) { font-variant-numeric: tabular-nums; }
 .cost-workspace #budgets { display: block; }
 .cost-workspace .alert-card { background: #fffbeb; border: 1px solid #fde68a; border-left: 3px solid #f59e0b; color: #451a03; padding: 14px 16px; margin: 10px 0; }
