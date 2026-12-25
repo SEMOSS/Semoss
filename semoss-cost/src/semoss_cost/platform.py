@@ -188,6 +188,7 @@ from semoss_cost.series_forecast import (
     fill_covered_days,
     forecast_series,
     function_day_series,
+    mark_priced_part,
     provider_day_series,
     snowflake_day_series,
 )
@@ -1866,28 +1867,37 @@ def create_platform_app(
         for provider in clouds.values():
             if not provider.enabled:
                 continue
-            by_service, holes = cloud_day_series(
+            by_service = cloud_day_series(
                 [
                     line
                     for piece in pieces
                     for line in ledger.cloud_lines(provider.id, piece, provider.line_type)
                 ]
             )
-            for service, daily in sorted(by_service.items()):
+            for service, part in sorted(by_service.items()):
+                if not part.priced_lines:
+                    notes.append(
+                        f"{provider.label} {service}: none of its {sum(part.lines.values()):,} "
+                        "lines has a list price, so there is nothing to forecast."
+                    )
+                    continue
+                forecast = mark_priced_part(forecast_series(part.daily, body.horizon_days), part)
                 results.append(
                     SeriesResult(
                         id=f"{provider.id}:{service}",
-                        label=f"{provider.label} {service}",
+                        label=f"{provider.label} {service}"
+                        + (" (priced part only)" if forecast.priced_part_only else ""),
                         basis=provider.basis,
-                        basis_text=provider.basis_text,
-                        forecast=forecast_series(daily, body.horizon_days),
+                        basis_text=provider.basis_text
+                        + (
+                            " Lines without a list price are not in this figure."
+                            if forecast.priced_part_only
+                            else ""
+                        ),
+                        forecast=forecast,
                     )
                 )
-            if holes:
-                notes.append(
-                    f"{holes} {provider.label} service-days had a line without a price and are "
-                    "left out of their series, not counted as zero."
-                )
+
         if databricks_config.enabled:
             by_product, dbx_holes = databricks_day_series(
                 [line for piece in pieces for line in ledger.databricks_lines(piece)]

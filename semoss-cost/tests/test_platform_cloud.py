@@ -225,6 +225,69 @@ def test_a_second_cloud_gets_routes_pools_and_a_forecast_without_any_other_chang
         assert shared["pool_total_usd"] == "12.000000"
 
 
+class PartlyPriced(FakeAzure):
+    """vm is priced every day; openai has one line with no price every day; disk has no price."""
+
+    def sync(self, window: SyncWindow, now: Callable[[], datetime]) -> CloudCollection:
+        collection = super().sync(window, now)
+        for day in days_in(window):
+            for service, usd in (("openai", None), ("disk", None)):
+                collection.lines.append(
+                    CloudDayLine(
+                        cloud="azure",
+                        day=day,
+                        service=service,
+                        component="gb",
+                        resource_id=f"{service}-unpriced",
+                        region="eastus",
+                        quantity=Decimal(1),
+                        unit="gb",
+                        amount_usd=usd,
+                        formula="no list price found",
+                    )
+                )
+        return collection
+
+
+def test_a_service_with_unpriced_lines_is_forecast_as_a_floor_and_never_dropped(
+    tmp_path: Path,
+) -> None:
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "ledger.db",
+        settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
+        transport=httpx.MockTransport(FakeSemoss()),
+        now=lambda: NOW,
+        aws=AwsSettings(),
+        cloud_providers=[PartlyPriced()],
+    )
+    window = {"start": "2026-11-01", "end": "2026-11-21"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        client.post("/platform/cloud/azure/sync", json={"window": window}, headers=admin)
+        forecast = client.post(
+            "/platform/forecast/series", json={"horizon_days": 7}, headers=admin
+        ).json()
+        series = {item["id"]: item for item in forecast["series"]}
+        # priced every day: unchanged, no mark
+        assert series["azure:vm"]["label"] == "Azure vm"
+        assert series["azure:vm"]["forecast"]["priced_part_only"] is False
+        # an unpriced line every day used to leave no forecast at all; now the priced part is
+        # forecast and plainly marked
+        openai = series["azure:openai"]
+        assert openai["label"] == "Azure openai (priced part only)"
+        assert openai["forecast"]["status"] == "available"
+        assert openai["forecast"]["priced_part_only"] is True
+        assert openai["forecast"]["history_unpriced_lines"] == 20
+        assert "not in this figure" in openai["basis_text"]
+        assert "floor" in " ".join(openai["forecast"]["notes"])
+        # nothing priced at all: no figure, and the page is told why
+        assert "azure:disk" not in series
+        assert any(
+            "Azure disk: none of its 20 lines has a list price" in n for n in forecast["notes"]
+        )
+
+
 def two_clouds(tmp_path: Path, aws: AwsSettings) -> tuple[FakeAzure, TestClient]:
     fake = FakeAzure()
     app = create_platform_app(
