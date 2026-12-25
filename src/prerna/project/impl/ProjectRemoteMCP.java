@@ -27,9 +27,11 @@
  *******************************************************************************/
 package prerna.project.impl;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -38,7 +40,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.stream.Stream;
+import java.util.zip.ZipOutputStream;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -53,7 +57,9 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
+import prerna.util.Utility;
 import prerna.util.ValueUtils;
+import prerna.util.ZipUtils;
 
 /**
  * Points a project's MCP at an external MCP server in place of the tools
@@ -381,4 +387,32 @@ public final class ProjectRemoteMCP {
 		project.resetMCP();
 		ClusterUtil.pushProjectSmss(projectId);
 	}
+
+	/**
+	 * Adds a project's smss to an export's zip, at its top level, without the
+	 * credential of its external MCP server: an export can go to anyone, and the
+	 * credential is for this project. Whoever imports it enters their own.
+	 *
+	 * @param smss the project's smss file
+	 * @param zos  the open zip
+	 * @throws IOException when the file cannot be read or added
+	 */
+	public static void addSmssToZip(File smss, ZipOutputStream zos) throws IOException {
+		if (ValueUtils.isBlank(Utility.loadProperties(smss.getAbsolutePath()).getProperty(IProject.MCP_AUTH_TOKEN))) {
+			ZipUtils.addToZipFile(smss, zos);
+			return;
+		}
+		// a copy under the same name, so the zip entry keeps it, in a folder only this
+		// server's user can read
+		Path folder = Files.createTempDirectory("project-export");
+		try {
+			File copy = folder.resolve(smss.getName()).toFile();
+			FileUtils.copyFile(smss, copy);
+			InternalUtility.changePropertiesFileValue(copy.getAbsolutePath(), IProject.MCP_AUTH_TOKEN, "");
+			ZipUtils.addToZipFile(copy, zos);
+		} finally {
+			FileUtils.deleteDirectory(folder.toFile());
+		}
+	}
+
 }

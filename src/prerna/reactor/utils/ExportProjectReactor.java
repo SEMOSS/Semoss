@@ -47,6 +47,7 @@ import prerna.engine.api.IEngine;
 import prerna.engine.impl.SmssUtilities;
 import prerna.om.InsightFile;
 import prerna.project.api.IProject;
+import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -189,7 +190,7 @@ public class ExportProjectReactor extends AbstractReactor {
 					// add smss file
 					logger.info("Zipping project smss...");
 					File smss = new File(baseProjectDir + "/" + projectNameAndId + ".smss");
-					ZipUtils.addToZipFile(smss, zos);
+					ProjectRemoteMCP.addSmssToZip(smss, zos);
 					logger.info("Done zipping project smss files...");
 					logger.info("Zipping Complete");
 				}

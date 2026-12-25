@@ -38,6 +38,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.Reader;
 import java.nio.file.Files;
@@ -45,6 +47,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -92,6 +96,31 @@ class ProjectRemoteMCPUnitTests {
 		settings.close();
 		// save records the token for redaction under the project id
 		SecretRedactor.forgetSecrets(PROJECT_ID);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "secret-token", "" })
+	void anExportLeavesTheTokenOut(String token) throws IOException {
+		Path smss = folder.resolve("App__id.smss");
+		String original = "#Base Properties\nMCP_ENDPOINT\t" + ENDPOINT + "\nMCP_AUTH_TOKEN\t" + token
+				+ "\nPROJECT_ALIAS\tApp\n";
+		Files.writeString(smss, original);
+
+		ByteArrayOutputStream zip = new ByteArrayOutputStream();
+		try (ZipOutputStream zos = new ZipOutputStream(zip)) {
+			ProjectRemoteMCP.addSmssToZip(smss.toFile(), zos);
+		}
+
+		Properties exported = new Properties();
+		try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zip.toByteArray()))) {
+			assertEquals("App__id.smss", zis.getNextEntry().getName());
+			exported.load(zis);
+			assertNull(zis.getNextEntry());
+		}
+		assertEquals("", exported.getProperty("MCP_AUTH_TOKEN"));
+		assertEquals(ENDPOINT, exported.getProperty("MCP_ENDPOINT"));
+		assertEquals("App", exported.getProperty("PROJECT_ALIAS"));
+		assertEquals(original, Files.readString(smss));
 	}
 
 	@ParameterizedTest
