@@ -11,6 +11,7 @@ costs. It does **not** collect or reconcile cloud invoices.
 
 - [What gets enabled](#what-gets-enabled)
 - [Enable the connected service](#enable-the-connected-service)
+- [First run on a new SEMOSS](#first-run-on-a-new-semoss)
 - [Required permissions](#required-permissions)
 - [Add the native SEMOSS menu](#add-the-native-semoss-menu)
 - [Show usage by application inside SEMOSS](#show-usage-by-application-inside-semoss)
@@ -1202,6 +1203,65 @@ again.
 Settings are read at startup. Update the process manager's environment and
 restart the cost process to apply changes.
 
+## First run on a new SEMOSS
+
+A SEMOSS that has just been started has recorded nothing, so every page starts empty. Do these in
+order. The add-on's own **Setup and access** panel (Integrations, administrators only) then tells
+you, value by value, what works and what is still missing.
+
+1. **Turn on what SEMOSS records.** Set these in SEMOSS's `RDF_Map.prop` or, in the container
+   image, as environment variables, and restart SEMOSS. SEMOSS records only what happens after
+   they are on, so make some use of it afterwards.
+
+   | Setting | Without it |
+   | --- | --- |
+   | `MODEL_INFERENCE_LOGS_ENABLED=true` | No model calls, tokens or recorded cost. |
+   | `USER_TRACKING_ENABLED=true` | No database queries, and no Textract or Transcribe usage. |
+   | `ENABLE_CSRF=true` (container image) | Every read is refused with "SEMOSS did not provide a CSRF token". |
+
+2. **Start the add-on** (see [Start the service](#start-the-service)) with `SEMOSS_COST_ENABLED=true`
+   and `SEMOSS_COST_PLATFORM_URL`. Serve it where the SEMOSS cookie reaches it (see
+   [Using the SEMOSS login](#using-the-semoss-login)). Run `python -m semoss_cost check --online` to
+   catch setting mistakes before starting; it reports every one at once.
+3. **Sign in to SEMOSS as an administrator** and open the add-on. There is no second login.
+4. **Open Integrations and read Setup and access.** Work down the rows marked *Needs action*; each
+   names the setting, permission or rate that is missing.
+5. **Sync usage.** Choose a range of days that has ended, and sync. Usage for today is not complete
+   until the day ends, and a sync of days with no activity correctly reads nothing.
+6. **Enter rates** for the models that SEMOSS did not record a cost for. Until then their dollar
+   value reads *Unavailable*, never zero.
+7. **Turn on one cloud at a time** (AWS, Azure, GCP). Grant it the read-only access listed in
+   [Required permissions](#required-permissions) and sync. A service the identity cannot read is
+   named in the panel with the exact permission, and the other services still work.
+
+### Reading Setup and access
+
+Each row is one value the add-on shows. It is built from what the syncs already did, so opening it
+makes no call to SEMOSS or to a cloud.
+
+| State | Meaning |
+| --- | --- |
+| Working | The value is being read and shown. |
+| Needs action | Something an administrator must change. *What to do* says what. |
+| Waiting | Turned on, but nothing has been read yet. Sync. |
+| Not turned on | An optional value. *What to do* says which setting turns it on. |
+
+*Needs* lists the access a value uses even when it works, so it can be granted before the first
+sync. A cloud service reads **Working** only if every region, subscription or project that was
+tried was read; one that was refused or denied anywhere is *Needs action* and names where.
+
+What the panel can and cannot tell you:
+
+- A failed sync stays on the panel until a later sync succeeds.
+- A read that succeeds but returns nothing is shown as *Needs action* with the SEMOSS setting to
+  check, because the add-on cannot tell "nothing ran" from "SEMOSS is not recording it". If nothing
+  did run in those days, make a call and sync again.
+- Databricks, Snowflake, BigQuery, the provider reports and Textract and Transcribe show only
+  whether they are on and whether they have read yet. A failed sync of those appears as the error
+  on the page, not on the panel.
+- Bedrock call-by-call matching shows whether it is on; confirm its access with the check in the
+  AWS panel.
+
 ## Required permissions
 
 This is the complete list of what the add-on needs. Anything not listed here is **not** used:
@@ -1826,6 +1886,7 @@ service. The synthetic demo and legacy operator API remain independent.
 | Sync fails with "SEMOSS returned incompatible usage metadata" | The message ends with the fields SEMOSS sent wrongly (names only, never values), for example `message_type` or `tokens`. Nothing from that page was imported. Check that the SEMOSS build records model usage (see [What your SEMOSS instance must provide](#what-your-semoss-instance-must-provide)) and that the window is a closed day range. |
 | TLS verification fails | Check the SEMOSS hostname and trusted CA file. Do not turn verification off. |
 | HTTP 401 or 403 | Reauthenticate after expiry/restart; confirm native administrator status for admin operations and current application grants for personal reports. |
+| Anything is missing, empty or Unavailable | Open Integrations, **Setup and access**. It names the exact setting, permission or rate. See [First run on a new SEMOSS](#first-run-on-a-new-semoss). |
 | Empty usage or unavailable costs | Check tracking, sync dates, permissions, source quantities, and rates. A successful empty read does not prove there was no activity. |
 | Existing amounts do not change after a rate update | Rates apply when an operation is first imported, and a re-sync reports already imported operations as unchanged. Preview and apply **Price past usage again** (Integrations) for the dates you want updated. |
 | An ID shows instead of a model or application name | Names are read from SEMOSS's administrator catalog (`AdminGetEnterpriseUsageFilterOptions`) each time an administrator syncs. Sync again as an administrator; a SEMOSS version without that catalog, or a failed read, leaves the ID visible and never fails the sync. Application names are shown only for applications the signed-in user can currently open. Hover a name to see its ID. |

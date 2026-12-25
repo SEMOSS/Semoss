@@ -25,6 +25,11 @@ Open **http://127.0.0.1:8767/** for the real-instance workspace. This is a separ
 add-on, not a page installed inside the SEMOSS application. The synthetic demo
 on port **8766** remains isolated.
 
+**Starting on a new SEMOSS?** An administrator's Integrations page has a **Setup and access**
+panel: one row per value the add-on shows, whether it works, and exactly which SEMOSS setting,
+cloud permission or rate is missing. The order to follow is in the guide's
+[First run on a new SEMOSS](docs/plugin-guide.md#first-run-on-a-new-semoss).
+
 ### Home-to-Secure workspace
 
 The connected plugin now has an original, responsive product interface with a
