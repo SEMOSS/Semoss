@@ -724,9 +724,16 @@ service. There is no grand total, because those are different kinds of number.
 
 * **History.** The last consecutive run of fully observed days, at most 120. Today is never used.
   A day counts only if a sync read it after it closed. On such a day a series with no events really
-  was zero; a day that was never synced, or an AWS service-day with an unpriced line, is a gap, and
-  history before a gap is not used. A missing day is never filled with zero. Unpriced calls are
-  counted in a note and left out.
+  was zero; a day that was never synced is a gap, and history before a gap is not used. A missing
+  day is never filled with zero. Unpriced model calls are counted in a note and left out.
+* **Cloud services with lines that have no price.** A service-day that has some priced lines and
+  some without keeps the priced part, and the series is marked **(priced part only)**: its notes say
+  how many of the lines in the history had no list price, and the figure is a floor on what the
+  service will cost, never the whole of it (a line with no price is not counted as zero). Bedrock
+  models with no price match are the usual case. A service with no priced line at all has no series
+  and a note says so. If the share of unpriced lines changed during the history (prices were added
+  and only part of it was read again), the notes say the series steps, and the cure is to sync the
+  whole window again and forecast again.
   When some of those calls have a saved rate now (they were imported before it existed, and
   rates apply only at import), a second note counts them and points at **Price past usage again**,
   because until it runs the series built from your rates is short or missing. Calls whose
