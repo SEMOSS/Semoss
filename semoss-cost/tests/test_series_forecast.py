@@ -14,6 +14,7 @@ from semoss_cost.series_forecast import (
     cloud_day_series,
     fill_covered_days,
     forecast_series,
+    mark_priced_part,
     trailing_run,
 )
 
@@ -172,35 +173,82 @@ def test_event_totals_keep_each_basis_apart_and_zero_only_covered_days() -> None
     assert open_day not in totals[("model", "usage_estimate")]
 
 
-def test_aws_totals_drop_a_day_with_any_unpriced_line_instead_of_zeroing_it() -> None:
-    def line(day: int, service: str, amount: str | None) -> AwsDayLine:
-        return AwsDayLine(
-            day=date(2026, 12, day),
-            service=service,  # type: ignore[arg-type]
-            component="c",
-            resource_id=f"{service}-{day}-{amount}",
-            region="us-east-1",
-            quantity=Decimal(1),
-            unit="hour",
-            amount_usd=None if amount is None else Decimal(amount),
-            formula="f",
-        )
+def aws_line(day: int, service: str, amount: str | None, tag: str = "") -> AwsDayLine:
+    return AwsDayLine(
+        day=date(2026, 12, day),
+        service=service,  # type: ignore[arg-type]
+        component="c",
+        resource_id=f"{service}-{day}-{amount}{tag}",
+        region="us-east-1",
+        quantity=Decimal(1),
+        unit="hour",
+        amount_usd=None if amount is None else Decimal(amount),
+        formula="f",
+    )
 
-    totals, holes = cloud_day_series(
+
+def test_a_day_with_an_unpriced_line_keeps_its_priced_part_and_counts_the_rest() -> None:
+    series = cloud_day_series(
         [
-            line(1, "ec2", "1.00"),
-            line(1, "ec2", "2.00"),
-            line(2, "ec2", "1.00"),
-            line(2, "ec2", None),
-            line(3, "rds", None),
-            line(3, "s3", "0.10"),
+            aws_line(1, "ec2", "1.00"),
+            aws_line(1, "ec2", "2.00"),
+            aws_line(2, "ec2", "1.00"),
+            aws_line(2, "ec2", None),
+            aws_line(3, "rds", None),
+            aws_line(3, "s3", "0.10"),
         ]
     )
-    assert totals == {
-        "ec2": {date(2026, 12, 1): Decimal("3.00")},
-        "s3": {date(2026, 12, 3): Decimal("0.10")},
-    }
-    assert holes == 2
+    ec2 = series["ec2"]
+    assert ec2.daily == {date(2026, 12, 1): Decimal("3.00"), date(2026, 12, 2): Decimal("1.00")}
+    assert ec2.lines == {date(2026, 12, 1): 2, date(2026, 12, 2): 2}
+    assert ec2.unpriced == {date(2026, 12, 2): 1} and ec2.priced_lines == 3
+    assert series["s3"].daily == {date(2026, 12, 3): Decimal("0.10")}
+    # a service with no price on any line has days but nothing priced to forecast
+    assert series["rds"].priced_lines == 0 and series["rds"].daily == {date(2026, 12, 3): 0}
+
+
+def month_of(service: str, unpriced_days: range) -> list[AwsDayLine]:
+    lines: list[AwsDayLine] = []
+    for day in range(1, 29):
+        lines.append(aws_line(day, service, "10.00"))
+        if day in unpriced_days:
+            lines.append(aws_line(day, service, None, "-b"))
+    return lines
+
+
+def test_a_service_with_an_unpriced_line_every_day_is_forecast_as_a_floor() -> None:
+    series = cloud_day_series(month_of("bedrock", range(1, 29)))["bedrock"]
+    forecast = mark_priced_part(forecast_series(series.daily, 7), series)
+    assert forecast.status == "available" and forecast.total_usd == Decimal("70.00")
+    assert forecast.priced_part_only is True
+    assert (forecast.history_lines, forecast.history_unpriced_lines) == (56, 28)
+    text = " ".join(forecast.notes)
+    assert "28 of 56 lines in these 28 days have no list price" in text and "floor" in text
+    assert "share of lines without a price" not in text  # the share did not move
+
+
+def test_a_fully_priced_service_is_not_marked() -> None:
+    series = cloud_day_series(month_of("ec2", range(0)))["ec2"]
+    forecast = mark_priced_part(forecast_series(series.daily, 7), series)
+    assert forecast.priced_part_only is False
+    assert not any("list price" in note or "Priced part" in note for note in forecast.notes)
+    assert (forecast.history_lines, forecast.history_unpriced_lines) == (28, 0)
+
+
+def test_a_step_in_the_unpriced_share_is_called_out() -> None:
+    # prices were added late: the first half of the history is half unpriced, the rest is not
+    series = cloud_day_series(month_of("bedrock", range(1, 15)))["bedrock"]
+    forecast = mark_priced_part(forecast_series(series.daily, 7), series)
+    text = " ".join(forecast.notes)
+    assert "moved from 50% early in this history to 0% lately" in text
+    assert "Sync the whole window again" in text
+
+
+def test_a_short_history_still_says_what_was_left_out() -> None:
+    series = cloud_day_series([aws_line(1, "ec2", "1.00"), aws_line(1, "ec2", None)])["ec2"]
+    forecast = mark_priced_part(forecast_series(series.daily, 7), series)
+    assert forecast.status == "insufficient_history" and forecast.priced_part_only is True
+    assert "1 of 2 lines in this 1 day have no list price" in " ".join(forecast.notes)
 
 
 def test_the_forecast_is_never_outside_the_range_it_is_shown_with() -> None:

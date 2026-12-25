@@ -84,9 +84,17 @@ def test_the_forecast_and_the_pools_treat_synthetic_lines_like_real_ones(tmp_pat
         assert {"aws:ec2", "azure:vm", "gcp:compute"} <= set(series)
         assert series["azure:vm"]["basis"] == "azure_usage_estimate"
         assert series["gcp:compute"]["basis"] == "gcp_usage_estimate"
-        # Bedrock has an unpriced line every day, so it must not invent a figure
-        assert series["aws:bedrock"]["forecast"]["status"] == "insufficient_history"
+        # Bedrock has an unpriced line every day. Its priced part is forecast and is said to be
+        # only that, so the unpriced lines are neither invented nor allowed to hide the service
+        bedrock = series["aws:bedrock"]
+        assert bedrock["forecast"]["status"] == "available"
+        assert bedrock["forecast"]["priced_part_only"] is True
+        assert bedrock["label"].endswith("(priced part only)")
+        assert "floor" in " ".join(bedrock["forecast"]["notes"])
+        assert "without a list price" in bedrock["basis_text"]
         assert series["aws:ec2"]["forecast"]["status"] == "available"
+        assert series["aws:ec2"]["forecast"]["priced_part_only"] is False
+        assert "priced part only" not in series["aws:ec2"]["label"]
 
 
 def test_only_an_administrator_may_read_or_sync_the_clouds(tmp_path: Path) -> None:

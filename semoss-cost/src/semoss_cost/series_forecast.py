@@ -9,6 +9,7 @@ No IO and no hidden state: the same days in give the same forecast out.
 """
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -78,6 +79,10 @@ class SeriesForecast(Model):
     range_basis: str | None = None
     # the horizon is longer than the test window, so the range is less certain
     beyond_test_window: bool = False
+    # some lines of the history had no price and are not in the series: the figure is a floor
+    priced_part_only: bool = False
+    history_lines: int = 0
+    history_unpriced_lines: int = 0
     backtest: BacktestSummary | None = None
     scores: list[MethodScore] = []
     forecast: list[tuple[date, Decimal]] = []
@@ -438,9 +443,83 @@ def _day_sums(
     return totals, len(holes)
 
 
-def cloud_day_series(lines: Iterable[CloudDayLine]) -> tuple[dict[str, dict[date, Decimal]], int]:
-    """Daily estimate per cloud service. A day with any unpriced line is left out, not zeroed."""
-    return _day_sums((line.service, line.day, line.amount_usd) for line in lines)
+@dataclass(frozen=True)
+class DaySeries:
+    """One cloud service by day: the priced part, and how many lines had no price.
+
+    A line with no price is never counted as zero, and a day that has one is not thrown away
+    either: the day keeps what could be priced, and the series says it is the priced part only.
+    """
+
+    daily: dict[date, Decimal]
+    lines: dict[date, int]
+    unpriced: dict[date, int]
+
+    @property
+    def priced_lines(self) -> int:
+        return sum(self.lines.values()) - sum(self.unpriced.values())
+
+
+def cloud_day_series(lines: Iterable[CloudDayLine]) -> dict[str, DaySeries]:
+    """Daily priced part per cloud service, with the count of lines that had no price."""
+    daily: dict[str, dict[date, Decimal]] = {}
+    seen: dict[str, dict[date, int]] = {}
+    missing: dict[str, dict[date, int]] = {}
+    for line in lines:
+        per_day = daily.setdefault(line.service, {})
+        counts = seen.setdefault(line.service, {})
+        counts[line.day] = counts.get(line.day, 0) + 1
+        per_day.setdefault(line.day, Decimal(0))
+        if line.amount_usd is None:
+            gaps = missing.setdefault(line.service, {})
+            gaps[line.day] = gaps.get(line.day, 0) + 1
+        else:
+            per_day[line.day] += line.amount_usd
+    return {
+        service: DaySeries(daily[service], seen[service], missing.get(service, {}))
+        for service in daily
+    }
+
+
+# the share of unpriced lines moved this much between the first and the second half of a history
+UNPRICED_SHIFT = Decimal("0.25")
+
+
+def mark_priced_part(forecast: SeriesForecast, series: DaySeries) -> SeriesForecast:
+    """Say, on a forecast built from ``series``, how much of its history had no price.
+
+    Lines without a price are not in the figure, so the figure is a floor. If the share of
+    them changed during the history (prices were added and only part of it was read again),
+    the series steps and the forecast follows the step, so that is said too."""
+    days, _, _ = trailing_run(series.daily)
+    lines = sum(series.lines[day] for day in days)
+    unpriced = sum(series.unpriced.get(day, 0) for day in days)
+    forecast.history_lines = lines
+    forecast.history_unpriced_lines = unpriced
+    if not unpriced:
+        return forecast
+    forecast.priced_part_only = True
+    forecast.notes.append(
+        f"Priced part only: {unpriced:,} of {lines:,} lines in "
+        f"{'this 1 day' if len(days) == 1 else f'these {len(days)} days'} have no list price "
+        "and are not in this series, so the figure is a floor on what this service will cost, "
+        "not the whole of it."
+    )
+
+    def share(part: list[date]) -> Decimal:
+        total = sum(series.lines[day] for day in part)
+        return Decimal(sum(series.unpriced.get(day, 0) for day in part)) / total
+
+    half = len(days) // 2
+    early, late = (share(days[:half]), share(days[half:])) if half else (Decimal(0), Decimal(0))
+    if half and abs(early - late) >= UNPRICED_SHIFT:
+        forecast.notes.append(
+            f"The share of lines without a price moved from {early:.0%} early in this history "
+            f"to {late:.0%} lately (prices were probably added and only part of the history was "
+            "read again), so the series steps and the forecast follows the step. Sync the whole "
+            "window again, then forecast again."
+        )
+    return forecast
 
 
 def databricks_day_series(
