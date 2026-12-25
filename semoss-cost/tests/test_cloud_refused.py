@@ -96,7 +96,9 @@ def test_azure_refused_credentials_make_the_sync_incomplete_and_keep_what_was_st
         assert len(body["not_reached"]) == 6  # every step, none read
         lead = body["notes"][0]
         assert lead.startswith("Nothing was read for ") and words in lead
-        assert "kept and may be out of date" in lead and "identity this add-on runs as" in lead
+        assert "kept and may be out of date" in lead
+        # unreachable is a network problem, not a credentials one, and the advice says so
+        assert ("outbound HTTPS" if "reached" in words else "identity this add-on runs as") in lead
         assert not any("was not estimated" in note for note in body["notes"])
         text = " ".join(body["notes"])
         assert "secret detail" not in text and SUB not in text and "11111111" not in text
@@ -135,7 +137,8 @@ def test_gcp_refused_credentials_make_the_sync_incomplete_and_keep_what_was_stor
         assert len(body["not_reached"]) == 3
         lead = body["notes"][0]
         assert lead.startswith("Nothing was read for ") and words in lead
-        assert "kept and may be out of date" in lead and "service account" in lead
+        assert "kept and may be out of date" in lead
+        assert ("outbound HTTPS" if "reached" in words else "service account") in lead
         assert not any("was not estimated" in note for note in body["notes"])
         assert "secret detail" not in " ".join(body["notes"])
 

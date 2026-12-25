@@ -234,6 +234,14 @@ def not_enabled(what: str, setting: str, verb: str = "is") -> str:
     )
 
 
+NO_CLOUD_ENABLED = (
+    "No cloud estimates are enabled. Set SEMOSS_COST_AWS_ENABLED=true, "
+    "SEMOSS_COST_AZURE_ENABLED=true or SEMOSS_COST_GCP_ENABLED=true (with its regions, "
+    "subscriptions or projects) and restart the add-on; Integrations, Setup and access lists "
+    "what each needs."
+)
+
+
 class SyncRequest(Model):
     window: SyncWindow
     include_open_day: bool = False
@@ -768,6 +776,10 @@ def create_platform_app(
             "timezone": config.timezone,
         }
 
+    def cloud_setup_status(cloud: CloudId, access: Access) -> dict[str, object]:
+        stored, priced = ledger.line_totals(cloud)
+        return {**cloud_status(cloud, access), "stored_lines": stored, "stored_priced": priced}
+
     @app.get("/platform/setup")
     def setup(access: Annotated[Access, Depends(administrator)]) -> SetupReport:
         """Per value: working, or exactly what an administrator must change. Built only from what
@@ -799,7 +811,9 @@ def create_platform_app(
                     id=cloud,
                     label=CLOUD_LABELS[cloud],
                     enabled=(provider := clouds.get(cloud)) is not None and provider.enabled,
-                    status=cloud_status(cloud, access) if provider and provider.enabled else {},
+                    status=cloud_setup_status(cloud, access)
+                    if provider and provider.enabled
+                    else {},
                 )
                 for cloud in CLOUD_LABELS
             ],
@@ -2091,7 +2105,7 @@ def create_platform_app(
         """Sync every enabled cloud for the dates. One cloud failing never hides the others."""
         providers = [provider for provider in clouds.values() if provider.enabled]
         if not providers:
-            raise HTTPException(status_code=404, detail="No cloud estimates are enabled")
+            raise HTTPException(status_code=404, detail=NO_CLOUD_ENABLED)
         validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
         results: dict[str, object] = {}
         for provider in providers:
@@ -2528,7 +2542,7 @@ def create_platform_app(
         """Every enabled cloud's estimate for the dates, kept as separate rows per cloud."""
         providers = [provider for provider in clouds.values() if provider.enabled]
         if not providers:
-            raise HTTPException(status_code=404, detail="No cloud estimates are enabled")
+            raise HTTPException(status_code=404, detail=NO_CLOUD_ENABLED)
         lines = sorted(
             (
                 line
@@ -2890,6 +2904,7 @@ def create_platform_app(
         return {
             "enabled": True,
             **ledger.function_status(),
+            "last_failure": ledger.sync_failures(SOURCE).get("function"),
             "basis": (
                 "Pages and audio SEMOSS recorded for its Textract and Transcribe engines, at "
                 "AWS on-demand list price; an estimate, not an invoice."
@@ -2910,7 +2925,9 @@ def create_platform_app(
                 access.session.client.source(), transport=transport
             ).fetch_calls(body.window, now=now(), include_open_day=body.include_open_day)
         except ConnectorError as exc:
+            ledger.record_sync_failure(SOURCE, "function", exc.code, str(exc))
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+        ledger.clear_sync_failure(SOURCE, "function")
         collection = collect_function_usage(calls, body.window, function_prices())
         ledger.save_function_lines(body.window, collection)
         return {

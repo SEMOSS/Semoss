@@ -1253,7 +1253,10 @@ makes no call to SEMOSS or to a cloud.
 
 *Needs* lists the access a value uses even when it works, so it can be granted before the first
 sync. A cloud service reads **Working** only if every region, subscription or project that was
-tried was read; one that was refused or denied anywhere is *Needs action* and names where.
+tried was read; one that was refused or denied anywhere is *Needs action* and names where. A
+service that was read but found nothing says so ("It found nothing to count"): the account has none
+of that kind, or none had usage in the days read, and that is not an error. The *Dollar value* row
+counts the lines that are stored, so a later sync that read nothing does not change it.
 
 What the panel can and cannot tell you:
 
@@ -1261,9 +1264,10 @@ What the panel can and cannot tell you:
 - A read that succeeds but returns nothing is shown as *Needs action* with the SEMOSS setting to
   check, because the add-on cannot tell "nothing ran" from "SEMOSS is not recording it". If nothing
   did run in those days, make a call and sync again.
-- Databricks, Snowflake, BigQuery, the provider reports and Textract and Transcribe show only
-  whether they are on and whether they have read yet. A failed sync of those appears as the error
-  on the page, not on the panel.
+- Databricks, Snowflake, BigQuery and the provider reports show only whether they are on and
+  whether they have read yet. A failed sync of those appears as the error on the page, not on the
+  panel. Textract and Transcribe are the exception: a failed read stays on the panel, with the
+  setting or SEMOSS build it needs, until a later sync succeeds.
 - Bedrock call-by-call matching shows whether it is on; confirm its access with the check in the
   AWS panel.
 

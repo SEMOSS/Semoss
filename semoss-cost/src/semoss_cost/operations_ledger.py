@@ -335,6 +335,18 @@ class OperationsLedger(Ledger):
             ).fetchall()
         return [line_type.model_validate_json(row["payload"]) for row in rows]
 
+    def line_totals(self, cloud: CloudId) -> tuple[int, int]:
+        """How many lines of this cloud are stored, and how many of them carry a price. The setup
+        page judges prices from this, not from the last sync, which may have read nothing."""
+        with self._db() as db:
+            row = db.execute(
+                "SELECT COUNT(*) AS total, "
+                "COALESCE(SUM(json_extract(payload, '$.amount_usd') IS NOT NULL), 0) AS priced "
+                "FROM cloud_lines WHERE cloud = ?",
+                (cloud,),
+            ).fetchone()
+        return int(row["total"]), int(row["priced"])
+
     def cloud_status(self, cloud: CloudId) -> dict[str, object]:
         with self._db() as db:
             last = db.execute(
@@ -671,7 +683,7 @@ class OperationsLedger(Ledger):
             for row in rows
         ]
 
-    def record_sync_failure(self, source_id: str, kind: Kind, code: str, message: str) -> None:
+    def record_sync_failure(self, source_id: str, kind: str, code: str, message: str) -> None:
         """Remember why the latest read of SEMOSS failed, until a read succeeds."""
         with self._db() as db:
             db.execute(
@@ -679,7 +691,7 @@ class OperationsLedger(Ledger):
                 (source_id, kind, datetime.now(UTC).isoformat(), code[:80], message[:400]),
             )
 
-    def clear_sync_failure(self, source_id: str, kind: Kind) -> None:
+    def clear_sync_failure(self, source_id: str, kind: str) -> None:
         with self._db() as db:
             db.execute("DELETE FROM sync_failures WHERE source_id=? AND kind=?", (source_id, kind))
 

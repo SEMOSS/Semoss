@@ -86,11 +86,17 @@ def fix_for(code: str | None, kind: str | None = None) -> list[str]:
         setting = (
             f"{USER_TRACKING}=true" if kind in ("database", "function") else f"{MODEL_LOGS}=true"
         )
+        build = (
+            "Check that this SEMOSS build has the FUNCTION_TRACKING table (older builds do not); "
+            "see 'What your SEMOSS instance must provide' in the guide."
+            if kind == "function"
+            else "Check that this SEMOSS build has the enterprise usage read; see 'What your "
+            "SEMOSS instance must provide' in the guide."
+        )
         return [
             "Sign in to SEMOSS as an administrator.",
             f"Check that {setting} is set {SETTINGS_PLACE}, restart SEMOSS, and sync again.",
-            "Check that this SEMOSS build has the enterprise usage read; see 'What your SEMOSS "
-            "instance must provide' in the guide.",
+            build,
         ]
     return list(_FIXES.get(code or "", []))
 
@@ -508,11 +514,14 @@ def _service_row(
     who = _WHO[cloud.id]
     if state == "read":
         count = len(steps)
-        return SetupRow(
-            **base,
-            state="working",
-            why=f"Read in {count} {_UNIT[cloud.id]}{'' if count == 1 else 's'}.",
-        )
+        read = f"Read in {count} {_UNIT[cloud.id]}{'' if count == 1 else 's'}."
+        counted = [item.get("lines") for item in steps]
+        if all(found == 0 for found in counted):
+            read += (
+                " It found nothing to count: none of this kind exist there, or none had usage "
+                "in the days read."
+            )
+        return SetupRow(**base, state="working", why=read)
     if state == "denied":
         return SetupRow(
             **base,
@@ -574,8 +583,10 @@ def _price_row(cloud: CloudFacts) -> SetupRow:
     last = status.get("last_result") or {}
     base = {"id": f"{cloud.id}-prices", "group": cloud.label, "value": "Dollar value (list prices)"}
     prices = status.get("prices")
-    lines = int(last.get("lines", 0) or 0)
-    priced = last.get("priced_lines")
+    # what is stored is what the pages show; the last sync may have read nothing at all
+    stored = status.get("stored_lines")
+    lines = int(stored if stored is not None else last.get("lines", 0) or 0)
+    priced = status.get("stored_priced") if stored is not None else last.get("priced_lines")
     if cloud.id == "aws" and prices is None:
         if status.get("price_api"):
             return SetupRow(
@@ -599,11 +610,19 @@ def _price_row(cloud: CloudFacts) -> SetupRow:
         )
     if not last:
         return SetupRow(**base, state="waiting", why="Nothing has been synced yet.")
+    if not lines:
+        return SetupRow(
+            **base,
+            state="waiting",
+            why="No usage lines are stored yet, so there is nothing to price.",
+            fix=["Resolve any service above that needs action, then sync again."],
+        )
     if lines and priced == 0:
         return SetupRow(
             **base,
             state="action",
-            why=f"None of the {lines:,} lines has a price, so every dollar value is Unavailable.",
+            why=f"None of the {lines:,} stored lines has a price, so every dollar value is "
+            "Unavailable.",
             fix=[
                 f"Read the price notes in the {cloud.label} panel for the reason, then see "
                 f"'{_SECTION[cloud.id]}' in the guide for how prices are supplied."
@@ -613,10 +632,10 @@ def _price_row(cloud: CloudFacts) -> SetupRow:
         return SetupRow(
             **base,
             state="working",
-            why=f"{priced:,} of {lines:,} lines are priced; {lines - priced:,} show as "
+            why=f"{priced:,} of {lines:,} stored lines are priced; {lines - priced:,} show as "
             "Unavailable because no list price was found for them.",
         )
-    return SetupRow(**base, state="working", why="Every line read has a list price.")
+    return SetupRow(**base, state="working", why="Every stored line has a list price.")
 
 
 def _cloud_rows(cloud: CloudFacts) -> list[SetupRow]:
@@ -730,6 +749,22 @@ def _other_rows(others: Mapping[str, Mapping[str, Any]]) -> list[SetupRow]:
             )
             continue
         synced = status.get("last_sync_at")
+        failure = status.get("last_failure")
+        if failure:
+            rows.append(
+                SetupRow(
+                    id=f"{key}-read",
+                    group=label,
+                    value=value,
+                    state="action",
+                    why=f"The last read, {_when(failure['failed_at'])}, failed: "
+                    f"{failure['message']}",
+                    fix=fix_for(failure["code"], "function")
+                    or ["Sync again; if it keeps failing, see Troubleshooting in the guide."],
+                    needs=needs,
+                )
+            )
+            continue
         rows.append(
             SetupRow(
                 id=f"{key}-read",

@@ -459,8 +459,11 @@ class AwsCollector:
                     result.steps.append(StepOutcome(step=label, scope=region, state="timed_out"))
                     continue
                 try:
-                    result.lines.extend(step(region, window))
-                    result.steps.append(StepOutcome(step=label, scope=region, state="read"))
+                    found = step(region, window)
+                    result.lines.extend(found)
+                    result.steps.append(
+                        StepOutcome(step=label, scope=region, state="read", lines=len(found))
+                    )
                 except OutOfTime:
                     # a step that reads many pages stops itself: what it had is not a total
                     result.complete = False
@@ -498,12 +501,19 @@ class AwsCollector:
         if not result.complete:
             result.kept_services = sorted(set(result.kept_services))
             if refused:
+                unreachable = {
+                    item.state for item in result.steps if item.state in ("refused", "unreachable")
+                } == {"unreachable"}
+                advice = (
+                    "Check outbound HTTPS from this host to AWS, then test with "
+                    if unreachable
+                    else "Check the credentials and regions with "
+                )
                 result.notes.insert(
                     0,
                     f"Nothing was read for {', '.join(refused)}: {'; '.join(reasons)}. "
                     "What was stored earlier for those services is kept and may be out of "
-                    "date. Check the credentials and regions with "
-                    "`python -m semoss_cost check --online`.",
+                    f"date. {advice}`python -m semoss_cost check --online`.",
                 )
             if timed_out:
                 result.notes.insert(

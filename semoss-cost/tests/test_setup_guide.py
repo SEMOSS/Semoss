@@ -210,6 +210,55 @@ def test_prices_are_judged_from_the_catalog_and_the_priced_lines() -> None:
     assert aws_fetching["aws-prices"].state == "waiting"
 
 
+def test_prices_are_judged_from_what_is_stored_not_from_a_sync_that_read_nothing() -> None:
+    steps = [step("Virtual machines", "subscription ...5555", "refused", "rejected")]
+    # the last sync was refused and read nothing, but 140 of 437 stored lines have no price
+    refused = cloud("aws", steps, prices={"entries": 1}, stored_lines=437, stored_priced=297)
+    refused[0].status["last_result"].update(lines=0, priced_lines=0)
+    row = rows(semoss(), refused)["aws-prices"]
+    assert row.state == "working" and "297 of 437 stored lines" in row.why
+    # with nothing stored at all there is nothing to judge, whatever the last sync said
+    empty = cloud("aws", steps, prices={"entries": 1}, stored_lines=0, stored_priced=0)
+    empty[0].status["last_result"].update(lines=0, priced_lines=0)
+    row = rows(semoss(), empty)["aws-prices"]
+    assert row.state == "waiting" and "nothing to price" in row.why
+    none = cloud("aws", steps, prices={"entries": 1}, stored_lines=5, stored_priced=0)
+    assert rows(semoss(), none)["aws-prices"].state == "action"
+
+
+def test_a_service_that_was_read_and_found_nothing_says_so() -> None:
+    found = [{**step("RDS", "us-east-1", "read"), "lines": 0}]
+    counted = [{**step("S3", "us-east-1", "read"), "lines": 4}]
+    old = [step("EFS", "us-east-1", "read")]  # a sync recorded before steps counted their lines
+    mixed = [
+        {**step("EC2 and EBS", "us-east-1", "read"), "lines": 0},
+        {**step("EC2 and EBS", "us-west-2", "read"), "lines": 2},
+    ]
+    shown = rows(semoss(), cloud("aws", found + counted + old + mixed, prices={"entries": 1}))
+    assert shown["aws-rds"].state == "working" and "found nothing" in shown["aws-rds"].why
+    assert "found nothing" not in shown["aws-s3"].why and shown["aws-s3"].why.startswith("Read in")
+    assert "found nothing" not in shown["aws-efs"].why
+    assert "found nothing" not in shown["aws-ec2-and-ebs"].why
+
+
+def test_a_failed_functions_read_is_not_shown_as_waiting() -> None:
+    failure = {
+        "failed_at": "2026-12-02T00:00:00+00:00",
+        "code": "pixel_rejected",
+        "message": "the FUNCTION_TRACKING read was rejected",
+    }
+    facts = SetupFacts(
+        semoss=semoss(),
+        clouds=[],
+        others={"functions": {"enabled": True, "last_sync_at": None, "last_failure": failure}},
+    )
+    row = {item.id: item for item in build_setup(facts).rows}["functions-read"]
+    assert row.state == "action" and "FUNCTION_TRACKING read was rejected" in row.why
+    text = " ".join(row.fix)
+    assert "USER_TRACKING_ENABLED=true" in text and "FUNCTION_TRACKING table" in text
+    assert "MODEL_INFERENCE_LOGS_ENABLED" not in text
+
+
 def test_other_integrations_are_off_waiting_or_working() -> None:
     facts = SetupFacts(
         semoss=semoss(),

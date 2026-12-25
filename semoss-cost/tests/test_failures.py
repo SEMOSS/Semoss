@@ -110,6 +110,31 @@ def test_refused_credentials_make_the_sync_incomplete_and_keep_what_was_stored(
         assert (again["complete"], again["lines"]) == (True, 1)
 
 
+def test_an_unreachable_aws_points_at_the_network_not_the_credentials(tmp_path: Path) -> None:
+    class Unreachable(Switch):
+        def client(self, service: str, region_name: str | None = None) -> Any:
+            if self.broken:
+                raise named("EndpointConnectionError")
+            return self.working.client(service, region_name)
+
+    session = Unreachable(aws_session())
+    app = app_with(tmp_path, aws=enabled(tmp_path), session=session)  # type: ignore[arg-type]
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        first = client.post("/platform/aws/sync", json={"window": WINDOW}, headers=admin).json()
+        # every step that was read says how many lines it found, 0 included
+        counts = [item["lines"] for item in first["steps"] if item["state"] == "read"]
+        assert sum(counts) == 1 and 0 in counts and all(isinstance(n, int) for n in counts)
+        session.broken = True
+        second = client.post("/platform/aws/sync", json={"window": WINDOW}, headers=admin).json()
+        lead = second["notes"][0]
+        assert lead.startswith("Nothing was read for ") and "could not be reached" in lead
+        assert "outbound HTTPS" in lead and "credentials and regions" not in lead
+        assert all(
+            item["state"] == "unreachable" and "lines" not in item for item in second["steps"]
+        )
+
+
 def test_one_service_denied_is_still_a_note_not_an_incomplete_sync(tmp_path: Path) -> None:
     session = aws_session()
     session.clients["rds"] = AwsError("AccessDenied")  # type: ignore[assignment]
