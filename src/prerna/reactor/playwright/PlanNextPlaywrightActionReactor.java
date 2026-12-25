@@ -42,6 +42,7 @@ import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.BoundingBox;
 
+import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
@@ -389,22 +390,10 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 			}
 
 			List<Map<String, Object>> history = parseHistory(this.keyValue.get(KEY_HISTORY));
-			RemoteBrowserSession session = ownedSession(sessionId);
-			String pageUrl, pageTitle, tabId;
-			Map<String, Object> pageState;
-			List<Map<String, Object>> availableActions;
-			var lock = session.getPlaywrightSession().getOperationLock();
-			lock.lock();
-			try {
-				Page page = session.getActivePage();
-				tabId = session.getActiveTabId();
-				pageUrl = page.url();
-				pageTitle = page.title();
-				pageState = pageState(page);
-				availableActions = availableActions(page, pageState);
-			} finally {
-				lock.unlock();
-			}
+			Observation view = observe(this.insight.getUser(), sessionId, "");
+			String pageUrl = view.url(), pageTitle = view.title(), tabId = view.tabId();
+			Map<String, Object> pageState = view.state();
+			List<Map<String, Object>> availableActions = view.actions();
 			String roomContext = GeneratePlaywrightFieldActionsReactor.buildRoomContext(room, messageLimit);
 			String prompt = buildPrompt(goal, roomContext, pageUrl, pageTitle, pageState, availableActions, history,
 					iteration, maxIterations);
@@ -448,19 +437,33 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 		}
 	}
 
-	private RemoteBrowserSession ownedSession(String sessionId) {
-		RemoteBrowserSession session = RemoteBrowserSessionManager.getInstance().getSession(sessionId).orElse(null);
-		if (session == null) {
-			throw new IllegalArgumentException("Browser session '" + sessionId + "' not found");
-		}
-		if (!session.isOwnedBy(this.insight.getUser())) {
+	record Observation(String url, String title, String tabId, Map<String, Object> state,
+			List<Map<String, Object>> actions) {}
+
+	static Observation observe(User user, String sessionId, String expectedTab) {
+		RemoteBrowserSession session = RemoteBrowserSessionManager.getInstance().getSession(sessionId)
+				.orElseThrow(() -> new IllegalArgumentException("Browser session is unavailable"));
+		if (!session.isOwnedBy(user)) {
 			throw new IllegalArgumentException("Browser session does not belong to the current user");
 		}
-		Page page = session.getActivePage();
-		if (page == null || page.isClosed()) {
-			throw new IllegalArgumentException("No active browser page");
+		var lock = session.getPlaywrightSession().getOperationLock();
+		lock.lock();
+		try {
+			Page page = session.getActivePage();
+			String tabId = session.getActiveTabId();
+			if (page == null || page.isClosed() || (!expectedTab.isBlank() && !expectedTab.equals(tabId))) {
+				throw new IllegalArgumentException("Active browser tab changed or closed");
+			}
+			String url = page.url();
+			Map<String, Object> state = pageState(page);
+			List<Map<String, Object>> actions = availableActions(page, state);
+			if (!url.equals(page.url())) {
+				throw new IllegalArgumentException("Browser navigated during observation");
+			}
+			return new Observation(url, page.title(), tabId, state, actions);
+		} finally {
+			lock.unlock();
 		}
-		return session;
 	}
 
 	static List<Map<String, Object>> availableActions(Page page, Map<String, Object> pageState) {
