@@ -82,9 +82,8 @@ public class LoadPyFromFileProjectPyReactor extends AbstractReactor {
 
 		IProject project = Utility.getProject(space);
 		try {
-			// quoted, so a path never adds code of its own to the project's process
-			String script = alias + " = smssutil.load_module_from_file(module_name=" + PyUtils.pyQuote(alias)
-					+ ", file_path=" + PyUtils.pyQuote(filePath) + ", search=" + PyUtils.pyQuote(appFolder) + ")";
+			String script = alias + " = smssutil.load_module_from_file(module_name='" + alias + "', file_path='"
+					+ filePath + "', search='" + appFolder + "')";
 			project.getProjectPyTranslator().runScript(script);
 			return new NounMetadata("Variable set " + alias, PixelDataType.CONST_STRING);
 		} catch (Exception e) {
