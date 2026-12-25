@@ -38,7 +38,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.commons.io.FileUtils;
@@ -62,6 +64,9 @@ public final class EngineSandbox implements AutoCloseable {
 
 	private static final Logger classLogger = LogManager.getLogger(EngineSandbox.class);
 	private static final AtomicBoolean WARNED_MODE = new AtomicBoolean(false);
+	/** The jails in use, to delete when the server stops: its shutdown only closes databases. */
+	private static final Set<EngineSandbox> OPEN = ConcurrentHashMap.newKeySet();
+	private static final AtomicBoolean HOOK_INSTALLED = new AtomicBoolean(false);
 
 	private final SymlinkHelper helper;
 
@@ -101,7 +106,11 @@ public final class EngineSandbox implements AutoCloseable {
 		}
 		// the name is kept short: a socket's path in here is limited to about 108 bytes
 		String folder = SandboxSettings.CHROOT_DIR.value() + "/eng-" + UUID.randomUUID();
+		if (HOOK_INSTALLED.compareAndSet(false, true)) {
+			Runtime.getRuntime().addShutdownHook(new Thread(EngineSandbox::deleteOpen, "engine-sandbox-shutdown"));
+		}
 		EngineSandbox sandbox = new EngineSandbox(new SymlinkHelper(folder));
+		OPEN.add(sandbox);
 		try {
 			sandbox.helper.grantInPlace(engineFolder);
 			Path venv = sandbox.helper.getSandboxMode() == SandboxSettings.Mode.FAKECHROOT ? venvRoot(venvPath) : null;
@@ -134,7 +143,51 @@ public final class EngineSandbox implements AutoCloseable {
 	/** Deletes the jail's folder. The engine's own folder is not in it. */
 	@Override
 	public void close() {
+		OPEN.remove(this);
 		this.helper.removeChrootFolder();
+	}
+
+	/**
+	 * Deletes the jails still in use when the server stops. The web application is unloaded by then
+	 * and can load no more classes, so this uses only what is loaded already, not {@link #close()}.
+	 */
+	private static void deleteOpen() {
+		for (EngineSandbox sandbox : OPEN) {
+			File jail = new File(sandbox.helper.getUserChrootFolder());
+			// NONO_ROOT_DIR can put nono's files outside the jail's folder
+			File workspace = sandbox.helper.getSandboxMode() == SandboxSettings.Mode.NONO
+					? sandbox.nonoRoot().toFile()
+					: jail;
+			// a process that is stopping can still write a file
+			for (int i = 0; i < 20 && (jail.exists() || workspace.exists()); i++) {
+				if (i > 0) {
+					try {
+						Thread.sleep(100);
+					} catch (InterruptedException e) {
+						return;
+					}
+				}
+				delete(workspace);
+				delete(jail);
+			}
+		}
+	}
+
+	/** Deletes a file or folder. A link is deleted, not what it leads to. */
+	private static void delete(File file) {
+		if (!Files.isSymbolicLink(file.toPath()) && file.isDirectory()) {
+			// the platform's copies in the jail are read-only
+			file.setReadable(true);
+			file.setWritable(true);
+			file.setExecutable(true);
+			File[] children = file.listFiles();
+			if (children != null) {
+				for (File child : children) {
+					delete(child);
+				}
+			}
+		}
+		file.delete();
 	}
 
 	/**
@@ -151,10 +204,13 @@ public final class EngineSandbox implements AutoCloseable {
 
 	/** The folder in the jail, as the server sees it, that holds the files of calls. */
 	private Path callsFolder() {
-		Path jail = Paths.get(this.helper.getUserChrootFolder());
-		return this.helper.getSandboxMode() == SandboxSettings.Mode.NONO
-				? NonoWorkspace.rootForUser(SandboxSettings.NONO_ROOT_DIR.configured(), jail.toString()).resolve("rw/calls")
-				: jail.resolve("calls");
+		return this.helper.getSandboxMode() == SandboxSettings.Mode.NONO ? nonoRoot().resolve("rw/calls")
+				: Paths.get(this.helper.getUserChrootFolder(), "calls");
+	}
+
+	private Path nonoRoot() {
+		return NonoWorkspace.rootForUser(SandboxSettings.NONO_ROOT_DIR.configured(),
+				this.helper.getUserChrootFolder());
 	}
 
 	/** The path the process sees for a file in the jail. */
