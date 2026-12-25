@@ -114,6 +114,34 @@ class MessageUtilsFileReferenceUnitTests {
 	}
 
 	@Test
+	void onlyThePathsOfFilesJavaNamedAreReplaced() {
+		String messages = """
+				[{"mediaInputs":[{"filePath":"/room/a.png","fileSize":3}],
+				"parts":[{"type":"MEDIA","mediaInfo":{"filePath":"/room/a.png"}},
+				{"type":"TOOL_CALL","toolCall":{"arguments":{"filePath":"/etc/passwd"}}},
+				{"type":"TOOL_RESULT","toolResult":{"output":%s}},
+				{"type":"TOOL_RESULT","toolResult":{"output":"filePath: /etc/passwd"}},
+				{"type":"TEXT","text":"filePath /room/a.png","empty":null}]}]"""
+				.formatted(new Gson().toJson(envelope(block("image", "filePath", "/room/b.png"))));
+
+		JsonObject message = JsonParser.parseString(MessageUtils.replaceFilePaths(messages, path -> "/jail" + path))
+				.getAsJsonArray().get(0).getAsJsonObject();
+
+		assertEquals("/jail/room/a.png",
+				message.getAsJsonArray("mediaInputs").get(0).getAsJsonObject().get("filePath").getAsString());
+		List<JsonObject> parts = new ArrayList<>();
+		message.getAsJsonArray("parts").forEach(part -> parts.add(part.getAsJsonObject()));
+		assertEquals("/jail/room/a.png", parts.get(0).getAsJsonObject("mediaInfo").get("filePath").getAsString());
+		assertEquals("/etc/passwd", parts.get(1).getAsJsonObject("toolCall").getAsJsonObject("arguments")
+				.get("filePath").getAsString());
+		assertEquals(envelope(block("image", "filePath", "/jail/room/b.png")),
+				parts.get(2).getAsJsonObject("toolResult").get("output").getAsString());
+		assertEquals("filePath: /etc/passwd", parts.get(3).getAsJsonObject("toolResult").get("output").getAsString());
+		assertEquals("filePath /room/a.png", parts.get(4).get("text").getAsString());
+		assertTrue(parts.get(4).get("empty").isJsonNull());
+	}
+
+	@Test
 	void aRewrittenFileGoesWithItsNewSize() throws IOException {
 		Path file = Files.writeString(roomFolder.resolve("report.docx"), "docx bytes");
 		JsonObject media = new JsonObject();
