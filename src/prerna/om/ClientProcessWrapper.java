@@ -267,8 +267,8 @@ public class ClientProcessWrapper {
 			if (!serverRunning) {
 				// How the worker is jailed is decided in one place, whatever the mode.
 				// User-authored python gets a SymlinkHelper from
-				// User.startPythonSocketServerAndClient, and a function engine from its
-				// EngineSandbox; other engine-owned workers and Project python pass null
+				// User.startPythonSocketServerAndClient, and an engine from its
+				// EngineSandbox; Project python and an engine without a jail pass null
 				// and so are never jailed.
 				ISandbox sandbox = SandboxFactory.of(this.chrootSymlinkHelper, this.user);
 				applyWorker(sandbox.spawnWorker(new WorkerSpec(nativePyServer ? WorkerKind.PYTHON : WorkerKind.JAVA,
@@ -1521,11 +1521,12 @@ public class ClientProcessWrapper {
 	 * @param engineOwned   true when an engine owns this process rather than a
 	 *                      user's python code, which tells the python server to
 	 *                      skip the adapters meant for user code
+	 * @param cacheFolder   where the process keeps its downloads, or null
 	 * @return a two-element array: { the spawned {@link Process} (or null on
 	 *         failure), the process prefix string }
 	 */
 	public static Object[] startTCPServerNativePyChroot(String chrootDir, String insightFolder, String port, String py,
-			String timeout, String loggerLevel, boolean engineOwned) {
+			String timeout, String loggerLevel, boolean engineOwned, String cacheFolder) {
 		String prefix = "";
 		Process thisProcess = null;
 		String finalDir = insightFolder.replace("\\", "/");
@@ -1547,6 +1548,9 @@ public class ClientProcessWrapper {
 			String sandboxPath = getConfiguredSandboxPath();
 			if (!sandboxPath.isEmpty()) {
 				commands.add("PATH=" + sandboxPath);
+			}
+			if (cacheFolder != null) {
+				commands.add("XDG_CACHE_HOME=" + cacheFolder);
 			}
 			Collections.addAll(commands, py, gaasServer, "--port", port, "--max_count", "1", "--py_folder", pyBase,
 					"--insight_folder", finalDir, "--prefix", prefix, "--timeout", timeout, "--logger_level",

@@ -212,6 +212,9 @@ public final class NonoSandbox extends AbstractSandbox {
 		pb.directory(serverDirectoryPath.toFile());
 		NonoCommandBuilder.configureEnvironment(pb.environment(), workspace, SandboxSettings.NONO_SCRUB_ENV.asBoolean(),
 				SandboxSettings.SANDBOX_PATH.value(), secretsDir);
+		if (helper.getCacheFolder() != null) {
+			pb.environment().put("XDG_CACHE_HOME", helper.getCacheFolder());
+		}
 		if (secretProxy != null) {
 			pb.environment().putAll(secretProxy.workerEnv());
 		} else if (phantomSecrets) {
