@@ -48,6 +48,7 @@ from semoss_cost.semoss_connector import (
     load_semoss_sources,
 )
 from semoss_cost.semoss_usage import NativeSyncResult, NativeUsageReport, SemossIdentity, SyncWindow
+from semoss_cost.setup_guide import fix_for
 from semoss_cost.usage import UsageEstimate, UsageEvent, UsageSummary, estimate, summarize_usage
 
 logger = logging.getLogger(__name__)
@@ -153,7 +154,8 @@ def create_app(
     async def connector_failure(request: Request, exc: ConnectorError) -> JSONResponse:
         logger.warning("SEMOSS connector failed: %s", exc.code)
         return JSONResponse(
-            status_code=exc.status_code, content={"code": exc.code, "detail": str(exc)}
+            status_code=exc.status_code,
+            content={"code": exc.code, "detail": str(exc), "fix": fix_for(exc.code)},
         )
 
     @app.get("/health")

@@ -61,6 +61,11 @@ class OperationsLedger(Ledger):
                     id TEXT PRIMARY KEY, source_id TEXT NOT NULL, kind TEXT NOT NULL,
                     completed_at TEXT NOT NULL, window TEXT NOT NULL, result TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS sync_failures (
+                    source_id TEXT NOT NULL, kind TEXT NOT NULL, failed_at TEXT NOT NULL,
+                    code TEXT NOT NULL, message TEXT NOT NULL,
+                    PRIMARY KEY (source_id, kind)
+                );
                 CREATE TABLE IF NOT EXISTS budget_alerts (
                     id TEXT PRIMARY KEY, scope TEXT NOT NULL, payload TEXT NOT NULL,
                     acknowledged INTEGER NOT NULL DEFAULT 0,
@@ -305,6 +310,9 @@ class OperationsLedger(Ledger):
                     json.dumps(
                         {
                             "lines": len(collection.lines),
+                            "priced_lines": sum(
+                                line.amount_usd is not None for line in collection.lines
+                            ),
                             "complete": collection.complete,
                             "not_reached": [item[:200] for item in collection.not_reached[:50]],
                             "steps": [
@@ -662,6 +670,79 @@ class OperationsLedger(Ledger):
             )
             for row in rows
         ]
+
+    def record_sync_failure(self, source_id: str, kind: Kind, code: str, message: str) -> None:
+        """Remember why the latest read of SEMOSS failed, until a read succeeds."""
+        with self._db() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO sync_failures VALUES (?,?,?,?,?)",
+                (source_id, kind, datetime.now(UTC).isoformat(), code[:80], message[:400]),
+            )
+
+    def clear_sync_failure(self, source_id: str, kind: Kind) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM sync_failures WHERE source_id=? AND kind=?", (source_id, kind))
+
+    def sync_failures(self, source_id: str) -> dict[str, dict[str, str]]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT kind, failed_at, code, message FROM sync_failures WHERE source_id=?",
+                (source_id,),
+            ).fetchall()
+        return {
+            str(row["kind"]): {
+                "failed_at": str(row["failed_at"]),
+                "code": str(row["code"]),
+                "message": str(row["message"]),
+            }
+            for row in rows
+        }
+
+    def last_sync_result(self, source_id: str, kind: Kind) -> dict[str, object] | None:
+        with self._db() as db:
+            row = db.execute(
+                "SELECT completed_at, window, result FROM operations_syncs "
+                "WHERE source_id=? AND kind=? ORDER BY rowid DESC LIMIT 1",
+                (source_id, kind),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "completed_at": str(row["completed_at"]),
+            "window": json.loads(row["window"]),
+            "result": json.loads(row["result"]),
+        }
+
+    def resource_overview(self, source_id: str, kind: Kind) -> list[dict[str, object]]:
+        """For each model or database seen: how many operations, and how many of them carry a
+        recorded cost or an application. This is all the setup page needs to say what is missing."""
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT json_extract(payload, '$.event.resource_id') AS resource, "
+                "COUNT(*) AS events, "
+                "SUM(json_extract(payload, '$.event.recorded_usd') IS NOT NULL) AS recorded, "
+                "SUM(json_extract(payload, '$.event.application_id') IS NOT NULL) "
+                "AS in_application "
+                "FROM cost_events WHERE source_id=? AND kind=? GROUP BY resource",
+                (source_id, kind),
+            ).fetchall()
+        return [
+            {
+                "resource": str(row["resource"]),
+                "events": int(row["events"]),
+                "recorded": int(row["recorded"] or 0),
+                "in_application": int(row["in_application"] or 0),
+            }
+            for row in rows
+        ]
+
+    def name_count(self, source_id: str, dimension: str) -> int:
+        with self._db() as db:
+            row = db.execute(
+                "SELECT COUNT(*) AS n FROM entity_names WHERE source_id=? AND dimension=?",
+                (source_id, dimension),
+            ).fetchone()
+        return int(row["n"])
 
     def sync_status(self, source_id: str) -> dict[str, object]:
         with self._db() as db:
