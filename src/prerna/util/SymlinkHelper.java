@@ -120,6 +120,8 @@ public class SymlinkHelper {
 	private final Map<String, Boolean> activeTransports = new ConcurrentHashMap<>();
 	private final Set<String> activeProjectIds = ConcurrentHashMap.newKeySet();
 	private SandboxTransporter transporter;
+	/** Folders the worker uses where they are; see {@link #grantInPlace(String)}. */
+	private final Set<String> foldersInPlace = ConcurrentHashMap.newKeySet();
 
 	/**
 	 * Project IDs granted to this helper so far (used by NONO phantom-token profile
@@ -732,6 +734,32 @@ public class SymlinkHelper {
 		boolean injected = !injectMode || enqueueOrInject(sourceDirName, sourceDirName, true);
 		boolean linked = createChrootSymlink(sourceDirName);
 		return injected && linked;
+	}
+
+	/**
+	 * Gives the worker a folder where it is, read and write, with no copy to keep
+	 * in step. A nono worker's grants are fixed when it starts, so this only works
+	 * before then. It suits an engine, whose one folder is known by that time.
+	 *
+	 * @param absPath absolute host path of the folder
+	 * @throws IllegalArgumentException when the folder is, or holds, one that every
+	 *                                  worker shares
+	 * @throws IllegalStateException    when the folder could not be linked
+	 */
+	public void grantInPlace(String absPath) {
+		String folder = Utility.normalizePath(absPath);
+		if (isPyFolderOrInside(folder) || sharedFolderCoveredBy(folder) != null) {
+			throw new IllegalArgumentException("Refusing to give a sandbox the shared folder " + folder);
+		}
+		if (!createChrootSymlink(folder)) {
+			throw new IllegalStateException("Could not give the sandbox the folder " + folder);
+		}
+		this.foldersInPlace.add(folder);
+	}
+
+	/** The folders given with {@link #grantInPlace(String)}. */
+	public Set<String> getFoldersInPlace() {
+		return Set.copyOf(this.foldersInPlace);
 	}
 
 	/**

@@ -38,6 +38,7 @@ import prerna.ds.py.PyUtils;
 import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.util.sandbox.EngineSandbox;
 
 public class LocalPythonCustomEmbeddingsFunctionEngine extends LocalPythonFunctionEngine
 		implements ICustomEmbeddingsFunctionEngine {
@@ -62,22 +63,30 @@ public class LocalPythonCustomEmbeddingsFunctionEngine extends LocalPythonFuncti
 
 		checkSocketStatus();
 
-		StringBuilder callMaker = new StringBuilder(this.canProcessFunctionName);
-		callMaker.append("(fileToProcess=").append(PyUtils.determineStringType(fileToProcess)).append(")");
+		try (EngineSandbox.Call call = EngineSandbox.newCall(this.sandbox, null)) {
+			StringBuilder callMaker = new StringBuilder(this.canProcessFunctionName);
+			callMaker.append("(fileToProcess=").append(PyUtils.determineStringType(new File(call.lend(fileToProcess))))
+					.append(")");
 
-		return (boolean) pyTranslator.runDirectPy(callMaker.toString());
+			return (boolean) pyTranslator.runDirectPy(callMaker.toString());
+		}
 	}
 
 	@Override
 	public int processDocument(String outputCsvFilePath, File fileToProcess, Map<String, Object> parameters) {
 		checkSocketStatus();
 
-		StringBuilder callMaker = new StringBuilder(this.functionName);
-		callMaker.append("(outputCsvFilePath=").append(PyUtils.determineStringType(outputCsvFilePath))
-				.append(",fileToProcess=").append(PyUtils.determineStringType(fileToProcess)).append(",parameters=")
-				.append(PyUtils.determineStringType(parameters)).append(")");
+		try (EngineSandbox.Call call = EngineSandbox.newCall(this.sandbox, null)) {
+			StringBuilder callMaker = new StringBuilder(this.functionName);
+			callMaker.append("(outputCsvFilePath=")
+					.append(PyUtils.determineStringType(call.output(outputCsvFilePath))).append(",fileToProcess=")
+					.append(PyUtils.determineStringType(new File(call.lend(fileToProcess)))).append(",parameters=")
+					.append(PyUtils.determineStringType(parameters)).append(")");
 
-		return ((Number) pyTranslator.runDirectPy(callMaker.toString())).intValue();
+			int rows = ((Number) pyTranslator.runDirectPy(callMaker.toString())).intValue();
+			call.finish();
+			return rows;
+		}
 	}
 
 	@Override

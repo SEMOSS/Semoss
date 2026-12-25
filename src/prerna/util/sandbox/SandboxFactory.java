@@ -41,10 +41,10 @@ public final class SandboxFactory {
 	}
 
 	/**
-	 * The sandbox for a user's helper. A null helper is the host: engine-owned workers and
-	 * {@code Project} python pass none and are not jailed.
+	 * The sandbox for the helper of a user or of an {@link EngineSandbox}. A null helper is the host:
+	 * {@code Project} python and the engines without a jail pass none.
 	 *
-	 * @param helper the user's helper, or null
+	 * @param helper the helper, or null
 	 * @param user   the user, or null; OpenShell needs it for one-shot commands
 	 * @return the sandbox
 	 */
