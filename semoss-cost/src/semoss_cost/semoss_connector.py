@@ -43,6 +43,9 @@ class ConnectorError(Exception):
         super().__init__(message)
         self.code = code
         self.status_code = status_code
+        # which read failed ("model", "database"), set by the sync that caught it, so the cure
+        # named in the answer is the one for that read
+        self.kind: str | None = None
 
 
 class SemossSource(Model):

@@ -901,6 +901,7 @@ def create_platform_app(
             result = read_semoss(client, kind, window, include_open_day)
         except ConnectorError as exc:
             ledger.record_sync_failure(SOURCE, kind, exc.code, str(exc))
+            exc.kind = kind
             raise
         ledger.clear_sync_failure(SOURCE, kind)
         return result

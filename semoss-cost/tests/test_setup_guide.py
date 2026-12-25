@@ -7,10 +7,13 @@ walks the whole app from a fresh install to a refused sync to a working one.
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
-from test_platform_api import ORIGIN, FakeSemoss, app_at, login, named_usage_upstream
+from test_platform_api import NOW, ORIGIN, FakeSemoss, app_at, login, named_usage_upstream
 
+from semoss_cost.platform import create_platform_app
+from semoss_cost.platform_client import PlatformSettings
 from semoss_cost.setup_guide import (
     NEEDS,
     CloudFacts,
@@ -316,3 +319,34 @@ def test_only_an_administrator_may_open_the_setup_page(tmp_path: Path) -> None:
         assert client.get("/platform/setup").status_code == 403
         client.cookies.clear()
         assert client.get("/platform/setup").status_code == 401
+
+
+def test_a_rejected_database_read_names_user_tracking_not_the_model_log_setting(
+    tmp_path: Path,
+) -> None:
+    upstream = FakeSemoss()
+    real = upstream.__call__
+
+    def rejecting(request: Any) -> Any:
+        if b"AdminSqlQuery" in request.content:
+            return httpx.Response(
+                200, json={"pixelReturn": [{"operationType": ["ERROR"], "output": "no table"}]}
+            )
+        return real(request)
+
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "cost.db",
+        settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
+        transport=httpx.MockTransport(rejecting),
+        now=lambda: NOW,
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        refused = client.post("/platform/sync/database", json={"window": WINDOW}, headers=admin)
+        assert refused.status_code == 502 and refused.json()["code"] == "pixel_rejected"
+        assert any("USER_TRACKING_ENABLED=true" in step for step in refused.json()["fix"])
+        assert not any("MODEL_INFERENCE_LOGS_ENABLED" in step for step in refused.json()["fix"])
+        row = setup_of(client, admin)["semoss-queries"]
+        assert row.state == "action"
+        assert any("USER_TRACKING_ENABLED=true" in step for step in row.fix)

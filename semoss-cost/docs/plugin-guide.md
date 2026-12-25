@@ -1215,9 +1215,14 @@ you, value by value, what works and what is still missing.
 
    | Setting | Without it |
    | --- | --- |
-   | `MODEL_INFERENCE_LOGS_ENABLED=true` | No model calls, tokens or recorded cost. |
-   | `USER_TRACKING_ENABLED=true` | No database queries, and no Textract or Transcribe usage. |
+   | `MODEL_INFERENCE_LOGS_ENABLED=true` (already `true` in the shipped `RDF_Map.prop`) | No model calls, tokens or recorded cost. |
+   | `USER_TRACKING_ENABLED=true` (`false` as shipped) | No database queries, and no Textract or Transcribe usage. A query sync is rejected by SEMOSS. |
    | `ENABLE_CSRF=true` (container image) | Every read is refused with "SEMOSS did not provide a CSRF token". |
+
+   Check the CSRF filter took effect: `curl -s -D - -o /dev/null -H 'X-CSRF-Token: Fetch'
+   <SEMOSS>/api/config/fetchCsrf` must show an `X-CSRF-Token` header. If it does not, the filter is
+   still commented out in the Monolith `web.xml` (the lines between `CSRF_FILTER_FLAG_START` and
+   `CSRF_FILTER_FLAG_END`); enable it there and restart SEMOSS.
 
 2. **Start the add-on** (see [Start the service](#start-the-service)) with `SEMOSS_COST_ENABLED=true`
    and `SEMOSS_COST_PLATFORM_URL`. Serve it where the SEMOSS cookie reaches it (see

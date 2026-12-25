@@ -155,7 +155,7 @@ def create_app(
         logger.warning("SEMOSS connector failed: %s", exc.code)
         return JSONResponse(
             status_code=exc.status_code,
-            content={"code": exc.code, "detail": str(exc), "fix": fix_for(exc.code)},
+            content={"code": exc.code, "detail": str(exc), "fix": fix_for(exc.code, exc.kind)},
         )
 
     @app.get("/health")
