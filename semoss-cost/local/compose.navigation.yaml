@@ -1,0 +1,11 @@
+services:
+  semoss:
+    volumes:
+      - ../../semoss-ui/packages/client/dist:/opt/tomcat/webapps/SemossWeb/packages/client/dist:ro
+    configs:
+      - source: cost-navigation
+        target: /opt/tomcat/webapps/SemossWeb/packages/client/dist/cost-plugin.json
+
+configs:
+  cost-navigation:
+    file: ../data/instance/cost-plugin.json

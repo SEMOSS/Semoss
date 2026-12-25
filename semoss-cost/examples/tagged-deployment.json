@@ -1,0 +1,27 @@
+{
+  "name": "Tag-scoped SEMOSS production",
+  "connection_ids": ["tag-demo"],
+  "required_tags": {
+    "application": "semoss",
+    "environment": "production"
+  },
+  "components": [
+    {
+      "id": "application",
+      "name": "Application servers",
+      "resources": [
+        {"connection_id": "tag-demo", "resource_id": "vm-semoss"}
+      ],
+      "tag_selectors": [
+        {"connection_id": "tag-demo", "tags": {"component": "application"}}
+      ]
+    },
+    {
+      "id": "inference",
+      "name": "Model inference",
+      "tag_selectors": [
+        {"connection_id": "tag-demo", "tags": {"component": "inference"}}
+      ]
+    }
+  ]
+}

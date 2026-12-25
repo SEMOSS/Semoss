@@ -1,0 +1,1397 @@
+{
+ "_comment": "Hand-built to the documented services.skus.list shape for tests. Not downloaded from Google, so it proves the parser follows the documented shape, not that Google's real SKU wording matches.",
+ "skus": [
+  {
+   "name": "services/X/skus/0001",
+   "skuId": "0001-0000-0000",
+   "description": "N2 Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 30000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0002",
+   "skuId": "0002-0000-0000",
+   "description": "N2 Instance Ram running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "RAM",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.h",
+      "usageUnitDescription": "gibibyte hour",
+      "baseUnit": "GiBy.h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 4000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0003",
+   "skuId": "0003-0000-0000",
+   "description": "Spot Preemptible N2 Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "Preemptible"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 9000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0004",
+   "skuId": "0004-0000-0000",
+   "description": "Spot Preemptible N2 Instance Ram running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "RAM",
+    "usageType": "Preemptible"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.h",
+      "usageUnitDescription": "gibibyte hour",
+      "baseUnit": "GiBy.h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 1200000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0005",
+   "skuId": "0005-0000-0000",
+   "description": "E2 Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 20000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0006",
+   "skuId": "0006-0000-0000",
+   "description": "E2 Instance Ram running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "RAM",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.h",
+      "usageUnitDescription": "gibibyte hour",
+      "baseUnit": "GiBy.h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 3000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0007",
+   "skuId": "0007-0000-0000",
+   "description": "N1 Predefined Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 31000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0008",
+   "skuId": "0008-0000-0000",
+   "description": "N1 Predefined Instance Ram running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "RAM",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.h",
+      "usageUnitDescription": "gibibyte hour",
+      "baseUnit": "GiBy.h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 4200000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0009",
+   "skuId": "0009-0000-0000",
+   "description": "Custom Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 33000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0010",
+   "skuId": "0010-0000-0000",
+   "description": "Custom Instance Ram running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "RAM",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.h",
+      "usageUnitDescription": "gibibyte hour",
+      "baseUnit": "GiBy.h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 4500000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0011",
+   "skuId": "0011-0000-0000",
+   "description": "N2 Custom Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 33000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0012",
+   "skuId": "0012-0000-0000",
+   "description": "N2 Custom Instance Ram running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "RAM",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.h",
+      "usageUnitDescription": "gibibyte hour",
+      "baseUnit": "GiBy.h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 4500000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0013",
+   "skuId": "0013-0000-0000",
+   "description": "N2D AMD Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 27000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0014",
+   "skuId": "0014-0000-0000",
+   "description": "N2D AMD Instance Ram running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "RAM",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.h",
+      "usageUnitDescription": "gibibyte hour",
+      "baseUnit": "GiBy.h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 3600000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0015",
+   "skuId": "0015-0000-0000",
+   "description": "Compute optimized Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 35000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0016",
+   "skuId": "0016-0000-0000",
+   "description": "Compute optimized Instance Ram running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "RAM",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.h",
+      "usageUnitDescription": "gibibyte hour",
+      "baseUnit": "GiBy.h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 4700000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0017",
+   "skuId": "0017-0000-0000",
+   "description": "Commitment v1: Cpu in Americas for 1 Year",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "Commit1Yr"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 19000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0018",
+   "skuId": "0018-0000-0000",
+   "description": "N2 Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "Commit1Yr"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 20000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0019",
+   "skuId": "0019-0000-0000",
+   "description": "Licensing Fee for Windows Server 2022 Datacenter Edition (CPU cost)",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "License",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 46000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0020",
+   "skuId": "0020-0000-0000",
+   "description": "Sole Tenancy Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 40000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0021",
+   "skuId": "0021-0000-0000",
+   "description": "Micro Instance with burstable CPU running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "h",
+      "usageUnitDescription": "hour",
+      "baseUnit": "h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 7600000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0022",
+   "skuId": "0022-0000-0000",
+   "description": "N2 Instance Core running in Americas",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Compute",
+    "resourceGroup": "CPU",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "asia-east1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.h",
+      "usageUnitDescription": "gibibyte hour",
+      "baseUnit": "GiBy.h",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 500000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0023",
+   "skuId": "0023-0000-0000",
+   "description": "Storage PD Capacity",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "PDStandard",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 40000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0024",
+   "skuId": "0024-0000-0000",
+   "description": "Balanced PD Capacity",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "PDStandard",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 100000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0025",
+   "skuId": "0025-0000-0000",
+   "description": "SSD backed PD Capacity",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "PDStandard",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 170000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0026",
+   "skuId": "0026-0000-0000",
+   "description": "Regional Balanced PD Capacity",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "PDStandard",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 200000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0027",
+   "skuId": "0027-0000-0000",
+   "description": "Storage PD Snapshot",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "PDSnapshot",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1",
+    "us-east1",
+    "us-west1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 50000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0028",
+   "skuId": "0028-0000-0000",
+   "description": "Standard Storage Iowa",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "RegionalStorage",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 20000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0029",
+   "skuId": "0029-0000-0000",
+   "description": "Standard Storage US Multi-region",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "MultiRegionalStorage",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 26000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0030",
+   "skuId": "0030-0000-0000",
+   "description": "Nearline Storage Iowa",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "NearlineStorage",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 10000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0031",
+   "skuId": "0031-0000-0000",
+   "description": "Coldline Storage Iowa",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "ColdlineStorage",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 4000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0032",
+   "skuId": "0032-0000-0000",
+   "description": "Archive Storage Iowa",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "ArchiveStorage",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 1200000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0033",
+   "skuId": "0033-0000-0000",
+   "description": "Standard Storage Dual-region Iowa and South Carolina",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "DualRegionalStorage",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "nam4"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 36000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0034",
+   "skuId": "0034-0000-0000",
+   "description": "Standard Storage Iowa Class A Operations",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "RegionalOps",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "count",
+      "usageUnitDescription": "count",
+      "baseUnit": "count",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 50000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0035",
+   "skuId": "0035-0000-0000",
+   "description": "Standard Storage Early Delete Iowa",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "Early",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "us-central1"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 20000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  },
+  {
+   "name": "services/X/skus/0036",
+   "skuId": "0036-0000-0000",
+   "description": "Standard Storage Tiered Iowa",
+   "category": {
+    "serviceDisplayName": "x",
+    "resourceFamily": "Storage",
+    "resourceGroup": "RegionalStorage",
+    "usageType": "OnDemand"
+   },
+   "serviceRegions": [
+    "europe-west2"
+   ],
+   "pricingInfo": [
+    {
+     "summary": "",
+     "pricingExpression": {
+      "usageUnit": "GiBy.mo",
+      "usageUnitDescription": "gibibyte month",
+      "baseUnit": "GiBy.mo",
+      "baseUnitConversionFactor": 0,
+      "displayQuantity": 1,
+      "tieredRates": [
+       {
+        "startUsageAmount": 0,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 20000000
+        }
+       },
+       {
+        "startUsageAmount": 1024,
+        "unitPrice": {
+         "currencyCode": "USD",
+         "units": "0",
+         "nanos": 18000000
+        }
+       }
+      ]
+     },
+     "currencyConversionRate": 1
+    }
+   ]
+  }
+ ]
+}
