@@ -475,6 +475,18 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		assertNull(SecurityNativeUserUtils.getUserEmail("wrong"));
 	}
 
+	@Test
+	void testGetUserEmail_isOfTheNativeUser() {
+		assertTrue(
+				SecurityNativeUserUtils.addNativeUser(UnitTestSecurityAuthUtils.createAccessToken("test"), "Test123!"));
+		addMicrosoftUser("test");
+		addMicrosoftUser("other");
+
+		assertEquals("test@test.com", SecurityNativeUserUtils.getUserEmail("testid"));
+		// a username only a Microsoft user has is not a native user's
+		assertNull(SecurityNativeUserUtils.getUserEmail("otherid"));
+	}
+
 	///
 	/// userEmailExists
 	///
@@ -502,6 +514,18 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
+	void testGetNameUser_isOfTheNativeUser() {
+		assertTrue(
+				SecurityNativeUserUtils.addNativeUser(UnitTestSecurityAuthUtils.createAccessToken("test"), "Test123!"));
+		addMicrosoftUser("test");
+		addMicrosoftUser("other");
+
+		assertEquals("testname", SecurityNativeUserUtils.getNameUser("testid"));
+		// a username only a Microsoft user has is not a native user's
+		assertNull(SecurityNativeUserUtils.getNameUser("otherid"));
+	}
+
+	@Test
 	void testGetNameUser_usernameNotFound() {
 		assertNull(SecurityNativeUserUtils.getNameUser("wrong"));
 	}
@@ -522,6 +546,11 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 		assertFalse(SecurityNativeUserUtils.isCurrentPassword(newUser.getId(), newUser.getProvider(), "wrong"));
+	}
+
+	@Test
+	void testIsCurrentPassword_noAccount() {
+		assertFalse(SecurityNativeUserUtils.isCurrentPassword("nobody", AuthProvider.NATIVE, "Test123!"));
 	}
 
 	///
@@ -599,6 +628,23 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
+	void testPerformResetPassword_leavesTheSameIdOfAnotherLoginTypeAsItIs() throws Exception {
+		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
+		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
+		addMicrosoftUser("test");
+
+		SecurityNativeUserUtils.performResetPassword(newUser.getId(), "NewTest123!");
+
+		assertTrue(SecurityNativeUserUtils.logIn(newUser.getUsername(), "NewTest123!"));
+		// the Microsoft account has no password of its own, and still has none
+		assertEquals(1, (int) QueryExecutionUtility.queryOne(securityDb,
+				"SELECT COUNT(*) FROM SMSS_USER WHERE ID=? AND TYPE=? AND PASSWORD IS NULL AND SALT IS NULL", ps -> {
+					ps.setString(1, newUser.getId());
+					ps.setString(2, AuthProvider.MICROSOFT.getLabel());
+				}, rs -> rs.getInt(1)));
+	}
+
+	@Test
 	void testPerformResetPassword_notValid() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
@@ -643,5 +689,22 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 
 		assertEquals(2, storedPasswords(newUser.getId()).size());
 		assertTrue(SecurityNativeUserUtils.isPreviousPassword(newUser.getId(), AuthProvider.NATIVE, "NewTest123!"));
+	}
+
+	/**
+	 * Adds a person who signs in with Microsoft and has the id and username
+	 * {@link UnitTestSecurityAuthUtils#createAccessToken} gives the native user
+	 * with the same prefix, with another name and email. A native user with that
+	 * username is added first, since a native user cannot take a username someone
+	 * already has.
+	 *
+	 * @param prefix the start of the id and username, such as {@code test}
+	 */
+	private static void addMicrosoftUser(String prefix) {
+		AccessToken microsoft = UnitTestSecurityAuthUtils.createAccessToken(prefix);
+		microsoft.setProvider(AuthProvider.MICROSOFT);
+		microsoft.setName("Microsoft Name of " + prefix);
+		microsoft.setEmail("microsoft." + prefix + "@test.com");
+		assertTrue(SecurityUpdateUtils.addOAuthUser(microsoft));
 	}
 }

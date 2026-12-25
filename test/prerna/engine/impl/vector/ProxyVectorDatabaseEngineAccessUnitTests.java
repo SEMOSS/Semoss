@@ -43,7 +43,7 @@ import org.mockito.Mockito;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.EngineGrantee;
-import prerna.auth.utils.SecurityEngineAccessUtils;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.om.ThreadStore;
 
@@ -53,12 +53,12 @@ class ProxyVectorDatabaseEngineAccessUnitTests {
 	private static final String TARGET = "target-vector";
 	private static final EngineGrantee PROXY_ENGINE = new EngineGrantee(PROXY, "VECTOR");
 
-	private MockedStatic<SecurityEngineAccessUtils> access;
+	private MockedStatic<SecurityCachedAccessUtils> access;
 	private User user;
 
 	@BeforeEach
 	void setup() {
-		this.access = Mockito.mockStatic(SecurityEngineAccessUtils.class);
+		this.access = Mockito.mockStatic(SecurityCachedAccessUtils.class);
 		this.user = mock(User.class);
 		ThreadStore.setUser(this.user);
 	}
@@ -96,7 +96,7 @@ class ProxyVectorDatabaseEngineAccessUnitTests {
 
 	@Test
 	void theTargetsOwnerOpensTheCopyWithoutAPermission() {
-		this.access.when(() -> SecurityEngineAccessUtils.getUserPermission(this.user, TARGET, false))
+		this.access.when(() -> SecurityCachedAccessUtils.getUserPermission(this.user, TARGET, false))
 				.thenReturn(AccessPermissionEnum.OWNER);
 
 		assertDoesNotThrow(() -> ProxyVectorDatabaseEngine.requireEditorOnTarget(PROXY, TARGET));
@@ -104,7 +104,7 @@ class ProxyVectorDatabaseEngineAccessUnitTests {
 
 	@Test
 	void anEditorOfTheTargetStillNeedsThePermission() {
-		this.access.when(() -> SecurityEngineAccessUtils.getUserPermission(this.user, TARGET, false))
+		this.access.when(() -> SecurityCachedAccessUtils.getUserPermission(this.user, TARGET, false))
 				.thenReturn(AccessPermissionEnum.EDIT);
 
 		assertThrows(IllegalArgumentException.class,
@@ -121,7 +121,7 @@ class ProxyVectorDatabaseEngineAccessUnitTests {
 	}
 
 	private void grants(AccessPermissionEnum level) {
-		this.access.when(() -> SecurityEngineAccessUtils.getGranteePermission(PROXY_ENGINE, TARGET))
+		this.access.when(() -> SecurityCachedAccessUtils.getDelegatedPermission(PROXY_ENGINE, TARGET))
 				.thenReturn(level);
 	}
 }

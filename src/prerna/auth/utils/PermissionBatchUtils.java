@@ -58,8 +58,8 @@ import com.google.gson.JsonParseException;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.access.DelegatedPermissionQuery;
 import prerna.auth.access.EngineGrantee;
-import prerna.auth.access.GranteePermissionQuery;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
 import prerna.auth.access.ModelUsageLimitRule;
@@ -319,6 +319,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Validates batches without saving anything.
 	 *
+	 * @param user    the user who would save them
+	 * @param batches the changes, grouped by what they change
+	 * @param options how the changes are checked and saved
 	 * @return for each batch, its target and each change's index, whether it is
 	 *         allowed, and why not when it is not
 	 */
@@ -366,6 +369,16 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * {@link #saveChanges(User, List, PermissionBatchOptions, PermissionErrorRules)}
 	 * for one target.
+	 *
+	 * @param user    the user making the changes
+	 * @param target  the project, engine, insight or team the changes are on
+	 * @param changes the changes to the target
+	 * @param options how the changes are checked and saved
+	 * @param errors  the exceptions the method throws for the problems found
+	 * @return how many targets and changes were saved
+	 * @throws IllegalAccessException when the errors say so, or when a person
+	 *                                picked from the Microsoft directory cannot be
+	 *                                looked up
 	 */
 	static Map<String, Object> saveChanges(User user, PermissionTargetResource target, List<PermissionChange> changes,
 			PermissionBatchOptions options, PermissionErrorRules errors) throws IllegalAccessException {
@@ -376,6 +389,12 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * {@link #saveChanges(User, List, PermissionBatchOptions, PermissionErrorRules)}
 	 * for the methods that do not declare {@link IllegalAccessException}: it is
 	 * thrown as an {@link IllegalArgumentException} with the same message.
+	 *
+	 * @param user    the user making the changes
+	 * @param batches the changes, grouped by what they change
+	 * @param options how the changes are checked and saved
+	 * @param errors  the exceptions the method throws for the problems found
+	 * @return how many targets and changes were saved
 	 */
 	static Map<String, Object> saveChangesNoCheckedException(User user, List<PermissionBatch> batches,
 			PermissionBatchOptions options, PermissionErrorRules errors) {
@@ -389,6 +408,13 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * {@link #saveChangesNoCheckedException(User, List, PermissionBatchOptions, PermissionErrorRules)}
 	 * for one target.
+	 *
+	 * @param user    the user making the changes
+	 * @param target  the project, engine, insight or team the changes are on
+	 * @param changes the changes to the target
+	 * @param options how the changes are checked and saved
+	 * @param errors  the exceptions the method throws for the problems found
+	 * @return how many targets and changes were saved
 	 */
 	static Map<String, Object> saveChangesNoCheckedException(User user, PermissionTargetResource target,
 			List<PermissionChange> changes, PermissionBatchOptions options, PermissionErrorRules errors) {
@@ -401,6 +427,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * throw; an unchecked one is thrown here, and so is the fallback when the
 	 * errors give neither.
 	 *
+	 * @param errors   the exceptions the method throws for the problems found
+	 * @param problems the problems found
 	 * @param fallback the batch's own exception, thrown when the errors give none
 	 * @return the {@link IllegalAccessException} the errors give for the problems,
 	 *         for the caller to throw; an unchecked one is thrown here
@@ -434,13 +462,16 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * <li>People are notified, and the counts are returned.</li>
 	 * </ol>
 	 *
+	 * @param user    the user making the changes
+	 * @param batches the changes, grouped by what they change
+	 * @param options how the changes are checked and saved
 	 * @return how many targets and changes were saved
+	 * @throws Exception                when the save fails, after rolling it back
 	 * @throws PermissionBatchException when any change cannot be made, with every
 	 *                                  problem, including one another save made
 	 *                                  between the check and the save
 	 * @throws IllegalAccessException   when a person picked from the Microsoft
 	 *                                  directory cannot be looked up
-	 * @throws Exception                when the save fails, after rolling it back
 	 */
 	static Map<String, Object> save(User user, List<PermissionBatch> batches, PermissionBatchOptions options)
 			throws Exception {
@@ -521,11 +552,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		} catch (Exception e) {
 			throw writeFailureToThrow(user, batches, options, e);
 		}
-		// a grant or a team membership decides which usage limit applies to a person,
-		// so the limits cached on this server are read again. This runs after the
-		// commit, not inside it, or another thread could read the rows before the
-		// commit and cache them under the new version.
-		SecurityModelUsageLimitUtils.markChanged();
+		// A grant or a team membership decides what a person can use and which usage
+		// limit applies to them, so the access and limits cached on this server are
+		// read again. This runs after the commit, not inside it, or another thread
+		// could read the rows before the commit and cache them under the new version
+		AccessChangeVersion.markChanged();
 
 		PermissionBatchAudit.recordChanges(user, toSave, options);
 
@@ -564,18 +595,25 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 */
 	private static Exception writeFailureToThrow(User user, List<PermissionBatch> batches,
 			PermissionBatchOptions options, Exception failure) {
+		// Any failure but a unique key refusing a row is thrown as it is
 		if (!QueryExecutionUtility.isDuplicateKey(failure)) {
 			return failure;
 		}
+		// Another save wrote the same row first. validateBatches
+		// checks the batches again against what that save left,
+		// which says the problem in words the user can act on
 		List<PermissionProblem> problems = new ArrayList<>();
 		try {
 			for (PermissionBatchValidation validation : validateBatches(user, batches, options)) {
 				problems.addAll(validation.problems());
 			}
 		} catch (RuntimeException recheck) {
+			// The second check failed itself, so the first failure is the one to show
 			failure.addSuppressed(recheck);
 			return failure;
 		}
+		// The second check finds nothing wrong, so the
+		// failure is not explained by the other save
 		if (problems.isEmpty()) {
 			return failure;
 		}
@@ -590,6 +628,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Joins the problems found into the message of the
 	 * {@link PermissionBatchException} a save throws.
 	 *
+	 * @param problems the problems found
 	 * @return the problems as one message: "Some changes cannot be made: " and the
 	 *         first five, each with where it is
 	 */
@@ -608,6 +647,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Checks that there is at least one batch to validate or save, and that none of
 	 * them is null.
 	 *
+	 * @param batches the changes, grouped by what they change
 	 * @throws IllegalArgumentException when there are no batches, or one is empty
 	 */
 	static void requireBatches(List<PermissionBatch> batches) {
@@ -684,6 +724,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Makes a change with the given action for each person in the rows, all with
 	 * the same end date.
 	 *
+	 * @param action  whether to add, change or remove
 	 * @param rows    the people, each with {@code userid}, {@code permission} and,
 	 *                when known, {@code type}
 	 * @param endDate when the access ends, the same for every row, as
@@ -706,8 +747,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Makes a change with the given action for each person in the rows of the bulk
 	 * engine methods, each with the access its own row gives.
 	 *
-	 * @param rows the people on an engine, each with {@code userid} and the access
-	 *             {@link #engineGrant(Map)} reads, and optionally {@code type}
+	 * @param action whether to add, change or remove
+	 * @param rows   the people on an engine, each with {@code userid} and the
+	 *               access {@link #engineGrant(Map)} reads, and optionally
+	 *               {@code type}
 	 * @return a change for each row
 	 */
 	static List<PermissionChange> engineChanges(PermissionChange.Action action, List<? extends Map<String, ?>> rows) {
@@ -768,6 +811,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Reads who made an access request, as its {@code userid} and login
 	 * {@code type}.
 	 *
+	 * @param request the access request, as its columns by name
 	 * @return the requester's id and login type; the type is null when the request
 	 *         does not give one
 	 */
@@ -780,7 +824,14 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * target's own requests are marked; a request of another project, engine or
 	 * insight is left as it is.
 	 *
+	 * @param conn     the connection of the save's transaction
+	 * @param target   the project, engine, insight or team the changes are on
+	 * @param requests the access requests approved, each with its id and the level
+	 *                 it asked for
 	 * @param approver who the rows say gave the access: an id and a login type
+	 * @param now      when the change is made, in UTC
+	 * @throws Exception when the requests cannot be updated, which rolls the whole
+	 *                   save back
 	 */
 	private static void markApproved(Connection conn, PermissionTargetResource target,
 			List<? extends Map<String, ?>> requests, Pair<String, String> approver, Timestamp now) throws Exception {
@@ -801,6 +852,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Picks the statement on access requests for the target's type.
 	 *
+	 * @param target  the project, engine, insight or team the changes are on
+	 * @param project the statement for a project's requests
+	 * @param engine  the statement for an engine's requests
+	 * @param insight the statement for an insight's requests
 	 * @return the project's, the engine's or the insight's statement
 	 */
 	private static String requestStatement(PermissionTargetResource target, String project, String engine,
@@ -819,7 +874,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Binds the target that keeps a statement on access requests to the target's
 	 * own: the engine id, the project id, or the project id and the insight id.
 	 *
-	 * @param index the first parameter the target binds
+	 * @param ps     the statement to bind the values to
+	 * @param index  the first parameter the target binds
+	 * @param target the project, engine, insight or team the changes are on
+	 * @throws SQLException when a value cannot be bound or read
 	 */
 	private static void bindRequestTarget(PreparedStatement ps, int index, PermissionTargetResource target)
 			throws SQLException {
@@ -931,9 +989,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Reads the requester of the access request at the result's current row.
 	 *
+	 * @param rs the result, on the row of an access request
 	 * @return the request's {@code requestId}, the requester's {@code userId} and
 	 *         login {@code type}, and the {@code permission} it asked for, as a
 	 *         level id or null
+	 * @throws SQLException when a value cannot be bound or read
 	 */
 	private static Map<String, Object> readRequester(ResultSet rs) throws SQLException {
 		Map<String, Object> request = new HashMap<>();
@@ -950,6 +1010,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * {@link IllegalAccessException}: it is thrown as an
 	 * {@link IllegalArgumentException} with the same message.
 	 *
+	 * @param user       the user denying the requests
+	 * @param target     the project, engine or insight the requests are for
+	 * @param requestIds the ids of the requests to deny
+	 * @param options    how the user's permission is checked and who is notified
+	 * @param errors     the exceptions the method throws for the problems found
 	 * @return the requests denied, as {@link #denyRequests} returns them
 	 */
 	static List<Map<String, Object>> denyRequestsNoCheckedException(User user, PermissionTargetResource target,
@@ -965,6 +1030,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * The table that holds the access given directly to people on the target, which
 	 * is read for their current levels.
 	 *
+	 * @param target the project, engine, insight or team the changes are on
 	 * @return the table of the people given access to a project, an engine or an
 	 *         insight directly, or null for a team's members or managers
 	 */
@@ -985,6 +1051,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * The table that holds the access given to teams on the target, which is read
 	 * for their current levels.
 	 *
+	 * @param target the project, engine, insight or team the changes are on
 	 * @return the table of the teams given access to a project, an engine or an
 	 *         insight, or null for a team's members or managers
 	 */
@@ -1009,6 +1076,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Validates every batch. A target can be in only one batch, so all the changes
 	 * to it are validated together.
 	 *
+	 * @param user    the user making the changes
+	 * @param batches the changes, grouped by what they change
+	 * @param options how the changes are checked and saved
 	 * @return the validation of each batch, in order
 	 */
 	private static List<PermissionBatchValidation> validateBatches(User user, List<PermissionBatch> batches,
@@ -1046,10 +1116,14 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * usage limits are defined on it ({@link EngineUsageLimits})?</li>
 	 * <li>Can each change be made, given the user's permissions and that access?
 	 * Each type of change has its own rules: {@link #validatePersonChange},
-	 * {@link #validateTeamChange}, {@link #validateModelLimitChange},
-	 * {@link #validateMemberChange} and {@link #validateManagerChange}.</li>
+	 * {@link #validateTeamChange}, {@link #validateGranteeChange},
+	 * {@link #validateModelLimitChange}, {@link #validateMemberChange} and
+	 * {@link #validateManagerChange}.</li>
 	 * </ol>
 	 *
+	 * @param user    the user making the changes
+	 * @param batch   the changes to one target
+	 * @param options how the changes are checked and saved
 	 * @return the batch's validation: why the whole batch is blocked, or the result
 	 *         of each change
 	 */
@@ -1091,7 +1165,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			validation.block(PermissionProblem.ErrorCode.INVALID_TARGET, e.getMessage());
 			return validation;
 		}
-		if (!allowed.canChangePeople() && !allowed.canChangeTeams() && !allowed.canChangeEngines()
+		if (!allowed.canChangePeople() && !allowed.canChangeTeams() && !allowed.canChangeGrantees()
 				&& !isOnlyLeaving(user, validation, options)) {
 			blockForNoPermission(target, allowed, validation);
 			return validation;
@@ -1133,8 +1207,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 
 		// Step 6: can each change be made, given the user's permissions from step 3 and
 		// the access from step 5? Each type of change has its own rules: a team's
-		// members, a team's managers, a model's public use or total, a team's access
-		// to the target, or a person's access to the target.
+		// members, a team's managers, a model's public use or total, a team's access to
+		// the target, the permission the target gives an app, an agent or an engine, or
+		// a person's access to the target.
 		for (PermissionChangeValidation change : validation.getChanges()) {
 			if (change.isBlocked()) {
 				continue;
@@ -1148,7 +1223,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				validateModelLimitChange(target, allowed, change, limits);
 			} else if (subject.getCategory() == PermissionSubject.SubjectCategory.TEAM) {
 				validateTeamChange(target, allowed, change, options, limits);
-			} else if (subject.getCategory() == PermissionSubject.SubjectCategory.ENGINE) {
+			} else if (subject.getCategory() == PermissionSubject.SubjectCategory.GRANTEE) {
 				validateGranteeChange(target, allowed, change, options, limits);
 			} else {
 				validatePersonChange(user, target, allowed, change, storedAccessByLogin, options, limits);
@@ -1161,17 +1236,25 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Blocks the changes of a user who can change nothing on the target, without
 	 * reading them, so a malformed change gets the same answer. Each change says
 	 * what it needs: giving a team access, a model's public use limit and total,
-	 * and an app's or engine's permission on an engine need an owner; anything else
-	 * the permissions to change people. A batch with no changes is blocked as a
-	 * whole.
+	 * and an app's, agent's or engine's permission on an engine or a project need
+	 * an owner; anything else the permissions to change people. A batch with no
+	 * changes is blocked as a whole.
+	 *
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param allowed    what the user may change on the target
+	 * @param validation the batch whose changes are blocked
 	 */
 	private static void blockForNoPermission(PermissionTargetResource target, PermissionAllowedChanges allowed,
 			PermissionBatchValidation validation) {
+		// No change to put the reason on, so the batch carries it
 		if (validation.getChanges().isEmpty()) {
 			validation.block(allowed.getPeopleCode(), allowed.getPeopleReason());
 			return;
 		}
 		for (PermissionChangeValidation change : validation.getChanges()) {
+			// Each change gets the reason of its own kind, as readPermissionAllowedChanges
+			// worded it: a team's access, a model's own limits, an app's or engine's
+			// permission, or a person's access
 			PermissionSubject subject = change.getChange() == null ? null : change.getChange().getSubject();
 			if (!isTeamTarget(target) && subject != null
 					&& subject.getCategory() == PermissionSubject.SubjectCategory.TEAM) {
@@ -1179,8 +1262,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			} else if (!isTeamTarget(target) && isModelLimitSubject(subject)) {
 				change.block(PermissionProblem.ErrorCode.NO_PERMISSION, allowed.getModelLimitsReason());
 			} else if (!isTeamTarget(target) && subject != null
-					&& subject.getCategory() == PermissionSubject.SubjectCategory.ENGINE) {
-				change.block(PermissionProblem.ErrorCode.NO_PERMISSION, allowed.getEnginesReason());
+					&& subject.getCategory() == PermissionSubject.SubjectCategory.GRANTEE) {
+				change.block(PermissionProblem.ErrorCode.NO_PERMISSION, allowed.getGranteesReason());
 			} else {
 				change.block(allowed.getPeopleCode(), allowed.getPeopleReason());
 			}
@@ -1191,6 +1274,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Whether the batch only takes the user off a project or an engine, which lets
 	 * a user who can change nothing there still leave.
 	 *
+	 * @param user       the user making the changes
+	 * @param validation the batch
+	 * @param options    how the changes are checked and saved
 	 * @return whether every change takes away the user's own access to a project or
 	 *         an engine, which they may do with no other permission when the
 	 *         options allow it
@@ -1221,6 +1307,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Whether a login is the user's primary login.
 	 *
+	 * @param user     the signed in user
 	 * @param userId   the login's id
 	 * @param userType the login's type, or null to match the id alone
 	 * @return whether the id, and the login type when given, are the primary
@@ -1234,6 +1321,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Whether a login is one the user is signed in with.
 	 *
+	 * @param user     the signed in user, or null for none
 	 * @param userId   the login's id
 	 * @param userType the login's type, or null to match the id alone
 	 * @return whether the user is signed in with a login of that id and, when
@@ -1255,6 +1343,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Only looks at the target's fields, not at the database.
 	 *
+	 * @param target the project, engine, insight or team the changes are on
 	 * @return what the target does not say, such as which project it is, or null
 	 *         when it is fully defined
 	 */
@@ -1276,6 +1365,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Whether the target of a batch exists. Admin mode checks it, since admin mode
 	 * gives every permission without reading the target.
 	 *
+	 * @param target the project, engine, insight or team the changes are on
 	 * @return whether the project, engine or insight exists; a team is read with
 	 *         its permissions instead, so a team target is taken to exist here
 	 */
@@ -1286,7 +1376,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		case ENGINE:
 			return SecurityEngineUtils.engineExists(target.getId());
 		case INSIGHT:
-			return insightExists(target.getProjectId(), target.getId());
+			return SecurityInsightUtils.insightExists(target.getProjectId(), target.getId());
 		default:
 			return true;
 		}
@@ -1296,6 +1386,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * The reason a batch is blocked when its target does not exist, naming the
 	 * target.
 	 *
+	 * @param target the project, engine, insight or team the changes are on
 	 * @return the message for a project, engine or insight that does not exist
 	 */
 	private static String notFoundMessage(PermissionTargetResource target) {
@@ -1309,21 +1400,6 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		default:
 			return target.describe() + " does not exist";
 		}
-	}
-
-	private static boolean insightExists(String projectId, String insightId) {
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("INSIGHT__INSIGHTID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT__INSIGHTID", "==", insightId));
-		boolean exists = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance()
-				.getRawWrapper(SystemEngineRegistry.getSecurityDb(), qs)) {
-			exists = wrapper.hasNext();
-		} catch (Exception e) {
-			classLogger.error("Could not check whether insight {} exists", insightId, e);
-		}
-		return exists;
 	}
 
 	/**
@@ -1348,6 +1424,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * permissions, even a change that adds them to a team.
 	 * </p>
 	 *
+	 * @param user      the user making the changes
+	 * @param target    the project, engine, insight or team
 	 * @param adminMode whether in admin mode
 	 * @return the user's permissions, with the reasons to give when they are
 	 *         missing
@@ -1359,7 +1437,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		allowed.setPeopleReason("Only this " + noun + "'s editors and owners can change who can use it");
 		allowed.setTeamsReason("Only this " + noun + "'s owners can change which teams can use it");
 		allowed.setModelLimitsReason("Only this " + noun + "'s owners can change its public use limit and its total");
-		allowed.setEnginesReason("Only this " + noun + "'s owners can change which apps and engines can use it");
+		allowed.setGranteesReason("Only this " + noun + "'s owners can change which apps and engines can use it");
 		String id = target.getId();
 		switch (target.getResourceType()) {
 		case PROJECT:
@@ -1370,7 +1448,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			allowed.setCanChangePeople(level != null && AccessPermissionEnum.canEdit(level));
 			allowed.setOwner(level != null && AccessPermissionEnum.isOwner(level));
 			allowed.setCanChangeTeams(allowed.isOwner());
-			allowed.setCanChangeEngines(allowed.isOwner()
+			allowed.setCanChangeGrantees(allowed.isOwner()
 					&& target.getResourceType() != PermissionTargetResource.TargetResourceType.INSIGHT);
 			// a Digital Twin is shared with named people, never with a team. It is
 			// read only for someone who could change teams, so nobody else learns
@@ -1424,19 +1502,26 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * no admin-only setting, such as a venv, has no such limit; reading the
 	 * engine's setting looks up its type, so it is read only for someone it applies
 	 * to.
+	 *
+	 * @param target the project, engine or insight; a team has no such setting
+	 * @return whether only admins can give people access to it
 	 */
 	private static boolean isAddAdminOnly(PermissionTargetResource target) {
 		switch (target.getResourceType()) {
+		// The setting that leaves giving access to admins, read for the kind of target:
+		// a project, an engine by its type, or insights as a whole
 		case PROJECT:
 			return CatalogAdminSettings.adminOnlyForProject(target.getId(), Operation.ADD_ACCESS);
 		case ENGINE:
 			try {
 				return CatalogAdminSettings.adminOnlyForEngine(target.getId(), Operation.ADD_ACCESS);
 			} catch (IllegalArgumentException e) {
+				// This engine type has no such setting
 				return false;
 			}
 		case INSIGHT:
 			return AbstractSecurityUtils.adminOnlyInsightAddAccess();
+		// A team's members and managers have no such setting
 		default:
 			return false;
 		}
@@ -1448,6 +1533,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * {@link #readChangeFields} can give each the login type of their id's sole
 	 * login.
 	 *
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param validation the batch whose people are looked up
 	 * @return the login types of each such id; an id with no login is not in the
 	 *         map
 	 */
@@ -1487,6 +1574,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * and its catalog type; see {@link #readGranteeChangeFields}.
 	 * </p>
 	 *
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param options    how the changes are checked and saved
 	 * @param loginTypes the login types of the people whose changes give none, from
 	 *                   {@link #readLoginTypesOfUntypedPeople}
 	 */
@@ -1498,6 +1589,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return;
 		}
 		PermissionSubject subject = change.getSubject();
+		// A model's public use limit or total: there
+		// is no one to name, only a limit to read
 		if (isModelLimitSubject(subject)) {
 			readModelLimitChangeFields(target, validation);
 			return;
@@ -1507,12 +1600,16 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return;
 		}
 		validation.setSubjectId(subject.getId().trim());
-		if (subject.getCategory() == PermissionSubject.SubjectCategory.ENGINE) {
+		// An app, an agent or an engine: readGranteeChangeFields reads its catalog
+		// type, level and end date, by rules of its own
+		if (subject.getCategory() == PermissionSubject.SubjectCategory.GRANTEE) {
 			readGranteeChangeFields(target, validation, options);
 			return;
 		}
 		boolean isTeamTarget = isTeamTarget(target);
 		boolean isManagers = target.getResourceType() == PermissionTargetResource.TargetResourceType.TEAM_MANAGERS;
+		// From here on the subject is a team or a person, and its type is settled
+		// first. A team needs to say its type
 		if (subject.getCategory() == PermissionSubject.SubjectCategory.TEAM) {
 			if (isTeamTarget) {
 				validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
@@ -1530,12 +1627,16 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			validation.setSubjectType(options.keepsTeamType() ? subject.getType()
 					: AuthProvider.getProviderLabel(subject.getType().trim()));
 		} else if (!ValueUtils.isBlank(subject.getType())) {
+			// A person whose change says how they sign in
 			validation.setSubjectType(SecurityGroupManagerUtils.normalizeUserType(subject.getType()));
 		} else if (isTeamTarget) {
 			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
 					"The change for " + subject.describe() + " does not say how they sign in");
 			return;
 		} else {
+			// A person whose change does not say how they sign in: the type of the only
+			// login the id has. With several the change is refused, and with none the rows
+			// are matched by the id alone
 			Set<String> types = loginTypes.getOrDefault(validation.getSubjectId(), Set.of());
 			if (types.size() > 1) {
 				validation.block(PermissionProblem.ErrorCode.LOGIN_TYPE_NEEDED, SEVERAL_LOGIN_TYPES);
@@ -1561,10 +1662,14 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				return;
 			}
 		}
+		// Which of the level and the end date stay as they are; a change that leaves
+		// nothing to change is blocked here
 		readWhatIsKept(validation, options);
 		if (validation.isBlocked()) {
 			return;
 		}
+		// A level is read for everything but a team's members and managers, a removal,
+		// and a change that keeps the level
 		boolean needsLevel = !isTeamTarget && change.getAction() != PermissionChange.Action.REMOVE
 				&& !validation.keepsLevel();
 		if (needsLevel) {
@@ -1585,6 +1690,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					"A team's managers have no end date, so " + subject.describe() + " cannot be given one");
 			return;
 		}
+		// The end date, refused when it cannot be
+		// read or has passed. A removal needs none
 		if (change.getAction() != PermissionChange.Action.REMOVE) {
 			readEndDate(validation);
 		}
@@ -1597,9 +1704,14 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * earlier: access given with it would be over already, and
 	 * {@link ExpiredAccessRemoval} would remove it within a minute. Taking access
 	 * away is a removal, which says so.
+	 *
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
 	 */
 	private static void readEndDate(PermissionChangeValidation validation) {
 		PermissionGrant to = validation.getChange().getTo();
+		// No end date given, so the access does not end, or
+		// keeps the date it has when the change keeps it
 		if (to == null || ValueUtils.isBlank(to.getEndDate())) {
 			return;
 		}
@@ -1612,6 +1724,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					"The end date " + to.getEndDate() + " for " + subject + " is not a valid date");
 			return;
 		}
+		// The date can be read, but access given with it would be over already
 		if (hasEnded(endDate)) {
 			validation.block(PermissionProblem.ErrorCode.END_DATE_PASSED,
 					"The end date " + to.getEndDate() + " for " + subject + " has already passed. Choose a later one.");
@@ -1633,16 +1746,26 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * An add keeps nothing: it gives the level and the end date it names, or access
 	 * that never ends, over a row that has ended too.
 	 * </p>
+	 *
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param options    how the changes are checked and saved
 	 */
 	private static void readWhatIsKept(PermissionChangeValidation validation, PermissionBatchOptions options) {
 		PermissionChange change = validation.getChange();
+		// An add gives everything it names and a removal takes everything, so only a
+		// change keeps something
 		if (change.getAction() != PermissionChange.Action.CHANGE) {
 			return;
 		}
 		PermissionGrant to = change.getTo();
+		// A part is kept when the options allow it and the change leaves it out. For
+		// the end date only null leaves it out, since a blank one means to remove it
 		boolean keepsLevel = options.keepsLevels() && (to == null || ValueUtils.isBlank(to.getLevel()));
 		boolean keepsEndDate = options.keepsEndDates() && (to == null || to.getEndDate() == null);
 		boolean givesLimit = to != null && to.isUsageLimitGiven();
+		// Level and end date both kept and no usage
+		// limit given: nothing is left to change
 		if (keepsLevel && (to == null || (keepsEndDate && !givesLimit))) {
 			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
 					"The change for " + change.getSubject().describe()
@@ -1666,17 +1789,26 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * says when its end date cannot be read or has passed. The usage limit a
 	 * model's grant carries is read with the others, in
 	 * {@link #validateGrantUsageLimit}.
+	 *
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param options    how the changes are checked and saved
 	 */
 	private static void readGranteeChangeFields(PermissionTargetResource target, PermissionChangeValidation validation,
 			PermissionBatchOptions options) {
 		PermissionChange change = validation.getChange();
 		PermissionSubject subject = change.getSubject();
+		// Only engines and projects give apps, agents and engines a permission; an
+		// insight or a team does not
 		boolean isProjectTarget = target.getResourceType() == PermissionTargetResource.TargetResourceType.PROJECT;
 		if (!isProjectTarget && target.getResourceType() != PermissionTargetResource.TargetResourceType.ENGINE) {
 			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
 					"An app or engine can be given access only to an engine or a project");
 			return;
 		}
+		// PROJECT for an app or an agent, otherwise the engine's catalog type. With the
+		// id it says which grantee this is
 		String granteeType = catalogTypeOf(subject.getType());
 		if (granteeType == null) {
 			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
@@ -1694,18 +1826,24 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 							: "An engine cannot be given a permission on itself");
 			return;
 		}
+		// A removal needs no level or end date, and nothing below keeps a permission
+		// from being taken away
 		if (change.getAction() == PermissionChange.Action.REMOVE) {
 			return;
 		}
+		// A project gives permissions to apps and agents only, never to an engine
 		if (isProjectTarget && !PermissionSubject.PROJECT_TYPE.equals(granteeType)) {
 			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED, PROJECTS_GIVE_APPS_ONLY);
 			return;
 		}
+		// Which of the level and the end date stay as they are
 		readWhatIsKept(validation, options);
 		if (validation.isBlocked()) {
 			return;
 		}
 		PermissionGrant to = change.getTo();
+		// The level given is Read-Only or Editor. levelIdOfName gives null for anything
+		// that is not a level's name, and Author is never given to an app or an engine
 		if (!validation.keepsLevel()) {
 			validation.setLevelId(levelIdOfName(to == null ? null : to.getLevel()));
 			if (validation.getLevelId() == null) {
@@ -1719,7 +1857,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				return;
 			}
 		}
-		// a change with no grant at all is blocked above
+		// Usage limits are a model's, so a project's permission cannot carry one. A
+		// change with no grant at all was blocked above
 		if (isProjectTarget && to.getUsageLimit() != null) {
 			validation.block(PermissionProblem.ErrorCode.INVALID_USAGE_LIMIT,
 					"Only a model's grants can have usage limits");
@@ -1734,6 +1873,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * {@code usageLimit}, null to remove the limit, with no level or end date.
 	 * Blocks it as {@code NOT_WELL_FORMED} otherwise. Whether the engine is a model
 	 * is checked with the user's permissions, in {@link #validateModelLimitChange}.
+	 *
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
 	 */
 	private static void readModelLimitChangeFields(PermissionTargetResource target,
 			PermissionChangeValidation validation) {
@@ -1791,8 +1934,15 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * What rows with no level, and rows that have ended, count as is the same as
 	 * for a team, an app or an engine ({@link #readCurrentAccess}).
 	 *
+	 * @param user                the user making the changes
+	 * @param target              the project, engine, insight or team the changes
+	 *                            are on
+	 * @param allowed             what the user may change on the target
+	 * @param validation          the change being checked or saved, which keeps
+	 *                            what was read about it and why it is blocked
 	 * @param storedAccessByLogin the access each login has now, by id and login
 	 *                            type; a login with no row is not in the map
+	 * @param options             how the changes are checked and saved
 	 * @param limits              on an engine, the usage limits defined on it now;
 	 *                            null on any other target
 	 */
@@ -1910,21 +2060,32 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * it.
 	 * </p>
 	 *
+	 * @param validation   the change being checked or saved, which keeps what was
+	 *                     read about it and why it is blocked
 	 * @param storedAccess the access the subject's rows on the target give, or null
 	 *                     when it has none
 	 * @return the current level's id, or null when the subject has no access to the
 	 *         change
 	 */
 	private static Integer readCurrentAccess(PermissionChangeValidation validation, StoredAccess storedAccess) {
+		// Access that has ended stays in the table until ExpiredAccessRemoval takes its
+		// row. It counts as no access for an add, and for a change that keeps the end
+		// date, since the result would still be over. For a removal, or a change that
+		// gives a new end date, the row is there to work on
 		boolean needsAccessNow = validation.getChange().getAction() == PermissionChange.Action.ADD
 				|| validation.keepsEndDate();
 		boolean countsAsNoAccess = storedAccess == null || (needsAccessNow && !storedAccess.hasAccessNow());
 		Integer currentLevelId = countsAsNoAccess ? null : storedAccess.levelId();
 		validation.setCurrentLevelId(currentLevelId);
 		validation.setCurrentEndDate(countsAsNoAccess ? null : storedAccess.endDate());
+		// Rows that count as no access are still there, so an add takes them away
+		// before it writes its own
 		validation.setHasRowsToReplace(currentLevelId == null && storedAccess != null);
+		// A change with a new end date brings ended access back, so the save adds the
+		// row again if ExpiredAccessRemoval takes it meanwhile
 		validation.setRenewsEndedAccess(validation.getChange().getAction() == PermissionChange.Action.CHANGE
 				&& currentLevelId != null && !storedAccess.hasAccessNow());
+		// A change that keeps the level leaves the one the subject has now
 		if (validation.keepsLevel()) {
 			validation.setLevelId(currentLevelId);
 		}
@@ -1950,6 +2111,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * level the one the subject has, and which counts access that has ended as none
 	 * for a change that keeps the end date.
 	 * </p>
+	 *
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
 	 */
 	private static void enforceNoEndDateForAuthor(PermissionChangeValidation validation) {
 		if (validation.isBlocked() || validation.getChange().getAction() == PermissionChange.Action.REMOVE
@@ -1975,8 +2139,12 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * change, since only owners set usage limits. The user then cannot take that
 	 * person's access away or shorten it.
 	 *
-	 * @param limits the usage limits defined on the engine now, or null on any
-	 *               other target
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param allowed    what the user may change on the target
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param limits     the usage limits defined on the engine now, or null on any
+	 *                   other target
 	 * @return whether the person's grant on a model has a usage limit, rules or
 	 *         Unlimited, that the user may not change. Ending or shortening the
 	 *         grant would take the limit away with it.
@@ -1993,8 +2161,12 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Whether a change moves the end date of a person with a Direct Limit earlier
 	 * than it is now, when the user may not change that limit.
 	 *
-	 * @param limits the usage limits defined on the engine now, or null on any
-	 *               other target
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param allowed    what the user may change on the target
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param limits     the usage limits defined on the engine now, or null on any
+	 *                   other target
 	 * @return whether a change gives a person whose usage limit the user may not
 	 *         change an end date earlier than the one they have, so their grant,
 	 *         and its limit, would end sooner. Dropping the end date, or moving it
@@ -2030,8 +2202,13 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * </ul>
 	 * Access that has ended counts as {@link #readCurrentAccess} says.
 	 *
-	 * @param limits on an engine, the usage limits defined on it now; null on any
-	 *               other target
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param allowed    what the user may change on the target
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param options    how the changes are checked and saved
+	 * @param limits     on an engine, the usage limits defined on it now; null on
+	 *                   any other target
 	 */
 	private static void validateTeamChange(PermissionTargetResource target, PermissionAllowedChanges allowed,
 			PermissionChangeValidation validation, PermissionBatchOptions options, EngineUsageLimits limits) {
@@ -2096,14 +2273,14 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Validates a change to the access an engine gives an app or another engine,
-	 * and blocks it when it cannot be made:
+	 * Validates a change to the permission an engine or a project gives an app, an
+	 * agent or an engine, and blocks it when it cannot be made:
 	 * <ul>
-	 * <li>{@code NO_PERMISSION}: the user is not an owner of the engine, directly
-	 * or through a team.</li>
-	 * <li>An add: {@code ADMIN_ONLY} when only admins can give access to the engine
-	 * and the options check that; {@code SUBJECT_MISSING} when no app, or no engine
-	 * of that catalog type, has the id; {@code ALREADY_HAS_ACCESS}.</li>
+	 * <li>{@code NO_PERMISSION}: the user is not an owner of the engine or project,
+	 * directly or through a team.</li>
+	 * <li>An add: {@code ADMIN_ONLY} when only admins can give access to it and the
+	 * options check that; {@code SUBJECT_MISSING} when no app, or no engine of that
+	 * catalog type, has the id; {@code ALREADY_HAS_ACCESS}.</li>
 	 * <li>A change: {@code NO_ACCESS} when the grantee has none to change.</li>
 	 * <li>A removal: {@code NO_ACCESS} when the grantee has none to take away.</li>
 	 * <li>The App Limit or Engine Limit the change leaves
@@ -2112,25 +2289,35 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * </ul>
 	 * Access that has ended counts as {@link #readCurrentAccess} says.
 	 *
-	 * @param target     the engine the change is on
-	 * @param allowed    what the user may change on the engine
+	 * @param target     the engine or project the change is on
+	 * @param allowed    what the user may change on it
 	 * @param validation the change, read, to block when it cannot be made
 	 * @param options    how the batch is saved, which says whether adds are left to
 	 *                   admins
-	 * @param limits     the usage limits defined on the engine now
+	 * @param limits     the usage limits defined on the engine now, or null on a
+	 *                   project
 	 */
 	private static void validateGranteeChange(PermissionTargetResource target, PermissionAllowedChanges allowed,
 			PermissionChangeValidation validation, PermissionBatchOptions options, EngineUsageLimits limits) {
 		PermissionSubject subject = validation.getChange().getSubject();
-		if (!allowed.canChangeEngines()) {
-			validation.block(PermissionProblem.ErrorCode.NO_PERMISSION, allowed.getEnginesReason());
+		// Step 1: may the user change it? Only an owner of the engine or project can,
+		// and admin mode. This comes first, so anyone else is told only that
+		if (!allowed.canChangeGrantees()) {
+			validation.block(PermissionProblem.ErrorCode.NO_PERMISSION, allowed.getGranteesReason());
 			return;
 		}
+		// Step 2: what does the target give the app, agent or engine now?
+		// getStoredAccess reads its row, ended or not, and readCurrentAccess decides
+		// whether that counts as access for this change
 		EngineGrantee grantee = new EngineGrantee(validation.getSubjectId(), validation.getSubjectType());
 		Integer currentLevelId = readCurrentAccess(validation,
 				SecurityEngine2EngineUtils.getStoredAccess(grantee, target.getId(), isProjectTarget(target)));
+		// Step 3: can the change be made, given that access?
 		switch (validation.getChange().getAction()) {
 		case ADD:
+			// An add needs a target where the user may give access,
+			// which some settings keep to admins, an app or engine that
+			// exists as the type the change says, and no permission yet
 			if (allowed.addsAreAdminOnly() && options.enforcesAdminOnlyAdds()) {
 				validation.block(PermissionProblem.ErrorCode.ADMIN_ONLY,
 						"Only admins can give apps and engines access to this " + nounFor(target));
@@ -2142,18 +2329,22 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			}
 			break;
 		case CHANGE:
+			// A change needs a permission to change
 			if (currentLevelId == null) {
 				validation.block(PermissionProblem.ErrorCode.NO_ACCESS,
 						subject.describe() + " no longer has access to change");
 			}
 			break;
 		case REMOVE:
+			// A removal needs a permission to take away
 			if (currentLevelId == null) {
 				validation.block(PermissionProblem.ErrorCode.NO_ACCESS,
 						subject.describe() + " no longer has access to remove");
 			}
 			break;
 		}
+		// Step 4: on an engine, what App Limit or Engine Limit does the change leave,
+		// and can it be defined there? limits is null on a project, which has none
 		if (!validation.isBlocked() && limits != null) {
 			validateGrantUsageLimit(target, allowed, validation, options, limits);
 		}
@@ -2167,9 +2358,12 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * @return whether it exists as that type
 	 */
 	private static boolean granteeExists(EngineGrantee grantee) {
-		if (grantee.isApp()) {
+		// An app or an agent is a project
+		if (grantee.isProject()) {
 			return SecurityProjectUtils.projectExists(grantee.engineId());
 		}
+		// An engine must have the id and be of the type the change says, since the type
+		// is part of who the permission is for
 		if (!SecurityEngineUtils.engineExists(grantee.engineId())) {
 			return false;
 		}
@@ -2193,7 +2387,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Making the model public is not part of it; that is still
 	 * {@code setEngineGlobal}.
 	 *
-	 * @param limits the usage limits defined on the engine now
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param allowed    what the user may change on the target
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param limits     the usage limits defined on the engine now
 	 */
 	private static void validateModelLimitChange(PermissionTargetResource target, PermissionAllowedChanges allowed,
 			PermissionChangeValidation validation, EngineUsageLimits limits) {
@@ -2253,13 +2451,18 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Editors set no limits, at any level, because an editor could otherwise demote
 	 * another editor, set their limit, and promote them back.
 	 *
-	 * @param limits the usage limits defined on the engine now
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param allowed    what the user may change on the target
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param options    how the changes are checked and saved
+	 * @param limits     the usage limits defined on the engine now
 	 */
 	private static void validateGrantUsageLimit(PermissionTargetResource target, PermissionAllowedChanges allowed,
 			PermissionChangeValidation validation, PermissionBatchOptions options, EngineUsageLimits limits) {
 		PermissionSubject.SubjectCategory category = validation.getChange().getSubject().getCategory();
 		boolean isTeam = category == PermissionSubject.SubjectCategory.TEAM;
-		boolean isGrantee = category == PermissionSubject.SubjectCategory.ENGINE;
+		boolean isGrantee = category == PermissionSubject.SubjectCategory.GRANTEE;
 		ModelUsageLimitKey key = isTeam
 				? ModelUsageLimitKey.team(target.getId(), validation.getSubjectId(), validation.getSubjectType())
 				: isGrantee
@@ -2335,7 +2538,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * The limit is normalized, so rules of 0 are dropped, since 0 means no limit
 	 * defined. A removal leaves no limit.
 	 *
-	 * @param current the grant's limit now, or null
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param options    how the changes are checked and saved
+	 * @param current    the grant's limit now, or null
 	 */
 	private static void readGrantUsageLimit(PermissionChangeValidation validation, PermissionBatchOptions options,
 			ModelUsageLimit current) {
@@ -2373,6 +2579,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * A membership that has ended counts as none to an add, which replaces it. A
 	 * new end date and a removal still work on it, until
 	 * {@link ExpiredAccessRemoval} removes it.
+	 *
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param allowed    what the user may change on the target
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
 	 */
 	private static void validateMemberChange(PermissionTargetResource target, PermissionAllowedChanges allowed,
 			PermissionChangeValidation validation) {
@@ -2424,6 +2635,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * <li>A removal: {@code NO_ACCESS} when the person does not manage the
 	 * team.</li>
 	 * </ul>
+	 *
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param allowed    what the user may change on the target
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
 	 */
 	private static void validateManagerChange(PermissionTargetResource target, PermissionAllowedChanges allowed,
 			PermissionChangeValidation validation) {
@@ -2460,6 +2676,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * person picked from the Microsoft directory gets one when the batch is saved,
 	 * so they are marked for it instead. With no login type, any account with the
 	 * id will do.
+	 *
+	 * @param validation the add, which is blocked or marked for a new account
 	 */
 	private static void validatePersonHasAccount(PermissionChangeValidation validation) {
 		String subjectId = validation.getSubjectId();
@@ -2485,6 +2703,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * over every row a login has. A login's rows are those with its id and its
 	 * login type; a login with no login type has every row of its id.
 	 *
+	 * @param target the project, engine or insight
 	 * @param logins the logins, each an id and a login type or null
 	 * @return each login's access; a login with no row is not in the map
 	 * @throws IllegalArgumentException when the rows cannot be read
@@ -2496,6 +2715,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		if (logins.isEmpty() || table == null) {
 			return storedAccessByLogin;
 		}
+		// The query asks by id, and one id can be in the batch with several login
+		// types, so each id leads back to its logins
 		Map<String, List<Pair<String, String>>> loginsById = new HashMap<>();
 		for (Pair<String, String> login : logins) {
 			loginsById.computeIfAbsent(login.getValue0(), id -> new ArrayList<>()).add(login);
@@ -2508,6 +2729,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		CurrentPermissionLevel.filterToTarget(qs, table, target);
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter(table + "__USERID", "==", new ArrayList<>(loginsById.keySet())));
+		// Each row is given to the logins it belongs to: the one with its type, and one
+		// with no type. StoredAccess.with joins the rows of a login that has several
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance()
 				.getRawWrapper(SystemEngineRegistry.getSecurityDb(), qs)) {
 			while (wrapper.hasNext()) {
@@ -2532,6 +2755,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * for the messages sent after a save, which may have kept the end date they
 	 * had.
 	 *
+	 * @param target   the project, engine or insight
 	 * @param userId   the person's id
 	 * @param userType their login type, or null for every row of the id
 	 * @return the end date in UTC, as an ISO date and time, or null when the access
@@ -2548,6 +2772,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Reads the access a team's rows give now on a project, an engine or an
 	 * insight. Rows that have ended count too.
 	 *
+	 * @param target    the project, engine or insight
+	 * @param groupId   the team's id
+	 * @param groupType the team's type
 	 * @return the team's access, or null when it has no row
 	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
@@ -2578,6 +2805,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Reads when each membership a person has in a custom team ends, ended or not.
 	 *
+	 * @param groupId  the team's id
+	 * @param userId   the person's id
+	 * @param userType the person's login type
 	 * @return the end date of each of the person's rows on the team, null for a
 	 *         membership that never ends; empty when they have none
 	 * @throws IllegalArgumentException when the rows cannot be read
@@ -2605,6 +2835,16 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * ({@link #writeRows}), and on a model the usage limit the change leaves
 	 * ({@link #writeUsageLimit}), in the same transaction, so both are saved or
 	 * neither is.
+	 *
+	 * @param conn       the connection of the save's transaction
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param grantor    who the rows say gave the access, as user id and login type
+	 * @param now        when the change is made, in UTC
+	 * @param options    how the changes are checked and saved
+	 * @throws Exception when the rows cannot be written, which rolls the whole save
+	 *                   back
 	 */
 	private static void writeChange(Connection conn, PermissionTargetResource target,
 			PermissionChangeValidation validation, Pair<String, String> grantor, Timestamp now,
@@ -2648,21 +2888,33 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * person's grant. What a change keeps is left out of its update, so each row
 	 * keeps its own.
 	 *
-	 * @param action what to do to the rows, which for an add that replaces rows is
-	 *               a removal first
+	 * @param conn       the connection of the save's transaction
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param action     what to do to the rows, which for an add that replaces rows
+	 *                   is a removal first
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param grantor    who the rows say gave the access, as user id and login type
+	 * @param now        when the change is made, in UTC
+	 * @param options    how the changes are checked and saved
 	 * @return how many rows were written, 0 when a change or a removal finds none
+	 * @throws Exception when the rows cannot be written, which rolls the whole save
+	 *                   back
 	 */
 	private static int writeRows(Connection conn, PermissionTargetResource target, PermissionChange.Action action,
 			PermissionChangeValidation validation, Pair<String, String> grantor, Timestamp now,
 			PermissionBatchOptions options) throws Exception {
+		// A change to a team itself: who manages it, or who is in it
 		if (target.getResourceType() == PermissionTargetResource.TargetResourceType.TEAM_MANAGERS) {
 			return writeTeamManager(conn, target.getId(), action, validation, grantor, now);
 		}
 		if (target.getResourceType() == PermissionTargetResource.TargetResourceType.TEAM) {
 			return writeTeamMember(conn, target.getId(), action, validation, grantor, now);
 		}
+		// A change on a project, an engine or an insight: each kind of subject has its
+		// own permission table
 		return switch (validation.getChange().getSubject().getCategory()) {
-		case ENGINE -> writeGranteeGrant(conn, target, action, validation, grantor, now);
+		case GRANTEE -> writeGranteeGrant(conn, target, action, validation, grantor, now);
 		case TEAM -> writeTeamGrant(conn, target, action, validation, grantor, now);
 		default -> writePersonGrant(conn, target, action, validation, grantor, now, options);
 		};
@@ -2672,7 +2924,16 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Adds or removes a manager of a custom team. A manager has no level and no end
 	 * date, so there is nothing to change.
 	 *
+	 * @param conn       the connection of the save's transaction
+	 * @param groupId    the team's id
+	 * @param action     whether to add, change or remove
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param grantor    who the rows say gave the access, as user id and login type
+	 * @param now        when the change is made, in UTC
 	 * @return how many rows were written
+	 * @throws Exception when the rows cannot be written, which rolls the whole save
+	 *                   back
 	 */
 	private static int writeTeamManager(Connection conn, String groupId, PermissionChange.Action action,
 			PermissionChangeValidation validation, Pair<String, String> grantor, Timestamp now) throws Exception {
@@ -2701,7 +2962,16 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Adds or removes a member of a custom team, or changes when their membership
 	 * ends. A member has no level.
 	 *
+	 * @param conn       the connection of the save's transaction
+	 * @param groupId    the team's id
+	 * @param action     whether to add, change or remove
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param grantor    who the rows say gave the access, as user id and login type
+	 * @param now        when the change is made, in UTC
 	 * @return how many rows were written
+	 * @throws Exception when the rows cannot be written, which rolls the whole save
+	 *                   back
 	 */
 	private static int writeTeamMember(Connection conn, String groupId, PermissionChange.Action action,
 			PermissionChangeValidation validation, Pair<String, String> grantor, Timestamp now) throws Exception {
@@ -2720,6 +2990,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			});
 		}
 		if (action == PermissionChange.Action.CHANGE) {
+			// The end date is the only thing a member has to change, and is left out of the
+			// update when the change keeps it
 			String endDateColumn = validation.keepsEndDate() ? "" : SET_END_DATE;
 			return QueryExecutionUtility.executeUpdate(conn, UPDATE_TEAM_MEMBER + endDateColumn + WHERE_TEAM_MEMBER,
 					ps -> {
@@ -2746,7 +3018,17 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Writes a person's grant on a project, an engine or an insight for their
 	 * login: adds it, changes its level, its end date or both, or takes it away.
 	 *
+	 * @param conn       the connection of the save's transaction
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param action     whether to add, change or remove
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param grantor    who the rows say gave the access, as user id and login type
+	 * @param now        when the change is made, in UTC
+	 * @param options    how the changes are checked and saved
 	 * @return how many of the person's rows were written
+	 * @throws Exception when the rows cannot be written, which rolls the whole save
+	 *                   back
 	 */
 	private static int writePersonGrant(Connection conn, PermissionTargetResource target,
 			PermissionChange.Action action, PermissionChangeValidation validation, Pair<String, String> grantor,
@@ -2755,7 +3037,12 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		String projectId = target.getProjectId();
 		String subjectId = validation.getSubjectId();
 		String subjectType = validation.getSubjectType();
+		// Ends each update and delete with the person's login type, or with the id
+		// alone when no type is known
 		String login = loginCondition(subjectType);
+		// The three kinds of target do the same in their own table: an add inserts the
+		// row, a change updates only the columns it gives (changedColumns), and a
+		// removal deletes the person's rows
 		switch (target.getResourceType()) {
 		case PROJECT:
 			if (action == PermissionChange.Action.ADD) {
@@ -2870,13 +3157,24 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Writes a team's grant on a project, an engine or an insight: adds it, changes
 	 * its level, its end date or both, or takes it away.
 	 *
+	 * @param conn       the connection of the save's transaction
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param action     whether to add, change or remove
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param grantor    who the rows say gave the access, as user id and login type
+	 * @param now        when the change is made, in UTC
 	 * @return how many of the team's rows were written
+	 * @throws Exception when the rows cannot be written, which rolls the whole save
+	 *                   back
 	 */
 	private static int writeTeamGrant(Connection conn, PermissionTargetResource target, PermissionChange.Action action,
 			PermissionChangeValidation validation, Pair<String, String> grantor, Timestamp now) throws Exception {
 		String groupId = validation.getSubjectId();
 		String groupType = validation.getSubjectType();
 		boolean isInsight = target.getResourceType() == PermissionTargetResource.TargetResourceType.INSIGHT;
+		// The statements of the target's own table; what each one does is the same for
+		// a project, an engine and an insight
 		String insert = target.getResourceType() == PermissionTargetResource.TargetResourceType.PROJECT
 				? INSERT_PROJECT_GROUP
 				: target.getResourceType() == PermissionTargetResource.TargetResourceType.ENGINE ? INSERT_ENGINE_GROUP
@@ -2900,6 +3198,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				int i = 1;
 				ps.setString(i++, groupId);
 				ps.setString(i++, groupType);
+				// An insight is found by its project's id and its own
 				if (isInsight) {
 					ps.setString(i++, projectId);
 				}
@@ -2944,18 +3243,30 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * engine's catalog type read in the same transaction, and a change keeps the
 	 * date the access was first given.
 	 *
+	 * @param conn       the connection of the save's transaction
+	 * @param target     the project, engine, insight or team the changes are on
+	 * @param action     whether to add, change or remove
+	 * @param validation the change being checked or saved, which keeps what was
+	 *                   read about it and why it is blocked
+	 * @param grantor    who the rows say gave the access, as user id and login type
+	 * @param now        when the change is made, in UTC
 	 * @return how many rows were written
+	 * @throws Exception when the rows cannot be written, which rolls the whole save
+	 *                   back
 	 */
 	private static int writeGranteeGrant(Connection conn, PermissionTargetResource target,
 			PermissionChange.Action action, PermissionChangeValidation validation, Pair<String, String> grantor,
 			Timestamp now) throws Exception {
 		String targetId = target.getId();
-		boolean project = isProjectTarget(target);
+		boolean targetIsProject = isProjectTarget(target);
 		String granteeId = validation.getSubjectId();
 		String granteeType = validation.getSubjectType();
 		if (action == PermissionChange.Action.ADD) {
+			// The row keeps the type of the target too, so an engine and a project with the
+			// same id stay two targets. A project's type is known; an engine's is read
+			// here, on the save's own connection
 			String engineType;
-			if (project) {
+			if (targetIsProject) {
 				engineType = PermissionSubject.PROJECT_TYPE;
 			} else {
 				List<String> engineTypes = QueryExecutionUtility.queryList(conn, SELECT_ENGINE_TYPE,
@@ -2975,7 +3286,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				ps.setString(i++, grantor.getValue1());
 			});
 		}
-		String where = WHERE_ENGINE_GRANTEE + granteeTargetCondition(project);
+		// The one row this target gives this grantee. granteeTargetCondition keeps it
+		// to an engine's row or a project's
+		String where = WHERE_ENGINE_GRANTEE + granteeTargetCondition(targetIsProject);
 		if (action == PermissionChange.Action.CHANGE) {
 			return QueryExecutionUtility.executeUpdate(conn, UPDATE_ENGINE_GRANTEE + changedColumns(validation) + where,
 					ps -> {
@@ -3001,6 +3314,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * date, each left out when the change keeps it, so a value someone else saves
 	 * meanwhile is not written over.
 	 *
+	 * @param validation the change, which says what it keeps
 	 * @return the columns, whose values {@link #bindChangedColumns} binds
 	 */
 	private static String changedColumns(PermissionChangeValidation validation) {
@@ -3010,8 +3324,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Binds the values of {@link #changedColumns}.
 	 *
-	 * @param index the first parameter the columns bind
+	 * @param ps         the statement to bind the values to
+	 * @param index      the first parameter the columns bind
+	 * @param validation the change, which has the level and end date to bind
 	 * @return the parameter after the last one bound
+	 * @throws SQLException when a value cannot be bound or read
 	 */
 	private static int bindChangedColumns(PreparedStatement ps, int index, PermissionChangeValidation validation)
 			throws SQLException {
@@ -3030,18 +3347,34 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * kind of target, so a project and an engine with the same id are two targets.
 	 * Rows written before the target's type was kept are an engine's.
 	 *
-	 * @param project whether the target is a project
+	 * @param targetIsProject whether the target is a project
 	 * @return the condition, to add after the row's other conditions
 	 */
-	private static String granteeTargetCondition(boolean project) {
-		return project ? " AND ENGINETYPE='" + PermissionSubject.PROJECT_TYPE + "'"
+	private static String granteeTargetCondition(boolean targetIsProject) {
+		return targetIsProject ? " AND ENGINETYPE='" + PermissionSubject.PROJECT_TYPE + "'"
 				: " AND (ENGINETYPE IS NULL OR ENGINETYPE<>'" + PermissionSubject.PROJECT_TYPE + "')";
 	}
 
+	/**
+	 * Whether what a batch changes is a project, which keeps its grants to apps and
+	 * agents apart from an engine's with the same id.
+	 *
+	 * @param target what the batch changes
+	 * @return whether it is a project
+	 */
 	private static boolean isProjectTarget(PermissionTargetResource target) {
 		return target.getResourceType() == PermissionTargetResource.TargetResourceType.PROJECT;
 	}
 
+	/**
+	 * Binds a date that can be missing, such as an end date, as a null of the
+	 * column's type.
+	 *
+	 * @param ps    the statement to bind the values to
+	 * @param index the parameter to bind
+	 * @param value the date, or null
+	 * @throws SQLException when a value cannot be bound or read
+	 */
 	private static void setNullableTimestamp(PreparedStatement ps, int index, Timestamp value) throws SQLException {
 		if (value == null) {
 			ps.setNull(index, Types.TIMESTAMP);
@@ -3050,6 +3383,15 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		}
 	}
 
+	/**
+	 * Binds a text that can be missing, such as a login type, as a null of the
+	 * column's type.
+	 *
+	 * @param ps    the statement to bind the values to
+	 * @param index the parameter to bind
+	 * @param value the text, or null
+	 * @throws SQLException when a value cannot be bound or read
+	 */
 	private static void setNullableString(PreparedStatement ps, int index, String value) throws SQLException {
 		if (value == null) {
 			ps.setNull(index, Types.VARCHAR);
@@ -3073,7 +3415,12 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Binds the values of {@link #loginCondition}.
 	 *
-	 * @param index the first parameter the condition binds
+	 * @param ps       the statement to bind the values to
+	 * @param index    the first parameter the condition binds
+	 * @param userId   the person's id
+	 * @param userType the person's login type, or null when the condition matches
+	 *                 the id alone
+	 * @throws SQLException when a value cannot be bound
 	 */
 	private static void bindLogin(PreparedStatement ps, int index, String userId, String userType) throws SQLException {
 		ps.setString(index, userId);
@@ -3093,14 +3440,18 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 *
 	 * <p>
 	 * Nothing here marks the limits changed: {@link #save} calls
-	 * {@link SecurityModelUsageLimitUtils#markChanged()} once the transaction has
-	 * committed.
+	 * {@link AccessChangeVersion#markChanged()} once the transaction has committed.
 	 * </p>
 	 *
+	 * @param conn        the connection of the save's transaction
+	 * @param validation  the change being checked or saved, which keeps what was
+	 *                    read about it and why it is blocked
 	 * @param by          who changes it, as user id and login type
 	 * @param isLimitGone whether the grant's limit was removed with its rows after
 	 *                    this save read it, so a limit the change keeps has to be
 	 *                    written
+	 * @throws Exception when the rows cannot be written, which rolls the whole save
+	 *                   back
 	 */
 	private static void writeUsageLimit(Connection conn, PermissionChangeValidation validation, Pair<String, String> by,
 			boolean isLimitGone) throws Exception {
@@ -3127,6 +3478,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * as they were, such as one of the usage limit, sends none. Notifications are
 	 * kept in their own database, so a failure is logged and does not undo the
 	 * save.
+	 *
+	 * @param user       the user who made the changes, named in the notification
+	 * @param validation the batch that was saved
+	 * @param options    which notifications to send
 	 */
 	private static void sendNotifications(User user, PermissionBatchValidation validation,
 			PermissionBatchOptions options) {
@@ -3188,6 +3543,15 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * custom group, in the shape batches use, with what the user may change. With
 	 * {@code asAdmin}, it reads in admin mode.
 	 *
+	 * @param user    the user asking
+	 * @param target  the project, engine, custom group's members or custom group's
+	 *                managers
+	 * @param asAdmin whether the user reads in admin mode
+	 * @return who can use the target and what the user may change, in the shape
+	 *         {@link SecurityAccessPermissionBatchUtils#getPermissions(User, PermissionTargetResource)}
+	 *         describes
+	 * @throws IllegalAccessException when the user cannot view the target, or
+	 *                                cannot manage the group
 	 * @see SecurityAccessPermissionBatchUtils#getPermissions(User,
 	 *      PermissionTargetResource)
 	 */
@@ -3250,14 +3614,15 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		result.put("people", people);
 		result.put("teams", teams);
 		if (isProject || target.getResourceType() == PermissionTargetResource.TargetResourceType.ENGINE) {
-			boolean canViewEngines = canViewEngines(user, target, asAdmin);
-			allowedChanges.put("canViewEngines", canViewEngines);
-			allowedChanges.put("canChangeEngines", allowed.canChangeEngines());
-			result.put("engines", canViewEngines ? readGrantees(target.getId(), isProject, limits) : new ArrayList<>());
-			boolean canViewAccessToEngines = canViewAccessToEngines(user, target, asAdmin);
-			allowedChanges.put("canViewAccessToEngines", canViewAccessToEngines);
-			result.put("accessToEngines",
-					canViewAccessToEngines ? readAccessToEngines(granteeOf(target)) : new ArrayList<>());
+			boolean canViewGrantees = canViewGrantees(user, target, asAdmin);
+			allowedChanges.put("canViewGrantees", canViewGrantees);
+			allowedChanges.put("canChangeGrantees", allowed.canChangeGrantees());
+			result.put("grantees",
+					canViewGrantees ? readGrantees(target.getId(), isProject, limits) : new ArrayList<>());
+			boolean canViewReceivedPermissions = canViewReceivedPermissions(user, target, asAdmin);
+			allowedChanges.put("canViewReceivedPermissions", canViewReceivedPermissions);
+			result.put("receivedPermissions",
+					canViewReceivedPermissions ? readReceivedPermissions(granteeOf(target)) : new ArrayList<>());
 		}
 		result.put("allowedPermissionChanges", allowedChanges);
 		if (limits != null && limits.isModel()) {
@@ -3293,8 +3658,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * @param asAdmin  true in admin mode
 	 * @return true when the user may see the engine's apps and engines
 	 */
-	static boolean canViewEngines(User user, String engineId, boolean asAdmin) {
-		return canViewEngines(user, PermissionTargetResource.engine(engineId), asAdmin);
+	static boolean canViewGrantees(User user, String engineId, boolean asAdmin) {
+		return canViewGrantees(user, PermissionTargetResource.engine(engineId), asAdmin);
 	}
 
 	/**
@@ -3306,7 +3671,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * @param asAdmin true in admin mode
 	 * @return true when the user may see its apps and engines
 	 */
-	static boolean canViewEngines(User user, PermissionTargetResource target, boolean asAdmin) {
+	static boolean canViewGrantees(User user, PermissionTargetResource target, boolean asAdmin) {
 		if (asAdmin) {
 			return true;
 		}
@@ -3325,14 +3690,14 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * @param engineId the engine
 	 * @return one entry for each app and engine, ordered by catalog type and id
 	 */
-	static List<Map<String, Object>> readEngines(String engineId) {
+	static List<Map<String, Object>> readEngineGrantees(String engineId) {
 		return readGrantees(engineId, false, EngineUsageLimits.read(engineId));
 	}
 
 	/**
 	 * Reads the apps and engines a project gives access to, in the shape
-	 * {@link #readEngines(String)} reads an engine's. A project's grants have no
-	 * usage limits.
+	 * {@link #readEngineGrantees(String)} reads an engine's. A project's grants
+	 * have no usage limits.
 	 *
 	 * @param projectId the project
 	 * @return one entry for each app and engine, ordered by catalog type and id
@@ -3341,19 +3706,31 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		return readGrantees(projectId, true, null);
 	}
 
-	private static List<Map<String, Object>> readGrantees(String targetId, boolean project, EngineUsageLimits limits) {
+	/**
+	 * Reads the apps, agents and engines a target gives a permission to, for
+	 * {@link #readPermissions}.
+	 *
+	 * @param targetId        the engine or project giving the permissions
+	 * @param targetIsProject whether it is a project
+	 * @param limits          the usage limits defined on the engine now, or null on
+	 *                        a project, which has none
+	 * @return each grantee's {@code subject} and {@code access}, in the shape
+	 *         batches use
+	 */
+	private static List<Map<String, Object>> readGrantees(String targetId, boolean targetIsProject,
+			EngineUsageLimits limits) {
 		List<Map<String, Object>> grantees = new ArrayList<>();
-		for (Map<String, Object> row : SecurityEngine2EngineUtils.getGrantees(targetId, project)) {
+		for (Map<String, Object> row : SecurityEngine2EngineUtils.getGrantees(targetId, targetIsProject)) {
 			String granteeId = String.valueOf(row.get("GRANTEEENGINEID"));
 			String granteeType = String.valueOf(row.get("GRANTEEENGINETYPE"));
-			boolean isApp = PermissionSubject.PROJECT_TYPE.equals(granteeType);
+			boolean granteeIsProject = PermissionSubject.PROJECT_TYPE.equals(granteeType);
 			Map<String, Object> subject = new LinkedHashMap<>();
-			subject.put("category", PermissionSubject.SubjectCategory.ENGINE.name());
+			subject.put("category", PermissionSubject.SubjectCategory.GRANTEE.name());
 			subject.put("id", granteeId);
 			subject.put("type", granteeType);
-			subject.put("name", isApp ? nameOf(row.get("PROJECTDISPLAYNAME"), row.get("PROJECTNAME"))
+			subject.put("name", granteeIsProject ? nameOf(row.get("PROJECTDISPLAYNAME"), row.get("PROJECTNAME"))
 					: nameOf(row.get("ENGINEDISPLAYNAME"), row.get("ENGINENAME")));
-			subject.put("subtype", isApp ? row.get("PROJECTTYPE") : row.get("ENGINESUBTYPE"));
+			subject.put("subtype", granteeIsProject ? row.get("PROJECTTYPE") : row.get("ENGINESUBTYPE"));
 			Map<String, Object> access = new LinkedHashMap<>();
 			access.put("level", AccessPermissionEnum.getLevelNameByIdOrReadOnly(String.valueOf(row.get("PERMISSION"))));
 			access.put("endDate", toIsoUtc(row.get("ENDDATE")));
@@ -3368,18 +3745,19 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Whether a user may see which engines give an app or an engine a permission:
-	 * the app's or the engine's editors and owners, and anyone in admin mode, the
-	 * same people who see the apps and engines an engine gives a permission to
-	 * ({@link #canViewEngines}).
+	 * Whether a user may see which engines and projects give an app, an agent or an
+	 * engine a permission: the editors and owners of the app, agent or engine, and
+	 * anyone in admin mode, the same people who see what it gives a permission to
+	 * ({@link #canViewGrantees}).
 	 *
 	 * @param user    the user asking
 	 * @param target  the project or engine
 	 * @param asAdmin whether the user reads in admin mode
-	 * @return whether the user sees the engines that give the target a permission
+	 * @return whether the user sees the engines and projects that give the target a
+	 *         permission
 	 */
-	static boolean canViewAccessToEngines(User user, PermissionTargetResource target, boolean asAdmin) {
-		return canViewEngines(user, target, asAdmin);
+	static boolean canViewReceivedPermissions(User user, PermissionTargetResource target, boolean asAdmin) {
+		return canViewGrantees(user, target, asAdmin);
 	}
 
 	/**
@@ -3392,7 +3770,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 */
 	private static EngineGrantee granteeOf(PermissionTargetResource target) {
 		if (target.getResourceType() == PermissionTargetResource.TargetResourceType.PROJECT) {
-			return EngineGrantee.ofApp(target.getId());
+			return EngineGrantee.ofProject(target.getId());
 		}
 		try {
 			return new EngineGrantee(target.getId(), SecurityEngineUtils.getEngineType(target.getId()).name());
@@ -3403,21 +3781,21 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Reads the engines and projects that give an app or an engine a permission,
-	 * the other side of {@link #readEngines(String)}: each with its {@code target},
-	 * the engine or project whose Access Control holds the permission
-	 * ({@code resourceType} {@code ENGINE} or {@code PROJECT}, its id, its type,
-	 * {@code PROJECT} for a project, its name, the display name when it has one,
-	 * and its subtype, a project's type for a project), and its {@code access}, the
-	 * level, the end date and, on a model, the App Limit or Engine Limit the model
-	 * gives.
+	 * the other side of {@link #readEngineGrantees(String)}: each with its
+	 * {@code target}, the engine or project whose Access Control holds the
+	 * permission ({@code resourceType} {@code ENGINE} or {@code PROJECT}, its id,
+	 * its type, {@code PROJECT} for a project, its name, the display name when it
+	 * has one, and its subtype, a project's type for a project), and its
+	 * {@code access}, the level, the end date and, on a model, the App Limit or
+	 * Engine Limit the model gives.
 	 *
 	 * @param grantee the app or engine, or null for none
-	 * @return one entry for each engine, ordered by catalog type and id
+	 * @return one entry for each engine or project, ordered by catalog type and id
 	 */
-	static List<Map<String, Object>> readAccessToEngines(EngineGrantee grantee) {
-		List<Map<String, Object>> accessToEngines = new ArrayList<>();
+	static List<Map<String, Object>> readReceivedPermissions(EngineGrantee grantee) {
+		List<Map<String, Object>> receivedPermissions = new ArrayList<>();
 		if (grantee == null) {
-			return accessToEngines;
+			return receivedPermissions;
 		}
 		List<Map<String, Object>> rows = SecurityEngine2EngineUtils.getEnginesGivingAccessTo(grantee);
 		// The limits of every model among the rows are read in one call; a project
@@ -3449,20 +3827,20 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			Map<String, Object> entry = new LinkedHashMap<>();
 			entry.put("target", engine);
 			entry.put("access", access);
-			accessToEngines.add(entry);
+			receivedPermissions.add(entry);
 		}
-		return accessToEngines;
+		return receivedPermissions;
 	}
 
 	/**
 	 * Reads every permission an engine or a project gives an app or an engine, on
 	 * the engines and projects the user can edit, or on every one in admin mode,
 	 * for the page that lists them all. Each entry has its {@code target} (the
-	 * engine or project giving it, as {@link #readAccessToEngines} has it), its
-	 * {@code subject} (the app or engine given it, as {@link #readEngines} has it),
-	 * its {@code access} (the level, the end date and, on a model, the App Limit or
-	 * Engine Limit) and {@code canChange}, true for the target's owners and in
-	 * admin mode.
+	 * engine or project giving it, as {@link #readReceivedPermissions} has it), its
+	 * {@code subject} (the app or engine given it, as {@link #readEngineGrantees}
+	 * has it), its {@code access} (the level, the end date and, on a model, the App
+	 * Limit or Engine Limit) and {@code canChange}, true for the target's owners
+	 * and in admin mode.
 	 *
 	 * @param user    the user asking
 	 * @param asAdmin true in admin mode
@@ -3470,7 +3848,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * @return {@code grants}, the entries of the page, by target then grantee name,
 	 *         and {@code total}, how many match
 	 */
-	static Map<String, Object> readAllGrants(User user, boolean asAdmin, GranteePermissionQuery query) {
+	static Map<String, Object> readAllGrants(User user, boolean asAdmin, DelegatedPermissionQuery query) {
 		String search = query.search() == null ? "" : query.search().trim().toLowerCase(Locale.ROOT);
 		int limit = query.limit();
 		int offset = query.offset();
@@ -3482,8 +3860,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			Map<String, Object> target = grantTarget(row, isProject);
 			Map<String, Object> subject = grantSubject(row);
 			boolean isProjectGrantee = PermissionSubject.PROJECT_TYPE.equals(subject.get("type"));
-			if (!GranteePermissionQuery.matchesKind(query.targetKind(), isProject)
-					|| !GranteePermissionQuery.matchesKind(query.granteeKind(), isProjectGrantee)
+			if (!DelegatedPermissionQuery.matchesKind(query.targetKind(), isProject)
+					|| !DelegatedPermissionQuery.matchesKind(query.granteeKind(), isProjectGrantee)
 					|| !matchesType(target, query.targetType()) || !matchesType(subject, query.granteeType())
 					|| !matchesSearch(search, target, subject)) {
 				continue;
@@ -3550,16 +3928,36 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	private record ListedGrant(Map<String, Object> target, Map<String, Object> subject, Map<String, Object> access,
 			boolean canChange) {
 
+		/**
+		 * Whether the permission is on a model, the only engine whose grants have a
+		 * usage limit.
+		 *
+		 * @return whether the engine giving it is a model
+		 */
 		boolean isOnModel() {
 			return IEngine.CATALOG_TYPE.MODEL.name().equals(target.get("type"));
 		}
 
+		/**
+		 * The key of the App Limit or Engine Limit that goes with the permission.
+		 *
+		 * @return the key of the grantee's limit on the engine
+		 */
 		ModelUsageLimitKey limitKey() {
 			return ModelUsageLimitKey.grantee(String.valueOf(target.get("id")), String.valueOf(subject.get("id")),
 					String.valueOf(subject.get("type")));
 		}
 	}
 
+	/**
+	 * Reads the user's current level on a target for the page that lists every
+	 * permission, treating a failed read as no access.
+	 *
+	 * @param user   the user asking
+	 * @param target the project or engine
+	 * @return the level's id, or null when the user has no access now or the rows
+	 *         cannot be read
+	 */
 	private static Integer readCurrentLevelId(User user, PermissionTargetResource target) {
 		try {
 			return CurrentPermissionLevel.levelIdOf(user, target);
@@ -3568,6 +3966,15 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		}
 	}
 
+	/**
+	 * Describes the engine or project giving a permission, from the permission's
+	 * row.
+	 *
+	 * @param row       a row of every permission, with the names of its target and
+	 *                  its grantee
+	 * @param isProject whether the target is a project
+	 * @return the target's {@code resourceType}, id, type, name and subtype
+	 */
 	private static Map<String, Object> grantTarget(Map<String, Object> row, boolean isProject) {
 		Map<String, Object> target = new LinkedHashMap<>();
 		target.put("resourceType", isProject ? PermissionTargetResource.TargetResourceType.PROJECT.name()
@@ -3583,21 +3990,34 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		return target;
 	}
 
+	/**
+	 * Describes the app, agent or engine given a permission, from the permission's
+	 * row.
+	 *
+	 * @param row a row of every permission, with the names of its target and its
+	 *            grantee
+	 * @return the grantee's category, id, type, name and subtype
+	 */
 	private static Map<String, Object> grantSubject(Map<String, Object> row) {
-		boolean isApp = PermissionSubject.PROJECT_TYPE.equals(row.get("GRANTEEENGINETYPE"));
+		boolean granteeIsProject = PermissionSubject.PROJECT_TYPE.equals(row.get("GRANTEEENGINETYPE"));
 		Map<String, Object> subject = new LinkedHashMap<>();
-		subject.put("category", PermissionSubject.SubjectCategory.ENGINE.name());
+		subject.put("category", PermissionSubject.SubjectCategory.GRANTEE.name());
 		subject.put("id", row.get("GRANTEEENGINEID"));
 		subject.put("type", row.get("GRANTEEENGINETYPE"));
-		subject.put("name", isApp ? nameOf(row.get("GRANTEEPROJECTDISPLAYNAME"), row.get("GRANTEEPROJECTNAME"))
-				: nameOf(row.get("GRANTEEENGINEDISPLAYNAME"), row.get("GRANTEEENGINENAME")));
-		subject.put("subtype", isApp ? row.get("GRANTEEPROJECTTYPE") : row.get("GRANTEEENGINESUBTYPE"));
+		subject.put("name",
+				granteeIsProject ? nameOf(row.get("GRANTEEPROJECTDISPLAYNAME"), row.get("GRANTEEPROJECTNAME"))
+						: nameOf(row.get("GRANTEEENGINEDISPLAYNAME"), row.get("GRANTEEENGINENAME")));
+		subject.put("subtype", granteeIsProject ? row.get("GRANTEEPROJECTTYPE") : row.get("GRANTEEENGINESUBTYPE"));
 		return subject;
 	}
 
 	/**
 	 * Whether a target or a grantee is of a type a filter asks for: a project by
 	 * its project type, such as SKILL, an engine by its catalog type.
+	 *
+	 * @param side a target or a grantee, with its type and subtype
+	 * @param type the type to keep, in any case, or blank for every type
+	 * @return whether it is of that type
 	 */
 	private static boolean matchesType(Map<String, Object> side, String type) {
 		if (type == null || type.isBlank()) {
@@ -3608,6 +4028,15 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		return type.trim().equalsIgnoreCase(String.valueOf(sideType));
 	}
 
+	/**
+	 * Whether a permission matches a search, by the id or name of the target giving
+	 * it or of the grantee.
+	 *
+	 * @param query   the text to find, in lower case, or empty for everything
+	 * @param target  the engine or project giving the permission
+	 * @param subject the app, agent or engine given it
+	 * @return whether any of the four contains the text
+	 */
 	private static boolean matchesSearch(String query, Map<String, Object> target, Map<String, Object> subject) {
 		if (query.isEmpty()) {
 			return true;
@@ -3621,11 +4050,24 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		return false;
 	}
 
+	/**
+	 * The name a target or a grantee is sorted by, ignoring case.
+	 *
+	 * @param side a target or a grantee
+	 * @return its name in lower case, or empty when it has none
+	 */
 	private static String sortName(Map<String, Object> side) {
 		Object name = side.get("name");
 		return name == null ? "" : String.valueOf(name).toLowerCase(Locale.ROOT);
 	}
 
+	/**
+	 * The name to show for an engine or project: its display name when it has one.
+	 *
+	 * @param displayName the display name, or null
+	 * @param name        the name
+	 * @return the display name, or the name when the display name is blank
+	 */
 	private static Object nameOf(Object displayName, Object name) {
 		return displayName == null || String.valueOf(displayName).isBlank() ? name : displayName;
 	}
@@ -3638,6 +4080,16 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Reads the people to copy into a target from a source, with the access each
 	 * has on both. With {@code asAdmin}, it reads in admin mode.
 	 *
+	 * @param user    the user asking
+	 * @param source  the project, engine, custom group's members or custom group's
+	 *                managers to copy from
+	 * @param target  the one being changed
+	 * @param asAdmin whether the user reads in admin mode
+	 * @return one row for each person, in the shape
+	 *         {@link SecurityAccessPermissionBatchUtils#getPermissionsToCopy(User, PermissionTargetResource, PermissionTargetResource)}
+	 *         describes
+	 * @throws IllegalAccessException when the user cannot see the source's or the
+	 *                                target's people
 	 * @see SecurityAccessPermissionBatchUtils#getPermissionsToCopy(User,
 	 *      PermissionTargetResource, PermissionTargetResource)
 	 */
@@ -3699,9 +4151,14 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * membership ends. Usage limits are read apart, from
 	 * {@link SecurityModelUsageLimitUtils#getEngineLimits}.
 	 *
+	 * @param user    the user asking
+	 * @param from    the project, engine, custom group's members or custom group's
+	 *                managers
 	 * @param context for a group's members, the project or engine whose owners and
 	 *                editors may read them, or null
 	 * @param asAdmin whether in admin mode, which reads without checking who asks
+	 * @return the people, one map each; empty for anything else, such as an insight
+	 * @throws IllegalAccessException when the user may not see its people
 	 */
 	static List<Map<String, Object>> readPeople(User user, PermissionTargetResource from,
 			PermissionTargetResource context, boolean asAdmin) throws IllegalAccessException {
@@ -3745,6 +4202,13 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * The groups that have access to a project or an engine: for anyone who can
 	 * view it, or for anyone in admin mode
+	 *
+	 * @param user    the user asking
+	 * @param target  the project or engine
+	 * @param asAdmin whether the user reads in admin mode
+	 * @return the groups, one map each
+	 * @throws IllegalAccessException when the user cannot view the project or
+	 *                                engine
 	 */
 	static List<Map<String, Object>> readGroups(User user, PermissionTargetResource target, boolean asAdmin)
 			throws IllegalAccessException {
@@ -3765,9 +4229,13 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * that and cannot tell a missing team or a login provider group from a custom
 	 * team.
 	 *
+	 * @param user    the user asking
+	 * @param groupId the team's id
+	 * @param context the project or engine being changed, or null for none
+	 * @param asAdmin whether the user reads in admin mode
+	 * @throws IllegalAccessException   when the user may not read its members
 	 * @throws IllegalArgumentException when the group is not a custom group, which
 	 *                                  only those who may read it are told
-	 * @throws IllegalAccessException   when the user may not read its members
 	 */
 	private static void requireCanReadMembers(User user, String groupId, PermissionTargetResource context,
 			boolean asAdmin) throws IllegalAccessException {
@@ -3795,9 +4263,12 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * anyone in admin mode. Being an admin gives nothing outside admin mode. Who
 	 * may read them is checked first, as for {@link #requireCanReadMembers}.
 	 *
+	 * @param user    the user asking
+	 * @param groupId the team's id
+	 * @param asAdmin whether the user reads in admin mode
+	 * @throws IllegalAccessException   when the user may not read its managers
 	 * @throws IllegalArgumentException when the group is not a custom group, which
 	 *                                  only those who may read it are told
-	 * @throws IllegalAccessException   when the user may not read its managers
 	 */
 	private static void requireCanReadManagers(User user, String groupId, boolean asAdmin)
 			throws IllegalAccessException {
@@ -3812,11 +4283,20 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * People are keyed by id and login type, on a project, an engine or a group
 	 * alike.
+	 *
+	 * @param person a person's row, with {@code id} and {@code type}
+	 * @return the key that matches the same login on another target
 	 */
 	private static String personKey(Map<String, Object> person) {
 		return person.get("id") + ":" + person.get("type");
 	}
 
+	/**
+	 * Describes a person the way a batch names the subject of a change.
+	 *
+	 * @param person a person's row, with id, login type, name and email
+	 * @return the subject: its category, id, type, name and email
+	 */
 	private static Map<String, Object> personSubject(Map<String, Object> person) {
 		Map<String, Object> subject = new LinkedHashMap<>();
 		subject.put("category", PermissionSubject.SubjectCategory.USER.name());
@@ -3887,6 +4367,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * End dates are stored in UTC; this writes one as an ISO date and time in UTC,
 	 * which a batch can send back as it is.
 	 *
+	 * @param value a date as the database returns it, or null
 	 * @return the date, such as {@code 2026-12-31T00:00Z}, or null
 	 */
 	static String toIsoUtc(Object value) {
@@ -3919,6 +4400,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Reads an access level strictly by its name, ignoring case and surrounding
 	 * spaces.
 	 *
+	 * @param levelName the level's name, or null
 	 * @return the id of an access level, or null for anything but {@code OWNER},
 	 *         {@code EDIT} or {@code READ_ONLY}
 	 */
@@ -3942,7 +4424,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Reads an app's or engine's catalog type by its name, ignoring case and
 	 * surrounding spaces.
 	 *
-	 * @param type the type sent with an app or engine subject
+	 * @param type the type sent with a grantee
 	 * @return the catalog type's name, {@code PROJECT} for an app, or null for
 	 *         anything that is not a catalog type
 	 */
@@ -3959,11 +4441,27 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		return null;
 	}
 
+	/**
+	 * The key that tells whether two batches change the same target. An insight's
+	 * has its project's id too.
+	 *
+	 * @param target what a batch changes
+	 * @return the key
+	 */
 	private static String targetKey(PermissionTargetResource target) {
 		return target.getResourceType() + ":" + (target.getProjectId() == null ? "" : target.getProjectId() + ":")
 				+ target.getId();
 	}
 
+	/**
+	 * The key that tells whether two changes in a batch are for the same subject: a
+	 * team, a grantee or a person by their id and type, and a model's public use or
+	 * total by its category, since a model has one of each.
+	 *
+	 * @param target     what the batch changes
+	 * @param validation a change whose subject has been read
+	 * @return the key
+	 */
 	private static String subjectKey(PermissionTargetResource target, PermissionChangeValidation validation) {
 		PermissionSubject subject = validation.getChange().getSubject();
 		if (isModelLimitSubject(subject)) {
@@ -3973,8 +4471,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		if (subject.getCategory() == PermissionSubject.SubjectCategory.TEAM) {
 			return "TEAM:" + validation.getSubjectId() + ":" + validation.getSubjectType();
 		}
-		if (subject.getCategory() == PermissionSubject.SubjectCategory.ENGINE) {
-			return "ENGINE:" + validation.getSubjectType() + ":" + validation.getSubjectId();
+		if (subject.getCategory() == PermissionSubject.SubjectCategory.GRANTEE) {
+			return "GRANTEE:" + validation.getSubjectType() + ":" + validation.getSubjectId();
 		}
 		return "USER:" + validation.getSubjectId() + ":" + validation.getSubjectType();
 	}
@@ -3983,6 +4481,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Whether the target is a custom group's members or managers rather than a
 	 * project, an engine or an insight.
 	 *
+	 * @param target what a batch changes
 	 * @return whether the target is a custom group's members or managers, whose
 	 *         people have a login type and no access level
 	 */
@@ -3991,6 +4490,12 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				|| target.getResourceType() == PermissionTargetResource.TargetResourceType.TEAM_MANAGERS;
 	}
 
+	/**
+	 * What to call a target in a message, such as "project" or "team".
+	 *
+	 * @param target what a batch changes, or null
+	 * @return the word for its type, or "resource" when it has none
+	 */
 	private static String nounFor(PermissionTargetResource target) {
 		if (target == null || target.getResourceType() == null) {
 			return "resource";
@@ -4002,6 +4507,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Whether the subject of a change is a model's public use or its total, rather
 	 * than a person or a team.
 	 *
+	 * @param subject the subject of a change, or null
 	 * @return whether the subject is a model's public use or total, whose changes
 	 *         set only a usage limit
 	 */
@@ -4029,6 +4535,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * Whether two usage limits are the same, so a change that sends back the
 	 * current limit writes nothing.
 	 *
+	 * @param a a usage limit, or null for no limit defined
+	 * @param b another usage limit, or null for no limit defined
 	 * @return whether two usage limits say the same: both no limit defined, both
 	 *         Unlimited, or the same rules in any order
 	 */
@@ -4039,6 +4547,13 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		return a.isUnlimited() == b.isUnlimited() && ruleKeys(a).equals(ruleKeys(b));
 	}
 
+	/**
+	 * Writes a limit's rules as text, so two limits can be compared whatever the
+	 * order of their rules.
+	 *
+	 * @param limit a usage limit with rules
+	 * @return one text for each rule, sorted
+	 */
 	private static List<String> ruleKeys(ModelUsageLimit limit) {
 		List<String> keys = new ArrayList<>();
 		for (ModelUsageLimitRule rule : limit.getRules()) {
@@ -4063,6 +4578,13 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		private final Map<ModelUsageLimitKey, ModelUsageLimit> current;
 		private Boolean costLimitsAvailable;
 
+		/**
+		 * Keeps what was read about an engine's usage limits; {@link #read} reads it.
+		 *
+		 * @param engineId the engine
+		 * @param isModel  whether the engine is a model
+		 * @param current  the usage limits defined on it now, by key
+		 */
 		private EngineUsageLimits(String engineId, boolean isModel, Map<ModelUsageLimitKey, ModelUsageLimit> current) {
 			this.engineId = engineId;
 			this.isModel = isModel;
@@ -4083,6 +4605,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					isModel ? SecurityModelUsageLimitUtils.getEngineLimits(engineId) : Map.of());
 		}
 
+		/**
+		 * Whether the engine is a model, the only engine that has usage limits.
+		 *
+		 * @return whether it is a model
+		 */
 		boolean isModel() {
 			return isModel;
 		}

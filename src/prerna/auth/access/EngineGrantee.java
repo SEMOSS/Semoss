@@ -28,32 +28,33 @@
 package prerna.auth.access;
 
 /**
- * An app or an engine given a permission on another engine, by its id and its
- * catalog type: {@link PermissionSubject#PROJECT_TYPE} for an app, whose custom
- * reactors use the permission, and an engine's catalog type, such as
- * {@code MODEL} or {@code GUARDRAIL}, for an engine whose own code uses it.
+ * An app, an agent or an engine given a permission on an engine or a project,
+ * by its id and its catalog type: {@link PermissionSubject#PROJECT_TYPE} for an
+ * app or an agent, whose custom reactors or runs use the permission, and an
+ * engine's catalog type, such as {@code MODEL} or {@code GUARDRAIL}, for an
+ * engine whose own code uses it.
  *
- * @param engineId   the app's or engine's id
+ * @param engineId   the app's, agent's or engine's id
  * @param engineType its catalog type
  */
 public record EngineGrantee(String engineId, String engineType) {
 
 	/**
-	 * The grantee for an app.
+	 * The grantee for a project: an app or an agent.
 	 *
-	 * @param projectId the app's project id
-	 * @return the app
+	 * @param projectId the app's or agent's project id
+	 * @return the project as a grantee
 	 */
-	public static EngineGrantee ofApp(String projectId) {
+	public static EngineGrantee ofProject(String projectId) {
 		return new EngineGrantee(projectId, PermissionSubject.PROJECT_TYPE);
 	}
 
 	/**
-	 * Whether the grantee is an app.
+	 * Whether the grantee is a project, an app or an agent, rather than an engine.
 	 *
 	 * @return whether its catalog type is {@link PermissionSubject#PROJECT_TYPE}
 	 */
-	public boolean isApp() {
+	public boolean isProject() {
 		return PermissionSubject.PROJECT_TYPE.equals(engineType);
 	}
 

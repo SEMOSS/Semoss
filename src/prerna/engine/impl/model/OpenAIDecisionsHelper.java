@@ -40,7 +40,7 @@ import prerna.ds.py.PyUtils;
 import prerna.engine.impl.model.responses.OpenAIDecisionsModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.model.usage.ModelUsageRequest;
-import prerna.engine.impl.model.usage.ModelUsageTicket;
+import prerna.engine.impl.model.usage.AdmittedModelCall;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
@@ -90,7 +90,7 @@ final class OpenAIDecisionsHelper {
 			if (!isJsonObject(parameters)) {
 				throw new IllegalArgumentException("paramValues must be a map with string keys");
 			}
-			for (String key : List.of("model", "input", "questions", ModelUsageTicket.USAGE_CEILING)) {
+			for (String key : List.of("model", "input", "questions", AdmittedModelCall.USAGE_CEILING)) {
 				if (parameters.containsKey(key)
 						|| parameters.get("extra_body") instanceof Map<?, ?> extra && extra.containsKey(key)) {
 					throw new IllegalArgumentException("paramValues cannot override " + key);
@@ -103,15 +103,15 @@ final class OpenAIDecisionsHelper {
 		}
 		request.put("input", input);
 		request.put("questions", questions);
-		ModelUsageTicket usageTicket = AbstractModelEngine.orNoLimits(
+		AdmittedModelCall admittedCall = AbstractModelEngine.orNoLimits(
 				ModelUsageRestrictionUtility.admit(insight.getUser(), engine, engine.usageRequestFor(ModelUsageRequest
 						.ask(() -> ModelUsageRequest.estimateTokens(request), engine.getMaxTokens()))));
 		ZonedDateTime inputTime = ZonedDateTime.now();
 		OpenAIDecisionsModelEngineResponse response;
 		try {
-			Map<String, Object> ceiling = usageTicket.pythonCeiling();
+			Map<String, Object> ceiling = admittedCall.pythonCeiling();
 			if (ceiling != null) {
-				request.put(ModelUsageTicket.USAGE_CEILING, ceiling);
+				request.put(AdmittedModelCall.USAGE_CEILING, ceiling);
 			}
 			// All caller input crosses the Python bridge
 			// as JSON data, never executable fragments.
@@ -122,14 +122,14 @@ final class OpenAIDecisionsHelper {
 		} catch (ModelUsageLimitException e) {
 			// the call is not billed: give back the reservation, and turn a client's
 			// does-not-fit refusal into one that names the limit
-			usageTicket.release();
-			throw e.callDoesNotFit() ? usageTicket.doesNotFit(e) : e;
+			admittedCall.release();
+			throw e.callDoesNotFit() ? admittedCall.doesNotFit(e) : e;
 		} catch (RuntimeException e) {
-			usageTicket.release();
+			admittedCall.release();
 			throw e;
 		}
 		ZonedDateTime outputTime = ZonedDateTime.now();
-		Long costMicros = ModelUsageRestrictionUtility.bill(usageTicket, response, inputTime, outputTime);
+		Long costMicros = ModelUsageRestrictionUtility.bill(admittedCall, response, inputTime, outputTime);
 		if (engine.inferenceLogsEnbaled) {
 			String messageId = UUID.randomUUID().toString();
 			Thread recorder = new Thread(new ModelEngineInferenceLogsWorker(messageId, messageId,
@@ -140,12 +140,19 @@ final class OpenAIDecisionsHelper {
 					response.getNumberOfTokensInResponse(), outputTime, response.getNumberOfTokensInPrompt(),
 					response.getNumberOfTokensInResponse(), response.getNumberOfCacheReadTokens(),
 					response.getNumberOfCacheCreationTokens(), response.getNumberOfThinkingTokens())
-					.withBilling(usageTicket.billedTo(), costMicros));
+					.withBilling(admittedCall.billedTo(), costMicros));
 			recorder.start();
 		}
 		return response;
 	}
 
+	/**
+	 * Whether a value can be sent as a JSON object: a map whose keys are all
+	 * strings.
+	 *
+	 * @param value the value, or null
+	 * @return whether it is such a map
+	 */
 	private static boolean isJsonObject(Object value) {
 		return value instanceof Map<?, ?> map && map.keySet().stream().allMatch(key -> key instanceof String);
 	}

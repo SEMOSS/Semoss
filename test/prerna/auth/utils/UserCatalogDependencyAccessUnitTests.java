@@ -86,7 +86,7 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, AGENT, MEMBER_ID, READ_ONLY);
 		uses(AGENT, AGENT_TYPE, VECTOR, VECTOR_TYPE, CatalogDependencyRole.KNOWLEDGE);
 		uses(VECTOR, VECTOR_TYPE, MODEL, MODEL_TYPE, CatalogDependencyRole.EMBEDDER);
-		SecurityModelUsageLimitUtils.markChanged();
+		AccessChangeVersion.markChanged();
 	}
 
 	@AfterEach
@@ -133,7 +133,8 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 
 		assertEquals(false, access.get("ready"));
 		assertEquals(List.of(Map.of("id", VECTOR, "kind", "ENGINE", "type", VECTOR_TYPE, "isPrivate", true,
-				"dependentId", AGENT, "role", "KNOWLEDGE", "delegatedTo", List.of(AGENT))), rows(access.get("delegated")));
+				"dependentId", AGENT, "role", "KNOWLEDGE", "delegatedTo", List.of(AGENT))),
+				rows(access.get("delegated")));
 		assertEquals(List.of(Map.of("id", MODEL, "kind", "ENGINE", "type", MODEL_TYPE, "isPrivate", true, "dependentId",
 				VECTOR, "role", "EMBEDDER")), rows(access.get("missing")));
 
@@ -214,8 +215,8 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 
 		access = UserCatalogDependencyAccess.check(member, AGENT, AGENT_TYPE);
 		assertEquals(true, access.get("ready"));
-		Map<String, Object> model = rows(access.get("delegated")).stream()
-				.filter(row -> MODEL.equals(row.get("id"))).findFirst().orElseThrow();
+		Map<String, Object> model = rows(access.get("delegated")).stream().filter(row -> MODEL.equals(row.get("id")))
+				.findFirst().orElseThrow();
 		assertEquals(List.of(AGENT, "agent2"), model.get("delegatedTo"));
 	}
 
@@ -245,7 +246,7 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineGranteePermission(admin, granteeId, granteeType, engineId, READ_ONLY, null);
+			SecurityEngineUtils.setEngineDelegatedPermission(admin, granteeId, granteeType, engineId, READ_ONLY, null);
 		}
 	}
 

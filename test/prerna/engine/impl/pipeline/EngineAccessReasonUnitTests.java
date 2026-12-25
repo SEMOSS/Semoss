@@ -55,7 +55,7 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.EngineGrantee;
 import prerna.auth.access.UserAccess;
-import prerna.auth.utils.SecurityEngineAccessUtils;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.logging.SemossLogUtils;
@@ -76,13 +76,13 @@ class EngineAccessReasonUnitTests {
 	private static final AtomicInteger NEXT_ENGINE = new AtomicInteger();
 
 	private final User user = new User();
-	private MockedStatic<SecurityEngineAccessUtils> access;
+	private MockedStatic<SecurityCachedAccessUtils> access;
 
 	@BeforeEach
 	void aServerWithOneSignedInUserWhoHoldsNothing() {
-		this.access = Mockito.mockStatic(SecurityEngineAccessUtils.class);
-		this.access.when(SecurityEngineAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
-		this.access.when(() -> SecurityEngineAccessUtils.isListed(anyString(), anyBoolean())).thenReturn(true);
+		this.access = Mockito.mockStatic(SecurityCachedAccessUtils.class);
+		this.access.when(SecurityCachedAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
+		this.access.when(() -> SecurityCachedAccessUtils.idExists(anyString(), anyBoolean())).thenReturn(true);
 		ThreadStore.setUser(this.user);
 	}
 
@@ -123,13 +123,13 @@ class EngineAccessReasonUnitTests {
 
 	@Test
 	void anAgentsRunSaysDelegatedWithTheAgent() throws Exception {
-		engineGives(ENGINE, EngineGrantee.ofApp(AGENT), AccessPermissionEnum.READ_ONLY);
+		engineGives(ENGINE, EngineGrantee.ofProject(AGENT), AccessPermissionEnum.READ_ONLY);
 
 		try (AgentRunOperation run = AgentRunOperation.begin(AGENT)) {
 			EngineAccessDecision decision = check(ENGINE, IEngine.CATALOG_TYPE.DATABASE, getEngineId());
 
 			assertEquals(EngineAccessReason.DELEGATED, decision.reason());
-			assertEquals(EngineGrantee.ofApp(AGENT), decision.grantee());
+			assertEquals(EngineGrantee.ofProject(AGENT), decision.grantee());
 			assertEquals(Map.of("level", "READ_ONLY", "granteeId", AGENT, "granteeType", "PROJECT", "via",
 					EngineAccessDecision.VIA_AGENT_RUN), decision.details());
 		}
@@ -151,23 +151,23 @@ class EngineAccessReasonUnitTests {
 
 	@Test
 	void aReadThroughThePlatformSaysDiscoverableOrInsight() throws Exception {
-		this.access.when(() -> SecurityEngineAccessUtils.isReadableThroughPlatform(this.user, ENGINE, false))
+		this.access.when(() -> SecurityCachedAccessUtils.isReadableThroughPlatform(this.user, ENGINE, false))
 				.thenReturn(true);
-		this.access.when(() -> SecurityEngineAccessUtils.isReadableThroughPlatform(this.user, PROJECT, true))
+		this.access.when(() -> SecurityCachedAccessUtils.isReadableThroughPlatform(this.user, PROJECT, true))
 				.thenReturn(true);
 
 		assertEquals(EngineAccessReason.DISCOVERABLE,
 				check(ENGINE, IEngine.CATALOG_TYPE.DATABASE, getEngineId()).reason());
 		assertEquals(EngineAccessReason.INSIGHT, check(PROJECT, IEngine.CATALOG_TYPE.PROJECT, getEngineId()).reason());
 
-		this.access.when(() -> SecurityEngineAccessUtils.isDiscoverable(PROJECT, true)).thenReturn(true);
+		this.access.when(() -> SecurityCachedAccessUtils.isDiscoverable(PROJECT, true)).thenReturn(true);
 		assertEquals(EngineAccessReason.DISCOVERABLE,
 				check(PROJECT, IEngine.CATALOG_TYPE.PROJECT, getEngineId()).reason());
 	}
 
 	@Test
 	void anEngineBeingCreatedOrDeletedSaysPlatform() throws Exception {
-		this.access.when(() -> SecurityEngineAccessUtils.isListed(ENGINE, false)).thenReturn(false);
+		this.access.when(() -> SecurityCachedAccessUtils.idExists(ENGINE, false)).thenReturn(false);
 
 		EngineAccessDecision decision = check(ENGINE, IEngine.CATALOG_TYPE.DATABASE, insertData());
 
@@ -176,7 +176,7 @@ class EngineAccessReasonUnitTests {
 
 	@Test
 	void anAdminInAnAdminClassSaysAdmin() throws Throwable {
-		this.access.when(() -> SecurityEngineAccessUtils.isAdmin(this.user)).thenReturn(true);
+		this.access.when(() -> SecurityCachedAccessUtils.isAdmin(this.user)).thenReturn(true);
 		Method delete = IEngine.class.getMethod("delete");
 
 		AdminEngineCalls.run(() -> assertEquals(EngineAccessReason.ADMIN,
@@ -271,13 +271,14 @@ class EngineAccessReasonUnitTests {
 		return EngineAccessGuard.check(id, type, false, method, null);
 	}
 
-	private void userHas(String id, boolean project, UserAccess userAccess) {
-		this.access.when(() -> SecurityEngineAccessUtils.getUserAccess(this.user, id, project)).thenReturn(userAccess);
+	private void userHas(String id, boolean targetIsProject, UserAccess userAccess) {
+		this.access.when(() -> SecurityCachedAccessUtils.getUserAccess(this.user, id, targetIsProject))
+				.thenReturn(userAccess);
 	}
 
 	private void engineGives(String engineId, EngineGrantee grantee, AccessPermissionEnum level) {
-		this.access.when(() -> SecurityEngineAccessUtils.givesAGranteePermission(engineId, false)).thenReturn(true);
-		this.access.when(() -> SecurityEngineAccessUtils.getGranteePermission(grantee, engineId, false))
+		this.access.when(() -> SecurityCachedAccessUtils.givesADelegatedPermission(engineId, false)).thenReturn(true);
+		this.access.when(() -> SecurityCachedAccessUtils.getDelegatedPermission(grantee, engineId, false))
 				.thenReturn(level);
 	}
 

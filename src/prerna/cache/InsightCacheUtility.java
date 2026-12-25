@@ -28,7 +28,6 @@
 package prerna.cache;
 
 import java.io.BufferedReader;
-import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -44,6 +43,7 @@ import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.ParseException;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Collections;
@@ -52,6 +52,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.TreeMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -79,7 +80,6 @@ import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.reactor.cluster.VersionReactor;
 import prerna.util.AssetUtility;
-import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.MosfetSyncHelper;
@@ -138,7 +138,10 @@ public class InsightCacheUtility {
 
 				folderDir = folderDir + DIR_SEPARATOR + s.toString();
 			} catch (NoSuchAlgorithmException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error(
+						"Could not hash the parameters of insight {} in project {}, so its cache folder is the one "
+								+ "for no parameters",
+						rdbmsId, projectId, e);
 			}
 		}
 		return folderDir;
@@ -173,12 +176,10 @@ public class InsightCacheUtility {
 		}
 		File zipFile = new File(normalizedFolderDir + DIR_SEPARATOR + INSIGHT_ZIP);
 
-		FileOutputStream fos = null;
-		ZipOutputStream zos = null;
-		try {
-			fos = new FileOutputStream(zipFile.getAbsolutePath());
-			zos = new ZipOutputStream(fos);
-
+		// Closing the zip writes its list of files, so a zip that cannot be closed
+		// cannot be read either and is logged as a failure to cache the insight
+		try (FileOutputStream fos = new FileOutputStream(zipFile.getAbsolutePath());
+				ZipOutputStream zos = new ZipOutputStream(fos)) {
 			String insightLoc = normalizedFolderDir + DIR_SEPARATOR + MAIN_INSIGHT_JSON;
 			File insightFile = new File(insightLoc);
 
@@ -187,8 +188,11 @@ public class InsightCacheUtility {
 			iAdapter.setEncrypt(encrypt);
 			iAdapter.setCipher(cipher);
 			StringWriter writer = new StringWriter();
-			JsonWriter jWriter = new JsonWriter(writer);
-			iAdapter.write(jWriter, insight);
+			// Closing the JSON writer throws when the JSON is not complete, so incomplete
+			// JSON never goes into the zip
+			try (JsonWriter jWriter = new JsonWriter(writer)) {
+				iAdapter.write(jWriter, insight);
+			}
 
 			try {
 				if (encrypt) {
@@ -197,7 +201,8 @@ public class InsightCacheUtility {
 					FileUtils.writeStringToFile(insightFile, writer.toString());
 				}
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Could not write insight {} of project {} to the cache file {}", rdbmsId, projectId,
+						insightFile, e);
 			}
 			addToZipFile(insightFile, zos);
 
@@ -207,10 +212,6 @@ public class InsightCacheUtility {
 			addToZipFile(versionFile, zos);
 
 			// update the metadata
-			// TODO: how do we store this at the parameter level
-			// TODO: how do we store this at the parameter level
-			// TODO: how do we store this at the parameter level
-			// TODO: how do we store this at the parameter level
 			// TODO: how do we store this at the parameter level
 			IProject project = Utility.getProject(projectId);
 			ZonedDateTime cachedOn = ZonedDateTime.now(ZoneId.of("UTC"));
@@ -224,10 +225,7 @@ public class InsightCacheUtility {
 				MosfetSyncHelper.updateMosfitFileCachedOn(mosfet, cachedOn);
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-		} finally {
-			closeStream(zos);
-			closeStream(fos);
+			classLogger.error("Could not cache insight {} of project {} in {}", rdbmsId, projectId, zipFile, e);
 		}
 
 		return zipFile;
@@ -246,14 +244,15 @@ public class InsightCacheUtility {
 			Map<String, String> versionMap = VersionReactor.getVersionMap(false);
 			version.append(VERSION_KEY).append("=").append(versionMap.get(VERSION_KEY)).append("\r\n");
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Could not read the SEMOSS version, so the cache version file {} is written without it",
+					versionFileLoc, e);
 		}
 
 		File versionFile = new File(Utility.normalizePath(versionFileLoc));
 		try {
 			FileUtils.writeStringToFile(versionFile, version.toString(), StandardCharsets.UTF_8);
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Could not write the cache version file {}", versionFile, e);
 		}
 		return versionFile;
 	}
@@ -343,22 +342,21 @@ public class InsightCacheUtility {
 			}
 		}
 
-		// check cache doesn't have a set expiration
+		// the cache is refreshed on a schedule: once a scheduled time after it was
+		// written has come, it is deleted so the insight runs again
 		String cacheCron = existingInsight.getCacheCron();
 		if (cacheCron != null && !cacheCron.isEmpty()) {
-			CronExpression expression;
 			try {
-				expression = new CronExpression(cacheCron);
-				Date cachedDateObj = Date.from(cachedDateTime.toInstant());
-				Date nextValidTimeAfter = expression.getNextValidTimeAfter(cachedDateObj);
-				if (nextValidTimeAfter.before(cachedDateObj)) {
+				if (isRefreshDue(cacheCron, cachedDateTime.toInstant(), Instant.now())) {
 					InsightCacheUtility.deleteCache(existingInsight.getProjectId(), existingInsight.getProjectName(),
 							existingInsight.getRdbmsId(), paramValues, true);
 					return null;
 				}
 			} catch (ParseException e) {
-				// invalid cron... not sure if we should ever get to this point
-				classLogger.error(Constants.STACKTRACE, e);
+				// the expression is checked when it is saved, so this is not expected; the
+				// insight runs without its cache
+				classLogger.error("The cache schedule '{}' of insight {} is not a valid cron expression", cacheCron,
+						existingInsight.getRdbmsId(), e);
 				return null;
 			}
 		}
@@ -369,11 +367,10 @@ public class InsightCacheUtility {
 			cipher = SecretsUtility.retrieveCipherForInsight(existingInsight);
 		}
 
-		ZipFile zip = null;
-		ZipEntry entry = null;
-		try {
-			zip = new ZipFile(insightZip);
-			entry = zip.getEntry(MAIN_INSIGHT_JSON);
+		// The zip stays open until the insight is read, because the adapter takes the
+		// frame files out of it
+		try (ZipFile zip = new ZipFile(insightZip)) {
+			ZipEntry entry = zip.getEntry(MAIN_INSIGHT_JSON);
 			if (entry == null) {
 				throw new IOException("Invalid zip format for cached insight");
 			}
@@ -399,18 +396,36 @@ public class InsightCacheUtility {
 			InsightAdapter iAdapter = new InsightAdapter(zip);
 			iAdapter.setUserContext(existingInsight);
 			iAdapter.setCipher(cipher);
-			StringReader reader = new StringReader(sb.toString());
-			JsonReader jReader = new JsonReader(reader);
-			Insight insight = iAdapter.read(jReader);
-			insight.setCachedDateTime(cachedDateTime);
-			insight.setCacheEncrypt(encrypt);
-			return insight;
+			try (JsonReader jReader = new JsonReader(new StringReader(sb.toString()))) {
+				Insight insight = iAdapter.read(jReader);
+				insight.setCachedDateTime(cachedDateTime);
+				insight.setCacheEncrypt(encrypt);
+				return insight;
+			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Could not read the cache of insight {} in project {} from {}",
+					existingInsight.getRdbmsId(), existingInsight.getProjectId(), insightZip, e);
 			throw e;
-		} finally {
-			closeStream(zip);
 		}
+	}
+
+	/**
+	 * Whether a scheduled refresh has come since a cache was written. The
+	 * schedule's times are read in the application's time zone.
+	 *
+	 * @param cacheCron the cron expression of the refresh schedule
+	 * @param cachedAt  when the cache was written
+	 * @param now       the present moment
+	 * @return whether the schedule has a time after the cache was written that is
+	 *         not later than now; false when it has no time left, such as a
+	 *         schedule for a past year
+	 * @throws ParseException when the cron expression is not valid
+	 */
+	static boolean isRefreshDue(String cacheCron, Instant cachedAt, Instant now) throws ParseException {
+		CronExpression schedule = new CronExpression(cacheCron);
+		schedule.setTimeZone(TimeZone.getTimeZone(Utility.getApplicationZoneIdObj()));
+		Date refreshAt = schedule.getNextValidTimeAfter(Date.from(cachedAt));
+		return refreshAt != null && !refreshAt.toInstant().isAfter(now);
 	}
 
 	/**
@@ -454,11 +469,8 @@ public class InsightCacheUtility {
 			throw new IOException("Cannot find insight cache");
 		}
 
-		ZipFile zip = null;
-		ZipEntry entry = null;
-		try {
-			zip = new ZipFile(zipFileLoc);
-			entry = zip.getEntry(VIEW_JSON);
+		try (ZipFile zip = new ZipFile(zipFileLoc)) {
+			ZipEntry entry = zip.getEntry(VIEW_JSON);
 			if (entry == null) {
 				throw new IOException("Invalid zip format for cached insight");
 			}
@@ -483,10 +495,9 @@ public class InsightCacheUtility {
 			Gson gson = new Gson();
 			return gson.fromJson(sb.toString(), Map.class);
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Could not read the cached view data of insight {} in project {} from {}", rdbmsId,
+					projectId, zipFileLoc, e);
 			throw e;
-		} finally {
-			closeStream(zip);
 		}
 	}
 
@@ -541,7 +552,8 @@ public class InsightCacheUtility {
 				MosfetSyncHelper.updateMosfitFileCachedOn(mosfet, cachedOn);
 			}
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Deleted the cache of insight {} in project {} but could not clear when it was cached",
+					rdbmsId, projectId, e);
 		}
 
 		if (pullCloud) {
@@ -549,51 +561,20 @@ public class InsightCacheUtility {
 		}
 	}
 
-	public static void unzipFile(ZipFile zip, String name, String path) throws FileNotFoundException {
-		byte[] buffer = new byte[1024];
-		File newFile = new File(Utility.normalizePath(path));
-		FileOutputStream fos = null;
-		ZipEntry zipE = new ZipEntry(name);
-		InputStream zis = null;
-		try {
-			zis = zip.getInputStream(zipE);
-			fos = new FileOutputStream(newFile);
-			int len;
-			while ((len = zis.read(buffer)) > 0) {
-				fos.write(buffer, 0, len);
-			}
-		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-		} finally {
-			if (fos != null) {
-				try {
-					fos.close();
-				} catch (IOException e) {
-					classLogger.error(Constants.STACKTRACE, e);
-				}
-			}
-			if (zis != null) {
-				try {
-					zis.close();
-				} catch (IOException e) {
-					classLogger.error(Constants.STACKTRACE, e);
-				}
-			}
-		}
-	}
-
 	/**
-	 * Close a stream
-	 * 
-	 * @param is
+	 * Copies one file out of a zip. A failure is logged, not thrown.
+	 *
+	 * @param zip  the open zip, which stays open
+	 * @param name the file's name in the zip
+	 * @param path where to write the file; a file already there is replaced
 	 */
-	private static void closeStream(Closeable is) {
-		if (is != null) {
-			try {
-				is.close();
-			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
-			}
+	public static void unzipFile(ZipFile zip, String name, String path) {
+		File newFile = new File(Utility.normalizePath(path));
+		try (InputStream zis = zip.getInputStream(new ZipEntry(name));
+				FileOutputStream fos = new FileOutputStream(newFile)) {
+			zis.transferTo(fos);
+		} catch (Exception e) {
+			classLogger.error("Could not extract {} from its zip file to {}", name, newFile, e);
 		}
 	}
 

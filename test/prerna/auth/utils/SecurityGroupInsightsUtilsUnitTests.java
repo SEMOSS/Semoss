@@ -147,6 +147,46 @@ public class SecurityGroupInsightsUtilsUnitTests extends AbstractSecurityUtilsUn
 		assertFalse(SecurityGroupInsightsUtils.userGroupCanViewInsight(member, "pid1", "iid2"));
 	}
 
+	/**
+	 * A custom team counts by its members, so a person whose login carries no
+	 * provider group sees what the team is given.
+	 */
+	@Test
+	void userGroupCanViewInsight_countsTheCustomTeamsTheUserIsIn() throws Exception {
+		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User member = UnitTestSecurityAuthUtils.createUser("member", false);
+		UnitTestSecurityAuthUtils.createGroup(owner, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserToGroup(owner, "groupId1", "memberid", AuthProvider.NATIVE.getLabel());
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", owner);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+		assertFalse(SecurityInsightUtils.userCanViewInsight(member, "pid1", "iid1"));
+
+		SecurityGroupInsightsUtils.addInsightGroupPermission(owner, "groupId1", "CUSTOM", "pid1", "iid1", "READ_ONLY",
+				null);
+
+		assertTrue(SecurityGroupInsightsUtils.userGroupCanViewInsight(member, "pid1", "iid1"));
+		assertTrue(SecurityInsightUtils.userCanViewInsight(member, "pid1", "iid1"));
+		assertFalse(SecurityInsightUtils.userCanEditInsight(member, "pid1", "iid1"));
+	}
+
+	/**
+	 * An ended grant gives no access while its row is still in the table, before
+	 * {@link ExpiredAccessRemoval} runs.
+	 */
+	@Test
+	void userGroupCanViewInsight_anEndedGrantStillInTheTableDoesNotCount() throws Exception {
+		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User member = teamMemberOnProjectWithTwoInsights(owner);
+		SecurityGroupInsightsUtils.addInsightGroupPermission(owner, "groupId1", "CUSTOM", "pid1", "iid1", "EDIT", null);
+		assertTrue(SecurityInsightUtils.userCanViewInsight(member, "pid1", "iid1"));
+
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPINSIGHTPERMISSION", "INSIGHTID", "iid1", "groupId1");
+
+		assertFalse(SecurityGroupInsightsUtils.userGroupCanViewInsight(member, "pid1", "iid1"));
+		assertFalse(SecurityInsightUtils.userCanViewInsight(member, "pid1", "iid1"));
+		assertNull(SecurityGroupInsightsUtils.getBestInsightPermission(member, "pid1", "iid1"));
+	}
+
 	@Test
 	void userGroupCanEditInsight_onlyTheInsightSharedWithTheTeam() throws Exception {
 		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);

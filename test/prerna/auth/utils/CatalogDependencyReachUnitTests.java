@@ -92,7 +92,7 @@ public class CatalogDependencyReachUnitTests extends AbstractSecurityUtilsUnitTe
 		uses(APP, APP_TYPE, MODEL, MODEL_TYPE, CatalogDependencyRole.CODE_REFERENCE);
 		uses(MODEL, MODEL_TYPE, GUARDRAIL, GUARDRAIL_TYPE, CatalogDependencyRole.GUARDRAIL);
 		uses(GUARDRAIL, GUARDRAIL_TYPE, JUDGE, MODEL_TYPE, CatalogDependencyRole.JUDGE_MODEL);
-		SecurityModelUsageLimitUtils.markChanged();
+		AccessChangeVersion.markChanged();
 	}
 
 	@AfterEach
@@ -110,7 +110,7 @@ public class CatalogDependencyReachUnitTests extends AbstractSecurityUtilsUnitTe
 
 		assertEquals(Map.of(APP_TO_MODEL, "DELEGATED [app1]", MODEL_TO_GUARDRAIL, "DELEGATED [model1]",
 				GUARDRAIL_TO_JUDGE, "GAP []"), describe(reach));
-		assertEquals(Set.of(MODEL, GUARDRAIL), reach.reachedThroughDelegation());
+		assertEquals(Set.of(MODEL, GUARDRAIL), reach.reachedThroughDelegatedPermission());
 	}
 
 	@Test
@@ -123,7 +123,7 @@ public class CatalogDependencyReachUnitTests extends AbstractSecurityUtilsUnitTe
 
 		assertEquals(Map.of(APP_TO_MODEL, "DELEGATED [app1]", MODEL_TO_GUARDRAIL, "DELEGATED [app1]",
 				GUARDRAIL_TO_JUDGE, "DELEGATED [app1]"), describe(reach));
-		assertEquals(Set.of(MODEL, GUARDRAIL, JUDGE), reach.reachedThroughDelegation());
+		assertEquals(Set.of(MODEL, GUARDRAIL, JUDGE), reach.reachedThroughDelegatedPermission());
 	}
 
 	@Test
@@ -132,8 +132,7 @@ public class CatalogDependencyReachUnitTests extends AbstractSecurityUtilsUnitTe
 		gives(GUARDRAIL, APP, PROJECT_GRANTEE);
 		gives(JUDGE, GUARDRAIL, GUARDRAIL_TYPE);
 
-		Map<String, String> fromEverything = describe(
-				CatalogDependencyReach.fromEverythingUsable(memberPermissions()));
+		Map<String, String> fromEverything = describe(CatalogDependencyReach.fromEverythingUsable(memberPermissions()));
 		assertEquals(Map.of(APP_TO_MODEL, "OWN []", MODEL_TO_GUARDRAIL, "GAP [app1]", GUARDRAIL_TO_JUDGE,
 				"DELEGATED [guardrail1]"), fromEverything);
 
@@ -153,12 +152,13 @@ public class CatalogDependencyReachUnitTests extends AbstractSecurityUtilsUnitTe
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, MEMBER_ID, GUARDRAIL, READ_ONLY);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, MEMBER_ID, JUDGE, READ_ONLY);
 
-		assertEquals(Map.of(APP_TO_MODEL, "OWN []", MODEL_TO_GUARDRAIL, "OWN []", GUARDRAIL_TO_JUDGE, "OWN []",
-				"judge1|model1|ROUTER_FALLBACK", "OWN []"),
+		assertEquals(
+				Map.of(APP_TO_MODEL, "OWN []", MODEL_TO_GUARDRAIL, "OWN []", GUARDRAIL_TO_JUDGE, "OWN []",
+						"judge1|model1|ROUTER_FALLBACK", "OWN []"),
 				describe(CatalogDependencyReach.fromEverythingUsable(memberPermissions())));
 
-		assertEquals(Map.of(),
-				describe(CatalogDependencyReach.fromEverythingUsable(UserCatalogPermissions.readAllFor("nobody", null))));
+		assertEquals(Map.of(), describe(
+				CatalogDependencyReach.fromEverythingUsable(UserCatalogPermissions.readAllFor("nobody", null))));
 	}
 
 	/**
@@ -210,7 +210,7 @@ public class CatalogDependencyReachUnitTests extends AbstractSecurityUtilsUnitTe
 		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineGranteePermission(admin, granteeId, granteeType, engineId, READ_ONLY, null);
+			SecurityEngineUtils.setEngineDelegatedPermission(admin, granteeId, granteeType, engineId, READ_ONLY, null);
 		}
 	}
 }

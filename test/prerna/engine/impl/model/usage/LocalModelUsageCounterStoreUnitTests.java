@@ -64,8 +64,9 @@ public class LocalModelUsageCounterStoreUnitTests {
 
 	@Test
 	void reserveHoldsOnEveryCounterAtOnce() {
-		ModelUsageReservation reservation = store.reserve(List.of(new ModelUsageHold("a", 300, 1000L, 0, EXPIRES),
-				new ModelUsageHold("b", 300, null, 0, EXPIRES)), CALL);
+		ModelUsageReservation reservation = store
+				.reserve(List.of(new ModelUsageAmountToReserve("a", 300, 1000L, 0, EXPIRES),
+						new ModelUsageAmountToReserve("b", 300, null, 0, EXPIRES)), CALL);
 		assertNotNull(reservation);
 		Map<String, ModelUsageCount> counts = store.get(List.of("a", "b"));
 		assertEquals(300, counts.get("a").reserved());
@@ -76,33 +77,34 @@ public class LocalModelUsageCounterStoreUnitTests {
 	@Test
 	void reserveIsRefusedWhenAnyCounterWouldGoOver() {
 		store.settle(null, null, List.of(new ModelUsageCharge("a", 800, EXPIRES)));
-		ModelUsageReservation reservation = store.reserve(List.of(new ModelUsageHold("b", 300, 1000L, 0, EXPIRES),
-				new ModelUsageHold("a", 300, 1000L, 0, EXPIRES)), CALL);
+		ModelUsageReservation reservation = store
+				.reserve(List.of(new ModelUsageAmountToReserve("b", 300, 1000L, 0, EXPIRES),
+						new ModelUsageAmountToReserve("a", 300, 1000L, 0, EXPIRES)), CALL);
 		assertNull(reservation);
 		// nothing was reserved on the counter that had usage left either
 		assertEquals(0, store.get(List.of("b")).get("b").reserved());
 		// exactly the amount fits
-		assertNotNull(store.reserve(List.of(new ModelUsageHold("a", 200, 1000L, 0, EXPIRES)), CALL));
+		assertNotNull(store.reserve(List.of(new ModelUsageAmountToReserve("a", 200, 1000L, 0, EXPIRES)), CALL));
 	}
 
 	@Test
 	void reservationsOfOtherCallsCount() {
-		assertNotNull(store.reserve(List.of(new ModelUsageHold("a", 600, 1000L, 0, EXPIRES)), CALL));
-		assertNull(store.reserve(List.of(new ModelUsageHold("a", 500, 1000L, 0, EXPIRES)), CALL));
-		assertNotNull(store.reserve(List.of(new ModelUsageHold("a", 400, 1000L, 0, EXPIRES)), CALL));
+		assertNotNull(store.reserve(List.of(new ModelUsageAmountToReserve("a", 600, 1000L, 0, EXPIRES)), CALL));
+		assertNull(store.reserve(List.of(new ModelUsageAmountToReserve("a", 500, 1000L, 0, EXPIRES)), CALL));
+		assertNotNull(store.reserve(List.of(new ModelUsageAmountToReserve("a", 400, 1000L, 0, EXPIRES)), CALL));
 	}
 
 	@Test
 	void carriedUsageCountsTowardTheLimit() {
 		// a sliding window's share of the previous bucket
-		assertNull(store.reserve(List.of(new ModelUsageHold("a", 300, 1000L, 750, EXPIRES)), CALL));
-		assertNotNull(store.reserve(List.of(new ModelUsageHold("a", 250, 1000L, 750, EXPIRES)), CALL));
+		assertNull(store.reserve(List.of(new ModelUsageAmountToReserve("a", 300, 1000L, 750, EXPIRES)), CALL));
+		assertNotNull(store.reserve(List.of(new ModelUsageAmountToReserve("a", 250, 1000L, 750, EXPIRES)), CALL));
 	}
 
 	@Test
 	void settleReplacesTheReservationWithWhatWasUsed() {
-		ModelUsageReservation reservation = store.reserve(List.of(new ModelUsageHold("a", 500, 1000L, 0, EXPIRES)),
-				CALL);
+		ModelUsageReservation reservation = store
+				.reserve(List.of(new ModelUsageAmountToReserve("a", 500, 1000L, 0, EXPIRES)), CALL);
 		store.settle(reservation, null, List.of(new ModelUsageCharge("a", 120, EXPIRES)));
 		ModelUsageCount count = store.get(List.of("a")).get("a");
 		assertEquals(120, count.used());
@@ -115,8 +117,8 @@ public class LocalModelUsageCounterStoreUnitTests {
 
 	@Test
 	void settlePartReleasesOnlyThatPart() {
-		ModelUsageReservation reservation = store.reserve(List.of(new ModelUsageHold("a", 500, 1000L, 0, EXPIRES)),
-				CALL);
+		ModelUsageReservation reservation = store
+				.reserve(List.of(new ModelUsageAmountToReserve("a", 500, 1000L, 0, EXPIRES)), CALL);
 		store.settle(reservation, Map.of("a", 200L), List.of(new ModelUsageCharge("a", 200, EXPIRES)));
 		ModelUsageCount count = store.get(List.of("a")).get("a");
 		assertEquals(200, count.used());
@@ -127,8 +129,8 @@ public class LocalModelUsageCounterStoreUnitTests {
 
 	@Test
 	void reservationsExpireAfterTheCallTimeout() {
-		ModelUsageReservation reservation = store.reserve(List.of(new ModelUsageHold("a", 500, 1000L, 0, EXPIRES)),
-				CALL);
+		ModelUsageReservation reservation = store
+				.reserve(List.of(new ModelUsageAmountToReserve("a", 500, 1000L, 0, EXPIRES)), CALL);
 		clock.advance(Duration.ofMinutes(10));
 		assertEquals(500, store.get(List.of("a")).get("a").reserved());
 		clock.advance(Duration.ofMinutes(7));

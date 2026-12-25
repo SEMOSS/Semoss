@@ -27,6 +27,9 @@
  *******************************************************************************/
 package prerna.reactor.insights;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
@@ -44,6 +47,9 @@ import prerna.util.Utility;
 // it, as a discoverable project or engine does, so access to any insight can be
 // asked for. Add the setting and check it here if insights are shared this way again
 public class RequestInsightReactor extends AbstractReactor {
+
+	private static final Logger classLogger = LogManager.getLogger(RequestInsightReactor.class);
+
 	public RequestInsightReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.ID.getKey(),
 				ReactorKeysEnum.PERMISSION.getKey(), ReactorKeysEnum.COMMENT_KEY.getKey() };
@@ -92,8 +98,15 @@ public class RequestInsightReactor extends AbstractReactor {
 //					NotificationConstants.Type.USER_REQUEST, NotificationConstants.APP_CATALOG, priority, null,
 //					permission);
 
-			EmailUtility.sendInsightAccessRequestEmailNotification(user, projectId, insightId,
-					requestedLevel.getLevelName(), requestComment);
+			// the request is saved, so failing to tell the owners is logged and does not
+			// fail it
+			try {
+				EmailUtility.sendInsightAccessRequestEmailNotification(user, projectId, insightId,
+						requestedLevel.getLevelName(), requestComment);
+			} catch (Exception e) {
+				classLogger.warn("Could not tell the owners of insight {} in project {} that {} asked for access",
+						insightId, projectId, userId, e);
+			}
 		}
 		return NounMetadata.getSuccessNounMessage("Successfully requested the insight");
 	}

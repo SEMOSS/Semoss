@@ -217,21 +217,21 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 
 	@Test
 	void saveBatches_marksTheLimitsChangedOnceTheSaveIsDone() throws Exception {
-		long before = SecurityModelUsageLimitUtils.version();
+		long before = AccessChangeVersion.current();
 
 		SecurityAccessPermissionBatchUtils.saveBatches(owner,
 				List.of(modelBatch(addWith("strangerid", "READ_ONLY", tokensADay(5000)))));
 
-		assertTrue(SecurityModelUsageLimitUtils.version() > before);
+		assertTrue(AccessChangeVersion.current() > before);
 	}
 
 	@Test
 	void setPlatformDefault_marksTheLimitsChangedOnceTheSaveIsDone() throws Exception {
-		long before = SecurityModelUsageLimitUtils.version();
+		long before = AccessChangeVersion.current();
 
 		SecurityModelUsageLimitUtils.setPlatformDefault(SecurityAdminUtils.getInstance(admin), admin, tokensADay(10));
 
-		assertTrue(SecurityModelUsageLimitUtils.version() > before);
+		assertTrue(AccessChangeVersion.current() > before);
 		assertSameLimit(tokensADay(10), SecurityModelUsageLimitUtils.getPlatformDefault());
 	}
 
@@ -245,12 +245,12 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 					ps.setString(2, "readerid");
 					ps.setString(3, MODEL_ID);
 				});
-		long before = SecurityModelUsageLimitUtils.version();
+		long before = AccessChangeVersion.current();
 
 		ExpiredAccessRemoval.removeAllEndedAccess();
 
 		assertNull(direct("readerid"));
-		assertTrue(SecurityModelUsageLimitUtils.version() > before);
+		assertTrue(AccessChangeVersion.current() > before);
 	}
 
 	@Test

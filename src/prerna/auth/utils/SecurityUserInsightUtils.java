@@ -48,18 +48,23 @@ import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 
 class SecurityUserInsightUtils extends AbstractSecurityUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(SecurityUserInsightUtils.class);
 
 	/**
-	 * Get what permission the user has for a given insight
-	 * 
-	 * @param userId
-	 * @param projectId
-	 * @param insightId
-	 * @return
+	 * Get the name of the level the user has on an insight: OWNER when they own its
+	 * project on a grant of their own, else the level of their own grant on the
+	 * insight, else READ_ONLY when the insight is public. Team grants are not
+	 * counted.
+	 *
+	 * @param user      the user; their logins come from the session
+	 * @param projectId the project that holds the insight
+	 * @param insightId the insight
+	 * @return OWNER, EDIT or READ_ONLY, or null when the user has no grant of their
+	 *         own and the insight is not public
 	 */
 	public static String getActualUserInsightPermission(User user, String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -99,13 +104,16 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Determine if the user can edit the insight User must be database owner OR be
-	 * given explicit permissions on the insight
-	 * 
-	 * @param userId
-	 * @param projectId
-	 * @param insightId
-	 * @return
+	 * Whether one of the user's logins holds a grant of any level on the insight
+	 * that has not ended. Owning the project, a team's grant and the insight being
+	 * public are not looked at here;
+	 * {@link SecurityInsightUtils#userCanViewInsight} counts them.
+	 *
+	 * @param user      the user; their logins come from the session
+	 * @param projectId the project that holds the insight
+	 * @param insightId the insight
+	 * @return whether the user holds a grant of their own on the insight; false as
+	 *         well when the lookup fails
 	 */
 	public static boolean userCanViewInsight(User user, String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -128,13 +136,15 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Determine if the user can edit the insight User must be database owner OR be
-	 * given explicit permissions on the insight
-	 * 
-	 * @param userId
-	 * @param projectId
-	 * @param insightId
-	 * @return
+	 * Whether one of the user's logins is an editor or an owner of the insight on a
+	 * grant that has not ended. Owning the project and a team's grant are not
+	 * looked at here; {@link SecurityInsightUtils#userCanEditInsight} counts them.
+	 *
+	 * @param user      the user; their logins come from the session
+	 * @param projectId the project that holds the insight
+	 * @param insightId the insight
+	 * @return whether the user can edit the insight on a grant of their own; false
+	 *         as well when the lookup fails
 	 */
 	public static boolean userCanEditInsight(User user, String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -166,13 +176,15 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Determine if the user is an owner of an insight User must be database owner
-	 * OR be given explicit permissions on the insight
-	 * 
-	 * @param userId
-	 * @param projectId
-	 * @param insightId
-	 * @return
+	 * Whether one of the user's logins is an owner of the insight on a grant that
+	 * has not ended. Owning the project and a team's grant are not looked at here;
+	 * {@link SecurityInsightUtils#userIsInsightOwner} counts them.
+	 *
+	 * @param user      the user; their logins come from the session
+	 * @param projectId the project that holds the insight
+	 * @param insightId the insight
+	 * @return whether the user owns the insight on a grant of their own; false as
+	 *         well when the lookup fails
 	 */
 	public static boolean userIsInsightOwner(User user, String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -204,13 +216,15 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Determine if the user can edit the insight User must be database owner OR be
-	 * given explicit permissions on the insight
-	 * 
-	 * @param userId
-	 * @param projectId
-	 * @param insightId
-	 * @return
+	 * The highest level the user's own grants give on an insight, across all their
+	 * logins, where an owner of its project counts as its owner. Team grants are
+	 * not counted, and a user with no grant counts as Read-Only.
+	 *
+	 * @param user      the user; their logins come from the session
+	 * @param projectId the project that holds the insight
+	 * @param insightId the insight
+	 * @return the level's id; Read-Only when the user has no grant or the lookup
+	 *         fails
 	 */
 	static int getMaxUserInsightPermission(User user, String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -297,13 +311,23 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Retrieve the list of users for a given insight
-	 * 
-	 * @param user
-	 * @param appId
-	 * @param insightId
-	 * @return
-	 * @throws IllegalAccessException
+	 * Lists the people an insight is shared with directly, owners first, then
+	 * editors, then read-only users. Grants that have ended are listed too.
+	 *
+	 * @param user       the signed in user, who needs to be able to view the
+	 *                   insight
+	 * @param projectId  the project that holds the insight
+	 * @param insightId  the insight
+	 * @param searchTerm keep only the people whose id, name, username or email
+	 *                   contains this text; null or blank for everyone
+	 * @param permission keep only the grants of this level, by name, where an
+	 *                   unknown name counts as Read-Only; null or blank for every
+	 *                   level
+	 * @param limit      the most people to return; 0 or less for no limit
+	 * @param offset     how many people to skip; 0 or less for none
+	 * @return one map per grant, with the login's {@code id}, {@code type}, {@code
+	 *         name} and {@code email}, and the {@code permission} name
+	 * @throws IllegalAccessException when the user cannot view the insight
 	 */
 	public static List<Map<String, Object>> getInsightUsers(User user, String projectId, String insightId,
 			String searchTerm, String permission, long limit, long offset) throws IllegalAccessException {
@@ -311,7 +335,6 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		if (!SecurityInsightUtils.userCanViewInsight(user, projectId, insightId)) {
 			throw new IllegalAccessException("The user does not have access to view this insight");
 		}
-		boolean hasSearchId = searchTerm != null && !(searchTerm = searchTerm.trim()).isEmpty();
 		boolean hasPermission = permission != null && !(permission = permission.trim()).isEmpty();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID", "id"));
@@ -319,14 +342,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("PERMISSION__NAME", "permission"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
-		if (hasSearchId) {
-			OrQueryFilter or = new OrQueryFilter();
-			or.addFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "?like", searchTerm));
-			or.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__NAME", "?like", searchTerm));
-			or.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__USERNAME", "?like", searchTerm));
-			or.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__EMAIL", "?like", searchTerm));
-			qs.addExplicitFilter(or);
-		}
+		addInsightUserSearch(qs, searchTerm);
 		if (hasPermission) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission)));
@@ -350,22 +366,28 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * 
-	 * @param user
-	 * @param projectId
-	 * @param insightId
-	 * @param userId
-	 * @param permission
-	 * @return
-	 * @throws IllegalAccessException
+	 * Counts the people an insight is shared with directly, for paging
+	 * {@link #getInsightUsers}: the same search and level keep the same people.
+	 * Grants that have ended are counted too.
+	 *
+	 * @param user       the signed in user, who needs to be able to view the
+	 *                   insight
+	 * @param projectId  the project that holds the insight
+	 * @param insightId  the insight
+	 * @param searchTerm count only the people whose id, name, username or email
+	 *                   contains this text; null or blank for everyone
+	 * @param permission count only the grants of this level, by name, where an
+	 *                   unknown name counts as Read-Only; null or blank for every
+	 *                   level
+	 * @return the number of grants that match
+	 * @throws IllegalAccessException when the user cannot view the insight
 	 */
-	public static long getInsightUsersCount(User user, String projectId, String insightId, String userId,
+	public static long getInsightUsersCount(User user, String projectId, String insightId, String searchTerm,
 			String permission) throws IllegalAccessException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		if (!SecurityInsightUtils.userCanViewInsight(user, projectId, insightId)) {
 			throw new IllegalAccessException("The user does not have access to view this insight");
 		}
-		boolean hasUserId = userId != null && !(userId = userId.trim()).isEmpty();
 		boolean hasPermission = permission != null && !(permission = permission.trim()).isEmpty();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		QueryFunctionSelector fSelector = new QueryFunctionSelector();
@@ -373,10 +395,8 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		fSelector.setFunction(QueryFunctionHelper.COUNT);
 		fSelector.addInnerSelector(new QueryColumnSelector("SMSS_USER__ID"));
 		qs.addSelector(fSelector);
-		if (hasUserId) {
-			qs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "?like", userId));
-		}
+		// the list's own search, so the count is of the people the list shows
+		addInsightUserSearch(qs, searchTerm);
 		if (hasPermission) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission)));
@@ -389,9 +409,36 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * 
-	 * @param projectId
-	 * @param insightId
+	 * Keeps only the people a search finds, in a query of the people an insight is
+	 * shared with. The lists and their counts all search through it, so a total is
+	 * always of the people its list shows.
+	 *
+	 * @param qs         the query, which joins {@code USERINSIGHTPERMISSION} to
+	 *                   {@code SMSS_USER}
+	 * @param searchTerm text to find in the person's id, name, username or email;
+	 *                   null or blank adds no filter
+	 */
+	static void addInsightUserSearch(SelectQueryStruct qs, String searchTerm) {
+		String search = ValueUtils.trimToNull(searchTerm);
+		if (search == null) {
+			return;
+		}
+		OrQueryFilter or = new OrQueryFilter();
+		or.addFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "?like", search));
+		or.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__NAME", "?like", search));
+		or.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__USERNAME", "?like", search));
+		or.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__EMAIL", "?like", search));
+		qs.addExplicitFilter(or);
+	}
+
+	/**
+	 * Deletes an insight's rows from the security database: the insight, the
+	 * people's grants on it, preferences, metadata and frames. It checks no one's
+	 * access, so the caller does. A failure of the database is logged and the next
+	 * rows are still deleted.
+	 *
+	 * @param projectId the project that holds the insight
+	 * @param insightId the insight to delete
 	 */
 	static void deleteInsight(String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -415,6 +462,9 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 			}
 
 		}
+		// The platform reads a project for anyone who can open one of its insights,
+		// so the cached access is read again
+		AccessChangeVersion.markChanged();
 	}
 
 }
