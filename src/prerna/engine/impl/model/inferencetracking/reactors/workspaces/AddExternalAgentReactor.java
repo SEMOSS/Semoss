@@ -62,9 +62,9 @@ public class AddExternalAgentReactor extends AddWorkspaceReactor {
 		ExternalAgentKeys.requireUserCanAdd(owner, connection.address());
 		// An agent that cannot be reached or spoken to is not added
 		ExternalAgents.readCard(connection);
-		return createWorkspace((user, project) -> {
+		return createWorkspace((user, workspaceId, project) -> {
 			ProjectExternalAgent.save(project, connection);
-			SecurityProjectUtils.setExternalAgent(user, project.getProjectId(), true);
+			SecurityProjectUtils.setExternalAgent(user, workspaceId, true);
 		});
 	}
 
