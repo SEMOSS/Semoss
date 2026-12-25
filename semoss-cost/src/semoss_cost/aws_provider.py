@@ -75,9 +75,14 @@ class AwsProvider:
         if info.decided_by == "credentials" and any(
             path.id == "price_list_api" and path.reachable == "no" for path in info.paths
         ):
+            fallback = (
+                "Using the price catalog already stored."
+                if self.ledger.aws_catalog() is not None
+                else "No price catalog is stored either: set SEMOSS_COST_AWS_PRICE_FILE to a file "
+                "built with `python -m semoss_cost.aws_prices`."
+            )
             notes.append(
-                f"Price List API skipped: it is not served in {info.partition}. "
-                "Using the stored price file instead."
+                f"Price List API skipped: it is not served in {info.partition}. {fallback}"
             )
             return
         try:
