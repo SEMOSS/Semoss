@@ -102,6 +102,19 @@
       <p class="note">Elapsed time is not CPU time. A rate per request or elapsed second is an operator-defined
         estimate. Tracking must be enabled; an empty read does not prove there was no activity.</p>
     </section>
+    <section id="setup" class="panel pricing-section" data-admin data-page="integrations">
+      <div class="section-heading"><h2>Setup and access</h2>
+        <button type="button" id="setup-refresh">Refresh</button></div>
+      <p class="note">One row for each value this add-on shows: whether it works, why not, and exactly what to
+        change. It is built from what the syncs already did, so a value with no sync yet reads
+        <em>Waiting</em>, not <em>Working</em>. Under <em>What to do</em>, <em>Needs</em> lists the access each value uses, so it can be
+        granted before the first sync.</p>
+      <p id="setup-summary" class="note"></p>
+      <ul id="setup-actions" class="notes"></ul>
+      <div class="report-table"><table id="setup-table"></table></div>
+      <details id="setup-working-box"><summary id="setup-working-summary"></summary>
+        <div class="report-table"><table id="setup-working"></table></div></details>
+    </section>
     <section id="rates" class="panel pricing-section" data-admin data-page="integrations">
       <h2>Managed pricing <span id="version"></span></h2>
       <p class="note">USD only. Rates apply when operations are first imported and are preserved as snapshots.

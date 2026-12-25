@@ -457,7 +457,7 @@ NEEDS: dict[str, dict[str, list[str]]] = {
 
 _WHO = {
     "aws": "the role or credentials the add-on runs as",
-    "azure": "the identity the add-on runs as (a managed identity, or the developer sign-in)",
+    "azure": "the identity the add-on runs as",
     "gcp": "the service account the add-on runs as",
 }
 _UNIT = {"aws": "region", "azure": "subscription", "gcp": "project"}
@@ -562,7 +562,10 @@ def _service_row(
         **base,
         state="action",
         why=f"The read failed for {where('failed')}: {reason}.",
-        fix=["Sync again. If it repeats, the message above is what the cloud answered."],
+        fix=[
+            "Sync again. If it repeats, look at the cloud's own service health and logs for "
+            "this call."
+        ],
     )
 
 

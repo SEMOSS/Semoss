@@ -188,7 +188,8 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
     <p class="note">A successful connection is not proof of complete billing data. Imports use the report dates above.</p>
     <div id="connection-cards" class="connection-grid"></div>
     <div id="sync-actions" class="toolbar"></div>
-    <p class="note">AWS, Azure and GCP billing collectors are not implemented. Provider names above are capability
+    <p class="note">AWS, Azure and GCP usage is estimated from what each cloud reports about its own resources
+      (see Setup and access below), never read from an invoice. Provider names above are capability
       boundaries, not active accounts. Local hardware costs require declared rates or infrastructure pools.</p>`);
   container.prepend(integrations);
   if (admin) {
