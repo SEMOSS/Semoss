@@ -65,10 +65,28 @@ class CloudDayLine(Model):
         return (self.day.isoformat(), self.service, self.component, self.resource_id, self.region)
 
 
+StepState = Literal["read", "denied", "refused", "unreachable", "failed", "timed_out"]
+
+
+class StepOutcome(Model):
+    """What happened when one step (one service in one region, subscription or project) was read.
+
+    This is what the setup panel is built from, so it never has to read the notes' wording. A
+    ``reason`` is in plain words and never carries a library's own text.
+    """
+
+    step: str = Field(max_length=120)
+    scope: str = Field(max_length=200)
+    state: StepState
+    reason: str | None = Field(default=None, max_length=300)
+
+
 class CloudCollection(Model):
     """What one sync of one cloud read."""
 
     lines: list[CloudDayLine] = Field(default_factory=list)
+    # one entry per step the sync tried, in the order tried
+    steps: list[StepOutcome] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     # False when the time budget ran out; ``not_reached`` then names what was never read.
     complete: bool = True

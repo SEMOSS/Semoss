@@ -34,7 +34,7 @@ from semoss_cost.azure_prices import (
     disk_key,
     vm_key,
 )
-from semoss_cost.cloud import CloudCollection, CloudDayLine, days_in, money
+from semoss_cost.cloud import CloudCollection, CloudDayLine, StepOutcome, StepState, days_in, money
 from semoss_cost.failures import plain_failure
 from semoss_cost.models import Model
 from semoss_cost.semoss_usage import SyncWindow
@@ -194,6 +194,28 @@ def why_unread(exc: BaseException) -> str:
         return "Azure sign-in could not be reached"
     reason = plain_failure(exc)
     return "Azure could not be reached" if reason == "the call failed" else reason
+
+
+# what Azure says when the identity is known but is not allowed to read something
+_DENIED_CODES = frozenset({"AuthorizationFailed", "AuthorizationPermissionMismatch", "Forbidden"})
+
+
+def step_outcome(step: str, scope: str, exc: BaseException) -> StepOutcome:
+    """How one Azure read ended, in words an administrator can act on."""
+    state: StepState
+    if refused_or_unreachable(exc):
+        unreachable = isinstance(exc, httpx.TransportError) or bool(
+            _error_names(exc) & _IDENTITY_UNREACHABLE
+        )
+        state = "unreachable" if unreachable else "refused"
+        reason = why_unread(exc)
+    elif isinstance(exc, ArmError) and (exc.status == 403 or exc.code in _DENIED_CODES):
+        state = "denied"
+        reason = "this identity is not allowed to read it"
+    else:
+        state = "failed"
+        reason = exc.code if isinstance(exc, ArmError) else plain_failure(exc)
+    return StepOutcome(step=step, scope=scope, state=state, reason=reason)
 
 
 class ArmClient(Protocol):
@@ -515,16 +537,24 @@ class AzureCollector:
                     result.not_reached.append(f"{step_label} in {label}")
                     timed_out.append(f"{step_label} in {label}")
                     result.kept_services.extend(services)
+                    result.steps.append(
+                        StepOutcome(step=step_label, scope=label, state="timed_out")
+                    )
                     continue
                 try:
                     result.lines.extend(step(subscription, window))
+                    result.steps.append(StepOutcome(step=step_label, scope=label, state="read"))
                 except OutOfTime:
                     # a step that reads many resources stops itself: what it had is not a total
                     result.complete = False
                     result.not_reached.append(f"{step_label} in {label}")
                     timed_out.append(f"{step_label} in {label}")
                     result.kept_services.extend(services)
+                    result.steps.append(
+                        StepOutcome(step=step_label, scope=label, state="timed_out")
+                    )
                 except Exception as exc:  # one service's failure must not hide the others
+                    result.steps.append(step_outcome(step_label, label, exc))
                     if refused_or_unreachable(exc):
                         # the identity was refused or Azure was not reachable: nothing was read,
                         # so this is not a result and what was stored must not be wiped

@@ -31,12 +31,13 @@ from semoss_cost.aws_prices import (
 from semoss_cost.cloud import (
     CloudCollection,
     CloudDayLine,
+    StepOutcome,
     days_in,
     money,
 )
 from semoss_cost.cloud import estimate_pools as cloud_estimate_pools
 from semoss_cost.costing import CostPool
-from semoss_cost.failures import aws_code, plain_failure, unreadable
+from semoss_cost.failures import aws_code, aws_step_state, plain_failure, unreadable
 from semoss_cost.models import Model
 from semoss_cost.semoss_usage import SyncWindow
 
@@ -455,16 +456,27 @@ class AwsCollector:
                     result.not_reached.append(f"{label} in {region}")
                     timed_out.append(f"{label} in {region}")
                     result.kept_services.extend(services)
+                    result.steps.append(StepOutcome(step=label, scope=region, state="timed_out"))
                     continue
                 try:
                     result.lines.extend(step(region, window))
+                    result.steps.append(StepOutcome(step=label, scope=region, state="read"))
                 except OutOfTime:
                     # a step that reads many pages stops itself: what it had is not a total
                     result.complete = False
                     result.not_reached.append(f"{label} in {region}")
                     timed_out.append(f"{label} in {region}")
                     result.kept_services.extend(services)
+                    result.steps.append(StepOutcome(step=label, scope=region, state="timed_out"))
                 except Exception as exc:  # one service's failure must not hide the others
+                    result.steps.append(
+                        StepOutcome(
+                            step=label,
+                            scope=region,
+                            state=aws_step_state(exc),
+                            reason=plain_failure(exc),
+                        )
+                    )
                     if unreadable(exc):
                         # the credentials were refused or AWS was not reachable: nothing was
                         # read, so this is not a result and what was stored must not be wiped

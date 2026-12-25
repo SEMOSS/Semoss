@@ -115,7 +115,9 @@ def test_sync_estimate_and_allocate_aws_usage_across_users(tmp_path: Path) -> No
         assert status["prices"]["entries"] == 1 and status["last_sync_at"] is None
         synced = client.post("/platform/aws/sync", json={"window": WINDOW}, headers=admin)
         assert synced.status_code == 200, synced.text
-        assert synced.json() == {
+        body = synced.json()
+        steps = body.pop("steps")
+        assert body == {
             "lines": 1,
             "priced_lines": 1,
             "unpriced_lines": 0,
@@ -123,6 +125,7 @@ def test_sync_estimate_and_allocate_aws_usage_across_users(tmp_path: Path) -> No
             "not_reached": [],
             "notes": [],
         }
+        assert steps and {item["state"] for item in steps} == {"read"}
         estimate = client.post("/platform/aws/estimates", json=WINDOW, headers=admin).json()
         assert estimate["totals"] == {"ec2": {"known_usd": "6.000000", "unpriced_lines": 0}}
         assert estimate["days_with_estimates"] == 1 and estimate["days_in_window"] == 1

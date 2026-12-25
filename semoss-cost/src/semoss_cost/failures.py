@@ -6,6 +6,7 @@ from the failing library: those can carry request ids, account ids or parts of a
 """
 
 import ssl
+from typing import Literal
 
 import httpx
 
@@ -106,3 +107,17 @@ def plain_failure(exc: BaseException) -> str:
     if isinstance(exc, PermissionError):
         return "the file cannot be read (permission denied)"
     return "the call failed"
+
+
+def aws_step_state(
+    exc: BaseException,
+) -> Literal["refused", "unreachable", "denied", "failed"]:
+    """How an AWS read ended, for the setup panel: ``refused`` (the credentials are missing or
+    rejected), ``unreachable``, ``denied`` (accepted but not allowed this call) or ``failed``."""
+    if credentials_unusable(exc):
+        return "refused"
+    if unreadable(exc):
+        return "unreachable"
+    if aws_code(exc) in DENIED_CODES:
+        return "denied"
+    return "failed"
