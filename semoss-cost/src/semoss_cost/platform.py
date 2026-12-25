@@ -226,6 +226,14 @@ NOT_SIGNED_IN = (
 STATIC = Path(__file__).with_name("static")
 
 
+def not_enabled(what: str, setting: str, verb: str = "is") -> str:
+    """Say what is off and the one setting that turns it on, so a 404 is not a dead end."""
+    return (
+        f"{what} {verb} not enabled. Set {setting}=true and restart the add-on; Integrations, "
+        "Setup and access lists what it needs."
+    )
+
+
 class SyncRequest(Model):
     window: SyncWindow
     include_open_day: bool = False
@@ -2003,7 +2011,12 @@ def create_platform_app(
         provider = clouds.get(cloud)
         if provider is None or not provider.enabled:
             raise HTTPException(
-                status_code=404, detail=f"{CLOUD_LABELS[cloud]} estimates are not enabled"
+                status_code=404,
+                detail=not_enabled(
+                    f"{CLOUD_LABELS[cloud]} estimates",
+                    f"SEMOSS_COST_{cloud.upper()}_ENABLED",
+                    "are",
+                ),
             )
         return provider
 
@@ -2095,7 +2108,10 @@ def create_platform_app(
 
     def databricks_required() -> None:
         if not databricks_config.enabled:
-            raise HTTPException(status_code=404, detail="Databricks usage is not enabled")
+            raise HTTPException(
+                status_code=404,
+                detail=not_enabled("Databricks usage", "SEMOSS_COST_DATABRICKS_ENABLED"),
+            )
 
     @app.get("/platform/databricks/status")
     def databricks_status(
@@ -2180,7 +2196,10 @@ def create_platform_app(
 
     def snowflake_required() -> None:
         if not snowflake_config.enabled:
-            raise HTTPException(status_code=404, detail="Snowflake usage is not enabled")
+            raise HTTPException(
+                status_code=404,
+                detail=not_enabled("Snowflake usage", "SEMOSS_COST_SNOWFLAKE_ENABLED"),
+            )
 
     @app.get("/platform/snowflake/status")
     def snowflake_status(
@@ -2295,7 +2314,10 @@ def create_platform_app(
 
     def bigquery_required() -> None:
         if not bigquery_config.enabled:
-            raise HTTPException(status_code=404, detail="BigQuery usage is not enabled")
+            raise HTTPException(
+                status_code=404,
+                detail=not_enabled("BigQuery usage", "SEMOSS_COST_BIGQUERY_ENABLED"),
+            )
 
     def bigquery_client() -> QueryClient:
         try:
@@ -2601,7 +2623,10 @@ def create_platform_app(
         body: ReconcileRequest, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, object]:
         if not aws_config.enabled:
-            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+            raise HTTPException(
+                status_code=404,
+                detail=not_enabled("AWS estimates", "SEMOSS_COST_AWS_ENABLED", "are"),
+            )
         try:
             rows = semoss_rows_by_utc_day(body.window)
         except MissingEntity:
@@ -2624,7 +2649,10 @@ def create_platform_app(
         found = provider_config[provider]
         if not found.enabled:
             raise HTTPException(
-                status_code=404, detail=f"{PROVIDER_LABELS[provider]} usage is not enabled"
+                status_code=404,
+                detail=not_enabled(
+                    f"{PROVIDER_LABELS[provider]} usage", f"SEMOSS_COST_{provider.upper()}_ENABLED"
+                ),
             )
         return found
 
@@ -2782,7 +2810,10 @@ def create_platform_app(
         """Match each SEMOSS database query to the Athena query tagged with its id, with the
         dollars Athena bills for that query."""
         if not aws_config.enabled:
-            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+            raise HTTPException(
+                status_code=404,
+                detail=not_enabled("AWS estimates", "SEMOSS_COST_AWS_ENABLED", "are"),
+            )
         before = SyncWindow(start=body.window.start - timedelta(days=1), end=body.window.start)
         after = SyncWindow(start=body.window.end, end=body.window.end + timedelta(days=1))
         events: list[CostEvent] = []
@@ -2869,7 +2900,10 @@ def create_platform_app(
         body: SyncRequest, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, object]:
         if not aws_config.enabled:
-            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+            raise HTTPException(
+                status_code=404,
+                detail=not_enabled("AWS estimates", "SEMOSS_COST_AWS_ENABLED", "are"),
+            )
         try:
             calls = FunctionConnector(
                 access.session.client.source(), transport=transport
@@ -2889,7 +2923,10 @@ def create_platform_app(
         window: LinesRequest, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, object]:
         if not aws_config.enabled:
-            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+            raise HTTPException(
+                status_code=404,
+                detail=not_enabled("AWS estimates", "SEMOSS_COST_AWS_ENABLED", "are"),
+            )
         lines = ledger.function_lines(window)
         totals: dict[str, dict[str, object]] = {}
         for name in sorted({line.kind for line in lines}):
