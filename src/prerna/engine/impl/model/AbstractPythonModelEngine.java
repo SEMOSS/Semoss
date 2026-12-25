@@ -50,6 +50,7 @@ import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.batch.ModelBatchManager;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.message.InputMessage;
+import prerna.engine.impl.model.message.MessageUtils;
 import prerna.engine.impl.model.responses.AskErrorModelEngineResponse;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.BatchListResponse;
@@ -73,6 +74,7 @@ import prerna.tcp.PayloadStruct;
 import prerna.util.Constants;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.sandbox.EngineSandbox;
 
 /**
  * This class is responsible for creating a {@code IModelEngine} class that is
@@ -85,6 +87,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	private static final Logger classLogger = LogManager.getLogger(AbstractPythonModelEngine.class);
 	private static final String INPUT_MODALITIES_PARAM = "_semoss_input_modalities";
 	private static final String CONTEXT_WINDOW_PARAM = "_semoss_context_window";
+	private static final String MESSAGE_JSON = "message_json";
 
 	// python server
 	protected String prefix = null;
@@ -94,6 +97,8 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	protected PyTranslator pyTranslator = null;
 	protected File cacheFolder;
 	private final ClientProcessWrapper cpw = new ClientProcessWrapper();
+	/** The jail of the running python process, or null when it has none. */
+	private volatile EngineSandbox sandbox = null;
 
 	protected String varName = null;
 
@@ -193,8 +198,12 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		boolean nativePyServer = true;
 		try {
 			this.cpw.setEngineOwned(true);
-			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
-					loggerLevel);
+			closeSandbox();
+			// a process that is attached to was started by someone else
+			this.sandbox = debug ? null
+					: EngineSandbox.create(this.engineId, this.engineAssetsFolder, venvPath);
+			this.cpw.createProcessAndClient(nativePyServer, this.sandbox == null ? null : this.sandbox.helper(), port,
+					venvPath, serverDirectory, debug, timeout, loggerLevel);
 		} catch (Exception e) {
 			classLogger.error("Failed to create the python process for engine: {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
@@ -311,6 +320,28 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		if (sendsContextWindow() && this.contextWindow > 0) {
 			parameters.put(CONTEXT_WINDOW_PARAM, this.contextWindow);
 		}
+	}
+
+	/**
+	 * Copies the images and documents a call's messages name into the process's
+	 * jail, and names the copies in their place. The client skips a file it cannot
+	 * read, so without this the model would answer as if it had not been sent.
+	 *
+	 * @param parameters the call's parameters, with its {@code message_json}
+	 * @param files      the files of the call
+	 * @return the parameters to send
+	 */
+	private Map<String, Object> withLentFiles(Map<String, Object> parameters, EngineSandbox.Call files) {
+		if (this.sandbox == null || !(parameters.get(MESSAGE_JSON) instanceof String messages)) {
+			return parameters;
+		}
+		Map<String, Object> prepared = new HashMap<>(parameters);
+		prepared.put(MESSAGE_JSON, MessageUtils.replaceFilePaths(messages, path -> {
+			File file = new File(path);
+			// one that is gone stays as it is, and the client handles that
+			return file.isFile() ? files.lend(file) : path;
+		}));
+		return prepared;
 	}
 
 	/**
@@ -471,24 +502,30 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		parameters = applyReasoningParameters(parameters);
 		parameters = applyTemperatureParameter(parameters);
 
-		// The Python call: the client object's ask, with each parameter as a
-		// keyword argument written as a Python value
-		StringBuilder callMaker = new StringBuilder(varName + ".ask(");
-		appendKwargs(callMaker, parameters, false);
+		Object output;
+		// The jail's copies of the files the messages name last as long as the call
+		try (EngineSandbox.Call files = EngineSandbox.newCall(this.sandbox, null)) {
+			parameters = withLentFiles(parameters, files);
 
-		// The prefix the engine sent the process when it started goes on last
-		if (this.prefix != null) {
-			callMaker.append(", prefix='").append(prefix).append("'");
+			// The Python call: the client object's ask, with each parameter as a
+			// keyword argument written as a Python value
+			StringBuilder callMaker = new StringBuilder(varName + ".ask(");
+			appendKwargs(callMaker, parameters, false);
+
+			// The prefix the engine sent the process when it started goes on last
+			if (this.prefix != null) {
+				callMaker.append(", prefix='").append(prefix).append("'");
+			}
+
+			callMaker.append(")");
+
+			classLogger.debug("Running model ask for {}", this.engineId);
+
+			// This thread waits here for the process's reply. The socket client's reader
+			// thread matches the stream payloads sent meanwhile to this call and hands
+			// them to PixelJobManager.addStreamOut under this thread's job id
+			output = pyTranslator.runDirectPyNoCancelTrace(insight, callMaker.toString());
 		}
-
-		callMaker.append(")");
-
-		classLogger.debug("Running model ask for {}", this.engineId);
-
-		// This thread waits here for the process's reply. The socket client's reader
-		// thread matches the stream payloads sent meanwhile to this call and hands
-		// them to PixelJobManager.addStreamOut under this thread's job id
-		Object output = pyTranslator.runDirectPyNoCancelTrace(insight, callMaker.toString());
 		// the client refused the call before the provider saw it: it does not fit in
 		// what is left of the usage limit
 		if (AdmittedModelCall.callDoesNotFit(output)) {
@@ -780,9 +817,19 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		return BatchStatusResponse.fromObject(runClientCall(callMaker.toString()));
 	}
 
+	/** Deletes the jail of a python process that is gone. */
+	private void closeSandbox() {
+		EngineSandbox last = this.sandbox;
+		this.sandbox = null;
+		if (last != null) {
+			last.close();
+		}
+	}
+
 	@Override
 	public void close() throws IOException {
 		this.cpw.shutdown(true);
+		closeSandbox();
 	}
 
 	/**
