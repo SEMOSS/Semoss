@@ -44,8 +44,8 @@ import prerna.auth.access.PermissionSubject;
  *                    {@code PUBLIC}, {@code ENGINE}, {@code ALL_MODELS} or
  *                    {@code PLATFORM}
  * @param subjectId   the person's primary login id for {@code USER}, the login
- *                    id of the all-models default, the team id, or the id of the
- *                    app or engine for {@code ENGINE}; null otherwise
+ *                    id of the all-models default, the team id, or the id of
+ *                    the app or engine for {@code ENGINE}; null otherwise
  * @param subjectType the matching login type, team type, or the app's or
  *                    engine's catalog type; null otherwise
  */
@@ -94,8 +94,8 @@ public record ModelUsageBilledTo(String sourceType, String subjectId, String sub
 	 * exports.
 	 *
 	 * @return the source's name, such as "Direct Limit", "Ops Team Limit", "App
-	 *         Limit", "Engine Limit" or "General Platform Limit", or the source type
-	 *         itself when it is not one of the known sources
+	 *         Limit", "Engine Limit" or "General Platform Limit", or the source
+	 *         type itself when it is not one of the known sources
 	 */
 	public String label() {
 		if (sourceType == null) {
@@ -111,7 +111,7 @@ public record ModelUsageBilledTo(String sourceType, String subjectId, String sub
 		case ENGINE:
 			return PermissionSubject.PROJECT_TYPE.equals(subjectType) ? "App Limit" : "Engine Limit";
 		case ALL_MODELS:
-			return "User's Total Model Limit";
+			return "User's General Limit";
 		case PLATFORM:
 			return "General Platform Limit";
 		default:

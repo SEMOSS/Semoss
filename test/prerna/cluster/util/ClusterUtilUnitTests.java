@@ -61,7 +61,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
-import prerna.auth.utils.SecurityEngineAccessUtils;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.sync.impl.ClusterSynchronizerFactory;
 import prerna.cluster.util.clients.CentralCloudStorage;
@@ -2830,9 +2830,9 @@ class ClusterUtilUnitTests {
 		void getCentralStorageClient_runsEachCallAsAPlatformOperation() throws Exception {
 			ThreadStore.remove();
 			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class);
-					MockedStatic<SecurityEngineAccessUtils> access = mockStatic(SecurityEngineAccessUtils.class)) {
-				access.when(SecurityEngineAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
-				access.when(() -> SecurityEngineAccessUtils.isListed(anyString(), anyBoolean())).thenReturn(true);
+					MockedStatic<SecurityCachedAccessUtils> access = mockStatic(SecurityCachedAccessUtils.class)) {
+				access.when(SecurityCachedAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
+				access.when(() -> SecurityCachedAccessUtils.idExists(anyString(), anyBoolean())).thenReturn(true);
 				IRDBMSEngine engine = StubEngines.database("engine-1");
 				CentralCloudStorage mock = mock(CentralCloudStorage.class);
 				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);

@@ -71,6 +71,13 @@ public final class PlatformOperation implements AutoCloseable {
 	private final PlatformOperation outer;
 	private boolean closed;
 
+	/**
+	 * Creates an operation for the thread that begins it. It counts once
+	 * {@link #begin(String)} marks it as running.
+	 *
+	 * @param name  what the platform is doing, for the log
+	 * @param outer the operation this one begins inside, or null for none
+	 */
 	private PlatformOperation(String name, PlatformOperation outer) {
 		this.name = name;
 		this.thread = Thread.currentThread();
@@ -92,6 +99,8 @@ public final class PlatformOperation implements AutoCloseable {
 			throw new IllegalArgumentException("A platform operation needs a name");
 		}
 		PlatformOperation operation = new PlatformOperation(name, RUNNING.get());
+		// Called under a project's custom code, the operation is handed back but never
+		// marked as running, so it covers nothing
 		if (!projectCodeIsOnTheStack()) {
 			RUNNING.set(operation);
 		}
@@ -104,13 +113,17 @@ public final class PlatformOperation implements AutoCloseable {
 	 */
 	@Override
 	public void close() {
+		// Closing twice, or from another thread, changes nothing
 		if (this.closed || Thread.currentThread() != this.thread) {
 			return;
 		}
 		this.closed = true;
+		// One begun inside this one is still running,
+		// and stays the running one until it closes
 		if (RUNNING.get() != this) {
 			return;
 		}
+		// Go back to the nearest operation around this one that has not been closed yet
 		PlatformOperation stillRunning = this.outer;
 		while (stillRunning != null && stillRunning.closed) {
 			stillRunning = stillRunning.outer;
@@ -139,6 +152,8 @@ public final class PlatformOperation implements AutoCloseable {
 	 */
 	public static String covering() {
 		PlatformOperation operation = RUNNING.get();
+		// An operation covers the platform's own calls only, so not one made under a
+		// project's custom code that runs inside it
 		if (operation == null || projectCodeIsOnTheStack()) {
 			return null;
 		}

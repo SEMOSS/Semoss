@@ -27,6 +27,9 @@
  *******************************************************************************/
 package prerna.reactor.engine;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
@@ -40,6 +43,8 @@ import prerna.util.NotificationConstants;
 import prerna.util.Utility;
 
 public class RequestEngineReactor extends AbstractReactor {
+
+	private static final Logger classLogger = LogManager.getLogger(RequestEngineReactor.class);
 
 	public RequestEngineReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.PERMISSION.getKey(),
@@ -83,14 +88,22 @@ public class RequestEngineReactor extends AbstractReactor {
 					user);
 
 			if (Utility.isNotificationDatabaseEnabled()) {
-				String priority = AccessPermissionEnum.isOwner(requestPermission) ? NotificationConstants.Priority.HIGH
-						: NotificationConstants.Priority.MEDIUM;
-				NotificationDbUtils.createNotification(user, userId, userType, engineId,
-						NotificationConstants.Type.USER_REQUEST, engineType, priority, null,
-						requestedLevel.getLevelName(), NotificationConstants.DisplaySurface.BELL);
+				// the request is saved, so failing to tell the owners is logged and does
+				// not fail it
+				try {
+					String priority = AccessPermissionEnum.isOwner(requestPermission)
+							? NotificationConstants.Priority.HIGH
+							: NotificationConstants.Priority.MEDIUM;
+					NotificationDbUtils.createNotification(user, userId, userType, engineId,
+							NotificationConstants.Type.USER_REQUEST, engineType, priority, null,
+							requestedLevel.getLevelName(), NotificationConstants.DisplaySurface.BELL);
 
-				EmailUtility.sendAccessRequestEmailNotification(user, engineId, requestedLevel.getLevelName(),
-						requestComment, EmailUtility.RESOURCE_TYPE.ENGINE);
+					EmailUtility.sendAccessRequestEmailNotification(user, engineId, requestedLevel.getLevelName(),
+							requestComment, EmailUtility.RESOURCE_TYPE.ENGINE);
+				} catch (Exception e) {
+					classLogger.warn("Could not tell the owners of engine {} that {} asked for access", engineId,
+							userId, e);
+				}
 			}
 			return NounMetadata.getSuccessNounMessage("Successfully requested access to engine '" + engineId + "'");
 		}

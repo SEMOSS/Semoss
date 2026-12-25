@@ -66,7 +66,7 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.responses.AskStringModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.engine.impl.pipeline.AgentRunOperation;
-import prerna.engine.impl.pipeline.EngineCallPermission;
+import prerna.engine.impl.pipeline.RunningEngineCall;
 import prerna.engine.impl.pipeline.StubEngines;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
@@ -151,11 +151,11 @@ class AgentEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	void takeTheGrantsAway() throws Exception {
 		ThreadStore.remove();
 		for (String[] grant : engineGrants) {
-			SecurityEngineUtils.removeEngineGranteePermission(owner, grant[0], grant[1], grant[2]);
+			SecurityEngineUtils.removeEngineDelegatedPermission(owner, grant[0], grant[1], grant[2]);
 		}
 		engineGrants.clear();
 		for (String[] grant : projectGrants) {
-			SecurityProjectUtils.removeProjectGranteePermission(owner, grant[0], grant[1], grant[2]);
+			SecurityProjectUtils.removeProjectDelegatedPermission(owner, grant[0], grant[1], grant[2]);
 		}
 		projectGrants.clear();
 		prices.close();
@@ -176,7 +176,7 @@ class AgentEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		try (AgentRunOperation run = AgentUseAccess.beginAgentRun(person, null, AGENT)) {
 			assertNotNull(run);
 			assertEquals("answer", ask(agentModel));
-			assertEquals(EngineGrantee.ofApp(AGENT), seenByTheAgentModel.get());
+			assertEquals(EngineGrantee.ofProject(AGENT), seenByTheAgentModel.get());
 		}
 		assertThrows(SemossPixelException.class, () -> ask(agentModel));
 	}
@@ -221,7 +221,7 @@ class AgentEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		try (AgentRunOperation run = AgentUseAccess.beginAgentRun(person, roomStartedUnder(AGENT), SUB_AGENT)) {
 			assertNotNull(run);
 			assertEquals("answer", ask(subAgentModel));
-			assertEquals(EngineGrantee.ofApp(SUB_AGENT), seenByTheSubAgentModel.get());
+			assertEquals(EngineGrantee.ofProject(SUB_AGENT), seenByTheSubAgentModel.get());
 			assertThrows(SemossPixelException.class, () -> ask(agentModel));
 		}
 		try (AgentRunOperation run = AgentUseAccess.beginAgentRun(person, null, AGENT)) {
@@ -293,7 +293,7 @@ class AgentEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	 */
 	private static IModelEngine model(String id, AtomicReference<EngineGrantee> seen) {
 		return StubEngines.model(id, Map.of("ask", () -> {
-			seen.set(EngineCallPermission.granteeMakingTheCall());
+			seen.set(RunningEngineCall.granteeMakingTheCall());
 			return new AskStringModelEngineResponse("answer", 0, 0);
 		}));
 	}
@@ -320,7 +320,7 @@ class AgentEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	 */
 	private void give(String modelId, String agentId) {
 		try {
-			SecurityEngineUtils.setEngineGranteePermission(owner, agentId, PROJECT_TYPE, modelId, "READ_ONLY", null);
+			SecurityEngineUtils.setEngineDelegatedPermission(owner, agentId, PROJECT_TYPE, modelId, "READ_ONLY", null);
 		} catch (IllegalAccessException e) {
 			throw new IllegalStateException(e);
 		}
@@ -335,7 +335,7 @@ class AgentEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	 * @throws IllegalAccessException when the owner may not take it away
 	 */
 	private void takeAway(String modelId, String agentId) throws IllegalAccessException {
-		SecurityEngineUtils.removeEngineGranteePermission(owner, agentId, PROJECT_TYPE, modelId);
+		SecurityEngineUtils.removeEngineDelegatedPermission(owner, agentId, PROJECT_TYPE, modelId);
 		engineGrants.removeIf(grant -> grant[0].equals(agentId) && grant[2].equals(modelId));
 	}
 
@@ -348,7 +348,7 @@ class AgentEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	 */
 	private void giveOnProject(String projectId, String agentId) {
 		try {
-			SecurityProjectUtils.setProjectGranteePermission(owner, agentId, PROJECT_TYPE, projectId, "READ_ONLY",
+			SecurityProjectUtils.setProjectDelegatedPermission(owner, agentId, PROJECT_TYPE, projectId, "READ_ONLY",
 					null);
 		} catch (IllegalAccessException e) {
 			throw new IllegalStateException(e);

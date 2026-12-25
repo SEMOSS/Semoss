@@ -25,7 +25,7 @@ A resource's `.smss` file identifies its implementation and connection/configura
 
 ## Security and metadata
 
-[SecurityEngineUtils](../../src/prerna/auth/utils/SecurityEngineUtils.java) and related utilities manage engine catalog metadata and user/group permissions. Projects have their own [SecurityProjectUtils](../../src/prerna/auth/utils/SecurityProjectUtils.java) path.
+[SecurityEngineUtils](../../src/prerna/auth/utils/SecurityEngineUtils.java) and related utilities manage engine catalog metadata and user/group permissions. Projects have their own [SecurityProjectUtils](../../src/prerna/auth/utils/SecurityProjectUtils.java) path. [Access and permissions](access_and_permissions.md) explains who can use an engine and how a call to one is checked.
 
 Internal system engines use [SystemEngineRegistry](../../src/prerna/util/SystemEngineRegistry.java); they should not be treated as ordinary user-created database engines. See [internal databases](../platform_services/internal_databases.md).
 

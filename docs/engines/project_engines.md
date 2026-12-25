@@ -24,7 +24,7 @@ The enum is the source of truth. Older references to an `AppEngine` do not descr
 
 Project helpers resolve the assets directory beneath the project's versioned root. The exact root can include `app_root`; use [AssetUtility](../../src/prerna/util/AssetUtility.java) and project methods rather than constructing machine paths.
 
-[SecurityProjectUtils](../../src/prerna/auth/utils/SecurityProjectUtils.java) manages project access and dependencies. Public asset paths, editable assets, sharing, and project membership are separate from the external engine connections an application may use.
+[SecurityProjectUtils](../../src/prerna/auth/utils/SecurityProjectUtils.java) manages project access and dependencies. Public asset paths, editable assets, sharing, and project membership are separate from the external engine connections an application may use. See [access and permissions](../concepts/access_and_permissions.md) for how an app's code gets to use an engine or another project.
 
 ## Agent workspaces
 

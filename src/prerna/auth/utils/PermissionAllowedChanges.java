@@ -67,9 +67,9 @@ final class PermissionAllowedChanges {
 	 * for an app's custom reactors or another engine's own code to use: only its
 	 * owners can, and anyone in admin mode
 	 */
-	private boolean canChangeEngines;
+	private boolean canChangeGrantees;
 	/** Why the user cannot change which apps and engines have access */
-	private String enginesReason;
+	private String granteesReason;
 	/**
 	 * The access levels whose usage limits the user may change on a model, by name:
 	 * every level for owners, none for anyone else, since only owners set usage
@@ -88,76 +88,173 @@ final class PermissionAllowedChanges {
 	/** Why the user cannot change a model's public use limit and total */
 	private String modelLimitsReason;
 
+	/**
+	 * Whether the user can change people's access, or a team's members or managers.
+	 *
+	 * @return whether they can
+	 */
 	boolean canChangePeople() {
 		return canChangePeople;
 	}
 
+	/**
+	 * Sets whether the user can change people's access, or a team's members or
+	 * managers.
+	 *
+	 * @param canChangePeople whether they can
+	 */
 	void setCanChangePeople(boolean canChangePeople) {
 		this.canChangePeople = canChangePeople;
 	}
 
+	/**
+	 * Whether the user owns the target, so can give or change Author access.
+	 *
+	 * @return whether they are an owner now
+	 */
 	boolean isOwner() {
 		return isOwner;
 	}
 
+	/**
+	 * Sets whether the user owns the target.
+	 *
+	 * @param isOwner whether they are an owner now
+	 */
 	void setOwner(boolean isOwner) {
 		this.isOwner = isOwner;
 	}
 
+	/**
+	 * Whether the user can change which teams have access.
+	 *
+	 * @return whether they can
+	 */
 	boolean canChangeTeams() {
 		return canChangeTeams;
 	}
 
+	/**
+	 * Sets whether the user can change which teams have access.
+	 *
+	 * @param canChangeTeams whether they can
+	 */
 	void setCanChangeTeams(boolean canChangeTeams) {
 		this.canChangeTeams = canChangeTeams;
 	}
 
+	/**
+	 * Whether a setting leaves giving people access to the target to admins.
+	 *
+	 * @return whether only admins can
+	 */
 	boolean addsAreAdminOnly() {
 		return addsAreAdminOnly;
 	}
 
+	/**
+	 * Sets whether only admins can give people access to the target.
+	 *
+	 * @param addsAreAdminOnly whether only admins can
+	 */
 	void setAddsAreAdminOnly(boolean addsAreAdminOnly) {
 		this.addsAreAdminOnly = addsAreAdminOnly;
 	}
 
+	/**
+	 * What to say on a change of a person's access the user may not make.
+	 *
+	 * @return why the user cannot change people
+	 */
 	String getPeopleReason() {
 		return peopleReason;
 	}
 
+	/**
+	 * Sets what to say on a change of a person's access the user may not make.
+	 *
+	 * @param peopleReason why the user cannot change people
+	 */
 	void setPeopleReason(String peopleReason) {
 		this.peopleReason = peopleReason;
 	}
 
+	/**
+	 * The type of problem that goes with {@link #getPeopleReason()}.
+	 *
+	 * @return no permission, or an invalid target for a team that is not a custom
+	 *         team
+	 */
 	PermissionProblem.ErrorCode getPeopleCode() {
 		return peopleCode;
 	}
 
+	/**
+	 * Sets the type of problem that goes with {@link #getPeopleReason()}.
+	 *
+	 * @param peopleCode no permission, or an invalid target for a team that is not
+	 *                   a custom team
+	 */
 	void setPeopleCode(PermissionProblem.ErrorCode peopleCode) {
 		this.peopleCode = peopleCode;
 	}
 
+	/**
+	 * What to say on a change of a team's access the user may not make.
+	 *
+	 * @return why the user cannot change which teams have access
+	 */
 	String getTeamsReason() {
 		return teamsReason;
 	}
 
+	/**
+	 * Sets what to say on a change of a team's access the user may not make.
+	 *
+	 * @param teamsReason why the user cannot change which teams have access
+	 */
 	void setTeamsReason(String teamsReason) {
 		this.teamsReason = teamsReason;
 	}
 
-	boolean canChangeEngines() {
-		return canChangeEngines;
+	/**
+	 * Whether the user can change which apps, agents and engines the target gives a
+	 * permission to.
+	 *
+	 * @return whether they can
+	 */
+	boolean canChangeGrantees() {
+		return canChangeGrantees;
 	}
 
-	void setCanChangeEngines(boolean canChangeEngines) {
-		this.canChangeEngines = canChangeEngines;
+	/**
+	 * Sets whether the user can change which apps, agents and engines the target
+	 * gives a permission to.
+	 *
+	 * @param canChangeGrantees whether they can
+	 */
+	void setCanChangeGrantees(boolean canChangeGrantees) {
+		this.canChangeGrantees = canChangeGrantees;
 	}
 
-	String getEnginesReason() {
-		return enginesReason;
+	/**
+	 * What to say on a change of an app's, agent's or engine's permission the user
+	 * may not make.
+	 *
+	 * @return why the user cannot change them
+	 */
+	String getGranteesReason() {
+		return granteesReason;
 	}
 
-	void setEnginesReason(String enginesReason) {
-		this.enginesReason = enginesReason;
+	/**
+	 * Sets what to say on a change of an app's, agent's or engine's permission the
+	 * user may not make.
+	 *
+	 * @param granteesReason why the user cannot change them
+	 */
+	void setGranteesReason(String granteesReason) {
+		this.granteesReason = granteesReason;
 	}
 
 	/**
@@ -170,22 +267,51 @@ final class PermissionAllowedChanges {
 		return Collections.unmodifiableList(limitLevels);
 	}
 
+	/**
+	 * Sets the levels whose usage limits the user may change on a model. The list
+	 * is copied.
+	 *
+	 * @param limitLevels the access levels, by name, or null for none
+	 */
 	void setLimitLevels(List<String> limitLevels) {
 		this.limitLevels = limitLevels == null ? new ArrayList<>() : new ArrayList<>(limitLevels);
 	}
 
+	/**
+	 * Whether the user may set any usage limit on a model: a person's, a team's,
+	 * the public use limit and the total.
+	 *
+	 * @return whether they may
+	 */
 	boolean canChangeModelLimits() {
 		return canChangeModelLimits;
 	}
 
+	/**
+	 * Sets whether the user may set any usage limit on a model.
+	 *
+	 * @param canChangeModelLimits whether they may
+	 */
 	void setCanChangeModelLimits(boolean canChangeModelLimits) {
 		this.canChangeModelLimits = canChangeModelLimits;
 	}
 
+	/**
+	 * What to say on a change of a model's public use limit or total the user may
+	 * not make.
+	 *
+	 * @return why the user cannot change them
+	 */
 	String getModelLimitsReason() {
 		return modelLimitsReason;
 	}
 
+	/**
+	 * Sets what to say on a change of a model's public use limit or total the user
+	 * may not make.
+	 *
+	 * @param modelLimitsReason why the user cannot change them
+	 */
 	void setModelLimitsReason(String modelLimitsReason) {
 		this.modelLimitsReason = modelLimitsReason;
 	}

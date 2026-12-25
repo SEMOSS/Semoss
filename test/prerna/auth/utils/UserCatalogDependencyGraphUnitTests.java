@@ -89,7 +89,7 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		UnitTestSecurityAuthUtils.createProjectOfType(AGENT, "Agent", AGENT_TYPE, admin);
 		uses(AGENT, AGENT_TYPE, VECTOR, VECTOR_TYPE, CatalogDependencyRole.KNOWLEDGE, null);
 		uses(VECTOR, VECTOR_TYPE, MODEL, MODEL_TYPE, CatalogDependencyRole.EMBEDDER, "Embeds");
-		SecurityModelUsageLimitUtils.markChanged();
+		AccessChangeVersion.markChanged();
 	}
 
 	@AfterEach
@@ -248,7 +248,7 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineGranteePermission(admin, AGENT, "PROJECT", VECTOR, "EDIT", null);
+			SecurityEngineUtils.setEngineDelegatedPermission(admin, AGENT, "PROJECT", VECTOR, "EDIT", null);
 		}
 
 		Map<String, Object> asReader = byId(UserCatalogDependencyGraph
@@ -273,7 +273,7 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineGranteePermission(admin, AGENT, "PROJECT", MODEL, READ_ONLY, null);
+			SecurityEngineUtils.setEngineDelegatedPermission(admin, AGENT, "PROJECT", MODEL, READ_ONLY, null);
 		}
 
 		Map<String, Map<String, Object>> fromTheAgent = byId(UserCatalogDependencyGraph

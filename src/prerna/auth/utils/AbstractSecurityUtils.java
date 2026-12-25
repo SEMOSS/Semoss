@@ -748,6 +748,57 @@ public abstract class AbstractSecurityUtils {
 	}
 
 	/**
+	 * Replaces every metadata key definition of the engines, the projects or the
+	 * insights with the given ones, in one write: each key with its single or multi
+	 * setting, display order, display options and default values. A definition
+	 * given without default values keeps the ones its key has.
+	 *
+	 * @param table       the table of the definitions, such as
+	 *                    {@code ENGINEMETAKEYS}
+	 * @param metaoptions the definitions, each with {@code metakey},
+	 *                    {@code singlemulti}, {@code order} as a number,
+	 *                    {@code displayoptions} and, optionally,
+	 *                    {@code displayvalues}, the default values separated by
+	 *                    commas
+	 * @return true once they are saved, or false when the write fails and the
+	 *         definitions stay as they were
+	 */
+	static boolean replaceMetakeyOptions(String table, List<Map<String, Object>> metaoptions) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		try {
+			return QueryExecutionUtility.write(securityDb, connection -> {
+				// read before the rows are deleted, for the definitions that do not give theirs
+				Map<String, String> presentDefaults = new HashMap<>();
+				for (String[] row : QueryExecutionUtility.queryList(connection,
+						"SELECT METAKEY, DEFAULTVALUES FROM " + table, QueryExecutionUtility.NO_PARAMETERS,
+						rs -> new String[] { rs.getString(1), rs.getString(2) })) {
+					presentDefaults.put(row[0], row[1]);
+				}
+
+				QueryExecutionUtility.executeUpdate(connection, "DELETE FROM " + table + " WHERE 1=1",
+						QueryExecutionUtility.NO_PARAMETERS);
+				String insertSql = securityDb.getQueryUtil().createInsertPreparedStatementString(table,
+						new String[] { Constants.METAKEY, Constants.SINGLE_MULTI, Constants.DISPLAY_ORDER,
+								Constants.DISPLAY_OPTIONS, Constants.DEFAULT_VALUES });
+				QueryExecutionUtility.executeBatch(connection, insertSql, metaoptions, (ps, option) -> {
+					String metakey = (String) option.get("metakey");
+					ps.setString(1, metakey);
+					ps.setString(2, (String) option.get("singlemulti"));
+					ps.setInt(3, ((Number) option.get("order")).intValue());
+					ps.setString(4, (String) option.get("displayoptions"));
+					// given values replace the key's, and an empty value clears them
+					ps.setString(5, option.containsKey("displayvalues") ? (String) option.get("displayvalues")
+							: presentDefaults.get(metakey));
+				});
+				return true;
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to save the metadata key definitions in {}", table, e);
+		}
+		return false;
+	}
+
+	/**
 	 * Changes the login types stored in another case, or under a provider's alias,
 	 * to the provider's label, such as {@code Native} to {@code NATIVE} and
 	 * {@code ms} to {@code MICROSOFT}. Each table and column is changed in its own
@@ -1232,6 +1283,25 @@ public abstract class AbstractSecurityUtils {
 		account.addFilter(id);
 		account.addFilter(type);
 		return account;
+	}
+
+	/**
+	 * Reads the email addresses a query selects, without the people who have none,
+	 * so a person with no email never stops the email to the others.
+	 *
+	 * @param securityDb the security database
+	 * @param qs         a query whose one selector is {@code SMSS_USER__EMAIL}
+	 * @return the emails, in the order of the query; a list the caller may add to
+	 */
+	static List<String> readUserEmails(IRDBMSEngine securityDb, SelectQueryStruct qs) {
+		// flushToListString fails on a null value, so the query leaves out accounts
+		// with a null email
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("SMSS_USER__EMAIL", "!=", null, PixelDataType.NULL_VALUE));
+		List<String> emails = QueryExecutionUtility.flushToListString(securityDb, qs);
+		// or a blank one, which is no address to write to
+		emails.removeIf(ValueUtils::isBlank);
+		return emails;
 	}
 
 	/**

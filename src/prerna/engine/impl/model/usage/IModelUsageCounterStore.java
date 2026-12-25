@@ -64,17 +64,18 @@ public interface IModelUsageCounterStore {
 	Map<String, ModelUsageCount> get(Collection<String> keys);
 
 	/**
-	 * Reserves on several counters at once: either every hold is reserved or none
-	 * is. Checking that each hold fits and reserving it are one atomic step, so two
-	 * calls, on one server or on two, cannot both take the last of what is left.
+	 * Reserves on several counters at once: either every amount is reserved or none
+	 * is. Checking that each amount fits and reserving it are one atomic step, so
+	 * two calls, on one server or on two, cannot both take the last of what is
+	 * left.
 	 *
-	 * @param holds  what to reserve on each counter, with the limit it must stay
-	 *               within
-	 * @param expiry how long the reservation holds, at most, such as the call's
-	 *               timeout
+	 * @param amountsToReserve what to reserve on each counter, with the limit it
+	 *                         must stay within
+	 * @param expiry           how long the reservation holds, at most, such as the
+	 *                         call's timeout
 	 * @return the reservation, or null when any counter would go over its limit
 	 */
-	ModelUsageReservation reserve(List<ModelUsageHold> holds, Duration expiry);
+	ModelUsageReservation reserve(List<ModelUsageAmountToReserve> amountsToReserve, Duration expiry);
 
 	/**
 	 * Replaces a reservation with what was used, in one step.

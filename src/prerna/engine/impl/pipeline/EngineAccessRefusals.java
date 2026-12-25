@@ -78,21 +78,21 @@ final class EngineAccessRefusals {
 	 * Counts a refused call, and records the first of the person's session on the
 	 * engine or project on the audit trail.
 	 *
-	 * @param user     the person the call was made for, or null when it was made
-	 *                 for none
-	 * @param targetId the engine or project
-	 * @param project  whether it is a project
-	 * @param method   the method called
-	 * @param args     the call's arguments, or null
-	 * @param refusal  the refusal
+	 * @param user            the person the call was made for, or null when it was
+	 *                        made for none
+	 * @param targetId        the engine or project
+	 * @param targetIsProject whether the target is a project
+	 * @param method          the method called
+	 * @param args            the call's arguments, or null
+	 * @param refusal         the refusal
 	 * @return how many times the person was refused on the engine or project in
 	 *         this session, this call included
 	 */
-	static int record(User user, String targetId, boolean project, Method method, Object[] args,
+	static int record(User user, String targetId, boolean targetIsProject, Method method, Object[] args,
 			EngineAccessRefusedException refusal) {
-		int attempt = ATTEMPTS.get(key(user, targetId, project), key -> new AtomicInteger()).incrementAndGet();
+		int attempt = ATTEMPTS.get(key(user, targetId, targetIsProject), key -> new AtomicInteger()).incrementAndGet();
 		if (attempt == 1) {
-			recordAuditEvent(user, targetId, project, method, args, refusal);
+			recordAuditEvent(user, targetId, targetIsProject, method, args, refusal);
 		}
 		return attempt;
 	}
@@ -100,12 +100,12 @@ final class EngineAccessRefusals {
 	/**
 	 * The person, the engine or project, and the session or day a count is for.
 	 *
-	 * @param user     the person, or null
-	 * @param targetId the engine or project
-	 * @param project  whether it is a project
+	 * @param user            the person, or null
+	 * @param targetId        the engine or project
+	 * @param targetIsProject whether the target is a project
 	 * @return the key
 	 */
-	static String key(User user, String targetId, boolean project) {
+	static String key(User user, String targetId, boolean targetIsProject) {
 		String person = "no user";
 		if (user != null && user.getPrimaryLogin() != null) {
 			Pair<String, String> idAndType = User.getPrimaryUserIdAndTypePair(user);
@@ -114,15 +114,23 @@ final class EngineAccessRefusals {
 		String session = ThreadStore.getSessionId();
 		String period = session == null || session.isBlank() ? "day:" + LocalDate.now(ZoneOffset.UTC)
 				: "session:" + session;
-		return person + "|" + (project ? "P:" : "E:") + targetId + "|" + period;
+		return person + "|" + (targetIsProject ? "P:" : "E:") + targetId + "|" + period;
 	}
 
 	/**
 	 * Records the refusal on the audit trail: the method, the level it needed, who
 	 * made the call, and what was sent.
+	 *
+	 * @param user            the signed in user, or null for none
+	 * @param targetId        the engine or project called
+	 * @param targetIsProject whether it is a project
+	 * @param method          the method called
+	 * @param args            the call's arguments, or null
+	 * @param refusal         the refusal, with the level needed and who made the
+	 *                        call
 	 */
-	private static void recordAuditEvent(User user, String targetId, boolean project, Method method, Object[] args,
-			EngineAccessRefusedException refusal) {
+	private static void recordAuditEvent(User user, String targetId, boolean targetIsProject, Method method,
+			Object[] args, EngineAccessRefusedException refusal) {
 		try {
 			Map<String, Object> details = new LinkedHashMap<>(refusal.getDetails());
 			details.put("method", method.getName());
@@ -131,11 +139,13 @@ final class EngineAccessRefusals {
 				details.put("requestLength", request.length());
 				details.put("request", request);
 			}
-			UserAuditTrailUtils.recordEvent(new UserAuditTrailUtils.AuditEvent()
-					.eventType(AuditEventType.AUTHORIZATION_DENIED).action(method.getName()).status(AuditStatus.DENIED)
-					.actorUser(user).target(project ? AuditTargetType.PROJECT : AuditTargetType.ENGINE, targetId, null)
-					.context(project ? targetId : null, project ? null : targetId, ThreadStore.getInsightId(), null)
-					.error(AuditErrorCode.PERMISSION_DENIED, refusal.getMessage()).details(details));
+			UserAuditTrailUtils
+					.recordEvent(new UserAuditTrailUtils.AuditEvent().eventType(AuditEventType.AUTHORIZATION_DENIED)
+							.action(method.getName()).status(AuditStatus.DENIED).actorUser(user)
+							.target(targetIsProject ? AuditTargetType.PROJECT : AuditTargetType.ENGINE, targetId, null)
+							.context(targetIsProject ? targetId : null, targetIsProject ? null : targetId,
+									ThreadStore.getInsightId(), null)
+							.error(AuditErrorCode.PERMISSION_DENIED, refusal.getMessage()).details(details));
 		} catch (RuntimeException e) {
 			classLogger.warn("Could not record the refused call to {} on {} on the audit trail", method.getName(),
 					targetId, e);

@@ -86,6 +86,12 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				new String[] { "GITHUB_APP", "GITHUB_PROJECT_LINK", "GITHUB_APP.APP_ID.GITHUB_PROJECT_LINK.APP_ID" });
 	}
 
+	/**
+	 * Builds the schema of the security database: its tables, columns and indexes.
+	 *
+	 * @param queryUtil the security database's query util, which gives its data
+	 *                  type names
+	 */
 	public SecurityOwlCreator(AbstractSqlQueryUtil queryUtil) {
 		super(queryUtil);
 	}
@@ -702,14 +708,15 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		addIndex(OwlIndex.of("GROUPENGINEPERMISSION_ENGINEID_INDEX", "GROUPENGINEPERMISSION", "ENGINEID"));
 		addIndex(OwlIndex.of("GROUPENGINEPERMISSION_ID_TYPE_INDEX", "GROUPENGINEPERMISSION", "ID", "TYPE"));
 
-		// a permission an engine gives an app or another engine, one row per ENGINEID,
-		// GRANTEEENGINEID and GRANTEEENGINETYPE, which ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE
-		// keeps. ENGINEID and ENGINETYPE are the engine giving it and its catalog type;
-		// GRANTEEENGINEID and GRANTEEENGINETYPE are the grantee, PROJECT for an app or else the
-		// other engine's catalog type. The level is READ_ONLY or EDIT, with who gave it, when and
+		// a permission an engine or project gives an app, an agent or an engine, one row per
+		// ENGINEID, GRANTEEENGINEID and GRANTEEENGINETYPE, which
+		// ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE keeps. ENGINEID and ENGINETYPE are the engine or
+		// project giving it and its catalog type, PROJECT for a project; GRANTEEENGINEID and
+		// GRANTEEENGINETYPE are the grantee, PROJECT for an app or an agent or else the engine's
+		// catalog type. The level is READ_ONLY or EDIT, with who gave it, when and
 		// when it ends. The app's custom reactors, or the other engine's own code, use it in place
 		// of the signed in user's permission, read through
-		// SecurityEngineAccessUtils.getGranteePermission. On a model it can carry a usage limit in
+		// SecurityCachedAccessUtils.getDelegatedPermission. On a model it can carry a usage limit in
 		// MODELUSAGELIMIT (LIMITTYPE ENGINE). Only the engine's owners, and admin mode, change it
 		addTable("ENGINE2ENGINEPERMISSION", Arrays.asList(
 				Pair.with("ENGINEID", VARCHAR_255),

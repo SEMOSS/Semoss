@@ -32,26 +32,28 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * How model usage limits apply to one person on one model, in the order of "The
- * whole picture" in the model usage limits design: the ceilings, which every
- * call must fit in, then the sources a call can be billed to, from the top.
+ * How model usage limits apply to one person on one model, in the order
+ * docs/model_usage_limits/which_limit_applies.md describes: the ceilings, which
+ * every call must fit in, then the sources a call can be billed to, from the
+ * top.
  *
  * <p>
  * The resolver fills in which limits are defined and which source is billed
  * when nothing is used up: {@link State#DEFINED}, {@link State#NOT_DEFINED},
- * {@link State#SKIPPED} with its {@link Reason}, {@link State#NOT_REACHED} for
- * a defined source after the billed one, and {@link State#CHECKED} for a
- * ceiling. Enforcement and the path view then set the call time states from
- * what is used: {@link State#BILLED}, {@link State#NEXT} for a team a call
- * moves on to when the billed team has nothing left, and {@link State#REACHED}
- * where a call is refused.
+ * {@link State#SKIPPED} with its {@link Reason},
+ * {@link State#EARLIER_LIMIT_APPLIES} for a defined source after the billed
+ * one, and {@link State#CHECKED} for a ceiling. Enforcement and the path view
+ * then set the call time states from what is used: {@link State#BILLED},
+ * {@link State#NEXT} for a team a call moves on to when the billed team has
+ * nothing left, and {@link State#USED_UP} for a step with nothing left, which
+ * refuses the call or, for a team, passes it on to the next team.
  * </p>
  */
 public class ModelUsageLimitPath {
 
 	/** Whether a step is a ceiling or a source the model call can be billed to */
 	public enum Layer {
-		CEILING, BILLED
+		CEILING, SOURCE
 	}
 
 	/**
@@ -62,8 +64,9 @@ public class ModelUsageLimitPath {
 		MODEL_TOTAL, DIRECT, TEAM,
 		/**
 		 * The limit on the permission the model gives an app, the App Limit. The step
-		 * is on a path only for a call the app's custom reactors make, and applies to a
-		 * person with no grant of their own and no team's grant on the model.
+		 * is on a path only for a call the app's custom reactors or an agent's run
+		 * make, and applies to a person with no grant of their own and no team's grant
+		 * on the model.
 		 */
 		APP,
 		/**
@@ -81,7 +84,7 @@ public class ModelUsageLimitPath {
 		 * @return {@link #APP} for an app, {@link #ENGINE} for an engine
 		 */
 		public static StepLimitType ofGrantee(ModelUsageLimitKey key) {
-			return key.isAppGrantee() ? APP : ENGINE;
+			return key.isProjectGrantee() ? APP : ENGINE;
 		}
 
 		/**
@@ -103,8 +106,10 @@ public class ModelUsageLimitPath {
 		NOT_DEFINED,
 		/** A source that cannot apply, with the reason */
 		SKIPPED,
-		/** A source with a limit defined, after the one that applies */
-		NOT_REACHED,
+		/**
+		 * A source with a limit defined that is not used, since an earlier one applies
+		 */
+		EARLIER_LIMIT_APPLIES,
 		/** A ceiling with usage left */
 		CHECKED,
 		/** The source a call is billed to */
@@ -114,7 +119,7 @@ public class ModelUsageLimitPath {
 		/**
 		 * A step with nothing left, which refuses the call or, for a team, passes it on
 		 */
-		REACHED
+		USED_UP
 	}
 
 	/** Why a step is skipped */
@@ -198,6 +203,12 @@ public class ModelUsageLimitPath {
 			return this;
 		}
 
+		/**
+		 * Which part of the path the step is in: a ceiling every call must fit in, or a
+		 * source a call can be billed to.
+		 *
+		 * @return the layer
+		 */
 		public Layer getLayer() {
 			return layer;
 		}
@@ -211,34 +222,76 @@ public class ModelUsageLimitPath {
 			return limitType;
 		}
 
+		/**
+		 * Where the step's limit is defined.
+		 *
+		 * @return the limit's key
+		 */
 		public ModelUsageLimitKey getKey() {
 			return key;
 		}
 
+		/**
+		 * The limit the step checks.
+		 *
+		 * @return the limit, or null when none is defined there
+		 */
 		public ModelUsageLimit getLimit() {
 			return limit;
 		}
 
+		/**
+		 * Where the team's total across all models is defined, on a team step.
+		 *
+		 * @return the total's key, or null on any other step
+		 */
 		public ModelUsageLimitKey getTeamTotalKey() {
 			return teamTotalKey;
 		}
 
+		/**
+		 * The team's total across all models, on a team step.
+		 *
+		 * @return the total, or null when none is defined or the step is not a team's
+		 */
 		public ModelUsageLimit getTeamTotal() {
 			return teamTotal;
 		}
 
+		/**
+		 * When the person got access to the model through the step's team, which orders
+		 * the teams for billing.
+		 *
+		 * @return an ISO date and time in UTC, or null when it is not known or the step
+		 *         is not a team's
+		 */
 		public String getAccessSince() {
 			return accessSince;
 		}
 
+		/**
+		 * Where the step stands for the person now.
+		 *
+		 * @return the state
+		 */
 		public State getState() {
 			return state;
 		}
 
+		/**
+		 * Sets where the step stands, as the path is resolved.
+		 *
+		 * @param state the state
+		 */
 		public void setState(State state) {
 			this.state = state;
 		}
 
+		/**
+		 * Why the step cannot apply, when it is skipped.
+		 *
+		 * @return the reason, or null for a step that is not skipped
+		 */
 		public Reason getReason() {
 			return reason;
 		}
@@ -285,10 +338,20 @@ public class ModelUsageLimitPath {
 		this.userType = userType;
 	}
 
+	/**
+	 * Adds a ceiling, which every call must fit in whichever source is billed.
+	 *
+	 * @param step the ceiling
+	 */
 	public void addCeiling(Step step) {
 		ceilings.add(step);
 	}
 
+	/**
+	 * Adds a source a call can be billed to, after the ones added before.
+	 *
+	 * @param step the source
+	 */
 	public void addStep(Step step) {
 		steps.add(step);
 	}
@@ -309,14 +372,29 @@ public class ModelUsageLimitPath {
 		}
 	}
 
+	/**
+	 * The model the path is on.
+	 *
+	 * @return the model's id
+	 */
 	public String getEngineId() {
 		return engineId;
 	}
 
+	/**
+	 * The person the path is for.
+	 *
+	 * @return the id of their primary login
+	 */
 	public String getUserId() {
 		return userId;
 	}
 
+	/**
+	 * The login type that goes with {@link #getUserId()}.
+	 *
+	 * @return the type of their primary login
+	 */
 	public String getUserType() {
 		return userType;
 	}
