@@ -1017,6 +1017,19 @@ public class ClientProcessWrapper {
 	}
 
 	/**
+	 * @return the folder that is an engine's root in fakechroot, or null for any
+	 *         other process. A user's process there has its insight folder linked
+	 *         in; an engine's does not
+	 */
+	public java.nio.file.Path fakechrootEngineRoot() {
+		SymlinkHelper helper = this.chrootSymlinkHelper;
+		return this.engineOwned && helper != null
+				&& helper.getSandboxMode() == prerna.util.sandbox.SandboxSettings.Mode.FAKECHROOT
+						? Paths.get(helper.getUserChrootFolder())
+						: null;
+	}
+
+	/**
 	 * @return the socket client connected to the server process, or null if not yet
 	 *         created
 	 */

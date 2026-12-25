@@ -108,6 +108,13 @@ public class NativePyEngineWorker implements Runnable {
 			ps.payload = new Object[] { fileLocation.replace("\\", "/") };
 			return;
 		}
+		Path engineRoot = this.sandbox == null ? null : this.sandbox.fakechrootEngineRoot();
+		if (engineRoot != null) {
+			// nor can an engine in fakechroot, whose /tmp is a folder in its jail
+			Utility.writeResultToJson(engineRoot.resolve("tmp").resolve(name).toString(), wrapper, null, ESCAPE_QUOTES);
+			ps.payload = new Object[] { "/tmp/" + name };
+			return;
+		}
 		if (this.sandbox == null || !this.sandbox.isOpenShell()) {
 			String fileLocation = insight.getInsightFolder() + "/" + name;
 			Utility.writeResultToJson(fileLocation, wrapper, null, ESCAPE_QUOTES);
