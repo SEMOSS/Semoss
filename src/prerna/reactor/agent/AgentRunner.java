@@ -56,6 +56,7 @@ import prerna.engine.impl.pipeline.AgentRunOperation;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
+import prerna.reactor.agent.a2a.ExternalAgents;
 import prerna.reactor.agent.config.AgentConfig;
 import prerna.reactor.agent.config.AgentConfigLoader;
 import prerna.reactor.agent.run.AgentRoomNamer;
@@ -287,10 +288,12 @@ public final class AgentRunner {
 		String userText = userText(agentParamMap, input);
 		// Existing rooms carry the workspace and sub-agent chain needed to authorize
 		// the agent. Create new rooms only after workspace and model access pass.
-		// A run that names its model leaves a missing room null here; any other
-		// run loads the room, which must exist
+		// A run that names its model, or an external agent, which needs none, leaves
+		// a missing room null here; any other run loads the room, which must exist
+		boolean mayCreateRoom = hasRuntimeModel
+				|| ExternalAgents.isExternalHarness(ExternalAgents.harnessFor(explicitWorkspaceId, null));
 		Room room = preloadedRoom != null ? preloadedRoom
-				: (hasRuntimeModel && !ModelInferenceLogsUtils.doCheckRoomExists(roomId) ? null
+				: (mayCreateRoom && !ModelInferenceLogsUtils.doCheckRoomExists(roomId) ? null
 						: RoomUtils.getOrLoadRoom(roomId, insight));
 		if (room != null) {
 			// The room works under this run's insight
@@ -325,24 +328,34 @@ public final class AgentRunner {
 		}
 		try {
 
-			// The model: the caller's, then the room's column or options, then the
-			// agent's configured default
-			String modelId = resolveModelId(room, runtimeModelId, effectiveWorkspaceId);
-			// No model anywhere stops the run
-			if (modelId == null || modelId.trim().isEmpty()) {
-				throw new IllegalArgumentException("No model engine found for room '" + roomId + "'. "
-						+ "Set MODEL_ID on the room, pass engine= to the reactor, or set model_id on the "
-						+ "workspace/agent config (CONFIG_JSON).");
-			}
-			classLogger.debug("AgentRunner: room={} resolved modelId={}", roomId, modelId);
-			// The person or the agent may use the model, and it generates text
-			validateSelectedModel(insight, modelId);
+			// The harness: the one for agents that run elsewhere when the agent is one,
+			// else the one the caller names, or SemossAgentHarness when none is named;
+			// an unknown name is refused
+			IAgentHarness harness = AgentHarnessRegistry
+					.getOrDefault(ExternalAgents.harnessFor(effectiveWorkspaceId, harnessType));
+			String modelId = null;
+			// The model engine every model call of the run uses; null when the harness
+			// calls none
+			IModelEngine modelEngine = null;
+			if (harness.usesModel()) {
+				// The model: the caller's, then the room's column or options, then the
+				// agent's configured default
+				modelId = resolveModelId(room, runtimeModelId, effectiveWorkspaceId);
+				// No model anywhere stops the run
+				if (modelId == null || modelId.trim().isEmpty()) {
+					throw new IllegalArgumentException("No model engine found for room '" + roomId + "'. "
+							+ "Set MODEL_ID on the room, pass engine= to the reactor, or set model_id on the "
+							+ "workspace/agent config (CONFIG_JSON).");
+				}
+				classLogger.debug("AgentRunner: room={} resolved modelId={}", roomId, modelId);
+				// The person or the agent may use the model, and it generates text
+				validateSelectedModel(insight, modelId);
 
-			// The model engine every model call of the run uses
-			IModelEngine modelEngine = Utility.getModel(modelId);
-			if (modelEngine == null) {
-				throw new IllegalArgumentException(
-						"Could not load model engine '" + modelId + "' for room '" + roomId + "'");
+				modelEngine = Utility.getModel(modelId);
+				if (modelEngine == null) {
+					throw new IllegalArgumentException(
+							"Could not load model engine '" + modelId + "' for room '" + roomId + "'");
+				}
 			}
 			// A missing room is created only here, once the agent and the model have
 			// passed; the user's words give it its first name
@@ -350,8 +363,11 @@ public final class AgentRunner {
 				room = RoomUtils.createRoomIfNotExists(roomId, insight, modelEngine, userText);
 				room.setInsight(insight);
 			}
-			// The room object carries the model this run resolved
-			room.setModelId(modelId);
+			// The room object carries the model this run resolved. A run without one
+			// leaves the room's model for its other agents
+			if (modelId != null) {
+				room.setModelId(modelId);
+			}
 
 			// The insight's room id and folder become the room's
 			insight.setRoomForInsight(room);
@@ -392,15 +408,13 @@ public final class AgentRunner {
 
 			// The run's context, which the harness reads: room, model, insight,
 			// question, media, folder, sandbox and agent config
-			AgentRunContext ctx = AgentRunContext.builder().room(room).modelEngine(modelEngine).insight(insight)
+			AgentRunContext ctx = AgentRunContext.builder().room(room).modelEngine(modelEngine)
+					.usesModel(harness.usesModel()).insight(insight)
 					.userIdAndType(room.getUserIdAndType()).input(input).userText(userText).runId(runId)
 					.sandboxPolicy(sandboxPolicy).mediaInputPaths(mediaInputPaths).mediaUrls(mediaUrls)
 					.spawnDepth(resolveSpawnDepth()).resumeMode(resumeMode).agentTarget(target).agentConfig(agentConfig)
 					.build();
 
-			// The harness the caller names, or SemossAgentHarness when none is named;
-			// an unknown name is refused
-			IAgentHarness harness = AgentHarnessRegistry.getOrDefault(harnessType);
 			classLogger.info("AgentRunner: using harness '{}' for room={}", harness.getName(), roomId);
 			// Media input goes only to a harness that takes it
 			if (hasMediaInput(ctx) && !harness.supportsMediaInput()) {
@@ -408,7 +422,8 @@ public final class AgentRunner {
 						"RunAgent media input is not supported for harnessType='" + harness.getName() + "'");
 			}
 			// A root run that is not a resume asks for a room name on a thread of its
-			// own; the namer keeps a name the person set
+			// own; the namer keeps a name the person set. Without a model the name is the
+			// start of the message
 			if (!resumeMode && ctx.getSpawnDepth() == 0) {
 				AgentRoomNamer.nameRoomAsync(roomId, userText, modelId, room.getUserIdAndType(), insight,
 						agentRun == null ? null : agentRun.getAgentId());
@@ -681,7 +696,7 @@ public final class AgentRunner {
 	 * which may be (a) absent, (b) a primitive id string, or (c) a
 	 * {@code {workspace_id, name}} map.
 	 */
-	private static String extractWorkspaceIdFromOptionField(Object workspaceField) {
+	public static String extractWorkspaceIdFromOptionField(Object workspaceField) {
 		if (workspaceField == null) {
 			return null;
 		}

@@ -72,6 +72,7 @@ class PlaygroundRoomsQueryUnitTests {
 							+ "PINNED BOOLEAN, WORKSPACE_ID VARCHAR(255), PARENT_ROOM_ID VARCHAR(50), MESSAGES CLOB)");
 			// the real column is a BLOB, which message search reads as text
 			statement.execute("CREATE TABLE MESSAGE (MESSAGE_ID VARCHAR(50), ROOM_ID VARCHAR(50), MESSAGE_DATA BLOB)");
+			statement.execute("CREATE TABLE AGENT_RUN (RUN_ID VARCHAR(50), ROOM_ID VARCHAR(50), HARNESS_TYPE VARCHAR(50))");
 			statement.execute("CREATE TABLE WORKSPACE (WORKSPACE_ID VARCHAR(255), NAME VARCHAR(255))");
 			statement.execute("INSERT INTO WORKSPACE VALUES ('ws-b', 'Beta agent'), ('ws-a', 'alpha agent')");
 		}
@@ -143,6 +144,18 @@ class PlaygroundRoomsQueryUnitTests {
 		assertEquals(ids(all).subList(0, 2), ids(first));
 		assertEquals(ids(all).subList(2, 4), ids(second));
 		assertEquals(ids(all).subList(4, 5), ids(third));
+	}
+
+	@Test
+	void listsRoomsOfExternalAgentsWhichLogNoModelCalls() throws Exception {
+		insertRoom("r7", "Outside", USER, PROJECT, true, 8, null, false, "ws-a", null, false);
+		insertRoom("x-failed", "Failed run", USER, PROJECT, true, 8, null, false, "ws-a", null, false);
+		try (Statement statement = connection.createStatement()) {
+			statement.execute(
+					"INSERT INTO AGENT_RUN VALUES ('run-1', 'r7', 'a2a'), ('run-2', 'r7', 'a2a'), ('run-3', 'x-failed', 'semoss')");
+		}
+		assertEquals(List.of("r2", "r4", "r3", "r1", "r5", "r7"),
+				ids(list(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.NONE)));
 	}
 
 	@Test

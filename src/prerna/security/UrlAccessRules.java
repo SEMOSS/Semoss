@@ -30,7 +30,9 @@ package prerna.security;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -68,6 +70,21 @@ public final class UrlAccessRules {
 
 	private static volatile HostList parsedBlackList = new HostList(null, List.of(), List.of());
 	private static volatile HostList parsedWhiteList = new HostList(null, List.of(), List.of());
+	private static volatile HostList parsedPrivateAgentHosts = new HostList(null, List.of(), List.of());
+
+	/**
+	 * Address ranges that are not public, beside the ones {@link InetAddress} names
+	 * itself: this network, shared carrier addresses, protocol assignments,
+	 * benchmarking and reserved ranges, unique local IPv6 addresses, and the IPv6
+	 * tunnel ranges that carry an IPv4 address inside them.
+	 */
+	private static final List<Range> NON_PUBLIC_RANGES = List
+			.of("0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4", "::/96",
+					"64:ff9b:1::/48", "2001::/32", "2002::/16", "fc00::/7")
+			.stream().map(Range::parse).toList();
+
+	/** The addresses a NAT64 gateway gives IPv4 hosts. */
+	private static final Range NAT64_RANGE = Range.parse("64:ff9b::/96");
 
 	private UrlAccessRules() {
 	}
@@ -145,6 +162,82 @@ public final class UrlAccessRules {
 						"Project reactors are not allowed to make requests to the host: " + host);
 			}
 		}
+	}
+
+	/**
+	 * Checks the addresses the host of an external agent resolved to: each must be
+	 * public, unless an admin listed the host or the address in
+	 * {@link Constants#EXTERNAL_AGENT_PRIVATE_HOSTS}. People who are not admins
+	 * enter these addresses, so they must not reach the server's own network.
+	 *
+	 * @param host      the host that was resolved
+	 * @param addresses what it resolved to
+	 * @throws IllegalArgumentException when an address is not public and not listed
+	 */
+	public static void checkExternalAgentAddresses(String host, InetAddress[] addresses) {
+		if (addresses == null || isPrivateAgentHost(host)) {
+			return;
+		}
+		HostList listed = privateAgentHosts();
+		for (InetAddress address : addresses) {
+			if (!isPublic(address) && !listed.covers(address)) {
+				throw new IllegalArgumentException("The address of " + host
+						+ " is inside a private network. An admin can allow it with the "
+						+ Constants.EXTERNAL_AGENT_PRIVATE_HOSTS + " setting.");
+			}
+		}
+	}
+
+	/**
+	 * Whether an admin listed a host in
+	 * {@link Constants#EXTERNAL_AGENT_PRIVATE_HOSTS}, by its name or, for a host
+	 * that is an address, by its range.
+	 *
+	 * @param host the host
+	 * @return true when external agents may be on the host inside the network
+	 */
+	public static boolean isPrivateAgentHost(String host) {
+		if (host == null || host.isBlank()) {
+			return false;
+		}
+		String name = normalize(host);
+		HostList listed = privateAgentHosts();
+		return listed.covers(name)
+				|| (InetAddresses.isInetAddress(name) && listed.covers(InetAddresses.forString(name)));
+	}
+
+	/**
+	 * Whether an address is reachable on the public internet. A NAT64 address, the
+	 * form an IPv4 host has on an IPv6 only network, is judged by the IPv4 address
+	 * at its end.
+	 */
+	private static boolean isPublic(InetAddress address) {
+		if (NAT64_RANGE.contains(address)) {
+			byte[] bytes = address.getAddress();
+			try {
+				return isPublic(InetAddress.getByAddress(Arrays.copyOfRange(bytes, 12, 16)));
+			} catch (UnknownHostException e) {
+				return false;
+			}
+		}
+		return !address.isAnyLocalAddress() && !address.isLoopbackAddress() && !address.isLinkLocalAddress()
+				&& !address.isSiteLocalAddress() && !address.isMulticastAddress()
+				&& NON_PUBLIC_RANGES.stream().noneMatch(range -> range.contains(address));
+	}
+
+	/**
+	 * The hosts inside the network that external agents may be on, parsed again
+	 * only when the setting changes.
+	 */
+	private static HostList privateAgentHosts() {
+		String setting = Utility.getDIHelperProperty(Constants.EXTERNAL_AGENT_PRIVATE_HOSTS);
+		HostList current = parsedPrivateAgentHosts;
+		if (current.isFor(setting)) {
+			return current;
+		}
+		HostList parsed = HostList.parse(Constants.EXTERNAL_AGENT_PRIVATE_HOSTS, setting);
+		parsedPrivateAgentHosts = parsed;
+		return parsed;
 	}
 
 	/**

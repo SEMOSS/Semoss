@@ -34,6 +34,7 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.reactor.agent.a2a.A2AAgentHarness;
 import prerna.reactor.agent.runtime.SemossAgentHarness;
 import prerna.collaboration.InboxBriefHarness;
 
@@ -48,6 +49,8 @@ import prerna.collaboration.InboxBriefHarness;
  * <li>{@code "claude_code"} -> {@link ClaudeCodeAgentHarness}
  * <li>{@code "github_copilot_py"} -> {@link GitHubCopilotPyAgentHarness}
  * <li>{@code "inbox_brief"} -> {@link InboxBriefHarness}
+ * <li>{@code "a2a"} -> {@link A2AAgentHarness} - an agent that runs elsewhere;
+ * {@link prerna.reactor.agent.a2a.ExternalAgents} picks it from the agent
  * </ul>
  *
  * <p>
@@ -68,12 +71,14 @@ public final class AgentHarnessRegistry {
 
 	static {
 		// The built-in harnesses under their names: the default platform harness,
-		// the CLI harness, the Python sidecar harness and the inbox brief harness
+		// the CLI harness, the Python sidecar harness, the inbox brief harness and
+		// the one for agents that run elsewhere
 		Map<String, IAgentHarness> m = new HashMap<>();
 		IAgentHarness semoss = new SemossAgentHarness();
 		IAgentHarness claudeCode = new ClaudeCodeAgentHarness();
 		IAgentHarness githubCopilotPy = new GitHubCopilotPyAgentHarness();
 		m.put(InboxBriefHarness.NAME, new InboxBriefHarness());
+		m.put(A2AAgentHarness.NAME, new A2AAgentHarness());
 		m.put(semoss.getName(), semoss);
 		m.put(claudeCode.getName(), claudeCode);
 		m.put(githubCopilotPy.getName(), githubCopilotPy);

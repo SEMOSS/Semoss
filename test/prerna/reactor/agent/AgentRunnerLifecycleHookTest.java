@@ -111,6 +111,7 @@ class AgentRunnerLifecycleHookTest {
 
 		when(agentConfig.getSkills()).thenReturn(Collections.emptyList());
 		when(harness.getName()).thenReturn("test_harness");
+		when(harness.usesModel()).thenReturn(true);
 
 		User user = mock(User.class);
 		when(insight.getUser()).thenReturn(user);

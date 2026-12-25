@@ -934,6 +934,12 @@ public class Constants {
 
 	public static final String WHITE_LIST_DOMAINS = "WHITE_LIST_DOMAINS";
 	public static final String BLACK_LIST_DOMAINS = "BLACK_LIST_DOMAINS";
+	/**
+	 * RDF_Map: the host names, addresses and CIDR ranges inside the server's own
+	 * network that external agents may be on. With none, an external agent must
+	 * have a public https address.
+	 */
+	public static final String EXTERNAL_AGENT_PRIVATE_HOSTS = "EXTERNAL_AGENT_PRIVATE_HOSTS";
 
 	public static final String SMSS_USER_NAME = "name";
 	public static final String SMSS_USER_EMAIL = "email";

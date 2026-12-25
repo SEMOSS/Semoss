@@ -141,6 +141,15 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 */
 	public static final String DIGITAL_TWIN_METAKEY = "digital_twin";
 	/** Why sharing a Digital Twin beyond named people is refused. */
+	/**
+	 * The metadata key that marks a WORKSPACE project as an external agent, one
+	 * that runs outside the platform and is called over A2A. Like
+	 * {@link #DIGITAL_TWIN_METAKEY} it is the platform's own mark:
+	 * {@link #setExternalAgent} writes it and {@link #updateProjectMetadata} never
+	 * does.
+	 */
+	public static final String EXTERNAL_AGENT_METAKEY = "external_agent";
+
 	public static final String DIGITAL_TWIN_PEOPLE_ONLY = "A persona can only be shared with named people";
 
 	/**
@@ -2365,6 +2374,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		// uploaded project's metadata file included, may set or clear it
 		Map<String, Object> writable = new HashMap<>(metadata);
 		writable.remove(DIGITAL_TWIN_METAKEY);
+		writable.remove(EXTERNAL_AGENT_METAKEY);
 		try {
 			QueryExecutionUtility.write(securityDb, connection -> {
 				// first do a delete
@@ -2491,15 +2501,66 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 *                               depends on it never passes by mistake
 	 */
 	public static boolean isDigitalTwin(String projectId) {
+		return hasMark(projectId, DIGITAL_TWIN_METAKEY);
+	}
+
+	/**
+	 * Whether a project is an external agent, by the presence of its mark.
+	 *
+	 * @param projectId the project
+	 * @return true when the agent runs outside the platform
+	 * @throws IllegalStateException when the mark cannot be read
+	 */
+	public static boolean isExternalAgent(String projectId) {
+		return hasMark(projectId, EXTERNAL_AGENT_METAKEY);
+	}
+
+	/** Whether a project carries one of the platform's own marks. */
+	private static boolean hasMark(String projectId, String metaKey) {
 		try {
 			return !QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
 					"SELECT PROJECTID FROM PROJECTMETA WHERE METAKEY = ? AND PROJECTID = ?", ps -> {
-						ps.setString(1, DIGITAL_TWIN_METAKEY);
+						ps.setString(1, metaKey);
 						ps.setString(2, projectId);
 					}, rs -> rs.getString(1)).isEmpty();
 		} catch (Exception e) {
-			classLogger.error("Failed to read whether a project is a Digital Twin", e);
+			classLogger.error("Failed to read the {} mark of a project", metaKey, e);
 			throw new IllegalStateException("Unable to read project metadata", e);
+		}
+	}
+
+	/**
+	 * Marks a project as an external agent, or takes the mark off.
+	 *
+	 * @param user      the signed in user
+	 * @param projectId the project
+	 * @param external  whether the project is an external agent
+	 * @throws IllegalArgumentException when the user cannot edit the project
+	 */
+	public static void setExternalAgent(User user, String projectId, boolean external) {
+		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.EDIT);
+		try {
+			QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), security -> {
+				int changed = QueryExecutionUtility.executeUpdate(security,
+						"DELETE FROM PROJECTMETA WHERE METAKEY = ? AND PROJECTID = ?", ps -> {
+							ps.setString(1, EXTERNAL_AGENT_METAKEY);
+							ps.setString(2, projectId);
+						});
+				if (!external) {
+					return changed;
+				}
+				return QueryExecutionUtility.executeUpdate(security,
+						"INSERT INTO PROJECTMETA (PROJECTID, METAKEY, METAVALUE, METAORDER) VALUES (?, ?, ?, ?)",
+						ps -> {
+							ps.setString(1, projectId);
+							ps.setString(2, EXTERNAL_AGENT_METAKEY);
+							ps.setString(3, "true");
+							ps.setInt(4, 0);
+						});
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to mark a project as an external agent", e);
+			throw new IllegalStateException("Unable to mark the project as an external agent", e);
 		}
 	}
 

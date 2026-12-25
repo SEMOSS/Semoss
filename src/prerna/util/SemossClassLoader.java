@@ -101,7 +101,8 @@ public class SemossClassLoader extends ClassLoader {
 			"prerna.util.SystemDatabaseSchemaUtils", "prerna.util.EngineCloneUtility", "prerna.util.InsightsRDBMSUtils",
 			"prerna.util.EngineSyncUtility", "prerna.util.ProjectSyncUtility", "prerna.util.AbstractFileWatcher",
 			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher",
-			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile");
+			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.ProjectExternalAgent",
+			"prerna.project.impl.PrivateKeyJwtProfile");
 
 	/**
 	 * Platform packages project reactor code can never use, as name prefixes: the
