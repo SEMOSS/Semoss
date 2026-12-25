@@ -37,6 +37,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.FileOutputStream;
 import java.nio.file.Path;
+import java.util.Properties;
 import java.util.zip.ZipOutputStream;
 
 import org.junit.jupiter.api.Test;
@@ -112,6 +113,7 @@ class ExportAuditTest {
 			utility.when(() -> Utility.getDIHelperProperty(Constants.BASE_FOLDER))
 					.thenReturn(this.directory.toString());
 			utility.when(() -> Utility.getProject("project-1")).thenReturn(project);
+			utility.when(() -> Utility.loadProperties(anyString())).thenReturn(new Properties());
 			utility.when(() -> Utility.normalizePath(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
 			assets.when(() -> AssetUtility.getProjectAssetsFolder("Planner", "project-1"))
 					.thenReturn(this.directory.toString());
