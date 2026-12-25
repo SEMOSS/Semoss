@@ -203,7 +203,18 @@ class Ledger:
         if existing is not None and (
             existing["pixel_url"] != pixel_url or existing["timezone"] != timezone
         ):
-            raise ImportConflict("SEMOSS source URL/timezone changed; use a new source ID")
+            what = (
+                "URL and timezone"
+                if existing["pixel_url"] != pixel_url and existing["timezone"] != timezone
+                else "URL"
+                if existing["pixel_url"] != pixel_url
+                else "timezone"
+            )
+            raise ImportConflict(
+                f"This ledger file was made for a different SEMOSS {what}. Point SEMOSS_COST_DB "
+                "at a new file, or set SEMOSS_COST_PLATFORM_URL and "
+                "SEMOSS_COST_PLATFORM_TIMEZONE back to what they were."
+            )
 
     def check_semoss_binding(self, source_id: str, pixel_url: str, timezone: str) -> None:
         with self._db() as db:

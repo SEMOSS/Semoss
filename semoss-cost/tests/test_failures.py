@@ -230,3 +230,35 @@ def test_rejected_everywhere_or_unreachable_falls_back_without_probing_or_class_
     assert "AWS could not be reached" in info.notes[0]
     assert down.regions == ["us-east-1"]  # not a rejection, so no second partition is tried
     assert detect_partition(["us-east-1"], TwoPartitions("aws")).notes == []
+
+
+class RejectedExceptSts(TwoPartitions):
+    """Credentials valid in one partition only; every other service call is refused."""
+
+    def client(self, service: str, region_name: str | None = None) -> Any:
+        if service != "sts":
+            raise Rejected()
+        return super().client(service, region_name)
+
+
+def test_a_refused_sync_says_when_the_credentials_belong_to_the_other_partition(
+    tmp_path: Path,
+) -> None:
+    settings = enabled(tmp_path).model_copy(update={"regions": ["us-gov-west-1"]})
+    session = RejectedExceptSts("aws")
+    app = app_with(tmp_path, aws=settings, session=session)  # type: ignore[arg-type]
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        body = client.post("/platform/aws/sync", json={"window": WINDOW}, headers=admin).json()
+        assert body["complete"] is False
+        lead, partition = body["notes"][:2]
+        assert lead.startswith("Nothing was read for ")
+        assert "credentials are in aws but the configured regions are in aws-us-gov" in partition
+        assert ACCOUNT not in " ".join(body["notes"])
+        # and the setup page says it in the fix, not only the generic "other partition" guess
+        rows = client.get("/platform/setup", headers=admin).json()["rows"]
+        refused = next(row for row in rows if row["id"] == "aws-ec2-and-ebs")
+        assert refused["state"] == "action"
+        assert "credentials are in aws but the configured regions are in aws-us-gov" in " ".join(
+            refused["fix"]
+        )

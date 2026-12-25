@@ -1,5 +1,5 @@
 from datetime import UTC, date, datetime, tzinfo
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -225,7 +225,9 @@ def summarize_budget(
         limit_usd=budget.amount_usd,
         known_usd=actual,
         remaining_usd=budget.amount_usd - actual if actual is not None else None,
-        used_percent=percentage,
+        used_percent=percentage.quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+        if percentage is not None
+        else None,
         unknown_events=observation.unknown,
         state=state,
         pace=(

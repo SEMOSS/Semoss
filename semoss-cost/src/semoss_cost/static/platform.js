@@ -647,7 +647,7 @@ async function loadAlerts() {
   renderAlerts(await api(`alerts?scope=${currentScope()}`), id => act(async () => {
     await api(`alerts/${encodeURIComponent(id)}/acknowledge`, "POST");
     await loadAlerts();
-  }));
+  }), Object.fromEntries((settings?.definition?.budgets ?? []).map(budget => [budget.id, budget.name])));
 }
 
 async function loadDelivery() {

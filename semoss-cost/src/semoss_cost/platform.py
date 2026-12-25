@@ -784,7 +784,8 @@ def create_platform_app(
     @app.get("/platform/setup")
     def setup(access: Annotated[Access, Depends(administrator)]) -> SetupReport:
         """Per value: working, or exactly what an administrator must change. Built only from what
-        the syncs already recorded, so opening it makes no call to SEMOSS or to a cloud."""
+        the syncs already recorded, so opening it makes no call to SEMOSS and reads nothing from a
+        cloud (AWS may ask STS which partition the credentials are in, until that is confirmed)."""
         kinds: tuple[Kind, Kind] = ("model", "database")
         overview: dict[str, list[dict[str, object]]] = {
             kind: ledger.resource_overview(SOURCE, kind) for kind in kinds
@@ -2800,9 +2801,17 @@ def create_platform_app(
     def bedrock_calls(
         body: CallCompareRequest, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, object]:
-        if not aws_config.enabled or not aws_config.bedrock_log_group:
+        if not aws_config.enabled:
             raise HTTPException(
-                status_code=404, detail="Bedrock invocation-log matching is not configured"
+                status_code=404,
+                detail=not_enabled("AWS estimates", "SEMOSS_COST_AWS_ENABLED", "are"),
+            )
+        if not aws_config.bedrock_log_group:
+            raise HTTPException(
+                status_code=404,
+                detail="Bedrock invocation-log matching is not configured. Set "
+                "SEMOSS_COST_AWS_BEDROCK_LOG_GROUP to the log group that holds the invocation "
+                "log and restart the add-on; Integrations, Setup and access says what it needs.",
             )
         try:
             rows = semoss_rows_by_utc_day(body.window)
@@ -2989,7 +2998,11 @@ def create_platform_app(
             source_id=SOURCE,
             window=SyncWindow(start=today.replace(day=1), end=today + timedelta(days=1)),
         )
-        rows, _ = model_rows(access, definition, scope)
+        try:
+            rows, _ = model_rows(access, definition, scope)
+        except MissingEntity:
+            # nothing has been synced yet: the report page still opens, with nothing to pick
+            rows = []
         return {
             "groups": {**GROUP_LABELS, "day": f"Day ({config.timezone})"},
             "metrics": METRIC_LABELS,

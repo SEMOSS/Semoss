@@ -28,6 +28,10 @@ export function defaultDays() {
   };
 }
 export const amount = value => value === null || value === undefined ? "Unavailable" : money(value, 6);
+// A headline figure: cents from a dollar up, four places below it so a small cost is not shown as $0.00.
+// Tables keep the exact six places.
+export const headline = value => value === null || value === undefined ? "Unavailable"
+  : money(value, Math.abs(Number(value)) >= 1 ? 2 : 4);
 // Show a SEMOSS name when one is known, keeping the raw ID as hover text.
 export function named(names, id, none = "Unassigned (not inferred)") {
   if (!id) return none;
@@ -195,8 +199,11 @@ export function renderDrivers(drivers) {
     row.className = "driver-row";
     const label = document.createElement("strong");
     label.textContent = `${DRIVER_LABELS[dimension]}: `;
+    // an application SEMOSS no longer lists has no name to show: say so instead of a bare id
+    const named = item => item.name ?? (item.id == null ? "Not attributed"
+      : dimension === "application" ? `an application SEMOSS no longer lists (${String(item.id).slice(0, 8)})` : item.id);
     row.append(label, items.map(item =>
-      `${item.name ?? item.id ?? "Not attributed"} ${amount(item.amount_usd)} (${item.share_percent}%)`).join("; "));
+      `${named(item)} ${amount(item.amount_usd)} (${item.share_percent}%)`).join("; "));
     box.append(row);
   }
   return box;
@@ -215,12 +222,19 @@ export function paceText(budget) {
   return "Pace is not available yet: it needs at least a day of fully priced usage.";
 }
 
-export function renderAlerts(alerts, acknowledge) {
+const ALERT_KINDS = {
+  threshold: "Threshold reached", over_budget: "Over budget", projected_overrun: "Projected overrun",
+  missing_price: "Unpriced usage", insufficient_data: "Not enough data",
+};
+
+// ``budgetNames`` maps a budget id to its name; without one the id is shown.
+export function renderAlerts(alerts, acknowledge, budgetNames = {}) {
   byId("alerts").replaceChildren(...alerts.map(alert => {
     const box = document.createElement("article");
     box.className = "alert-card";
     const heading = document.createElement("strong");
-    heading.textContent = `${alert.kind.replaceAll("_", " ")} / ${alert.budget_id} / v${alert.controls_version}`;
+    heading.textContent = `${ALERT_KINDS[alert.kind] ?? alert.kind.replaceAll("_", " ")}: ${budgetNames[alert.budget_id] ?? alert.budget_id}`;
+    heading.title = `Budget ${alert.budget_id}, controls version ${alert.controls_version}`;
     const text = document.createElement("p");
     text.textContent = `${alert.resolved ? "Resolved / historical. " : "Active. "}${alert.message} Known: ${amount(alert.observed_usd)}. Projected: ${amount(alert.projected_usd)}.`;
     const button = document.createElement("button");

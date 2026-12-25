@@ -1,5 +1,5 @@
 import { byId, route, through } from "./shared.js";
-import { amount, cards, option, paceText, readWindow, renderDrivers, setReportZone, table, when, zoneName } from "./platform-ui.js";
+import { amount, cards, headline, option, paceText, readWindow, renderDrivers, setReportZone, table, when, zoneName } from "./platform-ui.js";
 
 const shownName = (names, id) => names?.[id] ?? id;
 
@@ -587,10 +587,10 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
       detail: sync ? ["Last successful sync", when(sync.last_sync_at), sync.last_sync_at] : ["", "An administrator must import this source.", ""],
     }));
     const declared = [
-      ["AWS / Bedrock billing", "No live AWS billing connector or invoice reconciliation is enabled."],
-      ["Azure billing", "No live Azure Cost Management collector is implemented."],
-      ["GCP billing", "No live Cloud Billing export collector is implemented."],
-    ].map(([name, description]) => ({ name, description, tone: "not-implemented", state: "Not implemented", detail: null }));
+      ["AWS invoices and billing", "The add-on prices usage at list price and never reads invoices or Cost Explorer. See Integrations for the AWS usage estimate."],
+      ["Azure invoices and billing", "No Cost Management access is used. See Integrations for the Azure usage estimate."],
+      ["GCP invoices and billing", "No Cloud Billing export or billing access is used. See Integrations for the GCP usage estimate."],
+    ].map(([name, description]) => ({ name, description, tone: "not-implemented", state: "Not read, by design", detail: null }));
     const local = { name: "Local infrastructure", tone: "declared", state: "Declared estimates", detail: null,
       description: "Use managed resource rates and shared-cost pools; no automatic hardware metering." };
     byId("connection-cards").replaceChildren(...[...imported, ...declared, local].map(item => {
@@ -651,8 +651,8 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
       byId("home-coverage").textContent += ` ${result.hidden_by_access} of your logged operations are in applications you can no longer open; they are not shown or counted.`;
     }
     cards(byId("home-metrics"), [
-      ["Recorded model costs", amount(totals?.recorded_usd), totals && (() => openExplorer({ kind: "model" }))],
-      ["Usage estimates", amount(totals?.estimated_usd), totals && (() => openExplorer({}))],
+      ["Recorded model costs", headline(totals?.recorded_usd), totals && (() => openExplorer({ kind: "model" }))],
+      ["Usage estimates", headline(totals?.estimated_usd), totals && (() => openExplorer({}))],
       ["Logged operations", totals ? String(totals.events) : "Unavailable", totals && (() => openExplorer({}))],
       ["Unpriced operations", totals ? String(totals.unpriced_events) : "Unavailable",
         totals?.unpriced_events && (() => openExplorer({ issue: "unpriced" }))],
