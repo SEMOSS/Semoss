@@ -1992,6 +1992,7 @@ def create_platform_app(
             "unpriced_lines": len(collection.lines) - priced,
             "complete": collection.complete,
             "not_reached": collection.not_reached,
+            "steps": [item.model_dump(mode="json", exclude_none=True) for item in collection.steps],
             "notes": cap_notes(collection.notes),
         }
 

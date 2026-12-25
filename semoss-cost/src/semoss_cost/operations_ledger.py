@@ -307,6 +307,10 @@ class OperationsLedger(Ledger):
                             "lines": len(collection.lines),
                             "complete": collection.complete,
                             "not_reached": [item[:200] for item in collection.not_reached[:50]],
+                            "steps": [
+                                item.model_dump(mode="json", exclude_none=True)
+                                for item in collection.steps[:300]
+                            ],
                             "notes": cap_notes(collection.notes),
                         }
                     ),

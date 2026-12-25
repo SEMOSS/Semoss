@@ -23,7 +23,7 @@ from pydantic import Field, field_validator
 
 from semoss_cost.athena_usage import OutOfTime
 from semoss_cost.aws_prices import tiered_cost
-from semoss_cost.cloud import CloudCollection, CloudDayLine, days_in, money
+from semoss_cost.cloud import CloudCollection, CloudDayLine, StepOutcome, StepState, days_in, money
 from semoss_cost.failures import plain_failure
 from semoss_cost.gcp_api import (
     COMPUTE_HOST,
@@ -230,6 +230,21 @@ def why_unread(exc: BaseException) -> str:
     return "Google could not be reached" if reason == "the call failed" else reason
 
 
+def step_outcome(step: str, scope: str, exc: BaseException) -> StepOutcome:
+    """How one Google read ended, in words an administrator can act on."""
+    state: StepState
+    if refused_or_unreachable(exc):
+        state = "unreachable" if isinstance(exc, httpx.TransportError) else "refused"
+        reason = why_unread(exc)
+    elif isinstance(exc, GcpApiError) and (exc.status == 403 or exc.code == "PERMISSION_DENIED"):
+        state = "denied"
+        reason = "this service account is not allowed to read it"
+    else:
+        state = "failed"
+        reason = exc.code if isinstance(exc, GcpApiError) else plain_failure(exc)
+    return StepOutcome(step=step, scope=scope, state=state, reason=reason)
+
+
 class Series(Model):
     labels: dict[str, str]
     points: list[tuple[datetime, float]]
@@ -404,15 +419,19 @@ class GcpCollector:
                     result.not_reached.append(f"{label} in {project}")
                     timed_out.append(f"{label} in {project}")
                     result.kept_services.extend(services)
+                    result.steps.append(StepOutcome(step=label, scope=project, state="timed_out"))
                     continue
                 try:
                     result.lines.extend(step(project, window))
+                    result.steps.append(StepOutcome(step=label, scope=project, state="read"))
                 except OutOfTime:
                     result.complete = False
                     result.not_reached.append(f"{label} in {project}")
                     timed_out.append(f"{label} in {project}")
                     result.kept_services.extend(services)
+                    result.steps.append(StepOutcome(step=label, scope=project, state="timed_out"))
                 except Exception as exc:  # one service's failure must not hide the others
+                    result.steps.append(step_outcome(label, project, exc))
                     if refused_or_unreachable(exc):
                         # the identity was refused or Google was not reachable: nothing was
                         # read, so this is not a result and what was stored must not be wiped
