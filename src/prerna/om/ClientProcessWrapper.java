@@ -1551,6 +1551,8 @@ public class ClientProcessWrapper {
 			}
 			if (cacheFolder != null) {
 				commands.add("XDG_CACHE_HOME=" + cacheFolder);
+				// libraries such as docling refuse to load without a home folder
+				commands.add("HOME=" + cacheFolder);
 			}
 			Collections.addAll(commands, py, gaasServer, "--port", port, "--max_count", "1", "--py_folder", pyBase,
 					"--insight_folder", finalDir, "--prefix", prefix, "--timeout", timeout, "--logger_level",

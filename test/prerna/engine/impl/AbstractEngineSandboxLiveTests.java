@@ -27,6 +27,9 @@
  *******************************************************************************/
 package prerna.engine.impl;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,6 +37,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import org.apache.commons.io.FileUtils;
 import org.junit.jupiter.api.AfterEach;
@@ -136,10 +140,21 @@ public abstract class AbstractEngineSandboxLiveTests {
 	protected <T extends IEngine> T openEngine(T engine, String id, Properties smss) throws Exception {
 		smss.setProperty(Constants.ENGINE, id);
 		smss.setProperty(Constants.ENGINE_ALIAS, "Probe");
-		engine.setBasic(true);
 		closeAtTheEnd(engine);
 		engine.open(smss);
 		return engine;
+	}
+
+	/**
+	 * Fails when the process reaches another engine's file or the server's environment. Opens the file,
+	 * since asking for access is no test: nono refuses only the open. Also asks for a home folder, which
+	 * libraries that read documents need.
+	 */
+	protected void assertJailed(Function<String, Object> python) {
+		assertDoesNotThrow(() -> python.apply("str(__import__('pathlib').Path.home())"));
+		for (String expression : List.of("open('" + outside + "').read()", "__import__('os').environ['JAVA_HOME']")) {
+			assertThrows(RuntimeException.class, () -> python.apply(expression), expression);
+		}
 	}
 
 	/** Skips the test on a machine that cannot download models. */
