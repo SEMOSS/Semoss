@@ -173,8 +173,8 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 		String endDate = "2099-01-01T00:00:00Z";
 		String appId = "auditapp";
 		UnitTestSecurityAuthUtils.createProject(appId, "Audit app", actor);
-		SecurityProjectUtils.setProjectGranteePermission(actor, appId, PermissionSubject.PROJECT_TYPE, PROJECT, "EDIT",
-				null);
+		SecurityProjectUtils.setProjectDelegatedPermission(actor, appId, PermissionSubject.PROJECT_TYPE, PROJECT,
+				"EDIT", null);
 		List<JsonObject> events = new ArrayList<>();
 		try (var utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
 				var audit = mockStatic(UserAuditTrailUtils.class)) {
@@ -183,7 +183,7 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 					.thenAnswer(call -> events.add(AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject()));
 
 			SecurityProjectUtils.editProjectUserPermission(actor, MEMBER, "NATIVE", PROJECT, null, endDate);
-			SecurityProjectUtils.setProjectGranteePermission(actor, appId, PermissionSubject.PROJECT_TYPE, PROJECT,
+			SecurityProjectUtils.setProjectDelegatedPermission(actor, appId, PermissionSubject.PROJECT_TYPE, PROJECT,
 					null, endDate);
 		}
 

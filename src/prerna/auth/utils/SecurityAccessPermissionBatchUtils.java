@@ -47,7 +47,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
-import prerna.auth.access.GranteePermissionQuery;
+import prerna.auth.access.DelegatedPermissionQuery;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitPath;
 import prerna.auth.access.ModelUsageLimitPath.Reason;
@@ -84,9 +84,9 @@ import prerna.util.gson.GsonUtility;
  * <li>Anyone who can use a model reads their own path on it, in full.</li>
  * <li>A model's editors and owners read the path of someone with a grant on it,
  * their own or a team's; the model being public is not enough. The steps that
- * span every model, the User's Total Model Limit and the General Platform
- * Limit, come with {@code rulesHidden} and no rules, and team steps have no
- * team total, since those say what the person may use elsewhere.</li>
+ * span every model, the User's General Limit and the General Platform Limit,
+ * come with {@code rulesHidden} and no rules, and team steps have no team
+ * total, since those say what the person may use elsewhere.</li>
  * <li>Admin mode reads anyone's path on any model, in full.</li>
  * </ul>
  */
@@ -183,6 +183,10 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * allowed that the batch's shape and the current access allow.
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
+	 * @param user       the admin
+	 * @param batches    the batches
+	 * @return for each batch, its target and each change's index, whether it is
+	 *         allowed, and why not when it is not
 	 */
 	public static List<Map<String, Object>> validateBatches(SecurityAdminUtils adminUtils, User user,
 			List<PermissionBatch> batches) {
@@ -212,6 +216,11 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * {@link #saveBatches(User, List)} in admin mode.
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
+	 * @param user       the admin
+	 * @param batches    the batches
+	 * @return how many targets and changes were saved
+	 * @throws Exception when any change cannot be made, or the save fails, which
+	 *                   saves nothing
 	 */
 	public static Map<String, Object> saveBatches(SecurityAdminUtils adminUtils, User user,
 			List<PermissionBatch> batches) throws Exception {
@@ -238,17 +247,18 @@ public final class SecurityAccessPermissionBatchUtils {
 	 *         ({@code canGiveAuthorAccess}), change which groups have access
 	 *         ({@code canChangeTeams}), and whether only admins can give people
 	 *         access ({@code addsAreAdminOnly}). An engine's grants carry their
-	 *         {@code usageLimit}. On an engine the result adds {@code engines}: the
-	 *         apps and engines it gives a permission to, each with its
-	 *         {@code subject} and {@code access}, for its editors and owners
-	 *         ({@code canViewEngines}), and whether the user can change them
-	 *         ({@code canChangeEngines}). On a project or an engine the result adds
-	 *         {@code accessToEngines}: the engines that give the app or the engine
-	 *         a permission, each with its {@code target} (the engine giving it,
-	 *         with its type, name and subtype) and {@code access}, for the app's or
-	 *         engine's editors and owners ({@code canViewAccessToEngines}); the
-	 *         permission is changed on the engine that gives it. On a model the
-	 *         result adds {@code publicUse} ({@code isPublic} and
+	 *         {@code usageLimit}. On a project or an engine the result adds
+	 *         {@code grantees}: the apps, agents and engines it gives a permission
+	 *         to, each with its {@code subject} and {@code access}, for its editors
+	 *         and owners ({@code canViewGrantees}), and whether the user can change
+	 *         them ({@code canChangeGrantees}). On a project or an engine the
+	 *         result adds {@code receivedPermissions}: the engines and projects
+	 *         that give the app, agent or engine a permission, each with its
+	 *         {@code target} (the engine or project giving it, with its type, name
+	 *         and subtype) and {@code access}, for the editors and owners of the
+	 *         app, agent or engine ({@code canViewReceivedPermissions}); the
+	 *         permission is changed on the engine or project that gives it. On a
+	 *         model the result adds {@code publicUse} ({@code isPublic} and
 	 *         {@code usageLimit}), {@code modelTotal} ({@code usageLimit}),
 	 *         {@code costLimitsAvailable}, {@code price} (the price entry its cost
 	 *         is worked out with, or null), and {@code allowedPermissionChanges}
@@ -270,6 +280,13 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * any target
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
+	 * @param user       the admin
+	 * @param target     the project, engine, custom group's members or custom
+	 *                   group's managers
+	 * @return who can use it, in the shape
+	 *         {@link #getPermissions(User, PermissionTargetResource)} describes
+	 * @throws IllegalAccessException never in admin mode, which reads without
+	 *                                checking who asks
 	 */
 	public static Map<String, Object> getPermissions(SecurityAdminUtils adminUtils, User user,
 			PermissionTargetResource target) throws IllegalAccessException {
@@ -288,12 +305,12 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * @param query the search, each side's kind and type, and the page
 	 * @return {@code grants} and {@code total}
 	 */
-	public static Map<String, Object> getAllGranteePermissions(User user, GranteePermissionQuery query) {
+	public static Map<String, Object> getAllDelegatedPermissions(User user, DelegatedPermissionQuery query) {
 		return PermissionBatchUtils.readAllGrants(user, false, query);
 	}
 
 	/**
-	 * {@link #getAllGranteePermissions(User, GranteePermissionQuery)} in admin
+	 * {@link #getAllDelegatedPermissions(User, DelegatedPermissionQuery)} in admin
 	 * mode, on every engine and project, each one changeable.
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
@@ -301,8 +318,8 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * @param query      the search, each side's kind and type, and the page
 	 * @return {@code grants} and {@code total}
 	 */
-	public static Map<String, Object> getAllGranteePermissions(SecurityAdminUtils adminUtils, User user,
-			GranteePermissionQuery query) {
+	public static Map<String, Object> getAllDelegatedPermissions(SecurityAdminUtils adminUtils, User user,
+			DelegatedPermissionQuery query) {
 		requireAdmin(adminUtils);
 		return PermissionBatchUtils.readAllGrants(user, true, query);
 	}
@@ -341,6 +358,16 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * in admin mode, from and to any project, engine or custom group
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
+	 * @param user       the admin
+	 * @param source     a project, engine, custom group's members or custom group's
+	 *                   managers
+	 * @param target     the project, engine, custom group's members or custom
+	 *                   group's managers being changed
+	 * @return one row for each person, in the shape
+	 *         {@link #getPermissionsToCopy(User, PermissionTargetResource, PermissionTargetResource)}
+	 *         describes
+	 * @throws IllegalAccessException never in admin mode, which reads without
+	 *                                checking who asks
 	 */
 	public static List<Map<String, Object>> getPermissionsToCopy(SecurityAdminUtils adminUtils, User user,
 			PermissionTargetResource source, PermissionTargetResource target) throws IllegalAccessException {
@@ -404,6 +431,11 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * any person on any model, with every step's rules
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
+	 * @param user       the admin
+	 * @param engineId   the model
+	 * @param userId     the person's user id
+	 * @param userType   the person's login type, in any case
+	 * @return the path, as {@link ModelUsagePathView#toMap} writes it with usage
 	 * @throws IllegalArgumentException when the engine does not exist or is not a
 	 *                                  model, or the login type is missing
 	 */
@@ -488,7 +520,7 @@ public final class SecurityAccessPermissionBatchUtils {
 				models.add(model);
 			} catch (RuntimeException e) {
 				// skip a model whose path cannot be read, so it does not hide the others
-				classLogger.warn("Unable to read how usage limits apply on model " + engineId, e);
+				classLogger.warn("Unable to read how usage limits apply on model {}", engineId, e);
 			}
 		}
 		Map<String, Object> result = new LinkedHashMap<>();
@@ -499,6 +531,7 @@ public final class SecurityAccessPermissionBatchUtils {
 	/**
 	 * Checks that the engine is a model before its usage limit path is read.
 	 *
+	 * @param engineId the engine
 	 * @throws IllegalArgumentException when the engine is not a model
 	 */
 	private static void requireModel(String engineId) {
@@ -512,6 +545,7 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * grant, or any {@code TEAM} step, so an editor reads only the paths of people
 	 * the model was given to.
 	 *
+	 * @param path the person's path on the model
 	 * @return whether the path shows the person has a grant on the model as stored:
 	 *         their own, or a team's they are in; the model being public is not one
 	 */

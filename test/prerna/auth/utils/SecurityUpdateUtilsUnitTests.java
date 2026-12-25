@@ -249,6 +249,28 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		assertEquals("newemail@test.com", SecurityNativeUserUtils.getUserEmail("adminid"));
 	}
 
+	/**
+	 * A blank value keeps what the account has, the email is saved in lower case,
+	 * and with nothing but blanks there is no update.
+	 */
+	@Test
+	void updateOAuthUser_blankValuesKeepWhatTheAccountHas() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		String name = SecurityNativeUserUtils.getNameUser("adminid");
+		AccessToken at = AccessToken.copyToken(user.getAccessToken(AuthProvider.NATIVE));
+		at.setName("  ");
+		at.setUsername(null);
+		at.setEmail(" NewEmail@Test.com ");
+
+		assertTrue(SecurityUpdateUtils.updateOAuthUser(at));
+
+		assertEquals("newemail@test.com", SecurityNativeUserUtils.getUserEmail("adminid"));
+		assertEquals(name, SecurityNativeUserUtils.getNameUser("adminid"));
+
+		at.setEmail("");
+		assertFalse(SecurityUpdateUtils.updateOAuthUser(at));
+	}
+
 	///
 	/// LockUserAccount
 	///
@@ -290,6 +312,20 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		// verify new user
 		SecurityNativeUserUtils.userEmailExists("admin@test.com");
+	}
+
+	@Test
+	void registerUser_anInsertThatFailsIsAnError() throws Exception {
+		UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_SMSS_USER", "INSERT", "SMSS_USER");
+		try {
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+					() -> SecurityUpdateUtils.registerUser(null, "failedid", "failedname", "failed@test.com",
+							"Test123!", AuthProvider.NATIVE.getLabel(), null, null, null, false, false, false, null));
+			assertEquals("An error occurred adding the user", e.getMessage());
+		} finally {
+			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_SMSS_USER");
+		}
+		assertFalse(SecurityQueryUtils.loginExists("failedid", AuthProvider.NATIVE.getLabel()));
 	}
 
 	@Test

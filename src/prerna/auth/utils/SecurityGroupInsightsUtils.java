@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -35,7 +34,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AccessPermissionEnum;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionErrorRules;
@@ -46,15 +44,12 @@ import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
-import prerna.query.querystruct.filters.AndQueryFilter;
-import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnOrderBySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
@@ -187,9 +182,11 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Returns the strongest permission any of the user's teams has on one insight.
-	 * Only grants on that insight count, not grants on other insights of the same
-	 * project.
+	 * Returns the strongest permission any team the user is in now, a login
+	 * provider group or a custom team, has on one insight, by
+	 * {@link CurrentPermissionLevel#teamLevelOf}. Only grants on that insight
+	 * count, not grants on other insights of the same project, and a grant that has
+	 * ended does not count.
 	 *
 	 * @param user      the signed in user
 	 * @param projectId the project the insight belongs to
@@ -199,48 +196,9 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	 *         grant on the insight
 	 */
 	private static Integer bestTeamInsightPermission(User user, String projectId, String insightId) {
-		// Matches the provider groups each login brings, each team by its type and id
-		OrQueryFilter teamFilter = new OrQueryFilter();
-		boolean anyUserGroups = false;
-		for (AuthProvider login : user.getLogins()) {
-			Collection<String> userGroups = user.getAccessToken(login).getUserGroups();
-			if (userGroups.isEmpty()) {
-				continue;
-			}
-			anyUserGroups = true;
-			AndQueryFilter loginTeams = new AndQueryFilter();
-			loginTeams.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__TYPE", "==",
-					user.getAccessToken(login).getUserGroupType()));
-			loginTeams.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__ID", "==", userGroups));
-			teamFilter.addFilter(loginTeams);
-		}
-		// A user in no team has no team grant, so the query is not run
-		if (!anyUserGroups) {
-			return null;
-		}
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__PERMISSION"));
-		addInsightFilters(qs, projectId, insightId);
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__PERMISSION", "!=", null,
-				PixelDataType.CONST_INT));
-		qs.addExplicitFilter(teamFilter);
-		// Ascending ids put the highest level first
-		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPINSIGHTPERMISSION__PERMISSION"));
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance()
-				.getRawWrapper(SystemEngineRegistry.getSecurityDb(), qs)) {
-			if (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val != null) {
-					return ((Number) val).intValue();
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to read the team permissions on insight {} of project {}", insightId, projectId,
-					e);
-			throw new IllegalArgumentException("Failed to retrieve the team permissions on the insight for user", e);
-		}
-		return null;
+		CurrentPermissionLevel.LevelAndTeam level = CurrentPermissionLevel.teamLevelOf(user,
+				PermissionTargetResource.insight(projectId, insightId));
+		return level == null ? null : level.levelId();
 	}
 
 	/**
@@ -430,7 +388,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__TYPE"));
 		{
 			// leave out the groups that already have access; a grant that has ended is
-			// none, so its team can be given access again
+			// none, so its team can be given access again.
 			// A team is its id and type together, so both are joined into one key to
 			// compare
 			SelectQueryStruct attachedQs = new SelectQueryStruct();

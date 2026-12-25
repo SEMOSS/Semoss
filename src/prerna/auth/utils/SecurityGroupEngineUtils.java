@@ -59,6 +59,7 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.Utility;
 
 public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 
@@ -87,77 +88,18 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Determine if a group can view a database
-	 * 
-	 * @param user
-	 * @param databaseId
-	 * @return
+	 * Whether a team the user is in now, a login provider group or a custom team,
+	 * has access to an engine, by {@link CurrentPermissionLevel#teamLevelOf}. A
+	 * grant that has ended does not count.
+	 *
+	 * @param user     the signed in user
+	 * @param engineId the engine
+	 * @return whether one of the user's teams can view the engine
+	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
 	public static boolean userGroupCanViewEngine(User user, String engineId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("GROUPENGINEPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__ENGINEID", "==", engineId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__PERMISSION", "!=", null,
-				PixelDataType.CONST_INT));
-		// One branch for each kind of team on each login: the custom teams it is
-		// assigned to (TYPE CUSTOM) and its login provider's groups (TYPE is the
-		// provider's group type)
-		OrQueryFilter orFilter = new OrQueryFilter();
-		List<AuthProvider> logins = user.getLogins();
-		boolean anyUserGroups = false;
-		for (AuthProvider login : logins) {
-			AccessToken accessToken = user.getAccessToken(login);
-			Collection<String> userGroups = accessToken.getUserGroups();
-			String userGroupType = accessToken.getUserGroupType();
-			Collection<String> userCustomGroups = AdminSecurityGroupUtils.getUserCustomGroups(accessToken);
-			if (userGroups.isEmpty() && userCustomGroups.isEmpty()) {
-				continue;
-			} else {
-				// one of the logins has a group. set checker to false
-				anyUserGroups = true;
-			}
-			if (!userCustomGroups.isEmpty()) {
-				AndQueryFilter customAndFilter = new AndQueryFilter();
-				customAndFilter
-						.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__TYPE", "==", "CUSTOM"));
-				customAndFilter.addFilter(
-						SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__ID", "==", userCustomGroups));
-				orFilter.addFilter(customAndFilter);
-			}
-			if (!userGroups.isEmpty()) {
-				AndQueryFilter andFilter = new AndQueryFilter();
-				andFilter.addFilter(
-						SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__TYPE", "==", userGroupType));
-				andFilter
-						.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__ID", "==", userGroups));
-				orFilter.addFilter(andFilter);
-			}
-		}
-
-		// No login is in a team, so no team grant can apply and nothing is read
-		if (!anyUserGroups) {
-			return false;
-		}
-
-		qs.addExplicitFilter(orFilter);
-		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPENGINEPERMISSION__PERMISSION"));
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (wrapper.hasNext()) {
-				Object[] values = wrapper.next().getValues();
-				Object val = values[0];
-				if (val != null) {
-					// actually do not care what the value is - we have a record so that means we
-					// can at least view
-					return true;
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user's group can view engine.", e);
-			throw new IllegalArgumentException("Failed to retrieve existing group database permissions for user", e);
-		}
-
-		return false;
+		// every level can view, so any level a team gives is enough
+		return CurrentPermissionLevel.teamLevelOf(user, PermissionTargetResource.engine(engineId)) != null;
 	}
 
 	/**
@@ -221,7 +163,7 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the user's group can edit engine.", e);
-			throw new IllegalArgumentException("Failed to retrieve existing group database permissions for user", e);
+			throw new IllegalArgumentException("Failed to retrieve existing group engine permissions for user", e);
 		}
 
 		if (bestGroupDatabasePermission != null) {
@@ -293,7 +235,7 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the user group has owner-level access.", e);
-			throw new IllegalArgumentException("Failed to retrieve existing group database permissions for user", e);
+			throw new IllegalArgumentException("Failed to retrieve existing group engine permissions for user", e);
 		}
 
 		if (bestGroupDatabasePermission != null) {
@@ -328,8 +270,9 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 				}
 			}
 		} catch (Exception e) {
-			classLogger.error("Unable to determine the highest group-based engine permission.", e);
-			throw new IllegalArgumentException("Failed to retrieve existing database permissions for user", e);
+			classLogger.error("Unable to read the user's own permission on engine {}",
+					Utility.cleanLogString(databaseId), e);
+			throw new IllegalArgumentException("Failed to retrieve existing engine permissions for user", e);
 		}
 
 		// if they are the owner based on user, then skip the group check
@@ -363,8 +306,9 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 				}
 			}
 		} catch (Exception e) {
-			classLogger.error("Unable to determine the highest group-based engine permission.", e);
-			throw new IllegalArgumentException("Failed to retrieve existing database permissions for user", e);
+			classLogger.error("Unable to read the permission the user's groups give on engine {}",
+					Utility.cleanLogString(databaseId), e);
+			throw new IllegalArgumentException("Failed to retrieve existing engine permissions for user", e);
 		}
 
 		if (bestGroupDatabasePermission == null && bestUserDatabasePermission == null) {

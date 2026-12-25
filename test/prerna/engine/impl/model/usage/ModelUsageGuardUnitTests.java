@@ -118,12 +118,12 @@ public class ModelUsageGuardUnitTests {
 		Step data = team("Data", limit(rule(Metric.TOKENS, 5000L, Window.DAY, Counts.SHARED)), null);
 		ModelUsageLimitPath path = teamPath(ops, data);
 
-		ModelUsageTicket first = admit(path, 100, 200L);
+		AdmittedModelCall first = admit(path, 100, 200L);
 		assertEquals(new ModelUsageBilledTo("TEAM", "Ops", "CUSTOM"), first.billedTo());
 		first.bill(report(700, 200));
 
 		// Ops has 100 left: the call fits in it and is capped to it
-		ModelUsageTicket second = admit(path, 100, 200L);
+		AdmittedModelCall second = admit(path, 100, 200L);
 		assertEquals("Ops", second.billedTo().subjectId());
 		assertEquals(100L, second.pythonCeiling().get("tokens"));
 		second.bill(report(80, 20));
@@ -131,7 +131,7 @@ public class ModelUsageGuardUnitTests {
 		// Ops is used up, so the call moves on to Data: Python gets what Data has left,
 		// and
 		// the estimate is reserved
-		ModelUsageTicket third = admit(path, 100, 200L);
+		AdmittedModelCall third = admit(path, 100, 200L);
 		assertEquals("Data", third.billedTo().subjectId());
 		assertEquals(5000L, third.pythonCeiling().get("tokens"));
 		assertEquals(300L, third.getTokensReserved());
@@ -150,17 +150,17 @@ public class ModelUsageGuardUnitTests {
 		ModelUsageLimitPath path = teamPath(ops, data);
 		charge(ModelUsageCounterScope.teamTotal("Ops", "CUSTOM"), Metric.TOKENS, Window.MONTH, 500);
 
-		ModelUsageTicket ticket = admit(path, 100, 200L);
-		assertEquals("Data", ticket.billedTo().subjectId());
+		AdmittedModelCall admittedCall = admit(path, 100, 200L);
+		assertEquals("Data", admittedCall.billedTo().subjectId());
 	}
 
 	@Test
 	void anUnlimitedTeamIsBilledWithNoRules() {
 		Step lab = team("Lab", ModelUsageLimit.unlimited(), null);
 		Step data = team("Data", limit(rule(Metric.TOKENS, 10L, Window.DAY, Counts.SHARED)), null);
-		ModelUsageTicket ticket = admit(teamPath(lab, data), 100, 200L);
-		assertEquals("Lab", ticket.billedTo().subjectId());
-		assertNull(ticket.pythonCeiling());
+		AdmittedModelCall admittedCall = admit(teamPath(lab, data), 100, 200L);
+		assertEquals("Lab", admittedCall.billedTo().subjectId());
+		assertNull(admittedCall.pythonCeiling());
 	}
 
 	@Test
@@ -220,18 +220,18 @@ public class ModelUsageGuardUnitTests {
 	@Test
 	void reservationsAreSharedByCallsInFlight() {
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.TOKENS, 1000L, Window.DAY, Counts.EACH_PERSON)));
-		ModelUsageTicket first = admit(path, 100, 500L);
+		AdmittedModelCall first = admit(path, 100, 500L);
 		assertEquals(1000L, first.pythonCeiling().get("tokens"));
 		assertEquals(600L, first.getTokensReserved());
 		// the second call sees only what the first leaves
-		ModelUsageTicket second = admit(path, 100, 500L);
+		AdmittedModelCall second = admit(path, 100, 500L);
 		assertEquals(400L, second.pythonCeiling().get("tokens"));
 		assertEquals(400L, second.getTokensReserved());
 		// with everything reserved, a third is refused
 		assertThrows(ModelUsageLimitException.class, () -> admit(path, 100, 500L));
 
 		first.release();
-		ModelUsageTicket fourth = admit(path, 100, 500L);
+		AdmittedModelCall fourth = admit(path, 100, 500L);
 		assertEquals(600L, fourth.pythonCeiling().get("tokens"));
 		assertEquals(600L, fourth.getTokensReserved());
 	}
@@ -239,18 +239,18 @@ public class ModelUsageGuardUnitTests {
 	@Test
 	void billingReplacesTheReservationWithWhatWasUsed() {
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.TOKENS, 1000L, Window.DAY, Counts.EACH_PERSON)));
-		ModelUsageTicket ticket = admit(path, 100, 500L);
-		ticket.bill(report(150, 50));
+		AdmittedModelCall admittedCall = admit(path, 100, 500L);
+		admittedCall.bill(report(150, 50));
 		String key = key(ModelUsageCounterScope.personModel(MODEL, PERSON, LOGIN), Metric.TOKENS, Window.DAY);
 		ModelUsageCount count = store.get(List.of(key)).get(key);
 		assertEquals(200, count.used());
 		assertEquals(0, count.reserved());
-		Map<String, Object> restriction = ticket.responseUsageRestriction();
+		Map<String, Object> restriction = admittedCall.responseUsageRestriction();
 		assertEquals("token", restriction.get("restrictedBy"));
 		assertEquals(200L, restriction.get("currentValue"));
 		assertEquals(1000L, restriction.get("maxValue"));
 		// billing again does nothing
-		ticket.bill(report(150, 50));
+		admittedCall.bill(report(150, 50));
 		assertEquals(200, store.get(List.of(key)).get(key).used());
 	}
 
@@ -260,10 +260,10 @@ public class ModelUsageGuardUnitTests {
 				rule(Metric.TOKENS, 80L, Window.DAY, Counts.EACH_PERSON));
 		Step team = team("Research", research, null);
 		ModelUsageLimitPath path = teamPath(team);
-		ModelUsageTicket ticket = admit(path, 10, 1000L);
+		AdmittedModelCall admittedCall = admit(path, 10, 1000L);
 		// each member's 80 is less than the 200 shared
-		assertEquals(80L, ticket.pythonCeiling().get("tokens"));
-		ticket.bill(report(60, 20));
+		assertEquals(80L, admittedCall.pythonCeiling().get("tokens"));
+		admittedCall.bill(report(60, 20));
 		assertThrows(ModelUsageLimitException.class, () -> admit(path, 10, 10L));
 		// another member still has their own 80, out of the 120 the team has left
 		ModelUsageLimitPath kai = new ModelUsageLimitPath(MODEL, "kai", LOGIN);
@@ -276,18 +276,18 @@ public class ModelUsageGuardUnitTests {
 	@Test
 	void minuteRulesAreRateLimitsThatSlide() {
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.TOKENS, 1000L, Window.MINUTE, Counts.EACH_PERSON)));
-		ModelUsageTicket ticket = admit(path, 100, 900L);
-		ticket.bill(report(900, 100));
+		AdmittedModelCall admittedCall = admit(path, 100, 900L);
+		admittedCall.bill(report(900, 100));
 		ModelUsageLimitException e = assertThrows(ModelUsageLimitException.class, () -> admit(path, 10, 10L));
 		assertTrue(e.isRateLimit());
 		// 15 seconds into the next minute, three quarters of the last one still counts
 		clock.set(Instant.parse("2026-10-12T14:31:15Z"));
-		ModelUsageTicket next = admit(path, 10, 10000L);
+		AdmittedModelCall next = admit(path, 10, 10000L);
 		assertEquals(250L, next.pythonCeiling().get("tokens"));
 		next.release();
 		// 45 seconds in, a quarter of it still counts
 		clock.set(Instant.parse("2026-10-12T14:31:45Z"));
-		ModelUsageTicket later = admit(path, 10, 10000L);
+		AdmittedModelCall later = admit(path, 10, 10000L);
 		assertEquals(750L, later.pythonCeiling().get("tokens"));
 	}
 
@@ -295,8 +295,8 @@ public class ModelUsageGuardUnitTests {
 	void aRuleCanSlideOverSeveralMinutes() {
 		ModelUsageLimitPath path = directPath(
 				limit(new ModelUsageLimitRule(Metric.TOKENS, 1000L, Window.MINUTE, 10, Counts.EACH_PERSON)));
-		ModelUsageTicket ticket = admit(path, 100, 900L);
-		ticket.bill(report(900, 100));
+		AdmittedModelCall admittedCall = admit(path, 100, 900L);
+		admittedCall.bill(report(900, 100));
 		ModelUsageLimitException e = assertThrows(ModelUsageLimitException.class, () -> admit(path, 10, 10L));
 		assertTrue(e.isRateLimit());
 		// eight minutes later the same 10 minutes still hold all of it
@@ -304,7 +304,7 @@ public class ModelUsageGuardUnitTests {
 		assertThrows(ModelUsageLimitException.class, () -> admit(path, 10, 10L));
 		// halfway through the next 10 minutes, half of the last 10 still counts
 		clock.set(Instant.parse("2026-10-12T14:45:00Z"));
-		ModelUsageTicket next = admit(path, 10, 10000L);
+		AdmittedModelCall next = admit(path, 10, 10000L);
 		assertEquals(500L, next.pythonCeiling().get("tokens"));
 	}
 
@@ -312,8 +312,8 @@ public class ModelUsageGuardUnitTests {
 	void aMinuteRuleAndATenMinuteRuleCountSeparately() {
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.TOKENS, 1000L, Window.MINUTE, Counts.EACH_PERSON),
 				new ModelUsageLimitRule(Metric.TOKENS, 5000L, Window.MINUTE, 10, Counts.EACH_PERSON)));
-		ModelUsageTicket ticket = admit(path, 100, 800L);
-		ticket.bill(report(800, 100));
+		AdmittedModelCall admittedCall = admit(path, 100, 800L);
+		admittedCall.bill(report(800, 100));
 		// the minute rule has 100 left and the 10-minute rule 4,100
 		assertEquals(100L, admit(path, 10, 10000L).pythonCeiling().get("tokens"));
 		// two minutes later the minute rule starts over, and the 10-minute rule still
@@ -325,10 +325,10 @@ public class ModelUsageGuardUnitTests {
 	@Test
 	void computeTimeIsCheckedButNotReserved() {
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.COMPUTE_TIME, 1000L, Window.DAY, Counts.EACH_PERSON)));
-		ModelUsageTicket ticket = admit(path, 100, 100L);
-		assertNull(ticket.pythonCeiling());
+		AdmittedModelCall admittedCall = admit(path, 100, 100L);
+		assertNull(admittedCall.pythonCeiling());
 		// a call that started runs to the end and is billed for all of its time
-		ticket.bill(new ModelUsageReport(100, 100, 0, 0, 0, 1500));
+		admittedCall.bill(new ModelUsageReport(100, 100, 0, 0, 0, 1500));
 		assertEquals(1500,
 				used(ModelUsageCounterScope.personModel(MODEL, PERSON, LOGIN), Metric.COMPUTE_TIME, Window.DAY));
 		assertThrows(ModelUsageLimitException.class, () -> admit(path, 100, 100L));
@@ -338,7 +338,7 @@ public class ModelUsageGuardUnitTests {
 	void costRulesCountOnlyOnModelsWithKnownPrices() {
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.COST, 1_000_000L, Window.DAY, Counts.EACH_PERSON)));
 		// no known prices: the cost rule adds nothing
-		ModelUsageTicket unpriced = admit(path, 1000, 1000L);
+		AdmittedModelCall unpriced = admit(path, 1000, 1000L);
 		assertNull(unpriced.pythonCeiling());
 		assertNull(unpriced.bill(report(1000, 1000)));
 
@@ -347,7 +347,7 @@ public class ModelUsageGuardUnitTests {
 		entry.put(ModelUsageCost.MODEL_ID, "gpt-5");
 		entry.put(ModelUsageCost.INPUT, 2.0);
 		entry.put(ModelUsageCost.OUTPUT, 10.0);
-		ModelUsageTicket priced = ModelUsageGuard.admit(path, "GPT-5", entry, ModelUsageRequest.ask(1000, 1000L));
+		AdmittedModelCall priced = ModelUsageGuard.admit(path, "GPT-5", entry, ModelUsageRequest.ask(1000, 1000L));
 		Map<String, Object> ceiling = priced.pythonCeiling();
 		// Python gets what is left; 1,000 prompt tokens at $2 and 1,000 output tokens
 		// at $10, per million, are reserved
@@ -369,14 +369,14 @@ public class ModelUsageGuardUnitTests {
 		ModelUsageLimitPath path = new ModelUsageLimitPath(MODEL, PERSON, LOGIN);
 		path.addStep(directStep(null).skipped(Reason.NO_GRANT));
 		path.addStep(ops);
-		Step publicUse = new Step(Layer.BILLED, StepLimitType.PUBLIC, ModelUsageLimitKey.publicUse(MODEL),
+		Step publicUse = new Step(Layer.SOURCE, StepLimitType.PUBLIC, ModelUsageLimitKey.publicUse(MODEL),
 				limit(rule(Metric.TOKENS, 500L, Window.DAY, Counts.EACH_PERSON),
 						rule(Metric.TOKENS, 100_000L, Window.DAY, Counts.SHARED)));
-		publicUse.setState(State.NOT_REACHED);
+		publicUse.setState(State.EARLIER_LIMIT_APPLIES);
 		path.addStep(publicUse);
-		Step allModels = new Step(Layer.BILLED, StepLimitType.ALL_MODELS, ModelUsageLimitKey.allModels(PERSON, LOGIN),
+		Step allModels = new Step(Layer.SOURCE, StepLimitType.ALL_MODELS, ModelUsageLimitKey.allModels(PERSON, LOGIN),
 				limit(rule(Metric.TOKENS, 50_000L, Window.DAY, Counts.EACH_PERSON)));
-		allModels.setState(State.NOT_REACHED);
+		allModels.setState(State.EARLIER_LIMIT_APPLIES);
 		path.addStep(allModels);
 		path.setBilled(StepLimitType.TEAM, List.of(ops));
 
@@ -391,7 +391,7 @@ public class ModelUsageGuardUnitTests {
 
 	@Test
 	void aRoutersOwnCallLeavesTheAllModelsCountersToTheRoutedModel() {
-		Step allModels = new Step(Layer.BILLED, StepLimitType.ALL_MODELS, ModelUsageLimitKey.allModels(PERSON, LOGIN),
+		Step allModels = new Step(Layer.SOURCE, StepLimitType.ALL_MODELS, ModelUsageLimitKey.allModels(PERSON, LOGIN),
 				limit(rule(Metric.TOKENS, 50_000L, Window.DAY, Counts.EACH_PERSON)));
 		ModelUsageLimitPath path = new ModelUsageLimitPath(MODEL, PERSON, LOGIN);
 		path.addStep(allModels);
@@ -416,15 +416,15 @@ public class ModelUsageGuardUnitTests {
 		// an Unlimited person whose all-models default has rules is not limited on
 		// this model: the call runs, uncounted
 		Step direct = directStep(ModelUsageLimit.unlimited());
-		Step allModels = new Step(Layer.BILLED, StepLimitType.ALL_MODELS, ModelUsageLimitKey.allModels(PERSON, LOGIN),
+		Step allModels = new Step(Layer.SOURCE, StepLimitType.ALL_MODELS, ModelUsageLimitKey.allModels(PERSON, LOGIN),
 				limit(rule(Metric.TOKENS, 50_000L, Window.DAY, Counts.EACH_PERSON)));
 		ModelUsageLimitPath unlimited = new ModelUsageLimitPath(MODEL, PERSON, LOGIN);
 		unlimited.addStep(direct);
 		unlimited.addStep(allModels);
 		unlimited.setBilled(StepLimitType.DIRECT, List.of(direct));
-		ModelUsageTicket ticket = admit(unlimited, 10, 10L);
-		assertEquals("USER", ticket.billedTo().sourceType());
-		ticket.bill(report(10, 10));
+		AdmittedModelCall admittedCall = admit(unlimited, 10, 10L);
+		assertEquals("USER", admittedCall.billedTo().sourceType());
+		admittedCall.bill(report(10, 10));
 	}
 
 	@Test
@@ -433,11 +433,11 @@ public class ModelUsageGuardUnitTests {
 		ModelUsageLimitPath path = new ModelUsageLimitPath(MODEL, PERSON, LOGIN);
 		path.addStep(directStep(null).skipped(Reason.NO_GRANT));
 		path.setBilled(null, List.of());
-		ModelUsageTicket ticket = admit(path, 10, 10L);
-		assertNull(ticket.billedTo());
-		assertNull(ticket.pythonCeiling());
-		assertNull(ticket.responseUsageLimits(false));
-		ticket.bill(report(10, 10));
+		AdmittedModelCall admittedCall = admit(path, 10, 10L);
+		assertNull(admittedCall.billedTo());
+		assertNull(admittedCall.pythonCeiling());
+		assertNull(admittedCall.responseUsageLimits(false));
+		admittedCall.bill(report(10, 10));
 	}
 
 	@Test
@@ -450,9 +450,9 @@ public class ModelUsageGuardUnitTests {
 			return 900L;
 		});
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.TOKENS, 1000L, Window.DAY, Counts.EACH_PERSON)));
-		ModelUsageTicket ticket = admit(path, 10, 500L);
-		assertEquals(100L, ticket.pythonCeiling().get("tokens"));
-		ticket.release();
+		AdmittedModelCall admittedCall = admit(path, 10, 500L);
+		assertEquals(100L, admittedCall.pythonCeiling().get("tokens"));
+		admittedCall.release();
 		admit(path, 10, 500L).release();
 		assertEquals(1, reads[0]);
 	}
@@ -472,7 +472,7 @@ public class ModelUsageGuardUnitTests {
 		Map<?, ?> opsView = (Map<?, ?>) steps.get(1);
 		Map<?, ?> dataView = (Map<?, ?>) steps.get(2);
 		Map<?, ?> labView = (Map<?, ?>) steps.get(3);
-		assertEquals("REACHED", opsView.get("state"));
+		assertEquals("USED_UP", opsView.get("state"));
 		assertEquals("BILLED", dataView.get("state"));
 		assertEquals("NEXT", labView.get("state"));
 		Map<?, ?> dataRule = (Map<?, ?>) ((List<?>) dataView.get("rules")).get(0);
@@ -493,10 +493,10 @@ public class ModelUsageGuardUnitTests {
 	@Test
 	void pythonIsGivenWhatIsLeftAndTheCountersHoldTheEstimate() {
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.TOKENS, 100_000L, Window.DAY, Counts.EACH_PERSON)));
-		ModelUsageTicket ticket = admit(path, 300, 700L);
+		AdmittedModelCall admittedCall = admit(path, 300, 700L);
 		// an estimate that is too low, such as for a PDF, does not refuse the call
-		assertEquals(100_000L, ticket.pythonCeiling().get("tokens"));
-		assertEquals(1000L, ticket.getTokensReserved());
+		assertEquals(100_000L, admittedCall.pythonCeiling().get("tokens"));
+		assertEquals(1000L, admittedCall.getTokensReserved());
 		String key = key(ModelUsageCounterScope.personModel(MODEL, PERSON, LOGIN), Metric.TOKENS, Window.DAY);
 		assertEquals(1000, store.get(List.of(key)).get(key).reserved());
 	}
@@ -504,11 +504,12 @@ public class ModelUsageGuardUnitTests {
 	@Test
 	void aCallWithNoOutputMaximumIsReservedForTheDefault() {
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.TOKENS, 100_000L, Window.DAY, Counts.EACH_PERSON)));
-		ModelUsageTicket ticket = admit(path, 100, null);
-		assertEquals(100L + ModelUsageRequest.DEFAULT_MAX_OUTPUT_TOKENS, ticket.getTokensReserved());
-		assertEquals(ModelUsageRequest.DEFAULT_MAX_OUTPUT_TOKENS, ticket.pythonCeiling().get("max_output_tokens"));
+		AdmittedModelCall admittedCall = admit(path, 100, null);
+		assertEquals(100L + ModelUsageRequest.DEFAULT_MAX_OUTPUT_TOKENS, admittedCall.getTokensReserved());
+		assertEquals(ModelUsageRequest.DEFAULT_MAX_OUTPUT_TOKENS,
+				admittedCall.pythonCeiling().get("max_output_tokens"));
 		// the call does not hold all that is left, so a second one fits beside it
-		ModelUsageTicket second = admit(path, 100, null);
+		AdmittedModelCall second = admit(path, 100, null);
 		assertEquals(100_000L - 100 - ModelUsageRequest.DEFAULT_MAX_OUTPUT_TOKENS,
 				second.pythonCeiling().get("tokens"));
 	}
@@ -520,17 +521,17 @@ public class ModelUsageGuardUnitTests {
 		entry.put(ModelUsageCost.SERVING_PROVIDER, "openai");
 		entry.put(ModelUsageCost.INPUT, 2.0);
 		entry.put(ModelUsageCost.OUTPUT, 10.0);
-		ModelUsageTicket ticket = ModelUsageGuard.admit(path, "GPT-5", entry, ModelUsageRequest.ask(1000, null));
-		assertEquals(1000L * 2 + ModelUsageRequest.DEFAULT_MAX_OUTPUT_TOKENS * 10, ticket.getCostReserved());
-		assertEquals(10_000_000L, ticket.pythonCeiling().get("cost_micros"));
+		AdmittedModelCall admittedCall = ModelUsageGuard.admit(path, "GPT-5", entry, ModelUsageRequest.ask(1000, null));
+		assertEquals(1000L * 2 + ModelUsageRequest.DEFAULT_MAX_OUTPUT_TOKENS * 10, admittedCall.getCostReserved());
+		assertEquals(10_000_000L, admittedCall.pythonCeiling().get("cost_micros"));
 	}
 
 	@Test
 	void embeddingsHaveNoOutputMaximum() {
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.TOKENS, 1000L, Window.DAY, Counts.EACH_PERSON)));
-		ModelUsageTicket ticket = ModelUsageGuard.admit(path, "GPT-5", null, ModelUsageRequest.embeddings(300));
-		assertEquals(300L, ticket.getTokensReserved());
-		assertNull(ticket.pythonCeiling().get("max_output_tokens"));
+		AdmittedModelCall admittedCall = ModelUsageGuard.admit(path, "GPT-5", null, ModelUsageRequest.embeddings(300));
+		assertEquals(300L, admittedCall.getTokensReserved());
+		assertNull(admittedCall.pythonCeiling().get("max_output_tokens"));
 	}
 
 	@Test
@@ -539,7 +540,7 @@ public class ModelUsageGuardUnitTests {
 				limit(rule(Metric.TOKENS, 50_000L, Window.MONTH, Counts.SHARED)));
 		ModelUsageLimitPath path = teamPath(ops);
 
-		ModelUsageTicket router = ModelUsageGuard.admit(path, "Router", null,
+		AdmittedModelCall router = ModelUsageGuard.admit(path, "Router", null,
 				ModelUsageRequest.ask(100, 100L).forRouter());
 		// the team total is checked for the router's call, but not reserved or billed
 		assertEquals(10_000L, router.pythonCeiling().get("tokens"));
@@ -574,9 +575,10 @@ public class ModelUsageGuardUnitTests {
 		assertEquals(0, estimates[0]);
 
 		ModelUsageLimitPath tokens = directPath(limit(rule(Metric.TOKENS, 1000L, Window.DAY, Counts.EACH_PERSON)));
-		ModelUsageTicket ticket = ModelUsageGuard.admit(tokens, "GPT-5", null, ModelUsageRequest.ask(estimate, 100L));
+		AdmittedModelCall admittedCall = ModelUsageGuard.admit(tokens, "GPT-5", null,
+				ModelUsageRequest.ask(estimate, 100L));
 		assertEquals(1, estimates[0]);
-		assertEquals(200L, ticket.getTokensReserved());
+		assertEquals(200L, admittedCall.getTokensReserved());
 	}
 
 	@Test
@@ -626,9 +628,9 @@ public class ModelUsageGuardUnitTests {
 		ModelUsageLimitPath path = directPath(limit(rule(Metric.TOKENS, 1000L, Window.DAY, Counts.EACH_PERSON)));
 		ExecutorService pool = Executors.newFixedThreadPool(2);
 		try {
-			Future<ModelUsageTicket> first = pool.submit(() -> admit(path, 10, 40L));
+			Future<AdmittedModelCall> first = pool.submit(() -> admit(path, 10, 40L));
 			assertTrue(seeding.await(5, TimeUnit.SECONDS));
-			Future<ModelUsageTicket> second = pool.submit(() -> admit(path, 10, 40L));
+			Future<AdmittedModelCall> second = pool.submit(() -> admit(path, 10, 40L));
 			// the second call has read the counter, unfilled, and waits for the first
 			assertTrue(bothRead.await(5, TimeUnit.SECONDS));
 			Thread.sleep(100);
@@ -672,13 +674,13 @@ public class ModelUsageGuardUnitTests {
 		ModelUsageLimitPath path = appPath(limit(rule(Metric.TOKENS, 1000L, Window.DAY, Counts.SHARED),
 				rule(Metric.TOKENS, 400L, Window.DAY, Counts.EACH_PERSON)));
 
-		ModelUsageTicket ticket = admit(path, 100, 200L);
+		AdmittedModelCall admittedCall = admit(path, 100, 200L);
 
-		assertEquals(new ModelUsageBilledTo("ENGINE", APP, APP_TYPE), ticket.billedTo());
-		ticket.bill(report(100, 150));
+		assertEquals(new ModelUsageBilledTo("ENGINE", APP, APP_TYPE), admittedCall.billedTo());
+		admittedCall.bill(report(100, 150));
 		assertEquals(250, used(ModelUsageCounterScope.granteeShared(MODEL, APP, APP_TYPE), Metric.TOKENS, Window.DAY));
-		assertEquals(250,
-				used(ModelUsageCounterScope.granteeMember(MODEL, APP, APP_TYPE, PERSON, LOGIN), Metric.TOKENS, Window.DAY));
+		assertEquals(250, used(ModelUsageCounterScope.granteeMember(MODEL, APP, APP_TYPE, PERSON, LOGIN), Metric.TOKENS,
+				Window.DAY));
 	}
 
 	@Test
@@ -701,7 +703,8 @@ public class ModelUsageGuardUnitTests {
 	void anAppsAmountForEachUserStopsOnlyThatUser() {
 		ModelUsageLimit limit = limit(rule(Metric.TOKENS, 1000L, Window.DAY, Counts.SHARED),
 				rule(Metric.TOKENS, 400L, Window.DAY, Counts.EACH_PERSON));
-		charge(ModelUsageCounterScope.granteeMember(MODEL, APP, APP_TYPE, PERSON, LOGIN), Metric.TOKENS, Window.DAY, 400);
+		charge(ModelUsageCounterScope.granteeMember(MODEL, APP, APP_TYPE, PERSON, LOGIN), Metric.TOKENS, Window.DAY,
+				400);
 
 		try (MockedStatic<SecurityProjectUtils> projects = mockStatic(SecurityProjectUtils.class)) {
 			projects.when(() -> SecurityProjectUtils.getProjectDisplayNameForId(APP)).thenReturn("Claims");
@@ -711,10 +714,10 @@ public class ModelUsageGuardUnitTests {
 					refusal.getMessage());
 		}
 
-		ModelUsageTicket anotherUser = admit(appPathFor(OTHER_PERSON, limit), 100, 200L);
+		AdmittedModelCall anotherUser = admit(appPathFor(OTHER_PERSON, limit), 100, 200L);
 		anotherUser.bill(report(100, 50));
-		assertEquals(150,
-				used(ModelUsageCounterScope.granteeMember(MODEL, APP, APP_TYPE, OTHER_PERSON, LOGIN), Metric.TOKENS, Window.DAY));
+		assertEquals(150, used(ModelUsageCounterScope.granteeMember(MODEL, APP, APP_TYPE, OTHER_PERSON, LOGIN),
+				Metric.TOKENS, Window.DAY));
 		assertEquals(150, used(ModelUsageCounterScope.granteeShared(MODEL, APP, APP_TYPE), Metric.TOKENS, Window.DAY));
 	}
 
@@ -723,9 +726,9 @@ public class ModelUsageGuardUnitTests {
 		ModelUsageLimitPath path = appPath(limit(rule(Metric.TOKENS, 1000L, Window.DAY, Counts.SHARED)));
 		charge(ModelUsageCounterScope.granteeShared(MODEL, "another-app", APP_TYPE), Metric.TOKENS, Window.DAY, 1000);
 
-		ModelUsageTicket ticket = admit(path, 100, 200L);
+		AdmittedModelCall admittedCall = admit(path, 100, 200L);
 
-		assertEquals(APP, ticket.billedTo().subjectId());
+		assertEquals(APP, admittedCall.billedTo().subjectId());
 	}
 
 	@Test
@@ -738,7 +741,8 @@ public class ModelUsageGuardUnitTests {
 
 	@Test
 	void aCounterKeepsItsNameAndAnAppsCounterEndsWithTheAppAndItsType() {
-		assertEquals("TEAM_SHARED|" + MODEL + "|CUSTOM|Ops||", ModelUsageCounterScope.teamShared(MODEL, "Ops", "CUSTOM").id());
+		assertEquals("TEAM_SHARED|" + MODEL + "|CUSTOM|Ops||",
+				ModelUsageCounterScope.teamShared(MODEL, "Ops", "CUSTOM").id());
 		assertEquals("PERSON_MODEL|" + MODEL + "|||" + LOGIN + "|" + PERSON,
 				ModelUsageCounterScope.personModel(MODEL, PERSON, LOGIN).id());
 		assertEquals("GRANTEE_SHARED|" + MODEL + "|||||PROJECT|" + APP,
@@ -753,13 +757,13 @@ public class ModelUsageGuardUnitTests {
 		ModelUsageLimitPath path = granteePathFor(PERSON, key,
 				limit(rule(Metric.TOKENS, 1000L, Window.DAY, Counts.SHARED)));
 
-		ModelUsageTicket ticket = admit(path, 100, 200L);
+		AdmittedModelCall admittedCall = admit(path, 100, 200L);
 
-		assertEquals(new ModelUsageBilledTo("ENGINE", GUARDRAIL, "GUARDRAIL"), ticket.billedTo());
-		assertEquals("Engine Limit", ticket.billedTo().label());
-		ticket.bill(report(100, 150));
-		assertEquals(250, used(ModelUsageCounterScope.granteeShared(MODEL, GUARDRAIL, "GUARDRAIL"), Metric.TOKENS,
-				Window.DAY));
+		assertEquals(new ModelUsageBilledTo("ENGINE", GUARDRAIL, "GUARDRAIL"), admittedCall.billedTo());
+		assertEquals("Engine Limit", admittedCall.billedTo().label());
+		admittedCall.bill(report(100, 150));
+		assertEquals(250,
+				used(ModelUsageCounterScope.granteeShared(MODEL, GUARDRAIL, "GUARDRAIL"), Metric.TOKENS, Window.DAY));
 	}
 
 	@Test
@@ -796,9 +800,9 @@ public class ModelUsageGuardUnitTests {
 		ModelUsageLimitPath path = new ModelUsageLimitPath(MODEL, person, LOGIN);
 		path.addCeiling(new Step(Layer.CEILING, StepLimitType.MODEL_TOTAL, ModelUsageLimitKey.modelTotal(MODEL), null));
 		path.addStep(directStep(null).skipped(Reason.NO_GRANT));
-		Step granted = new Step(Layer.BILLED, StepLimitType.ofGrantee(key), key, limit);
+		Step granted = new Step(Layer.SOURCE, StepLimitType.ofGrantee(key), key, limit);
 		path.addStep(granted);
-		path.addStep(new Step(Layer.BILLED, StepLimitType.PUBLIC, ModelUsageLimitKey.publicUse(MODEL), null)
+		path.addStep(new Step(Layer.SOURCE, StepLimitType.PUBLIC, ModelUsageLimitKey.publicUse(MODEL), null)
 				.skipped(Reason.NOT_PUBLIC));
 		path.setBilled(StepLimitType.ofGrantee(key), List.of(granted));
 		return path;
@@ -814,7 +818,7 @@ public class ModelUsageGuardUnitTests {
 	}
 
 	private static Step directStep(ModelUsageLimit limit) {
-		return new Step(Layer.BILLED, StepLimitType.DIRECT, ModelUsageLimitKey.direct(MODEL, PERSON, null), limit);
+		return new Step(Layer.SOURCE, StepLimitType.DIRECT, ModelUsageLimitKey.direct(MODEL, PERSON, null), limit);
 	}
 
 	private static ModelUsageLimitPath teamPath(Step... teams) {
@@ -824,14 +828,14 @@ public class ModelUsageGuardUnitTests {
 		for (Step team : teams) {
 			path.addStep(team);
 		}
-		path.addStep(new Step(Layer.BILLED, StepLimitType.PUBLIC, ModelUsageLimitKey.publicUse(MODEL), null)
+		path.addStep(new Step(Layer.SOURCE, StepLimitType.PUBLIC, ModelUsageLimitKey.publicUse(MODEL), null)
 				.skipped(Reason.NOT_PUBLIC));
 		path.setBilled(StepLimitType.TEAM, List.of(teams));
 		return path;
 	}
 
 	private static Step team(String id, ModelUsageLimit limit, ModelUsageLimit teamTotal) {
-		return new Step(Layer.BILLED, StepLimitType.TEAM, ModelUsageLimitKey.team(MODEL, id, "CUSTOM"), limit)
+		return new Step(Layer.SOURCE, StepLimitType.TEAM, ModelUsageLimitKey.team(MODEL, id, "CUSTOM"), limit)
 				.withTeamTotal(ModelUsageLimitKey.teamTotal(id, "CUSTOM"), teamTotal);
 	}
 
@@ -847,7 +851,7 @@ public class ModelUsageGuardUnitTests {
 	 * Calls and counters
 	 */
 
-	private static ModelUsageTicket admit(ModelUsageLimitPath path, long promptEstimate, Long maxOutput) {
+	private static AdmittedModelCall admit(ModelUsageLimitPath path, long promptEstimate, Long maxOutput) {
 		return ModelUsageGuard.admit(path, "GPT-5", null, ModelUsageRequest.ask(promptEstimate, maxOutput));
 	}
 
@@ -879,7 +883,7 @@ public class ModelUsageGuardUnitTests {
 		}
 
 		@Override
-		public ModelUsageReservation reserve(List<ModelUsageHold> holds, Duration expiry) {
+		public ModelUsageReservation reserve(List<ModelUsageAmountToReserve> amountsToReserve, Duration expiry) {
 			throw new ModelUsageStoreException("down", null);
 		}
 

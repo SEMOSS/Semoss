@@ -44,7 +44,7 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.EngineGrantee;
 import prerna.auth.access.UserAccess;
-import prerna.auth.utils.SecurityEngineAccessUtils;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.engine.api.EngineAccess;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.Room;
@@ -74,7 +74,7 @@ import prerna.util.Utility;
  * first: a vector database calling the model that makes its embeddings, or a
  * function engine opening its storage engine. The engine is the one answering
  * the proxy call that runs on the thread, or the one being opened
- * ({@link EngineCallPermission}), so the calls an engine makes from its
+ * ({@link RunningEngineCall}), so the calls an engine makes from its
  * {@code open} are its own. A reactor a user runs inside an engine's call, such
  * as a tool of a project, is the platform again. An engine object a project's
  * custom code creates or extends and calls itself, with no proxy in between,
@@ -131,7 +131,7 @@ import prerna.util.Utility;
  * user can open;</li>
  * <li>the user is an admin and an {@link AdminOperation} is running: an admin
  * reactor or endpoint is acting;</li>
- * <li>the security database does not list the engine or project, which is so
+ * <li>the security database has no engine or project with the id, which is so
  * only while it is created or deleted.</li>
  * </ul>
  * A call the platform makes with no signed in user, outside a platform
@@ -179,156 +179,192 @@ final class EngineAccessGuard {
 	 *                       own use
 	 * @param method         the interface method being called
 	 * @param args           the call's arguments, or null
-	 * @return why the call may be made, and the app or engine making it when the
-	 *         call is an app's custom code's or an engine's own code's and the
-	 *         engine gives that app or engine a permission
+	 * @return why the call may be made, and the app, agent or engine making it when
+	 *         the engine or project gives that one a permission
 	 * @throws EngineAccessRefusedException if the call is not allowed
 	 */
 	static EngineAccessDecision check(String engineId, IEngine.CATALOG_TYPE catalogType, boolean forPlatformUse,
 			Method method, Object[] args) {
-		boolean project = catalogType == IEngine.CATALOG_TYPE.PROJECT;
+		boolean targetIsProject = catalogType == IEngine.CATALOG_TYPE.PROJECT;
 		// Methods of Object, such as toString, are not checked, and neither is a JVM
 		// without the security database: the Java worker's engines send each call back
 		// to the server, which checks it there
-		if (method.getDeclaringClass() == Object.class || !SecurityEngineAccessUtils.isSecurityDatabaseLoaded()) {
+		if (method.getDeclaringClass() == Object.class || !SecurityCachedAccessUtils.isSecurityDatabaseLoaded()) {
 			return EngineAccessDecision.UNCHECKED;
 		}
+		// The two levels the method needs, read from its @EngineAccess by
+		// requiredLevelsOf and kept per method: one for every call, and one, the same
+		// or higher, for a call an app's custom code makes itself
 		RequiredLevels levels = REQUIRED_LEVELS.computeIfAbsent(method, EngineAccessGuard::requiredLevelsOf);
 
+		// The signed in user's own access. getUserAccess gives the highest of their own
+		// permission, their teams' permissions and public access, with which of those
+		// it came from, or null for none
 		User user = ThreadStore.getUser();
-		UserAccess access = user == null ? null : SecurityEngineAccessUtils.getUserAccess(user, engineId, project);
+		UserAccess access = user == null ? null
+				: SecurityCachedAccessUtils.getUserAccess(user, engineId, targetIsProject);
 		AccessPermissionEnum held = access == null ? null : access.level();
 		// The user holds the higher of the method's two levels, so the call goes
-		// through whoever makes it, without reading the call stack
+		// through whoever makes it. granteeMakingTheCall names the app, agent or engine
+		// making it, so a model can count the call against its App Limit or Engine
+		// Limit; it decides nothing about access
 		if (covers(held, levels.forProjectCode())) {
-			return EngineAccessDecision.person(access, project ? null : granteeMakingTheCall(engineId));
+			return EngineAccessDecision.person(access, targetIsProject ? null : granteeMakingTheCall(engineId));
 		}
 
 		AccessPermissionEnum required = levels.forEveryCall();
-		// A project's custom code calling the method itself needs the level for project
-		// code, which is higher on the methods that hand back a connection or the
-		// engine's settings
+		// A project's custom code calling the method itself needs the level
+		// for project code, which is higher on the methods that hand back a
+		// connection or the engine's settings. directCallerIsProjectCode
+		// looks only at the first class below the proxy
 		if (levels.forProjectCode() != levels.forEveryCall() && directCallerIsProjectCode()) {
 			required = levels.forProjectCode();
 		}
 		// The user holds the level this call needs
 		if (covers(held, required)) {
-			return EngineAccessDecision.person(access, project ? null : granteeMakingTheCall(engineId));
+			return EngineAccessDecision.person(access, targetIsProject ? null : granteeMakingTheCall(engineId));
 		}
 
+		// The user's own access is not enough, so who is making the call decides.
+		// fromStack reads the call stack from the proxy down and answers one of four:
+		// an app's custom code, an engine's own code, the platform loading an engine or
+		// project, or the platform
 		Caller caller = Caller.fromStack();
-		// A project's custom code is acting: it has the signed in user's level, which
-		// did not cover the call, or the permission the engine or project gives its app
+		// An app's custom code is acting. The only thing left that can cover the call
+		// is the app's own permission, and every path in this block returns or throws,
+		// so none of the platform's cases below ever apply to an app's code
 		if (caller.kind() == CallerKind.PROJECT_CODE) {
 			// Custom code runs only for the user signed in on the thread
 			if (user == null) {
-				throw refused(engineId, project, method, required, null, caller);
+				throw refused(engineId, targetIsProject, method, required, null, caller);
 			}
-			// The engine or project gives the app a permission that covers the call, or
-			// the call is on the app's own project
-			AccessPermissionEnum appLevel = projectPermission(caller.projectId(), engineId, project);
+			// appPermission gives EDIT when the app is calling its own project, and
+			// otherwise the permission the engine or project gives the app
+			AccessPermissionEnum appLevel = appPermission(caller.projectId(), engineId, targetIsProject);
 			if (covers(appLevel, required)) {
-				if (project && engineId.equals(caller.projectId())) {
+				// Only the reason recorded on the Activity Log differs: the app's own project,
+				// or the permission the app was given
+				if (targetIsProject && engineId.equals(caller.projectId())) {
 					return EngineAccessDecision.of(EngineAccessReason.OWN_PROJECT, "appId", caller.projectId());
 				}
-				EngineGrantee app = EngineGrantee.ofApp(caller.projectId());
+				EngineGrantee app = EngineGrantee.ofProject(caller.projectId());
 				return EngineAccessDecision.delegated(appLevel, app, EngineAccessDecision.VIA_APP_CODE, null,
-						project ? null : app);
+						targetIsProject ? null : app);
 			}
 			// Neither the user nor the app may make the call
-			throw refused(engineId, project, method, required, user, caller);
+			throw refused(engineId, targetIsProject, method, required, user, caller);
 		}
-		// The platform loading an engine or project
+		// From here on the call is an engine's or the platform's. The platform loading
+		// an engine or project goes through
 		if (caller.kind() == CallerKind.ENGINE_LOADER) {
 			return EngineAccessDecision.of(EngineAccessReason.PLATFORM, "rule", "LOADING");
 		}
-		// A proxy handed out for the platform's own use
+		// So does a proxy handed out for the platform's own use,
+		// such as the one InternalUtility.getPlatformModel gives
 		if (forPlatformUse) {
 			return EngineAccessDecision.of(EngineAccessReason.PLATFORM, "rule", "PLATFORM_USE");
 		}
-		// The platform's own work for no user, inside a platform operation
+		// So does the platform's own work for no user, such as a cluster sync.
+		// PlatformOperation.covering names the platform operation running on this
+		// thread, or gives null when none is or when a project's custom code is on the
+		// stack
 		String operation = PlatformOperation.covering();
 		if (operation != null) {
 			return new EngineAccessDecision(EngineAccessReason.PLATFORM, null,
 					Map.of("rule", "PLATFORM_OPERATION", "operation", operation));
 		}
+		// The agent whose run the platform is doing on this thread, or null when there
+		// is none or when a project's custom code is on the stack
 		String agentId = AgentRunOperation.runningAgent();
-		boolean engineIsCalling = caller.kind() == CallerKind.ENGINE && !project;
+		// An engine calling a project is checked as the platform is, so only an engine
+		// calling another engine takes the block below
+		boolean engineIsCalling = caller.kind() == CallerKind.ENGINE && !targetIsProject;
 		if (engineIsCalling) {
 			EngineGrantee calling = caller.engine();
-			// The engine called gives the calling engine a permission that covers the call
-			AccessPermissionEnum engineLevel = calling == null || calling.isApp() ? null
-					: SecurityEngineAccessUtils.getGranteePermission(calling, engineId, false);
+			// First, the calling engine: getDelegatedPermission reads the permission the
+			// engine called gives it
+			AccessPermissionEnum engineLevel = calling == null || calling.isProject() ? null
+					: SecurityCachedAccessUtils.getDelegatedPermission(calling, engineId, false);
 			if (covers(engineLevel, required)) {
 				return EngineAccessDecision.delegated(engineLevel, calling, EngineAccessDecision.VIA_ENGINE_CODE,
 						calling, calling);
 			}
-			// The engine called gives the app whose custom code made the calling engine's
-			// call a permission that covers the level the app's own code needs
-			AccessPermissionEnum originLevel = projectPermission(caller.originAppId(), engineId, false);
+			// Next, the app whose custom code made the call the calling engine is
+			// answering. Its permission must cover the level the app's own code would need,
+			// so going through an engine never gives the app more than calling directly
+			AccessPermissionEnum originLevel = appPermission(caller.originAppId(), engineId, false);
 			if (covers(originLevel, levels.forProjectCode())) {
-				EngineGrantee app = EngineGrantee.ofApp(caller.originAppId());
+				EngineGrantee app = EngineGrantee.ofProject(caller.originAppId());
 				return EngineAccessDecision.delegated(originLevel, app, EngineAccessDecision.VIA_APP_CODE, calling,
 						app);
 			}
-			// The engine called gives the agent whose run is going on this thread a
-			// permission that covers the call
+			// Then, the agent whose run is going on this thread, through the permission the
+			// engine called gives the agent
 			AccessPermissionEnum agentLevel = agentPermission(agentId, engineId, false);
 			if (covers(agentLevel, required)) {
-				EngineGrantee agent = EngineGrantee.ofApp(agentId);
+				EngineGrantee agent = EngineGrantee.ofProject(agentId);
 				return EngineAccessDecision.delegated(agentLevel, agent, EngineAccessDecision.VIA_AGENT_RUN, calling,
 						agent);
 			}
-			// The engine calls itself, the engine answering is a project, the engine
-			// called is a venv engine, or the method only reads a public engine
-			EngineAccessDecision withoutAGrant = withoutAGrant(calling, engineId, catalogType, required);
-			if (withoutAGrant != null) {
-				return withoutAGrant;
+			// Last, the cases that need no permission: the engine calls itself, the engine
+			// answering is a project, the engine called is a venv engine, or the method
+			// only reads a public engine. When none holds, the checks below still apply
+			EngineAccessDecision allowedWithoutPermission = allowedWithoutPermission(calling, engineId, catalogType,
+					required);
+			if (allowedWithoutPermission != null) {
+				return allowedWithoutPermission;
 			}
 		}
-		// A pooled thread names its user through the insight or room of the call, read
-		// only when no project's custom code is anywhere on the stack
+		// A pooled thread has no signed in user, and names its user through the insight
+		// or room of the call, which userFromInsight reads. That is trusted only when
+		// no project's custom code is anywhere on the stack, since the code could pass
+		// someone else's insight
 		if (user == null && !PlatformOperation.projectCodeIsOnTheStack()) {
-			user = signedInUser(args);
-			access = user == null ? null : SecurityEngineAccessUtils.getUserAccess(user, engineId, project);
+			user = userFromInsight(args);
+			access = user == null ? null : SecurityCachedAccessUtils.getUserAccess(user, engineId, targetIsProject);
 			// The user of the call holds the level this call needs
 			if (access != null && covers(access.level(), required)) {
 				return EngineAccessDecision.person(access, null);
 			}
 		}
-		// The platform made the call for no user, outside a platform operation
+		// Still no user: the platform made the call
+		// for no one, outside a platform operation
 		if (user == null) {
-			throw refused(engineId, project, method, required, null, caller);
+			throw refused(engineId, targetIsProject, method, required, null, caller);
 		}
-		// The engine or project gives the agent whose run the platform is doing on this
-		// thread a permission that covers the call; on a model the agent's App Limit
-		// then counts it
-		AccessPermissionEnum agentLevel = engineIsCalling ? null : agentPermission(agentId, engineId, project);
+		// The platform is doing an agent's run, and the engine or project gives the
+		// agent a permission that covers the call; on a model the agent's App Limit
+		// then counts it. An engine's call was already checked for the agent above
+		AccessPermissionEnum agentLevel = engineIsCalling ? null : agentPermission(agentId, engineId, targetIsProject);
 		if (covers(agentLevel, required)) {
-			EngineGrantee agent = EngineGrantee.ofApp(agentId);
+			EngineGrantee agent = EngineGrantee.ofProject(agentId);
 			return EngineAccessDecision.delegated(agentLevel, agent, EngineAccessDecision.VIA_AGENT_RUN, null,
-					project ? null : agent);
+					targetIsProject ? null : agent);
 		}
-		// Anyone may read a discoverable engine or project, or a project with an
-		// insight they can open, through the platform
+		// The platform may read for the user an engine or project
+		// that is discoverable, or a project with an insight the
+		// user can open, which isReadableThroughPlatform answers.
+		// An engine's call to another engine gets neither
 		if (!engineIsCalling && required == AccessPermissionEnum.READ_ONLY
-				&& SecurityEngineAccessUtils.isReadableThroughPlatform(user, engineId, project)) {
-			return EngineAccessDecision.of(
-					project && !SecurityEngineAccessUtils.isDiscoverable(engineId, true) ? EngineAccessReason.INSIGHT
-							: EngineAccessReason.DISCOVERABLE,
-					null, null);
+				&& SecurityCachedAccessUtils.isReadableThroughPlatform(user, engineId, targetIsProject)) {
+			// The reason recorded says which of the two it was
+			return EngineAccessDecision.of(targetIsProject && !SecurityCachedAccessUtils.isDiscoverable(engineId, true)
+					? EngineAccessReason.INSIGHT
+					: EngineAccessReason.DISCOVERABLE, null, null);
 		}
-		// The engine or project is being created or deleted, so the security database
-		// does not list it
-		if (!SecurityEngineAccessUtils.isListed(engineId, project)) {
+		// The security database does not have the id, which is so only while the engine
+		// or project is being created or deleted
+		if (!SecurityCachedAccessUtils.idExists(engineId, targetIsProject)) {
 			return EngineAccessDecision.of(EngineAccessReason.PLATFORM, "rule", "BEING_CREATED_OR_DELETED");
 		}
-		// An admin, while an admin reactor or endpoint is acting
-		if (SecurityEngineAccessUtils.isAdmin(user) && AdminOperation.isRunning()) {
+		// An admin passes only while AdminOperation.isRunning,
+		// that is, while an admin reactor or admin endpoint is
+		// on the call stack and no project's custom code is
+		if (SecurityCachedAccessUtils.isAdmin(user) && AdminOperation.isRunning()) {
 			return EngineAccessDecision.of(EngineAccessReason.ADMIN, null, null);
 		}
 		// Nothing lets the call through
-		throw refused(engineId, project, method, required, user, caller);
+		throw refused(engineId, targetIsProject, method, required, user, caller);
 	}
 
 	/**
@@ -369,29 +405,39 @@ final class EngineAccessGuard {
 	 *         permission
 	 */
 	private static EngineGrantee granteeMakingTheCall(String engineId) {
-		if (!SecurityEngineAccessUtils.givesAGranteePermission(engineId, false)) {
+		// The engine gives no app, agent or engine a permission, so there is no one to
+		// name and no need to read the call stack
+		if (!SecurityCachedAccessUtils.givesADelegatedPermission(engineId, false)) {
 			return null;
 		}
 		Caller caller = Caller.fromStack();
+		// Everyone the call could be counted for, the one nearest the call first
 		List<EngineGrantee> candidates = new ArrayList<>();
 		if (caller.kind() == CallerKind.PROJECT_CODE) {
+			// An app's custom code is calling, so it can only be that app
 			if (caller.projectId() != null) {
-				candidates.add(EngineGrantee.ofApp(caller.projectId()));
+				candidates.add(EngineGrantee.ofProject(caller.projectId()));
 			}
 		} else {
-			if (caller.kind() == CallerKind.ENGINE && caller.engine() != null && !caller.engine().isApp()) {
+			// An engine's own code is calling: that engine, then the app whose custom code
+			// made the call the engine is answering
+			if (caller.kind() == CallerKind.ENGINE && caller.engine() != null && !caller.engine().isProject()) {
 				candidates.add(caller.engine());
 				if (caller.originAppId() != null) {
-					candidates.add(EngineGrantee.ofApp(caller.originAppId()));
+					candidates.add(EngineGrantee.ofProject(caller.originAppId()));
 				}
 			}
+			// The agent whose run is going on this thread,
+			// whether an engine or the platform is calling
 			String agentId = AgentRunOperation.runningAgent();
 			if (agentId != null) {
-				candidates.add(EngineGrantee.ofApp(agentId));
+				candidates.add(EngineGrantee.ofProject(agentId));
 			}
 		}
+		// The first one the engine really gives a permission to. The others have no
+		// limit on the engine that could count the call
 		for (EngineGrantee candidate : candidates) {
-			if (SecurityEngineAccessUtils.getGranteePermission(candidate, engineId, false) != null) {
+			if (SecurityCachedAccessUtils.getDelegatedPermission(candidate, engineId, false) != null) {
 				return candidate;
 			}
 		}
@@ -412,62 +458,95 @@ final class EngineAccessGuard {
 	 * @param required    the level the call needs
 	 * @return why the call goes through, or null when it needs a permission
 	 */
-	private static EngineAccessDecision withoutAGrant(EngineGrantee calling, String engineId,
+	private static EngineAccessDecision allowedWithoutPermission(EngineGrantee calling, String engineId,
 			IEngine.CATALOG_TYPE catalogType, AccessPermissionEnum required) {
-		if (calling != null && calling.isApp()) {
+		// A project is answering the call this one is made in. Its own class is the
+		// platform's, not the app's custom code, which was handled before this
+		if (calling != null && calling.isProject()) {
 			return EngineAccessDecision.of(EngineAccessReason.PLATFORM, "rule", "PROJECT_ENGINE");
 		}
+		// The engine is calling itself through its own proxy
 		if (calling != null && engineId.equals(calling.engineId())) {
 			return EngineAccessDecision.of(EngineAccessReason.PLATFORM, "rule", "ENGINE_ITSELF");
 		}
+		// A venv engine only hands out where its Python runs
 		if (catalogType == IEngine.CATALOG_TYPE.VENV) {
 			return EngineAccessDecision.of(EngineAccessReason.PLATFORM, "rule", "VENV");
 		}
-		if (required == AccessPermissionEnum.READ_ONLY && SecurityEngineAccessUtils.isPublic(engineId)) {
+		// Everyone may read a public engine, so an engine may too
+		if (required == AccessPermissionEnum.READ_ONLY && SecurityCachedAccessUtils.isPublic(engineId)) {
 			return EngineAccessDecision.of(EngineAccessReason.PUBLIC, "level",
 					AccessPermissionEnum.READ_ONLY.getLevelName());
 		}
+		// The engine needs a permission it was not given
 		return null;
 	}
 
+	/**
+	 * Whether a level is at least the one needed.
+	 *
+	 * @param held     the level someone has, or null for none
+	 * @param required the level the call needs
+	 * @return whether the level held is the same or higher
+	 */
 	private static boolean covers(AccessPermissionEnum held, AccessPermissionEnum required) {
+		// The ids run from OWNER 1 to READ_ONLY 3,
+		// so the lower number is the higher level
 		return held != null && held.getId() <= required.getId();
 	}
 
 	/**
-	 * The level a project's custom code has on an engine or a project through its
-	 * app: EDIT on its own project, otherwise the permission the engine or project
-	 * gives the app.
+	 * The level an app's custom code has on an engine or a project, whoever the
+	 * user is: EDIT on the app's own project, otherwise the permission the engine
+	 * or project gives the app.
 	 *
-	 * @param projectId the app whose custom code is acting, or null
-	 * @param targetId  the engine or project called
-	 * @param project   whether it is a project
+	 * <p>
+	 * On its own project the level is EDIT, not one read from the security
+	 * database, which never holds a permission a project gives itself:
+	 * </p>
+	 *
+	 * <ul>
+	 * <li>READ_ONLY would be too low. The code uses its project's insights database
+	 * and Python process, which need EDIT from custom code, and most people who run
+	 * an app can only view it.</li>
+	 * <li>OWNER would be too high. It would let the code read the project's
+	 * settings and secrets, or delete the project.</li>
+	 * </ul>
+	 *
+	 * @param appId           the app whose custom code is acting, or null
+	 * @param targetId        the engine or project called
+	 * @param targetIsProject whether the target is a project
 	 * @return the level, or null for none
 	 */
-	private static AccessPermissionEnum projectPermission(String projectId, String targetId, boolean project) {
-		if (projectId == null) {
+	private static AccessPermissionEnum appPermission(String appId, String targetId, boolean targetIsProject) {
+		if (appId == null) {
 			return null;
 		}
-		if (project && projectId.equals(targetId)) {
+		// The app's code is calling the project it belongs to. An engine with the
+		// same id is not that project
+		boolean targetIsTheAppItself = targetIsProject && appId.equals(targetId);
+		if (targetIsTheAppItself) {
 			return AccessPermissionEnum.EDIT;
 		}
-		return SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(projectId), targetId, project);
+		return SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(appId), targetId,
+				targetIsProject);
 	}
 
 	/**
 	 * The level an agent's run has on an engine or a project through the agent: the
 	 * permission the engine or project gives the agent.
 	 *
-	 * @param agentId  the agent whose run is going on this thread, or null
-	 * @param targetId the engine or project called
-	 * @param project  whether it is a project
+	 * @param agentId         the agent whose run is going on this thread, or null
+	 * @param targetId        the engine or project called
+	 * @param targetIsProject whether the target is a project
 	 * @return the level, or null for none
 	 */
-	private static AccessPermissionEnum agentPermission(String agentId, String targetId, boolean project) {
+	private static AccessPermissionEnum agentPermission(String agentId, String targetId, boolean targetIsProject) {
 		if (agentId == null) {
 			return null;
 		}
-		return SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(agentId), targetId, project);
+		return SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(agentId), targetId,
+				targetIsProject);
 	}
 
 	/**
@@ -479,8 +558,9 @@ final class EngineAccessGuard {
 	 * @param args the call's arguments, or null
 	 * @return the user, or null when the call is made for none
 	 */
-	private static User signedInUser(Object[] args) {
+	private static User userFromInsight(Object[] args) {
 		Insight insight = null;
+		// The insight the call was given, or the one of the room it was given
 		if (args != null) {
 			for (Object arg : args) {
 				if (arg instanceof Insight) {
@@ -493,6 +573,7 @@ final class EngineAccessGuard {
 				}
 			}
 		}
+		// The call was given neither, so the insight the thread names
 		if (insight == null) {
 			String insightId = ThreadStore.getInsightId();
 			insight = insightId == null ? null : InsightStore.getInstance().get(insightId);
@@ -500,6 +581,14 @@ final class EngineAccessGuard {
 		return insight == null ? null : insight.getUser();
 	}
 
+	/**
+	 * Whether a project's custom code called the proxy itself, rather than through
+	 * a platform or engine class. Only then does a method need its level for
+	 * project code.
+	 *
+	 * @return whether the first platform or project class below the proxy is a
+	 *         project's
+	 */
 	private static boolean directCallerIsProjectCode() {
 		return STACK.walk(frames -> {
 			StackWalker.StackFrame directCaller = firstCallerFrame(frames.iterator());
@@ -516,28 +605,38 @@ final class EngineAccessGuard {
 	 * @return that frame, or null when the stack has none
 	 */
 	private static StackWalker.StackFrame firstCallerFrame(Iterator<StackWalker.StackFrame> frames) {
+		// The top of the stack is always the same three layers,
+		// in this order: this guard, the proxy's handler, the
+		// proxy. passed says how many of them are behind us
 		int passed = 0;
 		while (frames.hasNext()) {
 			StackWalker.StackFrame frame = frames.next();
 			Class<?> frameClass = frame.getDeclaringClass();
 			if (passed == 0) {
+				// This guard, and the JDK's stack walking it runs
+				// through, whose classes have no class loader
 				if (isGuard(frameClass) || frameClass.getClassLoader() == null) {
 					continue;
 				}
 				passed = 1;
 			}
 			if (passed == 1) {
+				// The handler that asked for the check
 				if (frameClass == PipelineInvocationHandler.class) {
 					continue;
 				}
 				passed = 2;
 			}
 			if (passed == 2) {
+				// The proxy the caller called
 				if (Proxy.isProxyClass(frameClass)) {
 					continue;
 				}
 				passed = 3;
 			}
+			// Below the proxy is the caller. The JDK's and shared
+			// libraries' classes are passed over, so a call made through a
+			// lambda or a stream still belongs to the class that used it
 			if (SandboxedClassLoading.isProjectClass(frameClass) || isPlatform(frameClass)) {
 				return frame;
 			}
@@ -545,10 +644,24 @@ final class EngineAccessGuard {
 		return null;
 	}
 
+	/**
+	 * Whether a class is this guard or one nested in it, whose frames are at the
+	 * top of every stack it reads.
+	 *
+	 * @param candidate a class on the call stack
+	 * @return whether it is the guard's
+	 */
 	private static boolean isGuard(Class<?> candidate) {
 		return candidate == EngineAccessGuard.class || candidate.getNestHost() == EngineAccessGuard.class;
 	}
 
+	/**
+	 * Whether a class is SEMOSS's own, by its package. A project's classes are told
+	 * apart by their class loader, which is checked first.
+	 *
+	 * @param candidate a class on the call stack
+	 * @return whether its package is the platform's
+	 */
 	private static boolean isPlatform(Class<?> candidate) {
 		return candidate.getName().startsWith(PLATFORM_PACKAGE);
 	}
@@ -567,12 +680,27 @@ final class EngineAccessGuard {
 				&& !IOutputReactor.class.isAssignableFrom(candidate);
 	}
 
+	/**
+	 * Whether a frame is one of the getters that load an engine or project
+	 * ({@link #LOADERS}).
+	 *
+	 * @param frame a frame of the call stack
+	 * @return whether the frame is a loader's
+	 */
 	private static boolean isLoader(StackWalker.StackFrame frame) {
 		Class<?> frameClass = frame.getDeclaringClass();
 		return (frameClass == Utility.class || frameClass == InternalUtility.class)
 				&& LOADERS.contains(frame.getMethodName());
 	}
 
+	/**
+	 * Adds a detail to a refusal's Activity Log row, leaving out one that has no
+	 * value.
+	 *
+	 * @param details the details so far
+	 * @param key     the detail's name
+	 * @param value   its value, or null
+	 */
 	private static void putIfPresent(Map<String, Object> details, String key, String value) {
 		if (value != null) {
 			details.put(key, value);
@@ -583,18 +711,21 @@ final class EngineAccessGuard {
 	 * The refusal of a call, which is logged here and recorded by the proxy: the
 	 * message the caller gets, and the level the call needed and who made it.
 	 *
-	 * @param engineId the engine or project called
-	 * @param project  whether it is a project
-	 * @param method   the method called
-	 * @param required the level the call needed
-	 * @param user     the signed in user, or null
-	 * @param caller   who was acting
+	 * @param engineId        the engine or project called
+	 * @param targetIsProject whether it is a project
+	 * @param method          the method called
+	 * @param required        the level the call needed
+	 * @param user            the signed in user, or null
+	 * @param caller          who was acting
 	 * @return the refusal to throw
 	 */
-	private static EngineAccessRefusedException refused(String engineId, boolean project, Method method,
+	private static EngineAccessRefusedException refused(String engineId, boolean targetIsProject, Method method,
 			AccessPermissionEnum required, User user, Caller caller) {
-		String kind = project ? "Project " : "Engine ";
+		String kind = targetIsProject ? "Project " : "Engine ";
 		String level = required.getLevelName();
+		// The platform calling for no user points at platform code that should run
+		// inside a platform operation, so it is a warning that names the class. Any
+		// other refusal is expected and logged as information
 		if (user == null && caller.kind() == CallerKind.PLATFORM) {
 			classLogger.warn("Refused {} on {}{}: the platform made the call with no signed in user and outside a "
 					+ "platform operation, from {}", method.getName(), kind, engineId, caller.className());
@@ -607,7 +738,9 @@ final class EngineAccessGuard {
 					AgentRunOperation.runningAgent(), caller.className());
 		}
 		String agentId = AgentRunOperation.runningAgent();
-		boolean engineIsCalling = caller.kind() == CallerKind.ENGINE && !project;
+		boolean engineIsCalling = caller.kind() == CallerKind.ENGINE && !targetIsProject;
+		// What the Activity Log shows for the refusal: the level needed, whose work the
+		// call was, and the app, engine and agent involved
 		Map<String, Object> details = new LinkedHashMap<>();
 		details.put("levelNeeded", level);
 		details.put("via", caller.kind() == CallerKind.PROJECT_CODE ? EngineAccessDecision.VIA_APP_CODE
@@ -617,6 +750,9 @@ final class EngineAccessGuard {
 				caller.kind() == CallerKind.PROJECT_CODE ? caller.projectId() : caller.originAppId());
 		putIfPresent(details, "callingEngineId", caller.engine() == null ? null : caller.engine().engineId());
 		putIfPresent(details, "agentId", caller.kind() == CallerKind.PROJECT_CODE ? null : agentId);
+		// The message names everyone whose permission was looked at and did not cover
+		// the call. It never says whether the engine or project exists, so an id cannot
+		// be tested by calling it
 		if (caller.kind() == CallerKind.PROJECT_CODE && user == null) {
 			return new EngineAccessRefusedException(
 					"A custom reactor needs a signed in user to call " + method.getName() + " on " + kind + engineId,
@@ -628,6 +764,7 @@ final class EngineAccessGuard {
 							+ " permission on it, which a custom reactor needs to call " + method.getName(),
 					details);
 		}
+		// From here on, an agent's run is named when one made the call
 		String agent = agentId == null ? "" : " nor agent " + agentId + ", whose run made the call,";
 		if (engineIsCalling) {
 			String calling = caller.engine() == null ? "the calling engine" : "engine " + caller.engine().engineId();
@@ -679,35 +816,58 @@ final class EngineAccessGuard {
 	private record Caller(CallerKind kind, String projectId, EngineGrantee engine, String originAppId,
 			String className) {
 
+		/**
+		 * Reads the call stack from the proxy down until a class says whose work the
+		 * call is. The first of these decides: a project's custom code, another proxy
+		 * call or an engine being opened, the platform loading an engine or project, or
+		 * a reactor the user runs. With none of them, it is the platform.
+		 *
+		 * @return who is acting
+		 */
 		static Caller fromStack() {
 			return STACK.walk(frames -> {
 				Iterator<StackWalker.StackFrame> each = frames.iterator();
+				// Start at the class that called the proxy, and
+				// read down until a class says whose work this is
 				StackWalker.StackFrame frame = firstCallerFrame(each);
 				String className = frame == null ? null : frame.getDeclaringClass().getName();
 				boolean anEngineIsActing = false;
 				while (frame != null) {
 					Class<?> frameClass = frame.getDeclaringClass();
+					// A class of a project's custom code comes first, so the call is that
+					// project's. projectIdOf names the project whose class loader loaded it
 					if (SandboxedClassLoading.isProjectClass(frameClass)) {
 						return new Caller(CallerKind.PROJECT_CODE, SandboxedClassLoading.projectIdOf(frameClass), null,
 								null, className);
 					}
+					// Another proxy call comes first, so the engine answering that call is making
+					// this one. actingEngine names the engine, and originAppOf reads on down for
+					// the app whose custom code made the call it is answering
 					if (frameClass == PipelineInvocationHandler.class) {
-						return new Caller(CallerKind.ENGINE, null, EngineCallPermission.actingEngine(),
-								originAppOf(each), className);
+						return new Caller(CallerKind.ENGINE, null, RunningEngineCall.actingEngine(), originAppOf(each),
+								className);
 					}
+					// The getter that loads engines and projects comes first. With an engine's
+					// class above it, the engine is making the call from its own open; otherwise
+					// the platform is loading
 					if (isLoader(frame)) {
-						return anEngineIsActing && EngineCallPermission.isOpening()
-								? new Caller(CallerKind.ENGINE, null, EngineCallPermission.actingEngine(), null,
-										className)
+						return anEngineIsActing && RunningEngineCall.isOpening()
+								? new Caller(CallerKind.ENGINE, null, RunningEngineCall.actingEngine(), null, className)
 								: new Caller(CallerKind.ENGINE_LOADER, null, null, null, className);
 					}
+					// An engine's own class: an engine is acting, but which one is known only at
+					// the proxy call or the loader further down
 					if (IEngine.class.isAssignableFrom(frameClass) && !Proxy.isProxyClass(frameClass)) {
 						anEngineIsActing = true;
 					} else if (isReactorTheUserRuns(frameClass)) {
+						// A reactor the user runs is the platform
+						// working for the user, whatever is below it
 						break;
 					}
 					frame = each.hasNext() ? each.next() : null;
 				}
+				// No proxy call or loader was found. An engine's class was seen but which
+				// engine is not known, or it is simply the platform
 				return new Caller(anEngineIsActing ? CallerKind.ENGINE : CallerKind.PLATFORM, null, null, null,
 						className);
 			});
@@ -729,13 +889,17 @@ final class EngineAccessGuard {
 			while (frames.hasNext()) {
 				StackWalker.StackFrame frame = frames.next();
 				Class<?> frameClass = frame.getDeclaringClass();
+				// The app's custom code that started the chain of engine calls
 				if (SandboxedClassLoading.isProjectClass(frameClass)) {
 					return SandboxedClassLoading.projectIdOf(frameClass);
 				}
+				// Still inside the chain: an engine, its proxy or its proxy's handler
 				if (frameClass == PipelineInvocationHandler.class || Proxy.isProxyClass(frameClass)
 						|| IEngine.class.isAssignableFrom(frameClass)) {
 					continue;
 				}
+				// The platform is between the engines and
+				// whatever is below, so no app made the call
 				if (isLoader(frame) || isReactorTheUserRuns(frameClass)) {
 					return null;
 				}

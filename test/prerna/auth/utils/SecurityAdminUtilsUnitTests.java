@@ -56,6 +56,7 @@ import org.mockito.Mockito;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AuthProvider;
+import prerna.auth.PasswordRequirements;
 import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
@@ -1442,11 +1443,22 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 				instance.getAllProjectSettings(null, null, null, null, null, null, null, "memberid",
 						AuthProvider.NATIVE.getLabel(), readOnly, null).stream().map(s -> s.get("project_id"))
 						.toList());
-		assertEquals(List.of("teamproject"), instance
-				.getAllProjectSettings(null, null, null, null, null, null, null, "memberid", null, readOnly, null)
-				.stream().map(s -> s.get("project_id")).toList());
 		assertTrue(instance.getAllProjectSettings(null, null, null, null, null, null, null, "memberid",
 				AuthProvider.MICROSOFT.getLabel(), readOnly, null).isEmpty());
+	}
+
+	/**
+	 * The same id under another login type is another person, so the id alone is
+	 * refused.
+	 */
+	@Test
+	void testGetAllSettings_aPermissionUserNeedsTheirLoginType() {
+		for (String type : new String[] { null, " " }) {
+			assertThrows(IllegalArgumentException.class, () -> instance.getAllEngineSettings(null, null, null, null,
+					null, null, null, "memberid", type, List.of(3), null));
+			assertThrows(IllegalArgumentException.class, () -> instance.getAllProjectSettings(null, null, null, null,
+					null, null, null, "memberid", type, null, null));
+		}
 	}
 
 	/**
@@ -1535,6 +1547,26 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 
 		List<Map<String, Object>> users = instance.getInsightUsersNoCredentials("project1", "insight1", null, 10, 0);
 		assertNotNull(users);
+	}
+
+	@Test
+	void testGetInsightUsersNoCredentials_searchesAndPages() {
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		for (String name : List.of("pagec", "pagea", "pageb")) {
+			UnitTestSecurityAuthUtils.createUser(name, false);
+		}
+
+		assertEquals(List.of("pageaid", "pagebid", "pagecid"), insightStrangers("page", -1, -1));
+		assertEquals(List.of("pageaid", "pagebid"), insightStrangers("page", 2, 0));
+		assertEquals(List.of("pagecid"), insightStrangers("page", 2, 2));
+		assertTrue(insightStrangers("nobody", 10, 0).isEmpty());
+	}
+
+	/** The ids of the people without access to insight1 a search finds. */
+	private List<Object> insightStrangers(String searchTerm, long limit, long offset) {
+		return instance.getInsightUsersNoCredentials("project1", "insight1", searchTerm, limit, offset).stream()
+				.map(row -> row.get("id")).toList();
 	}
 
 	///
@@ -1981,6 +2013,28 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		assertEquals(1, count);
 	}
 
+	/**
+	 * The admin list and its count find people by the same id, name, username and
+	 * email.
+	 */
+	@Test
+	void testGetInsightUsersCount_countsThePeopleTheSearchLists() {
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createUser("jane", false);
+		UnitTestSecurityAuthUtils.createUser("omar", false);
+		instance.addInsightUser("janeid", null, "project1", "insight1", "READ_ONLY", adminUser, null);
+		instance.addInsightUser("omarid", null, "project1", "insight1", "READ_ONLY", adminUser, null);
+
+		for (String search : List.of("janeid", "janename", "jane@test.com", " jane ")) {
+			List<Map<String, Object>> users = instance.getInsightUsers("project1", "insight1", search, null, 10, 0);
+			assertEquals(1, users.size(), search);
+			assertEquals("janeid", users.getFirst().get("id"), search);
+			assertEquals(1, instance.getInsightUsersCount("project1", "insight1", search, null), search);
+		}
+		assertEquals(0, instance.getInsightUsersCount("project1", "insight1", "nobody", null));
+	}
+
 	///
 	/// grantNewUsersInsightAccess
 	///
@@ -2024,6 +2078,43 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		// This method depends on PasswordRequirements configuration
 		List<Object[]> emails = instance.getUserEmailsGettingLocked();
 		assertNotNull(emails);
+	}
+
+	/**
+	 * An account that has never signed in, as an admin's new account is until its
+	 * first sign in, is not warned and does not stop the warnings to the others.
+	 */
+	@Test
+	void testGetUserEmailsGettingLocked_anAccountThatNeverSignedInDoesNotStopTheOthers() throws Exception {
+		// the admin and ben have never signed in
+		UnitTestSecurityAuthUtils.createUser("ana", false);
+		UnitTestSecurityAuthUtils.createUser("ben", false);
+		UnitTestSecurityAuthUtils.createUser("cara", false);
+		UnitTestSecurityAuthUtils.createUser("dan", false);
+		lastSignedIn("anaid", 80);
+		lastSignedIn("caraid", 85);
+		lastSignedIn("danid", 5);
+
+		// accounts lock after 90 days, and the warning starts 14 days before
+		PasswordRequirements requirements = Mockito.mock(PasswordRequirements.class);
+		Mockito.when(requirements.getDaysToLock()).thenReturn(90);
+		Mockito.when(requirements.getDaysToLockEmail()).thenReturn(14);
+		List<Object[]> rows;
+		try (MockedStatic<PasswordRequirements> settings = Mockito.mockStatic(PasswordRequirements.class)) {
+			settings.when(PasswordRequirements::getInstance).thenReturn(requirements);
+			rows = instance.getUserEmailsGettingLocked();
+		}
+
+		List<Object> emails = rows.stream().map(row -> row[0]).sorted().toList();
+		assertEquals(List.of("ana@test.com", "cara@test.com"), emails);
+	}
+
+	/** Records that an account last signed in some days ago */
+	private void lastSignedIn(String userId, int daysAgo) throws Exception {
+		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE SMSS_USER SET LASTLOGIN=? WHERE ID=?", ps -> {
+			ps.setTimestamp(1, Timestamp.from(Instant.now().minus(daysAgo, ChronoUnit.DAYS)));
+			ps.setString(2, userId);
+		});
 	}
 
 	///

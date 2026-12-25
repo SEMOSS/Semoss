@@ -49,20 +49,20 @@ import prerna.auth.access.EngineGrantee;
  * a person whose only way to the model is that app or engine.
  * </p>
  */
-public final class EngineCallPermission {
+public final class RunningEngineCall {
 
 	private static final ThreadLocal<State> RUNNING = new ThreadLocal<>();
 
-	private EngineCallPermission() {
+	private RunningEngineCall() {
 	}
 
 	/**
-	 * The app or engine whose permission the call being answered on this thread
-	 * uses, when the engine gives it one.
+	 * The app, agent or engine whose permission the call being answered on this
+	 * thread uses, when the engine gives it one.
 	 *
-	 * @return the app whose custom reactors made the call or the engine whose own
-	 *         code made it; null for a call made by the platform, by a person, or
-	 *         by an app or engine the engine gives no permission
+	 * @return the app whose custom reactors made the call, the engine whose own
+	 *         code made it, or the agent whose run made it; null when none of them
+	 *         made it, or when the engine gives the one that did no permission
 	 */
 	public static EngineGrantee granteeMakingTheCall() {
 		State state = RUNNING.get();
@@ -75,7 +75,7 @@ public final class EngineCallPermission {
 	 * {@code open}; close it when the engine has opened.
 	 *
 	 * <pre>
-	 * try (EngineCallPermission.Opening opening = EngineCallPermission.opening(engineId, engineType)) {
+	 * try (RunningEngineCall.Opening opening = RunningEngineCall.opening(engineId, engineType)) {
 	 * 	engine.open(smssProp);
 	 * }
 	 * </pre>
@@ -161,6 +161,12 @@ public final class EngineCallPermission {
 		private final Thread thread;
 		private boolean closed;
 
+		/**
+		 * Marks the start of an engine's {@code open} on this thread.
+		 *
+		 * @param previous the state to put back when the engine has opened, or null for
+		 *                 none
+		 */
 		private Opening(State previous) {
 			this.previous = previous;
 			this.thread = Thread.currentThread();

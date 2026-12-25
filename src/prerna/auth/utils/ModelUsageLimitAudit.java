@@ -56,7 +56,7 @@ import prerna.util.Utility;
  * Limit, the Public Use Limit and the Model Total), are recorded by
  * {@link PermissionBatchAudit} after the batch commits.</li>
  * <li>Limits that span models, set by admins (the General Platform Limit, a
- * Team Total and a User's Total Model Limit), are recorded through
+ * Team Total and a User's General Limit), are recorded through
  * {@link #recordAdminChange} after they are saved.</li>
  * </ul>
  */
@@ -90,7 +90,7 @@ final class ModelUsageLimitAudit {
 		case MODEL:
 			return "MODEL_TOTAL";
 		case ENGINE:
-			return key.isAppGrantee() ? "APP" : "ENGINE";
+			return key.isProjectGrantee() ? "APP" : "ENGINE";
 		default:
 			return "PLATFORM";
 		}
@@ -146,9 +146,9 @@ final class ModelUsageLimitAudit {
 
 	/**
 	 * Records a change an admin made to a limit that spans models: the General
-	 * Platform Limit, a Team Total, or a person's User's Total Model Limit. Nothing
-	 * is recorded when the limit is the same as before or user tracking is off, and
-	 * a failure to record is logged, since the change is already saved.
+	 * Platform Limit, a Team Total, or a person's User's General Limit. Nothing is
+	 * recorded when the limit is the same as before or user tracking is off, and a
+	 * failure to record is logged, since the change is already saved.
 	 *
 	 * @param user   the admin who made the change, or null when the audit trail
 	 *               reads it from the request

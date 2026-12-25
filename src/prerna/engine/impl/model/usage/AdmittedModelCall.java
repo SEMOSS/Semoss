@@ -65,18 +65,18 @@ import prerna.engine.impl.model.usage.ModelUsageEvaluation.RuleCheck;
  * </p>
  *
  * <p>
- * A ticket finishes once: the first of {@link #bill(ModelUsageReport)} and
- * {@link #release()} settles it and the other does nothing, so a call is never
- * billed twice and never billed after it was released. A batch bills its
+ * An admitted call finishes once: the first of {@link #bill(ModelUsageReport)}
+ * and {@link #release()} settles it and the other does nothing, so a call is
+ * never billed twice and never billed after it was released. A batch bills its
  * results with {@link #billPart(ModelUsageReport)} as they come in, and
  * releases what is left when it ends. The source billed, {@link #billedTo()},
  * goes on the response's {@code usageLimits} and on the call's inference log
  * rows.
  * </p>
  */
-public class ModelUsageTicket {
+public class AdmittedModelCall {
 
-	private static final Logger classLogger = LogManager.getLogger(ModelUsageTicket.class);
+	private static final Logger classLogger = LogManager.getLogger(AdmittedModelCall.class);
 
 	/**
 	 * The keyword argument the Python {@code ask} and {@code embeddings} calls take
@@ -141,7 +141,27 @@ public class ModelUsageTicket {
 	private Long costMicros;
 	private ModelUsageReport billedReport;
 
-	ModelUsageTicket(IModelUsageCounterStore store, Clock clock, ModelUsageEvaluation evaluation, String modelName,
+	/**
+	 * Makes the admitted call {@link ModelUsageGuard} gives back once its limits
+	 * let the call run.
+	 *
+	 * @param store           the counters, or null for a call that is not counted
+	 * @param clock           the clock that picks the window a call is billed in,
+	 *                        or null for the system's
+	 * @param evaluation      how the person's path stood when the call was
+	 *                        admitted, or null
+	 * @param modelName       the model's name, for messages
+	 * @param priceEntry      the model's prices, or null when none are known
+	 * @param targets         the counters the call is billed on, or null for none
+	 * @param reservation     what is reserved while the call runs, or null for none
+	 * @param reservedMetrics what each reserved counter counts, by its key, or null
+	 *                        for none
+	 * @param allowance       what the call may use, or null for no ceiling
+	 * @param embeddings      whether the call embeds
+	 * @param billedTo        the source billed, as the inference logs record it, or
+	 *                        null
+	 */
+	AdmittedModelCall(IModelUsageCounterStore store, Clock clock, ModelUsageEvaluation evaluation, String modelName,
 			Map<String, Object> priceEntry, List<ChargeTarget> targets, ModelUsageReservation reservation,
 			Map<String, Metric> reservedMetrics, Allowance allowance, boolean embeddings, ModelUsageBilledTo billedTo) {
 		this.store = store;
@@ -158,13 +178,14 @@ public class ModelUsageTicket {
 	}
 
 	/**
-	 * Makes the ticket for a call with no limits to check, such as one SEMOSS makes
-	 * with no user. It has no ceiling, and billing or releasing it does nothing.
+	 * Makes the admitted call for one with no limits to check, such as one SEMOSS
+	 * makes with no user. It has no ceiling, and billing or releasing it does
+	 * nothing.
 	 *
-	 * @return a ticket for a call no limit applies to, which bills nothing
+	 * @return an admitted call no limit applies to, which bills nothing
 	 */
-	public static ModelUsageTicket none() {
-		return new ModelUsageTicket(null, null, null, null, null, null, null, null, Allowance.NONE, false, null);
+	public static AdmittedModelCall none() {
+		return new AdmittedModelCall(null, null, null, null, null, null, null, null, Allowance.NONE, false, null);
 	}
 
 	/**
@@ -263,6 +284,15 @@ public class ModelUsageTicket {
 		settle(null, List.of());
 	}
 
+	/**
+	 * Gives back what the call reserved and adds its charges to the counters. A
+	 * failure is only logged, since the call has already run and its reservation
+	 * expires on its own.
+	 *
+	 * @param released how much of each reserved counter to give back, or null for
+	 *                 the whole reservation
+	 * @param charges  what to add to each counter
+	 */
 	private void settle(Map<String, Long> released, List<ModelUsageCharge> charges) {
 		if (store == null || (reservation == null && charges.isEmpty())) {
 			return;
@@ -272,10 +302,18 @@ public class ModelUsageTicket {
 		} catch (RuntimeException e) {
 			// the call has already run, so a failure is logged rather than thrown;
 			// the reservation expires on its own
-			classLogger.warn("Unable to bill a model call to its usage limit counters: " + e.getMessage());
+			classLogger.warn("Unable to bill a model call to its usage limit counters: {}", e.getMessage());
 		}
 	}
 
+	/**
+	 * Works out what a call adds to each counter it is billed on, in the window
+	 * that holds the moment of billing. A counter it adds nothing to is left out.
+	 *
+	 * @param report what the call used
+	 * @param cost   its cost in millionths of a dollar
+	 * @return the charges
+	 */
 	private List<ModelUsageCharge> charges(ModelUsageReport report, long cost) {
 		List<ModelUsageCharge> charges = new ArrayList<>();
 		if (targets.isEmpty()) {
@@ -391,6 +429,7 @@ public class ModelUsageTicket {
 		if (evaluation == null || (billedTo == null && evaluation.checksForCall().isEmpty())) {
 			return null;
 		}
+		// Who the call was billed to, and by which type of limit
 		Step billed = evaluation.getBilled();
 		Map<String, Object> limits = new LinkedHashMap<>();
 		Map<String, Object> source = null;
@@ -400,6 +439,8 @@ public class ModelUsageTicket {
 		}
 		limits.put("billedTo", source);
 		limits.put("unlimited", billed != null && billed.isUnlimited());
+		// Each rule of the source billed, then those of its Team Total when it is a
+		// team, with what the rule has used, this call included
 		List<Map<String, Object>> rules = new ArrayList<>();
 		if (billed != null) {
 			for (RuleCheck check : evaluation.checksOf(billed, false)) {
@@ -410,6 +451,7 @@ public class ModelUsageTicket {
 			}
 		}
 		limits.put("rules", rules);
+		// The ceilings that have rules, in the same form
 		List<Map<String, Object>> ceilings = new ArrayList<>();
 		for (Step ceiling : evaluation.getPath().getCeilings()) {
 			List<RuleCheck> checks = evaluation.checksOf(ceiling, false);
@@ -441,6 +483,8 @@ public class ModelUsageTicket {
 		if (evaluation == null) {
 			return null;
 		}
+		// The response names one rule: the one with the largest share of its amount
+		// used, this call included, which is the next to refuse a call
 		RuleCheck closest = null;
 		double closestShare = -1;
 		for (RuleCheck check : evaluation.checksForCall()) {
@@ -463,6 +507,13 @@ public class ModelUsageTicket {
 		return restriction;
 	}
 
+	/**
+	 * Writes a rule for the response's usage limits, with what it has used and when
+	 * it resets.
+	 *
+	 * @param check the rule with what its counters held
+	 * @return the rule's values by name
+	 */
 	private Map<String, Object> ruleUsage(RuleCheck check) {
 		Map<String, Object> rule = new LinkedHashMap<>();
 		rule.put("metric", check.metric().name());
@@ -480,13 +531,16 @@ public class ModelUsageTicket {
 	 * Works out a rule's used for the response: what the counters held when they
 	 * were read, plus what this call used once it is billed.
 	 *
+	 * @param check the rule with what its counters held
 	 * @return what the rule has counted, this call included once it is billed
 	 */
 	private long usedAfter(RuleCheck check) {
+		// What the counters held when the call was admitted
 		long used = check.usedSoFar();
 		if (billedReport == null || !check.applies) {
 			return used;
 		}
+		// The call is billed, so what it used of the rule's metric is added
 		switch (check.metric()) {
 		case TOKENS:
 			return used + billedReport.totalTokens();
@@ -499,6 +553,12 @@ public class ModelUsageTicket {
 		}
 	}
 
+	/**
+	 * The word the response's usage restriction has for what a rule counts.
+	 *
+	 * @param metric what the rule counts
+	 * @return {@code token}, {@code cost} or {@code compute}
+	 */
 	private static String restrictedBy(Metric metric) {
 		switch (metric) {
 		case TOKENS:

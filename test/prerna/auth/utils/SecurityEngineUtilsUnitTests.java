@@ -44,6 +44,8 @@ import static org.mockito.Mockito.times;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -279,6 +281,20 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		assertEquals("admin@test.com", owners.getFirst());
 	}
 
+	@Test
+	void testGetEngineOwners_leavesOutAnOwnerWithNoEmail() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createUser("user3", false);
+		UnitTestSecurityAuthUtils.createEngine("engineId", "engineName", user);
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, "user2id", "engineId", "OWNER");
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, "user3id", "engineId", "OWNER");
+		securityDb.insertData("UPDATE SMSS_USER SET EMAIL=NULL WHERE ID='adminid'");
+		securityDb.insertData("UPDATE SMSS_USER SET EMAIL=' ' WHERE ID='user2id'");
+
+		assertEquals(List.of("user3@test.com"), SecurityEngineUtils.getEngineOwners("engineId"));
+	}
+
 	///
 	/// getENgineAliasForId
 	///
@@ -390,6 +406,44 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		String val = SecurityEngineUtils.getEngineMarkdown(user, "id1");
 
 		assertNull(val);
+	}
+
+	/**
+	 * A private engine's markdown is read by the people in a team with access and,
+	 * once the engine is public or discoverable, by everyone.
+	 */
+	@Test
+	void testGetEngineMarkdown_teamPublicAndDiscoverable() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+		SecurityEngineUtils.setEngineDiscoverable(user, "testId", false);
+		SecurityEngineUtils.updateEngineMetadata(user, "testId", Map.of(Constants.MARKDOWN, "# Title"));
+		assertEquals("# Title", SecurityEngineUtils.getEngineMarkdown(user, "testId"));
+		assertNull(SecurityEngineUtils.getEngineMarkdown(user2, "testId"));
+
+		joinTeamWithEngineAccess(user, "user2id", "testId");
+		assertEquals("# Title", SecurityEngineUtils.getEngineMarkdown(user2, "testId"));
+		assertNull(SecurityEngineUtils.getEngineMarkdown(user3, "testId"));
+
+		SecurityEngineUtils.setEngineGlobal(user, "testId", true);
+		assertEquals("# Title", SecurityEngineUtils.getEngineMarkdown(user3, "testId"));
+
+		SecurityEngineUtils.setEngineGlobal(user, "testId", false);
+		SecurityEngineUtils.setEngineDiscoverable(user, "testId", true);
+		assertEquals("# Title", SecurityEngineUtils.getEngineMarkdown(user3, "testId"));
+	}
+
+	/**
+	 * Makes a custom team with Read-Only access to an engine and puts a native user
+	 * in it.
+	 */
+	private static void joinTeamWithEngineAccess(User admin, String userId, String engineId) throws Exception {
+		AdminSecurityGroupUtils teams = AdminSecurityGroupUtils.getInstance(admin);
+		teams.addGroup(admin, "team", "CUSTOM", "a team");
+		teams.addUserToGroup(admin, "team", userId, "NATIVE", null);
+		teams.addGroupEnginePermission(admin, "team", "CUSTOM", engineId, AccessPermissionEnum.READ_ONLY.getId(), null);
 	}
 
 	@Test
@@ -558,6 +612,25 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		assertFalse(SecurityEngineUtils.userIsOwner(secondUser, "testId"));
 		assertTrue(SecurityEngineUtils.userCanEditEngine(secondUser, "testId"));
+		assertEquals(-1, SecurityEngineUtils.getUserPendingAccessRequest(secondUser, "testId"));
+	}
+
+	///
+	/// getUserPendingAccessRequest
+	///
+
+	@Test
+	void testGetUserPendingAccessRequest_aWithdrawnRequestNoLongerWaits() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User secondUser = UnitTestSecurityAuthUtils.createUser("second", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+		SecurityEngineUtils.setUserAccessRequest("secondid", "NATIVE", "testId", "reason",
+				AccessPermissionEnum.EDIT.getId(), secondUser);
+		assertEquals(AccessPermissionEnum.EDIT.getId(),
+				SecurityEngineUtils.getUserPendingAccessRequest(secondUser, "testId"));
+
+		assertTrue(OwnAccessRequests.withdraw(OwnAccessRequests.ENGINE, "testId", secondUser));
+
 		assertEquals(-1, SecurityEngineUtils.getUserPendingAccessRequest(secondUser, "testId"));
 	}
 
@@ -1234,7 +1307,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		IllegalAccessException ex = assertThrows(IllegalAccessException.class,
 				() -> SecurityEngineUtils.setEngineVisibility(user2, "testId", false));
-		assertEquals("The user doesn't have the permission to modify his visibility of this engine", ex.getMessage());
+		assertEquals("The user doesn't have the permission to show or hide this engine", ex.getMessage());
 
 		assertEquals(1, SecurityEngineUtils.getVisibleUserDatabaseIds(user).size());
 		SecurityEngineUtils.setEngineVisibility(user, "testId", false);
@@ -1272,7 +1345,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		IllegalAccessException ex = assertThrows(IllegalAccessException.class,
 				() -> SecurityEngineUtils.setEngineFavorite(user2, "testId", true));
-		assertEquals("The user doesn't have the permission to modify his visibility of this engine", ex.getMessage());
+		assertEquals("The user doesn't have the permission to favorite this engine", ex.getMessage());
 
 		List<Map<String, Object>> list = SecurityEngineUtils.getUserEngineList(user, null, null, false, null, null,
 				null, null, null, null);
@@ -1630,6 +1703,30 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		assertEquals(1, vals.size());
 		assertEquals("testId2", vals.getFirst().get("engine_id"));
+	}
+
+	/**
+	 * An engine a custom team gives access to is not one to ask for, and it is
+	 * again once the team's access has ended.
+	 */
+	@Test
+	void testGetUserDiscoverableEngineList_leavesOutTeamAccess() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+		SecurityEngineUtils.setEngineDiscoverable(user, "testId", true);
+		joinTeamWithEngineAccess(user, "user2id", "testId");
+
+		assertTrue(
+				SecurityEngineUtils.getUserDiscoverableEngineList(user2, null, null, null, null, null, null).isEmpty());
+
+		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE GROUPENGINEPERMISSION SET ENDDATE=? WHERE ENGINEID=?",
+				ps -> {
+					ps.setTimestamp(1, Timestamp.valueOf(LocalDateTime.now().minusDays(2)));
+					ps.setString(2, "testId");
+				});
+		assertEquals(1,
+				SecurityEngineUtils.getUserDiscoverableEngineList(user2, null, null, null, null, null, null).size());
 	}
 
 	///

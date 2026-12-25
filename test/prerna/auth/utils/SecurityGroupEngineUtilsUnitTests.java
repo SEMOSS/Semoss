@@ -118,6 +118,26 @@ public class SecurityGroupEngineUtilsUnitTests extends AbstractSecurityUtilsUnit
 		assertNull(SecurityGroupEngineUtils.getGroupDatabasePermission("groupId1", "CUSTOM", "eid1"));
 	}
 
+	/**
+	 * An ended grant gives no access while its row is still in the table, before
+	 * {@link ExpiredAccessRemoval} runs.
+	 */
+	@Test
+	void testUserGroupCanViewEngine_anEndedGrantStillInTheTableDoesNotCount() throws Exception {
+		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User member = UnitTestSecurityAuthUtils.createUser("member", false);
+		UnitTestSecurityAuthUtils.createGroup(owner, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserToGroup(owner, "groupId1", "memberid", AuthProvider.NATIVE.getLabel());
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", owner);
+		SecurityGroupEngineUtils.addEngineGroupPermission(owner, "groupId1", "CUSTOM", "eid1", "READ_ONLY", null);
+		assertTrue(SecurityEngineUtils.userCanViewEngine(member, "eid1"));
+
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPENGINEPERMISSION", "ENGINEID", "eid1", "groupId1");
+
+		assertFalse(SecurityGroupEngineUtils.userGroupCanViewEngine(member, "eid1"));
+		assertFalse(SecurityEngineUtils.userCanViewEngine(member, "eid1"));
+	}
+
 	@Test
 	void testUserGroupCanEditEngineWhileUserNotInGroup() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);

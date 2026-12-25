@@ -151,6 +151,26 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		assertNull(SecurityGroupProjectUtils.getGroupProjectPermission("groupId1", "CUSTOM", "pid1"));
 	}
 
+	/**
+	 * An ended grant gives no access while its row is still in the table, before
+	 * {@link ExpiredAccessRemoval} runs.
+	 */
+	@Test
+	public void testUserGroupCanViewProject_anEndedGrantStillInTheTableDoesNotCount() throws Exception {
+		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User member = UnitTestSecurityAuthUtils.createUser("member", false);
+		UnitTestSecurityAuthUtils.createGroup(owner, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserToGroup(owner, "groupId1", "memberid", AuthProvider.NATIVE.getLabel());
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", owner);
+		SecurityGroupProjectUtils.addProjectGroupPermission(owner, "groupId1", "CUSTOM", "pid1", "READ_ONLY", null);
+		assertTrue(SecurityProjectUtils.userCanViewProject(member, "pid1"));
+
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPPROJECTPERMISSION", "PROJECTID", "pid1", "groupId1");
+
+		assertFalse(SecurityGroupProjectUtils.userGroupCanViewProject(member, "pid1"));
+		assertFalse(SecurityProjectUtils.userCanViewProject(member, "pid1"));
+	}
+
 	@Test
 	void testUserGroupCanEditProjectWhileUserNotInGroup() {
 		// create test user

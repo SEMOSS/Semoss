@@ -56,8 +56,8 @@ import org.mockito.MockedStatic;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
+import prerna.auth.access.DelegatedPermissionQuery;
 import prerna.auth.access.EngineGrantee;
-import prerna.auth.access.GranteePermissionQuery;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
 import prerna.auth.access.ModelUsageLimitRule;
@@ -85,7 +85,7 @@ import prerna.util.SystemEngineRegistry;
  * what the engine proxy's check reads back. Each test is one rule of
  * docs/platform_services/engine_access.md.
  */
-class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class EngineDelegatedPermissionUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String ENGINE_ID = "ordersdb";
 	private static final String MODEL_ID = "ordersmodel";
@@ -142,47 +142,47 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 	@Test
 	void anOwnerGivesAnAppAPermissionOnTheEngine() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
 		assertEquals(AccessPermissionEnum.EDIT.getId(),
-				SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID).levelId());
+				SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID).levelId());
 		assertEquals(AccessPermissionEnum.EDIT,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void thePermissionIsForThatAppAndThatEngineOnly() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
-		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(OTHER_APP_ID), ENGINE_ID));
-		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), OTHER_ENGINE_ID));
+		assertNull(SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(OTHER_APP_ID), ENGINE_ID));
+		assertNull(SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), OTHER_ENGINE_ID));
 	}
 
 	@Test
 	void settingAgainChangesTheLevel() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "READ_ONLY", null);
 
 		assertEquals(AccessPermissionEnum.READ_ONLY,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 		assertEquals(1, SecurityEngine2EngineUtils.getEngineGrantees(ENGINE_ID).size());
 	}
 
 	@Test
 	void anOwnerTakesThePermissionAway() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
-		SecurityEngineUtils.removeEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID);
+		SecurityEngineUtils.removeEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID);
 
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
-		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
+		assertNull(SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void takingAwayAPermissionThatIsNotThereIsRefused() {
 		IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
-				() -> SecurityEngineUtils.removeEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID));
+				() -> SecurityEngineUtils.removeEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID));
 
 		assertEquals(SecurityEngineUtils.GRANTEE_HAS_NO_ACCESS, refusal.getMessage());
 	}
@@ -191,29 +191,29 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 	void onlyAnOwnerOfTheEngineGivesAnAppAPermission() {
 		for (User notAnOwner : List.of(editor, reader, stranger, admin)) {
 			IllegalAccessException refusal = assertThrows(IllegalAccessException.class, () -> SecurityEngineUtils
-					.setEngineGranteePermission(notAnOwner, APP_ID, APP, ENGINE_ID, "EDIT", null));
+					.setEngineDelegatedPermission(notAnOwner, APP_ID, APP, ENGINE_ID, "EDIT", null));
 			assertEquals(SecurityEngineUtils.GRANTEES_NEED_OWNER, refusal.getMessage());
 		}
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void onlyAnOwnerOfTheEngineTakesAnAppsPermissionAway() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
 		for (User notAnOwner : List.of(editor, reader, stranger, admin)) {
 			assertThrows(IllegalAccessException.class,
-					() -> SecurityEngineUtils.removeEngineGranteePermission(notAnOwner, APP_ID, APP, ENGINE_ID));
+					() -> SecurityEngineUtils.removeEngineDelegatedPermission(notAnOwner, APP_ID, APP, ENGINE_ID));
 		}
-		assertNotNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNotNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void someoneWhoIsNotAnOwnerLearnsNothingAboutTheApp() {
 		IllegalAccessException missingApp = assertThrows(IllegalAccessException.class, () -> SecurityEngineUtils
-				.setEngineGranteePermission(editor, "no-such-app", APP, ENGINE_ID, "EDIT", null));
+				.setEngineDelegatedPermission(editor, "no-such-app", APP, ENGINE_ID, "EDIT", null));
 		IllegalAccessException missingEngine = assertThrows(IllegalAccessException.class, () -> SecurityEngineUtils
-				.setEngineGranteePermission(editor, APP_ID, APP, "no-such-engine", "EDIT", null));
+				.setEngineDelegatedPermission(editor, APP_ID, APP, "no-such-engine", "EDIT", null));
 
 		assertEquals(SecurityEngineUtils.GRANTEES_NEED_OWNER, missingApp.getMessage());
 		assertEquals(SecurityEngineUtils.GRANTEES_NEED_OWNER, missingEngine.getMessage());
@@ -223,13 +223,13 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 	void anAdminGivesAndTakesAwayInAdminMode() {
 		SecurityAdminUtils adminUtils = SecurityAdminUtils.getInstance(admin);
 
-		adminUtils.setEngineGranteePermission(APP_ID, APP, ENGINE_ID, "READ_ONLY", admin, null);
+		adminUtils.setEngineDelegatedPermission(APP_ID, APP, ENGINE_ID, "READ_ONLY", admin, null);
 		assertEquals(AccessPermissionEnum.READ_ONLY,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
-		assertEquals(1, adminUtils.getEngineGranteePermissions(ENGINE_ID).size());
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
+		assertEquals(1, adminUtils.getEngineDelegatedPermissions(ENGINE_ID).size());
 
-		adminUtils.removeEngineGranteePermission(APP_ID, APP, ENGINE_ID, admin);
-		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		adminUtils.removeEngineDelegatedPermission(APP_ID, APP, ENGINE_ID, admin);
+		assertNull(SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
@@ -237,35 +237,35 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		SecurityAdminUtils adminUtils = SecurityAdminUtils.getInstance(admin);
 
 		assertThrows(IllegalArgumentException.class,
-				() -> adminUtils.setEngineGranteePermission(APP_ID, APP, "no-such-engine", "EDIT", admin, null));
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), "no-such-engine"));
+				() -> adminUtils.setEngineDelegatedPermission(APP_ID, APP, "no-such-engine", "EDIT", admin, null));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), "no-such-engine"));
 		IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
-				() -> adminUtils.getEngineGranteePermissions("no-such-engine"));
+				() -> adminUtils.getEngineDelegatedPermissions("no-such-engine"));
 		assertEquals("Engine no-such-engine does not exist", refusal.getMessage());
 	}
 
 	@Test
 	void anAppIsNeverAnOwnerOfAnEngine() {
 		IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
-				() -> SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "OWNER", null));
+				() -> SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "OWNER", null));
 
 		assertTrue(refusal.getMessage().contains("not Author access"), refusal.getMessage());
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void aLevelThatIsNotOneOfTheLevelsIsRefused() {
-		assertThrows(IllegalArgumentException.class, () -> SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID,
-				APP, ENGINE_ID, "everything", null));
+		assertThrows(IllegalArgumentException.class, () -> SecurityEngineUtils.setEngineDelegatedPermission(owner,
+				APP_ID, APP, ENGINE_ID, "everything", null));
 		assertThrows(IllegalArgumentException.class,
-				() -> SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, null, null));
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+				() -> SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, null, null));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void anAppThatDoesNotExistIsRefused() {
 		IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () -> SecurityEngineUtils
-				.setEngineGranteePermission(owner, "no-such-app", APP, ENGINE_ID, "EDIT", null));
+				.setEngineDelegatedPermission(owner, "no-such-app", APP, ENGINE_ID, "EDIT", null));
 
 		assertEquals(SecurityEngineUtils.GRANTEE_DOES_NOT_EXIST, refusal.getMessage());
 	}
@@ -273,16 +273,16 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 	@Test
 	void anAppsLimitIsOnlyOnAModel() {
 		PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(ENGINE_ID),
-				List.of(PermissionChange.add(PermissionSubject.ofEngine(APP_ID, APP),
+				List.of(PermissionChange.add(PermissionSubject.ofGrantee(APP_ID, APP),
 						new PermissionGrant("EDIT", null).withUsageLimit(appLimit(1_000, 100)))));
 
 		assertEquals(PermissionProblem.ErrorCode.INVALID_USAGE_LIMIT, problemOf(owner, batch).getErrorCode());
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void anOwnerGivesAnAppALimitOnAModelWithAnAmountForTheAppAndOneForEachUser() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
 
 		ModelUsageLimit saved = SecurityModelUsageLimitUtils
@@ -291,50 +291,50 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		assertEquals(Set.of(Counts.SHARED, Counts.EACH_PERSON),
 				Set.of(saved.getRules().get(0).getCounts(), saved.getRules().get(1).getCounts()));
 		Map<?, ?> project = (Map<?, ?>) ((List<?>) SecurityAccessPermissionBatchUtils
-				.getPermissions(owner, PermissionTargetResource.engine(MODEL_ID)).get("engines")).get(0);
+				.getPermissions(owner, PermissionTargetResource.engine(MODEL_ID)).get("grantees")).get(0);
 		assertEquals(saved.getRules().size(),
 				((ModelUsageLimit) ((Map<?, ?>) project.get("access")).get("usageLimit")).getRules().size());
 	}
 
 	@Test
 	void changingAnAppsLevelKeepsItsLimit() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
 
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "EDIT", null);
 
 		assertEquals(AccessPermissionEnum.EDIT,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), MODEL_ID));
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), MODEL_ID));
 		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.grantee(MODEL_ID, APP_ID, APP)));
 	}
 
 	@Test
 	void sendingNoLimitDefinedRemovesAnAppsLimit() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
 
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null, null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null, null);
 
 		assertNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.grantee(MODEL_ID, APP_ID, APP)));
 		assertEquals(AccessPermissionEnum.READ_ONLY,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), MODEL_ID));
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), MODEL_ID));
 	}
 
 	@Test
 	void takingAnAppsPermissionAwayRemovesItsLimit() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
 
-		SecurityEngineUtils.removeEngineGranteePermission(owner, APP_ID, APP, MODEL_ID);
+		SecurityEngineUtils.removeEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID);
 
 		assertNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.grantee(MODEL_ID, APP_ID, APP)));
 	}
 
 	@Test
 	void deletingTheAppRemovesItsLimits() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
-		SecurityEngineUtils.setEngineGranteePermission(owner, OTHER_APP_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, OTHER_APP_ID, APP, MODEL_ID, "READ_ONLY", null,
 				appLimit(2_000, 200));
 
 		SecurityProjectUtils.deleteProject(stranger, APP_ID);
@@ -349,67 +349,70 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, 1_000L, Window.DAY, Counts.SHARED),
 						new ModelUsageLimitRule(Metric.TOKENS, 2_000L, Window.DAY, Counts.SHARED)));
 		PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(MODEL_ID),
-				List.of(PermissionChange.add(PermissionSubject.ofEngine(APP_ID, APP),
+				List.of(PermissionChange.add(PermissionSubject.ofGrantee(APP_ID, APP),
 						new PermissionGrant("READ_ONLY", null).withUsageLimit(twoRulesForTheSameThing))));
 
 		assertEquals(PermissionProblem.ErrorCode.INVALID_USAGE_LIMIT, problemOf(owner, batch).getErrorCode());
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), MODEL_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), MODEL_ID));
 	}
 
 	@Test
 	void anAppIsGivenAPermissionOnAnotherApp() throws Exception {
-		SecurityProjectUtils.setProjectGranteePermission(stranger, APP_ID, APP, OTHER_APP_ID, "EDIT", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(stranger, APP_ID, APP, OTHER_APP_ID, "EDIT", null);
 
 		assertEquals(AccessPermissionEnum.EDIT,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), OTHER_APP_ID, true));
-		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(OTHER_APP_ID), APP_ID, true));
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), OTHER_APP_ID, true));
+		assertNull(
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(OTHER_APP_ID), APP_ID, true));
 	}
 
 	@Test
 	void anAppIsInABatchOnce() {
-		PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(ENGINE_ID), List.of(
-				PermissionChange.add(PermissionSubject.ofEngine(APP_ID, APP), new PermissionGrant("EDIT", null)),
-				PermissionChange.add(PermissionSubject.ofEngine(APP_ID, APP), new PermissionGrant("READ_ONLY", null))));
+		PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(ENGINE_ID),
+				List.of(PermissionChange.add(PermissionSubject.ofGrantee(APP_ID, APP),
+						new PermissionGrant("EDIT", null)),
+						PermissionChange.add(PermissionSubject.ofGrantee(APP_ID, APP),
+								new PermissionGrant("READ_ONLY", null))));
 
 		assertEquals(PermissionProblem.ErrorCode.DUPLICATE, problemOf(owner, batch).getErrorCode());
 	}
 
 	@Test
 	void anEndDateThatCannotBeReadIsRefused() {
-		assertThrows(IllegalArgumentException.class, () -> SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID,
-				APP, ENGINE_ID, "EDIT", "the end of the month"));
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertThrows(IllegalArgumentException.class, () -> SecurityEngineUtils.setEngineDelegatedPermission(owner,
+				APP_ID, APP, ENGINE_ID, "EDIT", "the end of the month"));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void aPermissionThatHasEndedIsNotInEffect() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 		endAppGrant(APP_ID);
-		SecurityEngineUtils.setEngineGranteePermission(owner, OTHER_APP_ID, APP, ENGINE_ID, "EDIT",
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, OTHER_APP_ID, APP, ENGINE_ID, "EDIT",
 				ZonedDateTime.now().plusDays(1).toString());
 
-		assertNotNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
-		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNotNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
+		assertNull(SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 		assertEquals(AccessPermissionEnum.EDIT,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(OTHER_APP_ID), ENGINE_ID));
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(OTHER_APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void aPermissionThatHasEndedIsInEffectAgainOnceItsEndDateIsMovedOrRemoved() throws Exception {
-		EngineGrantee app = EngineGrantee.ofApp(APP_ID);
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		EngineGrantee app = EngineGrantee.ofProject(APP_ID);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
 		for (String endDate : List.of("2099-01-01T00:00:00Z", "")) {
 			endAppGrant(APP_ID);
-			assertNull(SecurityEngineAccessUtils.getGranteePermission(app, ENGINE_ID));
+			assertNull(SecurityCachedAccessUtils.getDelegatedPermission(app, ENGINE_ID));
 			assertEquals(
 					new StoredAccess(AccessPermissionEnum.EDIT.getId(), false,
 							OffsetDateTime.parse("2021-01-01T00:00:00Z")),
 					SecurityEngine2EngineUtils.getStoredAccess(app, ENGINE_ID));
 
-			SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, null, endDate);
+			SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, null, endDate);
 
-			assertEquals(AccessPermissionEnum.EDIT, SecurityEngineAccessUtils.getGranteePermission(app, ENGINE_ID));
+			assertEquals(AccessPermissionEnum.EDIT, SecurityCachedAccessUtils.getDelegatedPermission(app, ENGINE_ID));
 		}
 	}
 
@@ -417,19 +420,19 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 	void aBatchSentAsJsonGivesAnAppAPermission() throws Exception {
 		List<PermissionBatch> batches = SecurityAccessPermissionBatchUtils
 				.readBatches("[{\"target\":{\"resourceType\":\"ENGINE\",\"id\":\"" + ENGINE_ID + "\"},"
-						+ "\"changes\":[{\"action\":\"ADD\",\"subject\":{\"category\":\"ENGINE\",\"id\":\"" + APP_ID
+						+ "\"changes\":[{\"action\":\"ADD\",\"subject\":{\"category\":\"GRANTEE\",\"id\":\"" + APP_ID
 						+ "\",\"type\":\"PROJECT\"},\"to\":{\"level\":\"READ_ONLY\",\"endDate\":null}}]}]");
 
 		SecurityAccessPermissionBatchUtils.saveBatches(owner, batches);
 
 		assertEquals(AccessPermissionEnum.READ_ONLY,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void aBatchThatAddsAnAppTwiceInARowIsRefusedTheSecondTime() throws Exception {
 		PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(ENGINE_ID), List
-				.of(PermissionChange.add(PermissionSubject.ofEngine(APP_ID, APP), new PermissionGrant("EDIT", null))));
+				.of(PermissionChange.add(PermissionSubject.ofGrantee(APP_ID, APP), new PermissionGrant("EDIT", null))));
 		SecurityAccessPermissionBatchUtils.saveBatches(owner, List.of(batch));
 
 		assertEquals(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS, problemOf(owner, batch).getErrorCode());
@@ -439,9 +442,9 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 	void anAddAnotherOwnerSavesFirstIsRefusedAsAlreadyHavingAccess() throws Exception {
 		// the other owner's save gives the app access between this save's check and
 		// its write: the check reads no access, and the write meets the other row
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "READ_ONLY", null);
 		PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(ENGINE_ID), List
-				.of(PermissionChange.add(PermissionSubject.ofEngine(APP_ID, APP), new PermissionGrant("EDIT", null))));
+				.of(PermissionChange.add(PermissionSubject.ofGrantee(APP_ID, APP), new PermissionGrant("EDIT", null))));
 		try (MockedStatic<SecurityEngine2EngineUtils> lookups = mockStatic(SecurityEngine2EngineUtils.class,
 				CALLS_REAL_METHODS)) {
 			lookups.when(() -> SecurityEngine2EngineUtils.getStoredAccess(any(EngineGrantee.class), eq(ENGINE_ID),
@@ -451,15 +454,15 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		}
 		// the other owner's level stays
 		assertEquals(AccessPermissionEnum.READ_ONLY,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 		assertEquals(1, SecurityEngine2EngineUtils.getEngineGrantees(ENGINE_ID).size());
 	}
 
 	@Test
 	void aRefusedRowTheSecondCheckCannotExplainIsThrownAsTheWriteFailed() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "READ_ONLY", null);
 		PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(ENGINE_ID), List
-				.of(PermissionChange.add(PermissionSubject.ofEngine(APP_ID, APP), new PermissionGrant("EDIT", null))));
+				.of(PermissionChange.add(PermissionSubject.ofGrantee(APP_ID, APP), new PermissionGrant("EDIT", null))));
 		try (MockedStatic<SecurityEngine2EngineUtils> lookups = mockStatic(SecurityEngine2EngineUtils.class,
 				CALLS_REAL_METHODS)) {
 			// both checks read no access, so neither explains the refused row
@@ -472,27 +475,27 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 			assertTrue(QueryExecutionUtility.isDuplicateKey(failure));
 		}
 		assertEquals(AccessPermissionEnum.READ_ONLY,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void theEnginesPermissionsListItsApps() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
 		Map<String, Object> permissions = SecurityAccessPermissionBatchUtils.getPermissions(owner,
 				PermissionTargetResource.engine(ENGINE_ID));
 
-		List<?> projects = (List<?>) permissions.get("engines");
+		List<?> projects = (List<?>) permissions.get("grantees");
 		assertEquals(1, projects.size());
 		Map<?, ?> project = (Map<?, ?>) projects.get(0);
 		Map<?, ?> subject = (Map<?, ?>) project.get("subject");
-		assertEquals("ENGINE", subject.get("category"));
+		assertEquals("GRANTEE", subject.get("category"));
 		assertEquals(APP_ID, subject.get("id"));
 		assertEquals("PROJECT", subject.get("type"));
 		assertEquals("orders app", subject.get("name"));
 		assertEquals("EDIT", ((Map<?, ?>) project.get("access")).get("level"));
-		assertEquals(true, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canChangeEngines"));
-		assertEquals(true, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canViewEngines"));
+		assertEquals(true, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canChangeGrantees"));
+		assertEquals(true, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canViewGrantees"));
 	}
 
 	@Test
@@ -500,7 +503,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		Map<String, Object> permissions = SecurityAccessPermissionBatchUtils.getPermissions(editor,
 				PermissionTargetResource.engine(ENGINE_ID));
 
-		assertEquals(false, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canChangeEngines"));
+		assertEquals(false, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canChangeGrantees"));
 	}
 
 	@Test
@@ -508,19 +511,20 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		Map<String, Object> permissions = SecurityAccessPermissionBatchUtils.getPermissions(stranger,
 				PermissionTargetResource.project(APP_ID));
 
-		assertEquals(List.of(), permissions.get("engines"));
-		assertEquals(true, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canChangeEngines"));
+		assertEquals(List.of(), permissions.get("grantees"));
+		assertEquals(true, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canChangeGrantees"));
 	}
 
 	@Test
 	void aSkillsOwnerGivesAnAgentAPermissionOnTheSkill() throws Exception {
-		SecurityProjectUtils.setProjectGranteePermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
 
 		assertEquals(AccessPermissionEnum.READ_ONLY,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(AGENT_ID), SKILL_ID, true));
-		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(AGENT_ID), SKILL_ID, false));
-		assertTrue(SecurityEngineAccessUtils.givesAGranteePermission(SKILL_ID, true));
-		assertFalse(SecurityEngineAccessUtils.givesAGranteePermission(SKILL_ID, false));
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(AGENT_ID), SKILL_ID, true));
+		assertNull(
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(AGENT_ID), SKILL_ID, false));
+		assertTrue(SecurityCachedAccessUtils.givesADelegatedPermission(SKILL_ID, true));
+		assertFalse(SecurityCachedAccessUtils.givesADelegatedPermission(SKILL_ID, false));
 	}
 
 	@Test
@@ -528,24 +532,24 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(owner, SKILL_ID, "editorid", "EDIT");
 		for (User notAnOwner : List.of(editor, reader, stranger, admin)) {
 			IllegalAccessException refusal = assertThrows(IllegalAccessException.class, () -> SecurityProjectUtils
-					.setProjectGranteePermission(notAnOwner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null));
+					.setProjectDelegatedPermission(notAnOwner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null));
 			assertEquals(SecurityProjectUtils.PROJECT_GRANTEES_NEED_OWNER, refusal.getMessage());
 		}
-		SecurityProjectUtils.setProjectGranteePermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
 
 		assertThrows(IllegalAccessException.class,
-				() -> SecurityProjectUtils.removeProjectGranteePermission(editor, AGENT_ID, APP, SKILL_ID));
-		SecurityProjectUtils.removeProjectGranteePermission(owner, AGENT_ID, APP, SKILL_ID);
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(AGENT_ID), SKILL_ID, true));
+				() -> SecurityProjectUtils.removeProjectDelegatedPermission(editor, AGENT_ID, APP, SKILL_ID));
+		SecurityProjectUtils.removeProjectDelegatedPermission(owner, AGENT_ID, APP, SKILL_ID);
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(AGENT_ID), SKILL_ID, true));
 	}
 
 	@Test
 	void aProjectIsNeverGivenAPermissionOnItselfAndItsGrantsHaveNoLimits() {
 		PermissionBatch itself = new PermissionBatch(PermissionTargetResource.project(SKILL_ID),
-				List.of(PermissionChange.add(PermissionSubject.ofEngine(SKILL_ID, APP),
+				List.of(PermissionChange.add(PermissionSubject.ofGrantee(SKILL_ID, APP),
 						new PermissionGrant("READ_ONLY", null))));
 		PermissionBatch withALimit = new PermissionBatch(PermissionTargetResource.project(SKILL_ID),
-				List.of(PermissionChange.add(PermissionSubject.ofEngine(AGENT_ID, APP),
+				List.of(PermissionChange.add(PermissionSubject.ofGrantee(AGENT_ID, APP),
 						new PermissionGrant("READ_ONLY", null).withUsageLimit(appLimit(1_000, 100)))));
 
 		PermissionProblem onItself = problemOf(owner, itself);
@@ -557,10 +561,10 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 	@Test
 	void aProjectGivesAccessToAppsAndAgentsOnlyAndAnEnginesRowCanStillBeRemoved() {
 		PermissionBatch engineOnASkill = new PermissionBatch(PermissionTargetResource.project(SKILL_ID),
-				List.of(PermissionChange.add(PermissionSubject.ofEngine(VECTOR_ID, VECTOR),
+				List.of(PermissionChange.add(PermissionSubject.ofGrantee(VECTOR_ID, VECTOR),
 						new PermissionGrant("READ_ONLY", null))));
 		PermissionBatch removeIt = new PermissionBatch(PermissionTargetResource.project(SKILL_ID),
-				List.of(PermissionChange.remove(PermissionSubject.ofEngine(VECTOR_ID, VECTOR))));
+				List.of(PermissionChange.remove(PermissionSubject.ofGrantee(VECTOR_ID, VECTOR))));
 
 		PermissionProblem refused = problemOf(owner, engineOnASkill);
 		assertEquals(PermissionProblem.ErrorCode.NOT_WELL_FORMED, refused.getErrorCode());
@@ -577,8 +581,8 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 		for (PermissionTargetResource target : List.of(PermissionTargetResource.insight(APP_ID, "ordersinsight"),
 				PermissionTargetResource.team("ordersteam"), PermissionTargetResource.teamManagers("ordersteam"))) {
-			for (PermissionSubject grantee : List.of(PermissionSubject.ofEngine(AGENT_ID, APP),
-					PermissionSubject.ofEngine(VECTOR_ID, VECTOR))) {
+			for (PermissionSubject grantee : List.of(PermissionSubject.ofGrantee(AGENT_ID, APP),
+					PermissionSubject.ofGrantee(VECTOR_ID, VECTOR))) {
 				PermissionBatch batch = new PermissionBatch(target,
 						List.of(PermissionChange.add(grantee, new PermissionGrant("READ_ONLY", null))));
 				PermissionBatchException refusal = assertThrows(PermissionBatchException.class,
@@ -597,33 +601,33 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 	void anAdminGivesAnAgentAPermissionOnAProjectInAdminMode() {
 		SecurityAdminUtils adminUtils = SecurityAdminUtils.getInstance(admin);
 
-		adminUtils.setProjectGranteePermission(AGENT_ID, APP, SKILL_ID, "EDIT", admin, null);
+		adminUtils.setProjectDelegatedPermission(AGENT_ID, APP, SKILL_ID, "EDIT", admin, null);
 		assertEquals(AccessPermissionEnum.EDIT,
-				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(AGENT_ID), SKILL_ID, true));
-		assertEquals(1, adminUtils.getProjectGranteePermissions(SKILL_ID).size());
+				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(AGENT_ID), SKILL_ID, true));
+		assertEquals(1, adminUtils.getProjectDelegatedPermissions(SKILL_ID).size());
 
-		adminUtils.removeProjectGranteePermission(AGENT_ID, APP, SKILL_ID, admin);
-		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(AGENT_ID), SKILL_ID, true));
+		adminUtils.removeProjectDelegatedPermission(AGENT_ID, APP, SKILL_ID, admin);
+		assertNull(SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(AGENT_ID), SKILL_ID, true));
 		IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
-				() -> adminUtils.getProjectGranteePermissions("no-such-project"));
+				() -> adminUtils.getProjectDelegatedPermissions("no-such-project"));
 		assertEquals("Project no-such-project does not exist", refusal.getMessage());
 	}
 
 	@Test
 	void aProjectsPermissionsListItsAgentsAndTheAgentSeesTheProjectItCanUse() throws Exception {
-		SecurityProjectUtils.setProjectGranteePermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
 
 		List<?> grantees = (List<?>) SecurityAccessPermissionBatchUtils
-				.getPermissions(owner, PermissionTargetResource.project(SKILL_ID)).get("engines");
-		List<?> accessToEngines = (List<?>) SecurityAccessPermissionBatchUtils
-				.getPermissions(stranger, PermissionTargetResource.project(AGENT_ID)).get("accessToEngines");
+				.getPermissions(owner, PermissionTargetResource.project(SKILL_ID)).get("grantees");
+		List<?> receivedPermissions = (List<?>) SecurityAccessPermissionBatchUtils
+				.getPermissions(stranger, PermissionTargetResource.project(AGENT_ID)).get("receivedPermissions");
 
 		assertEquals(1, grantees.size());
 		Map<?, ?> agent = (Map<?, ?>) ((Map<?, ?>) grantees.get(0)).get("subject");
 		assertEquals(AGENT_ID, agent.get("id"));
 		assertEquals("WORKSPACE", agent.get("subtype"));
-		assertEquals(1, accessToEngines.size());
-		Map<?, ?> skill = (Map<?, ?>) ((Map<?, ?>) accessToEngines.get(0)).get("target");
+		assertEquals(1, receivedPermissions.size());
+		Map<?, ?> skill = (Map<?, ?>) ((Map<?, ?>) receivedPermissions.get(0)).get("target");
 		assertEquals("PROJECT", skill.get("resourceType"));
 		assertEquals(SKILL_ID, skill.get("id"));
 		assertEquals("PROJECT", skill.get("type"));
@@ -633,28 +637,28 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 	@Test
 	void deletingAProjectRemovesThePermissionsItGave() throws Exception {
-		SecurityProjectUtils.setProjectGranteePermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
 
 		SecurityProjectUtils.deleteProject(owner, SKILL_ID);
 
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(AGENT_ID), SKILL_ID, true));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(AGENT_ID), SKILL_ID, true));
 	}
 
 	@Test
 	void theGrantsPageListsThePermissionsOnWhatTheUserCanEditAndOnEverythingInAdminMode() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
-		SecurityEngineUtils.setEngineGranteePermission(owner, AGENT_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, AGENT_ID, APP, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
-		SecurityProjectUtils.setProjectGranteePermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
 
-		Map<String, Object> forTheOwner = SecurityAccessPermissionBatchUtils.getAllGranteePermissions(owner,
-				GranteePermissionQuery.all());
-		Map<String, Object> forTheEditor = SecurityAccessPermissionBatchUtils.getAllGranteePermissions(editor,
-				GranteePermissionQuery.all());
-		Map<String, Object> forTheReader = SecurityAccessPermissionBatchUtils.getAllGranteePermissions(reader,
-				GranteePermissionQuery.all());
-		Map<String, Object> inAdminMode = SecurityAccessPermissionBatchUtils
-				.getAllGranteePermissions(SecurityAdminUtils.getInstance(admin), admin, GranteePermissionQuery.all());
+		Map<String, Object> forTheOwner = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(owner,
+				DelegatedPermissionQuery.all());
+		Map<String, Object> forTheEditor = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(editor,
+				DelegatedPermissionQuery.all());
+		Map<String, Object> forTheReader = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(reader,
+				DelegatedPermissionQuery.all());
+		Map<String, Object> inAdminMode = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(
+				SecurityAdminUtils.getInstance(admin), admin, DelegatedPermissionQuery.all());
 
 		assertEquals(3, forTheOwner.get("total"));
 		assertEquals(1, forTheEditor.get("total"));
@@ -670,18 +674,18 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 	@Test
 	void theGrantsPageFiltersByTypeAndTextAndPages() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
-		SecurityEngineUtils.setEngineGranteePermission(owner, AGENT_ID, APP, MODEL_ID, "READ_ONLY", null);
-		SecurityProjectUtils.setProjectGranteePermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, AGENT_ID, APP, MODEL_ID, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
 
-		Map<String, Object> skills = SecurityAccessPermissionBatchUtils.getAllGranteePermissions(owner,
-				new GranteePermissionQuery(null, null, "skill", null, null, 0, 0));
-		Map<String, Object> agents = SecurityAccessPermissionBatchUtils.getAllGranteePermissions(owner,
-				new GranteePermissionQuery(null, null, null, null, "WORKSPACE", 0, 0));
-		Map<String, Object> searched = SecurityAccessPermissionBatchUtils.getAllGranteePermissions(owner,
-				new GranteePermissionQuery("ORDERS APP", null, null, null, null, 0, 0));
-		Map<String, Object> firstPage = SecurityAccessPermissionBatchUtils.getAllGranteePermissions(owner,
-				new GranteePermissionQuery(null, null, null, null, null, 2, 0));
+		Map<String, Object> skills = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(owner,
+				new DelegatedPermissionQuery(null, null, "skill", null, null, 0, 0));
+		Map<String, Object> agents = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(owner,
+				new DelegatedPermissionQuery(null, null, null, null, "WORKSPACE", 0, 0));
+		Map<String, Object> searched = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(owner,
+				new DelegatedPermissionQuery("ORDERS APP", null, null, null, null, 0, 0));
+		Map<String, Object> firstPage = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(owner,
+				new DelegatedPermissionQuery(null, null, null, null, null, 2, 0));
 
 		assertEquals(1, skills.get("total"));
 		assertEquals(2, agents.get("total"));
@@ -692,16 +696,16 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 	@Test
 	void theGrantsPageSplitsWhatProjectsAndEnginesUseByTheKindOfEachSide() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
-		SecurityProjectUtils.setProjectGranteePermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(owner, AGENT_ID, APP, SKILL_ID, "READ_ONLY", null);
 
-		Map<String, Object> projectsUsingProjects = SecurityAccessPermissionBatchUtils.getAllGranteePermissions(owner,
-				new GranteePermissionQuery(null, "PROJECT", null, "PROJECT", null, 0, 0));
-		Map<String, Object> projectsUsingEngines = SecurityAccessPermissionBatchUtils.getAllGranteePermissions(owner,
-				new GranteePermissionQuery(null, "engine", null, "project", null, 0, 0));
-		Map<String, Object> enginesUsingEngines = SecurityAccessPermissionBatchUtils.getAllGranteePermissions(owner,
-				new GranteePermissionQuery(null, "ENGINE", null, "ENGINE", null, 0, 0));
+		Map<String, Object> projectsUsingProjects = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(owner,
+				new DelegatedPermissionQuery(null, "PROJECT", null, "PROJECT", null, 0, 0));
+		Map<String, Object> projectsUsingEngines = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(owner,
+				new DelegatedPermissionQuery(null, "engine", null, "project", null, 0, 0));
+		Map<String, Object> enginesUsingEngines = SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(owner,
+				new DelegatedPermissionQuery(null, "ENGINE", null, "ENGINE", null, 0, 0));
 
 		assertEquals(1, projectsUsingProjects.get("total"));
 		assertEquals(1, projectsUsingEngines.get("total"));
@@ -710,66 +714,67 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 				((Map<?, ?>) ((Map<?, ?>) ((List<?>) enginesUsingEngines.get("grants")).get(0)).get("subject"))
 						.get("id"));
 		assertThrows(IllegalArgumentException.class,
-				() -> new GranteePermissionQuery(null, "FOLDER", null, null, null, 0, 0));
+				() -> new DelegatedPermissionQuery(null, "FOLDER", null, null, null, 0, 0));
 	}
 
 	@Test
 	void onlyTheEnginesEditorsAndOwnersListItsApps() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
-		assertEquals(1, SecurityEngineUtils.getEngineGranteePermissions(owner, ENGINE_ID).size());
-		assertEquals(1, SecurityEngineUtils.getEngineGranteePermissions(editor, ENGINE_ID).size());
+		assertEquals(1, SecurityEngineUtils.getEngineDelegatedPermissions(owner, ENGINE_ID).size());
+		assertEquals(1, SecurityEngineUtils.getEngineDelegatedPermissions(editor, ENGINE_ID).size());
 		assertThrows(IllegalAccessException.class,
-				() -> SecurityEngineUtils.getEngineGranteePermissions(reader, ENGINE_ID));
+				() -> SecurityEngineUtils.getEngineDelegatedPermissions(reader, ENGINE_ID));
 		assertThrows(IllegalAccessException.class,
-				() -> SecurityEngineUtils.getEngineGranteePermissions(stranger, ENGINE_ID));
+				() -> SecurityEngineUtils.getEngineDelegatedPermissions(stranger, ENGINE_ID));
 	}
 
 	@Test
 	void aReaderSeesNoneOfTheEnginesAppsInItsPermissions() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
 		Map<String, Object> permissions = SecurityAccessPermissionBatchUtils.getPermissions(reader,
 				PermissionTargetResource.engine(ENGINE_ID));
 
-		assertEquals(List.of(), permissions.get("engines"));
-		assertEquals(false, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canViewEngines"));
+		assertEquals(List.of(), permissions.get("grantees"));
+		assertEquals(false, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canViewGrantees"));
 	}
 
 	@Test
 	void deletingTheEngineRemovesThePermissionsItGave() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
 		SecurityEngineUtils.deleteEngine(owner, ENGINE_ID);
 
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
-		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
+		assertNull(SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void deletingTheAppRemovesThePermissionsItWasGiven() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
 
 		SecurityProjectUtils.deleteProject(stranger, APP_ID);
 
-		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertNull(SecurityEngine2EngineUtils.getStoredAccess(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
 	}
 
 	@Test
 	void anOwnerGivesAnotherEngineAPermission() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
 
 		EngineGrantee vectors = new EngineGrantee(VECTOR_ID, VECTOR);
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
 				SecurityEngine2EngineUtils.getStoredAccess(vectors, MODEL_ID).levelId());
-		assertEquals(AccessPermissionEnum.READ_ONLY, SecurityEngineAccessUtils.getGranteePermission(vectors, MODEL_ID));
-		assertTrue(SecurityEngineAccessUtils.givesAGranteePermission(MODEL_ID));
-		assertNull(SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(VECTOR_ID), MODEL_ID));
+		assertEquals(AccessPermissionEnum.READ_ONLY,
+				SecurityCachedAccessUtils.getDelegatedPermission(vectors, MODEL_ID));
+		assertTrue(SecurityCachedAccessUtils.givesADelegatedPermission(MODEL_ID));
+		assertNull(SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(VECTOR_ID), MODEL_ID));
 	}
 
 	@Test
 	void aPermissionKeepsTheCatalogTypeOfTheEngineGivingIt() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
 
 		List<String> types = QueryExecutionUtility.queryList(securityDb,
 				"SELECT ENGINETYPE FROM ENGINE2ENGINEPERMISSION WHERE ENGINEID = ?", ps -> ps.setString(1, MODEL_ID),
@@ -779,16 +784,16 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 	@Test
 	void aGranteeTypeIsReadIgnoringCase() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, " vector ", MODEL_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, " vector ", MODEL_ID, "READ_ONLY", null);
 
 		assertEquals(AccessPermissionEnum.READ_ONLY,
-				SecurityEngineAccessUtils.getGranteePermission(new EngineGrantee(VECTOR_ID, VECTOR), MODEL_ID));
+				SecurityCachedAccessUtils.getDelegatedPermission(new EngineGrantee(VECTOR_ID, VECTOR), MODEL_ID));
 	}
 
 	@Test
 	void anEngineNamedWithAnotherCatalogTypeIsRefused() {
 		IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () -> SecurityEngineUtils
-				.setEngineGranteePermission(owner, VECTOR_ID, "MODEL", MODEL_ID, "READ_ONLY", null));
+				.setEngineDelegatedPermission(owner, VECTOR_ID, "MODEL", MODEL_ID, "READ_ONLY", null));
 
 		assertEquals(SecurityEngineUtils.GRANTEE_DOES_NOT_EXIST, refusal.getMessage());
 		assertNull(SecurityEngine2EngineUtils.getStoredAccess(new EngineGrantee(VECTOR_ID, "MODEL"), MODEL_ID));
@@ -798,7 +803,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 	void aGranteeWithNoCatalogTypeIsRefused() {
 		for (String type : new String[] { null, "", "WIDGET" }) {
 			PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(MODEL_ID),
-					List.of(PermissionChange.add(PermissionSubject.ofEngine(VECTOR_ID, type),
+					List.of(PermissionChange.add(PermissionSubject.ofGrantee(VECTOR_ID, type),
 							new PermissionGrant("EDIT", null))));
 
 			assertEquals(PermissionProblem.ErrorCode.NOT_WELL_FORMED, problemOf(owner, batch).getErrorCode());
@@ -808,7 +813,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 	@Test
 	void anEngineIsNeverGivenAPermissionOnItself() {
 		PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(MODEL_ID), List.of(PermissionChange
-				.add(PermissionSubject.ofEngine(MODEL_ID, "MODEL"), new PermissionGrant("READ_ONLY", null))));
+				.add(PermissionSubject.ofGrantee(MODEL_ID, "MODEL"), new PermissionGrant("READ_ONLY", null))));
 
 		PermissionProblem problem = problemOf(owner, batch);
 		assertEquals(PermissionProblem.ErrorCode.NOT_WELL_FORMED, problem.getErrorCode());
@@ -817,10 +822,10 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 	@Test
 	void anAppAndAnEngineWithTheSameIdAreTwoGrantees() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, VECTOR, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, VECTOR, ENGINE_ID, "EDIT", null);
 
 		IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
-				() -> SecurityEngineUtils.removeEngineGranteePermission(owner, VECTOR_ID, APP, ENGINE_ID));
+				() -> SecurityEngineUtils.removeEngineDelegatedPermission(owner, VECTOR_ID, APP, ENGINE_ID));
 
 		assertEquals(SecurityEngineUtils.GRANTEE_HAS_NO_ACCESS, refusal.getMessage());
 		assertNotNull(SecurityEngine2EngineUtils.getStoredAccess(new EngineGrantee(VECTOR_ID, VECTOR), ENGINE_ID));
@@ -828,7 +833,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 	@Test
 	void anOwnerGivesAnEngineALimitOnAModel() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
 
 		ModelUsageLimit saved = SecurityModelUsageLimitUtils
@@ -839,11 +844,11 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 	@Test
 	void theEnginesPermissionsListItsAppsAndEnginesWithTheirTypes() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "EDIT", null);
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
 
 		List<?> engines = (List<?>) SecurityAccessPermissionBatchUtils
-				.getPermissions(owner, PermissionTargetResource.engine(MODEL_ID)).get("engines");
+				.getPermissions(owner, PermissionTargetResource.engine(MODEL_ID)).get("grantees");
 
 		assertEquals(2, engines.size());
 		Map<?, ?> app = (Map<?, ?>) ((Map<?, ?>) engines.get(0)).get("subject");
@@ -859,16 +864,16 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 
 	@Test
 	void anAppsPermissionsListTheEnginesThatGiveItAPermission() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
 
 		Map<String, Object> permissions = SecurityAccessPermissionBatchUtils.getPermissions(stranger,
 				PermissionTargetResource.project(APP_ID));
 
-		List<?> accessToEngines = (List<?>) permissions.get("accessToEngines");
-		assertEquals(2, accessToEngines.size());
-		Map<?, ?> database = (Map<?, ?>) accessToEngines.get(0);
+		List<?> receivedPermissions = (List<?>) permissions.get("receivedPermissions");
+		assertEquals(2, receivedPermissions.size());
+		Map<?, ?> database = (Map<?, ?>) receivedPermissions.get(0);
 		Map<?, ?> databaseTarget = (Map<?, ?>) database.get("target");
 		assertEquals("ENGINE", databaseTarget.get("resourceType"));
 		assertEquals(ENGINE_ID, databaseTarget.get("id"));
@@ -877,32 +882,32 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		assertTrue(databaseTarget.containsKey("subtype"));
 		assertEquals("EDIT", ((Map<?, ?>) database.get("access")).get("level"));
 		assertNull(((Map<?, ?>) database.get("access")).get("usageLimit"));
-		Map<?, ?> model = (Map<?, ?>) accessToEngines.get(1);
+		Map<?, ?> model = (Map<?, ?>) receivedPermissions.get(1);
 		assertEquals(MODEL_ID, ((Map<?, ?>) model.get("target")).get("id"));
 		assertEquals("MODEL", ((Map<?, ?>) model.get("target")).get("type"));
 		assertEquals("READ_ONLY", ((Map<?, ?>) model.get("access")).get("level"));
 		assertEquals(2, ((ModelUsageLimit) ((Map<?, ?>) model.get("access")).get("usageLimit")).getRules().size());
-		assertEquals(true, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canViewAccessToEngines"));
-		assertEquals(List.of(), permissions.get("engines"));
+		assertEquals(true, ((Map<?, ?>) permissions.get("allowedPermissionChanges")).get("canViewReceivedPermissions"));
+		assertEquals(List.of(), permissions.get("grantees"));
 	}
 
 	@Test
 	void anEnginesPermissionsListTheEnginesThatGiveItAPermissionApartFromTheOnesItGivesOne() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
 
 		Map<String, Object> vectors = SecurityAccessPermissionBatchUtils.getPermissions(stranger,
 				PermissionTargetResource.engine(VECTOR_ID));
 		Map<String, Object> model = SecurityAccessPermissionBatchUtils.getPermissions(owner,
 				PermissionTargetResource.engine(MODEL_ID));
 
-		List<?> accessToEngines = (List<?>) vectors.get("accessToEngines");
-		assertEquals(1, accessToEngines.size());
-		Map<?, ?> target = (Map<?, ?>) ((Map<?, ?>) accessToEngines.get(0)).get("target");
+		List<?> receivedPermissions = (List<?>) vectors.get("receivedPermissions");
+		assertEquals(1, receivedPermissions.size());
+		Map<?, ?> target = (Map<?, ?>) ((Map<?, ?>) receivedPermissions.get(0)).get("target");
 		assertEquals(MODEL_ID, target.get("id"));
 		assertEquals("MODEL", target.get("type"));
-		assertEquals(List.of(), vectors.get("engines"));
-		assertEquals(1, ((List<?>) model.get("engines")).size());
-		assertEquals(List.of(), model.get("accessToEngines"));
+		assertEquals(List.of(), vectors.get("grantees"));
+		assertEquals(1, ((List<?>) model.get("grantees")).size());
+		assertEquals(List.of(), model.get("receivedPermissions"));
 	}
 
 	@Test
@@ -911,18 +916,18 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 			SecurityProjectUtils.addProject(VECTOR_ID, "vectors app", "APP", null, false, null);
 			SecurityProjectUtils.addProjectOwner(stranger, VECTOR_ID);
 		}
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null);
 
 		Map<String, Object> app = SecurityAccessPermissionBatchUtils.getPermissions(stranger,
 				PermissionTargetResource.project(VECTOR_ID));
 
-		assertEquals(List.of(), app.get("accessToEngines"));
+		assertEquals(List.of(), app.get("receivedPermissions"));
 	}
 
 	@Test
 	void onlyTheEditorsAndOwnersOfAnAppOrEngineSeeTheEnginesThatGiveItAPermission() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
-		SecurityEngineUtils.setEngineGranteePermission(owner, ENGINE_ID, "DATABASE", OTHER_ENGINE_ID, "READ_ONLY",
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, ENGINE_ID, "EDIT", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, ENGINE_ID, "DATABASE", OTHER_ENGINE_ID, "READ_ONLY",
 				null);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(stranger, APP_ID, "editorid", "EDIT");
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(stranger, APP_ID, "readerid", "READ_ONLY");
@@ -938,22 +943,22 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		Map<String, Object> engineForTheReader = SecurityAccessPermissionBatchUtils.getPermissions(reader,
 				PermissionTargetResource.engine(ENGINE_ID));
 
-		assertEquals(1, ((List<?>) appForTheEditor.get("accessToEngines")).size());
-		assertEquals(1, ((List<?>) appInAdminMode.get("accessToEngines")).size());
-		assertEquals(1, ((List<?>) engineForTheEditor.get("accessToEngines")).size());
-		assertEquals(List.of(), appForTheReader.get("accessToEngines"));
-		assertEquals(List.of(), engineForTheReader.get("accessToEngines"));
+		assertEquals(1, ((List<?>) appForTheEditor.get("receivedPermissions")).size());
+		assertEquals(1, ((List<?>) appInAdminMode.get("receivedPermissions")).size());
+		assertEquals(1, ((List<?>) engineForTheEditor.get("receivedPermissions")).size());
+		assertEquals(List.of(), appForTheReader.get("receivedPermissions"));
+		assertEquals(List.of(), engineForTheReader.get("receivedPermissions"));
 		assertEquals(false,
-				((Map<?, ?>) appForTheReader.get("allowedPermissionChanges")).get("canViewAccessToEngines"));
+				((Map<?, ?>) appForTheReader.get("allowedPermissionChanges")).get("canViewReceivedPermissions"));
 		assertEquals(false,
-				((Map<?, ?>) engineForTheReader.get("allowedPermissionChanges")).get("canViewAccessToEngines"));
+				((Map<?, ?>) engineForTheReader.get("allowedPermissionChanges")).get("canViewReceivedPermissions"));
 	}
 
 	@Test
 	void deletingAnEngineRemovesThePermissionsItWasGivenAndTheirLimits() throws Exception {
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, VECTOR, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
 
 		SecurityEngineUtils.deleteEngine(stranger, VECTOR_ID);
@@ -969,7 +974,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		QueryExecutionUtility.executeUpdate(securityDb,
 				"CREATE TABLE PROJECTENGINEPERMISSION (PROJECTID VARCHAR(255), ENGINEID VARCHAR(255))", ps -> {
 				});
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
 				appLimit(1_000, 100));
 		QueryExecutionUtility.executeUpdate(securityDb,
 				"INSERT INTO MODELUSAGELIMIT (ID, ENGINEID, LIMITTYPE, SUBJECTID) VALUES ('old', ?, 'PROJECT', ?)",
@@ -1005,7 +1010,7 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 					ps.setString(3, ENGINE_ID);
 				});
 		// the permissions read before are kept for a while, unless one was saved since
-		SecurityModelUsageLimitUtils.markChanged();
+		AccessChangeVersion.markChanged();
 	}
 
 	private static ModelUsageLimit appLimit(long forTheApp, long forEachUser) {

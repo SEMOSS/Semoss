@@ -46,15 +46,16 @@ import prerna.engine.impl.model.usage.ModelUsageEvaluation.RuleCheck;
  *
  * <pre>
  * { "engineId": "...", "person": { "id": "...", "type": "..." },
- *   "billedLimitType": "DIRECT" | "TEAM" | "APP" | "PUBLIC" | "ALL_MODELS" | "PLATFORM" | null,
+ *   "billedLimitType": "DIRECT" | "TEAM" | "APP" | "ENGINE" | "PUBLIC" | "ALL_MODELS" | "PLATFORM"
+ *                      | null,
  *   "ceilings": [ Step ], "steps": [ Step ] }
  *
- * Step = { "layer": "CEILING" | "BILLED",
- *          "limitType": "MODEL_TOTAL" | "DIRECT" | "TEAM" | "APP" | "PUBLIC" | "ALL_MODELS"
- *                       | "PLATFORM",
+ * Step = { "layer": "CEILING" | "SOURCE",
+ *          "limitType": "MODEL_TOTAL" | "DIRECT" | "TEAM" | "APP" | "ENGINE" | "PUBLIC"
+ *                       | "ALL_MODELS" | "PLATFORM",
  *          "id": ... | null, "type": ... | null,
- *          "state": "DEFINED" | "NOT_DEFINED" | "SKIPPED" | "NOT_REACHED" | "CHECKED"
- *                   | "BILLED" | "NEXT" | "REACHED",
+ *          "state": "DEFINED" | "NOT_DEFINED" | "SKIPPED" | "EARLIER_LIMIT_APPLIES" | "CHECKED"
+ *                   | "BILLED" | "NEXT" | "USED_UP",
  *          "reason": "NOT_PUBLIC" | "NO_GRANT" | "HAS_GRANT" | null,
  *          "accessSince": "2026-10-12T14:00:00Z" | null,
  *          "unlimited": bool,
@@ -70,7 +71,7 @@ import prerna.engine.impl.model.usage.ModelUsageEvaluation.RuleCheck;
  * <p>
  * With usage, each step's state is set from what is used: a ceiling with usage
  * left is {@code CHECKED}, the source billed is {@code BILLED}, a team calls
- * move on to is {@code NEXT}, and a step with nothing left is {@code REACHED}.
+ * move on to is {@code NEXT}, and a step with nothing left is {@code USED_UP}.
  * Times are UTC.
  * </p>
  *
@@ -141,6 +142,13 @@ public final class ModelUsagePathView {
 		return map;
 	}
 
+	/**
+	 * Puts the state the evaluation found for each step on the path, such as billed
+	 * or used up. A step it found none for keeps the resolver's.
+	 *
+	 * @param path       the path, which this changes
+	 * @param evaluation the path's evaluation
+	 */
 	private static void applyStates(ModelUsageLimitPath path, ModelUsageEvaluation evaluation) {
 		for (Step step : path.getCeilings()) {
 			State state = evaluation.stateOf(step);
@@ -156,6 +164,18 @@ public final class ModelUsagePathView {
 		}
 	}
 
+	/**
+	 * Writes one step of a path: where its limit is defined, how it stands, and its
+	 * rules.
+	 *
+	 * @param step            a ceiling or a source of the path
+	 * @param evaluation      the path's evaluation, or null
+	 * @param withUsage       whether to give what each rule has used and when it
+	 *                        resets
+	 * @param hideOtherModels whether to leave out the limits that count use across
+	 *                        all models
+	 * @return the step's values by name
+	 */
 	private static Map<String, Object> stepMap(Step step, ModelUsageEvaluation evaluation, boolean withUsage,
 			boolean hideOtherModels) {
 		Map<String, Object> map = new LinkedHashMap<>();
@@ -195,6 +215,18 @@ public final class ModelUsagePathView {
 		return map;
 	}
 
+	/**
+	 * Writes the rules of a step's limit, or of its Team Total.
+	 *
+	 * @param step       the step the limit is on
+	 * @param limit      the limit, or null when none is defined
+	 * @param teamTotal  whether it is the step's Team Total rather than its limit
+	 *                   on the model
+	 * @param evaluation the path's evaluation, or null
+	 * @param withUsage  whether to give what each rule has used and when it resets
+	 * @return one map for each rule; none for a limit that is not defined or is
+	 *         Unlimited
+	 */
 	private static List<Map<String, Object>> rules(Step step, ModelUsageLimit limit, boolean teamTotal,
 			ModelUsageEvaluation evaluation, boolean withUsage) {
 		List<Map<String, Object>> rules = new ArrayList<>();

@@ -4,6 +4,8 @@ Every call to an engine or a project goes through a permission check. `Utility.g
 
 The check answers one question: does whoever is acting hold the permission this method needs on this engine?
 
+This page is the full set of rules. [Access and permissions](../concepts/access_and_permissions.md) explains the ideas behind them from the start, with one call followed step by step.
+
 ## The level each method needs
 
 Every method of the engine and project interfaces carries an [EngineAccess](../../src/prerna/engine/api/EngineAccess.java) annotation with the permission it needs: `READ_ONLY`, `EDIT` or `OWNER`, the same three levels the access screens give people.
@@ -84,7 +86,7 @@ The check reads the call stack from the proxy down and stops at the first of the
 | Who | How it is recognized |
 | --- | --- |
 | A project's custom code | A class loaded by the [project sandbox](project_reactor_sandbox.md). The classes of the JDK and of shared libraries are passed over, so a call a project makes through a lambda, a stream or a library is still the project's |
-| An engine | An engine's own class, or another proxy call: a vector database calling the model that makes its embeddings, a function engine opening its storage engine, a guardrail calling its judge model. The engine is the one answering the proxy call that runs on the thread, or the one being opened, so the calls an engine makes from its `open` are its own ([EngineCallPermission](../../src/prerna/engine/impl/pipeline/EngineCallPermission.java)). An engine object that a project's custom code creates or extends and calls itself, with no proxy in between, acts as that project's custom code |
+| An engine | An engine's own class, or another proxy call: a vector database calling the model that makes its embeddings, a function engine opening its storage engine, a guardrail calling its judge model. The engine is the one answering the proxy call that runs on the thread, or the one being opened, so the calls an engine makes from its `open` are its own ([RunningEngineCall](../../src/prerna/engine/impl/pipeline/RunningEngineCall.java)). An engine object that a project's custom code creates or extends and calls itself, with no proxy in between, acts as that project's custom code |
 | The platform loading an engine or project | The `Utility` getter that loads it, when no engine being opened comes first |
 | The platform | Anything else. A reactor a user runs inside an engine's call, such as a tool of a project, is the platform again |
 
@@ -105,7 +107,7 @@ Guarded by [EngineAccessGuardUnitTests](../../test/prerna/engine/impl/pipeline/E
 | Permission on one engine gives nothing on another | `permissionOnOneEngineGivesNothingOnAnother` |
 | A project is checked against the user's permission on the project | `aProjectIsCheckedAgainstTheUsersPermissionOnTheProject` |
 | A user off the thread is read from the insight of the call | `aUserOffTheThreadIsReadFromTheInsightOfTheCall` |
-| A call with no signed in user is refused, whether or not the security database lists the engine | `aCallWithNoSignedInUserIsRefused`, `aCallWithNoSignedInUserIsRefusedOnAnEngineTheSecurityDatabaseDoesNotList` |
+| A call with no signed in user is refused, whether or not the security database has the engine | `aCallWithNoSignedInUserIsRefused`, `aCallWithNoSignedInUserIsRefusedOnAnEngineTheSecurityDatabaseDoesNotHave` |
 | Methods of `Object`, such as `toString`, are not checked | `methodsOfObjectAreNotChecked` |
 
 A call from the platform also goes through in these cases:
@@ -119,15 +121,15 @@ A call from the platform also goes through in these cases:
 | The method needs `READ_ONLY` and the engine or project is discoverable | Anyone can look at a discoverable engine's details before asking for access | `thePlatformReadsADiscoverableEngineForAUserWithNoPermission` |
 | The method needs `READ_ONLY` on a project and the user can open one of its insights | An insight is shared on its own, and opening it reads its project | `thePlatformReadsAProjectForAUserWhoCanOpenOneOfItsInsights` |
 | The user is an admin and an admin operation is running | Admin reactors and endpoints work on every engine; see [admin operations](#admin-operations) | `anAdminCallsAnyMethodThroughAnAdminClass` |
-| The security database does not list the engine or project | It is being created or deleted | `anEngineTheSecurityDatabaseDoesNotListGoesThrough` |
+| The security database does not have the engine or project | It is being created or deleted | `anEngineTheSecurityDatabaseDoesNotHaveGoesThrough` |
 | The JVM has no security database | The Java worker holds stand-ins that send each call back to the server, which checks it there | `aJvmWithoutTheSecurityDatabaseChecksNothing` |
 
 ## Calls from an engine
 
-An engine's own code calling another engine needs the method's level, and has it in one of three ways:
+An engine's own code calling another engine needs the method's level, and has it in one of four ways:
 
 - the user the call is for holds it on the other engine,
-- the other engine gave the calling engine a permission that covers it, or
+- the other engine gave the calling engine a permission that covers it,
 - an app's custom code made the call the calling engine answers, directly or through other engines' calls, and the other engine gave that app a permission that covers the level the app's own code needs for the method (`projectCode`); see [giving an app, an agent or an engine a permission](#giving-an-app-an-agent-or-an-engine-a-permission), or
 - the call is part of an [agent's run](#agent-runs) and the other engine gave the agent a permission that covers it.
 
@@ -183,7 +185,7 @@ Guarded by [SandboxEngineAccessUnitTests](../../test/prerna/util/SandboxEngineAc
 | A custom reactor runs only for the user signed in on the thread, and with none it is refused | `aCustomReactorWithNoSignedInUserIsRefused` |
 | A custom reactor is never checked as the user of the insight the thread names | `aCustomReactorIsNotCheckedAsTheUserOfTheInsightTheThreadNames` |
 | A discoverable engine is not readable by a custom reactor | `aDiscoverableEngineIsNotReadableByACustomReactor` |
-| An engine the security database does not list is refused to a custom reactor | `anEngineTheSecurityDatabaseDoesNotListIsRefusedToACustomReactor` |
+| An engine the security database does not have is refused to a custom reactor | `anEngineTheSecurityDatabaseDoesNotHaveIsRefusedToACustomReactor` |
 | A call through a lambda and the JDK is still the custom reactor's | `aCallThroughALambdaAndTheJdkIsStillTheCustomReactors` |
 | A lambda a custom reactor hands to the platform is still the custom reactor's | `aLambdaACustomReactorHandsToThePlatformIsStillTheCustomReactors` |
 | A custom reactor has `EDIT` on its own project | `aCustomReactorHasEditOnItsOwnProject` |
@@ -197,26 +199,26 @@ The sandbox adds rules of its own, in [SandboxReplacedCallsUnitTests](../../test
 | Rule | Test |
 | --- | --- |
 | The query utility an RDBMS engine hands out (`getQueryUtil()`) builds SQL for a custom reactor, and its user name, password, connection properties and connection URL stay with the engine | `anEnginesCredentialsCannotBeReadOrChangedThroughItsQueryUtility` |
-| The classes that build the proxy and keep the call's state, `EngineProxyFactory`, `PipelineInvocationHandler`, `EngineCallPermission` and `AgentRunOperation`, cannot be used by a custom reactor | `platformStateAndInternalHelpersAreBlocked` |
+| The classes that build the proxy and keep the call's state, `EngineProxyFactory`, `PipelineInvocationHandler`, `RunningEngineCall` and `AgentRunOperation`, cannot be used by a custom reactor | `platformStateAndInternalHelpersAreBlocked` |
 | A custom reactor reads what the thread says about the request it serves and never changes it: the signed in user, the insight, session, route and job, the context project and the thread's whole map | `theSignedInUserCannotBeChanged`, `theRequestTheThreadServesCannotBeChanged` |
 | A custom reactor cannot use `InsightStore`, which holds every open insight of every user | `platformStateAndInternalHelpersAreBlocked` |
 
 ## Giving an app, an agent or an engine a permission
 
-An app often works with an engine for people who have no access to that engine themselves: a form that inserts into a database, a workflow that adds a document to a storage engine. Engines work with each other the same way: a vector database embeds with a model, a guardrail asks a judge model, a model runs the guardrails on its pipeline, a router passes a call to the models it routes to, a function engine opens a storage engine. Projects do too: an agent loads a skill, an app reads another app's insights. An owner of the engine or project gives the app, the agent or the other engine a permission on it, and the app's custom reactors, the agent's runs, or the other engine's own code, then use it with that permission, whoever the call is for. The owner does it on the Access Control tab of the engine or project, on the Resource Delegated Access page in Settings (an admin uses All Resource Delegated Access, in admin mode), or with a call to Monolith, like every other permission. An engine gives a permission to apps, agents and other engines; a project gives one to apps and agents only. The grantee is named by its id and its catalog type, `PROJECT` for an app or an agent:
+An app often works with an engine for people who have no access to that engine themselves: a form that inserts into a database, a workflow that adds a document to a storage engine. Engines work with each other the same way: a vector database embeds with a model, a guardrail asks a judge model, a model runs the guardrails on its pipeline, a router passes a call to the models it routes to, a function engine opens a storage engine. Projects do too: an agent loads a skill, an app reads another app's insights. An owner of the engine or project gives the app, the agent or the other engine a permission on it, and the app's custom reactors, the agent's runs, or the other engine's own code, then use it with that permission, whoever the call is for. The one that receives the permission is the **grantee**, and the level it receives is its **delegated permission**. The owner does it on the Access Control tab of the engine or project, on the Resource Delegated Access page in Settings (an admin uses All Resource Delegated Access, in admin mode), or with a call to Monolith, like every other permission. An engine gives a permission to apps, agents and other engines; a project gives one to apps and agents only. The grantee is named by its id and its catalog type, `PROJECT` for an app or an agent:
 
 ```
-POST /Monolith/api/auth/engine/setEngineGranteePermission
+POST /Monolith/api/auth/engine/setEngineDelegatedPermission
 engineId=<engine id>&granteeEngineId=<app id>&granteeEngineType=PROJECT&permission=EDIT
 ```
 
 ```
-POST /Monolith/api/auth/engine/setEngineGranteePermission
+POST /Monolith/api/auth/engine/setEngineDelegatedPermission
 engineId=<embedding model id>&granteeEngineId=<vector database id>&granteeEngineType=VECTOR&permission=READ_ONLY
 ```
 
 ```
-POST /Monolith/api/auth/project/setProjectGranteePermission
+POST /Monolith/api/auth/project/setProjectDelegatedPermission
 projectId=<skill id>&granteeEngineId=<agent id>&granteeEngineType=PROJECT&permission=READ_ONLY
 ```
 
@@ -243,10 +245,10 @@ A grantee is never an owner of an engine or a project, so their settings and sec
 
 ### The usage limit on a model's permission
 
-On a model, the permission carries the grantee's limit, set by the model's owners the way a team's limit is: the App Limit for an app and the Engine Limit for an engine. It has an overall amount for the grantee (rules that count `SHARED`), an amount for each user (rules that count `EACH_PERSON`), or both. It counts the calls the app's custom reactors, or the engine's own code, make to the model for people whose only way to it is that app or engine: those with no grant of their own and none through a team. A person with a grant of their own, or a team's, counts against their own limits there too. The limit comes after Team Limits and before the Public Use Limit, so on a public model the grantee's users count against its limit when one is defined. When the overall amount is used up, the model refuses the grantee's calls for everyone until it resets; when one person's amount is used up, it refuses that person's. With no limit defined, the call counts against the Public Use Limit on a public model, then the person's User's Total Model Limit and the General Platform Limit. See [model usage limits](../model_usage_limits/README.md).
+On a model, the permission carries the grantee's limit, set by the model's owners the way a team's limit is: the App Limit for an app and the Engine Limit for an engine. It has an overall amount for the grantee (rules that count `SHARED`), an amount for each user (rules that count `EACH_PERSON`), or both. It counts the calls the app's custom reactors, or the engine's own code, make to the model for people whose only way to it is that app or engine: those with no grant of their own and none through a team. A person with a grant of their own, or a team's, counts against their own limits there too. The limit comes after Team Limits and before the Public Use Limit, so on a public model the grantee's users count against its limit when one is defined. When the overall amount is used up, the model refuses the grantee's calls for everyone until it resets; when one person's amount is used up, it refuses that person's. With no limit defined, the call counts against the Public Use Limit on a public model, then the person's User's General Limit and the General Platform Limit. See [model usage limits](../model_usage_limits/README.md).
 
 ```
-POST /Monolith/api/auth/engine/setEngineGranteePermission
+POST /Monolith/api/auth/engine/setEngineDelegatedPermission
 engineId=<model id>&granteeEngineId=<guardrail id>&granteeEngineType=GUARDRAIL&permission=READ_ONLY&usageLimit={"unlimited": false, "rules": [
     {"metric": "TOKENS", "amount": 1000000, "window": "DAY", "counts": "SHARED"},
     {"metric": "TOKENS", "amount": 50000, "window": "DAY", "counts": "EACH_PERSON"}]}
@@ -256,10 +258,10 @@ Leaving `usageLimit` out keeps the limit the grantee has, and an empty `usageLim
 
 ### Changing the level or the end date
 
-`setEngineGranteePermission` and `setProjectGranteePermission` also change a permission the grantee has. Send `permission`, `endDate` or both: the one left out stays as it is, and an empty `endDate` removes the end date, so the permission does not end. The first time a grantee is given a permission, `permission` is required, and without an `endDate` it never ends. An `endDate` is in the future: one that has passed is refused.
+`setEngineDelegatedPermission` and `setProjectDelegatedPermission` also change a permission the grantee has. Send `permission`, `endDate` or both: the one left out stays as it is, and an empty `endDate` removes the end date, so the permission does not end. The first time a grantee is given a permission, `permission` is required, and without an `endDate` it never ends. An `endDate` is in the future: one that has passed is refused.
 
 ```
-POST /Monolith/api/auth/engine/setEngineGranteePermission
+POST /Monolith/api/auth/engine/setEngineDelegatedPermission
 engineId=<engine id>&granteeEngineId=<app id>&granteeEngineType=PROJECT&endDate=<ISO date and time with a zone>
 ```
 
@@ -267,52 +269,52 @@ The endpoints are Monolith's, beside the ones for people and teams. An owner use
 
 | Endpoint | Who calls it | Form or query fields | What it does |
 | --- | --- | --- | --- |
-| `POST /auth/engine/setEngineGranteePermission` | An owner of the engine | `engineId`, `granteeEngineId`, `granteeEngineType`, `permission`, `endDate`, and `usageLimit`, the grantee's limit on a model | Gives the app or engine a permission, which needs `permission`, or changes what is sent of the one it has |
-| `POST /auth/engine/removeEngineGranteePermission` | An owner of the engine | `engineId`, `granteeEngineId`, `granteeEngineType` | Takes the permission away |
-| `GET /auth/engine/getEngineGranteePermissions` | An editor or owner of the engine | `engineId` | Lists the apps and engines the engine gives a permission to |
-| `POST /auth/admin/engine/setEngineGranteePermission` | An admin | The same fields | The same, on any engine |
-| `POST /auth/admin/engine/removeEngineGranteePermission` | An admin | The same fields | The same, on any engine |
-| `GET /auth/admin/engine/getEngineGranteePermissions` | An admin | `engineId` | The same, on any engine |
-| `POST /auth/project/setProjectGranteePermission` | An owner of the project | `projectId`, `granteeEngineId`, `granteeEngineType` (`PROJECT`), `permission`, `endDate` | Gives the app or agent a permission, which needs `permission`, or changes what is sent of the one it has |
-| `POST /auth/project/removeProjectGranteePermission` | An owner of the project | `projectId`, `granteeEngineId`, `granteeEngineType` | Takes the permission away |
-| `GET /auth/project/getProjectGranteePermissions` | An editor or owner of the project | `projectId` | Lists the apps, agents and engines the project gives a permission to |
-| `POST /auth/admin/project/setProjectGranteePermission`, `removeProjectGranteePermission`, `GET getProjectGranteePermissions` | An admin | The same fields | The same, on any project |
-| `GET /auth/permissionBatch/getAllGranteePermissions` | Anyone signed in | `search`, `targetKind`, `targetType`, `granteeKind`, `granteeType`, `limit`, `offset`, all optional | Lists the permissions given on every engine and project the user can edit, for the Resource Delegated Access page |
-| `GET /auth/admin/permissionBatch/getAllGranteePermissions` | An admin | The same fields | The same, on every engine and project, for the All Resource Delegated Access page |
+| `POST /auth/engine/setEngineDelegatedPermission` | An owner of the engine | `engineId`, `granteeEngineId`, `granteeEngineType`, `permission`, `endDate`, and `usageLimit`, the grantee's limit on a model | Gives the app or engine a permission, which needs `permission`, or changes what is sent of the one it has |
+| `POST /auth/engine/removeEngineDelegatedPermission` | An owner of the engine | `engineId`, `granteeEngineId`, `granteeEngineType` | Takes the permission away |
+| `GET /auth/engine/getEngineDelegatedPermissions` | An editor or owner of the engine | `engineId` | Lists the apps and engines the engine gives a permission to |
+| `POST /auth/admin/engine/setEngineDelegatedPermission` | An admin | The same fields | The same, on any engine |
+| `POST /auth/admin/engine/removeEngineDelegatedPermission` | An admin | The same fields | The same, on any engine |
+| `GET /auth/admin/engine/getEngineDelegatedPermissions` | An admin | `engineId` | The same, on any engine |
+| `POST /auth/project/setProjectDelegatedPermission` | An owner of the project | `projectId`, `granteeEngineId`, `granteeEngineType` (`PROJECT`), `permission`, `endDate` | Gives the app or agent a permission, which needs `permission`, or changes what is sent of the one it has |
+| `POST /auth/project/removeProjectDelegatedPermission` | An owner of the project | `projectId`, `granteeEngineId`, `granteeEngineType` | Takes the permission away |
+| `GET /auth/project/getProjectDelegatedPermissions` | An editor or owner of the project | `projectId` | Lists the apps, agents and engines the project gives a permission to |
+| `POST /auth/admin/project/setProjectDelegatedPermission`, `removeProjectDelegatedPermission`, `GET getProjectDelegatedPermissions` | An admin | The same fields | The same, on any project |
+| `GET /auth/permissionBatch/getAllDelegatedPermissions` | Anyone signed in | `search`, `targetKind`, `targetType`, `granteeKind`, `granteeType`, `limit`, `offset`, all optional | Lists the permissions given on every engine and project the user can edit, for the Resource Delegated Access page |
+| `GET /auth/admin/permissionBatch/getAllDelegatedPermissions` | An admin | The same fields | The same, on every engine and project, for the All Resource Delegated Access page |
 
-The permission is part of the permission batch model ([prerna.auth.access](../../src/prerna/auth/access/AGENTS.md)): the subject is an `ENGINE`, with the grantee's id and catalog type, on an `ENGINE` or `PROJECT` target, saved through `PermissionBatchUtils` and stored in `ENGINE2ENGINEPERMISSION`, with the type of the target giving it (an engine's catalog type, or `PROJECT`) and the grantee's catalog type. Bulk Access Management and the Resource Delegated Access page send it as:
+The permission is part of the permission batch model ([prerna.auth.access](../../src/prerna/auth/access/AGENTS.md)): the subject is a `GRANTEE`, with the grantee's id and catalog type, on an `ENGINE` or `PROJECT` target, saved through `PermissionBatchUtils` and stored in `ENGINE2ENGINEPERMISSION`, with the type of the target giving it (an engine's catalog type, or `PROJECT`) and the grantee's catalog type. Bulk Access Management and the Resource Delegated Access page send it as:
 
 ```json
 [{"target": {"resourceType": "ENGINE", "id": "<engine id>"},
   "changes": [{"action": "ADD",
-               "subject": {"category": "ENGINE", "id": "<app id>", "type": "PROJECT"},
+               "subject": {"category": "GRANTEE", "id": "<app id>", "type": "PROJECT"},
                "to": {"level": "EDIT", "endDate": null, "usageLimit": null}}]}]
 ```
 
 A `CHANGE` sends in `to` only what changes: a field left out stays as it is, and `"endDate": null` or `"usageLimit": null` removes that one.
 
-`getPermissions` on an engine or a project returns its apps, agents and engines as `engines`, each with its type, its name (the display name when it has one), its subtype (an engine's subtype, or a project's type, such as `CODE`, `BLOCKS` or `WORKSPACE` for an agent), and its level, end date and, on a model, limit. Only the editors and owners of the engine or project, and admin mode, see them: `allowedPermissionChanges.canViewEngines` says whether the user does, and anyone else gets an empty list. `allowedPermissionChanges.canChangeEngines` says whether the user can change them.
+`getPermissions` on an engine or a project returns the apps, agents and engines it gives a permission to as `grantees`, each with its type, its name (the display name when it has one), its subtype (an engine's subtype, or a project's type, such as `CODE`, `BLOCKS` or `WORKSPACE` for an agent), and its level, end date and, on a model, limit. Only the editors and owners of the engine or project, and admin mode, see them: `allowedPermissionChanges.canViewGrantees` says whether the user does, and anyone else gets an empty list. `allowedPermissionChanges.canChangeGrantees` says whether the user can change them.
 
-The same permission shows from the other side, on the Access Control tab of the app, agent or engine it is given to. `getPermissions` on a project or an engine returns `accessToEngines`: the engines and projects that give it a permission, each with its `target`, the engine or project giving it (`resourceType` `ENGINE` or `PROJECT`, its id, type (`PROJECT` for a project), name and subtype (a project's type for a project)), and its `access`, the level, end date and, on a model, the App Limit or Engine Limit the model gives. The engine or project that gives it holds it, and its owners change it on its Access Control tab. The app's or engine's editors and owners, and admin mode, see it: `allowedPermissionChanges.canViewAccessToEngines` says whether the user does, and anyone else gets an empty list.
+The same permission shows from the other side, on the Access Control tab of the app, agent or engine it is given to. `getPermissions` on a project or an engine returns `receivedPermissions`: the engines and projects that give it a permission, each with its `target`, the engine or project giving it (`resourceType` `ENGINE` or `PROJECT`, its id, type (`PROJECT` for a project), name and subtype (a project's type for a project)), and its `access`, the level, end date and, on a model, the App Limit or Engine Limit the model gives. The engine or project that gives it holds it, and its owners change it on its Access Control tab. The app's or engine's editors and owners, and admin mode, see it: `allowedPermissionChanges.canViewReceivedPermissions` says whether the user does, and anyone else gets an empty list.
 
 ```json
-{"accessToEngines": [{"target": {"resourceType": "ENGINE", "id": "<model id>", "type": "MODEL", "name": "Orders model", "subtype": "OPEN_AI"},
-                      "access": {"level": "READ_ONLY", "endDate": null, "usageLimit": null}},
-                     {"target": {"resourceType": "PROJECT", "id": "<skill id>", "type": "PROJECT", "name": "Orders skill", "subtype": "SKILL"},
-                      "access": {"level": "READ_ONLY", "endDate": null, "usageLimit": null}}]}
+{"receivedPermissions": [{"target": {"resourceType": "ENGINE", "id": "<model id>", "type": "MODEL", "name": "Orders model", "subtype": "OPEN_AI"},
+                          "access": {"level": "READ_ONLY", "endDate": null, "usageLimit": null}},
+                         {"target": {"resourceType": "PROJECT", "id": "<skill id>", "type": "PROJECT", "name": "Orders skill", "subtype": "SKILL"},
+                          "access": {"level": "READ_ONLY", "endDate": null, "usageLimit": null}}]}
 ```
 
-`getAllGranteePermissions` lists them all in one place: every permission given on the engines and projects the user can edit, or on every one in admin mode, each with its `target` and its `subject` (shaped as above), its `access`, and `canChange`, true for the target's owners and in admin mode. `targetKind` and `granteeKind` take `PROJECT` or `ENGINE`, so the pages list what projects use of projects, what projects use of engines and what engines use of engines apart; any other kind is refused with 400. `targetType` and `granteeType` take a project's type, such as `SKILL` or `WORKSPACE`, or an engine's catalog type, such as `MODEL`; `search` matches the name or id of either side, ignoring case. `total` is how many match, and `limit` and `offset` page them.
+`getAllDelegatedPermissions` lists them all in one place: every permission given on the engines and projects the user can edit, or on every one in admin mode, each with its `target` and its `subject` (shaped as above), its `access`, and `canChange`, true for the target's owners and in admin mode. `targetKind` and `granteeKind` take `PROJECT` or `ENGINE`, so the pages list what projects use of projects, what projects use of engines and what engines use of engines apart; any other kind is refused with 400. `targetType` and `granteeType` take a project's type, such as `SKILL` or `WORKSPACE`, or an engine's catalog type, such as `MODEL`; `search` matches the name or id of either side, ignoring case. `total` is how many match, and `limit` and `offset` page them.
 
 ```json
 {"grants": [{"target": {"resourceType": "PROJECT", "id": "<skill id>", "type": "PROJECT", "name": "Orders skill", "subtype": "SKILL"},
-             "subject": {"category": "ENGINE", "id": "<agent id>", "type": "PROJECT", "name": "Orders agent", "subtype": "WORKSPACE"},
+             "subject": {"category": "GRANTEE", "id": "<agent id>", "type": "PROJECT", "name": "Orders agent", "subtype": "WORKSPACE"},
              "access": {"level": "READ_ONLY", "endDate": null, "usageLimit": null},
              "canChange": true}],
  "total": 1}
 ```
 
-Guarded by [EngineGranteePermissionUnitTests](../../test/prerna/auth/utils/EngineGranteePermissionUnitTests.java), and the endpoints by `EngineAuthorizationResourceTest`, `AdminEngineAuthorizationResourceTest`, `ProjectAuthorizationResourceTest`, `AdminProjectAuthorizationResourceTest`, `PermissionBatchResourceTest` and `AdminPermissionBatchResourceTest` in Monolith:
+Guarded by [EngineDelegatedPermissionUnitTests](../../test/prerna/auth/utils/EngineDelegatedPermissionUnitTests.java), and the endpoints by `EngineAuthorizationResourceTest`, `AdminEngineAuthorizationResourceTest`, `ProjectAuthorizationResourceTest`, `AdminProjectAuthorizationResourceTest`, `PermissionBatchResourceTest` and `AdminPermissionBatchResourceTest` in Monolith:
 
 | Rule | Test |
 | --- | --- |
@@ -424,15 +426,17 @@ End to end, with the run begun through `AgentUseAccess.beginAgentRun`, the real 
 
 ## Where the answers come from
 
-[SecurityEngineAccessUtils](../../src/prerna/auth/utils/SecurityEngineAccessUtils.java) reads the security database for the check:
+[SecurityCachedAccessUtils](../../src/prerna/auth/utils/SecurityCachedAccessUtils.java) gives the check its answers. It keeps each one in memory, and reads the security database for one it does not have:
 
-- a user's level is their highest grant in effect, given to them directly or to a team they are in, or `READ_ONLY` on a public engine or project (`SecurityEngineUtils.getCurrentUserEngineLevel`, `SecurityProjectUtils.getCurrentUserProjectLevel`), and the same query says where it comes from: their own grant, the team whose grant gives the highest level, with its id and type, or the engine or project being public (`getUserAccess`, a [UserAccess](../../src/prerna/auth/access/UserAccess.java)); when their own grant and a team's give the same level, it is their own;
+- a user's level is their highest grant in effect, given to them directly or to a team they are in, or `READ_ONLY` on a public engine or project (`SecurityEngineUtils.getCurrentUserEngineAccess`, `SecurityProjectUtils.getCurrentUserProjectAccess`), and the same query says where it comes from: their own grant, the team whose grant gives the highest level, with its id and type, or the engine or project being public (`getUserAccess`, a [UserAccess](../../src/prerna/auth/access/UserAccess.java)); when their own grant and a team's give the same level, it is their own;
 - an app's, agent's or engine's permission is its row in `ENGINE2ENGINEPERMISSION`, for the engine or the project called, while it has not ended;
-- whether an engine is public, for an engine's read of it.
+- whether an engine is public, for an engine's read of it;
+- whether an engine or project is discoverable, and whether the user can open one of a project's insights, for the platform's read of it;
+- whether the user is an admin, and whether the security database has the engine or project.
 
-The check runs on every call, so the answers are kept for 30 seconds. A permission saved on a server is read again by that server at once, and by the other servers of a cluster within 30 seconds.
+The check runs on every call, so the answers are kept for 30 seconds. A change is read by the server it was saved on at once, and by the other servers of a cluster within 30 seconds: a permission or a team's members, whether an engine, project or insight is public, whether an engine or project is discoverable, an engine, project or insight added or deleted, and who is an admin. Each of those writes calls `markChanged()` on [AccessChangeVersion](../../src/prerna/auth/utils/AccessChangeVersion.java) once it has committed.
 
-Guarded by [SecurityEngineAccessUtilsUnitTests](../../test/prerna/auth/utils/SecurityEngineAccessUtilsUnitTests.java):
+Guarded by [SecurityCachedAccessUtilsUnitTests](../../test/prerna/auth/utils/SecurityCachedAccessUtilsUnitTests.java):
 
 | Rule | Test |
 | --- | --- |
@@ -442,10 +446,11 @@ Guarded by [SecurityEngineAccessUtilsUnitTests](../../test/prerna/auth/utils/Sec
 | A user's level on a project is read from the project's own grants | `aUsersLevelOnAProjectIsReadFromTheProjectsOwnGrants` |
 | No user and no id hold nothing | `noUserAndNoIdHoldNothing` |
 | A saved permission is read at once | `aSavedPermissionIsReadAtOnce`, `theOwnerOfANewEngineHoldsItAtOnce` |
-| An admin is known as one | `anAdminIsKnownAsOne` |
-| An engine or project is listed while the security database has it | `anEngineOrProjectIsListedWhileTheSecurityDatabaseHasIt` |
-| The platform reads a discoverable engine or project for anyone | `thePlatformReadsADiscoverableEngineForAnyone`, `thePlatformReadsADiscoverableProjectForAnyone` |
-| The platform reads a project for a user given one of its insights, or with a public insight | `thePlatformReadsAProjectForAUserGivenOneOfItsInsights`, `thePlatformReadsAProjectWithAPublicInsightForAnyone` |
+| A project or engine made public or private is read at once | `aProjectMadePublicOrPrivateIsReadAtOnce`, `anEngineMadePublicOrPrivateIsReadAtOnce` |
+| An admin is known as one, as soon as they are made one | `anAdminIsKnownAsOne`, `aPersonMadeAnAdminIsKnownAsOneAtOnce` |
+| An engine or project exists while the security database has it, as soon as it is added | `anEngineOrProjectExistsWhileTheSecurityDatabaseHasIt`, `anEngineOrProjectThePlatformAddsExistsAtOnce` |
+| The platform reads a discoverable engine or project for anyone | `thePlatformReadsADiscoverableEngineForAnyone`, `thePlatformReadsADiscoverableProjectForAnyone`, `whatAnAdminMakesDiscoverableIsReadAtOnce` |
+| The platform reads a project for a user given one of its insights, or with a public insight | `thePlatformReadsAProjectForAUserGivenOneOfItsInsights`, `thePlatformReadsAProjectWithAPublicInsightForAnyone`, `anInsightAddedUpdatedOrDeletedIsReadAtOnce` |
 
 ## Why a call went through, on the Activity Log
 
