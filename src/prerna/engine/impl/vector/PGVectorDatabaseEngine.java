@@ -96,6 +96,7 @@ import prerna.util.InternalUtility;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.sandbox.EngineSandbox;
 import prerna.util.sql.PGVectorQueryUtil;
 
 public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVectorDatabaseEngine {
@@ -132,6 +133,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	private List<String> indexClasses;
 
 	private final ClientProcessWrapper cpw = new ClientProcessWrapper();
+	/** The jail of the running python process, or null when it has none. */
+	private volatile EngineSandbox sandbox = null;
 	// python server
 	private PyTranslator pyTranslator = null;
 	private File pyDirectoryBasePath;
@@ -897,10 +900,20 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		return VectorDatabaseTypeEnum.PGVECTOR;
 	}
 
+	/** Deletes the jail of a python process that is gone. */
+	private void closeSandbox() {
+		EngineSandbox last = this.sandbox;
+		this.sandbox = null;
+		if (last != null) {
+			last.close();
+		}
+	}
+
 	@Override
 	public void close() throws IOException {
 		this.modelPropsLoaded = false;
 		this.cpw.shutdown(true);
+		closeSandbox();
 		super.close();
 	}
 
@@ -984,8 +997,13 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		boolean nativePyServer = true;
 		try {
 			this.cpw.setEngineOwned(true);
-			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
-					loggerLevel);
+			closeSandbox();
+			// the engine's own folder holds its documents and its index. A process that is
+			// attached to was started by someone else
+			this.sandbox = debug ? null
+					: EngineSandbox.create(this.engineId, this.pyDirectoryBasePath.getParent(), venvPath);
+			this.cpw.createProcessAndClient(nativePyServer, this.sandbox == null ? null : this.sandbox.helper(), port,
+					venvPath, serverDirectory, debug, timeout, loggerLevel);
 		} catch (Exception e) {
 			classLogger.error("Failed to create python process client for PGVector database: {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);

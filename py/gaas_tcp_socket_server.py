@@ -365,11 +365,11 @@ if __name__ == "__main__":
                 f"Chrooted to {args.userChrootFolder} and changed directory to /"
             )
             # Keep only the explicitly configured executable path and an engine's
-            # cache folder in the chrooted worker environment; the rest of the
+            # cache and home folder in the chrooted worker environment; the rest of the
             # host environment is intentionally discarded.
             kept = {
                 name: os.environ[name]
-                for name in ("PATH", "XDG_CACHE_HOME")
+                for name in ("PATH", "XDG_CACHE_HOME", "HOME")
                 if os.environ.get(name)
             }
             os.environ.clear()

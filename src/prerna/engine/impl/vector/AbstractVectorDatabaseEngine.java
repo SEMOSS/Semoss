@@ -79,6 +79,7 @@ import prerna.util.EngineUtility;
 import prerna.util.InternalUtility;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.sandbox.EngineSandbox;
 
 public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implements IVectorDatabaseEngine {
 
@@ -139,6 +140,8 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	protected boolean inferenceLogsEnbaled = Utility.isModelInferenceLogsEnabled();
 
 	protected final ClientProcessWrapper cpw = new ClientProcessWrapper();
+	/** The jail of the running python process, or null when it has none. */
+	private volatile EngineSandbox sandbox = null;
 	// python server
 	protected PyTranslator pyTranslator = null;
 	protected File pyDirectoryBasePath = null;
@@ -866,8 +869,13 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 		boolean nativePyServer = true;
 		try {
 			this.cpw.setEngineOwned(true);
-			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
-					loggerLevel);
+			closeSandbox();
+			// the engine's own folder holds its documents and its index. A process that is
+			// attached to was started by someone else
+			this.sandbox = debug ? null
+					: EngineSandbox.create(this.engineId, this.pyDirectoryBasePath.getParent(), venvPath);
+			this.cpw.createProcessAndClient(nativePyServer, this.sandbox == null ? null : this.sandbox.helper(), port,
+					venvPath, serverDirectory, debug, timeout, loggerLevel);
 		} catch (Exception e) {
 			classLogger.error("Failed to create python process client for vector database: {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
@@ -971,10 +979,20 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 		return this.getVectorDatabaseType().toString();
 	}
 
+	/** Deletes the jail of a python process that is gone. */
+	private void closeSandbox() {
+		EngineSandbox last = this.sandbox;
+		this.sandbox = null;
+		if (last != null) {
+			last.close();
+		}
+	}
+
 	@Override
 	public void close() throws IOException {
 		this.modelPropsLoaded = false;
 		this.cpw.shutdown(true);
+		closeSandbox();
 	}
 
 	@Override
