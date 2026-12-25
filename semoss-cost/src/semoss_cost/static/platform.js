@@ -50,7 +50,54 @@ function accessControls() {
   byId("reprice-apply").disabled = busy || !repriceBody;
 }
 
-const act = action => withFeedback(action, value => { busy = value; accessControls(); });
+const act = action => withFeedback(action, value => { busy = value; accessControls(); })
+  .finally(() => refreshSetup());
+
+// Setup and access: per value, whether it works and what to change. Built by the add-on from what
+// the syncs recorded, so a failed sync shows here at once.
+const SETUP_STATES = { working: "Working", action: "Needs action", waiting: "Waiting", off: "Not turned on" };
+const element = (tag, text, className) => Object.assign(document.createElement(tag), {
+  textContent: text, ...(className ? { className } : {}) });
+async function loadSetup() {
+  const report = await api("setup");
+  const { counts } = report;
+  byId("setup-summary").textContent = `${counts.action} need action, ${counts.waiting} waiting for a first read, ${
+    counts.working} working, ${counts.off} not turned on.`;
+  const urgent = report.rows.filter(row => row.state === "action");
+  byId("setup-actions").replaceChildren(...(urgent.length ? urgent.map(row => {
+    const line = document.createElement("li");
+    line.append(element("strong", `${row.group}: ${row.value}. `), row.why, ` ${row.fix[0] || ""}`);
+    return line;
+  }) : [element("li", "Nothing needs action.")]));
+  const render = row => {
+    const value = document.createElement("div");
+    value.append(element("strong", row.value), element("div", row.group, "note"));
+    const todo = document.createElement("div");
+    if (row.fix.length) {
+      const steps = document.createElement("ol");
+      steps.append(...row.fix.map(step => element("li", step)));
+      todo.append(steps);
+    }
+    if (row.needs.length) {
+      const needs = document.createElement("ul");
+      needs.append(...row.needs.map(need => element("li", need)));
+      const details = document.createElement("details");
+      details.append(element("summary", `Needs (${row.needs.length})`), needs);
+      todo.append(details);
+    }
+    return [value, element("span", SETUP_STATES[row.state], `status-chip state-${row.state}`), row.why, todo];
+  };
+  const headings = ["Value", "State", "What is happening", "What to do"];
+  const open = report.rows.filter(row => row.state !== "working");
+  const fine = report.rows.filter(row => row.state === "working");
+  table("setup-table", headings, open.map(render), "Every value is working.");
+  table("setup-working", headings, fine.map(render));
+  byId("setup-working-box").hidden = !fine.length;
+  byId("setup-working-summary").textContent = `${fine.length} working value${fine.length === 1 ? "" : "s"}`;
+}
+async function refreshSetup() {
+  if (principal?.is_admin) await loadSetup().catch(() => {});
+}
 // What the last preview asked for. Applying sends exactly this, against the same rate version.
 let repriceBody = null;
 
@@ -703,6 +750,7 @@ async function enter(session) {
   byId("scope").value = "shared";
   accessControls();
   await loadStatus();
+  await refreshSetup();
   await loadCloud(true).catch(() => { byId("cloud").dataset.off = "true"; });
   await loadDatabricks(true).catch(() => { byId("databricks").dataset.off = "true"; });
   await loadSnowflake(true).catch(() => { byId("snowflake").dataset.off = "true"; });
@@ -768,6 +816,7 @@ byId("usage-form").addEventListener("submit", event => {
   eventOffset = 0;
   act(async () => { await report(); await workspace.refresh(); await loadAlerts(); });
 });
+byId("setup-refresh").addEventListener("click", () => act(loadSetup));
 byId("usage-form").addEventListener("change", invalidate);
 byId("scope").addEventListener("change", () => {
   byId("alerts").replaceChildren();

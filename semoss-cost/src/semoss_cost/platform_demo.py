@@ -36,13 +36,22 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.testclient import TestClient
 
 from semoss_cost.aws_usage import AwsSettings
-from semoss_cost.cloud import CLOUD_LABELS, CloudCollection, CloudDayLine, CloudId, days_in, money
+from semoss_cost.cloud import (
+    CLOUD_LABELS,
+    CloudCollection,
+    CloudDayLine,
+    CloudId,
+    StepOutcome,
+    days_in,
+    money,
+)
 from semoss_cost.costing import ControlSettings, ResourceRate
 from semoss_cost.embedding import base_path
 from semoss_cost.platform import create_platform_app
 from semoss_cost.platform_client import PlatformSettings
 from semoss_cost.semoss_usage import SyncWindow
 from semoss_cost.series_forecast import BASIS_TEXT, SeriesBasis
+from semoss_cost.setup_guide import NEEDS
 
 PORT = 8768
 USERS = ("alice", "bob", "carol")
@@ -679,7 +688,8 @@ class DemoCloud:
                 f"{unpriced} synthetic lines have no price, to show that a missing price is "
                 "unavailable, not zero."
             )
-        return CloudCollection(lines=lines, notes=notes)
+        steps = [StepOutcome(step=name, scope="synthetic", state="read") for name in NEEDS[self.id]]
+        return CloudCollection(lines=lines, notes=notes, steps=steps)
 
     def service_notes(self, services: Iterable[str]) -> list[str]:
         return [text for service, text in self.profile.notes.items() if service in set(services)]
