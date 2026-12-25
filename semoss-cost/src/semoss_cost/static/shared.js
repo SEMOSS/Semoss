@@ -30,7 +30,9 @@ export async function fetchJSON(url, options) {
     const detail = Array.isArray(body.detail)
       ? body.detail.map((item) => `${item.loc.join(".")}: ${item.msg}`).join("; ")
       : body.detail;
-    throw new HTTPError(typeof detail === "string" ? detail : `Request failed (${response.status})`, response.status, body.code);
+    // an answer that knows the usual cure carries it as `fix`; show it with the problem
+    const cure = Array.isArray(body.fix) && body.fix.length ? ` To fix: ${body.fix.join(" ")}` : "";
+    throw new HTTPError(`${typeof detail === "string" ? detail : `Request failed (${response.status})`}${cure}`, response.status, body.code);
   }
   return response.json();
 }

@@ -191,6 +191,13 @@ from semoss_cost.series_forecast import (
     provider_day_series,
     snowflake_day_series,
 )
+from semoss_cost.setup_guide import (
+    CloudFacts,
+    SemossFacts,
+    SetupFacts,
+    SetupReport,
+    build_setup,
+)
 from semoss_cost.snowflake_usage import (
     SnowflakeCollector,
     SnowflakeError,
@@ -753,6 +760,51 @@ def create_platform_app(
             "timezone": config.timezone,
         }
 
+    @app.get("/platform/setup")
+    def setup(access: Annotated[Access, Depends(administrator)]) -> SetupReport:
+        """Per value: working, or exactly what an administrator must change. Built only from what
+        the syncs already recorded, so opening it makes no call to SEMOSS or to a cloud."""
+        kinds: tuple[Kind, Kind] = ("model", "database")
+        overview: dict[str, list[dict[str, object]]] = {
+            kind: ledger.resource_overview(SOURCE, kind) for kind in kinds
+        }
+        resources = {str(item["resource"]) for item in overview["model"]}
+        semoss = SemossFacts(
+            login_url_set=config.login_url is not None,
+            autosync_days=lookback,
+            last_sync=dict[str, dict[str, object] | None](
+                (kind, ledger.last_sync_result(SOURCE, kind)) for kind in kinds
+            ),
+            failures=ledger.sync_failures(SOURCE),
+            overview=overview,
+            rated=frozenset(
+                (rate.kind, rate.resource_id) for rate in ledger.controls().definition.rates
+            ),
+            names=ledger.names(SOURCE, "engine", resources),
+            application_names=ledger.name_count(SOURCE, "application"),
+            engine_names=ledger.name_count(SOURCE, "engine"),
+        )
+        facts = SetupFacts(
+            semoss=semoss,
+            clouds=[
+                CloudFacts(
+                    id=cloud,
+                    label=CLOUD_LABELS[cloud],
+                    enabled=(provider := clouds.get(cloud)) is not None and provider.enabled,
+                    status=cloud_status(cloud, access) if provider and provider.enabled else {},
+                )
+                for cloud in CLOUD_LABELS
+            ],
+            others={
+                "databricks": databricks_status(access),
+                "snowflake": snowflake_status(access),
+                "bigquery": bigquery_status(access),
+                "providers": providers_status(access),
+                "functions": functions_status(access),
+            },
+        )
+        return build_setup(facts)
+
     @app.get("/platform/status")
     def status(access: Annotated[Access, Depends(authenticated)]) -> dict[str, object]:
         return {
@@ -835,6 +887,17 @@ def create_platform_app(
         }
 
     def collect(
+        client: PlatformClient, kind: Kind, window: SyncWindow, include_open_day: bool
+    ) -> dict[str, int | str]:
+        try:
+            result = read_semoss(client, kind, window, include_open_day)
+        except ConnectorError as exc:
+            ledger.record_sync_failure(SOURCE, kind, exc.code, str(exc))
+            raise
+        ledger.clear_sync_failure(SOURCE, kind)
+        return result
+
+    def read_semoss(
         client: PlatformClient, kind: Kind, window: SyncWindow, include_open_day: bool
     ) -> dict[str, int | str]:
         source = client.source()
