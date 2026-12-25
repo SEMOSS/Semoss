@@ -152,6 +152,15 @@ public class AdminDeleteProjectReactor extends AbstractReactor {
 				classLogger.error("Failed to detach skill project '{}' from workspaces.", projectId, e);
 			}
 		}
+		// an agent's row, its resource links and its rooms' links to it are in
+		// modellogs; a row left behind stops the agent from being imported again
+		if (project.getProjectType() == IProject.PROJECT_TYPE.WORKSPACE) {
+			try {
+				ModelInferenceLogsUtils.deleteWorkspaceEntry(projectId);
+			} catch (Exception e) {
+				classLogger.error("Failed to delete the workspace entry of agent project '{}'.", projectId, e);
+			}
+		}
 		UploadUtilities.removeProjectFromDIHelper(projectId);
 		SecurityProjectUtils.deleteProject(this.insight.getUser(), projectId);
 		UserTrackingUtils.deleteProject(projectId);
