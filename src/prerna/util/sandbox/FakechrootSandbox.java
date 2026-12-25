@@ -80,7 +80,7 @@ public final class FakechrootSandbox extends AbstractSandbox {
 		switch (spec.kind()) {
 		case PYTHON: {
 			Object[] ret = ClientProcessWrapper.startTCPServerNativePyChroot(chrootFolder, relative, port,
-					spec.venvPath(), spec.timeout(), spec.loggerLevel(), spec.engineOwned());
+					spec.venvPath(), spec.timeout(), spec.loggerLevel(), spec.engineOwned(), helper.getCacheFolder());
 			return WorkerHandle.local((Process) ret[0], (String) ret[1], spec.port(), serverDirectoryPath.toString());
 		}
 		case JAVA: {

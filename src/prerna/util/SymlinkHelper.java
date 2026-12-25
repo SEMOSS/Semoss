@@ -122,6 +122,8 @@ public class SymlinkHelper {
 	private SandboxTransporter transporter;
 	/** Folders the worker uses where they are; see {@link #grantInPlace(String)}. */
 	private final Set<String> foldersInPlace = ConcurrentHashMap.newKeySet();
+	/** Where the worker keeps its downloads, or null; see {@link #setCacheFolder(String)}. */
+	private volatile String cacheFolder;
 
 	/**
 	 * Project IDs granted to this helper so far (used by NONO phantom-token profile
@@ -760,6 +762,24 @@ public class SymlinkHelper {
 	/** The folders given with {@link #grantInPlace(String)}. */
 	public Set<String> getFoldersInPlace() {
 		return Set.copyOf(this.foldersInPlace);
+	}
+
+	/**
+	 * Gives the worker a folder in place, like {@link #grantInPlace(String)}, for
+	 * what it downloads. The worker gets it as {@code XDG_CACHE_HOME}, which Hugging
+	 * Face and torch use. Its home is no place for a cache: nono's is read-only, and
+	 * a fakechroot worker has none.
+	 *
+	 * @param absPath absolute host path of the folder
+	 */
+	public void setCacheFolder(String absPath) {
+		grantInPlace(absPath);
+		this.cacheFolder = Utility.normalizePath(absPath);
+	}
+
+	/** The folder given with {@link #setCacheFolder(String)}, or null. */
+	public String getCacheFolder() {
+		return this.cacheFolder;
 	}
 
 	/**

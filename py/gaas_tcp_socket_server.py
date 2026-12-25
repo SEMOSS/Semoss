@@ -364,13 +364,16 @@ if __name__ == "__main__":
             logging.info(
                 f"Chrooted to {args.userChrootFolder} and changed directory to /"
             )
-            sandbox_path = os.environ.get("PATH")
+            # Keep only the explicitly configured executable path and an engine's
+            # cache folder in the chrooted worker environment; the rest of the
+            # host environment is intentionally discarded.
+            kept = {
+                name: os.environ[name]
+                for name in ("PATH", "XDG_CACHE_HOME")
+                if os.environ.get(name)
+            }
             os.environ.clear()
-            # Keep only the explicitly configured executable path in the
-            # chrooted worker environment; the rest of the host environment is
-            # intentionally discarded.
-            if sandbox_path:
-                os.environ["PATH"] = sandbox_path
+            os.environ.update(kept)
             smss_inline_display.pin_headless_backend()
         except PermissionError:
             logging.error("Permission denied: You need to run this script as root.")

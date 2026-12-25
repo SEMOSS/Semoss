@@ -58,6 +58,11 @@ import prerna.util.Utility;
  * environment. Its network stays open, because most engines exist to call a service.
  *
  * <p>
+ * What it downloads, such as a model from Hugging Face, is kept in a cache folder of its own, which
+ * outlives the process. Engines do not share one: a cache that one engine can write is code and
+ * models that another would load.
+ *
+ * <p>
  * A caller's files are copied in for the one call that names them; see {@link #newCall(Insight)}.
  */
 public final class EngineSandbox implements AutoCloseable {
@@ -67,6 +72,8 @@ public final class EngineSandbox implements AutoCloseable {
 	/** The jails in use, to delete when the server stops: its shutdown only closes databases. */
 	private static final Set<EngineSandbox> OPEN = ConcurrentHashMap.newKeySet();
 	private static final AtomicBoolean HOOK_INSTALLED = new AtomicBoolean(false);
+	/** The folder in the SEMOSS home that holds each engine's cache of downloads. */
+	private static final String CACHE_FOLDER = "engine-cache";
 
 	private final SymlinkHelper helper;
 
@@ -95,7 +102,7 @@ public final class EngineSandbox implements AutoCloseable {
 	/**
 	 * Makes the jail for one start of an engine's python process.
 	 *
-	 * @param engineId     the engine, for the log
+	 * @param engineId     the engine
 	 * @param engineFolder the engine's own folder, which the process may read and write
 	 * @param venvPath     the python executable of the engine's virtual environment, or null
 	 * @return the jail, or null when engines are not jailed
@@ -113,11 +120,17 @@ public final class EngineSandbox implements AutoCloseable {
 		OPEN.add(sandbox);
 		try {
 			sandbox.helper.grantInPlace(engineFolder);
+			Path cache = cacheFolder(engineId);
+			Files.createDirectories(cache);
+			sandbox.helper.setCacheFolder(cache.toString());
 			Path venv = sandbox.helper.getSandboxMode() == SandboxSettings.Mode.FAKECHROOT ? venvRoot(venvPath) : null;
 			if (venv != null) {
 				// nono works the environment's folder out from the executable
 				sandbox.helper.grantInPlace(venv.toString());
 			}
+		} catch (IOException e) {
+			sandbox.close();
+			throw new IllegalStateException("Could not make the cache folder of engine " + engineId, e);
 		} catch (RuntimeException e) {
 			sandbox.close();
 			throw e;
@@ -125,6 +138,23 @@ public final class EngineSandbox implements AutoCloseable {
 		classLogger.info("The python process of engine {} is jailed in {} ({})", engineId, folder,
 				sandbox.helper.getSandboxMode());
 		return sandbox;
+	}
+
+	private static Path cacheFolder(String engineId) {
+		// not in the engine's own folder, which is exported and pushed to the cloud
+		return Paths.get(Utility.childPath(Utility.getBaseFolder() + "/" + CACHE_FOLDER, engineId, "engine id"));
+	}
+
+	/** Deletes what an engine downloaded. For an engine that is deleted. */
+	public static void deleteCache(String engineId) {
+		try {
+			Path cache = cacheFolder(engineId);
+			if (Files.exists(cache)) {
+				FileUtils.deleteDirectory(cache.toFile());
+			}
+		} catch (IOException | RuntimeException e) {
+			classLogger.warn("Could not delete the cache folder of engine {}", engineId, e);
+		}
 	}
 
 	private static Path venvRoot(String venvPath) {

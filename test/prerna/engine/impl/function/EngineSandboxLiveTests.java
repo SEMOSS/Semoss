@@ -32,38 +32,28 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.concurrent.TimeUnit;
 
-import org.apache.commons.io.FileUtils;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import prerna.engine.api.IFunctionEngine;
+import prerna.engine.impl.AbstractEngineSandboxLiveTests;
 import prerna.om.Insight;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
-import prerna.util.Settings;
 
 /**
  * Function engines with a real python process in a real jail: what the engine's code still does, and
- * what it no longer reaches. Skipped where the sandbox's programs or the python environment are
- * missing.
+ * what it no longer reaches.
  */
-@EnabledOnOs(OS.LINUX)
-class EngineSandboxLiveTests {
+class EngineSandboxLiveTests extends AbstractEngineSandboxLiveTests {
 
 	private static final String CODE = """
 			import os
@@ -109,63 +99,8 @@ class EngineSandboxLiveTests {
 			    return 1
 			""";
 
-	private Properties serverSettings;
-	private Path home;
-	private Path outside;
 	private Path engineFolder;
 	private LocalPythonFunctionEngine engine;
-
-	@BeforeEach
-	void aServerWithAPythonEnvironment() throws Exception {
-		String python = System.getenv(Settings.PYTHONHOME) == null ? "/usr/lib/python/semossvenv"
-				: System.getenv(Settings.PYTHONHOME);
-		Assumptions.assumeTrue(Files.exists(Path.of(python, "bin/python3")), "no python environment at " + python);
-		serverSettings = InternalUtility.getCoreProp();
-		// not in /tmp, which nono itself opens up for a process's own temporary files
-		home = Files.createTempDirectory(Path.of(System.getProperty("user.home")), ".eng-jail-").toRealPath();
-		Files.createSymbolicLink(home.resolve("py"), Path.of("py").toRealPath());
-		outside = Files.writeString(Files.createDirectories(home.resolve("function/other/assets")).resolve("secret.txt"),
-				"secret");
-		Properties settings = new Properties();
-		settings.setProperty(Constants.BASE_FOLDER, home.toString());
-		settings.setProperty(Constants.INSIGHT_CACHE_DIR, Files.createDirectory(home.resolve("InsightCache")).toString());
-		settings.setProperty(Constants.CHROOT_DIR, Files.createDirectory(home.resolve("c")).toString());
-		// a socket's path is limited to about 108 bytes, and this folder's is long
-		settings.setProperty("NONO_IO_DIR", home.resolve("io").toString());
-		settings.setProperty(Constants.CHROOT_ENABLE, "true");
-		settings.setProperty("CHROOT_SYMLINK_PATHS", "/usr/lib/python,/usr/bin,/etc/ssl");
-		settings.setProperty("SANDBOX_ENGINES", "true");
-		settings.setProperty(Settings.PYTHONHOME, python);
-		InternalUtility.setCoreProp(settings);
-	}
-
-	@AfterEach
-	void stop() throws Exception {
-		if (engine != null) {
-			engine.close();
-		}
-		InternalUtility.setCoreProp(serverSettings);
-		if (home != null) {
-			FileUtils.deleteQuietly(home.toFile());
-		}
-	}
-
-	private void use(String mode) {
-		String[] program = mode.equals("NONO") ? new String[] { "nono", "--version" }
-				: new String[] { "fakechroot", "--version" };
-		Assumptions.assumeTrue(runs(program), program[0] + " is not installed");
-		InternalUtility.getCoreProp().setProperty(Constants.SANDBOX_MODE, mode);
-	}
-
-	private static boolean runs(String... command) {
-		try {
-			Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
-			p.getInputStream().readAllBytes();
-			return p.waitFor(10, TimeUnit.SECONDS) && p.exitValue() == 0;
-		} catch (Exception e) {
-			return false;
-		}
-	}
 
 	private <T extends LocalPythonFunctionEngine> T open(T opened, String function) throws Exception {
 		engineFolder = Files.createDirectories(home.resolve("function/Probe__probe-id/app_root/version/assets"));
@@ -179,6 +114,7 @@ class EngineSandboxLiveTests {
 		smss.setProperty(IFunctionEngine.DESCRIPTION_KEY, "probe");
 		smss.setProperty("PYTHON_FILE_NAME", "probe.py");
 		opened.setBasic(true);
+		closeAtTheEnd(opened);
 		opened.open(smss);
 		this.engine = opened;
 		return opened;
@@ -188,10 +124,6 @@ class EngineSandboxLiveTests {
 		Map<String, Object> values = new HashMap<>(parameters);
 		values.put(Constants.INSIGHT, insight);
 		return engine.execute(values);
-	}
-
-	private File[] jails() {
-		return home.resolve("c").toFile().listFiles((dir, name) -> name.startsWith("eng-"));
 	}
 
 	@ParameterizedTest

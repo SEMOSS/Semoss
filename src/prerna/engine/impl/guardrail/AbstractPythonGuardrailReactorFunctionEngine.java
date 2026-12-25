@@ -44,6 +44,7 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.sandbox.EngineSandbox;
 
 /**
  * Base class for guardrail engines that are backed by a local python process.
@@ -68,6 +69,8 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 	protected File cacheFolder;
 	protected final ClientProcessWrapper cpw = new ClientProcessWrapper();
 	protected PyTranslator pyTranslator = null;
+	/** The jail of the running python process, or null when it has none. */
+	protected volatile EngineSandbox sandbox = null;
 	/** How long a check waits for python before the guarded call is blocked. */
 	protected Duration timeout = DEFAULT_TIMEOUT;
 	/** The reason the guarded call gets when a check times out. */
@@ -164,8 +167,12 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 		boolean nativePyServer = true;
 		try {
 			this.cpw.setEngineOwned(true);
-			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
-					loggerLevel);
+			closeSandbox();
+			// a process that is attached to was started by someone else
+			this.sandbox = debug ? null
+					: EngineSandbox.create(this.getEngineId(), this.engineDirectoryPath, venvPath);
+			this.cpw.createProcessAndClient(nativePyServer, this.sandbox == null ? null : this.sandbox.helper(), port,
+					venvPath, serverDirectory, debug, timeout, loggerLevel);
 		} catch (Exception e) {
 			classLogger.error("Unable to connect to python server for guardrail engine: {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
@@ -193,6 +200,15 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 		}
 	}
 
+	/** Deletes the jail of a python process that is gone. */
+	private void closeSandbox() {
+		EngineSandbox last = this.sandbox;
+		this.sandbox = null;
+		if (last != null) {
+			last.close();
+		}
+	}
+
 	/**
 	 * Stops the python process this guardrail started, so an instance opened again
 	 * starts its own and runs the current python files. The process's folder is
@@ -203,6 +219,7 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 	public void close() throws IOException {
 		super.close();
 		this.cpw.shutdown(false);
+		closeSandbox();
 	}
 
 }
