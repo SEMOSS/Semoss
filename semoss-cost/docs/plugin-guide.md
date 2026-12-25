@@ -1227,7 +1227,9 @@ you, value by value, what works and what is still missing.
    | `ENABLE_CSRF=true` (container image) | Every read is refused with "SEMOSS did not provide a CSRF token". |
 
    Check the CSRF filter took effect: `curl -s -D - -o /dev/null -H 'X-CSRF-Token: Fetch'
-   <SEMOSS>/api/config/fetchCsrf` must show an `X-CSRF-Token` header. If it does not, the filter is
+   <SEMOSS>/api/config/fetchCsrf` must show an `X-CSRF-Token` header. `<SEMOSS>` is the same
+   address as `SEMOSS_COST_PLATFORM_URL`, including its `/Monolith` path (without the path SEMOSS
+   answers 404). If it does not, the filter is
    still commented out in the Monolith `web.xml` (the lines between `CSRF_FILTER_FLAG_START` and
    `CSRF_FILTER_FLAG_END`); enable it there and restart SEMOSS.
 
@@ -1239,7 +1241,9 @@ you, value by value, what works and what is still missing.
 4. **Open Integrations and read Setup and access.** Work down the rows marked *Needs action*; each
    names the setting, permission or rate that is missing.
 5. **Sync usage.** Choose a range of days that has ended, and sync. Usage for today is not complete
-   until the day ends, and a sync of days with no activity correctly reads nothing.
+   until the day ends, and a sync of days with no activity correctly reads nothing. The same is
+   true of the owner's Cost tab in app settings: it reads "No usage" until the day it covers has
+   closed, so for a demonstration use calls made on an earlier day.
 6. **Enter rates** for the models that SEMOSS did not record a cost for. Until then their dollar
    value reads *Unavailable*, never zero.
 7. **Turn on one cloud at a time** (AWS, Azure, GCP). Grant it the read-only access listed in
@@ -1249,7 +1253,9 @@ you, value by value, what works and what is still missing.
 ### Reading Setup and access
 
 Each row is one value the add-on shows. It is built from what the syncs already did, so opening it
-makes no call to SEMOSS or to a cloud.
+makes no call to SEMOSS and reads nothing from a cloud. The one exception is AWS: until the
+credentials have been confirmed once, it asks AWS's identity service (STS) which partition they
+belong to, which is what lets it say "these credentials are in the other partition".
 
 | State | Meaning |
 | --- | --- |
@@ -1888,7 +1894,7 @@ service. The synthetic demo and legacy operator API remain independent.
 | Symptom | Check |
 | --- | --- |
 | Every page says "Sign in to SEMOSS" although you are signed in to SEMOSS | The browser is not sending SEMOSS's cookie to the add-on. Check that the add-on is served under the SEMOSS address (`SEMOSS_COST_BASE_PATH`), the cookie's `Path` (`/Monolith` is not sent to `/cost/`), and that `SEMOSS_COST_PLATFORM_COOKIE_NAME` is the cookie your SEMOSS sets (often `monolith` or `JSESSIONID`). |
-| A request fails with 409 "SEMOSS source URL/timezone changed" | The ledger file belongs to another SEMOSS URL or timezone. Point `SEMOSS_COST_DB` at a new file, or restore the original URL and timezone. |
+| A request fails with 409 "This ledger file was made for a different SEMOSS URL (or timezone)" | The ledger file belongs to another SEMOSS URL or timezone. Point `SEMOSS_COST_DB` at a new file, or set `SEMOSS_COST_PLATFORM_URL` and `SEMOSS_COST_PLATFORM_TIMEZONE` back. `python -m semoss_cost check` reports this before the start. |
 | Cost pages return 404 | Confirm the platform factory and `SEMOSS_COST_ENABLED=true` in the running process, not merely a shell or the SEMOSS container. |
 | Native menu is absent | Confirm the modified frontend was built/deployed, its `cost-plugin.json` is served beside `index.html`, and the file is enabled. Check browser errors and refresh. |
 | Menu appears but the plugin is unavailable | The menu does not start the service. Check the URL, service process, and service-side flag independently. |
