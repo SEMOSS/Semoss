@@ -66,8 +66,11 @@ public abstract class AbstractProjectPyReactor extends AbstractReactor {
 
 		organizeKeys();
 		String projectId = resolveContextEngineId(this.keyValue.get(ReactorKeysEnum.PROJECT.getKey()));
-		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
-			throw new IllegalArgumentException("Project does not exist or user does not have access to the project");
+		// the project's process is shared and is not sandboxed for the caller, so
+		// running any code in it takes edit access
+		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
+			throw new IllegalArgumentException(
+					"Project does not exist or user does not have access to edit the project");
 		}
 		IProject project = Utility.getProject(projectId);
 
@@ -82,7 +85,8 @@ public abstract class AbstractProjectPyReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Run Python code in the project's dedicated python process");
+		return super.getReactorDefinition().description(
+				"Run Python code in the project's dedicated python process. Needs edit access to the project");
 	}
 
 	/**
