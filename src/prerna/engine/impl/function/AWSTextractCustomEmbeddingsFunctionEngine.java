@@ -117,7 +117,7 @@ public class AWSTextractCustomEmbeddingsFunctionEngine extends AWSTextractFuncti
 					metadata.put("utility", documentKeyName + "- Textract_functionality");
 					storageeng.copyToStorage(fileDir,
 							this.bucketName + DIR_SEPARATOR + this.objectPath + documentKeyName, metadata);
-					extractedTextFromDoc = getAsyncTextExtraction(folderPath, this.bucketName);
+					extractedTextFromDoc = getAsyncTextExtraction(folderPath, this.bucketName, insight.getUser());
 					storageeng.deleteFromStorage(this.bucketName + DIR_SEPARATOR + this.objectPath + documentKeyName);
 				} else {
 					if (hasMoreThanPageLimits(pdfFilePath, this.pageLength)) {
@@ -126,7 +126,7 @@ public class AWSTextractCustomEmbeddingsFunctionEngine extends AWSTextractFuncti
 										+ "The file is expected to be saved in storage before processing. "
 										+ fileToProcess);
 					} else {
-						extractedTextFromDoc = getSyncTextExtraction(pdfFilePath);
+						extractedTextFromDoc = getSyncTextExtraction(pdfFilePath, insight.getUser());
 					}
 				}
 

@@ -116,7 +116,7 @@ public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFu
 			metadata.put("utility", audioFileName + "- Transcribe Custom Enbeddings Functionality");
 			storageEng.copyToStorage(fileDir,
 					this.bucketName + DIR_SEPARATOR + this.objectPath + fileToProcess.getName(), metadata);
-			output = transcriptionTextFromAudio(folderPath);
+			output = transcriptionTextFromAudio(folderPath, insight.getUser());
 			storageEng.deleteFromStorage(this.bucketName + DIR_SEPARATOR + this.objectPath + fileToProcess.getName());
 
 			if (output == TranscriptionJobStatus.COMPLETED) {

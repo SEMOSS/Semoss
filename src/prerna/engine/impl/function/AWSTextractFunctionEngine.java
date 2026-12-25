@@ -30,6 +30,7 @@ package prerna.engine.impl.function;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -43,6 +44,7 @@ import org.apache.logging.log4j.Logger;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 
+import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IFunctionEngine;
@@ -203,7 +205,7 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 					metadata.put("utility", documentKeyName + "- Textract_functionality");
 					storageeng.copyToStorage(fileDir,
 							this.bucketName + DIR_SEPARATOR + this.objectPath + documentKeyName, metadata);
-					extractedTextFromDoc = getAsyncTextExtraction(folderPath, this.bucketName);
+					extractedTextFromDoc = getAsyncTextExtraction(folderPath, this.bucketName, insight.getUser());
 					storageeng.deleteFromStorage(this.bucketName + DIR_SEPARATOR + this.objectPath + documentKeyName);
 				} else {
 					if (hasMoreThanPageLimits(pdfFilePath, this.pageLength)) {
@@ -211,7 +213,7 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 								"Unable to process the file because the total number of pages exceeds 5. "
 										+ "The file is expected to be saved in storage before processing. " + filePath);
 					} else {
-						extractedTextFromDoc = getSyncTextExtraction(pdfFilePath);
+						extractedTextFromDoc = getSyncTextExtraction(pdfFilePath, insight.getUser());
 					}
 				}
 			} else {
@@ -229,11 +231,15 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 	/**
 	 * 
 	 * @param fileToProcess
+	 * @param user the user the call is recorded for; may be null
 	 * @return
 	 * @throws Exception
 	 */
-	protected List<String> getSyncTextExtraction(File fileToProcess) throws Exception {
+	protected List<String> getSyncTextExtraction(File fileToProcess, User user) throws Exception {
 		List<String> extractedTextFromDoc = new ArrayList<String>();
+		Timestamp started = new Timestamp(System.currentTimeMillis());
+		boolean failed = true;
+		Integer billedPages = null;
 		try {
 			byte[] fileBytes = Files.readAllBytes(fileToProcess.toPath());
 			SdkBytes imageBytes = SdkBytes.fromByteArray(fileBytes);
@@ -243,6 +249,8 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 					.featureTypes(FeatureType.TABLES, FeatureType.FORMS).build();
 
 			AnalyzeDocumentResponse result = this.textractClient.analyzeDocument(request);
+			billedPages = result.documentMetadata() == null ? null : result.documentMetadata().pages();
+			failed = false;
 
 			// Extract text page-wise
 			List<String> pageTexts = new ArrayList<>();
@@ -267,6 +275,9 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 		} catch (Exception e) {
 			classLogger.error("Failed to extract the text of {}", fileToProcess.getName(), e);
 			throw (e);
+		} finally {
+			AwsFunctionUsage.trackTextract(user, this.engineId, "AnalyzeDocument:TABLES+FORMS", this.region, started,
+					failed, billedPages);
 		}
 		return extractedTextFromDoc;
 	}
@@ -275,10 +286,14 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 	 * 
 	 * @param documentPath
 	 * @param bucketName
+	 * @param user the user the call is recorded for; may be null
 	 * @return
 	 */
-	protected List<String> getAsyncTextExtraction(String documentPath, String bucketName) {
+	protected List<String> getAsyncTextExtraction(String documentPath, String bucketName, User user) {
 		List<String> extractedTextFromDoc = new ArrayList<>();
+		Timestamp started = new Timestamp(System.currentTimeMillis());
+		boolean failed = true;
+		Integer billedPages = null;
 		try {
 			// Create the StartDocumentTextDetection request
 			StartDocumentTextDetectionRequest request = StartDocumentTextDetectionRequest.builder()
@@ -318,6 +333,9 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 				} while (!JobStatus.SUCCEEDED.equals(getResult.jobStatus()));
 
 				nextToken = getResult.nextToken();
+				if (getResult.documentMetadata() != null) {
+					billedPages = getResult.documentMetadata().pages();
+				}
 
 				// Process blocks for this batch
 				for (Block block : getResult.blocks()) {
@@ -334,10 +352,14 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 					}
 				}
 			} while (nextToken != null && !nextToken.isEmpty());
+			failed = false;
 
 		} catch (Exception e) {
 			classLogger.error("Failed to extract the text of {} in bucket {}", documentPath, bucketName, e);
 			throw new IllegalArgumentException(e);
+		} finally {
+			AwsFunctionUsage.trackTextract(user, this.engineId, "StartDocumentTextDetection", this.region, started,
+					failed, failed ? null : billedPages);
 		}
 		return extractedTextFromDoc;
 	}

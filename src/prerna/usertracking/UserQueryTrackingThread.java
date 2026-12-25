@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.usertracking;
 
+import java.util.UUID;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -37,6 +39,8 @@ public class UserQueryTrackingThread implements Runnable {
 
 	private static final Logger classLogger = LogManager.getLogger(UserQueryTrackingThread.class);
 
+	// fixed up front so a statement can be labelled with the id its tracking row will carry
+	private final String trackingId = UUID.randomUUID().toString();
 	private User user = null;
 	private String engineId = null;
 	private String query = null;
@@ -63,23 +67,33 @@ public class UserQueryTrackingThread implements Runnable {
 		if (this.startTime == null) {
 			classLogger.warn("Storing query execution without a start time.");
 		}
-		UserTrackingUtils.trackQueryExecution(user, engineId, query, startTime, endTime, executionTime, failed);
+		UserTrackingUtils.trackQueryExecution(trackingId, user, engineId, query, startTime, endTime, executionTime, failed);
 	}
 
 	public void setQuery(String query) {
 		this.query = query;
 	}
 
+	public String getTrackingId() {
+		return trackingId;
+	}
+
 	public void setFailed() {
 		this.failed = true;
+		ActiveQueryTrackingId.clear();
 	}
 
 	public void setStartTimeNow() {
 		this.startTime = Utility.getCurrentSqlTimestampUTC();
+		// the layer that submits the statement reads this to label it
+		if (Utility.isUserTrackingEnabled()) {
+			ActiveQueryTrackingId.begin(trackingId);
+		}
 	}
 
 	public void setEndTimeNow() {
 		this.endTime = Utility.getCurrentSqlTimestampUTC();
+		ActiveQueryTrackingId.clear();
 	}
 
 }

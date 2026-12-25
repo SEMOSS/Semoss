@@ -76,9 +76,14 @@ import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.usertracking.ActiveQueryTrackingId;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.AthenaQueryTags;
+import prerna.util.sql.BigQueryQueryTags;
+import prerna.util.sql.DatabricksQueryTags;
 import prerna.util.sql.H2QueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
+import prerna.util.sql.SnowflakeQueryTags;
 import prerna.util.sql.SqlQueryUtilFactory;
 
 public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSEngine {
@@ -1033,8 +1038,24 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				stmt.setQueryTimeout(queryTimeout);
 			}
 			rs = null;
-			// System.out.println("PRINT QUERY: "+ query);
-			rs = stmt.executeQuery(query);
+			// label a Databricks, Snowflake, Athena or BigQuery statement with its tracking id for the time it is submitted
+			String trackingId = ActiveQueryTrackingId.take();
+			boolean pooled = this.dataSource != null;
+			boolean tagged = DatabricksQueryTags.tag(this.getDbType(), pooled, conn, trackingId);
+			boolean snowflakeTagged = SnowflakeQueryTags.tag(this.getDbType(), pooled, conn, trackingId);
+			try {
+				// Athena and BigQuery have no per-query session tag, so their label is a comment in front
+				// of the query; each only acts on its own database type
+				rs = stmt.executeQuery(BigQueryQueryTags.tag(this.getDbType(), trackingId,
+						AthenaQueryTags.tag(this.getDbType(), trackingId, query)));
+			} finally {
+				if (tagged) {
+					DatabricksQueryTags.untag(conn);
+				}
+				if (snowflakeTagged) {
+					SnowflakeQueryTags.untag(conn);
+				}
+			}
 			if (this.fetchSize > 0) {
 				try {
 					rs.setFetchSize(this.fetchSize);
