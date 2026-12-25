@@ -230,6 +230,9 @@ def why_unread(exc: BaseException) -> str:
     return "Google could not be reached" if reason == "the call failed" else reason
 
 
+_UNREAD = ("refused", "unreachable")  # states that mean nothing could be read
+
+
 def step_outcome(step: str, scope: str, exc: BaseException) -> StepOutcome:
     """How one Google read ended, in words an administrator can act on."""
     state: StepState
@@ -422,8 +425,11 @@ class GcpCollector:
                     result.steps.append(StepOutcome(step=label, scope=project, state="timed_out"))
                     continue
                 try:
-                    result.lines.extend(step(project, window))
-                    result.steps.append(StepOutcome(step=label, scope=project, state="read"))
+                    found = step(project, window)
+                    result.lines.extend(found)
+                    result.steps.append(
+                        StepOutcome(step=label, scope=project, state="read", lines=len(found))
+                    )
                 except OutOfTime:
                     result.complete = False
                     result.not_reached.append(f"{label} in {project}")
@@ -455,8 +461,14 @@ class GcpCollector:
                     0,
                     f"Nothing was read for {', '.join(refused)}: {'; '.join(reasons)}. "
                     "What was stored earlier for those services is kept and may be out of "
-                    "date. Check the service account this add-on runs as and its access to "
-                    "the project.",
+                    "date. "
+                    + (
+                        "Check outbound HTTPS from this host to Google Cloud."
+                        if {item.state for item in result.steps if item.state in _UNREAD}
+                        == {"unreachable"}
+                        else "Check the service account this add-on runs as and its access to "
+                        "the project."
+                    ),
                 )
             if timed_out:
                 result.notes.insert(

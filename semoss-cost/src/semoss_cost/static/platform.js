@@ -276,6 +276,11 @@ byId("cloud-sync").addEventListener("click", () => act(async () => {
   await workspace.refresh();
   byId("status").textContent = Object.entries(result.results).map(([id, item]) => {
     const label = cloudLabels[id] || id;
+    if (!item.error && item.complete === false && item.lines === 0 && (item.not_reached || []).length) {
+      // nothing was read, so "0 estimate lines" would look like an empty result
+      return `${label}: nothing was read, so the stored estimates are unchanged.${
+        item.notes.length ? ` ${item.notes.join(" ")}` : ""}`;
+    }
     return item.error
       ? `${label}: not synced (${item.error})`
       : `${label}: ${item.lines} estimate lines, ${item.priced_lines} priced, ${

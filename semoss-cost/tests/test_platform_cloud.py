@@ -314,4 +314,7 @@ def test_the_combined_routes_say_so_when_no_cloud_is_enabled(tmp_path: Path) -> 
         for path, body in (("sync", {"window": WINDOW}), ("estimates", WINDOW)):
             response = client.post(f"/platform/cloud/{path}", json=body, headers=admin)
             assert response.status_code == 404
-            assert response.json()["detail"] == "No cloud estimates are enabled"
+            detail = response.json()["detail"]
+            assert detail.startswith("No cloud estimates are enabled.")
+            for setting in ("AWS", "AZURE", "GCP"):
+                assert f"SEMOSS_COST_{setting}_ENABLED=true" in detail

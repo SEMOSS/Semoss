@@ -200,6 +200,9 @@ def why_unread(exc: BaseException) -> str:
 _DENIED_CODES = frozenset({"AuthorizationFailed", "AuthorizationPermissionMismatch", "Forbidden"})
 
 
+_UNREAD = ("refused", "unreachable")  # states that mean nothing could be read
+
+
 def step_outcome(step: str, scope: str, exc: BaseException) -> StepOutcome:
     """How one Azure read ended, in words an administrator can act on."""
     state: StepState
@@ -542,8 +545,11 @@ class AzureCollector:
                     )
                     continue
                 try:
-                    result.lines.extend(step(subscription, window))
-                    result.steps.append(StepOutcome(step=step_label, scope=label, state="read"))
+                    found = step(subscription, window)
+                    result.lines.extend(found)
+                    result.steps.append(
+                        StepOutcome(step=step_label, scope=label, state="read", lines=len(found))
+                    )
                 except OutOfTime:
                     # a step that reads many resources stops itself: what it had is not a total
                     result.complete = False
@@ -579,8 +585,14 @@ class AzureCollector:
                     0,
                     f"Nothing was read for {', '.join(refused)}: {'; '.join(reasons)}. "
                     "What was stored earlier for those services is kept and may be out of "
-                    "date. Check the identity this add-on runs as and its access to the "
-                    "subscription.",
+                    "date. "
+                    + (
+                        "Check outbound HTTPS from this host to Azure."
+                        if {item.state for item in result.steps if item.state in _UNREAD}
+                        == {"unreachable"}
+                        else "Check the identity this add-on runs as and its access to the "
+                        "subscription."
+                    ),
                 )
             if timed_out:
                 result.notes.insert(

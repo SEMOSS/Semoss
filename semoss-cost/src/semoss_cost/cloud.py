@@ -79,6 +79,8 @@ class StepOutcome(Model):
     scope: str = Field(max_length=200)
     state: StepState
     reason: str | None = Field(default=None, max_length=300)
+    # how many lines a step that was read produced; 0 means it ran and found nothing to count
+    lines: int | None = Field(default=None, ge=0)
 
 
 class CloudCollection(Model):

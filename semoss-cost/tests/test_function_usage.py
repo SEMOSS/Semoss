@@ -477,6 +477,9 @@ def test_the_routes_are_off_without_aws_admin_only_and_report_a_refusal(tmp_path
         admin = login(client, "alice")
         refusing.function_rows = []
         assert client.post("/platform/functions/sync", json=BODY, headers=admin).status_code == 200
+        assert (
+            client.get("/platform/functions/status", headers=admin).json()["last_failure"] is None
+        )
         empty = client.post("/platform/functions/estimates", json=DAY, headers=admin).json()
         assert empty["totals"] == {} and any("recorded no Textract" in n for n in empty["notes"])
 
@@ -497,6 +500,15 @@ def test_a_semoss_that_refuses_the_read_is_reported_not_swallowed(tmp_path: Path
         sent = client.post("/platform/functions/sync", json=BODY, headers=auth)
         assert sent.status_code == 502 and "FUNCTION_TRACKING" in sent.text
         assert "boom" not in sent.text
+        # the failure is remembered, so the setup page does not say "nothing has been read yet"
+        status = client.get("/platform/functions/status", headers=auth).json()
+        assert status["last_failure"]["code"] == "pixel_rejected"
+        setup = {
+            row["id"]: row for row in client.get("/platform/setup", headers=auth).json()["rows"]
+        }
+        assert setup["functions-read"]["state"] == "action"
+        assert "USER_TRACKING_ENABLED" in " ".join(setup["functions-read"]["fix"])
+        assert "boom" not in str(setup["functions-read"])
 
 
 def test_the_forecast_has_a_series_per_function_from_priced_days(tmp_path: Path) -> None:
