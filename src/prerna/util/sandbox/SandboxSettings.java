@@ -158,6 +158,9 @@ public final class SandboxSettings {
 
 	public static final Key CHROOT_ENABLE = add(Constants.CHROOT_ENABLE, "false", Scope.COMMON,
 			"Master switch: jail user python, the agent bash tool and project-reactor file access");
+	public static final Key SANDBOX_ENGINES = add("SANDBOX_ENGINES", "false", Scope.COMMON,
+			"true also jails the python process of each engine that has one, on its own; needs CHROOT_ENABLE, and "
+					+ "SANDBOX_MODE FAKECHROOT or NONO (the other modes have no engine jail and leave engines on the host)");
 	public static final Key SANDBOX_MODE = add(Constants.SANDBOX_MODE, Mode.FAKECHROOT.name(), Scope.COMMON,
 			"FAKECHROOT, NAMESPACE (alias NSJAIL), NONO or OPENSHELL; anything else, including OFF, means FAKECHROOT");
 	public static final Key CHROOT_DIR = add(Constants.CHROOT_DIR, "", Scope.COMMON,

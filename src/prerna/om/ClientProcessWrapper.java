@@ -267,8 +267,9 @@ public class ClientProcessWrapper {
 			if (!serverRunning) {
 				// How the worker is jailed is decided in one place, whatever the mode.
 				// User-authored python gets a SymlinkHelper from
-				// User.startPythonSocketServerAndClient; engine-owned workers and Project
-				// python pass null and so are never jailed.
+				// User.startPythonSocketServerAndClient, and an engine from its
+				// EngineSandbox; Project python and an engine without a jail pass null
+				// and so are never jailed.
 				ISandbox sandbox = SandboxFactory.of(this.chrootSymlinkHelper, this.user);
 				applyWorker(sandbox.spawnWorker(new WorkerSpec(nativePyServer ? WorkerKind.PYTHON : WorkerKind.JAVA,
 						this.port, this.serverDirectory, this.venvPath, this.timeout, this.loggerLevel,
@@ -1513,22 +1514,27 @@ public class ClientProcessWrapper {
 	 * @param insightFolder working directory for the process (relative to the
 	 *                      chroot)
 	 * @param port          port to bind
+	 * @param py            the Python executable to use, or null for the configured
+	 *                      one
 	 * @param timeout       idle timeout in minutes ("-1" for none)
 	 * @param loggerLevel   log level for the spawned process (e.g. INFO)
 	 * @param engineOwned   true when an engine owns this process rather than a
 	 *                      user's python code, which tells the python server to
 	 *                      skip the adapters meant for user code
+	 * @param cacheFolder   where the process keeps its downloads, or null
 	 * @return a two-element array: { the spawned {@link Process} (or null on
 	 *         failure), the process prefix string }
 	 */
-	public static Object[] startTCPServerNativePyChroot(String chrootDir, String insightFolder, String port,
-			String timeout, String loggerLevel, boolean engineOwned) {
+	public static Object[] startTCPServerNativePyChroot(String chrootDir, String insightFolder, String port, String py,
+			String timeout, String loggerLevel, boolean engineOwned, String cacheFolder) {
 		String prefix = "";
 		Process thisProcess = null;
 		String finalDir = insightFolder.replace("\\", "/");
 
 		try {
-			String py = getPythonExecutable();
+			if (py == null || py.isEmpty()) {
+				py = getPythonExecutable();
+			}
 			String pyBase = Utility.getBaseFolder().replace("\\", "/") + "/" + Constants.PY_BASE_FOLDER;
 			String gaasServer = pyBase + "/gaas_tcp_socket_server.py";
 
@@ -1542,6 +1548,11 @@ public class ClientProcessWrapper {
 			String sandboxPath = getConfiguredSandboxPath();
 			if (!sandboxPath.isEmpty()) {
 				commands.add("PATH=" + sandboxPath);
+			}
+			if (cacheFolder != null) {
+				commands.add("XDG_CACHE_HOME=" + cacheFolder);
+				// libraries such as docling refuse to load without a home folder
+				commands.add("HOME=" + cacheFolder);
 			}
 			Collections.addAll(commands, py, gaasServer, "--port", port, "--max_count", "1", "--py_folder", pyBase,
 					"--insight_folder", finalDir, "--prefix", prefix, "--timeout", timeout, "--logger_level",

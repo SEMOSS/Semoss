@@ -55,6 +55,7 @@ import prerna.util.EngineUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.sandbox.EngineSandbox;
 
 public abstract class AbstractEngine implements IEngine {
 
@@ -239,6 +240,8 @@ public abstract class AbstractEngine implements IEngine {
 		} else {
 			classLogger.info("{} engine folder {} does not exist", eType, engineFolder);
 		}
+
+		EngineSandbox.deleteCache(this.engineId);
 
 		classLogger.info("Deleting {} engine smss {}", eType, this.smssFilePath);
 		File smssFile = new File(this.smssFilePath);

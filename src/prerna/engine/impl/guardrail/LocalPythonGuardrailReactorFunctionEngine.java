@@ -50,6 +50,7 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.nounmeta.GuardrailNounMetadata;
 import prerna.util.Constants;
+import prerna.util.sandbox.EngineSandbox;
 
 /**
  * Guardrail engine backed by a user supplied python file. Mirrors
@@ -173,13 +174,21 @@ public class LocalPythonGuardrailReactorFunctionEngine extends AbstractPythonGua
 		// map the incoming nouns onto the python function's keyword arguments
 		Map<String, Object> kwargs = organizeKeyObjects(ns, curRow);
 
-		StringBuilder callMaker = new StringBuilder(this.functionName);
-		callMaker.append("(**").append(PyUtils.determineStringType(kwargs)).append(")");
+		Insight executingInsight = getExecutionInsight(ns);
+		try (EngineSandbox.Call call = EngineSandbox.newCall(this.sandbox, executingInsight)) {
+			StringBuilder callMaker = new StringBuilder(this.functionName);
+			callMaker.append("(**").append(PyUtils.determineStringType(call.lendAll(kwargs))).append(")");
 
-		Object resultObj = this.pyTranslator.runDirectPyNoCancelTrace(getExecutionInsight(ns), this.timeout,
-				this.timeoutMessage, callMaker.toString());
-
-		return hydrateGuardrailResult(resultObj, kwargs);
+			Object resultObj;
+			try {
+				resultObj = this.pyTranslator.runDirectPyNoCancelTrace(executingInsight, this.timeout,
+						this.timeoutMessage, callMaker.toString());
+			} finally {
+				// also what it wrote before it failed
+				call.finish();
+			}
+			return hydrateGuardrailResult(call.restorePaths(resultObj), kwargs);
+		}
 	}
 
 	private Insight getExecutionInsight(NounStore ns) {
