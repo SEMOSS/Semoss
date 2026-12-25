@@ -214,6 +214,7 @@ public final class RemoteBrowserSelectorService {
 
 			  const tag = el.tagName.toLowerCase();
 			  const inputType = (el.type || "").toLowerCase();
+			  const sensitive = inputType === "password" || /(?:^| )(?:one-time-code|cc-[a-z-]+|current-password|new-password)$/.test(el.autocomplete || "");
 			  const rect = el.getBoundingClientRect();
 			  return {
 			    selector,
@@ -221,8 +222,8 @@ public final class RemoteBrowserSelectorService {
 			    y: Math.round(rect.top + rect.height / 2),
 			    tag,
 			    label: labelText(el),
-			    isPassword: tag === "input" && inputType === "password",
-			    storeValue: isTextControl(el) && !(tag === "input" && inputType === "password")
+			    isPassword: sensitive,
+			    storeValue: isTextControl(el) && !sensitive
 			  };
 			}
 			""";
@@ -325,7 +326,7 @@ public final class RemoteBrowserSelectorService {
 		}
 
 		if (event.getSelector() != null) {
-			if (isUniqueSelector(page, event.getSelector())) {
+			if ((event.getExpectedUrl() != null && event.getExpectedTabId() != null) || isUniqueSelector(page, event.getSelector())) {
 				return;
 			}
 			event.setSelector(null);

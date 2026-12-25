@@ -71,7 +71,7 @@ public class RemoteBrowserInputService {
 		Map<String, Object> result = new HashMap<>();
 		try {
 			if ("new-tab".equals(event.getType())) {
-				Page newTab = session.getContext().newPage();
+				Page newTab = newViewerPage(session);
 				String liveTabId = session.getPlaywrightSession().findTabId(newTab);
 				if (liveTabId == null) {
 					liveTabId = session.getPlaywrightSession().registerPage(newTab, null);
@@ -94,7 +94,7 @@ public class RemoteBrowserInputService {
 			}
 			if ("prepare-replay".equals(event.getType())) {
 				Page replayRoot = Boolean.TRUE.equals(event.getReuseActiveTab()) ? session.getActivePage()
-						: session.getContext().newPage();
+						: newViewerPage(session);
 				String liveTabId = session.getPlaywrightSession().findTabId(replayRoot);
 				if (liveTabId == null) {
 					liveTabId = session.getPlaywrightSession().registerPage(replayRoot, null);
@@ -146,6 +146,10 @@ public class RemoteBrowserInputService {
 			result.put("success", false);
 			result.put("error", "Browser page changed after the automated action was generated");
 			return result;
+		}
+
+		if ("link-at-point".equals(event.getType()) || "open-link-in-new-tab".equals(event.getType())) {
+			return handleLinkAction(session, page, event, result);
 		}
 
 		String urlBefore = safeUrl(page);
@@ -221,6 +225,72 @@ public class RemoteBrowserInputService {
 		return result;
 	}
 
+	private static Map<String, Object> handleLinkAction(RemoteBrowserSession session, Page page,
+			RemoteBrowserInputEvent event, Map<String, Object> result) {
+		Page opened = null;
+		String originalTab = session.getActiveTabId();
+		try {
+			Object href = page.evaluate("""
+					({x, y}) => {
+						let doc = document;
+						while (doc) {
+							let node = doc.elementFromPoint(x, y);
+							while (node?.shadowRoot) {
+								const child = node.shadowRoot.elementFromPoint(x, y);
+								if (!child || child === node) break;
+								node = child;
+							}
+							if (node?.localName === 'iframe') {
+								const rect = node.getBoundingClientRect();
+								x -= rect.left + node.clientLeft;
+								y -= rect.top + node.clientTop;
+								doc = node.contentDocument;
+								continue;
+							}
+							while (node) {
+								const link = node.closest('a[href], area[href]');
+								if (link) {
+									const url = new URL(link.getAttribute('href'), link.baseURI);
+									return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+								}
+								node = node.getRootNode().host;
+							}
+							return null;
+						}
+						return null;
+					}
+					""", Map.of("x", event.getX(), "y", event.getY()));
+			String url = href instanceof String link && link.length() <= 2048 ? link : null;
+			if ("open-link-in-new-tab".equals(event.getType())) {
+				if (url == null || !url.equals(event.getUrl())) {
+					throw new IllegalStateException("The link changed. Right-click it again.");
+				}
+				RemoteBrowserUrlSafetyValidator.validate(url);
+				opened = newViewerPage(session);
+				String tabId = session.getPlaywrightSession().findTabId(opened);
+				if (tabId == null) {
+					tabId = session.getPlaywrightSession().registerPage(opened, null);
+				}
+				navigate(opened, event);
+				session.setActiveTabId(tabId);
+			}
+			result.put("success", true);
+			result.put("url", url);
+		} catch (RuntimeException e) {
+			if (opened != null) {
+				try {
+					opened.close();
+				} catch (PlaywrightException ignored) {
+					// Session cleanup also closes any remaining pages.
+				}
+				session.setActiveTabId(originalTab);
+			}
+			result.put("success", false);
+			result.put("error", e.getMessage() == null ? "Unable to open browser link" : e.getMessage());
+		}
+		return result;
+	}
+
 	/** Returns the safe computed CSS cursor beneath the remote pointer. */
 	public static String cursorAt(RemoteBrowserSession session, RemoteBrowserInputEvent event) {
 		Page page = session == null ? null : session.getActivePage();
@@ -238,10 +308,13 @@ public class RemoteBrowserInputService {
 		}
 	}
 
+	private static Page newViewerPage(RemoteBrowserSession session) {
+		Page page = session.getContext().newPage();
+		RemoteBrowserSessionManager.getInstance().registerNavigationListener(session, page);
+		return page;
+	}
+
 	private static void closeLiveTab(RemoteBrowserSession session, String tabId) {
-		if (session.isRecordingEnabled()) {
-			throw new IllegalStateException("Tabs cannot be closed while recording");
-		}
 		long openTabs = session.getPlaywrightSession().getTabPages().values().stream()
 				.filter(page -> page != null && !page.isClosed()).count();
 		if (openTabs <= 1) {
@@ -357,6 +430,10 @@ public class RemoteBrowserInputService {
 				classLogger.info("Remote viewer click failed method=selector selector={} reason={} fallback=coords",
 						describeSelector(sel), e.getMessage());
 			}
+		}
+
+		if (event.getExpectedUrl() != null && event.getExpectedTabId() != null && sel != null) {
+			throw new IllegalStateException("The planned target is no longer available. Inspect the page before retrying.");
 		}
 
 		// 2) Fall back to raw coordinates

@@ -56,7 +56,7 @@ import prerna.remoteviewer.model.RemoteBrowserRecordedStep;
  *
  * <p>
  * This is a thin wrapper around a {@link PlaywrightSession} (which owns the
- * isolated {@link BrowserContext}, {@link Page}, network tracking, and expiry).
+ * viewer pages in the user's shared {@link BrowserContext}, network tracking, and expiry).
  * On top of that it adds the live-streaming transport state that only the
  * remote viewer needs:
  * <ul>
@@ -273,7 +273,17 @@ public class RemoteBrowserSession {
 
 	public synchronized StepsEnvelope getRecordingHistory() {
 		ensureRecordingTab();
-		return recordingHistory;
+		Map<String, List<List<PlaywrightStep>>> snapshot = new HashMap<>();
+		recordingHistory.steps().forEach((tab, pages) -> snapshot.put(tab, pages.stream().map(List::copyOf).toList()));
+		return new StepsEnvelope(recordingHistory.version(), recordingHistory.meta(), snapshot);
+	}
+
+	public synchronized boolean recordingLimitReached() {
+		return recordingLastStepId >= 5000;
+	}
+
+	public synchronized boolean hasRecordedSteps() {
+		return recordingLastStepId > 0;
 	}
 
 	public synchronized void clearRecordingBuffer() {

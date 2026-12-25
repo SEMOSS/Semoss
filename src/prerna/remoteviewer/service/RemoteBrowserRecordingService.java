@@ -75,11 +75,13 @@ public class RemoteBrowserRecordingService {
 		if (isRecordingControl(event)) {
 			Boolean enabled = event.getRecording() != null ? event.getRecording() : event.getRecord();
 			if (enabled != null) {
+				session.clearPendingTypeStep();
 				session.setRecordingEnabled(enabled.booleanValue());
 				if (enabled.booleanValue()) {
-					session.getPlaywrightSession().endReplayTabBinding();
-					session.clearRecordingBuffer();
-					recordCurrentNavigation(session);
+					if (!Boolean.FALSE.equals(event.getDiscard()) || !session.hasRecordedSteps()) {
+						session.clearRecordingBuffer();
+						recordCurrentNavigation(session);
+					}
 				} else if (Boolean.TRUE.equals(event.getDiscard())) {
 					session.clearRecordingBuffer();
 				}
@@ -87,7 +89,15 @@ public class RemoteBrowserRecordingService {
 			return;
 		}
 
-		if (!shouldRecord(session, event)) {
+		if (session.recordingLimitReached() && session.isRecordingEnabled()) {
+			session.setRecordingEnabled(false);
+			var sender = session.getRemoteBrowserFrameSender();
+			if (sender != null) {
+				sender.send("{\"type\":\"recording-limit\"}");
+			}
+			return;
+		}
+		if (!shouldRecord(session, event) || session.recordingLimitReached()) {
 			session.clearPendingTypeStep();
 			return;
 		}
@@ -104,6 +114,15 @@ public class RemoteBrowserRecordingService {
 		case "key":
 			recordKey(session, event);
 			break;
+		case "open-link-in-new-tab":
+			session.clearPendingTypeStep();
+			recordNavigation(session, event.getUrl());
+			session.getRemoteBrowserRecordedSteps()
+					.add(new RemoteBrowserRecordedStep().type("navigate").url(event.getUrl())
+							.viewport(session.getViewportWidth(), session.getViewportHeight())
+							.timestamp(System.currentTimeMillis()));
+			break;
+
 		case "navigate":
 			session.clearPendingTypeStep();
 			appendStep(session, event,

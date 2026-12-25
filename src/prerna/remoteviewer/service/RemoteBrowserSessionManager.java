@@ -81,7 +81,7 @@ public class RemoteBrowserSessionManager {
 	private final Map<String, RemoteBrowserSession> sessions = new ConcurrentHashMap<>();
 
 	/**
-	 * Canonical remote PlaywrightSession id per logged-in user, keyed by their
+	 * Standalone viewer id for requests that preserve existing tabs, keyed by the
 	 * primary login's user id and login type.
 	 */
 	private final Map<Pair<String, String>, String> userRemoteSessionIds = new ConcurrentHashMap<>();
@@ -130,11 +130,8 @@ public class RemoteBrowserSessionManager {
 	}
 
 	/**
-	 * Creates or reopens the user's canonical remote browser session and navigates
-	 * to {@code url}. The returned {@link RemoteBrowserSession} is the
-	 * socket/viewer transport wrapper; the underlying {@link PlaywrightSession} is
-	 * stored on the {@link User} and survives viewer close/TTL until that
-	 * PlaywrightSession is closed by normal user-session cleanup.
+	 * URL launches own their tabs. A standalone launch without a URL can reuse
+	 * its previous tabs. Both use the authenticated user's browser context.
 	 *
 	 * @param user   the authenticated SEMOSS user
 	 * @param url    the target URL (must pass
@@ -154,7 +151,17 @@ public class RemoteBrowserSessionManager {
 			RemoteBrowserUrlSafetyValidator.validate(requestedUrl);
 		}
 
-		String sessionId = userRemoteSessionIds.get(owner);
+		PlaywrightSession.getViewerLock().lock();
+		try {
+			return openViewer(user, owner, requestedUrl, width, height);
+		} finally {
+			PlaywrightSession.getViewerLock().unlock();
+		}
+	}
+
+	private RemoteBrowserSession openViewer(User user, Pair<String, String> owner, String requestedUrl, int width, int height) {
+		boolean hasRequestedUrl = !requestedUrl.isBlank();
+		String sessionId = hasRequestedUrl ? null : userRemoteSessionIds.get(owner);
 		PlaywrightSession playwrightSession = null;
 		if (sessionId != null) {
 			try {
@@ -171,8 +178,6 @@ public class RemoteBrowserSessionManager {
 		Page page = null;
 
 		if (playwrightSession != null) {
-			PlaywrightSession reusableSession = playwrightSession;
-			reusableSession.getOperationLock().lock();
 			try {
 				page = playwrightSession.getPage();
 				if (page == null || page.isClosed()) {
@@ -181,8 +186,6 @@ public class RemoteBrowserSessionManager {
 			} catch (Exception e) {
 				classLogger.debug("User remote Playwright session {} is not reusable: {}", sessionId, e.getMessage());
 				playwrightSession = null;
-			} finally {
-				reusableSession.getOperationLock().unlock();
 			}
 		}
 
@@ -205,20 +208,17 @@ public class RemoteBrowserSessionManager {
 
 			sessionId = UUID.randomUUID().toString();
 			playwrightSession = PlaywrightSession.forRemoteViewer(user, sessionId, context, page);
-			userRemoteSessionIds.put(owner, sessionId);
 			if (!hasRequestedUrl) {
+				userRemoteSessionIds.put(owner, sessionId);
 				requestedUrl = DEFAULT_START_URL;
 				hasRequestedUrl = true;
 			}
 		} else {
-			playwrightSession.getOperationLock().lock();
 			try {
 				page.setViewportSize(vpWidth, vpHeight);
 			} catch (Exception e) {
 				classLogger.debug("Could not update viewport for reused browser session {}: {}", sessionId,
 						e.getMessage());
-			} finally {
-				playwrightSession.getOperationLock().unlock();
 			}
 			RemoteBrowserSession existingViewer = sessions.get(sessionId);
 			if (existingViewer != null && !existingViewer.isClosed()) {
@@ -226,8 +226,8 @@ public class RemoteBrowserSessionManager {
 			}
 		}
 
-		RemoteBrowserSession session = new RemoteBrowserSession(sessionId, userId, userType, playwrightSession, vpWidth,
-				vpHeight);
+		RemoteBrowserSession session = new RemoteBrowserSession(sessionId, owner.getValue0(), owner.getValue1(),
+				playwrightSession, vpWidth, vpHeight);
 
 		// Store before navigating so the session is findable immediately
 		sessions.put(sessionId, session);
@@ -236,7 +236,6 @@ public class RemoteBrowserSessionManager {
 		}
 
 		if (hasRequestedUrl) {
-			playwrightSession.getOperationLock().lock();
 			try {
 				// A remote viewer must become available as soon as the redirect chain has
 				// committed. Waiting for LOAD can hold the operation lock for the full
@@ -244,25 +243,11 @@ public class RemoteBrowserSessionManager {
 				// sender from showing the intermediate and eventual destination pages.
 				page.navigate(requestedUrl, new Page.NavigateOptions().setWaitUntil(WaitUntilState.COMMIT));
 			} catch (Exception e) {
-				// Navigation failure is non-fatal - the client will see an error frame
-				classLogger.warn("Initial navigation to '{}' failed for session {}: {}", requestedUrl, sessionId,
-						e.getMessage());
-			} finally {
-				playwrightSession.getOperationLock().unlock();
+				closeSession(session);
+				throw e;
 			}
 		}
-		String initialPageUrl;
-		playwrightSession.getOperationLock().lock();
-		try {
-			initialPageUrl = safeUrl(page);
-		} finally {
-			playwrightSession.getOperationLock().unlock();
-		}
-		RemoteBrowserRecordingService.recordInitialNavigation(session, initialPageUrl);
-
-		// Register a context-level listener so that pages opened by the browser
-		// (e.g. target="_blank" links) are tracked and announced to the viewer.
-		registerNewTabListener(session);
+		RemoteBrowserRecordingService.recordInitialNavigation(session, safeUrl(page));
 
 		// Start the event-processing loop immediately so that injected events
 		// (e.g. from the Chrome extension mock) are processed even before a
@@ -272,25 +257,13 @@ public class RemoteBrowserSessionManager {
 		session.setSessionThread(loopThread);
 		loopThread.start();
 
-		classLogger.info("Opened remote browser viewer {} for user {} -> {}", sessionId, userId, url);
+		classLogger.info("Opened remote browser viewer {} for user {} -> {}", sessionId, owner.getValue0(), requestedUrl);
 		return session;
 	}
 
-	/**
-	 * Registers a {@code context.onPage()} listener that detects browser-opened
-	 * tabs (e.g. target="_blank" links) and sends {@code tab-opened} / {@code
-	 * tab-activated} WebSocket events to the connected viewer.
-	 */
-	private void registerNewTabListener(RemoteBrowserSession session) {
+	private void registerNewTabListener(RemoteBrowserSession session, Page parent) {
 		PlaywrightSession ps = session.getPlaywrightSession();
-		if (ps == null) {
-			return;
-		}
-		BrowserContext ctx = ps.getBrowserContext();
-		if (ctx == null) {
-			return;
-		}
-		ctx.onPage(newPage -> {
+		parent.onPopup(newPage -> {
 			if (session.isClosed()) {
 				return;
 			}
@@ -346,10 +319,11 @@ public class RemoteBrowserSessionManager {
 	 * keeps ordinary clicks fast while giving the viewer immediate feedback when a
 	 * click starts an SSO or client-side redirect chain.
 	 */
-	private void registerNavigationListener(RemoteBrowserSession session, Page page) {
+	void registerNavigationListener(RemoteBrowserSession session, Page page) {
 		if (page == null || page.isClosed()) {
 			return;
 		}
+		registerNewTabListener(session, page);
 		page.onRequest(request -> {
 			try {
 				if (!session.isClosed() && request.isNavigationRequest() && request.frame() == page.mainFrame()
@@ -403,6 +377,16 @@ public class RemoteBrowserSessionManager {
 		if (sender == null) {
 			return;
 		}
+		var lock = session.getPlaywrightSession().getOperationLock();
+		lock.lock();
+		try {
+			if (!session.isClosed()) sendTabState(session, sender);
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	private void sendTabState(RemoteBrowserSession session, RemoteBrowserFrameSender sender) {
 		List<Map<String, Object>> tabs = new ArrayList<>();
 		for (Map.Entry<String, Page> entry : session.getPlaywrightSession().getTabPages().entrySet()) {
 			Page tabPage = entry.getValue();
@@ -456,12 +440,13 @@ public class RemoteBrowserSessionManager {
 			try {
 				// Process all queued events (from WebSocket or inject endpoint)
 				RemoteBrowserInputEvent event;
-				while ((event = session.eventQueue.poll()) != null) {
+				while (!session.isClosed() && (event = session.eventQueue.poll()) != null) {
 					classLogger.info("Remote viewer event dequeued session={} queueRemaining={} type={}",
 							session.getSessionId(), session.eventQueue.size(), event.getType());
 					if ("selected-text-context".equals(event.getType())) {
 						handleSelectedTextContext(session, event);
 					} else if (isRecordingControl(event)) {
+						session.getPlaywrightSession().getOperationLock().lock();
 						try {
 							RemoteBrowserRecordingService.record(session, event);
 							sendRecordingControlResult(session, event, true, null);
@@ -469,6 +454,8 @@ public class RemoteBrowserSessionManager {
 							classLogger.error("Failed to update recording state for session={}", session.getSessionId(),
 									e);
 							sendRecordingControlResult(session, event, false, e.getMessage());
+						} finally {
+							session.getPlaywrightSession().getOperationLock().unlock();
 						}
 					} else {
 						event.setTabId(session.getActiveTabId());
@@ -476,7 +463,8 @@ public class RemoteBrowserSessionManager {
 						Map<String, Object> executionResult;
 						session.getPlaywrightSession().getOperationLock().lock();
 						try {
-							if (!isTabControl(event)) {
+							if (!isTabControl(event) && !"link-at-point".equals(event.getType())
+									&& !"open-link-in-new-tab".equals(event.getType())) {
 								RemoteBrowserSelectorService.enrich(session, event);
 							}
 							executionResult = RemoteBrowserInputService.dispatch(session, event);
@@ -491,7 +479,9 @@ public class RemoteBrowserSessionManager {
 									session.getPlaywrightSession().bindReplayPage(event.getReplayTriggerTabId(),
 											replayPopup);
 								}
-								RemoteBrowserRecordingService.record(session, event);
+								if (!"link-at-point".equals(event.getType())) {
+									RemoteBrowserRecordingService.record(session, event);
+								}
 							}
 						} finally {
 							session.getPlaywrightSession().getOperationLock().unlock();
@@ -502,6 +492,9 @@ public class RemoteBrowserSessionManager {
 							sendTabState(session);
 						} else {
 							sendReplayStepResult(session, event, executionResult);
+							if ("open-link-in-new-tab".equals(event.getType())) {
+								sendTabState(session);
+							}
 						}
 					}
 					session.touchActivity();
@@ -618,15 +611,27 @@ public class RemoteBrowserSessionManager {
 		sessions.remove(session.getSessionId(), session);
 		if (session.markClosed()) {
 			closeViewerTransport(session);
+			PlaywrightSession ps = session.getPlaywrightSession();
+			ps.getOperationLock().lock();
+			try {
+				if (!isStandalone(session)) {
+					ps.close();
+				}
+			} finally {
+				ps.getOperationLock().unlock();
+			}
 		}
 	}
 
 	/**
-	 * Finishes an explicit viewer interaction and clears its tabs without disposing
-	 * the user-owned PlaywrightSession or shared BrowserContext.
+	 * Releases viewer tabs and retains the user's shared browser context.
 	 */
 	public void finishSession(String sessionId) {
 		finishSession(sessions.get(sessionId));
+	}
+
+	private boolean isStandalone(RemoteBrowserSession session) {
+		return userRemoteSessionIds.containsValue(session.getSessionId());
 	}
 
 	public void finishSession(RemoteBrowserSession session) {
@@ -634,6 +639,9 @@ public class RemoteBrowserSessionManager {
 			return;
 		}
 		closeSession(session);
+		if (!isStandalone(session)) {
+			return;
+		}
 		PlaywrightSession playwrightSession = session.getPlaywrightSession();
 		playwrightSession.getOperationLock().lock();
 		try {
@@ -790,7 +798,7 @@ public class RemoteBrowserSessionManager {
 		RemoteBrowserRecordingService.discardRecording(s);
 		s.setRemoteBrowserFrameSender(null);
 		s.setWsConnected(false);
-		classLogger.info("Closed remote browser viewer transport {}; Playwright session remains user-owned",
+		classLogger.info("Closed remote browser viewer transport {}",
 				s.getSessionId());
 	}
 
