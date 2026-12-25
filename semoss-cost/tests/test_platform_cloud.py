@@ -31,7 +31,9 @@ def test_the_common_routes_are_off_unless_a_cloud_is_enabled_and_admin_only(
                 f"/platform/cloud/{cloud}/sync", json={"window": WINDOW}, headers=admin
             )
             assert sync.status_code == 404
-            assert sync.json()["detail"] == f"{label} estimates are not enabled"
+            assert sync.json()["detail"].startswith(
+                f"{label} estimates are not enabled. Set SEMOSS_COST_"
+            )
             estimates = client.post(
                 f"/platform/cloud/{cloud}/estimates", json=WINDOW, headers=admin
             )
