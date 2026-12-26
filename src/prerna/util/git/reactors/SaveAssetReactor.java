@@ -38,6 +38,7 @@ import org.apache.commons.io.FilenameUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -187,6 +188,7 @@ public class SaveAssetReactor extends AbstractReactor {
 
 			// commit it
 			GitRepoUtils.commitAddedFiles(assetFolder, comment, author, email);
+			ProjectSpace.parse(space).commitBack();
 			// handle synchronization to the cloud
 			if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
 				AuthProvider provider = user.getPrimaryLogin();
@@ -201,7 +203,7 @@ public class SaveAssetReactor extends AbstractReactor {
 					ClusterUtil.pushProjectFolder(project, assetFolder);
 				} else {
 					// this is a project asset. space is the projectId
-					IProject project = Utility.getProject(space);
+					IProject project = Utility.getProject(ProjectSpace.projectId(space));
 					ClusterUtil.pushProjectFolder(project, assetFolder);
 				}
 			}

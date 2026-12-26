@@ -496,6 +496,7 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 						// this is for legacy recipes
 						if (filePrefix != null) {
 							fileLoc = filePixelPortion.replace("\\", "/").replace("INSIGHT_FOLDER", "");
+							AssetUtility.checkReadPath(fileLoc);
 							if (fileLoc.startsWith("\\") || fileLoc.startsWith("/")) {
 								fileLoc = filePrefix + fileLoc;
 							} else {

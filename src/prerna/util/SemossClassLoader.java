@@ -253,7 +253,8 @@ public class SemossClassLoader extends ClassLoader {
 	private static final Set<String> THREAD_STORE_CHANGES = Set.of("setUser", "setThreadMapObject", "getTheadMapObject",
 			"getSessionId", "setInsightId", "setSessionId", "setRouteId", "setJobId", "setSchedulerMode",
 			"setLocalHostname", "setLocalProtocol", "setLocalPort", "setContextProjectIdOverride",
-			"setContextProjectNameOverride", "clearContextProjectOverride", "remove");
+			"setContextProjectNameOverride", "setContextProjectBranchOverride", "clearContextProjectOverride",
+			"remove");
 
 	/**
 	 * Calls project reactor code cannot make, by owner then method name. Each is

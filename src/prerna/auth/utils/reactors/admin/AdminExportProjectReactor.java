@@ -60,6 +60,7 @@ import prerna.util.AgentProjectArchiveUtils;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Exports a project as a zip file for an admin, whatever permission the admin
@@ -130,6 +131,8 @@ public class AdminExportProjectReactor extends AbstractReactor {
 			logger.info("Can export this project w/o closing... ");
 
 			List<String> ignoreDirs = new ArrayList<>();
+			// a branch folder is made again from the git data when the branch is opened
+			ignoreDirs.add(projectNameAndId + "/" + ProjectSpace.BRANCHES_FOLDER);
 			if (!keepGit) {
 				ignoreDirs.add(
 						projectNameAndId + "/" + Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER + "/.git");

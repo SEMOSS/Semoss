@@ -93,6 +93,7 @@ record InsightHandle(Insight insight, String insightId, String sessionId, String
 		clone.setBaseURL(source.getBaseURL());
 		clone.setProjectId(source.getProjectId());
 		clone.setContextProjectId(source.getContextProjectId());
+		clone.setContextProjectBranch(source.getContextProjectBranch());
 		// Registered in the InsightStore under its own id, which the run's thread
 		// names; release() takes it out
 		String insightId = InsightStore.getInstance().put(clone);

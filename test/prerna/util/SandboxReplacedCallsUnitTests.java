@@ -144,7 +144,8 @@ class SandboxReplacedCallsUnitTests {
 			"setSchedulerMode, (Ljava/lang/Boolean;)V", "setLocalHostname, (Ljava/lang/String;)V",
 			"setLocalProtocol, (Ljava/lang/String;)V", "setLocalPort, (Ljava/lang/Integer;)V",
 			"setContextProjectIdOverride, (Ljava/lang/String;)V",
-			"setContextProjectNameOverride, (Ljava/lang/String;)V", "clearContextProjectOverride, ()V",
+			"setContextProjectNameOverride, (Ljava/lang/String;)V",
+			"setContextProjectBranchOverride, (Ljava/lang/String;)V", "clearContextProjectOverride, ()V",
 			"getTheadMapObject, ()Ljava/util/Map;", "remove, ()V" })
 	void theRequestTheThreadServesCannotBeChanged(String name, String descriptor) throws Exception {
 		assertRefused("prerna/om/ThreadStore", name, descriptor, true);

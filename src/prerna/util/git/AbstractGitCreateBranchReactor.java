@@ -91,6 +91,10 @@ public abstract class AbstractGitCreateBranchReactor extends AbstractGitWorktree
 			throw new SemossPixelException("Branch '" + branchName + "' already exists");
 		}
 
+		if (handle.getId().contains("::")) {
+			throw new SemossPixelException("Create branches from the project, not from a branch folder");
+		}
+
 		ObjectId startPointId = repo.resolve(resolvedStartPoint);
 		if (startPointId == null) {
 			throw new SemossPixelException("Could not resolve start point: " + resolvedStartPoint);
@@ -98,7 +102,11 @@ public abstract class AbstractGitCreateBranchReactor extends AbstractGitWorktree
 		GitRepoUtils.assertNoSymlinks(repo, startPointId, branchName);
 
 		try {
-			GitBranchUtils.createAndCheckoutBranch(thisGit, branchName, resolvedStartPoint);
+			if (this.target.checksOutNewBranch()) {
+				GitBranchUtils.createAndCheckoutBranch(thisGit, branchName, resolvedStartPoint);
+			} else {
+				thisGit.branchCreate().setName(branchName).setStartPoint(resolvedStartPoint).call();
+			}
 		} catch (CheckoutConflictException e) {
 			List<String> conflicts = e.getConflictingPaths();
 			Collections.sort(conflicts);

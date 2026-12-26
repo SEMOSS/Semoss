@@ -74,6 +74,7 @@ public class BrowseAssetReactor extends AbstractReactor {
 		// specific folder to browse
 		String locFolder = assetFolder;
 		if (keyValue.containsKey(keysToGet[0])) {
+			AssetUtility.checkReadPath(keyValue.get(keysToGet[0]));
 			locFolder = assetFolder + "/" + Utility.normalizePath(keyValue.get(keysToGet[0]));
 			locFolder = locFolder.replace("\\", "/");
 		}

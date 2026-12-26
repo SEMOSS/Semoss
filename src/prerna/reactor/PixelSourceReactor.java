@@ -65,6 +65,7 @@ public class PixelSourceReactor extends AbstractReactor {
 		}
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false);
+		AssetUtility.checkReadPath(relativePath);
 		String path = assetFolder + DIR_SEPARATOR + relativePath;
 
 		// if we have a chroot, mount the project for that user.

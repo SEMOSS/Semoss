@@ -100,6 +100,7 @@ import prerna.util.EngineUtility;
 import prerna.util.MimeTypeUtility;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
+import prerna.util.git.ProjectSpace;
 import prerna.util.gson.GsonUtility;
 import prerna.util.sandbox.SandboxPaths;
 
@@ -355,7 +356,8 @@ public final class MCPUtility {
 		boolean useUserSandbox = false;
 		if (engine instanceof IProject) {
 			String pyEngine = "user";
-			if (engine.getSmssProp().containsKey(Constants.USE_PYTHON)) {
+			// a branch has its own scope, and never runs in the process the live app uses
+			if (scopeId.equals(engine.getEngineId()) && engine.getSmssProp().containsKey(Constants.USE_PYTHON)) {
 				pyEngine = engine.getSmssProp().get(Constants.USE_PYTHON) + "";
 			}
 			if (pyEngine.equalsIgnoreCase("project")) {
@@ -367,6 +369,10 @@ public final class MCPUtility {
 			User user = insight.getUser();
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 				user.getSandbox().grantProject(user, engine.getEngineId());
+				if (!scopeId.equals(engine.getEngineId())) {
+					// a branch's folder is not part of what the project itself gives
+					user.getSandbox().grantFolder(pyFolderLoc);
+				}
 				useUserSandbox = (pyt == null);
 			}
 		}
@@ -487,6 +493,17 @@ public final class MCPUtility {
 	 */
 	public static String runPixelTool(IEngine engine, Insight insight, String functionName,
 			JSONObject functionProperties, Map<String, Object> paramMap) {
+		return runPixelTool(engine, null, insight, functionName, functionProperties, paramMap);
+	}
+
+	/**
+	 * {@link #runPixelTool(IEngine, Insight, String, JSONObject, Map)} with the
+	 * project open on a branch.
+	 *
+	 * @param branch the branch, or null for the default one
+	 */
+	public static String runPixelTool(IEngine engine, String branch, Insight insight, String functionName,
+			JSONObject functionProperties, Map<String, Object> paramMap) {
 		// iterate function properties and find if it is string etc.
 		Iterator<String> props = functionProperties.keys();
 		StringBuilder paramString = new StringBuilder();
@@ -528,7 +545,7 @@ public final class MCPUtility {
 		// calls for different engines on the same insight don't overwrite each other's
 		// contextProjectId
 		PixelRunner pixelReturn = (engine instanceof IProject)
-				? insight.runPixelWithContext(engine.getEngineId(), engine.getEngineName(), runMethod)
+				? insight.runPixelWithContext(engine.getEngineId(), engine.getEngineName(), branch, runMethod)
 				: insight.runPixel(runMethod);
 		NounMetadata result = pixelReturn.getResults().get(0);
 		if (result.getOpType().contains(PixelOperationType.ERROR)) {
@@ -1531,6 +1548,22 @@ public final class MCPUtility {
 			InternalMCP roomMcp = InternalMCP.genFromRoomFolder(insight.getInsightFolder());
 			String cleaned = removeEngineIdFromToolsMethodName(engineId, toolName);
 			return roomMcp.callTool(cleaned, paramMap, insight);
+		}
+
+		ProjectSpace space = ProjectSpace.parse(engineId);
+		if (space.branch() != null) {
+			if (!SecurityProjectUtils.userCanEditProject(insight.getUser(), space.projectId())) {
+				throw new IllegalArgumentException(
+						"Project " + space.projectId() + " does not exist or user does not have access to edit it");
+			}
+			if (toolName == null || (toolName = toolName.trim()).isEmpty()) {
+				throw new IllegalArgumentException("Tool name must be passed in to execute the mcp tool");
+			}
+			if (!space.isDefault()) {
+				return InternalMCP.genFromProjectBranch(Utility.getProject(space.projectId()), space)
+						.callTool(toolName, paramMap, insight);
+			}
+			engineId = space.projectId();
 		}
 
 		IEngine engine = null;

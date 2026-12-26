@@ -35,6 +35,7 @@ import java.nio.file.StandardCopyOption;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityInsightUtils;
@@ -84,8 +85,11 @@ public class AssetUtility {
 					throw new IllegalArgumentException("User does not have permission for this insight");
 				}
 			} else {
-				// user has passed an id
-				String projectId = space;
+				// user has passed an id, optionally with a branch
+				ProjectSpace projectSpace = ProjectSpace.parse(space);
+				String projectId = projectSpace.projectId();
+				// only the default branch is open to viewers
+				editRequired = editRequired || projectSpace.branch() != null;
 				// check if the user has permission for the app
 				if (editRequired) {
 					if (!SecurityProjectUtils.userCanEditProject(in.getUser(), projectId)) {
@@ -97,10 +101,7 @@ public class AssetUtility {
 						throw new IllegalArgumentException("User does not have permission for this project");
 					}
 				}
-				IProject project = Utility.getProject(projectId);
-				String projectName = project.getProjectName();
-				// assetFolder = getAppAssetFolder(appName, appId);
-				assetFolder = getProjectAppRootFolder(projectName, projectId);
+				assetFolder = projectSpace.appRoot();
 			}
 		} else if (in.isSavedInsight() && editRequired) {
 			// we are about to send back the insight folder
@@ -114,6 +115,27 @@ public class AssetUtility {
 		}
 		assetFolder = Utility.normalizePath(assetFolder.replace('\\', '/'));
 		return assetFolder.replace("\\", "/");
+	}
+
+	/**
+	 * Checks a path a caller gave, before a file is read with it under the folder of
+	 * a space ({@link #getRootFolderPath}). The path may not climb out of that
+	 * folder, and may not go into git data: that holds every branch and the whole
+	 * history, while the folder itself is open to viewers.
+	 *
+	 * @param path the path, relative to the folder
+	 * @throws IllegalArgumentException when the path is not allowed
+	 */
+	public static void checkReadPath(String path) {
+		if (path == null) {
+			return;
+		}
+		// throws for a path that climbs out
+		for (String part : Utility.normalizePath(path).split("/")) {
+			if (part.equalsIgnoreCase(".git")) {
+				throw new IllegalArgumentException("Git data cannot be read as a file");
+			}
+		}
 	}
 
 	/**

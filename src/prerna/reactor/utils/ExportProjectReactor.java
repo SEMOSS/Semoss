@@ -58,6 +58,7 @@ import prerna.util.AgentProjectArchiveUtils;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
+import prerna.util.git.ProjectSpace;
 
 public class ExportProjectReactor extends AbstractReactor {
 
@@ -126,6 +127,8 @@ public class ExportProjectReactor extends AbstractReactor {
 
 				// determine if we keep or ignore the git
 				List<String> ignoreDirs = new ArrayList<>();
+				// a branch folder is made again from the git data when the branch is opened
+				ignoreDirs.add(projectNameAndId + "/" + ProjectSpace.BRANCHES_FOLDER);
 				if (!keepGit) {
 					ignoreDirs.add(projectNameAndId + "/" + Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER
 							+ "/.git");

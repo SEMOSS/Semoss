@@ -58,6 +58,8 @@ import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.util.Timeout;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.errors.GitAPIException;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -75,6 +77,8 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
+import prerna.util.git.GitRepoUtils;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Pixel call: BuildAndPublishApp( project=['<projectId>'] );
@@ -122,7 +126,8 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 		organizeKeys();
 		User user = this.insight.getUser();
 
-		String projectId = normalizeProjectId(user, this.keyValue.get(PROJECT_ID));
+		ProjectSpace space = parseSpace(this.keyValue.get(PROJECT_ID));
+		String projectId = space.projectId();
 
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			throw new IllegalArgumentException(
@@ -134,7 +139,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Could not find or load project = " + projectId);
 		}
 
-		return buildAndPublish(project);
+		return space.isDefault() ? buildAndPublish(project) : build(project, space);
 	}
 
 	/**
@@ -142,12 +147,22 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 	 * project restore to refresh generated portal assets after restoring source.
 	 */
 	NounMetadata buildAndPublish(IProject project) {
+		return build(project, new ProjectSpace(project.getProjectId(), null));
+	}
+
+	/**
+	 * Builds the project in the space's folder. The default branch is then
+	 * published. Any other branch keeps the pages on it, for its preview.
+	 */
+	private NounMetadata build(IProject project, ProjectSpace space) {
+		boolean publish = space.branch() == null;
 		String projectId = project.getProjectId();
 
 		String endpointBase = normalizeBuildServiceUrl(findConfiguredUrl());
 
 		Path projectAssetsDir = Paths
-				.get(AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId()))
+				.get(publish ? AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId())
+						: space.assetsFolder())
 				.toAbsolutePath().normalize();
 
 		// Build always reads from assets/client
@@ -200,6 +215,15 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 						""".formatted(Constants.PORTALS_FOLDER, INDEX_HTML, absoluteAsset, projectId));
 			}
 
+			if (!publish) {
+				commitPages(space);
+				ClusterUtil.pushProjectFolder(project, projectAssetsDir.toString());
+				return new NounMetadata(
+						"App [" + projectId + "] built on branch '" + space.branch()
+								+ "'. Its preview is updated. The published app is unchanged.",
+						PixelDataType.CONST_STRING, PixelOperationType.SUCCESS);
+			}
+
 			// 5 - Re-publish and release the portal so every container refreshes it.
 			ProjectPortalsHelper.releasePortal(this.insight.getUser(), project);
 
@@ -220,6 +244,19 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 			quietDelete(tempZip);
 			quietDelete(portalsZip);
 		}
+	}
+
+	/** Commits the built pages to the branch, so they move with it. */
+	private void commitPages(ProjectSpace space) throws IOException, GitAPIException {
+		String pages = Constants.ASSETS_FOLDER + "/" + Constants.PORTALS_FOLDER;
+		String versionFolder = space.versionFolder();
+		try (Git git = Git.open(new File(versionFolder))) {
+			git.add().addFilepattern(pages).call();
+			// takes in the files the build no longer makes
+			git.add().addFilepattern(pages).setUpdate(true).call();
+		}
+		GitRepoUtils.commitAddedFiles(versionFolder, "build: app pages", this.insight.getUser());
+		space.commitBack();
 	}
 
 	/**
@@ -331,7 +368,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 		}
 	}
 
-	private String normalizeProjectId(User user, String rawProjectId) {
+	private ProjectSpace parseSpace(String rawProjectId) {
 		if (rawProjectId == null) {
 			throw new IllegalArgumentException("Must input a project id");
 		}
@@ -339,7 +376,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 		if (projectId.isEmpty()) {
 			throw new IllegalArgumentException("Must input a project id");
 		}
-		return projectId;
+		return ProjectSpace.parse(projectId);
 	}
 
 	/**
@@ -409,6 +446,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Build the app from assets/client using the configured builder service, write output to assets/portals, and publish the project. Output that could not be served, such as absolute asset urls from a missing base setting, is reported instead of published.")
-				.key(PROJECT_ID, "The unique id of the project to build and publish.");
+				.key(PROJECT_ID,
+						"The unique id of the project to build and publish. With a branch, written projectId::branch, the app is built on that branch for its preview and is not published.");
 	}
 }

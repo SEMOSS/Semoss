@@ -1581,6 +1581,18 @@ public final class InternalUtility {
 	 * @return the compiler's status, or -1 when there is nothing to compile
 	 */
 	public static int compileJava(String folder, String classpath) {
+		return compileJava(folder, folder + "/classes", classpath);
+	}
+
+	/**
+	 * {@link #compileJava(String, String)} into a folder of the caller's choice.
+	 *
+	 * @param folder       the folder holding the java folder
+	 * @param outputFolder where the classes and the compile output are written
+	 * @param classpath    the classpath to compile against
+	 * @return the compiler's status, or -1 when there is nothing to compile
+	 */
+	public static int compileJava(String folder, String outputFolder, String classpath) {
 		int status = -1;
 
 		String javaFolder = folder + "/java";
@@ -1594,7 +1606,7 @@ public final class InternalUtility {
 						.map(Path::toFile).collect(Collectors.toList());
 
 				if (files.size() > 0) {
-					status = compileJava(files, folder, classpath);
+					status = compileJava(files, outputFolder, classpath);
 				}
 			} catch (IOException e) {
 				classLogger.error("Failed to compile Java source files: {}", e.getMessage(), e);
@@ -1606,20 +1618,19 @@ public final class InternalUtility {
 	}
 
 	/**
-	 * Compiles Java files into the {@code classes} folder of a project or insight.
-	 * What the compiler reports is written to {@code compileerror.out} in that
-	 * folder, which replaces the file of the compile before.
+	 * Compiles Java files into {@code outputFolder}. What the compiler reports is
+	 * written to {@code compileerror.out} in that folder, which replaces the file of
+	 * the compile before.
 	 *
-	 * @param files     the Java files to compile
-	 * @param folder    the project or insight folder
-	 * @param classpath the classpath to compile against, with or without double
-	 *                  quotes around it; entries that do not exist are left out
+	 * @param files        the Java files to compile
+	 * @param outputFolder the folder the classes and {@code compileerror.out} go into
+	 * @param classpath    the classpath to compile against, with or without double
+	 *                     quotes around it; entries that do not exist are left out
 	 * @return 0 when the compile worked, or -1 when it did not
-	 * @throws IOException when the classes folder or {@code compileerror.out}
-	 *                     cannot be created or written
+	 * @throws IOException when the output folder or {@code compileerror.out} cannot
+	 *                     be created or written
 	 */
-	private static int compileJava(List<File> files, String folder, String classpath) throws IOException {
-		String outputFolder = folder + "/classes";
+	private static int compileJava(List<File> files, String outputFolder, String classpath) throws IOException {
 		Files.createDirectories(Paths.get(Utility.normalizePath(outputFolder)));
 
 		List<String> options = new ArrayList<>();

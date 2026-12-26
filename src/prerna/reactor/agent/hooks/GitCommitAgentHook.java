@@ -46,6 +46,7 @@ import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.git.GitWorkingTreeSnapshot;
+import prerna.util.git.ProjectSpace;
 
 
 /**
@@ -118,6 +119,10 @@ public final class GitCommitAgentHook implements IAgentRunHook {
 		}
 		String message = AgentCommitMetadataGenerator.generate(ctx, result, afterRunSnapshot.getChangedFiles());
 		commitProjectRepositories(folders, user, message);
+		AgentRunTarget target = ctx.getAgentTarget();
+		if (target != null && target.isProject()) {
+			ProjectSpace.parse(target.getSpace()).commitBack();
+		}
 	}
 
 	@Override

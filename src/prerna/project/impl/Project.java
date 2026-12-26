@@ -49,6 +49,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.Vector;
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
@@ -115,6 +116,7 @@ import prerna.util.InternalUtility;
 import prerna.util.Settings;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.git.GitBranchWorkspace;
 import prerna.util.git.GitPushUtils;
 import prerna.util.git.GitRepoUtils;
 
@@ -165,6 +167,11 @@ public class Project implements IProject {
 	 */
 	private ProjectReactorHelper reactorHelper = null;
 	private SemossDate lastReactorCompilationDate = null;
+
+	/**
+	 * Reactors of the branches that are open and are not the default one
+	 */
+	private final transient Map<String, ProjectBranchReactors> branchReactors = new ConcurrentHashMap<>();
 
 	/**
 	 * Owns publishing the portal into public_home and deciding when the published
@@ -399,6 +406,7 @@ public class Project implements IProject {
 
 	@Override
 	public void close() {
+		this.branchReactors.values().forEach(ProjectBranchReactors::close);
 		if (this.insightRdbms != null) {
 			classLogger.debug("closing the insight engine ");
 			try {
@@ -812,7 +820,7 @@ public class Project implements IProject {
 	}
 
 	// get the target folder
-	public String getTargetFolder(File pomFile) {
+	public static String getTargetFolder(File pomFile) {
 		String targetFolder = null;
 
 		try (FileInputStream pomStream = new FileInputStream(pomFile)) {
@@ -982,6 +990,49 @@ public class Project implements IProject {
 		}
 
 		return new TreeSet<>(this.projectSpecificHash.keySet());
+	}
+
+	@Override
+	public IReactor getBranchReactor(String className, String branch) {
+		if (isDefaultBranch(branch)) {
+			return getReactor(className);
+		}
+		IReactor reactor = branchReactors(branch).newReactor(className);
+		if (reactor != null && executeReactorOnSocket()) {
+			// the worker only knows the default branch, and running it here instead
+			// would skip the isolation this setting asks for
+			throw new SemossPixelException("Reactor '" + className + "' cannot run from branch '" + branch
+					+ "', because this server runs custom Java reactors in a separate process");
+		}
+		return reactor;
+	}
+
+	@Override
+	public String compileBranchReactors(String branch) {
+		if (isDefaultBranch(branch)) {
+			clearClassCache();
+			compileReactors();
+			return getCompileOutput();
+		}
+		return branchReactors(branch).compile();
+	}
+
+	@Override
+	public TreeSet<String> getAvailableBranchReactors(String branch) {
+		return isDefaultBranch(branch) ? getAvailableReactors() : new TreeSet<>(branchReactors(branch).names());
+	}
+
+	private ProjectBranchReactors branchReactors(String branch) {
+		return this.branchReactors.computeIfAbsent(branch,
+				name -> new ProjectBranchReactors(this, name, this::getCP));
+	}
+
+	private boolean isDefaultBranch(String branch) {
+		try {
+			return branch == null || branch.equals(GitBranchWorkspace.currentBranch(new File(this.projectVersionFolder)));
+		} catch (IOException e) {
+			throw new IllegalStateException("Could not read the default branch", e);
+		}
 	}
 
 	private boolean executeReactorOnSocket() {

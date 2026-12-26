@@ -76,6 +76,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.SystemDefaultEngines;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Builds the resolved {@link AgentConfig} for one run.
@@ -744,7 +745,7 @@ public final class AgentConfigLoader {
 			return null;
 		}
 		try {
-			return AppBuilderHarnessConfiguration.buildSelectedEnginesPrompt(projectId);
+			return AppBuilderHarnessConfiguration.buildSelectedEnginesPrompt(ProjectSpace.projectId(projectId));
 		} catch (Exception e) {
 			logger.warn("AgentConfigLoader: selected-engines prompt resolution failed for project={}: {}", projectId,
 					e.getMessage());

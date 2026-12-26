@@ -31,20 +31,27 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 
 import prerna.auth.utils.SecurityExternalConnectorsUtils;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.util.AssetUtility;
+import prerna.reactor.project.git.ProjectGitTarget;
+import prerna.util.Constants;
 import prerna.util.ProjectSyncUtility;
+import prerna.util.ValueUtils;
+import prerna.util.git.GitBranchWorkspace;
+import prerna.util.git.GitRemoteSync;
+import prerna.util.git.GitRemoteSync.Remote;
+import prerna.util.git.GitRemoteSync.Result;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Syncs a project's local git working folder from the GitHub repository it is
@@ -59,38 +66,38 @@ public class GitHubProjectSync {
 
 	private static final Logger classLogger = LogManager.getLogger(GitHubProjectSync.class);
 
-	private static final String GIT_REMOTE_NAME = "origin";
 	private static final String STAGING_DIR_PREFIX = "semoss-github-sync-";
+	private static final String ADMIN_FOLDER = ".admin";
 	private static final String GITHUB_TOKEN_USERNAME = "x-access-token";
+
+	/**
+	 * The repository an app is linked to.
+	 *
+	 * @param name          the repository's full name
+	 * @param trackedBranch the branch the server's updates come in on, or null
+	 * @param subdir        the folder of a shared repository the app is read from,
+	 *                      or null
+	 * @param signIn        gets the address and credentials when they are needed
+	 */
+	record Link(String name, String trackedBranch, String subdir, Callable<Remote> signIn) {
+	}
 
 	private GitHubProjectSync() {
 
 	}
 
 	/**
-	 * Replaces a project's local git with the latest state of its linked GitHub
-	 * repository by hard-resetting the project's checked-out branch to the remote.
-	 * <p>
-	 * The sync only runs when {@code pushedBranch} matches the branch the project
-	 * folder currently has checked out, so a push to an unrelated branch is
-	 * ignored. This is destructive on the matched branch: uncommitted or divergent
-	 * local changes are discarded (see
-	 * {@link GitRepoUtils#resetToRemote(String, String, String, String, CredentialsProvider)}).
-	 * <p>
-	 * After the local repo is updated, the project is pushed to central cloud
-	 * storage via {@link ClusterUtil#pushProject(String)} (a no-op when not running
-	 * in cluster/cloud mode) so the cloud copy and other cluster nodes reflect the
-	 * pulled changes.
+	 * Makes the branch a project tracks what GitHub has. The project's default branch
+	 * stays the one its author chose, and work GitHub does not have is kept on a
+	 * branch of its own (see {@link GitRemoteSync#mirror}).
 	 *
-	 * @param projectId    the Semoss project whose local repo should be synced
-	 * @param pushedBranch the branch that was pushed (from the webhook); when
-	 *                     {@code null} or empty the project's current branch is
-	 *                     synced unconditionally
-	 * @return the new {@code HEAD} commit SHA after the reset, or {@code null} if
-	 *         the push targeted a different branch than the project has checked out
-	 *         (sync skipped)
-	 * @throws Exception if the link is missing, a token cannot be minted, or the
-	 *                   git operation fails
+	 * @param projectId    the project to update
+	 * @param pushedBranch the branch that was pushed (from the webhook), or
+	 *                     {@code null} to update the tracked branch anyway
+	 * @return the commit the tracked branch is on, or {@code null} when another
+	 *         branch was pushed and nothing was done
+	 * @throws Exception if the link is missing, a token cannot be minted, or the git
+	 *                   operation fails
 	 */
 	public static String syncProjectFromGitHub(String projectId, String pushedBranch) throws Exception {
 		// serialize syncs per project: GitHub can deliver overlapping or duplicate push
@@ -107,111 +114,133 @@ public class GitHubProjectSync {
 	}
 
 	private static String doSyncProjectFromGitHub(String projectId, String pushedBranch) throws Exception {
-		Map<String, Object> link = SecurityExternalConnectorsUtils.getGitHubProjectLink(projectId);
+		Link link = findLink(projectId);
 		if (link == null) {
 			throw new IllegalArgumentException("Project " + projectId + " is not linked to a GitHub repository");
 		}
-		Object installObj = link.get("installationId");
-		String repoFullName = (String) link.get("repoFullName");
-		if (installObj == null || repoFullName == null || repoFullName.trim().isEmpty()) {
-			throw new IllegalStateException(
-					"GitHub link for project " + projectId + " is missing installation or repository details");
-		}
-		String installationId = String.valueOf(((Number) installObj).longValue());
-
-		String projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
-		String localFolder = AssetUtility.getProjectVersionFolder(projectName, projectId);
-
-		// the branch the project is configured to track (set at link time); fall back
-		// to the local checked-out branch for legacy links saved without a branch
-		String trackedBranch = (String) link.get("branch");
-		if (trackedBranch == null || trackedBranch.trim().isEmpty()) {
-			trackedBranch = GitRepoUtils.getCurrentBranch(localFolder);
-		}
-
-		// only act when the push targets the branch the project tracks
-		if (pushedBranch != null && !pushedBranch.isEmpty() && trackedBranch != null
-				&& !pushedBranch.equals(trackedBranch)) {
+		ProjectSpace main = new ProjectSpace(projectId, null);
+		// links saved before branches were tracked follow the default branch
+		String branch = link.trackedBranch() != null ? link.trackedBranch()
+				: GitBranchWorkspace.currentBranch(main.mainFolder());
+		if (pushedBranch != null && !pushedBranch.isEmpty() && !pushedBranch.equals(branch)) {
 			classLogger.info("Push to branch {} does not match project {} tracked branch {}; skipping sync",
-					pushedBranch, projectId, trackedBranch);
+					pushedBranch, projectId, branch);
 			return null;
 		}
-		String targetBranch = trackedBranch;
+		return link.subdir() == null ? syncBranch(projectId, link, branch) : syncSubdir(projectId, link, branch);
+	}
 
-		String token = GitHubAppClient.getInstallationToken(installationId);
-		CredentialsProvider cp = new UsernamePasswordCredentialsProvider(GITHUB_TOKEN_USERNAME, token);
-		String remoteUrl = "https://github.com/" + repoFullName + ".git";
-
-		String subdir = (String) link.get("subdir");
-		boolean isSubdirSync = subdir != null && !subdir.trim().isEmpty();
-
-		String newHead;
-		if (!isSubdirSync) {
-			// full-repo sync: existing path unchanged
-			newHead = GitRepoUtils.resetToRemote(localFolder, GIT_REMOTE_NAME, remoteUrl, targetBranch, cp);
-			classLogger.info("Synced project {} to {} from repo {} branch {}", projectId, newHead, repoFullName,
-					targetBranch);
-		} else {
-			// monorepo subdir sync: clone the full repo to a temp directory, copy only the
-			// requested subdir into the project's assets folder, then commit the result
-			// into the version/ local repo so each sync is recorded in local git history
-			// with a traceable link back to the remote monorepo commit. The temp directory
-			// is always cleaned up - app_root/ is not pushed to cloud on a normal sync so
-			// a persistent staging clone would be lost and require a full re-clone anyway.
-			File stagingDir = Files.createTempDirectory(STAGING_DIR_PREFIX).toFile();
-			try {
-				newHead = GitRepoUtils.cloneToDir(stagingDir, remoteUrl, targetBranch, cp);
-
-				File subdirSource = new File(stagingDir, subdir.trim());
-				if (!subdirSource.exists() || !subdirSource.isDirectory()) {
-					throw new IllegalArgumentException(
-							"Subdirectory '" + subdir.trim() + "' not found in repo " + repoFullName);
-				}
-
-				File assetsFolder = new File(AssetUtility.getProjectAssetsFolder(projectName, projectId));
-				File assetsParent = assetsFolder.getParentFile();
-				File stagedAssets = new File(assetsParent, assetsFolder.getName() + ".sync-tmp");
-				File backupAssets = new File(assetsParent, assetsFolder.getName() + ".sync-bak");
-
-				// build the new assets out-of-place, then swap atomically, so a failure
-				// (or crash) mid-copy can never leave the project with an empty assets
-				// folder. Clean any leftovers from a previously interrupted sync first.
-				FileUtils.deleteDirectory(stagedAssets);
-				FileUtils.deleteDirectory(backupAssets);
-				FileUtils.copyDirectory(subdirSource, stagedAssets);
-
-				boolean hadExisting = assetsFolder.exists();
-				if (hadExisting) {
-					FileUtils.moveDirectory(assetsFolder, backupAssets);
-				}
-				try {
-					FileUtils.moveDirectory(stagedAssets, assetsFolder);
-				} catch (IOException swapEx) {
-					// restore the previous assets so the project is never left empty
-					if (hadExisting && !assetsFolder.exists()) {
-						FileUtils.moveDirectory(backupAssets, assetsFolder);
-					}
-					throw swapEx;
-				}
-				FileUtils.deleteDirectory(backupAssets);
-
-				String commitMsg = "sync: " + repoFullName + "/" + targetBranch + "/" + subdir.trim() + " @ " + newHead;
-				GitRepoUtils.addAllChangesAndCommit(localFolder, true, commitMsg);
-			} catch (IOException e) {
-				throw new IOException("Subdir sync failed for project " + projectId + ": " + e.getMessage(), e);
-			} finally {
-				FileUtils.deleteDirectory(stagingDir);
-			}
-			classLogger.info("Synced project {} subdir '{}' to {} from repo {} branch {}", projectId, subdir.trim(),
-					newHead, repoFullName, targetBranch);
+	static Link findLink(String projectId) {
+		Map<String, Object> link = SecurityExternalConnectorsUtils.getGitHubProjectLink(projectId);
+		if (link == null) {
+			return null;
 		}
+		String repo = (String) link.get("repoFullName");
+		if (!(link.get("installationId") instanceof Number installation) || ValueUtils.isBlank(repo)) {
+			throw new IllegalArgumentException(
+					"GitHub link for project " + projectId + " is missing installation or repository details");
+		}
+		return new Link(repo, ValueUtils.trimToNull((String) link.get("branch")),
+				ValueUtils.trimToNull((String) link.get("subdir")),
+				() -> new Remote("https://github.com/" + repo + ".git",
+						new UsernamePasswordCredentialsProvider(GITHUB_TOKEN_USERNAME,
+								GitHubAppClient.getInstallationToken(String.valueOf(installation.longValue())))));
+	}
 
-		// propagate the pulled changes to central cloud storage (and, on a ZK cluster,
-		// notify other nodes to pull). No-op when not running in cluster/cloud mode.
+	/** Makes the tracked branch what the server has, see {@link GitRemoteSync#mirror}. */
+	private static String syncBranch(String projectId, Link link, String branch) throws Exception {
+		ProjectSpace target = new ProjectSpace(projectId, branch);
+		File main = target.mainFolder();
+		if (branch.equals(GitBranchWorkspace.currentBranch(main))) {
+			target.discardPublishChange();
+		}
+		File workspace = target.workspace();
+		Result result = GitRemoteSync.mirror(main, workspace.exists() ? workspace : null, link.signIn().call(), branch,
+				GitRemoteSync.author(null));
+		if (result.changed() && branch.equals(GitBranchWorkspace.currentBranch(main))) {
+			ProjectGitTarget.reloadJava(projectId);
+		}
 		ClusterUtil.pushProject(projectId);
-		classLogger.info("Pushed project {} to cloud storage after GitHub sync", projectId);
+		classLogger.info("Synced project {} from repo {} branch {} to {}, saved branch {}", projectId, link.name(),
+				branch, result.head(), result.savedBranch());
+		return result.head();
+	}
 
+	/**
+	 * Copies a folder of a shared repository into the app's assets and commits it,
+	 * naming the commit it came from.
+	 */
+	private static String syncSubdir(String projectId, Link link, String branch) throws Exception {
+		Remote remote = link.signIn().call();
+		ProjectSpace space = subdirTarget(projectId, branch);
+		File folder = new File(space.versionFolder());
+		boolean live = space.isDefault();
+		if (live) {
+			space.discardPublishChange();
+		}
+		GitRemoteSync.commitWork(folder, "Saved before an update from the Git server", GitRemoteSync.author(null));
+		String newHead;
+		File stagingDir = Files.createTempDirectory(STAGING_DIR_PREFIX).toFile();
+		try {
+			newHead = GitRepoUtils.cloneToDir(stagingDir, remote.url(), branch, remote.credentials());
+			File source = new File(stagingDir, link.subdir());
+			if (!source.isDirectory()) {
+				throw new IllegalArgumentException(
+						"Subdirectory '" + link.subdir() + "' not found in repo " + link.name());
+			}
+			swapAssets(source, new File(folder, Constants.ASSETS_FOLDER));
+			GitRemoteSync.commitWork(folder,
+					"sync: " + link.name() + "/" + branch + "/" + link.subdir() + " @ " + newHead,
+					GitRemoteSync.author(null));
+			space.commitBack();
+		} catch (IOException e) {
+			throw new IOException("Subdir sync failed for project " + projectId + ": " + e.getMessage(), e);
+		} finally {
+			FileUtils.deleteDirectory(stagingDir);
+		}
+		if (live) {
+			ProjectGitTarget.reloadJava(projectId);
+		}
+		ClusterUtil.pushProject(projectId);
+		classLogger.info("Synced project {} subdir '{}' to {} from repo {} branch {}", projectId, link.subdir(),
+				newHead, link.name(), branch);
 		return newHead;
 	}
 
+	/** The tracked branch when the app has it, otherwise the default one. */
+	private static ProjectSpace subdirTarget(String projectId, String branch) throws IOException {
+		ProjectSpace main = new ProjectSpace(projectId, null);
+		return GitBranchWorkspace.hasBranch(main.mainFolder(), branch) ? new ProjectSpace(projectId, branch) : main;
+	}
+
+	/**
+	 * Builds the new assets next to the old ones, then swaps them, so a failure
+	 * never leaves the app empty. The app's own settings stay.
+	 */
+	private static void swapAssets(File source, File assets) throws IOException {
+		File staged = new File(assets.getParentFile(), assets.getName() + ".sync-tmp");
+		File backup = new File(assets.getParentFile(), assets.getName() + ".sync-bak");
+		// left over from an interrupted sync
+		FileUtils.deleteDirectory(staged);
+		FileUtils.deleteDirectory(backup);
+		FileUtils.copyDirectory(source, staged);
+		File settings = new File(assets, ADMIN_FOLDER);
+		if (settings.isDirectory()) {
+			FileUtils.deleteDirectory(new File(staged, ADMIN_FOLDER));
+			FileUtils.copyDirectory(settings, new File(staged, ADMIN_FOLDER));
+		}
+		boolean hadExisting = assets.exists();
+		if (hadExisting) {
+			FileUtils.moveDirectory(assets, backup);
+		}
+		try {
+			FileUtils.moveDirectory(staged, assets);
+		} catch (IOException e) {
+			if (hadExisting && !assets.exists()) {
+				FileUtils.moveDirectory(backup, assets);
+			}
+			throw e;
+		}
+		FileUtils.deleteDirectory(backup);
+	}
 }

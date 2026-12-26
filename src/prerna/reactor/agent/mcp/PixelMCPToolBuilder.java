@@ -102,14 +102,15 @@ public class PixelMCPToolBuilder {
 	 * @param insight         insight the named reactors are resolved against
 	 * @param project         project whose reactors are scanned, or null to build
 	 *                        only the named reactors
+	 * @param branch          branch of the project to read, or null for the default
 	 * @param reactorNames    reactors to include by name, possibly null or empty
 	 * @param packageNames    package prefixes to scan, possibly null or empty
 	 * @param mcpMetadataList per-reactor metadata, positionally matched to
 	 *                        reactorNames, or null when none was supplied
 	 * @return the tool definitions, unstamped
 	 */
-	public static JSONArray buildTools(Insight insight, IProject project, List<String> reactorNames,
-			List<String> packageNames, List<Map<String, Object>> mcpMetadataList) {
+	public static JSONArray buildTools(Insight insight, IProject project, String branch,
+			List<String> reactorNames, List<String> packageNames, List<Map<String, Object>> mcpMetadataList) {
 		List<String> requestedReactors = reactorNames == null ? new ArrayList<>() : reactorNames;
 		boolean mcpMetaExists = mcpMetadataList != null;
 		if (mcpMetaExists && mcpMetadataList.size() != requestedReactors.size()) {
@@ -135,11 +136,14 @@ public class PixelMCPToolBuilder {
 		if (project != null && (scanAll || hasPackages)) {
 			// Trigger compilation if reactors haven't been loaded yet.
 			// getAvailableReactors() only returns the cache - calling compileReactors()
-			if (project.getAvailableReactors().isEmpty()) {
+			if (branch == null && project.getAvailableReactors().isEmpty()) {
 				project.compileReactors();
 			}
-			for (String availableName : project.getAvailableReactors()) {
-				IReactor reactor = project.getReactor(availableName);
+			Set<String> availableNames = branch == null ? project.getAvailableReactors()
+					: project.getAvailableBranchReactors(branch);
+			for (String availableName : availableNames) {
+				IReactor reactor = branch == null ? project.getReactor(availableName)
+						: project.getBranchReactor(availableName, branch);
 				if (reactor instanceof AbstractReactor && ((AbstractReactor) reactor).getMcpToolMetadata() != null
 						&& (scanAll || matchesPackage(reactor.getClass().getPackageName(), packageNames))) {
 					JSONObject reactorTool = reactor.asMcpTool();
@@ -166,7 +170,10 @@ public class PixelMCPToolBuilder {
 		// Phase 2: Process explicitly listed reactors
 		for (int i = 0; i < requestedReactors.size(); i++) {
 			String reactorName = requestedReactors.get(i);
-			IReactor thisReactor = ReactorFactory.getReactor(insight, reactorName, null, insight.getCurrentFrame());
+			IReactor thisReactor = branch == null ? null : project.getBranchReactor(reactorName, branch);
+			if (thisReactor == null) {
+				thisReactor = ReactorFactory.getReactor(insight, reactorName, null, insight.getCurrentFrame());
+			}
 			JSONObject reactorTool = thisReactor.asMcpTool();
 			String functionName = reactorTool.getString("name");
 

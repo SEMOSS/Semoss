@@ -76,6 +76,7 @@ public class PdfToImageReactor extends AbstractReactor {
 		if (filePath != null && filePath.startsWith("/")) {
 			filePath = filePath.substring(1);
 		}
+		AssetUtility.checkReadPath(filePath);
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false).replace("\\", "/");
 

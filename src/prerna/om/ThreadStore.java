@@ -153,11 +153,21 @@ public class ThreadStore {
 		return map != null ? (String) map.get("contextProjectName") : null;
 	}
 
+	public static void setContextProjectBranchOverride(String branch) {
+		getThreadMap().put("contextProjectBranch", branch);
+	}
+
+	public static String getContextProjectBranchOverride() {
+		Map<String, Object> map = CURRENT.get();
+		return map != null ? (String) map.get("contextProjectBranch") : null;
+	}
+
 	public static void clearContextProjectOverride() {
 		Map<String, Object> map = CURRENT.get();
 		if (map != null) {
 			map.remove("contextProjectId");
 			map.remove("contextProjectName");
+			map.remove("contextProjectBranch");
 		}
 	}
 

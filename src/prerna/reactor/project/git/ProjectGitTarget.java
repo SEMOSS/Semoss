@@ -27,23 +27,37 @@
  *******************************************************************************/
 package prerna.reactor.project.git;
 
+import java.io.File;
+import java.io.IOException;
+import java.util.Map;
+
+import org.apache.commons.io.FileUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
+import prerna.reactor.ProjectCustomReactorCompilator;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitReactorTarget;
 import prerna.util.git.GitTargetHandle;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Binds the shared git working-tree reactors to projects: the project pixel
  * key, project security, and the project version folder.
  */
 public final class ProjectGitTarget implements GitReactorTarget {
+
+	private static final Logger classLogger = LogManager.getLogger(ProjectGitTarget.class);
 
 	public static final GitReactorTarget INSTANCE = new ProjectGitTarget();
 
@@ -73,20 +87,80 @@ public final class ProjectGitTarget implements GitReactorTarget {
 
 	@Override
 	public boolean userCanView(User user, String targetId) {
-		return SecurityProjectUtils.userCanViewProject(user, targetId);
+		ProjectSpace space = ProjectSpace.parse(targetId);
+		return space.branch() == null ? SecurityProjectUtils.userCanViewProject(user, space.projectId())
+				: SecurityProjectUtils.userCanEditProject(user, space.projectId());
 	}
 
 	@Override
 	public boolean userCanEdit(User user, String targetId) {
-		return SecurityProjectUtils.userCanEditProject(user, targetId);
+		return SecurityProjectUtils.userCanEditProject(user, ProjectSpace.projectId(targetId));
 	}
 
 	@Override
 	public GitTargetHandle resolve(String targetId) {
-		IProject project = Utility.getProject(targetId);
-		String versionFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, targetId,
-				project.getEngineName());
+		ProjectSpace space = ProjectSpace.parse(targetId);
+		IProject project = Utility.getProject(space.projectId());
+		String versionFolder = space.branch() == null
+				? EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, space.projectId(),
+						project.getEngineName())
+				: space.versionFolder();
 		return new GitTargetHandle(targetId, versionFolder,
-				() -> ClusterUtil.pushProjectFolder(project, versionFolder));
+				() -> ClusterUtil.pushProjectFolder(project, versionFolder), space::commitBack);
+	}
+
+	/** A new branch must not change what viewers get. */
+	@Override
+	public boolean checksOutNewBranch() {
+		return false;
+	}
+
+	/** The project's folder holds the default branch, which only authors choose. */
+	@Override
+	public void beforeCheckout(User user, String targetId, String branch) {
+		if (targetId.contains("::")) {
+			throw new SemossPixelException("A branch folder cannot switch branches");
+		}
+		if (!SecurityProjectUtils.userIsOwner(user, targetId)) {
+			throw new SemossPixelException("Only an author can change the default branch");
+		}
+		new ProjectSpace(targetId, branch).prepareToBecomeDefault();
+	}
+
+	/**
+	 * The files and Python of the new default branch are live at once, so its Java
+	 * is compiled too. A compile error is returned and does not undo the switch,
+	 * which may be the way back to a working version.
+	 */
+	@Override
+	public Map<String, Object> afterCheckout(String targetId, String branch) {
+		new ProjectSpace(targetId, branch).removeWorkspace();
+		String errors = reloadJava(targetId);
+		return errors == null ? Map.of() : Map.of("compileErrors", errors);
+	}
+
+	/**
+	 * Compiles and loads the default branch's Java after its files changed.
+	 *
+	 * @return the compile output when it failed, otherwise null
+	 */
+	public static String reloadJava(String projectId) {
+		try {
+			File assets = new File(new ProjectSpace(projectId, null).mainFolder(), Constants.ASSETS_FOLDER);
+			File classes = new File(assets, "classes");
+			if (!new File(assets, "java").exists() && new File(classes, "compileerror.out").exists()) {
+				// built from files that are gone, and would be loaded on the next start
+				FileUtils.deleteDirectory(classes);
+			}
+			IProject project = Utility.getProject(projectId);
+			project.clearClassCache();
+			project.compileReactors();
+			String output = project.getCompileOutput();
+			return ProjectCustomReactorCompilator.isFailed(projectId) && output != null && !output.isBlank() ? output
+					: null;
+		} catch (IOException | RuntimeException e) {
+			classLogger.error("Could not load the Java reactors of project {}", projectId, e);
+			return "The Java reactors could not be loaded. Compile the app to try again.";
+		}
 	}
 }

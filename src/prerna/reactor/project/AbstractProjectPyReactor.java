@@ -31,7 +31,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
@@ -42,6 +41,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 public abstract class AbstractProjectPyReactor extends AbstractReactor {
 
@@ -65,15 +65,28 @@ public abstract class AbstractProjectPyReactor extends AbstractReactor {
 		}
 
 		organizeKeys();
-		String projectId = resolveContextEngineId(this.keyValue.get(ReactorKeysEnum.PROJECT.getKey()));
+		ProjectSpace space = ProjectSpace
+				.parse(resolveContextEngineId(this.keyValue.get(ReactorKeysEnum.PROJECT.getKey())));
+		String projectId = space.projectId();
+		if (space.branch() != null && !SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
+			throw new IllegalArgumentException("Project does not exist or user does not have access to the project");
+		}
 		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
 			throw new IllegalArgumentException("Project does not exist or user does not have access to the project");
 		}
 		IProject project = Utility.getProject(projectId);
 
-		PyTranslator projectPyTranslator = project.getProjectPyTranslator();
 		String code = getDecodedCode();
-		Object output = projectPyTranslator.runScript(code);
+		Object output;
+		if (space.isDefault()) {
+			output = project.getProjectPyTranslator().runScript(code);
+		} else {
+			// the project's process serves the live app, so a branch runs in the user's
+			String assetsFolder = space.assetsFolder();
+			space.giveToSandbox(this.insight.getUser());
+			output = this.insight.getPyTranslator().runScriptWithExplicitAssetPaths(this.insight, code, assetsFolder,
+					new String[] { assetsFolder + "/" + Constants.PY_BASE_FOLDER });
+		}
 
 		List<NounMetadata> outputs = new ArrayList<>(1);
 		outputs.add(new NounMetadata(output + "", PixelDataType.CONST_STRING));

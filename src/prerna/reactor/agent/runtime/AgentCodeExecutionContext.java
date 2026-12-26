@@ -169,6 +169,7 @@ public final class AgentCodeExecutionContext {
 		target.setProjectName(source.getProjectName());
 		target.setContextProjectId(source.getContextProjectId());
 		target.setContextProjectName(source.getContextProjectName());
+		target.setContextProjectBranch(source.getContextProjectBranch());
 		target.setRoomForInsight(room);
 		target.setInsightFolder(workingDirectory);
 	}

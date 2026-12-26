@@ -36,6 +36,7 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -151,8 +152,8 @@ public class DeleteAssetReactor extends AbstractReactor {
 						.replace("\\", "/");
 			}
 		} else if (space != null && !space.isEmpty()) {
-			IProject project = Utility.getProject(space);
-			gitVersionFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(), space).replace("\\", "/");
+			IProject project = Utility.getProject(ProjectSpace.projectId(space));
+			gitVersionFolder = ProjectSpace.parse(space).versionFolder().replace("\\", "/");
 		}
 
 		if (gitVersionFolder != null) {
@@ -171,6 +172,7 @@ public class DeleteAssetReactor extends AbstractReactor {
 			if (!toDelete.isEmpty()) {
 				GitDestroyer.removeSpecificFiles(gitVersionFolder, true, toDelete);
 				GitRepoUtils.commitAddedFiles(gitVersionFolder, comment, author, email);
+				ProjectSpace.parse(space).commitBack();
 			}
 		}
 
@@ -204,7 +206,7 @@ public class DeleteAssetReactor extends AbstractReactor {
 				}
 				// this is a project asset. space is the projectId
 				else {
-					IProject project = Utility.getProject(space);
+					IProject project = Utility.getProject(ProjectSpace.projectId(space));
 					// we can limit the push the parent directory of the deleted content
 					ClusterUtil.pushProjectFolder(project, parentPath);
 				}

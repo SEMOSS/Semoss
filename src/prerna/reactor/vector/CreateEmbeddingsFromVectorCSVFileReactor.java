@@ -185,6 +185,7 @@ public class CreateEmbeddingsFromVectorCSVFileReactor extends AbstractReactor {
 			int size = grs.size();
 			for (int i = 0; i < size; i++) {
 				String relativePath = grs.get(i).toString().replace('\\', '/').replaceFirst("^/+", "");
+				AssetUtility.checkReadPath(relativePath);
 				// the file must be inside the insight or project space
 				String filePath;
 				try {

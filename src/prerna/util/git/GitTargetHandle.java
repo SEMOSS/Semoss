@@ -42,8 +42,15 @@ public final class GitTargetHandle {
 	private final String id;
 	private final String versionFolder;
 	private final Runnable pushClusterLambda;
+	private final Runnable afterWrite;
 
 	public GitTargetHandle(String id, String versionFolder, Runnable pushClusterLambda) {
+		this(id, versionFolder, pushClusterLambda, () -> {
+		});
+	}
+
+	public GitTargetHandle(String id, String versionFolder, Runnable pushClusterLambda, Runnable afterWrite) {
+		this.afterWrite = afterWrite;
 		this.id = id;
 		this.versionFolder = versionFolder;
 		this.pushClusterLambda = pushClusterLambda;
@@ -63,6 +70,7 @@ public final class GitTargetHandle {
 	 * before they build their response.
 	 */
 	public void pushToCluster() {
+		this.afterWrite.run();
 		if (ClusterUtil.IS_CLUSTER) {
 			User user = ThreadStore.getUser();
 			Thread.startVirtualThread(() -> {

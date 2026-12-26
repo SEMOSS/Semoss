@@ -69,9 +69,9 @@ import prerna.reactor.agent.stream.AgentStreamItems;
 import prerna.reactor.agent.subagent.AgentSubAgentRegistry;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
-import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
+import prerna.util.git.ProjectSpace;
 
 /**
  * High-level entry point for resolving context and executing an agent harness.
@@ -366,7 +366,7 @@ public final class AgentRunner {
 			}
 			// Older configuration reads "project"; bridge an explicit project space.
 			if (target.isProject() && ValueUtils.trimToNull(params.get(PARAM_SPACE)) != null) {
-				params.put(PARAM_PROJECT, target.getProjectId());
+				params.put(PARAM_PROJECT, target.getSpace());
 			}
 
 			// Sandbox paths and mode the caller sent, or null for the default
@@ -970,21 +970,23 @@ public final class AgentRunner {
 		}
 
 		// Any other value is a project id the person must be able to edit
+		ProjectSpace projectSpace = ProjectSpace.parse(space);
 		if (insight == null || insight.getUser() == null
-				|| !SecurityProjectUtils.userCanEditProject(insight.getUser(), space)) {
+				|| !SecurityProjectUtils.userCanEditProject(insight.getUser(), projectSpace.projectId())) {
 			throw new IllegalArgumentException("User does not have permission to edit project '" + space + "'");
 		}
-		// The project loads, and its assets folder is the root
-		IProject project = Utility.getProject(space);
+		// The project loads, and the assets folder of its branch is the root
+		IProject project = Utility.getProject(projectSpace.projectId());
 		if (project == null) {
 			throw new IllegalArgumentException("AgentRunner: project not found for id='" + space + "'");
 		}
-		String rootDirectory = AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId());
-		String gitFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getProjectId(), project.getProjectName());
-		classLogger.info("AgentRunner: project target resolved to project='{}' folder='{}'", project.getProjectId(),
-				rootDirectory);
-		return AgentRunTarget.project(project, rootDirectory, gitFolder);
+		String rootDirectory = projectSpace.branch() == null
+				? AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId())
+				: projectSpace.assetsFolder();
+		String gitFolder = projectSpace.versionFolder();
+		projectSpace.giveToSandbox(insight.getUser());
+		classLogger.info("AgentRunner: project target resolved to project='{}' folder='{}'", space, rootDirectory);
+		return AgentRunTarget.project(space, project, rootDirectory, gitFolder);
 	}
 
 	/**

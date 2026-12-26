@@ -39,18 +39,17 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.collaboration.WorkTwinFiles;
-import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
-import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.git.ProjectSpace;
 
 public class CopyAppAssetReactor extends AbstractReactor {
 
@@ -66,7 +65,8 @@ public class CopyAppAssetReactor extends AbstractReactor {
 		organizeKeys();
 		User user = this.insight.getUser();
 
-		String projectId = this.keyValue.get(this.keysToGet[0]);
+		ProjectSpace space = ProjectSpace.parse(this.keyValue.get(this.keysToGet[0]));
+		String projectId = space.projectId();
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			throw new IllegalArgumentException(
 					"Project " + projectId + " does not exist or user does not have access to edit assets.");
@@ -87,10 +87,8 @@ public class CopyAppAssetReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Must pass both source path and destination path");
 		}
 
-		String versionGitFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
-		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
+		String versionGitFolder = space.versionFolder();
+		String assetFolder = space.assetsFolder();
 
 		boolean override = getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false);
 		// a Digital Twin's files are capped, and a copy is counted whole, whatever it replaces
@@ -115,6 +113,7 @@ public class CopyAppAssetReactor extends AbstractReactor {
 		GitRepoUtils.addSpecificFiles(versionGitFolder, toAdd);
 		// commit it
 		GitRepoUtils.commitAddedFiles(versionGitFolder, comment, author, email);
+		space.commitBack();
 		// handle synchronization to the cloud
 		ClusterUtil.pushProjectFolder(project, assetFolder);
 
