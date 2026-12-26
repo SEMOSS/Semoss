@@ -41,7 +41,7 @@ import prerna.auth.access.UserAccess;
  * What the access check decided about a call to an engine or a project: why it
  * let the call through, with the details behind that, and the app, agent or
  * engine the call counts as made by, which the engine called reads for its
- * usage limits ({@link EngineCallPermission}).
+ * usage limits ({@link RunningEngineCall}).
  *
  * @param reason  why the call went through, or null for a call the check does
  *                not look at, such as a method of {@code Object}

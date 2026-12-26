@@ -73,15 +73,22 @@ public final class AdminOperation {
 	public static boolean isRunning() {
 		return STACK.walk(frames -> {
 			boolean adminClassIsActing = false;
+			// Every class on the call stack is looked at, since a project's class may be
+			// below the admin class as well as above it
 			Iterator<StackWalker.StackFrame> each = frames.iterator();
 			while (each.hasNext()) {
 				Class<?> frameClass = each.next().getDeclaringClass();
+				// This class's own frames, whose name starts with Admin too
 				if (frameClass.getNestHost() == AdminOperation.class) {
 					continue;
 				}
+				// Under a project's custom code there is no admin operation, whatever admin
+				// class is also on the stack
 				if (SandboxedClassLoading.isProjectClass(frameClass)) {
 					return false;
 				}
+				// requiresAdmin answers for the class name: an admin reactor or endpoint, whose
+				// name starts with Admin, or SecurityAdminUtils
 				adminClassIsActing = adminClassIsActing || SemossClassLoader.requiresAdmin(frameClass.getName());
 			}
 			return adminClassIsActing;

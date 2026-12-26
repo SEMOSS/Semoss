@@ -36,10 +36,8 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
-import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.net.URLConnection;
 import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -89,7 +87,7 @@ import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
-import prerna.engine.impl.pipeline.EngineCallPermission;
+import prerna.engine.impl.pipeline.RunningEngineCall;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.masterdatabase.AddToMasterDB;
 import prerna.masterdatabase.DeleteFromMasterDB;
@@ -390,6 +388,11 @@ public final class InternalUtility {
 	/**
 	 * Whether this is the catalog instance registered on this server for the given
 	 * project id.
+	 *
+	 * @param projectId the project, or null
+	 * @param project   the project object to compare, or null
+	 * @return true when it is the same object as the one registered for the id;
+	 *         false when either is null
 	 */
 	public static boolean isLoadedProject(String projectId, IProject project) {
 		return projectId != null && project != null && DIHelper.getInstance().getProjectProperty(projectId) == project;
@@ -444,6 +447,14 @@ public final class InternalUtility {
 		deleteLocalFile(smss, projectId);
 	}
 
+	/**
+	 * Whether an id is one of the ids in a list kept as text, which is how DIHelper
+	 * keeps the ids of the engines and projects cataloged on this server.
+	 *
+	 * @param ids the ids, separated by semicolons, or null or empty for none
+	 * @param id  the id to look for
+	 * @return true when one of the ids is exactly this one
+	 */
 	private static boolean isListed(String ids, String id) {
 		if (ids == null || ids.isEmpty()) {
 			return false;
@@ -459,6 +470,10 @@ public final class InternalUtility {
 	/**
 	 * Closes an engine or project this server loaded, before it is removed from the
 	 * server. A close that fails is logged, and the removal goes on.
+	 *
+	 * @param loaded    the loaded engine or project, or null when this server did
+	 *                  not load it, which does nothing
+	 * @param catalogId its id, named in the log
 	 */
 	private static void closeBeforeRemoving(IEngine loaded, String catalogId) {
 		if (loaded == null) {
@@ -475,6 +490,11 @@ public final class InternalUtility {
 	/**
 	 * Deletes a file or folder an engine or project keeps on this server. One that
 	 * cannot be deleted is logged.
+	 *
+	 * @param file      the file or folder; null or one that does not exist does
+	 *                  nothing
+	 * @param catalogId the id of the engine or project it belongs to, named in the
+	 *                  log
 	 */
 	private static void deleteLocalFile(File file, String catalogId) {
 		if (file == null || !file.exists()) {
@@ -564,10 +584,13 @@ public final class InternalUtility {
 	/**
 	 * Loads an engine from its smss and opens it, and registers it with DIHelper,
 	 * the local master database and the security database
-	 * 
-	 * @param smssFilePath
-	 * @param smssProp
-	 * @return
+	 *
+	 * @param smssFilePath the path of the engine's smss file, or null to open the
+	 *                     engine from the properties alone
+	 * @param smssProp     the contents of the smss file; the spaces around its
+	 *                     values are removed
+	 * @return the engine, or the one already loaded for the id; null when it is a
+	 *         system engine or fails to load, which is logged
 	 */
 	static IEngine loadEngine(String smssFilePath, Properties smssProp) {
 		String engineId = smssProp.getProperty(Constants.ENGINE);
@@ -620,7 +643,7 @@ public final class InternalUtility {
 					SmssUtilities.getUniqueName(engineName, engineId), hasAssetsFolder);
 
 			IEngine.CATALOG_TYPE catalogType = engine.getCatalogType();
-			try (EngineCallPermission.Opening opening = EngineCallPermission.opening(engineId,
+			try (RunningEngineCall.Opening opening = RunningEngineCall.opening(engineId,
 					catalogType == null ? null : catalogType.name())) {
 				if (smssFilePath == null) {
 					engine.open(smssProp);
@@ -866,10 +889,13 @@ public final class InternalUtility {
 	 * Returns a loaded engine, or pulls it from cloud storage when needed and loads
 	 * it from its smss. This is the engine itself, before {@link Utility} wraps it
 	 * in its proxy, so only the {@link Utility} engine getters call it.
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 *
+	 * @param engineId     the engine
+	 * @param pullIfNeeded whether to pull the engine from cloud storage before
+	 *                     loading it, which only happens on a cluster
+	 * @return the engine, or null when there is no smss for it or it fails to load;
+	 *         in a process outside the main server, a wrapper that sends its calls
+	 *         over the socket when the engine's details cannot be read
 	 */
 	static IEngine baseGetEngine(String engineId, boolean pullIfNeeded) {
 		IEngine engine = null;
@@ -1116,6 +1142,10 @@ public final class InternalUtility {
 	/**
 	 * Whether a properties file line is the line for a key: it starts with the key
 	 * and a tab or space.
+	 *
+	 * @param line the line
+	 * @param key  the key, compared as written
+	 * @return whether the line is the key's
 	 */
 	private static boolean lineStartsWithKey(String line, String key) {
 		return line.startsWith(key + "\t") || line.startsWith(key + " ");
@@ -1124,6 +1154,8 @@ public final class InternalUtility {
 	/**
 	 * Reads every line of a properties file, in the default charset.
 	 *
+	 * @param file the properties file
+	 * @return its lines in order, without their line endings
 	 * @throws IOException when the file cannot be read
 	 */
 	private static List<String> readPropertiesFileLines(File file) throws IOException {
@@ -1148,6 +1180,8 @@ public final class InternalUtility {
 	 * file as it was. The file keeps its POSIX permissions, and a symbolic link to
 	 * it stays a link.
 	 *
+	 * @param file  the properties file, which must exist
+	 * @param lines the lines to write, without their line endings
 	 * @throws IOException when the temporary file cannot be written or moved
 	 */
 	private static void replacePropertiesFileLines(File file, List<String> lines) throws IOException {
@@ -1285,10 +1319,12 @@ public final class InternalUtility {
 	 * Registers an engine in DIHelper from its smss (its smss path, type and id),
 	 * syncs a database engine's metadata to the local master database, and adds the
 	 * engine to the security database.
-	 * 
-	 * @param smssFilePath
-	 * @param smssProp
-	 * @param engineId
+	 *
+	 * @param smssFilePath the path of the engine's smss file
+	 * @param smssProp     the contents of the smss file, whose engine class gives
+	 *                     the type; when the class cannot be created, only the smss
+	 *                     path is registered
+	 * @param engineId     the engine
 	 */
 	public static void catalogEngineByType(String smssFilePath, Properties smssProp, String engineId) {
 		String engines = DIHelper.getInstance().getEngineProperty(Constants.ENGINES) + "";
@@ -1494,17 +1530,6 @@ public final class InternalUtility {
 				// engine owlFileName
 				FileUtils.writeStringToFile(owlFile, owl);
 				prop.replace(Constants.OWL, owlFile.getAbsolutePath());
-
-				// give the properties back
-				// write the properties file as well
-				// File propFile = new File(engineDir.getAbsolutePath() + File.separator +
-				// engineId + ".smss");
-				// write the propfile also into it
-				// prop.put("PROP_FILE_LOCATION", propFile.getAbsolutePath());
-				// FileWriter fw = new FileWriter(propFile);
-				// prop.list(new PrintWriter(fw));
-				// fw.flush();
-				// fw.close();
 			}
 		} catch (Exception ex) {
 			classLogger.error("Failed to read engine metadata from SMSS file: {}", ex.getMessage(), ex);
@@ -1592,6 +1617,19 @@ public final class InternalUtility {
 		return status;
 	}
 
+	/**
+	 * Compiles Java files into {@code outputFolder}. What the compiler reports is
+	 * written to {@code compileerror.out} in that folder, which replaces the file of
+	 * the compile before.
+	 *
+	 * @param files        the Java files to compile
+	 * @param outputFolder the folder the classes and {@code compileerror.out} go into
+	 * @param classpath    the classpath to compile against, with or without double
+	 *                     quotes around it; entries that do not exist are left out
+	 * @return 0 when the compile worked, or -1 when it did not
+	 * @throws IOException when the output folder or {@code compileerror.out} cannot
+	 *                     be created or written
+	 */
 	private static int compileJava(List<File> files, String outputFolder, String classpath) throws IOException {
 		Files.createDirectories(Paths.get(Utility.normalizePath(outputFolder)));
 
@@ -1634,6 +1672,23 @@ public final class InternalUtility {
 		}
 	}
 
+	/**
+	 * Runs the compiler and writes what it reports, followed by the project
+	 * sandbox's notices ({@link #logSandboxNotices}) when the compile worked. The
+	 * file manager and the output are closed at the end.
+	 *
+	 * @param os               where the report is written, as UTF-8
+	 * @param compiler         the compiler
+	 * @param fileManager      finds the classes to compile against
+	 * @param diagnostics      collects the errors and warnings of the compile
+	 * @param options          the compiler options
+	 * @param compilationUnits the source files, as the compiler takes them
+	 * @param classesFolder    the folder the classes are compiled into
+	 * @param sources          the same source files, to name in the notices
+	 * @return 0 when the compile worked, or -1 when it did not
+	 * @throws IOException when the file manager cannot be closed or the compiled
+	 *                     classes cannot be read
+	 */
 	private static int compileJava(OutputStream os, JavaCompiler compiler, StandardJavaFileManager fileManager,
 			DiagnosticCollector<JavaFileObject> diagnostics, List<String> options,
 			Iterable<? extends JavaFileObject> compilationUnits, Path classesFolder, List<File> sources)
@@ -1654,6 +1709,15 @@ public final class InternalUtility {
 		}
 	}
 
+	/**
+	 * Whether a file is in a hidden folder, which is one whose name starts with a
+	 * dot. The folders from the file up to the given folder are checked, with the
+	 * given folder itself.
+	 *
+	 * @param file   the file
+	 * @param folder the folder to stop at
+	 * @return whether any of them is hidden
+	 */
 	private static boolean fileInRelativeHiddenDirectory(Path file, Path folder) {
 		do {
 			file = file.getParent();
@@ -1673,10 +1737,23 @@ public final class InternalUtility {
 		return false;
 	}
 
+	/**
+	 * Whether a file is Java source, by its {@code java} extension.
+	 *
+	 * @param path the file
+	 * @return whether its extension is {@code java}
+	 */
 	private static boolean isJavaFile(Path path) {
 		return FilenameUtils.getExtension(path.toString()).equals("java");
 	}
 
+	/**
+	 * Writes each error and warning of a compile on its own line, with its kind,
+	 * source file, line number and message.
+	 *
+	 * @param diagnostics what the compiler reported
+	 * @param pw          the compile output
+	 */
 	private static void logDiagnostics(List<Diagnostic<? extends JavaFileObject>> diagnostics, PrintWriter pw) {
 		for (Diagnostic<? extends JavaFileObject> x : diagnostics) {
 			if (x.getSource() != null) {
@@ -1742,32 +1819,6 @@ public final class InternalUtility {
 			}
 		}
 		return null;
-	}
-
-	/**
-	 * Downloads the text at a URL into a file, line by line.
-	 * 
-	 * @param urlString
-	 * @param filePath
-	 */
-	public static void copyURLtoFile(String urlString, String filePath) {
-		try (PrintWriter out = new PrintWriter(filePath)) {
-			URL url = new URL(urlString);
-			URLConnection conn = url.openConnection();
-			BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-			String inputLine;
-
-			// write file
-			while ((inputLine = in.readLine()) != null) {
-				out.write(inputLine + System.getProperty("line.separator"));
-			}
-			out.close();
-			in.close();
-		} catch (MalformedURLException mue) {
-			classLogger.error("Failed to copy URL content to file: {}", mue.getMessage(), mue);
-		} catch (IOException ioe) {
-			classLogger.error("Failed to copy URL content to file: {}", ioe.getMessage(), ioe);
-		}
 	}
 
 	/**

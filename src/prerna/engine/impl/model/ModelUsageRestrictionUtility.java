@@ -40,7 +40,7 @@ import prerna.engine.impl.model.responses.AbstractModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageGuard;
 import prerna.engine.impl.model.usage.ModelUsageReport;
 import prerna.engine.impl.model.usage.ModelUsageRequest;
-import prerna.engine.impl.model.usage.ModelUsageTicket;
+import prerna.engine.impl.model.usage.AdmittedModelCall;
 import prerna.util.ValueUtils;
 
 /**
@@ -50,14 +50,14 @@ import prerna.util.ValueUtils;
  *
  * <ol>
  * <li>{@link #admit}: refuses the call or reserves for it, and returns its
- * ticket.</li>
- * <li>{@link #withUsageCeiling}: adds the ticket's usage left to the call's
+ * {@link AdmittedModelCall}.</li>
+ * <li>{@link #withUsageCeiling}: adds the usage the call has left to the call's
  * parameters as {@code usage_ceiling}, for an engine whose Python client fits
  * the call in it; a router model passes its own on, and the lesser of the two
  * is sent.</li>
  * <li>{@link #bill} or {@link #billEmbeddings} when the call ends, or
- * {@code ticket.release()} when it fails, then the call's usage goes on the
- * response.</li>
+ * {@code admittedCall.release()} when it fails, then the call's usage goes on
+ * the response.</li>
  * </ol>
  */
 public final class ModelUsageRestrictionUtility {
@@ -79,14 +79,14 @@ public final class ModelUsageRestrictionUtility {
 	 * @param user    the person calling, or null for a call SEMOSS makes itself
 	 * @param engine  the model
 	 * @param request what the call asks for
-	 * @return the call's ticket
+	 * @return the admitted call
 	 * @throws prerna.engine.impl.model.usage.ModelUsageLimitException when a limit
 	 *                                                                 refuses the
 	 *                                                                 call
 	 */
-	public static ModelUsageTicket admit(User user, IModelEngine engine, ModelUsageRequest request) {
-		ModelUsageTicket ticket = ModelUsageGuard.admit(user, engine, request);
-		return ticket == null ? ModelUsageTicket.none() : ticket;
+	public static AdmittedModelCall admit(User user, IModelEngine engine, ModelUsageRequest request) {
+		AdmittedModelCall admittedCall = ModelUsageGuard.admit(user, engine, request);
+		return admittedCall == null ? AdmittedModelCall.none() : admittedCall;
 	}
 
 	/**
@@ -98,23 +98,23 @@ public final class ModelUsageRestrictionUtility {
 	 * @return the ceiling passed on, or null
 	 */
 	public static Object takeUsageCeiling(Map<String, Object> parameters) {
-		return parameters == null ? null : parameters.remove(ModelUsageTicket.USAGE_CEILING);
+		return parameters == null ? null : parameters.remove(AdmittedModelCall.USAGE_CEILING);
 	}
 
 	/**
 	 * Adds the call's ceiling to its parameters as {@code usage_ceiling}, for an
 	 * engine whose Python client fits the call's output in it.
 	 *
-	 * @param parameters the call's parameters, or null
-	 * @param ticket     the call's ticket
-	 * @param passedOn   a ceiling a router model passed on, or null
+	 * @param parameters   the call's parameters, or null
+	 * @param admittedCall the admitted call
+	 * @param passedOn     a ceiling a router model passed on, or null
 	 * @return a copy of the parameters with {@code usage_ceiling}, the lesser of
-	 *         the ticket's and the one passed on; the parameters themselves when
-	 *         there is no ceiling
+	 *         the admitted call's and the one passed on; the parameters themselves
+	 *         when there is no ceiling
 	 */
-	public static Map<String, Object> withUsageCeiling(Map<String, Object> parameters, ModelUsageTicket ticket,
+	public static Map<String, Object> withUsageCeiling(Map<String, Object> parameters, AdmittedModelCall admittedCall,
 			Object passedOn) {
-		Map<String, Object> ceiling = mergeCeilings(ticket == null ? null : ticket.pythonCeiling(),
+		Map<String, Object> ceiling = mergeCeilings(admittedCall == null ? null : admittedCall.pythonCeiling(),
 				ceilingMap(passedOn));
 		if (ceiling == null) {
 			return parameters;
@@ -122,7 +122,7 @@ public final class ModelUsageRestrictionUtility {
 		// a copy, so the ceiling of one call never stays on parameters a caller
 		// reuses
 		Map<String, Object> withCeiling = parameters == null ? new HashMap<>() : new HashMap<>(parameters);
-		withCeiling.put(ModelUsageTicket.USAGE_CEILING, ceiling);
+		withCeiling.put(AdmittedModelCall.USAGE_CEILING, ceiling);
 		return withCeiling;
 	}
 
@@ -162,6 +162,7 @@ public final class ModelUsageRestrictionUtility {
 	/**
 	 * Reads the {@code usage_ceiling} a router model passed on into a map.
 	 *
+	 * @param ceiling the {@code usage_ceiling} argument, or null
 	 * @return the ceiling passed on, as a map, whether it came as a map or as JSON
 	 *         text; null when there is none or it cannot be read
 	 */
@@ -180,6 +181,13 @@ public final class ModelUsageRestrictionUtility {
 		return null;
 	}
 
+	/**
+	 * Picks the lesser of two amounts left. One that is missing does not count.
+	 *
+	 * @param a an amount, or null
+	 * @param b another amount, or null
+	 * @return the lesser one as a whole number, or null when both are missing
+	 */
 	private static Object lesser(Object a, Object b) {
 		if (!(a instanceof Number)) {
 			return b instanceof Number ? ((Number) b).longValue() : null;
@@ -190,6 +198,14 @@ public final class ModelUsageRestrictionUtility {
 		return Math.min(((Number) a).longValue(), ((Number) b).longValue());
 	}
 
+	/**
+	 * Picks the greater of two values the output or the margin must keep to. One
+	 * that is missing does not count.
+	 *
+	 * @param a a value, or null
+	 * @param b another value, or null
+	 * @return the greater one, or null when both are missing
+	 */
 	private static Object greater(Object a, Object b) {
 		if (!(a instanceof Number)) {
 			return b;
@@ -204,20 +220,20 @@ public final class ModelUsageRestrictionUtility {
 	 * Bills a call that ended and puts its {@code usageRestriction} and
 	 * {@code usageLimits} on the response.
 	 *
-	 * @param ticket     the call's ticket, or null
-	 * @param response   the model's response, or null when it reported nothing
-	 * @param inputTime  when the call started
-	 * @param outputTime when it ended
+	 * @param admittedCall the admitted call, or null
+	 * @param response     the model's response, or null when it reported nothing
+	 * @param inputTime    when the call started
+	 * @param outputTime   when it ended
 	 * @return the call's cost in millionths of a dollar, or null when the model has
 	 *         no known prices
 	 */
-	public static Long bill(ModelUsageTicket ticket, AbstractModelEngineResponse<?> response, ZonedDateTime inputTime,
-			ZonedDateTime outputTime) {
-		if (ticket == null) {
+	public static Long bill(AdmittedModelCall admittedCall, AbstractModelEngineResponse<?> response,
+			ZonedDateTime inputTime, ZonedDateTime outputTime) {
+		if (admittedCall == null) {
 			return null;
 		}
-		Long cost = ticket.bill(ModelUsageReport.of(response, inputTime, outputTime));
-		attach(ticket, response);
+		Long cost = admittedCall.bill(ModelUsageReport.of(response, inputTime, outputTime));
+		attach(admittedCall, response);
 		return cost;
 	}
 
@@ -225,39 +241,39 @@ public final class ModelUsageRestrictionUtility {
 	 * Bills an embeddings call that ended, priced per input token, and puts its
 	 * usage on the response.
 	 *
-	 * @param ticket     the call's ticket, or null
-	 * @param response   the model's response
-	 * @param inputTime  when the call started
-	 * @param outputTime when it ended
+	 * @param admittedCall the admitted call, or null
+	 * @param response     the model's response
+	 * @param inputTime    when the call started
+	 * @param outputTime   when it ended
 	 * @return the call's cost in millionths of a dollar, or null when the model has
 	 *         no known prices
 	 */
-	public static Long billEmbeddings(ModelUsageTicket ticket, AbstractModelEngineResponse<?> response,
+	public static Long billEmbeddings(AdmittedModelCall admittedCall, AbstractModelEngineResponse<?> response,
 			ZonedDateTime inputTime, ZonedDateTime outputTime) {
-		if (ticket == null) {
+		if (admittedCall == null) {
 			return null;
 		}
-		Long cost = ticket.bill(ModelUsageReport.of(response, inputTime, outputTime).asEmbeddings());
-		attach(ticket, response);
+		Long cost = admittedCall.bill(ModelUsageReport.of(response, inputTime, outputTime).asEmbeddings());
+		attach(admittedCall, response);
 		return cost;
 	}
 
 	/**
 	 * Puts a billed call's {@code usageRestriction} and {@code usageLimits} on its
-	 * response, when the ticket has them.
+	 * response, when the admitted call has them.
 	 *
-	 * @param ticket   a billed ticket
-	 * @param response the response to put its usage on, or null
+	 * @param admittedCall an admitted call that has been billed
+	 * @param response     the response to put its usage on, or null
 	 */
-	public static void attach(ModelUsageTicket ticket, AbstractModelEngineResponse<?> response) {
-		if (ticket == null || response == null) {
+	public static void attach(AdmittedModelCall admittedCall, AbstractModelEngineResponse<?> response) {
+		if (admittedCall == null || response == null) {
 			return;
 		}
-		Map<String, Object> restriction = ticket.responseUsageRestriction();
+		Map<String, Object> restriction = admittedCall.responseUsageRestriction();
 		if (restriction != null) {
 			response.setUsageRestriction(restriction);
 		}
-		Map<String, Object> limits = ticket.responseUsageLimits(response.isUsageCapped());
+		Map<String, Object> limits = admittedCall.responseUsageLimits(response.isUsageCapped());
 		if (limits != null) {
 			response.setUsageLimits(limits);
 		}

@@ -104,14 +104,14 @@ public class RedisModelUsageCounterStore implements IModelUsageCounterStore {
 			""";
 
 	/**
-	 * Reserves on every counter or on none. The first pass checks each hold: what
+	 * Reserves on every counter or on none. The first pass checks each amount: what
 	 * is used and reserved, plus the carried share of a sliding window's previous
 	 * bucket, plus the amount, must stay within the limit, and a limit of -1 is a
-	 * counter the call is only billed on. Only when every hold fits does the second
-	 * pass add the amounts to the {@code r<expiry minute>} field and keep the key
-	 * for at least as long. ARGV is the current minute, the expiry minute, then
-	 * amount, limit, carried and expire-at seconds for each key. Returns 1 when
-	 * reserved and 0 when a hold does not fit.
+	 * counter the call is only billed on. Only when every amount fits does the
+	 * second pass add the amounts to the {@code r<expiry minute>} field and keep
+	 * the key for at least as long. ARGV is the current minute, the expiry minute,
+	 * then amount, limit, carried and expire-at seconds for each key. Returns 1
+	 * when reserved and 0 when an amount does not fit.
 	 */
 	private static final String RESERVE_SCRIPT = """
 			local now = tonumber(ARGV[1])
@@ -215,6 +215,10 @@ public class RedisModelUsageCounterStore implements IModelUsageCounterStore {
 	private final Supplier<UnifiedJedis> client;
 	private final Clock clock;
 
+	/**
+	 * Makes a store that keeps its counters in the shared Redis SEMOSS is
+	 * configured with, by the system clock.
+	 */
 	public RedisModelUsageCounterStore() {
 		this(RedisConnectionFactory::getClient, Clock.systemUTC());
 	}
@@ -254,29 +258,33 @@ public class RedisModelUsageCounterStore implements IModelUsageCounterStore {
 	}
 
 	@Override
-	public ModelUsageReservation reserve(List<ModelUsageHold> holds, Duration expiry) {
+	public ModelUsageReservation reserve(List<ModelUsageAmountToReserve> amountsToReserve, Duration expiry) {
 		long nowMinute = nowMinute();
 		long expiryMinute = LocalModelUsageCounterStore.expiryMinute(nowMinute, expiry);
+		// The script checks every amount and reserves them in one step on Redis, so two
+		// servers cannot both take what is left. It is sent the two minutes, then four
+		// values for each counter
 		List<String> keys = new ArrayList<>();
 		List<String> args = new ArrayList<>();
 		args.add(String.valueOf(nowMinute));
 		args.add(String.valueOf(expiryMinute));
 		Map<String, Long> amounts = new LinkedHashMap<>();
-		for (ModelUsageHold hold : holds) {
-			keys.add(KEY_PREFIX + hold.key());
-			args.add(String.valueOf(Math.max(0, hold.amount())));
+		for (ModelUsageAmountToReserve amountToReserve : amountsToReserve) {
+			keys.add(KEY_PREFIX + amountToReserve.key());
+			args.add(String.valueOf(Math.max(0, amountToReserve.amount())));
 			// -1 tells the script the counter is only billed on, with no limit to check
-			args.add(String.valueOf(hold.limit() == null ? -1 : hold.limit()));
-			args.add(String.valueOf(Math.max(0, hold.carried())));
-			args.add(String.valueOf(expireAtSeconds(hold.expiresAtMillis(), expiryMinute)));
-			if (hold.amount() > 0) {
-				amounts.merge(hold.key(), hold.amount(), Long::sum);
+			args.add(String.valueOf(amountToReserve.limit() == null ? -1 : amountToReserve.limit()));
+			args.add(String.valueOf(Math.max(0, amountToReserve.carried())));
+			args.add(String.valueOf(expireAtSeconds(amountToReserve.expiresAtMillis(), expiryMinute)));
+			if (amountToReserve.amount() > 0) {
+				amounts.merge(amountToReserve.key(), amountToReserve.amount(), Long::sum);
 			}
 		}
 		if (keys.isEmpty()) {
 			return new ModelUsageReservation(expiryMinute, amounts);
 		}
 		Object result = eval(RESERVE_SCRIPT, keys, args);
+		// Anything but 1 means an amount did not fit, and nothing was reserved
 		if (!(result instanceof Number) || ((Number) result).longValue() != 1) {
 			return null;
 		}
@@ -298,6 +306,8 @@ public class RedisModelUsageCounterStore implements IModelUsageCounterStore {
 			keys.add(KEY_PREFIX + entry.getKey());
 			args.add(String.valueOf(-entry.getValue()));
 		}
+		// After the counters given back, the counters
+		// charged, each with its amount and when it expires
 		if (charges != null) {
 			for (ModelUsageCharge charge : charges) {
 				if (charge.amount() <= 0) {
@@ -331,29 +341,53 @@ public class RedisModelUsageCounterStore implements IModelUsageCounterStore {
 	 * Runs a script. Any failure, such as Redis being down, becomes a
 	 * {@link ModelUsageStoreException}, on which the guard refuses the calls a rule
 	 * applies to as unavailable and lets the others run uncounted.
+	 *
+	 * @param script the Lua script
+	 * @param keys   the counters it works on
+	 * @param args   its other values
+	 * @return what the script returned
+	 * @throws ModelUsageStoreException when the script cannot be run
 	 */
 	private Object eval(String script, List<String> keys, List<String> args) {
 		try {
 			return client.get().eval(script, keys, args);
 		} catch (RuntimeException e) {
-			classLogger.warn("Model usage counters in Redis cannot be reached: " + e.getMessage());
+			classLogger.warn("Model usage counters in Redis cannot be reached: {}", e.getMessage());
 			throw new ModelUsageStoreException("Model usage counters in Redis cannot be reached", e);
 		}
 	}
 
+	/**
+	 * The current minute by the store's clock, by which reservations expire.
+	 *
+	 * @return the epoch minute
+	 */
 	private long nowMinute() {
 		return Math.floorDiv(clock.millis(), ModelUsageWindows.MINUTE_MILLIS);
 	}
 
 	/**
-	 * A counter that holds a reservation lives at least until the reservation
-	 * expires.
+	 * Works out when Redis drops a counter. One that holds a reservation lives at
+	 * least until the reservation expires.
+	 *
+	 * @param counterExpiresAtMillis when the counter itself expires, in epoch
+	 *                               milliseconds
+	 * @param expiryMinute           the epoch minute the reservation expires in
+	 * @return the later of the two, in epoch seconds
 	 */
 	private static long expireAtSeconds(long counterExpiresAtMillis, long expiryMinute) {
 		long reservationEndsMillis = (expiryMinute + 1) * ModelUsageWindows.MINUTE_MILLIS;
 		return Math.floorDiv(Math.max(counterExpiresAtMillis, reservationEndsMillis), 1000L);
 	}
 
+	/**
+	 * Reads a number from what a script returned, which can come as a number, text
+	 * or bytes.
+	 *
+	 * @param values what the script returned
+	 * @param index  the number's position
+	 * @return the number, or 0 when it is missing or not a number
+	 */
 	private static long longAt(List<?> values, int index) {
 		if (index >= values.size()) {
 			return 0;

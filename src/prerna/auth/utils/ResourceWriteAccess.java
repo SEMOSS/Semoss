@@ -263,7 +263,7 @@ final class ResourceWriteAccess {
 		}
 		// An admin passes only inside an admin operation; anywhere else they need
 		// the level like any other user
-		return SecurityEngineAccessUtils.isAdmin(user) && AdminOperation.isRunning();
+		return SecurityCachedAccessUtils.isAdmin(user) && AdminOperation.isRunning();
 	}
 
 	private static boolean holds(User user, PermissionTargetResource target, AccessPermissionEnum level) {

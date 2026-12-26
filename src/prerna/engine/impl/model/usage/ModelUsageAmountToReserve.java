@@ -28,7 +28,9 @@
 package prerna.engine.impl.model.usage;
 
 /**
- * One counter's part of a reservation.
+ * What a call asks to reserve on one counter, and the limit the counter must
+ * stay within. A store reserves all of a call's amounts or none, and answers
+ * with the call's {@link ModelUsageReservation}.
  *
  * @param key             the counter
  * @param amount          what to reserve on it
@@ -38,7 +40,7 @@ package prerna.engine.impl.model.usage;
  *                        of a sliding window's previous bucket
  * @param expiresAtMillis when the counter can be dropped, in epoch milliseconds
  */
-public record ModelUsageHold(String key, long amount, Long limit, long carried, long expiresAtMillis) {
+public record ModelUsageAmountToReserve(String key, long amount, Long limit, long carried, long expiresAtMillis) {
 
 	/**
 	 * The check {@link LocalModelUsageCounterStore} makes; the reserve script of

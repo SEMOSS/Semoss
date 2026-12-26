@@ -82,8 +82,8 @@ class AgentUseAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		UnitTestSecurityAuthUtils.createProjectOfType(MIDDLE_AGENT, "middle agent", "WORKSPACE", builder);
 		UnitTestSecurityAuthUtils.createProjectOfType(SUB_AGENT, "sub agent", "WORKSPACE", builder);
 		UnitTestSecurityAuthUtils.createProject(APP_ID, "an app", person);
-		SecurityProjectUtils.setProjectGranteePermission(builder, TOP_AGENT, APP, MIDDLE_AGENT, "READ_ONLY", null);
-		SecurityProjectUtils.setProjectGranteePermission(builder, MIDDLE_AGENT, APP, SUB_AGENT, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(builder, TOP_AGENT, APP, MIDDLE_AGENT, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(builder, MIDDLE_AGENT, APP, SUB_AGENT, "READ_ONLY", null);
 	}
 
 	@AfterEach

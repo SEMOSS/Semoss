@@ -60,7 +60,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
+import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
 public class RatioReactor extends AbstractFrameReactor {
@@ -128,12 +128,10 @@ public class RatioReactor extends AbstractFrameReactor {
 		}
 		Map<String, Double> weights = getWeights();
 
-		// set up csv path
-		String insightCacheDir = Utility.getDIHelperProperty(Constants.INSIGHT_CACHE_DIR);
+		// the scores go through a csv file in the insight folder
 		final String LINE_SEPARATOR = "\n";
-		String csvCache = Utility.getDIHelperProperty(Constants.CSV_INSIGHT_CACHE_FOLDER);
-		String path = Utility.normalizePath(insightCacheDir) + DIR_SEPARATOR + Utility.normalizePath(csvCache)
-				+ DIR_SEPARATOR + Utility.getRandomString(10) + ".csv";
+		String path = Utility.normalizePath(this.insight.getInsightFolder()) + DIR_SEPARATOR
+				+ Utility.getRandomString(10) + ".csv";
 		StringBuilder sb = new StringBuilder();
 		// write headers to csv file
 		try (FileWriter writer = new FileWriter(path); BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
@@ -295,7 +293,7 @@ public class RatioReactor extends AbstractFrameReactor {
 				Configurator.setLevel(logger.getName(), Level.INFO);
 			}
 		} catch (IOException ex) {
-			throw new IllegalArgumentException("Unable to write to file", ex);
+			throw new IllegalArgumentException("Unable to write the ratio scores to a file", ex);
 		}
 
 		// add data to R frame
@@ -315,7 +313,12 @@ public class RatioReactor extends AbstractFrameReactor {
 		csvQS.setColumnTypes(csvHeaders);
 		csvQS.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.CSV_FILE);
 		RImporter importer = new RImporter(newFrame, csvQS);
-		importer.insertData();
+		try {
+			importer.insertData();
+		} finally {
+			// the frame holds the scores, so the csv file is no longer needed
+			FileSystemUtil.deleteFileIfExists(path);
+		}
 
 		this.insight.setCurrentFrame(newFrame);
 		return new NounMetadata(newFrame, PixelDataType.FRAME, PixelOperationType.FRAME_DATA_CHANGE);
@@ -430,9 +433,7 @@ public class RatioReactor extends AbstractFrameReactor {
 			List<String> attributes = new Vector<>();
 			for (int i = 0; i < columnGrs.size(); i++) {
 				String attribute = columnGrs.get(i).toString();
-				// if(!attribute.equals(instanceColumn)) {
 				attributes.add(attribute);
-				// }
 			}
 			return attributes;
 		}
@@ -448,7 +449,8 @@ public class RatioReactor extends AbstractFrameReactor {
 		HashMap<String, Double> weightMap = null;
 		if (columnGrs != null && !columnGrs.isEmpty()) {
 			for (int i = 0; i < columnGrs.size(); i++) {
-				classLogger.info(columnGrs.get(i));
+				classLogger.info("Weight passed to the ratio: {}",
+						Utility.cleanLogString(String.valueOf(columnGrs.get(i))));
 			}
 		}
 		// calculate weights

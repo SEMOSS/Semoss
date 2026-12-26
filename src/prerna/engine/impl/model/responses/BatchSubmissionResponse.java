@@ -30,17 +30,27 @@ package prerna.engine.impl.model.responses;
 import java.util.HashMap;
 import java.util.Map;
 
+import prerna.engine.impl.model.batch.ModelBatchManager.BatchUsage;
+
 /**
- * Result of submitting a batch to a provider. Holds the SEMOSS-normalized fields
- * plus the raw provider object (used by the compatible REST endpoints to echo the
- * provider wire shape back to the SDK client).
+ * Result of submitting a batch to a provider. Holds the SEMOSS-normalized
+ * fields plus the raw provider object (used by the compatible REST endpoints to
+ * echo the provider wire shape back to the SDK client).
  */
 public class BatchSubmissionResponse {
+
+	/**
+	 * The status of a response that holds only the batch's input, for the caller to
+	 * upload before it has the job created
+	 */
+	private static final String INPUT_BUILT_STATUS = "BUILT";
 
 	private String providerBatchId;
 	private String status;
 	private Integer requestCount;
 	private Map<String, Object> raw;
+	/** What the batch holds under usage limits while only its input is built */
+	private transient BatchUsage heldUsage;
 
 	public String getProviderBatchId() {
 		return providerBatchId;
@@ -57,6 +67,39 @@ public class BatchSubmissionResponse {
 
 	public String getStatus() {
 		return status;
+	}
+
+	/**
+	 * Whether the client only built the batch's input, so there is no batch at the
+	 * provider yet, as with a model on Vertex.
+	 *
+	 * @return whether the batch still has to be created from its input
+	 */
+	public boolean isInputOnly() {
+		return providerBatchId == null && INPUT_BUILT_STATUS.equals(status);
+	}
+
+	/**
+	 * The usage reserved for the batch when only its input was built. The caller
+	 * that creates the batch from this input passes it to
+	 * {@link prerna.engine.impl.model.batch.ModelBatchManager#holdBatchUsage} with
+	 * the batch's id, or releases it when no batch is created. Otherwise it stays
+	 * reserved until it expires. It is not part of {@link #toMap()}.
+	 *
+	 * @return the batch's usage, or null unless the response is
+	 *         {@link #isInputOnly() only the input}
+	 */
+	public BatchUsage getHeldUsage() {
+		return heldUsage;
+	}
+
+	/**
+	 * Sets what the batch holds under usage limits while only its input is built.
+	 *
+	 * @param heldUsage the batch's usage
+	 */
+	public void setHeldUsage(BatchUsage heldUsage) {
+		this.heldUsage = heldUsage;
 	}
 
 	public Integer getRequestCount() {

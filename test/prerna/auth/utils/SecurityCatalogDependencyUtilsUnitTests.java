@@ -410,14 +410,14 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 	@Test
 	void aDelegatedPermissionIsNoneWhenATypeIsNotACatalogType() {
-		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("skill1", "RETIRED", "database1", "DATABASE",
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermissionForLink("skill1", "RETIRED", "database1",
+				"DATABASE", CatalogDependencyRole.MANUAL));
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermissionForLink("skill1", "SKILL", "database1",
+				"RETIRED", CatalogDependencyRole.MANUAL));
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermissionForLink("skill1", null, "database1", null,
 				CatalogDependencyRole.MANUAL));
-		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("skill1", "SKILL", "database1", "RETIRED",
-				CatalogDependencyRole.MANUAL));
-		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("skill1", null, "database1", null,
-				CatalogDependencyRole.MANUAL));
-		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermissionHolder("function1", "FUNCTION", "database1",
-				"RETIRED", CatalogDependencyRole.MANUAL, "skill1"));
+		assertNull(SecurityCatalogDependencyUtils.getGranteeForLink("function1", "FUNCTION", "database1", "RETIRED",
+				CatalogDependencyRole.MANUAL, "skill1"));
 	}
 
 	@Test
@@ -745,7 +745,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		try (MockedStatic<ModelUsageCost> prices = Mockito.mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineGranteePermission(owner, appId, "PROJECT", engineId, "READ_ONLY", null);
+			SecurityEngineUtils.setEngineDelegatedPermission(owner, appId, "PROJECT", engineId, "READ_ONLY", null);
 		}
 	}
 
