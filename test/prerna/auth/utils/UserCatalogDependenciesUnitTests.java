@@ -92,7 +92,7 @@ public class UserCatalogDependenciesUnitTests extends AbstractSecurityUtilsUnitT
 		uses(AGENT, AGENT_TYPE, VECTOR, VECTOR_TYPE, CatalogDependencyRole.KNOWLEDGE, null);
 		uses(VECTOR, VECTOR_TYPE, MODEL, MODEL_TYPE, CatalogDependencyRole.EMBEDDER, "Embeds");
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, AGENT, MEMBER_ID, READ_ONLY);
-		SecurityModelUsageLimitUtils.markChanged();
+		AccessChangeVersion.markChanged();
 	}
 
 	@AfterEach

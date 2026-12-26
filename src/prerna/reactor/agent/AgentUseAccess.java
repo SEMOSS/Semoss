@@ -33,7 +33,7 @@ import java.util.Map;
 
 import prerna.auth.User;
 import prerna.auth.access.EngineGrantee;
-import prerna.auth.utils.SecurityEngineAccessUtils;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.pipeline.AgentRunOperation;
@@ -75,22 +75,34 @@ public final class AgentUseAccess {
 		if (user == null || agentId == null) {
 			return false;
 		}
+		// The person can view the agent, so they can use it in any room
 		if (SecurityProjectUtils.userCanViewProject(user, agentId)) {
 			return true;
 		}
+		// The person cannot view the agent, so the only way left
+		// is through the agents that led to it. agentChainOf
+		// reads the ones the sub-agent's room was started under
 		List<String> chain = agentChainOf(room);
 		String used = agentId;
+		// Walk up from the agent that spawned this one. With agents A, B and C, where A
+		// spawned B and B spawned C, using C needs C to give B a permission; that is
+		// enough when the person can view B, and otherwise B must give A one and the
+		// person must be able to view A
 		for (int i = chain.size() - 1; i >= 0; i--) {
 			String using = chain.get(i);
-			if (!isAgent(using)
-					|| SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(using), used, true) == null) {
+			// getDelegatedPermission reads the permission the agent below gives the agent
+			// above it. Without one the chain is broken here
+			if (!isAgent(using) || SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(using),
+					used, true) == null) {
 				return false;
 			}
+			// The chain reached an agent the person can view
 			if (SecurityProjectUtils.userCanViewProject(user, using)) {
 				return true;
 			}
 			used = using;
 		}
+		// No agent of the chain is one the person can view
 		return false;
 	}
 
@@ -104,12 +116,14 @@ public final class AgentUseAccess {
 	public static List<String> agentChainOf(Room room) {
 		Map<String, Object> options = room == null ? null : room.getOptionsMap();
 		Object value = options == null ? null : options.get(ROOM_OPTION_AGENT_CHAIN);
+		// Not a sub-agent's room, or a list longer than any the platform writes
 		if (!(value instanceof List<?> ids) || ids.size() > MAX_CHAIN) {
 			return List.of();
 		}
 		List<String> chain = new ArrayList<>();
 		for (Object id : ids) {
 			String text = id == null ? "" : String.valueOf(id).trim();
+			// A blank id leaves a gap in the chain, so none of it is used
 			if (text.isEmpty()) {
 				return List.of();
 			}
@@ -134,10 +148,14 @@ public final class AgentUseAccess {
 	 */
 	public static List<String> subAgentChain(Room parentRoom, String parentAgentId, String childAgentId) {
 		List<String> chain = new ArrayList<>(agentChainOf(parentRoom));
+		// The spawning agent joins the chain only
+		// when the sub-agent is a different agent
 		if (parentAgentId != null && !parentAgentId.isBlank() && childAgentId != null
 				&& !childAgentId.trim().equals(parentAgentId.trim())) {
 			chain.add(parentAgentId.trim());
 		}
+		// Past the longest chain allowed the room records none, so the sub-agent is
+		// used only by people who can view it
 		return chain.size() > MAX_CHAIN ? List.of() : chain;
 	}
 
@@ -153,6 +171,9 @@ public final class AgentUseAccess {
 	 * @return the agent run to close when the work ends, or null for none
 	 */
 	public static AgentRunOperation beginAgentRun(User user, Room room, String agentId) {
+		// Only a real agent the person may use gives its
+		// permissions to the run. Otherwise there is no run to
+		// close and every call needs the person's own access
 		if (agentId == null || agentId.isBlank() || user == null || !isAgent(agentId)
 				|| !mayUseAgent(user, room, agentId)) {
 			return null;

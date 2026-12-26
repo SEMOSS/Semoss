@@ -75,12 +75,9 @@ social.properties
 /vector/**
 *.mv.db
 *.trace.db
-# Don't track anything but CSV_Insights folder
+# The InsightCache folder must exist but ships empty, so only its .gitkeep is tracked
 InsightCache/*
-!InsightCache/CSV_Insights/
-# Don't track anything but the .gitkeep folder in CSV_Insights. This is redundant but having .gitkeep is helpful reminder not to delete this folder
-InsightCache/CSV_Insights/*
-!InsightCache/CSV_Insights/.gitkeep
+!InsightCache/.gitkeep
 
 # Python Virtual Environments 
 venv/*

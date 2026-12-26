@@ -235,7 +235,7 @@ class AccessEditAndEndDateUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 		UnitTestSecurityAuthUtils.createEngine(VECTOR_ID, "granted vectors", IEngine.CATALOG_TYPE.VECTOR, owner);
 		createTargets(PROJECT_ID, ENGINE_ID, INSIGHT_ID);
 		giveReadOnly(PERSON_ID, TEAM_ID, APP_ID, PROJECT_ID, ENGINE_ID, INSIGHT_ID);
-		SecurityEngineUtils.setEngineGranteePermission(owner, VECTOR_ID, VECTOR, ENGINE_ID, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, VECTOR_ID, VECTOR, ENGINE_ID, "READ_ONLY", null);
 	}
 
 	@AfterEach
@@ -311,23 +311,23 @@ class AccessEditAndEndDateUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 	static Stream<Named<AccessWay>> editsOfAppsAndEngines() {
 		return Stream.of(
 				byOwner("an app on a project", APP_ON_PROJECT,
-						(user, level, endDate) -> SecurityProjectUtils.setProjectGranteePermission(user, APP_ID, APP,
+						(user, level, endDate) -> SecurityProjectUtils.setProjectDelegatedPermission(user, APP_ID, APP,
 								PROJECT_ID, level, endDate)),
 				byOwner("an app on an engine", APP_ON_ENGINE,
-						(user, level, endDate) -> SecurityEngineUtils.setEngineGranteePermission(user, APP_ID, APP,
+						(user, level, endDate) -> SecurityEngineUtils.setEngineDelegatedPermission(user, APP_ID, APP,
 								ENGINE_ID, level, endDate)),
 				byOwner("an engine on an engine", VECTORS_ON_ENGINE,
-						(user, level, endDate) -> SecurityEngineUtils.setEngineGranteePermission(user, VECTOR_ID,
+						(user, level, endDate) -> SecurityEngineUtils.setEngineDelegatedPermission(user, VECTOR_ID,
 								VECTOR, ENGINE_ID, level, endDate)),
 				byAdmin("an app on a project", APP_ON_PROJECT,
 						(user, level, endDate) -> SecurityAdminUtils.getInstance(user)
-								.setProjectGranteePermission(APP_ID, APP, PROJECT_ID, level, user, endDate)),
+								.setProjectDelegatedPermission(APP_ID, APP, PROJECT_ID, level, user, endDate)),
 				byAdmin("an app on an engine", APP_ON_ENGINE,
 						(user, level, endDate) -> SecurityAdminUtils.getInstance(user)
-								.setEngineGranteePermission(APP_ID, APP, ENGINE_ID, level, user, endDate)),
+								.setEngineDelegatedPermission(APP_ID, APP, ENGINE_ID, level, user, endDate)),
 				byAdmin("an engine on an engine", VECTORS_ON_ENGINE,
 						(user, level, endDate) -> SecurityAdminUtils.getInstance(user)
-								.setEngineGranteePermission(VECTOR_ID, VECTOR, ENGINE_ID, level, user, endDate)));
+								.setEngineDelegatedPermission(VECTOR_ID, VECTOR, ENGINE_ID, level, user, endDate)));
 	}
 
 	static Stream<Named<AccessWay>> edits() {
@@ -808,16 +808,16 @@ class AccessEditAndEndDateUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 						(user, level, endDate) -> AdminSecurityGroupUtils.getInstance(user)
 								.removeGroupEnginePermission(user, TEAM_ID, CUSTOM, ENGINE_ID)),
 				byOwner("an app from a project", APP_ON_PROJECT,
-						(user, level, endDate) -> SecurityProjectUtils.removeProjectGranteePermission(user, APP_ID, APP,
-								PROJECT_ID)),
+						(user, level, endDate) -> SecurityProjectUtils.removeProjectDelegatedPermission(user, APP_ID,
+								APP, PROJECT_ID)),
 				byOwner("an app from an engine", APP_ON_ENGINE,
-						(user, level, endDate) -> SecurityEngineUtils.removeEngineGranteePermission(user, APP_ID, APP,
+						(user, level, endDate) -> SecurityEngineUtils.removeEngineDelegatedPermission(user, APP_ID, APP,
 								ENGINE_ID)),
 				byAdmin("an app from a project", APP_ON_PROJECT,
 						(user, level, endDate) -> SecurityAdminUtils.getInstance(user)
-								.removeProjectGranteePermission(APP_ID, APP, PROJECT_ID, user)),
+								.removeProjectDelegatedPermission(APP_ID, APP, PROJECT_ID, user)),
 				byAdmin("an app from an engine", APP_ON_ENGINE, (user, level, endDate) -> SecurityAdminUtils
-						.getInstance(user).removeEngineGranteePermission(APP_ID, APP, ENGINE_ID, user)));
+						.getInstance(user).removeEngineDelegatedPermission(APP_ID, APP, ENGINE_ID, user)));
 	}
 
 	@ParameterizedTest
@@ -963,10 +963,10 @@ class AccessEditAndEndDateUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 						(user, level, endDate) -> AdminSecurityGroupUtils.getInstance(user).editGroupEnginePermission(
 								user, TEAM_ID, CUSTOM, MODEL_ID, levelIdOrNull(level), endDate)),
 				byOwner("an app", APP_ON_MODEL,
-						(user, level, endDate) -> SecurityEngineUtils.setEngineGranteePermission(user, APP_ID, APP,
+						(user, level, endDate) -> SecurityEngineUtils.setEngineDelegatedPermission(user, APP_ID, APP,
 								MODEL_ID, level, endDate)),
 				byAdmin("an app", APP_ON_MODEL, (user, level, endDate) -> SecurityAdminUtils.getInstance(user)
-						.setEngineGranteePermission(APP_ID, APP, MODEL_ID, level, user, endDate)));
+						.setEngineDelegatedPermission(APP_ID, APP, MODEL_ID, level, user, endDate)));
 	}
 
 	@ParameterizedTest
@@ -1113,8 +1113,8 @@ class AccessEditAndEndDateUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 		SecurityGroupEngineUtils.addEngineGroupPermission(owner, groupId, CUSTOM, engineId, "READ_ONLY", null);
 		SecurityGroupInsightsUtils.addInsightGroupPermission(owner, groupId, CUSTOM, projectId, insightId, "READ_ONLY",
 				null);
-		SecurityProjectUtils.setProjectGranteePermission(owner, appId, APP, projectId, "READ_ONLY", null);
-		SecurityEngineUtils.setEngineGranteePermission(owner, appId, APP, engineId, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(owner, appId, APP, projectId, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, appId, APP, engineId, "READ_ONLY", null);
 	}
 
 	/**
@@ -1140,7 +1140,7 @@ class AccessEditAndEndDateUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 		SecurityEngineUtils.addEngineUser(owner, PERSON_ID, NATIVE, MODEL_ID, "READ_ONLY", null, tokensADay(500));
 		SecurityGroupEngineUtils.addEngineGroupPermission(owner, TEAM_ID, CUSTOM, MODEL_ID, "READ_ONLY", null,
 				tokensADay(500));
-		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
+		SecurityEngineUtils.setEngineDelegatedPermission(owner, APP_ID, APP, MODEL_ID, "READ_ONLY", null,
 				tokensADay(500));
 	}
 

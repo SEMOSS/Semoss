@@ -30,8 +30,10 @@ package prerna.engine.impl.model.usage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -62,12 +64,16 @@ import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.engine.api.IModelEngine;
+import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.ModelUsageRestrictionUtility;
 import prerna.engine.impl.model.batch.ModelBatchManager;
 import prerna.engine.impl.model.batch.ModelBatchManager.BatchUsage;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.responses.BatchResultsResponse;
+import prerna.engine.impl.model.responses.BatchStatusResponse;
+import prerna.engine.impl.model.responses.BatchSubmissionResponse;
+import prerna.util.Utility;
 
 /**
  * Batch usage in {@link ModelBatchManager}, with counters in memory. It sits in
@@ -118,19 +124,21 @@ public class ModelBatchUsageUnitTests {
 		assertEquals(500, usage.requests().get(1).get("max_tokens"));
 		long prompts = ModelUsageRequest.estimateTokens(requests.get(0))
 				+ ModelUsageRequest.estimateTokens(requests.get(1));
-		assertEquals(prompts + ModelUsageRequest.DEFAULT_MAX_OUTPUT_TOKENS + 500, usage.ticket().getTokensReserved());
-		usage.ticket().release();
+		assertEquals(prompts + ModelUsageRequest.DEFAULT_MAX_OUTPUT_TOKENS + 500,
+				usage.admittedCall().getTokensReserved());
+		usage.admittedCall().release();
 	}
 
 	@Test
 	void aVertexRequestIsCappedUnderMaxTokens() {
-		// Claude on Vertex refuses max_completion_tokens, and Gemini on Vertex takes max_tokens too
+		// Claude on Vertex refuses max_completion_tokens,
+		// and Gemini on Vertex takes max_tokens too
 		when(engine.getModelType()).thenReturn(ModelTypeEnum.VERTEX);
 		BatchUsage usage = admitBatch(List.of(Map.of("custom_id", "r1", "command", "hi")));
 
 		assertEquals(ModelUsageRequest.DEFAULT_MAX_OUTPUT_TOKENS, usage.requests().get(0).get("max_tokens"));
 		assertFalse(usage.requests().get(0).containsKey("max_completion_tokens"));
-		usage.ticket().release();
+		usage.admittedCall().release();
 	}
 
 	@Test
@@ -166,12 +174,13 @@ public class ModelBatchUsageUnitTests {
 		// r1 is skipped before its mark is made, and r2 is marked billed
 		assertTrue(store.markOnce("batch|billed|batch-restart.r1", Duration.ofDays(1)));
 		assertFalse(store.markOnce("batch|billed|batch-restart.r2", Duration.ofDays(1)));
-		usage.ticket().release();
+		usage.admittedCall().release();
 	}
 
 	@Test
 	void aRequestIdTooLongForTheLogsStillBillsOnce() {
-		// a Vertex batch id is 42 characters, so "<batchId>.<customId>" passes the column's 50 from req-1000
+		// a Vertex batch id is 42 characters, so "<batchId>.<customId>" passes the
+		// column's 50 from req-1000
 		String vertexBatchId = "bMRys8aHSpq5nnnv1XN8WA:aXEKW.1kyedurkn96gw";
 		assertEquals(vertexBatchId + ".req-999", ModelBatchManager.batchTransactionId(vertexBatchId, "req-999"));
 		String longId = ModelBatchManager.batchTransactionId(vertexBatchId, "req-1000");
@@ -212,9 +221,72 @@ public class ModelBatchUsageUnitTests {
 		assertEquals(0, reserved());
 	}
 
+	@Test
+	void aVertexBatchIsHeldUnderTheIdItsResultsAreBilledBy() throws Exception {
+		when(engine.getModelType()).thenReturn(ModelTypeEnum.VERTEX);
+		BatchUsage usage = admitBatch(
+				List.of(Map.of("custom_id", "r1", "max_tokens", 100), Map.of("custom_id", "r2", "max_tokens", 100)));
+		BatchSubmissionResponse job = submitVertexBatch(usage, Map.of("provider_batch_id",
+				"projects/p/locations/us/batchPredictionJobs/123456789", "status", "QUEUED"));
+
+		// the reservation stays from the first call, which built the input, to the
+		// results
+		assertTrue(reserved() > 0);
+		ModelBatchManager.billBatchResults(null, engine, job.getProviderBatchId(),
+				results("COMPLETED", item("r1", 40, 60), item("r2", 10, 20)));
+		assertEquals(130, used());
+		assertEquals(0, reserved());
+	}
+
+	@Test
+	void aVertexBatchWithNoJobGivesBackItsReservation() throws Exception {
+		when(engine.getModelType()).thenReturn(ModelTypeEnum.VERTEX);
+		BatchUsage usage = admitBatch(List.of(Map.of("custom_id", "r1", "max_tokens", 100)));
+		assertTrue(reserved() > 0);
+
+		// the job's response names no batch
+		assertThrows(IllegalStateException.class, () -> submitVertexBatch(usage, Map.of("status", "FAILED")));
+		assertEquals(0, reserved());
+	}
+
+	@Test
+	void aFailedVertexBatchGivesBackItsReservationWhenItsStatusIsRead() throws Exception {
+		when(engine.getModelType()).thenReturn(ModelTypeEnum.VERTEX);
+		when(engine.supportsBatch()).thenReturn(true);
+		BatchUsage usage = admitBatch(List.of(Map.of("custom_id", "r1", "max_tokens", 100)));
+		String batchId = submitVertexBatch(usage, Map.of("provider_batch_id",
+				"projects/p/locations/us/batchPredictionJobs/123456789", "status", "QUEUED")).getProviderBatchId();
+		// the engine is asked with the job's plain number
+		when(engine.getBatchStatus(eq("123456789"), any())).thenReturn(
+				BatchStatusResponse.fromObject(Map.of("provider_batch_id", "123456789", "status", "FAILED")));
+
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
+			utility.when(() -> Utility.getModel(MODEL)).thenReturn(engine);
+			assertEquals(batchId, ModelBatchManager.status(null, MODEL, batchId, null).getProviderBatchId());
+		}
+		assertEquals(0, reserved());
+	}
+
 	/*
 	 * Helpers
 	 */
+
+	/**
+	 * Submits a batch to the mocked VERTEX model through a mocked bucket. The first
+	 * call to the model gives back the built input with the usage it was admitted
+	 * with, and the second gives back the job.
+	 */
+	private BatchSubmissionResponse submitVertexBatch(BatchUsage usage, Map<String, Object> job) throws Exception {
+		BatchSubmissionResponse built = BatchSubmissionResponse
+				.fromObject(Map.of("status", "BUILT", "request_count", 1, "raw", Map.of("jsonl_content", "{}")));
+		assertTrue(built.isInputOnly());
+		built.setHeldUsage(usage);
+		when(engine.submitBatch(any(), any())).thenReturn(built, BatchSubmissionResponse.fromObject(job));
+		IStorageEngine storage = mock(IStorageEngine.class);
+		when(storage.getEngineId()).thenReturn("6cc472b3-c680-4a9a-b99e-79ef5cdf1658");
+		when(storage.toExternalUri(any())).thenReturn("gs://bucket/path");
+		return ModelBatchManager.submitVertexBatch(engine, storage, usage.requests(), null);
+	}
 
 	private BatchUsage admitBatch(List<Map<String, Object>> requests) {
 		ModelUsageLimitPath path = directPath(ModelUsageLimit
@@ -229,7 +301,7 @@ public class ModelBatchUsageUnitTests {
 
 	private static ModelUsageLimitPath directPath(ModelUsageLimit limit) {
 		ModelUsageLimitPath path = new ModelUsageLimitPath(MODEL, PERSON, LOGIN);
-		Step direct = new Step(Layer.BILLED, StepLimitType.DIRECT, ModelUsageLimitKey.direct(MODEL, PERSON, null),
+		Step direct = new Step(Layer.SOURCE, StepLimitType.DIRECT, ModelUsageLimitKey.direct(MODEL, PERSON, null),
 				limit);
 		path.addStep(direct);
 		path.setBilled(StepLimitType.DIRECT, List.of(direct));

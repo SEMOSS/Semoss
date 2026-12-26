@@ -74,7 +74,9 @@ public final class SkillScanner {
 	/**
 	 * Skill host folders checked under each base folder. Plural paths come first to
 	 * match existing rooms; singular aliases follow for users who naturally create
-	 * {@code .agents/skill} or {@code .claude/skill}.
+	 * {@code .agents/skill} or {@code .claude/skill}. These are all the folders a
+	 * skill may be kept in; {@link SkillStager#STAGED_SKILLS_DIR}, the one attached
+	 * skills are staged into, has to be among them.
 	 */
 	public static final String[] SKILL_HOST_DIRS = { ".skills", ".agents/skills", ".agents/skill", ".claude/skills",
 			".claude/skill" };

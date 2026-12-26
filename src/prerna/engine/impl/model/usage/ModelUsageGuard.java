@@ -52,16 +52,16 @@ import prerna.auth.access.ModelUsageLimitPath.StepLimitType;
 import prerna.auth.access.ModelUsageLimitRule;
 import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
+import prerna.auth.utils.AccessChangeVersion;
 import prerna.auth.utils.ModelUsageLimitResolver;
-import prerna.auth.utils.SecurityModelUsageLimitUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.inferencetracking.ModelUsageLogFilter;
 import prerna.engine.impl.model.inferencetracking.ModelUsageLogTotals;
 import prerna.engine.impl.model.usage.ModelUsageEvaluation.RuleCheck;
-import prerna.engine.impl.model.usage.ModelUsageTicket.ChargeTarget;
-import prerna.engine.impl.pipeline.EngineCallPermission;
+import prerna.engine.impl.model.usage.AdmittedModelCall.ChargeTarget;
+import prerna.engine.impl.pipeline.RunningEngineCall;
 import prerna.redis.RedisConnectionConfig;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
@@ -77,10 +77,10 @@ import prerna.util.ValueUtils;
  * {@link #admit(User, IModelEngine, ModelUsageRequest)}, before the call
  * starts. The call then runs with its usage left passed to Python as the
  * {@code usage_ceiling} keyword argument
- * ({@link ModelUsageTicket#pythonCeiling()}). When it ends,
- * {@link ModelUsageTicket#bill(ModelUsageReport)} replaces the reservation with
- * what was used; when it fails, {@link ModelUsageTicket#release()} gives the
- * reservation back. An async call is first checked with
+ * ({@link AdmittedModelCall#pythonCeiling()}). When it ends,
+ * {@link AdmittedModelCall#bill(ModelUsageReport)} replaces the reservation
+ * with what was used; when it fails, {@link AdmittedModelCall#release()} gives
+ * the reservation back. An async call is first checked with
  * {@link #check(User, IModelEngine)}, so a refusal is answered before its job
  * starts.
  * </p>
@@ -88,10 +88,9 @@ import prerna.util.ValueUtils;
  * <ol>
  * <li><b>Resolve</b>: the person's path on the model, from
  * {@link ModelUsageLimitResolver}, cached for 30 seconds by primary login and
- * model and read again as soon as
- * {@link SecurityModelUsageLimitUtils#version()} changes. The version is per
- * server, so on a cluster the other servers see a change once their cached path
- * expires, within 30 seconds.</li>
+ * model and read again as soon as {@link AccessChangeVersion#current()}
+ * changes. The version is per server, so on a cluster the other servers see a
+ * change once their cached path expires, within 30 seconds.</li>
  * <li><b>Read</b>: each rule's counter for the window bucket that holds now
  * ({@link ModelUsageWindows}), with the previous bucket too for a sliding
  * window.</li>
@@ -109,12 +108,12 @@ import prerna.util.ValueUtils;
  * whole of what is left, and calls in flight share it. It is reserved on every
  * token and cost counter the call is billed on. The Python call is given what
  * is left and fits in it with its own count of the prompt; it refuses the call
- * with {@link ModelUsageTicket#DOES_NOT_FIT_REASON} when less than
- * {@link ModelUsageTicket#MIN_OUTPUT_TOKENS} would be left for output. The
+ * with {@link AdmittedModelCall#DOES_NOT_FIT_REASON} when less than
+ * {@link AdmittedModelCall#MIN_OUTPUT_TOKENS} would be left for output. The
  * estimate is worked out only when a token or cost rule applies. Compute time
  * rules are checked but not reserved, and a call that starts runs to the end,
  * so it may go over.</li>
- * <li><b>Bill</b>: {@link ModelUsageTicket#bill(ModelUsageReport)}.</li>
+ * <li><b>Bill</b>: {@link AdmittedModelCall#bill(ModelUsageReport)}.</li>
  * </ol>
  *
  * <p>
@@ -137,7 +136,7 @@ public final class ModelUsageGuard {
 	 * How long a resolved path is kept; it is also the longest another server of a
 	 * cluster keeps a path after a limit changes, since the version is per server
 	 */
-	private static final Duration PATH_CACHE_TIME = Duration.ofSeconds(30);
+	private static final Duration CACHE_LIFETIME = Duration.ofSeconds(30);
 	private static final long MAXIMUM_PATHS = 50_000L;
 	/**
 	 * How many times a call reads the counters again when another call reserved
@@ -151,11 +150,12 @@ public final class ModelUsageGuard {
 	private static final String KEY_SEPARATOR = "\u0000";
 
 	/**
-	 * Resolved paths by primary login and model, with the limits version they were
-	 * read at
+	 * How limits apply to a person on a model: the resolved path by primary login,
+	 * model and any app or engine making the call, with the
+	 * {@link AccessChangeVersion} it was resolved at
 	 */
-	private static final Cache<String, CachedPath> PATHS = Caffeine.newBuilder().maximumSize(MAXIMUM_PATHS)
-			.expireAfterWrite(PATH_CACHE_TIME).build();
+	private static final Cache<String, CachedPath> PATH_CACHE = Caffeine.newBuilder().maximumSize(MAXIMUM_PATHS)
+			.expireAfterWrite(CACHE_LIFETIME).build();
 	private static final Object STORE_LOCK = new Object();
 
 	// the counters are made once, on first use (see store()); each of these can
@@ -165,7 +165,7 @@ public final class ModelUsageGuard {
 	private static volatile ModelUsageEvaluation.Seeder seeder = ModelUsageGuard::usedInLogs;
 	private static volatile Function<String, Map<String, Object>> prices = ModelUsageCost::priceEntry;
 
-	/** A resolved path, with the limits version it was resolved at */
+	/** A resolved path, with the {@link AccessChangeVersion} it was resolved at */
 	private record CachedPath(ModelUsageLimitPath path, long version) {
 	}
 
@@ -180,19 +180,23 @@ public final class ModelUsageGuard {
 	 *                itself, has no limits
 	 * @param engine  the model
 	 * @param request what the call asks for
-	 * @return the ticket to bill when the call ends, or to release when it fails
+	 * @return the admitted call, to bill when it ends or to release when it fails
 	 * @throws ModelUsageLimitException when a limit refuses the call, or the limits
 	 *                                  cannot be checked
 	 * @throws IllegalArgumentException for a user with no login, who cannot use
 	 *                                  models
 	 */
-	public static ModelUsageTicket admit(User user, IModelEngine engine, ModelUsageRequest request) {
+	public static AdmittedModelCall admit(User user, IModelEngine engine, ModelUsageRequest request) {
+		// A call SEMOSS makes for no user has no limits
 		if (user == null || engine == null || ValueUtils.isBlank(engine.getEngineId())) {
-			return ModelUsageTicket.none();
+			return AdmittedModelCall.none();
 		}
-		ModelUsageLimitPath path = pathOf(user, engine.getEngineId(), EngineCallPermission.granteeMakingTheCall());
-		// a caller that names nothing is admitted as an ask with no prompt estimate
-		// and the default output maximum
+		// Which limits apply to this person on this model. granteeMakingTheCall is the
+		// app, agent or engine whose permission the access check found for this call,
+		// or null, and adds its App Limit or Engine Limit to the path
+		ModelUsageLimitPath path = pathOf(user, engine.getEngineId(), RunningEngineCall.granteeMakingTheCall());
+		// A caller that names nothing is admitted as an ask with no prompt estimate and
+		// the default output maximum
 		ModelUsageRequest call = request == null ? ModelUsageRequest.ask(0, null) : request;
 		return admit(path, modelName(engine), prices.apply(engine.getEngineId()), call);
 	}
@@ -210,14 +214,19 @@ public final class ModelUsageGuard {
 		if (user == null || engine == null || ValueUtils.isBlank(engine.getEngineId())) {
 			return;
 		}
-		ModelUsageLimitPath path = pathOf(user, engine.getEngineId(), EngineCallPermission.granteeMakingTheCall());
+		// The same path as admit uses, with the App Limit or Engine Limit of the app,
+		// agent or engine making the call
+		ModelUsageLimitPath path = pathOf(user, engine.getEngineId(), RunningEngineCall.granteeMakingTheCall());
 		Map<String, Object> priceEntry = prices.apply(engine.getEngineId());
+		// ModelUsageEvaluation.of lists the rules that apply, its read() fills in what
+		// each has counted, and its decide() says whether one refuses the call. Nothing
+		// is reserved
 		ModelUsageEvaluation evaluation = ModelUsageEvaluation.of(path, false, priceEntry != null, clock.instant());
 		try {
 			evaluation.read(store(), seeder);
 		} catch (ModelUsageStoreException e) {
-			// as in admit: counters that cannot be reached refuse only a call a rule
-			// applies to
+			// As in admit: counters that cannot be reached
+			// refuse only a call a rule applies to
 			if (evaluation.enforces()) {
 				throw ModelUsageLimitException.unavailable();
 			}
@@ -230,12 +239,12 @@ public final class ModelUsageGuard {
 	}
 
 	/**
-	 * The person's path on the model. It is cached for {@link #PATH_CACHE_TIME} by
+	 * The person's path on the model. It is cached for {@link #CACHE_LIFETIME} by
 	 * primary login and model, and resolved again as soon as
-	 * {@link SecurityModelUsageLimitUtils#version()} differs from the version it
-	 * was cached at. The version changes only on the server a limit, grant or team
-	 * was written on, so the other servers of a cluster see the change when their
-	 * cached path expires.
+	 * {@link AccessChangeVersion#current()} differs from the version it was cached
+	 * at. The version changes only on the server a limit, grant or team was written
+	 * on, so the other servers of a cluster see the change when their cached path
+	 * expires.
 	 *
 	 * @param user     the person
 	 * @param engineId the model
@@ -273,31 +282,31 @@ public final class ModelUsageGuard {
 				+ (grantee == null ? "" : KEY_SEPARATOR + grantee.engineType() + KEY_SEPARATOR + grantee.engineId());
 		// read before resolving: a change written while the path resolves bumps
 		// the version past this one, so the next call resolves again
-		long version = SecurityModelUsageLimitUtils.version();
-		CachedPath cached = PATHS.getIfPresent(key);
+		long version = AccessChangeVersion.current();
+		CachedPath cached = PATH_CACHE.getIfPresent(key);
 		if (cached != null && cached.version() == version) {
 			return cached.path();
 		}
 		ModelUsageLimitPath path = ModelUsageLimitResolver.resolve(ModelUsageLimitResolver.personOf(user), engineId,
 				grantee);
-		PATHS.put(key, new CachedPath(path, version));
+		PATH_CACHE.put(key, new CachedPath(path, version));
 		return path;
 	}
 
 	/**
-	 * A ticket that bills usage without checking or reserving anything, for usage
-	 * that comes in after its reservation is gone, such as the results of a batch
-	 * submitted on another server. The source billed is the one a call would be
-	 * billed to now, or the first in the billing order when none has usage left.
+	 * An admitted call that bills usage without checking or reserving anything, for
+	 * usage that comes in after its reservation is gone, such as the results of a
+	 * batch submitted on another server. The source billed is the one a call would
+	 * be billed to now, or the first in the billing order when none has usage left.
 	 *
 	 * @param user   the person the usage belongs to
 	 * @param engine the model
-	 * @return the ticket; bill each part with
-	 *         {@link ModelUsageTicket#billPart(ModelUsageReport)}
+	 * @return the admitted call; bill each part with
+	 *         {@link AdmittedModelCall#billPart(ModelUsageReport)}
 	 */
-	public static ModelUsageTicket forBilling(User user, IModelEngine engine) {
+	public static AdmittedModelCall forBilling(User user, IModelEngine engine) {
 		if (user == null || engine == null || ValueUtils.isBlank(engine.getEngineId())) {
-			return ModelUsageTicket.none();
+			return AdmittedModelCall.none();
 		}
 		ModelUsageLimitPath path = pathOf(user, engine.getEngineId());
 		Map<String, Object> priceEntry = prices.apply(engine.getEngineId());
@@ -321,8 +330,8 @@ public final class ModelUsageGuard {
 			billed = path.getBillingOrder().get(0);
 		}
 		List<ChargeTarget> targets = store == null ? List.of() : chargeTargets(path, billed, false, pricesKnown);
-		return new ModelUsageTicket(store, clock, evaluation, modelName(engine), priceEntry, targets, null, Map.of(),
-				ModelUsageTicket.Allowance.NONE, false, billedTo(path, billed));
+		return new AdmittedModelCall(store, clock, evaluation, modelName(engine), priceEntry, targets, null, Map.of(),
+				AdmittedModelCall.Allowance.NONE, false, billedTo(path, billed));
 	}
 
 	/**
@@ -360,9 +369,9 @@ public final class ModelUsageGuard {
 	 * @param priceEntry the model's price entry, or null when it has no known
 	 *                   prices
 	 * @param request    what the call asks for
-	 * @return the ticket
+	 * @return the admitted call
 	 */
-	static ModelUsageTicket admit(ModelUsageLimitPath path, String modelName, Map<String, Object> priceEntry,
+	static AdmittedModelCall admit(ModelUsageLimitPath path, String modelName, Map<String, Object> priceEntry,
 			ModelUsageRequest request) {
 		boolean pricesKnown = priceEntry != null;
 		// a path with no rules has no counters, so the call is only told the source
@@ -370,6 +379,8 @@ public final class ModelUsageGuard {
 		IModelUsageCounterStore store = hasRules(path) ? store() : null;
 		for (int attempt = 1;; attempt++) {
 			Instant now = clock.instant();
+			// ModelUsageEvaluation.of lists the rules that apply, and its read() fills in
+			// what each has counted
 			ModelUsageEvaluation evaluation = ModelUsageEvaluation.of(path, false, pricesKnown, now);
 			if (store != null) {
 				try {
@@ -383,11 +394,15 @@ public final class ModelUsageGuard {
 					return unbilled(evaluation, modelName, priceEntry, request);
 				}
 			}
+			// decide picks the source billed, or the rule that refuses the call
 			evaluation.decide();
 			if (evaluation.isRefused()) {
 				throw ModelUsageFormat.refusal(evaluation, modelName);
 			}
 
+			// Every counter this call's usage is added to when it ends,
+			// which is more than the rules it is checked on: the person's
+			// own counters are kept up whichever source is billed
 			List<ChargeTarget> targets = store == null ? List.of()
 					: chargeTargets(path, evaluation.getBilled(), request.isRouter(), pricesKnown);
 			// what is left on the tightest rule of the ceilings, the
@@ -411,11 +426,11 @@ public final class ModelUsageGuard {
 			long costReserve = costLeft == null ? orZero(costEstimate)
 					: costEstimate == null ? costLeft : Math.min(costLeft, costEstimate);
 			// what is left goes to Python as the ceiling; what is reserved stays here
-			ModelUsageTicket.Allowance allowance = new ModelUsageTicket.Allowance(tokensLeft, costLeft,
+			AdmittedModelCall.Allowance allowance = new AdmittedModelCall.Allowance(tokensLeft, costLeft,
 					tokensLeft == null ? null : tokensReserve, costLeft == null ? null : costReserve, promptEstimate,
 					request.isEmbeddings() ? null : request.getMaxOutputTokens());
 
-			List<ModelUsageHold> holds = new ArrayList<>();
+			List<ModelUsageAmountToReserve> amountsToReserve = new ArrayList<>();
 			Map<String, Metric> reservedMetrics = new LinkedHashMap<>();
 			for (ChargeTarget target : targets) {
 				// compute time is known only once the call ends, so it is checked but
@@ -431,22 +446,22 @@ public final class ModelUsageGuard {
 				String key = ModelUsageEvaluation.keyOf(target.scope(), target.metric(), target.window(),
 						target.length(), bucketStart);
 				// a counter a rule of this call is checked on carries its amount, so the
-				// store refuses the hold if another call filled it since the read; a
+				// store refuses the reservation if another call filled it since the read; a
 				// counter the call is only billed on has no limit and always fits
 				RuleCheck check = evaluation.checkForCall(key);
-				holds.add(new ModelUsageHold(key, amount, check == null ? null : check.amount,
+				amountsToReserve.add(new ModelUsageAmountToReserve(key, amount, check == null ? null : check.amount,
 						check == null ? 0 : check.carried,
 						ModelUsageWindows.counterExpiresAt(target.window(), target.length(), bucketStart)));
 				reservedMetrics.put(key, target.metric());
 			}
 
 			ModelUsageReservation reservation = null;
-			// holds come only from counters, so a path with no store has none
-			if (store != null && !holds.isEmpty()) {
+			// amounts are reserved only on counters, so a path with no store has none
+			if (store != null && !amountsToReserve.isEmpty()) {
 				try {
-					// all holds or none; the reservation expires after the request's
+					// all amounts or none; the reservation expires after the request's
 					// reservation time, so a call lost with its server stops holding usage
-					reservation = store.reserve(holds, request.getReservation());
+					reservation = store.reserve(amountsToReserve, request.getReservation());
 				} catch (ModelUsageStoreException e) {
 					if (evaluation.enforces()) {
 						throw ModelUsageLimitException.unavailable();
@@ -461,7 +476,7 @@ public final class ModelUsageGuard {
 					throw ModelUsageFormat.doesNotFit(evaluation, modelName, request.isEmbeddings());
 				}
 			}
-			return new ModelUsageTicket(store, clock, evaluation, modelName, priceEntry, targets, reservation,
+			return new AdmittedModelCall(store, clock, evaluation, modelName, priceEntry, targets, reservation,
 					reservedMetrics, allowance, request.isEmbeddings(), billedTo(path, evaluation.getBilled()));
 		}
 	}
@@ -470,6 +485,7 @@ public final class ModelUsageGuard {
 	 * Whether a call billed on these counters reserves anything, which it does when
 	 * any of them counts tokens or cost.
 	 *
+	 * @param targets the counters the call is billed on
 	 * @return whether any of the counters holds tokens or cost, so a reservation is
 	 *         made on it
 	 */
@@ -483,19 +499,25 @@ public final class ModelUsageGuard {
 	}
 
 	/**
-	 * A ticket for a call whose counters cannot be reached but that no limit can
-	 * refuse: it runs, and is not counted.
+	 * Admits a call whose counters cannot be reached but that no limit can refuse:
+	 * it runs, and is not counted.
+	 *
+	 * @param evaluation the person's path, with its rules not read
+	 * @param modelName  the model's name
+	 * @param priceEntry the model's prices, or null when none are known
+	 * @param request    the call
+	 * @return the admitted call
 	 */
-	private static ModelUsageTicket unbilled(ModelUsageEvaluation evaluation, String modelName,
+	private static AdmittedModelCall unbilled(ModelUsageEvaluation evaluation, String modelName,
 			Map<String, Object> priceEntry, ModelUsageRequest request) {
 		// TODO: the call is in the inference logs but not in the counters it would
-		// add to, such as the person's User's Total Model Limit, and a counter still
+		// add to, such as the person's User's General Limit, and a counter still
 		// filled when the counters are back never picks it up. Charge those counters
 		// once they can be reached again, or fill them from the logs again.
 		classLogger.warn("Model usage counters cannot be reached; a call with no limit runs without being counted");
 		evaluation.decide();
-		return new ModelUsageTicket(null, clock, evaluation, modelName, priceEntry, List.of(), null, Map.of(),
-				ModelUsageTicket.Allowance.NONE, request.isEmbeddings(),
+		return new AdmittedModelCall(null, clock, evaluation, modelName, priceEntry, List.of(), null, Map.of(),
+				AdmittedModelCall.Allowance.NONE, request.isEmbeddings(),
 				billedTo(evaluation.getPath(), evaluation.getBilled()));
 	}
 
@@ -542,6 +564,12 @@ public final class ModelUsageGuard {
 		return false;
 	}
 
+	/**
+	 * Whether a limit has rules to count.
+	 *
+	 * @param limit the limit, or null when none is defined
+	 * @return whether it is defined, is not Unlimited and has a rule
+	 */
 	private static boolean hasRules(ModelUsageLimit limit) {
 		return limit != null && !limit.isUnlimited() && !limit.getRules().isEmpty();
 	}
@@ -555,12 +583,12 @@ public final class ModelUsageGuard {
 	 * <li>The ceilings, such as the model's total: always.</li>
 	 * <li>The source billed and, for a team, its Team Total. A router's own call
 	 * skips the Team Total, and skips the source billed when that is the User's
-	 * Total Model Limit or the General Platform Limit.</li>
+	 * General Limit or the General Platform Limit.</li>
 	 * <li>The person's own counters on the model, for the Direct Limit and the
 	 * Public Use Limit's each-person rules: on every call, whichever source is
 	 * billed, since they count all of the person's use of the model.</li>
-	 * <li>The person's counters across all models, for the User's Total Model Limit
-	 * and the General Platform Limit: on every call but a router's own.</li>
+	 * <li>The person's counters across all models, for the User's General Limit and
+	 * the General Platform Limit: on every call but a router's own.</li>
 	 * </ul>
 	 *
 	 * @param path        the person's path
@@ -577,7 +605,7 @@ public final class ModelUsageGuard {
 		for (Step ceiling : path.getCeilings()) {
 			addTargets(targets, path, ceiling, ceiling.getLimit(), false, pricesKnown, false);
 		}
-		// the User's Total Model Limit and the General Platform Limit count across
+		// the User's General Limit and the General Platform Limit count across
 		// models, so a router's own call is not billed to them
 		boolean acrossModels = billed != null && (billed.getLimitType() == StepLimitType.ALL_MODELS
 				|| billed.getLimitType() == StepLimitType.PLATFORM);
@@ -618,6 +646,17 @@ public final class ModelUsageGuard {
 	/**
 	 * Adds a counter for each rule of the limit, keyed by scope, metric and window
 	 * so two rules on the same counter share it.
+	 *
+	 * @param targets        the counters found so far, which this adds to
+	 * @param path           the person's path
+	 * @param step           the step the limit is on
+	 * @param limit          the limit, or null when none is defined
+	 * @param teamTotal      whether it is the step's Team Total rather than its
+	 *                       limit on the model
+	 * @param pricesKnown    whether the model has known prices; without them its
+	 *                       cost rules are left out
+	 * @param eachPersonOnly whether to add only the rules that count each person on
+	 *                       their own
 	 */
 	private static void addTargets(Map<String, ChargeTarget> targets, ModelUsageLimitPath path, Step step,
 			ModelUsageLimit limit, boolean teamTotal, boolean pricesKnown, boolean eachPersonOnly) {
@@ -632,9 +671,12 @@ public final class ModelUsageGuard {
 			if (rule.getMetric() == Metric.COST && !pricesKnown) {
 				continue;
 			}
+			// A shared counter is left out where the step was not the one billed
 			if (eachPersonOnly && rule.getCounts() != Counts.EACH_PERSON) {
 				continue;
 			}
+			// scopeOf says whose use the rule counts. With the metric and window that is
+			// the counter, and a counter already added is not added again
 			ModelUsageCounterScope scope = ModelUsageEvaluation.scopeOf(path, step, rule, teamTotal);
 			String id = scope.id() + "|" + rule.getMetric().name() + "|" + rule.getWindow().name() + "|"
 					+ rule.getWindowLength();
@@ -646,7 +688,7 @@ public final class ModelUsageGuard {
 	/**
 	 * Describes the source billed as the inference logs record it: its source type
 	 * and, for a Direct Limit, a Team Limit, an App Limit, an Engine Limit or a
-	 * User's Total Model Limit, the id and type of whom it belongs to.
+	 * User's General Limit, the id and type of whom it belongs to.
 	 *
 	 * @param path   the person's path
 	 * @param billed the source billed, or null
@@ -658,22 +700,38 @@ public final class ModelUsageGuard {
 		}
 		String sourceType = ModelUsageBilledTo.sourceTypeOf(billed.getLimitType());
 		switch (billed.getLimitType()) {
+		// The person themselves, under their primary login
 		case DIRECT:
 			return new ModelUsageBilledTo(sourceType, path.getUserId(), path.getUserType());
+		// The one the limit belongs to: the team, the app, the engine, or the login of
+		// the User's General Limit
 		case TEAM:
 		case APP:
 		case ENGINE:
 		case ALL_MODELS:
 			return new ModelUsageBilledTo(sourceType, billed.getKey().subjectId(), billed.getKey().subjectType());
+		// Public use and the General Platform Limit belong to no one
 		default:
 			return new ModelUsageBilledTo(sourceType, null, null);
 		}
 	}
 
+	/**
+	 * Reads a number that can be missing or negative as one to add up.
+	 *
+	 * @param value the number, or null
+	 * @return the number, or 0 when it is missing or negative
+	 */
 	private static long orZero(Long value) {
 		return value == null ? 0 : Math.max(0, value);
 	}
 
+	/**
+	 * What messages call a model.
+	 *
+	 * @param engine the model
+	 * @return its name, or its id when it has none
+	 */
 	private static String modelName(IModelEngine engine) {
 		String name = engine.getEngineName();
 		return name == null || name.isBlank() ? engine.getEngineId() : name;
@@ -709,6 +767,10 @@ public final class ModelUsageGuard {
 	 * {@link ModelUsageEvaluation.Seeder} a cold counter is filled with, once, so a
 	 * restart does not give it a fresh count.
 	 *
+	 * @param scope  whose use of what the counter counts
+	 * @param metric what it counts
+	 * @param start  the window's start, inclusive
+	 * @param end    the window's end, exclusive
 	 * @return what the rows add up to, or null when the logs are off or cannot be
 	 *         read, which leaves the counter unfilled for a while
 	 */
@@ -735,7 +797,7 @@ public final class ModelUsageGuard {
 			}
 			return used;
 		} catch (Exception e) {
-			classLogger.warn("Unable to fill a model usage counter from the inference logs: " + e.getMessage());
+			classLogger.warn("Unable to fill a model usage counter from the inference logs: {}", e.getMessage());
 			return null;
 		}
 	}
@@ -761,6 +823,11 @@ public final class ModelUsageGuard {
 		return current;
 	}
 
+	/**
+	 * Whether the counters are kept in Redis, which the servers of a cluster share.
+	 *
+	 * @return whether SEMOSS runs in a cluster with Redis turned on
+	 */
 	private static boolean useRedisStore() {
 		if (!ClusterUtil.IS_CLUSTER) {
 			return false;
@@ -778,6 +845,8 @@ public final class ModelUsageGuard {
 	 * Sets the counters every call is counted in; null makes the default store
 	 * again on its next use: Redis on a cluster with Redis turned on, memory
 	 * otherwise.
+	 *
+	 * @param store the counters, or null for the default
 	 */
 	static void setCounterStore(IModelUsageCounterStore store) {
 		counterStore = store;
@@ -786,6 +855,8 @@ public final class ModelUsageGuard {
 	/**
 	 * Sets the clock windows, resets and reservations are timed by; null is the
 	 * system's UTC clock.
+	 *
+	 * @param newClock the clock, or null for the system's
 	 */
 	static void setClock(Clock newClock) {
 		clock = newClock == null ? Clock.systemUTC() : newClock;
@@ -794,6 +865,8 @@ public final class ModelUsageGuard {
 	/**
 	 * Sets how a cold counter is filled, or null to leave counters as they are, and
 	 * forgets which counters' logs could not be read.
+	 *
+	 * @param newSeeder what reads the logs for a counter, or null
 	 */
 	static void setSeeder(ModelUsageEvaluation.Seeder newSeeder) {
 		seeder = newSeeder;
@@ -812,6 +885,9 @@ public final class ModelUsageGuard {
 	/**
 	 * Sets where models' price entries come from; null reads each model's stored
 	 * prices.
+	 *
+	 * @param newPrices gives a model's price entry by its id, or null for the
+	 *                  stored prices
 	 */
 	static void setPrices(Function<String, Map<String, Object>> newPrices) {
 		prices = newPrices == null ? ModelUsageCost::priceEntry : newPrices;

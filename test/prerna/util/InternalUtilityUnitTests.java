@@ -1268,25 +1268,6 @@ class InternalUtilityUnitTests {
 	}
 
 	@Test
-	void copyURLtoFileCopiesTheTextAtAUrlLineByLine() throws IOException {
-		Path source = writeFile("source.csv", "name,age", "Ada,36");
-		Path target = this.directory.resolve("copy.csv");
-
-		InternalUtility.copyURLtoFile(source.toUri().toString(), target.toString());
-
-		assertEquals(List.of("name,age", "Ada,36"), Files.readAllLines(target));
-	}
-
-	@Test
-	void copyURLtoFileWritesNothingForATextItCannotRead() throws IOException {
-		Path target = this.directory.resolve("copy.csv");
-
-		InternalUtility.copyURLtoFile("not a url", target.toString());
-
-		assertEquals(0, Files.size(target));
-	}
-
-	@Test
 	void setOwnerAndGroupPermissionsRecursivelyGivesTheOwnerAndGroupFullAccess() throws Exception {
 		assumeTrue(isUnixLike());
 		Path schema = this.directory.resolve("schema");

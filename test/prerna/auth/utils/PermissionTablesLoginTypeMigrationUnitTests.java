@@ -181,12 +181,12 @@ class PermissionTablesLoginTypeMigrationUnitTests extends AbstractSecurityUtilsU
 		for (String id : List.of("solo", "twin", "firstadmin", "ghost")) {
 			insertUntypedLimitRow("model", id);
 		}
-		long before = SecurityModelUsageLimitUtils.version();
+		long before = AccessChangeVersion.current();
 
 		PermissionTablesLoginTypeMigration.fillDirectLimitLoginTypes(this.securityDb);
 
 		assertEquals(List.of("firstadmin=null", "ghost=null", "solo=" + NATIVE, "twin=null"), directLimitsOn("model"));
-		assertTrue(SecurityModelUsageLimitUtils.version() > before);
+		assertTrue(AccessChangeVersion.current() > before);
 	}
 
 	/**

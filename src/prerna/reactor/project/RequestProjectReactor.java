@@ -27,6 +27,9 @@
  *******************************************************************************/
 package prerna.reactor.project;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
@@ -40,6 +43,9 @@ import prerna.util.NotificationConstants;
 import prerna.util.Utility;
 
 public class RequestProjectReactor extends AbstractReactor {
+
+	private static final Logger classLogger = LogManager.getLogger(RequestProjectReactor.class);
+
 	public RequestProjectReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.PERMISSION.getKey(),
 				ReactorKeysEnum.COMMENT_KEY.getKey() };
@@ -83,14 +89,22 @@ public class RequestProjectReactor extends AbstractReactor {
 					user);
 
 			if (Utility.isNotificationDatabaseEnabled()) {
-				String priority = AccessPermissionEnum.isOwner(requestPermission) ? NotificationConstants.Priority.HIGH
-						: NotificationConstants.Priority.MEDIUM;
-				NotificationDbUtils.createNotification(user, userId, userType, projectId,
-						NotificationConstants.Type.USER_REQUEST, NotificationConstants.APP_CATALOG, priority, null,
-						requestedLevel.getLevelName(), NotificationConstants.DisplaySurface.BELL);
+				// the request is saved, so failing to tell the owners is logged and does
+				// not fail it
+				try {
+					String priority = AccessPermissionEnum.isOwner(requestPermission)
+							? NotificationConstants.Priority.HIGH
+							: NotificationConstants.Priority.MEDIUM;
+					NotificationDbUtils.createNotification(user, userId, userType, projectId,
+							NotificationConstants.Type.USER_REQUEST, NotificationConstants.APP_CATALOG, priority, null,
+							requestedLevel.getLevelName(), NotificationConstants.DisplaySurface.BELL);
 
-				EmailUtility.sendAccessRequestEmailNotification(user, projectId, requestedLevel.getLevelName(),
-						requestComment, EmailUtility.RESOURCE_TYPE.PROJECT);
+					EmailUtility.sendAccessRequestEmailNotification(user, projectId, requestedLevel.getLevelName(),
+							requestComment, EmailUtility.RESOURCE_TYPE.PROJECT);
+				} catch (Exception e) {
+					classLogger.warn("Could not tell the owners of project {} that {} asked for access", projectId,
+							userId, e);
+				}
 			}
 			return NounMetadata.getSuccessNounMessage("Successfully requested the project '" + projectId + "'");
 		} else {

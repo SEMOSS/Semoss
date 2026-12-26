@@ -5,10 +5,13 @@ changes to who can use a project, an engine or an insight, or to who is in or
 manages a custom team, the problems found when they cannot be made, and the
 rules that turn those problems into a permission method's own exceptions. On a
 model, the same changes carry usage limits (see
-[Usage limits on a model](#usage-limits-on-a-model)). On an engine, they also
-say which apps' custom reactors and which other engines can use it (see
-[An app's or engine's permission on an engine](#an-apps-or-engines-permission-on-an-engine)). It has
-no database code and no permission checks.
+[Usage limits on a model](#usage-limits-on-a-model)). On an engine or a
+project, they also say which apps, agents and engines can use it (see
+[An app's, agent's or engine's permission on an engine or project](#an-apps-agents-or-engines-permission-on-an-engine-or-project)).
+It has no database code and no permission checks.
+
+`docs/concepts/access_and_permissions.md` explains who can use what from the
+start. Read it first if the words here are new.
 
 The validating and saving live in `prerna.auth.utils.PermissionBatchUtils`,
 with the classes only it uses: `PermissionBatchOptions`,
@@ -32,7 +35,8 @@ What to change (the batches, also sent as JSON)
     changes: PermissionChange[]
       action                         ADD, CHANGE or REMOVE
       subject: PermissionSubject     who: a USER or a TEAM, with an id and a type; a model's PUBLIC use or its MODEL total;
-                                     or, on an engine, an ENGINE: an app or another engine, by its id and catalog type
+                                     or a GRANTEE: an app, agent or engine given a permission on an engine or a project,
+                                     by its id and catalog type
       to: PermissionGrant            the access after an ADD or a CHANGE, with a model's usageLimit; unused for a REMOVE
 
 What went wrong, and how a permission method reports it
@@ -61,9 +65,10 @@ What validating a batch finds (built while saving; saving works from these)
   `NATIVE` or `MICROSOFT`; null on a project, engine or insight takes the type
   of the id's sole login) or the team's type. On a model, a subject of category `PUBLIC`
   or `MODEL`, with no id or type, is its public use or its total, which have
-  only a usage limit. On an engine, `PermissionSubject.ofEngine(id, type)` is an
-  app, with the type `PROJECT`, whose custom reactors use the engine, or another
-  engine, with its catalog type, whose own code uses it.
+  only a usage limit. On an engine or a project,
+  `PermissionSubject.ofGrantee(id, type)` is a grantee: an app or an agent, with
+  the type `PROJECT`, whose custom reactors or runs use it, or an engine, with
+  its catalog type, whose own code uses it.
 - `PermissionGrant` is the access a change gives: a level, an end date, and on a
   model a usage limit (`usageLimit`, a `ModelUsageLimit`, or null for no limit
   defined). An add needs a level, and without an end date or a limit it never
@@ -232,7 +237,7 @@ What validating a batch finds (built while saving; saving works from these)
   date. Making a model public is still `setEngineGlobal`.
 - A team's grant on an engine keeps its `DATEADDED` when its level changes,
   since the order the teams are billed in depends on it.
-- An `ENGINE` subject is taken only on an `ENGINE` or a `PROJECT` target. Its
+- A `GRANTEE` subject is taken only on an `ENGINE` or a `PROJECT` target. Its
   type is the grantee's catalog type, `PROJECT` for an app or an agent. It takes
   `ADD`, `CHANGE` and `REMOVE`, a level of `READ_ONLY` or `EDIT`, never
   `OWNER`, an end date, and on a model a usage limit.
@@ -297,6 +302,14 @@ Admin mode allows every change the batch's shape and the current rows allow.
 
 ## An app's, agent's or engine's permission on an engine or project
 
+Two words name the two sides of it. The **grantee** is who receives the
+permission: the app, agent or engine (`EngineGrantee`, `granteeEngineId`). The
+**delegated permission** is what it receives: a level on the engine or project,
+which the grantee uses in place of the signed in user's own
+(`SecurityCachedAccessUtils.getDelegatedPermission`). Always write "delegated
+permission" in full, since a chat can delegate a question to a person and a
+Microsoft sign in has a delegated token.
+
 An engine or a project can give an app, an agent (both projects) or an engine a
 permission. An app's custom reactors use it in place of the signed in user's
 own, so an app can insert into a database or add a file to a storage engine for
@@ -308,8 +321,8 @@ model that gives it one, and a model runs the guardrail on its pipeline that
 gives it one. `docs/platform_services/engine_access.md` describes the check
 that reads it.
 
-- The change is an `ENGINE` subject on an `ENGINE` or `PROJECT` target: the
-  grantee's id and its catalog type (`PermissionSubject.ofEngine(id, type)`,
+- The change is a `GRANTEE` subject on an `ENGINE` or `PROJECT` target: the
+  grantee's id and its catalog type (`PermissionSubject.ofGrantee(id, type)`,
   with `PermissionSubject.PROJECT_TYPE` for an app or an agent), with a level of
   `READ_ONLY` or `EDIT` and an optional end date. The type is read ignoring case
   and must be a catalog type. A grantee is never an owner of an engine or a
@@ -327,18 +340,18 @@ that reads it.
   counts the calls the app's custom reactors, or the engine's own code, make to
   the model for people whose only way to it is that grantee, those with no grant
   of their own and none through a team: the engine proxy tells the model which
-  app or engine is making the call (`EngineCallPermission.granteeMakingTheCall`),
+  app or engine is making the call (`RunningEngineCall.granteeMakingTheCall`),
   and `ModelUsageLimitResolver` adds the limit to that call's path after the team
   steps and before public use, as an `APP` or an `ENGINE` step, skipped for
   anyone with a grant. The single methods that take no limit keep the one the
   grantee has (`keepingModelLimits()`). Removing the grant, or deleting the
   grantee, removes the limit.
-- `setEngineGranteePermission` and `setProjectGranteePermission` give a grantee
+- `setEngineDelegatedPermission` and `setProjectDelegatedPermission` give a grantee
   its permission or edit the one it has. Giving one needs a level. An edit takes
   a level, an end date or both, like an edit of a person's, and keeps the one it
   does not give.
 - Only the owners of the engine or project, directly or through a team, and
-  admin mode make the change (`PermissionAllowedChanges.canChangeEngines`).
+  admin mode make the change (`PermissionAllowedChanges.canChangeGrantees`).
   Where only admins give access to the engine or project, only admin mode adds
   an app, agent or engine.
 - An add needs an app, or an engine of the catalog type given, that exists and
@@ -352,56 +365,56 @@ that reads it.
   `SecurityEngine2EngineUtils.targetKey`), so an engine and a project with the
   same id never share a grant. A change keeps the date it was first given.
   Deleting an engine or a project removes the rows it gave and was given.
-- The single methods are `SecurityEngineUtils.setEngineGranteePermission`,
-  `removeEngineGranteePermission` and `getEngineGranteePermissions`, and
-  `SecurityProjectUtils.setProjectGranteePermission`,
-  `removeProjectGranteePermission` and `getProjectGranteePermissions`, with
+- The single methods are `SecurityEngineUtils.setEngineDelegatedPermission`,
+  `removeEngineDelegatedPermission` and `getEngineDelegatedPermissions`, and
+  `SecurityProjectUtils.setProjectDelegatedPermission`,
+  `removeProjectDelegatedPermission` and `getProjectDelegatedPermissions`, with
   their admin mode versions on `SecurityAdminUtils`. Monolith's `/auth/engine`,
   `/auth/project`, `/auth/admin/engine` and `/auth/admin/project` endpoints of
   the same names call them, as its endpoints for people and teams call theirs.
-- `getPermissions` on an engine or a project returns its apps, agents and
-  engines as `engines`, each with its `subject` (`category` `ENGINE`, `id`,
-  `type`, `name`, the display name when it has one, and `subtype`, an engine's
-  subtype or a project's type, `WORKSPACE` for an agent) and `access` (`level`,
-  `endDate`, `usageLimit`), and `allowedPermissionChanges.canViewEngines` and
-  `canChangeEngines`. Only the editors and owners of the engine or project, and
-  admin mode, see them (`PermissionBatchUtils.canViewEngines`); anyone else
-  gets an empty list.
+- `getPermissions` on an engine or a project returns the apps, agents and
+  engines it gives a permission to as `grantees`, each with its `subject`
+  (`category` `GRANTEE`, `id`, `type`, `name`, the display name when it has one,
+  and `subtype`, an engine's subtype or a project's type, `WORKSPACE` for an
+  agent) and `access` (`level`, `endDate`, `usageLimit`), and
+  `allowedPermissionChanges.canViewGrantees` and `canChangeGrantees`. Only the
+  editors and owners of the engine or project, and admin mode, see them
+  (`PermissionBatchUtils.canViewGrantees`); anyone else gets an empty list.
 - `getPermissions` on a team's members gives each one's `access` with only the
   `endDate` of their membership, or null in it for never, which a `CHANGE` can
   send back as it is. A team's managers have no end date, so their `access` is
   null. `getPermissionsToCopy` gives a member's `source` and `target` the same
   way, so a copy into another team can keep the date.
-- `getPermissions` on a project or an engine returns `accessToEngines`, the
-  other side of `engines`: the engines and projects that give the app, agent or
+- `getPermissions` on a project or an engine returns `receivedPermissions`, the
+  other side of `grantees`: the engines and projects that give the app, agent or
   engine a permission, each with its `target` (`resourceType` `ENGINE` or
   `PROJECT`, `id`, `type`, `PROJECT` for a project, `name`, the display name
   when it has one, and `subtype`, a project's type for a project) and `access`
   (`level`, `endDate`, and on a model the `usageLimit` it gives), read by
   `SecurityEngine2EngineUtils.getEnginesGivingAccessTo`. It is changed only on
   the engine or project that gives it. The app's or engine's editors and owners, and admin
-  mode, see it (`PermissionBatchUtils.canViewAccessToEngines`,
-  `allowedPermissionChanges.canViewAccessToEngines`); anyone else gets an empty
+  mode, see it (`PermissionBatchUtils.canViewReceivedPermissions`,
+  `allowedPermissionChanges.canViewReceivedPermissions`); anyone else gets an empty
   list.
-- `SecurityAccessPermissionBatchUtils.getAllGranteePermissions` reads every
+- `SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions` reads every
   grant on the engines and projects the user can edit, or on all of them in
   admin mode, for the Resource Delegated Access and All Resource Delegated Access pages
   in Settings
   (`PermissionBatchUtils.readAllGrants`): `grants`, each with `target`,
   `subject`, `access` and `canChange` (true for the target's owners and in admin
-  mode), and `total`, for a `GranteePermissionQuery`: `search`, each side's
+  mode), and `total`, for a `DelegatedPermissionQuery`: `search`, each side's
   kind (`targetKind`, `granteeKind`: `PROJECT` or `ENGINE`, so projects using
   projects, projects using engines and engines using engines list apart) and
   type (`targetType`, `granteeType`), and the page (`limit`, `offset`). Monolith serves it at
-  `/auth/permissionBatch/getAllGranteePermissions` and
-  `/auth/admin/permissionBatch/getAllGranteePermissions`. Changes from that
+  `/auth/permissionBatch/getAllDelegatedPermissions` and
+  `/auth/admin/permissionBatch/getAllDelegatedPermissions`. Changes from that
   page are ordinary batches, one for each target.
 - The engine proxy reads the permissions in effect through
-  `SecurityEngineAccessUtils.getGranteePermission(grantee, targetId, project)`,
+  `SecurityCachedAccessUtils.getDelegatedPermission(grantee, targetId, targetIsProject)`,
   which keeps them for 30 seconds and reads them again when
-  `SecurityModelUsageLimitUtils.version()` changes, as it does after every save.
+  `AccessChangeVersion.current()` changes, as it does after every save.
 
-`test/prerna/auth/utils/EngineGranteePermissionUnitTests` covers these.
+`test/prerna/auth/utils/EngineDelegatedPermissionUnitTests` covers these.
 
 ## Digital Twins
 
@@ -746,10 +759,14 @@ the batch's own transaction through `SecurityModelUsageLimitUtils.setLimit`.
 - A key has one `MODELUSAGELIMIT` row: `setLimit` deletes every row the
   key has, its rules first, and writes one new row. Should two writes at the
   same time leave two, reads use the one changed last.
-- Every write ends with `SecurityModelUsageLimitUtils.markChanged()`, called
-  after its transaction commits, never inside it, so the limits cached on the
-  server (`ModelUsageGuard`) are read again. That includes writes of grants,
-  team memberships and a model being public, which decide which limit applies.
+- Every write ends with `AccessChangeVersion.markChanged()`, called after its
+  transaction commits, never inside it, so what is cached on the server is read
+  again: the limits (`ModelUsageGuard`) and the access the engine proxy checks
+  (`SecurityCachedAccessUtils`). That includes writes of grants, team
+  memberships, whether an engine, project or insight is public, whether an
+  engine or project is discoverable, an engine, project or insight added or
+  deleted, and who is an admin. A new kind of write that decides who can use
+  what calls it too.
   `setLimit` and the deletes run in the caller's transaction and leave it to
   the caller.
 - No limit defined (null) and Unlimited are different: no limit defined passes
@@ -956,7 +973,7 @@ batch's own `PermissionBatchException`.
 - A new subject category needs, together: the `SubjectCategory` value, a
   `PermissionSubject` factory, `describe()`, its own read, validation and write
   in `PermissionBatchUtils` (`readGranteeChangeFields`, `validateGranteeChange`
-  and `writeGranteeGrant` are the ones for `ENGINE`), its key in `subjectKey`,
+  and `writeGranteeGrant` are the ones for `GRANTEE`), its key in `subjectKey`,
   its branch in `blockForNoPermission` and in `PermissionBatchAudit`, and the
   category in `libs/sdk/src/api/access.ts`.
 - A new problem code needs a doc comment on the `Code` value and a check in
@@ -985,10 +1002,10 @@ Tests live in `test/prerna/auth/utils`:
 - `SecurityModelUsageLimitUtilsUnitTests`: how limits are stored, one row for
   each key, and which one applies, on the security database's own tables.
 - `EffectivePermissionUtilsUnitTests`: the effective access view.
-- `EngineGranteePermissionUnitTests`: an app's, agent's or engine's permission
+- `EngineDelegatedPermissionUnitTests`: an app's, agent's or engine's permission
   on an engine or project: who gives it, what it can be, how it is saved, read,
   listed on the Resource Delegated Access pages and cleaned up.
-- `SecurityEngineAccessUtilsUnitTests`: what the engine proxy's check reads.
+- `SecurityCachedAccessUtilsUnitTests`: what the engine proxy's check reads.
 
 `test/prerna/auth/access/ModelUsagePathViewUnitTests` covers the path view, in
 full and with the limits on other models hidden.

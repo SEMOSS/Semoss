@@ -121,6 +121,15 @@ public final class ExpiredAccessRemoval {
 		private final boolean hasLoginType;
 		private final List<String> keyColumns;
 
+		/**
+		 * Describes one permission table to the sweep.
+		 *
+		 * @param tableName    the table's name
+		 * @param hasLevel     whether its rows keep an access level
+		 * @param hasLoginType whether the last key column is a person's login type
+		 * @param keyColumns   the columns that name a row, the resource the access is
+		 *                     on first
+		 */
 		AccessTable(String tableName, boolean hasLevel, boolean hasLoginType, String... keyColumns) {
 			this.tableName = tableName;
 			this.hasLevel = hasLevel;
@@ -128,6 +137,11 @@ public final class ExpiredAccessRemoval {
 			this.keyColumns = List.of(keyColumns);
 		}
 
+		/**
+		 * The table's name in the security database.
+		 *
+		 * @return the name
+		 */
 		String tableName() {
 			return this.tableName;
 		}
@@ -135,6 +149,8 @@ public final class ExpiredAccessRemoval {
 		/**
 		 * The columns that name one of the table's rows, the resource the access is on
 		 * first.
+		 *
+		 * @return the columns, in the order a row's key keeps their values
 		 */
 		List<String> keyColumns() {
 			return this.keyColumns;
@@ -151,6 +167,11 @@ public final class ExpiredAccessRemoval {
 	 */
 	record EndedRow(AccessTable table, List<String> key, Integer level, Timestamp endDate) {
 
+		/**
+		 * Names the row for the log when it cannot be removed.
+		 *
+		 * @return the table and the row's key
+		 */
 		String describe() {
 			return this.table.tableName + " " + this.key;
 		}
@@ -172,6 +193,10 @@ public final class ExpiredAccessRemoval {
 		}
 	}
 
+	/**
+	 * Runs one sweep and logs how many rows it removed. A failure is logged and
+	 * never thrown, since the schedule stops after a run that throws.
+	 */
 	private static void runScheduledSweep() {
 		try {
 			int removed = removeAllEndedAccess();
@@ -192,6 +217,8 @@ public final class ExpiredAccessRemoval {
 	 */
 	static int removeAllEndedAccess() {
 		int removed = 0;
+		// Each table with end dates in turn: what people, teams, apps, agents and
+		// engines were given access to, and who is in a custom team
 		for (AccessTable table : AccessTable.values()) {
 			List<EndedRow> endedRows;
 			try {
@@ -201,6 +228,8 @@ public final class ExpiredAccessRemoval {
 				continue;
 			}
 			for (EndedRow row : endedRows) {
+				// removeEndedRow checks the end date again as it deletes, so access given again
+				// since the read is left in place
 				if (removeEndedRow(row)) {
 					removed++;
 				}
@@ -236,6 +265,15 @@ public final class ExpiredAccessRemoval {
 		return named;
 	}
 
+	/**
+	 * Reads one ended row from the columns {@link #readEndedRows} selects: the key,
+	 * then the level on a table that keeps one, then the end date.
+	 *
+	 * @param table  the table the row is in
+	 * @param result the result, on the row
+	 * @return the row
+	 * @throws Exception when a column cannot be read
+	 */
 	private static EndedRow toEndedRow(AccessTable table, ResultSet result) throws Exception {
 		List<String> key = new ArrayList<>();
 		for (int column = 1; column <= table.keyColumns.size(); column++) {
@@ -300,8 +338,9 @@ public final class ExpiredAccessRemoval {
 		if (deleted == 0) {
 			return false;
 		}
-		// After the commit, so the limits cached on this server are read again
-		SecurityModelUsageLimitUtils.markChanged();
+		// After the commit, so the access and limits cached on this server are read
+		// again
+		AccessChangeVersion.markChanged();
 		recordRemoval(table, row.key(), row.level(), row.endDate(), UserAuditTrailUtils.PERMISSION_EXPIRED_ACTION,
 				EXPIRED);
 		if (!limits.isEmpty()) {

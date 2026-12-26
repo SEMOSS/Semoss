@@ -271,8 +271,7 @@ public class AdminMyProjectsReactor extends AbstractReactor {
 						"The sort is a map with key and direction. Supported keys are 'PROJECTNAME', 'DATECREATED', and 'DATELASTEDITED' (or 'DATE_LAST_EDITED')."))
 				.key(PERMISSION_USER, "The login id of the user whose permission effectivePermissions checks.")
 				.key(PERMISSION_USER_TYPE,
-						"The login type of permissionUser, such as NATIVE or MICROSOFT. Without "
-								+ "it, the id alone is matched.")
+						"The login type of permissionUser, such as NATIVE or MICROSOFT. Required with permissionUser.")
 				.key(EFFECTIVE_PERMISSIONS, key -> key.list(Integer.class).description(
 						"""
 								Keep only the resources on which permissionUser holds one of these levels: 1 (owner), 2 (edit), \

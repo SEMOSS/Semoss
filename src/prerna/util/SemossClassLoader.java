@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.util;
 
-import java.io.DataInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -86,17 +85,17 @@ public class SemossClassLoader extends ClassLoader {
 	 * EngineCloneUtility copies any engine, with its stored secrets,
 	 * InsightsRDBMSUtils opens any app's insights database, ProjectRemoteMCP points
 	 * any project's MCP at an external server, PrivateKeyJwtProfile reads signing
-	 * approvals for the server, and EngineSyncUtility and
-	 * ProjectSyncUtility close any open engine, hold the lock that loads an engine
-	 * or a project, and keep every engine's cached metamodel, all for the reactors
-	 * that check the user first. AbstractFileWatcher and the smss watchers that
-	 * extend it, ProjectWatcher, SMSSWebWatcher and SMSSNoInitEngineWatcher, load
-	 * and register every engine and project the server finds at start up.
+	 * approvals for the server, and EngineSyncUtility and ProjectSyncUtility close
+	 * any open engine, hold the lock that loads an engine or a project, and keep
+	 * every engine's cached metamodel, all for the reactors that check the user
+	 * first. AbstractFileWatcher and the smss watchers that extend it,
+	 * ProjectWatcher, SMSSWebWatcher and SMSSNoInitEngineWatcher, load and register
+	 * every engine and project the server finds at start up.
 	 */
 	private static final Set<String> BLOCKED_PLATFORM_CLASSES = Set.of("prerna.util.DIHelper",
 			"prerna.util.SystemEngineRegistry", "prerna.security.SecretRedactor", "prerna.util.InternalUtility",
 			"prerna.engine.impl.pipeline.EngineProxyFactory", "prerna.engine.impl.pipeline.PipelineInvocationHandler",
-			"prerna.engine.impl.pipeline.PlatformOperation", "prerna.engine.impl.pipeline.EngineCallPermission",
+			"prerna.engine.impl.pipeline.PlatformOperation", "prerna.engine.impl.pipeline.RunningEngineCall",
 			"prerna.engine.impl.pipeline.AgentRunOperation", "prerna.om.InsightStore",
 			"prerna.util.LocalMasterConceptIdHash", "prerna.util.SystemProjectSeeder",
 			"prerna.util.SystemDatabaseSchemaUtils", "prerna.util.EngineCloneUtility", "prerna.util.InsightsRDBMSUtils",
@@ -1547,35 +1546,9 @@ public class SemossClassLoader extends ClassLoader {
 	 * @throws IOException If there is a problem reading the file.
 	 */
 	private byte[] loadClassData(String name) throws IOException {
-		FileInputStream stream = null;
-		DataInputStream in = null;
-		byte buff[] = null;
-		try {
-			stream = new FileInputStream(new File(folder + "/" + name));
-			int size = stream.available();
-			buff = new byte[size];
-			in = new DataInputStream(stream);
-			// Reading the binary data
-			in.readFully(buff);
-		} finally {
-			try {
-				if (stream != null) {
-					stream.close();
-				}
-			} catch (IOException e) {
-				classLogger.error("Failed to close FileInputStream for class file '{}' in folder '{}'", name, folder,
-						e);
-			}
-			try {
-				if (in != null) {
-					in.close();
-				}
-			} catch (IOException e) {
-				classLogger.error("Failed to close DataInputStream for class file '{}' in folder '{}'", name, folder,
-						e);
-			}
+		try (FileInputStream stream = new FileInputStream(new File(folder + "/" + name))) {
+			return stream.readAllBytes();
 		}
-		return buff;
 	}
 
 	/**
@@ -1761,6 +1734,16 @@ public class SemossClassLoader extends ClassLoader {
 		private String sandboxSuper;
 		private boolean isInterface;
 
+		/**
+		 * Prepares the rewrite of one class.
+		 *
+		 * @param cv               the visitor that takes the rewritten class
+		 * @param methodLocals     each method the class declares, by its name and
+		 *                         descriptor together, with the number of local slots
+		 *                         it uses
+		 * @param approvedPackages the library packages an admin approved for sharing
+		 *                         with project code, as name prefixes
+		 */
 		SandboxClassVisitor(ClassVisitor cv, Map<String, Integer> methodLocals, List<String> approvedPackages) {
 			super(Opcodes.ASM9, cv);
 			this.methodLocals = methodLocals;
@@ -2060,6 +2043,23 @@ public class SemossClassLoader extends ClassLoader {
 		 */
 		private final ValueRule returnRule;
 
+		/**
+		 * Prepares the rewrite of one method's body.
+		 *
+		 * @param mv              the visitor that takes the rewritten method
+		 * @param owner           the visitor of the class the method is in
+		 * @param className       the internal name of that class
+		 * @param originalSuper   the internal name of the class it extends in its own
+		 *                        bytecode
+		 * @param sandboxSuper    the internal name of the sandbox class it is moved
+		 *                        onto, or null when it does not extend a JDK class
+		 *                        loader
+		 * @param declaredMethods the methods the class declares, each by its name and
+		 *                        descriptor together
+		 * @param spareLocals     the first local slot the method does not use
+		 * @param returnRule      the rule for the value the method returns, or null
+		 *                        when it has none
+		 */
 		SandboxMethodVisitor(MethodVisitor mv, SandboxClassVisitor owner, String className, String originalSuper,
 				String sandboxSuper, Set<String> declaredMethods, int spareLocals, ValueRule returnRule) {
 			super(Opcodes.ASM9, mv);
@@ -2161,6 +2161,12 @@ public class SemossClassLoader extends ClassLoader {
 		 * Writes a call as it is, then keeps the class loader it returns, if it returns
 		 * one, in the sandbox, and swaps a page size PDFBox shares that it returns for
 		 * a copy.
+		 *
+		 * @param opcode     the call instruction, such as INVOKEVIRTUAL
+		 * @param owner      the internal name of the class the call names
+		 * @param name       the method called
+		 * @param descriptor the method's descriptor
+		 * @param itf        whether the class the call names is an interface
 		 */
 		private void callKeepingResultInSandbox(int opcode, String owner, String name, String descriptor, boolean itf) {
 			super.visitMethodInsn(opcode, owner, name, descriptor, itf);
@@ -2174,6 +2180,9 @@ public class SemossClassLoader extends ClassLoader {
 		/**
 		 * The sandbox class a loader call moves to when it names a JDK loader class, or
 		 * the same owner when it names a project class.
+		 *
+		 * @param owner the internal name of the class the call names
+		 * @return the internal name of the class to call instead
 		 */
 		private String loaderOwner(String owner) {
 			return LOADER_BASES.getOrDefault(owner, owner);
@@ -2182,6 +2191,11 @@ public class SemossClassLoader extends ClassLoader {
 		/**
 		 * True when this class declares a method itself, which makes a call to it a
 		 * call to the project's own code.
+		 *
+		 * @param owner      the internal name of the class the call names
+		 * @param name       the method called
+		 * @param descriptor the method's descriptor
+		 * @return true if the call is to a method this class declares
 		 */
 		private boolean declaresItself(String owner, String name, String descriptor) {
 			return owner.equals(this.className) && this.declaredMethods.contains(name + descriptor);

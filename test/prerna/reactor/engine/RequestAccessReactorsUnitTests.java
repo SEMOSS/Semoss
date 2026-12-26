@@ -31,6 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -40,6 +42,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.utils.AbstractReactorPermissionUnitTestsSetup;
@@ -47,9 +50,12 @@ import prerna.auth.utils.AdminSecurityGroupUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.notifications.NotificationDbUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.insights.RequestInsightReactor;
 import prerna.reactor.project.RequestProjectReactor;
+import prerna.util.EmailUtility;
+import prerna.util.Utility;
 
 /**
  * Asking for access to an engine, a project or an insight. A person may ask for
@@ -153,6 +159,33 @@ class RequestAccessReactorsUnitTests extends AbstractReactorPermissionUnitTestsS
 		assertEquals(level.getLevelName(),
 				SecurityProjectUtils.getUserWaitingAccessRequest(this.requester, PROJECT).get("permission"));
 		assertEquals(level.getId(), levelAskedForOnTheInsight());
+	}
+
+	/**
+	 * A request is saved before its owners are told, so the person asking is told
+	 * it was made even when the email to the owners fails.
+	 */
+	@Test
+	void aRequestStandsWhenTheOwnersCannotBeTold() throws Exception {
+		SecurityEngineUtils.setEngineDiscoverable(this.owner, ENGINE, true);
+		SecurityProjectUtils.setProjectDiscoverable(this.owner, PROJECT, true);
+
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
+				MockedStatic<NotificationDbUtils> notifications = mockStatic(NotificationDbUtils.class);
+				MockedStatic<EmailUtility> emails = mockStatic(EmailUtility.class, email -> {
+					throw new IllegalStateException("The mail server is down");
+				})) {
+			utility.when(Utility::isNotificationDatabaseEnabled).thenReturn(true);
+
+			assertTrue(askForEngine("EDIT").contains(REQUESTED));
+			assertTrue(askForProject("EDIT").contains(REQUESTED));
+			assertTrue(askForInsight("EDIT").contains(REQUESTED));
+		}
+
+		assertEquals("EDIT", SecurityEngineUtils.getUserWaitingAccessRequest(this.requester, ENGINE).get("permission"));
+		assertEquals("EDIT",
+				SecurityProjectUtils.getUserWaitingAccessRequest(this.requester, PROJECT).get("permission"));
+		assertEquals(AccessPermissionEnum.EDIT.getId(), levelAskedForOnTheInsight());
 	}
 
 	private String askForEngine(String level) {

@@ -48,7 +48,7 @@ import java.util.Locale;
  * @param limit       how many to return, or 0 or less for all
  * @param offset      how many to skip
  */
-public record GranteePermissionQuery(String search, String targetKind, String targetType, String granteeKind,
+public record DelegatedPermissionQuery(String search, String targetKind, String targetType, String granteeKind,
 		String granteeType, int limit, int offset) {
 
 	/** A project, on either side */
@@ -61,7 +61,7 @@ public record GranteePermissionQuery(String search, String targetKind, String ta
 	 *
 	 * @throws IllegalArgumentException when a kind is neither PROJECT nor ENGINE
 	 */
-	public GranteePermissionQuery {
+	public DelegatedPermissionQuery {
 		targetKind = readKind(targetKind);
 		granteeKind = readKind(granteeKind);
 	}
@@ -71,8 +71,8 @@ public record GranteePermissionQuery(String search, String targetKind, String ta
 	 *
 	 * @return the query
 	 */
-	public static GranteePermissionQuery all() {
-		return new GranteePermissionQuery(null, null, null, null, null, 0, 0);
+	public static DelegatedPermissionQuery all() {
+		return new DelegatedPermissionQuery(null, null, null, null, null, 0, 0);
 	}
 
 	/**
@@ -86,6 +86,12 @@ public record GranteePermissionQuery(String search, String targetKind, String ta
 		return kind == null || kind.equals(isProject ? PROJECT_KIND : ENGINE_KIND);
 	}
 
+	/**
+	 * Reads which kind a filter asks for, ignoring case and surrounding spaces.
+	 *
+	 * @param kind {@code PROJECT} or {@code ENGINE}, or blank for either
+	 * @return the kind, or null for either
+	 */
 	private static String readKind(String kind) {
 		if (kind == null || kind.isBlank()) {
 			return null;

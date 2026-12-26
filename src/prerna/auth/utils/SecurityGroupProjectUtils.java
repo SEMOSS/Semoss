@@ -58,6 +58,7 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.Utility;
 
 public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 
@@ -86,78 +87,18 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Determine if a group can view a project
-	 * 
-	 * @param user
-	 * @param projectId
-	 * @return
+	 * Whether a team the user is in now, a login provider group or a custom team,
+	 * has access to a project, by {@link CurrentPermissionLevel#teamLevelOf}. A
+	 * grant that has ended does not count.
+	 *
+	 * @param user      the signed in user
+	 * @param projectId the project
+	 * @return whether one of the user's teams can view the project
+	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
 	public static boolean userGroupCanViewProject(User user, String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PERMISSION", "!=", null,
-				PixelDataType.CONST_INT));
-		// Matches each login's custom teams and its provider groups, each team by its
-		// id and type together
-		OrQueryFilter orFilter = new OrQueryFilter();
-		List<AuthProvider> logins = user.getLogins();
-		boolean anyUserGroups = false;
-		for (AuthProvider login : logins) {
-			AccessToken accessToken = user.getAccessToken(login);
-			Collection<String> userGroups = accessToken.getUserGroups();
-			String userGroupType = accessToken.getUserGroupType();
-			Collection<String> userCustomGroups = AdminSecurityGroupUtils.getUserCustomGroups(accessToken);
-			if (userGroups.isEmpty() && userCustomGroups.isEmpty()) {
-				continue;
-			} else {
-				// one of the logins has a group. set checker to false
-				anyUserGroups = true;
-			}
-			if (!userCustomGroups.isEmpty()) {
-				AndQueryFilter customAndFilter = new AndQueryFilter();
-				customAndFilter.addFilter(
-						SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__TYPE", "==", "CUSTOM"));
-				customAndFilter.addFilter(
-						SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__ID", "==", userCustomGroups));
-				orFilter.addFilter(customAndFilter);
-			}
-			if (!userGroups.isEmpty()) {
-				AndQueryFilter andFilter = new AndQueryFilter();
-				andFilter.addFilter(
-						SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__TYPE", "==", userGroupType));
-				andFilter.addFilter(
-						SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__ID", "==", userGroups));
-				orFilter.addFilter(andFilter);
-			}
-		}
-
-		// A user in no team has no team grant, so the query is not run with an empty
-		// filter
-		if (!anyUserGroups) {
-			return false;
-		}
-
-		qs.addExplicitFilter(orFilter);
-		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPPROJECTPERMISSION__PERMISSION"));
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (wrapper.hasNext()) {
-				Object[] values = wrapper.next().getValues();
-				Object val = values[0];
-				if (val != null) {
-					// actually do not care what the value is - we have a record so that means we
-					// can at least view
-					return true;
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user's group can view project.", e);
-			throw new IllegalArgumentException("Failed to retrieve existing group project permissions for user", e);
-		}
-
-		return false;
+		// every level can view, so any level a team gives is enough
+		return CurrentPermissionLevel.teamLevelOf(user, PermissionTargetResource.project(projectId)) != null;
 	}
 
 	/**
@@ -330,7 +271,8 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 				}
 			}
 		} catch (Exception e) {
-			classLogger.error("Unable to determine the highest group-based project permission.", e);
+			classLogger.error("Unable to read the user's own permission on project {}",
+					Utility.cleanLogString(projectId), e);
 			throw new IllegalArgumentException("Failed to retrieve existing project permissions for user", e);
 		}
 
@@ -367,7 +309,8 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 				}
 			}
 		} catch (Exception e) {
-			classLogger.error("Unable to determine the highest group-based project permission.", e);
+			classLogger.error("Unable to read the permission the user's groups give on project {}",
+					Utility.cleanLogString(projectId), e);
 			throw new IllegalArgumentException("Failed to retrieve existing project permissions for user", e);
 		}
 
@@ -605,7 +548,7 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__TYPE"));
 		{
 			// leave out the groups that already have access; a grant that has ended is
-			// none, so its team can be given access again
+			// none, so its team can be given access again.
 			// A team is its id and type together, so both are joined into one key to
 			// compare
 			SelectQueryStruct attachedQs = new SelectQueryStruct();
