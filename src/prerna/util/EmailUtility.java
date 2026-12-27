@@ -29,8 +29,11 @@ package prerna.util;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Callable;
@@ -38,6 +41,7 @@ import java.util.concurrent.Callable;
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import jakarta.mail.AuthenticationFailedException;
 import jakarta.mail.Message;
@@ -84,6 +88,7 @@ public class EmailUtility {
 	private static final String INSIGHT_NAME_REPLACEMENT = "$insightName$";
 	private static final String ENGINE_TYPE_REPLACEMENT = "$engineType$";
 	private static final String PERMISSION_REPLACEMENT = "$permission$";
+	private static final String ACCESS_ENDS_REPLACEMENT = "$accessEnds$";
 	private static final String USER_NAME_REPLACEMENT = "$userName$";
 	private static final String USER_EMAIL_REPLACEMENT = "$userEmail$";
 	private static final String REQUEST_REASON_REPLACEMENT = "$requestReason$";
@@ -92,6 +97,15 @@ public class EmailUtility {
 	private static final String PROJECT_BLOCK_REPLACEMENT = "$projectBlock$";
 
 	private static final String DEFAULT_REQUEST_REASON = "I'd like access, please.";
+
+	/** What an email says of access with no end date */
+	private static final String NEVER_ENDS = "Never";
+	/**
+	 * How an email writes when access ends: in UTC, and saying so, since the
+	 * readers' time zones are not known
+	 */
+	private static final DateTimeFormatter ACCESS_ENDS_FORMAT = DateTimeFormatter
+			.ofPattern("MMMM d, yyyy 'at' h:mm a 'UTC'", Locale.ENGLISH);
 
 	public enum RESOURCE_TYPE {
 		PROJECT, ENGINE
@@ -401,7 +415,7 @@ public class EmailUtility {
 
 		String permission = requestedPermission;
 		if (permission != null && permission.length() == 1) {
-			permission = AccessPermissionEnum.getPermissionValueById(permission);
+			permission = AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission);
 		}
 		if (requestComment == null || requestComment.isEmpty()) {
 			requestComment = DEFAULT_REQUEST_REASON;
@@ -466,7 +480,7 @@ public class EmailUtility {
 
 		String permission = requestedPermission;
 		if (permission != null && permission.length() == 1) {
-			permission = AccessPermissionEnum.getPermissionValueById(permission);
+			permission = AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission);
 		}
 		if (requestComment == null || requestComment.isEmpty()) {
 			requestComment = DEFAULT_REQUEST_REASON;
@@ -493,16 +507,24 @@ public class EmailUtility {
 
 	/**
 	 * Creates access request approval email and sends notification for
-	 * project/engine resources.
+	 * project/engine resources. It goes to the owners and to the person whose
+	 * request was approved, each when they have an email, and is not sent when none
+	 * of them has one.
 	 * 
 	 * @param currentUser
-	 * @param affectedUserId
+	 * @param affectedUserId         the user id of the person whose request was
+	 *                               approved
+	 * @param affectedUserType       that person's login type, or null when not
+	 *                               known
 	 * @param engineId
 	 * @param affectedUserPermission
+	 * @param affectedUserEndDate    when that person's access ends, in UTC as an
+	 *                               ISO date and time, or null for never
 	 * @param accessRequestType
 	 */
 	public static void sendAccessRequestApprovalEmailNotification(User currentUser, String affectedUserId,
-			String engineId, String affectedUserPermission, RESOURCE_TYPE accessRequestType) {
+			String affectedUserType, String engineId, String affectedUserPermission, String affectedUserEndDate,
+			RESOURCE_TYPE accessRequestType) {
 		SMTPFunctionEngine mailEngine = SocialPropertiesUtil.getInstance().getSmtpEngine();
 		if (mailEngine == null) {
 			return;
@@ -528,13 +550,20 @@ public class EmailUtility {
 			return;
 		}
 
-		List<Map<String, Object>> userInfo = SecurityUserUtils.getUserNameEmailByUserId(affectedUserId);
-		String userName = (String) userInfo.get(0).get("userName");
-		String userEmail = (String) userInfo.get(0).get("userEmail");
-		String createdBy = currentUser.getAccessToken(currentUser.getLogins().get(0)).getName();
+		Pair<String, String> affectedUser = Pair.with(affectedUserId, ValueUtils.trimToNull(affectedUserType));
+		String[] nameAndEmail = SecurityUserUtils.getNamesAndEmails(List.of(affectedUser)).get(affectedUser);
+		if (nameAndEmail == null) {
+			throw new IllegalArgumentException("User " + affectedUserId + " does not have an account");
+		}
+		// an account may have no name or email, which the message shows as empty text
+		String userName = ValueUtils.toStringOrEmpty(nameAndEmail[0]);
+		String userEmail = ValueUtils.toStringOrEmpty(nameAndEmail[1]);
+		String createdBy = ValueUtils
+				.toStringOrEmpty(currentUser.getAccessToken(currentUser.getLogins().get(0)).getName());
 
 		Map<String, String> emailReplacements = SocialPropertiesUtil.getInstance().getEmailStaticProps();
 		emailReplacements.put(PERMISSION_REPLACEMENT, affectedUserPermission);
+		emailReplacements.put(ACCESS_ENDS_REPLACEMENT, describeAccessEnd(affectedUserEndDate));
 		emailReplacements.put(USER_NAME_REPLACEMENT, userName);
 		emailReplacements.put(USER_EMAIL_REPLACEMENT, userEmail);
 		emailReplacements.put(ACTION_CREATEDBY_USERNAME_REPLACEMENT, createdBy);
@@ -542,29 +571,40 @@ public class EmailUtility {
 		List<String> recipients;
 		if (accessRequestType == RESOURCE_TYPE.PROJECT) {
 			recipients = SecurityProjectUtils.getProjectOwners(engineId);
-			if (recipients == null || recipients.isEmpty()) {
-				return;
-			}
 			String projectName = SecurityProjectUtils.getProjectAliasForId(engineId);
 			emailReplacements.put(PROJECT_NAME_REPLACEMENT, projectName);
 		} else {
 			recipients = SecurityEngineUtils.getEngineOwners(engineId);
-			if (recipients == null || recipients.isEmpty()) {
-				return;
-			}
 			String engineName = SecurityEngineUtils.getEngineAliasForId(engineId);
 			String engineType = String.valueOf(SecurityEngineUtils.getEngineType(engineId)).toLowerCase();
 			emailReplacements.put(ENGINE_NAME_REPLACEMENT, engineName);
 			emailReplacements.put(ENGINE_TYPE_REPLACEMENT, engineType);
 		}
 
-		if (!recipients.contains(userEmail)) {
+		// recipients holds only owners who have an email. The person whose request was
+		// approved is added when they have one too
+		if (!ValueUtils.isBlank(userEmail) && !recipients.contains(userEmail)) {
 			recipients.add(userEmail);
+		}
+		if (recipients.isEmpty()) {
+			return;
 		}
 
 		String message = EmailUtility.fillEmailComponents(template, emailReplacements);
 		mailEngine.sendEmail(recipients.toArray(new String[0]), null, null,
 				SocialPropertiesUtil.getInstance().getSmtpSender(), subject, message, true, null);
+	}
+
+	/**
+	 * Writes when someone's access ends, as an email shows it.
+	 *
+	 * @param endDate the end date in UTC, as an ISO date and time, or null for
+	 *                never
+	 * @return the date and time, such as {@code March 31, 2027 at 3:59 AM UTC}, or
+	 *         {@code Never}
+	 */
+	static String describeAccessEnd(String endDate) {
+		return ValueUtils.isBlank(endDate) ? NEVER_ENDS : OffsetDateTime.parse(endDate).format(ACCESS_ENDS_FORMAT);
 	}
 
 	/**

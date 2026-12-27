@@ -40,7 +40,6 @@ import prerna.engine.api.IDatabaseEngine;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.masterdatabase.util.GenerateMetamodelUtility;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;

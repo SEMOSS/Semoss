@@ -44,12 +44,12 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class MilvusVectorQueryFilterTranslationHelperUnitTests {
 
-	private MilvusVectorQueryFitlerTranslationHelper helper;
+	private MilvusVectorQueryFilterTranslationHelper helper;
 	private String tableName;
 
 	@BeforeEach
 	void setUp() {
-		helper = new MilvusVectorQueryFitlerTranslationHelper();
+		helper = new MilvusVectorQueryFilterTranslationHelper();
 		tableName = "MILVUS_TABLE_NAME";
 	}
 

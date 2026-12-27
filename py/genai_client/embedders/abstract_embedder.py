@@ -3,15 +3,19 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, List, Optional, TYPE_CHECKING
 import numpy as np
 from ..constants import (
+    EMBEDDING_PURPOSE,
     MODEL_NAME,
     AskModelEngineResponse,
+    EmbeddingPurpose,
     EmbeddingsModelEngineResponse,
     EmbeddingsModelEngineResponse2,
+    MultiModalEmbeddingsResponse,
 )
 from ..tokenizers.abstract_tokenizer import AbstractTokenizer
 from ..text_generation.model_engine_exception import (
     ErrorDetails,
-    ModelEngineException,
+    provider_error_response,
+    usage_limit_error_response,
 )
 from ..usage_ceiling import (
     IMAGE_TOKENS_ESTIMATE,
@@ -27,6 +31,10 @@ if TYPE_CHECKING:
 
 
 class AbstractEmbedder(ABC):
+
+    # True in an embedder whose provider takes what the embeddings are for; only
+    # those receive an ``embedding_purpose`` in ``embeddings_call``
+    USES_EMBEDDING_PURPOSE = False
 
     def __init__(self, **kwargs):
         self.model_name = kwargs[MODEL_NAME]
@@ -48,7 +56,11 @@ class AbstractEmbedder(ABC):
                 )
             except UsageLimitDoesNotFitError as e:
                 return self._usage_limit_error(e)
-        response = self.embeddings_call(strings_to_embed, **kwargs)
+        self._take_embedding_purpose(kwargs)
+        try:
+            response = self.embeddings_call(strings_to_embed, **kwargs)
+        except Exception as e:
+            return self._provider_error(e)
         if isinstance(response, EmbeddingsModelEngineResponse2) or isinstance(
             response, ErrorDetails
         ):
@@ -63,6 +75,14 @@ class AbstractEmbedder(ABC):
         self, strings_to_embed, **kwargs: Any
     ) -> EmbeddingsModelEngineResponse:
         pass
+
+    def _take_embedding_purpose(self, kwargs: Dict[str, Any]) -> None:
+        """Read what the embeddings are for into ``kwargs`` as an
+        ``EmbeddingPurpose``. Every caller may say it, whichever model it calls, so
+        it is taken out for a model that does not use it."""
+        purpose = EmbeddingPurpose.from_value(kwargs.pop(EMBEDDING_PURPOSE, None))
+        if purpose is not None and self.USES_EMBEDDING_PURPOSE:
+            kwargs[EMBEDDING_PURPOSE] = purpose
 
     def count_embedding_tokens(self, strings_to_embed: List[str]) -> PromptCount:
         """Count the input for the usage ceiling: the embedder's tokenizer when
@@ -97,10 +117,7 @@ class AbstractEmbedder(ABC):
     ) -> Optional[Dict]:
         """The USAGE_LIMIT_DOES_NOT_FIT error response when a multi modal input does
         not fit its ``usage_ceiling``, or None when it fits or has none.
-
-        An embedder that overrides ``multi_modal_embeddings``, such as the
-        Google GenAI one, calls this first, as the input arrives in its own
-        arguments rather than through ``embeddings``."""
+        ``multi_modal_embeddings`` checks it before the call."""
         ceiling = UsageCeiling.from_value(ceiling_value)
         if ceiling is None:
             return None
@@ -113,32 +130,63 @@ class AbstractEmbedder(ABC):
         return None
 
     def _usage_limit_error(self, error: UsageLimitDoesNotFitError) -> Dict:
-        """The USAGE_LIMIT_DOES_NOT_FIT error response. ``response`` repeats the
-        message, so a caller that reads only ``response`` still shows it."""
-        details = ModelEngineException(
-            error=error, client=type(self).__name__, model=str(self.model_name)
-        ).parse_error()
-        return {**details.model_dump(), "response": details.message}
+        """The USAGE_LIMIT_DOES_NOT_FIT error response of this embedder."""
+        return usage_limit_error_response(error, type(self).__name__, self.model_name)
+
+    def _provider_error(self, error: Exception) -> Dict:
+        """The error response of a call, or of one input, that the provider failed.
+        The error is read by its kind, or by the HTTP status it carries."""
+        return provider_error_response(error, type(self).__name__, self.model_name)
 
     def multi_modal_embeddings(
         self,
-        text: List[str] = None,
-        image: List[str] = None,
-        video: List[str] = None,
+        text: Optional[List[str]] = None,
+        image: Optional[List[str]] = None,
+        video: Optional[List[str]] = None,
         **kwargs: Any,
     ) -> Dict:
-        """Embed text/image/video together, broken out by modality.
+        """Embed text, images and videos, broken out by modality.
 
-        Optional capability: embedders that support it override this method.
-        The default reports that the operation is not implemented rather than
-        raising, so callers get a graceful response.
+        An embedder that embeds them says so in ``embeds_multi_modal`` and makes
+        the call in ``multi_modal_embeddings_call``; the others report that it is
+        not implemented. An input that does not fit the ``usage_ceiling`` is
+        refused before the provider is called, and a call the provider fails gives
+        its error response.
         """
-        # nothing is embedded, so the ceiling is dropped unused
-        kwargs.pop(USAGE_CEILING, None)
-        return {
-            "response": "This model does not support multi modal embeddings.",
-            "implemented": False,
-        }
+        ceiling = kwargs.pop(USAGE_CEILING, None)
+        self._take_embedding_purpose(kwargs)
+        try:
+            if not self.embeds_multi_modal():
+                return {
+                    "response": "This model does not support multi modal embeddings.",
+                    "implemented": False,
+                }
+            refused = self.multi_modal_input_error(ceiling, text, image, video)
+            if refused is not None:
+                return refused
+            response = self.multi_modal_embeddings_call(text, image, video, **kwargs)
+        except Exception as e:
+            return self._provider_error(e)
+        return response.model_dump()
+
+    def embeds_multi_modal(self) -> bool:
+        """Whether the model embeds images and videos as well as text. An embedder
+        that answers True makes the call in ``multi_modal_embeddings_call``."""
+        return False
+
+    def multi_modal_embeddings_call(
+        self,
+        text: Optional[List[str]] = None,
+        image: Optional[List[str]] = None,
+        video: Optional[List[str]] = None,
+        **kwargs: Any,
+    ) -> MultiModalEmbeddingsResponse:
+        """Embed each input at its position in its modality's list. An input that
+        cannot be read, or that the provider fails on, has an ``error`` in its
+        place, and the others are still embedded."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not embed images and videos"
+        )
 
     def ask(self, *args, **kwargs) -> Dict:
         response = "This model does not support text generation."

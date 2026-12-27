@@ -56,7 +56,7 @@ import prerna.engine.impl.owl.ReadOnlyOWLEngine;
 import prerna.engine.impl.rdf.RDFFileSesameEngine;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.masterdatabase.utility.MetadataUtility;
-import prerna.reactor.masterdatabase.util.GenerateMetamodelUtility;
+import prerna.reactor.masterdatabase.GenerateMetamodelUtility;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.LocalMasterConceptIdHash;
@@ -169,9 +169,6 @@ public class AddToMasterDB {
 			} else if (propEngType.contains("RNative")) {
 				dbType = IDatabaseEngine.DATABASE_TYPE.R; // process it as a flat file I bet
 				engineTypeString = "TYPE:R";
-			} else if (propEngType.contains("Janus")) {
-				dbType = IDatabaseEngine.DATABASE_TYPE.JANUS_GRAPH;
-				engineTypeString = "TYPE:JANUS_GRAPH";
 			} else {
 				dbType = IDatabaseEngine.DATABASE_TYPE.SESAME;
 				engineTypeString = "TYPE:RDF";

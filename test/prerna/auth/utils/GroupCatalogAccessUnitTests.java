@@ -132,8 +132,8 @@ class GroupCatalogAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		assertEquals(1, rows.size());
 		assertEquals("shared", rows.getFirst().get(kind + "_id"));
 		assertPermission(kind, rows.getFirst(), permission, null);
-		assertEquals(List.of(AccessPermissionEnum.getPermissionValueById(permission)),
-				groupPermissions(kind, "shared"));
+		assertEquals(List.of(AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission)),
+				levelInEffect(kind, "shared"));
 		assertEquals("shared", info(kind, "shared").get(kind + "_id"));
 		assertThrows(IllegalArgumentException.class, () -> info(kind, "unshared"));
 	}
@@ -154,7 +154,7 @@ class GroupCatalogAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		}
 		List<Map<String, Object>> rows = list(kind, Map.of());
 		assertEquals(1, rows.size());
-		assertPermission(kind, rows.getFirst(), 2, AccessPermissionEnum.getIdByPermission(directPermission));
+		assertPermission(kind, rows.getFirst(), 2, AccessPermissionEnum.getLevelIdByNameOrReadOnly(directPermission));
 		assertEquals("shared", info(kind, "shared").get(kind + "_id"));
 	}
 
@@ -193,7 +193,7 @@ class GroupCatalogAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		assertTrue(list(kind, Map.of()).isEmpty());
 		assertTrue(resourceIds(kind, false, true).isEmpty());
 		assertTrue(details(kind, "shared").isEmpty());
-		assertTrue(groupPermissions(kind, "shared").isEmpty());
+		assertTrue(levelInEffect(kind, "shared").isEmpty());
 		ExpiredAccessRemoval.removeAllEndedAccess();
 		assertThrows(IllegalArgumentException.class, () -> info(kind, "shared"));
 	}
@@ -208,7 +208,7 @@ class GroupCatalogAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		assertTrue(list(kind, Map.of()).isEmpty());
 		assertTrue(resourceIds(kind, false, true).isEmpty());
 		assertTrue(details(kind, "shared").isEmpty());
-		assertTrue(groupPermissions(kind, "shared").isEmpty());
+		assertTrue(levelInEffect(kind, "shared").isEmpty());
 		assertThrows(IllegalArgumentException.class, () -> info(kind, "shared"));
 	}
 
@@ -223,7 +223,7 @@ class GroupCatalogAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		assertThrows(IllegalArgumentException.class, () -> info(kind, "unshared"));
 		assertTrue(details(kind, "unshared").isEmpty());
 		assertTrue(resourceIds(kind, false, true).isEmpty());
-		assertTrue(groupPermissions(kind, "unshared").isEmpty());
+		assertTrue(levelInEffect(kind, "unshared").isEmpty());
 	}
 
 	@ParameterizedTest
@@ -427,9 +427,14 @@ class GroupCatalogAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 						includeExistingAccess);
 	}
 
-	private List<String> groupPermissions(String kind, String id) {
-		return kind.equals("engine") ? SecurityUserEngineUtils.getActualGroupUserEnginePermission(member, id)
-				: SecurityUserProjectUtils.getActualGroupUserProjectPermission(member, id);
+	/**
+	 * The level the member holds on a resource now, by name, as a list: empty when
+	 * they hold none.
+	 */
+	private List<String> levelInEffect(String kind, String id) {
+		AccessPermissionEnum level = kind.equals("engine") ? SecurityEngineUtils.getCurrentUserEngineLevel(member, id)
+				: SecurityProjectUtils.getCurrentUserProjectLevel(member, id);
+		return level == null ? List.of() : List.of(level.getLevelName());
 	}
 
 	private void setDiscoverable(String kind, String id, boolean discoverable) throws Exception {

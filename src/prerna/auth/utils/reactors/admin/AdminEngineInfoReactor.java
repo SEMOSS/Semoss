@@ -69,6 +69,7 @@ public class AdminEngineInfoReactor extends AbstractReactor {
 
 		// we filtered to a single database
 		Map<String, Object> databaseInfo = baseInfo.get(0);
+		// The engine's metadata tags join its settings, without its markdown
 		databaseInfo.putAll(SecurityEngineUtils.getAggregateEngineMetadata(engineId, getMetaKeys(), true));
 		return new NounMetadata(databaseInfo, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.ENGINE_INFO);
 	}

@@ -141,9 +141,8 @@ public class OpenAIDecisionsReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"Evaluate native OpenAI predicate, choice, and score questions using an OpenAI model engine.")
+		return super.getReactorDefinition().description(
+				"Evaluate native OpenAI predicate, choice, and score questions using an OpenAI or Azure OpenAI model engine.")
 				.key("input", "Text or a list of native OpenAI input items, including messages with role and content.")
 				.key("questions",
 						"List of native OpenAI question objects with type (predicate, choice, score), instructions, and optional name.")

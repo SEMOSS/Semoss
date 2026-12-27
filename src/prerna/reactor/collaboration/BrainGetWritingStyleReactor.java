@@ -75,13 +75,13 @@ public class BrainGetWritingStyleReactor extends AbstractCollaborationReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Read the owner's enabled persona before writing or rewriting email content (a new email, reply, "
+				"Read the owner's enabled style before writing or rewriting email content (a new email, reply, "
 						+ "forwarding note, subject line, or suggested email wording) or a Teams message as them. "
 						+ "Call with {} and read its result before generating the text, even for a short draft. "
 						+ "Do not call for other writing, ordinary answers, or only reading, searching, summarizing, "
 						+ "saving, sending, or attaching files. Fetch again for each writing request.")
 				.key(RECIPIENTS, "Optional list of resolved bare email addresses, accepted for existing callers.")
-				.output(Map.class, "The persona field contains the owner's writing guidance when enabled. "
+				.output(Map.class, "The persona field holds the owner's style, their writing guidance, when enabled. "
 						+ "When absent, use the owner's current request and ordinary correspondence conventions.");
 	}
 }

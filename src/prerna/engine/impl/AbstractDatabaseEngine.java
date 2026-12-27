@@ -106,25 +106,9 @@ public abstract class AbstractDatabaseEngine extends AbstractEngine implements I
 
 	protected ZoneId databaseZoneId;
 
-	/**
-	 * Opens a database as defined by its properties file. What is included in the
-	 * properties file is dependent on the type of engine that is being initiated.
-	 * This is the function that first initializes an engine with the property file
-	 * at the very least defining the data store.
-	 * 
-	 * @param smssFilePath contains all information regarding the data store and how
-	 *                     the engine should be instantiated. Dependent on what type
-	 *                     of engine is being instantiated.
-	 */
 	@Override
-	public void open(String smssFilePath) throws Exception {
-		setSmssFilePath(smssFilePath);
-		this.open(Utility.loadProperties(smssFilePath));
-	}
-
-	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 		// the field holds the SMSS value of KEEP_INPUT_OUTPUT, which a database does
 		// not follow (see keepInputOutput)
 		if (!this.keepInputOutput && keepInputOutput()) {
@@ -200,8 +184,6 @@ public abstract class AbstractDatabaseEngine extends AbstractEngine implements I
 				}
 				ExternalDatabaseMetadataHelper.parseJsonToOwl(this);
 			} catch (Exception e) {
-				classLogger.warn("Could not load metadata externally for {}",
-						SmssUtilities.getUniqueName(this.engineName, this.engineId));
 				classLogger.error("Failed to load the external metadata into the OWL for engine {}",
 						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 			}
@@ -223,9 +205,6 @@ public abstract class AbstractDatabaseEngine extends AbstractEngine implements I
 			try {
 				this.databaseZoneId = ZoneId.of(dbZoneIdStr);
 			} catch (Exception e) {
-				classLogger.warn("Could not determine the database zone id from string input = {} for engine {}",
-						Utility.cleanLogString(dbZoneIdStr),
-						SmssUtilities.getUniqueName(this.engineName, this.engineId));
 				classLogger.error("Failed to parse the database zone id {} for engine {}",
 						Utility.cleanLogString(dbZoneIdStr),
 						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
@@ -396,7 +375,6 @@ public abstract class AbstractDatabaseEngine extends AbstractEngine implements I
 			baseRelEngine.commit();
 			setBaseDataEngine(baseRelEngine);
 		} catch (Exception e) {
-			classLogger.warn("Error occurred loading the OWL file for the database");
 			classLogger.error("Failed to load the OWL file {} for engine {}",
 					Utility.cleanLogString(this.owlFileLocation),
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
@@ -714,27 +692,6 @@ public abstract class AbstractDatabaseEngine extends AbstractEngine implements I
 		String positionJson = baseFolder + FILE_SEPARATOR + AbstractDatabaseEngine.OWL_POSITION_FILENAME;
 		File positionFile = new File(positionJson);
 		return positionFile;
-	}
-
-	@Override
-	public void setSmssProp(Properties smssProp) {
-		if (smssProp instanceof CaseInsensitiveProperties) {
-			this.origSmssProp = (CaseInsensitiveProperties) smssProp;
-			this.smssProp = new CaseInsensitiveProperties(smssProp);
-		} else {
-			this.origSmssProp = new CaseInsensitiveProperties(smssProp);
-			this.smssProp = new CaseInsensitiveProperties(smssProp);
-		}
-	}
-
-	@Override
-	public CaseInsensitiveProperties getSmssProp() {
-		return this.smssProp;
-	}
-
-	@Override
-	public CaseInsensitiveProperties getOrigSmssProp() {
-		return this.origSmssProp;
 	}
 
 	/*

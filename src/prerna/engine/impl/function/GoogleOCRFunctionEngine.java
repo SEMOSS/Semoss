@@ -86,6 +86,7 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.util.Constants;
@@ -97,7 +98,8 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 
 	protected static final String DIR_SEPARATOR = "/";
 
-	protected static final String BUCKETENGINEID = "GOOGLE_BUCKET_ENGINEID";
+	/** The smss key of the storage engine this function reads its bucket from */
+	public static final String BUCKETENGINEID = "GOOGLE_BUCKET_ENGINEID";
 	protected static final String SMSS_KEY_SERVICE_ACCOUNT_CREDENTIALS = "SERVICE_ACCOUNT_CREDENTIALS";
 	protected static final String REGION = "REGION";
 	protected static final String PROJECT_ID = "PROJECT_ID";
@@ -122,11 +124,11 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 	protected ImageAnnotatorSettings settings = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY, "Google OCR");
 		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute Google OCR");
-		super.open(smssProp);
+		super.openEngine(smssProp);
 
 		this.projectId = smssProp.getProperty(PROJECT_ID);
 		this.processorId = smssProp.getProperty(PROCESSOR_ID);

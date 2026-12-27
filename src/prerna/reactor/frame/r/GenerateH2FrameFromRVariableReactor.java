@@ -38,22 +38,14 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Copies an R data table into a new H2 frame. The input is the name of the R
+ * variable that holds the table.
+ */
 public class GenerateH2FrameFromRVariableReactor extends AbstractRFrameReactor {
-
-	/**
-	 * <p>
-	 * This reactor takes an r frame and synchronizes it to an h2 frame in semoss
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>r data table name</li>
-	 * </ul>
-	 */
 
 	public GenerateH2FrameFromRVariableReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.VARIABLE.getKey(), ReactorKeysEnum.OVERRIDE.getKey() };
@@ -69,7 +61,7 @@ public class GenerateH2FrameFromRVariableReactor extends AbstractRFrameReactor {
 		try {
 			newTable = new H2Frame(varName);
 		} catch (Exception e) {
-			throw new IllegalArgumentException("Error occurred instaniating new grid frame");
+			throw new IllegalArgumentException("Error occurred creating the new grid frame", e);
 		}
 
 		// sync R dataframe to H2Frame
@@ -88,9 +80,12 @@ public class GenerateH2FrameFromRVariableReactor extends AbstractRFrameReactor {
 	}
 
 	/**
-	 * 
-	 * @param rFrameName
-	 * @param frame
+	 * Copies the rows of an R data table into an H2 frame, through a csv file in
+	 * the insight folder.
+	 *
+	 * @param rJavaTranslator the R session that holds the table
+	 * @param rFrameName      the name of the R variable
+	 * @param frame           the H2 frame to fill
 	 */
 	public void syncFromR(AbstractRJavaTranslator rJavaTranslator, String rFrameName, H2Frame frame) {
 		// generate the QS
@@ -101,6 +96,10 @@ public class GenerateH2FrameFromRVariableReactor extends AbstractRFrameReactor {
 		rJavaTranslator.runR(RSyntaxHelper.cleanFrameHeaders(rFrameName, colNames));
 		colNames = rJavaTranslator.getColumns(rFrameName);
 		String[] colTypes = rJavaTranslator.getColumnTypes(rFrameName);
+		if (colNames == null || colTypes == null) {
+			throw new IllegalArgumentException(
+					"Please make sure the variable " + rFrameName + " exists and can be a valid data.table object");
+		}
 		// change r dataTypes such as dates, logicals, etc to be displayed as strings
 		StringBuilder dataTypeConversion = new StringBuilder();
 		for (int i = 0; i < colTypes.length; i++) {
@@ -116,25 +115,24 @@ public class GenerateH2FrameFromRVariableReactor extends AbstractRFrameReactor {
 			rJavaTranslator.runR(dataTypeConversion.toString());
 		}
 
-		if (colNames == null || colTypes == null) {
-			throw new IllegalArgumentException(
-					"Please make sure the variable " + rFrameName + " exists and can be a valid data.table object");
-		}
-
 		CsvQueryStruct qs = new CsvQueryStruct();
 		qs.setSelectorsAndTypes(colNames, colTypes);
 
-		// we will make a temp file
-		String tempFileLocation = Utility.getInsightCacheDir() + "\\" + Utility.getCsvInsightCacheDir();
-		tempFileLocation += "\\" + Utility.getRandomString(10) + ".csv";
-		tempFileLocation = tempFileLocation.replace("\\", "/");
-		rJavaTranslator.executeEmptyR("fwrite(" + rFrameName + ", file='" + tempFileLocation + "')");
+		// R writes the table to a temp file in the insight folder
+		String tempFileLocation = Utility.normalizePath(this.insight.getInsightFolder()) + DIR_SEPARATOR
+				+ Utility.getRandomString(10) + ".csv";
+		try {
+			rJavaTranslator.executeEmptyR(RSyntaxHelper.getFWriteSyntax(rFrameName, tempFileLocation));
 
-		// iterate through file and insert values
-		qs.setFilePath(tempFileLocation);
-		RdbmsImporter importer = new RdbmsImporter(frame, qs);
-		// importer will create the necessary meta information
-		importer.insertData();
+			// iterate through file and insert values
+			qs.setFilePath(tempFileLocation);
+			RdbmsImporter importer = new RdbmsImporter(frame, qs);
+			// importer will create the necessary meta information
+			importer.insertData();
+		} finally {
+			// the frame holds the rows, so the temp file is no longer needed
+			FileSystemUtil.deleteFileIfExists(tempFileLocation);
+		}
 	}
 
 	@Override

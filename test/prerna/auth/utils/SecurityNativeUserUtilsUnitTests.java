@@ -93,16 +93,17 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddNativeUser_UserWasAddedByAdmin() {
-		User user = UnitTestSecurityAuthUtils.doCreateUser("test", "ADMIN_ADDED_USER", "test", "test@test.com", true);
+	void testAddNativeUser_anIdWithANativeAccountAddsNothing() throws Exception {
+		User user = UnitTestSecurityAuthUtils.doCreateUser("test", "Test Name", "test", "test@test.com", true);
 		AccessToken newAt = AccessToken.copyToken(user.getAccessToken(AuthProvider.NATIVE));
 		newAt.setEmail("newEmail@test.com");
 		newAt.setUsername("newId");
 
-		assertTrue(SecurityNativeUserUtils.addNativeUser(newAt, "Test123!"));
+		assertFalse(SecurityNativeUserUtils.addNativeUser(newAt, "Test123!"));
 
-		assertEquals("test", SecurityNativeUserUtils.getUserId("newId"));
-		assertEquals("newEmail@test.com", SecurityNativeUserUtils.getUserEmail("newId"));
+		assertEquals(1, (int) QueryExecutionUtility.queryOne(securityDb, "SELECT COUNT(*) FROM SMSS_USER WHERE ID=?",
+				ps -> ps.setString(1, "test"), rs -> rs.getInt(1)));
+		assertNull(SecurityNativeUserUtils.getUserId("newId"));
 	}
 
 	@Test
@@ -129,25 +130,59 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_HISTORY");
 		}
 
-		assertFalse(SecurityQueryUtils.checkUserExist("testid"));
+		assertFalse(SecurityQueryUtils.loginExists("testid", AuthProvider.NATIVE.getLabel()));
 		assertTrue(storedPasswords("testid").isEmpty());
 	}
 
 	@Test
-	void testAddNativeUser_adminAddedUserTakesOverTheRowAndPermissions() throws Exception {
-		addAdminAddedUserWithEngineAccess("jdoe@test.com", "engine1");
+	void testAddNativeUser_takesOverAnAccountAnAdminAddedWithNoPassword() throws Exception {
+		addAccountWithNoPasswordAndEngineAccess("jdoe@test.com", "engine1");
 
 		assertTrue(SecurityNativeUserUtils.addNativeUser(signUp("jdoe", "jdoe@test.com"), "Test123!"));
 
-		assertTrue(SecurityQueryUtils.checkUserExist("jdoe"));
-		assertFalse(SecurityQueryUtils.checkUserExist("jdoe@test.com"));
+		assertTrue(SecurityQueryUtils.loginExists("jdoe", AuthProvider.NATIVE.getLabel()));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe@test.com", null));
 		assertEquals(List.of("jdoe"), engineUserIds("engine1"));
 		assertEquals(1, storedPasswords("jdoe").size());
+		// signing up is not signing in
+		assertTrue(awaitsFirstLogin("jdoe"));
+	}
+
+	@Test
+	void testAddNativeUser_leavesAnAccountAnAdminSetAPasswordFor() throws Exception {
+		assertTrue(SecurityUpdateUtils.registerUser(null, "jdoe@test.com", null, null, "Initial123!",
+				AuthProvider.NATIVE.getLabel(), null, null, null, false, false, false, null));
+		grantEngineAccess("jdoe@test.com", "engine1");
+
+		// the person signs in with the password the admin set; a sign up under
+		// their email is another account
+		assertTrue(SecurityNativeUserUtils.addNativeUser(signUp("jdoe", "jdoe@test.com"), "Test123!"));
+
+		assertTrue(SecurityQueryUtils.loginExists("jdoe", AuthProvider.NATIVE.getLabel()));
+		assertTrue(SecurityQueryUtils.loginExists("jdoe@test.com", AuthProvider.NATIVE.getLabel()));
+		assertEquals(List.of("jdoe@test.com"), engineUserIds("engine1"));
+		assertTrue(SecurityNativeUserUtils.logIn("jdoe@test.com", "Initial123!"));
+	}
+
+	@Test
+	void testAddNativeUser_takesOverTheFirstAdminsAccount() throws Exception {
+		assertTrue(SecurityUpdateUtils.registerInitialAdmin("jdoe@test.com"));
+
+		assertTrue(SecurityNativeUserUtils.addNativeUser(signUp("jdoe", "jdoe@test.com"), "Test123!"));
+
+		assertTrue(SecurityQueryUtils.loginExists("jdoe", AuthProvider.NATIVE.getLabel()));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe@test.com", null));
+		boolean admin = QueryExecutionUtility.queryOne(securityDb, "SELECT ADMIN FROM SMSS_USER WHERE ID=? AND TYPE=?",
+				ps -> {
+					ps.setString(1, "jdoe");
+					ps.setString(2, AuthProvider.NATIVE.getLabel());
+				}, rs -> rs.getBoolean(1));
+		assertTrue(admin);
 	}
 
 	@Test
 	void testAddNativeUser_adminAddedUserKeepsTheRowAndPermissionsWhenTheHistoryFails() throws Exception {
-		addAdminAddedUserWithEngineAccess("jdoe@test.com", "engine1");
+		addAccountWithNoPasswordAndEngineAccess("jdoe@test.com", "engine1");
 		UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_HISTORY", "INSERT", "PASSWORD_HISTORY");
 		try {
 			// the row and the permissions move before the password history is saved
@@ -156,26 +191,53 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_HISTORY");
 		}
 
-		assertFalse(SecurityQueryUtils.checkUserExist("jdoe"));
-		assertEquals("ADMIN_ADDED_USER",
-				QueryExecutionUtility.queryOne(securityDb, "SELECT NAME FROM SMSS_USER WHERE ID=?",
-						ps -> ps.setString(1, "jdoe@test.com"), rs -> rs.getString(1)));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe", AuthProvider.NATIVE.getLabel()));
+		assertTrue(SecurityQueryUtils.loginExists("jdoe@test.com", AuthProvider.NATIVE.getLabel()));
+		assertTrue(awaitsFirstLogin("jdoe@test.com"));
 		assertEquals(List.of("jdoe@test.com"), engineUserIds("engine1"));
 	}
 
 	/**
-	 * Adds a person the way an admin does, under their email and with no login
-	 * type, with access to an engine.
+	 * Adds a native account with no password that awaits its first sign in, with
+	 * the person's email as the id, as an admin could add one before an initial
+	 * password was required, with access to an engine.
 	 */
-	private void addAdminAddedUserWithEngineAccess(String email, String engineId) throws Exception {
-		assertTrue(SecurityUpdateUtils.registerUser(email, null, email, null, null, null, null, null, false, false,
-				false, null));
+	private void addAccountWithNoPasswordAndEngineAccess(String email, String engineId) throws Exception {
 		QueryExecutionUtility.executeUpdate(securityDb,
-				"INSERT INTO ENGINEPERMISSION (USERID, PERMISSION, ENGINEID) VALUES (?,?,?)", ps -> {
+				"INSERT INTO SMSS_USER (ID, USERNAME, TYPE, PASSWORD, SALT, AWAITINGFIRSTLOGIN) VALUES (?,?,?,?,?,?)",
+				ps -> {
 					ps.setString(1, email);
-					ps.setInt(2, 3);
-					ps.setString(3, engineId);
+					ps.setString(2, email);
+					ps.setString(3, AuthProvider.NATIVE.getLabel());
+					ps.setString(4, "");
+					ps.setString(5, "");
+					ps.setBoolean(6, true);
 				});
+		grantEngineAccess(email, engineId);
+	}
+
+	/**
+	 * Gives a native user access to an engine.
+	 */
+	private void grantEngineAccess(String userId, String engineId) throws Exception {
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"INSERT INTO ENGINEPERMISSION (USERID, TYPE, PERMISSION, ENGINEID) VALUES (?,?,?,?)", ps -> {
+					ps.setString(1, userId);
+					ps.setString(2, AuthProvider.NATIVE.getLabel());
+					ps.setInt(3, 3);
+					ps.setString(4, engineId);
+				});
+	}
+
+	/**
+	 * Whether the native account of an id awaits its first sign in.
+	 */
+	private boolean awaitsFirstLogin(String id) throws Exception {
+		return QueryExecutionUtility.queryOne(securityDb,
+				"SELECT AWAITINGFIRSTLOGIN FROM SMSS_USER WHERE ID=? AND TYPE=?", ps -> {
+					ps.setString(1, id);
+					ps.setString(2, AuthProvider.NATIVE.getLabel());
+				}, rs -> rs.getBoolean(1));
 	}
 
 	/**
@@ -208,8 +270,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		SecurityNativeUserUtils.addNativeUser(newUser, "Test123!");
 
 		Timestamp ts = Timestamp.valueOf(LocalDateTime.now());
-		SecurityNativeUserUtils.storeUserPassword(newUser.getId(), newUser.getProvider().toString(), "hashed", "salt",
-				ts);
+		storePassword(newUser.getId(), newUser.getProvider().toString(), "hashed", "salt", ts);
 	}
 
 	@Test
@@ -224,8 +285,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			// each newer than the password the user was added with
 			for (int i = 0; i < 5; i++) {
 				Timestamp ts = Timestamp.valueOf(LocalDateTime.of(2100, 1, 1, 0, i));
-				SecurityNativeUserUtils.storeUserPassword(newUser.getId(), newUser.getProvider().toString(),
-						"hashed" + i, "salt", ts);
+				storePassword(newUser.getId(), newUser.getProvider().toString(), "hashed" + i, "salt", ts);
 			}
 
 			// the newest three are kept
@@ -249,10 +309,8 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_HISTORY_DELETE", "DELETE", "PASSWORD_HISTORY");
 			try {
 				// the older password is deleted after the new one is stored
-				assertThrows(SQLException.class,
-						() -> SecurityNativeUserUtils.storeUserPassword(newUser.getId(),
-								newUser.getProvider().toString(), "hashed", "salt",
-								Timestamp.valueOf(LocalDateTime.of(2100, 1, 1, 0, 0))));
+				assertThrows(SQLException.class, () -> storePassword(newUser.getId(), newUser.getProvider().toString(),
+						"hashed", "salt", Timestamp.valueOf(LocalDateTime.of(2100, 1, 1, 0, 0))));
 			} finally {
 				UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_HISTORY_DELETE");
 			}
@@ -261,6 +319,28 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		} finally {
 			requirements.setPassReuseCount(reuseCount);
 		}
+	}
+
+	/**
+	 * Stores a password in the user's history in one write, with the password reuse
+	 * rule read first, as a password change does.
+	 *
+	 * @param userId       the user id
+	 * @param type         the user's login type
+	 * @param hashPassword the hashed password
+	 * @param salt         the password's salt
+	 * @param timestamp    when the password was set
+	 * @throws Exception when the history cannot be saved, in which case nothing is
+	 *                   saved
+	 */
+	private void storePassword(String userId, String type, String hashPassword, String salt, Timestamp timestamp)
+			throws Exception {
+		int passReuseCount = PasswordRequirements.getInstance().getPassReuseCount();
+		QueryExecutionUtility.write(securityDb, connection -> {
+			SecurityNativeUserUtils.storeUserPassword(connection, userId, type, hashPassword, salt, timestamp,
+					passReuseCount);
+			return null;
+		});
 	}
 
 	/**
@@ -395,6 +475,18 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		assertNull(SecurityNativeUserUtils.getUserEmail("wrong"));
 	}
 
+	@Test
+	void testGetUserEmail_isOfTheNativeUser() {
+		assertTrue(
+				SecurityNativeUserUtils.addNativeUser(UnitTestSecurityAuthUtils.createAccessToken("test"), "Test123!"));
+		addMicrosoftUser("test");
+		addMicrosoftUser("other");
+
+		assertEquals("test@test.com", SecurityNativeUserUtils.getUserEmail("testid"));
+		// a username only a Microsoft user has is not a native user's
+		assertNull(SecurityNativeUserUtils.getUserEmail("otherid"));
+	}
+
 	///
 	/// userEmailExists
 	///
@@ -422,6 +514,18 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
+	void testGetNameUser_isOfTheNativeUser() {
+		assertTrue(
+				SecurityNativeUserUtils.addNativeUser(UnitTestSecurityAuthUtils.createAccessToken("test"), "Test123!"));
+		addMicrosoftUser("test");
+		addMicrosoftUser("other");
+
+		assertEquals("testname", SecurityNativeUserUtils.getNameUser("testid"));
+		// a username only a Microsoft user has is not a native user's
+		assertNull(SecurityNativeUserUtils.getNameUser("otherid"));
+	}
+
+	@Test
 	void testGetNameUser_usernameNotFound() {
 		assertNull(SecurityNativeUserUtils.getNameUser("wrong"));
 	}
@@ -442,6 +546,11 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 		assertFalse(SecurityNativeUserUtils.isCurrentPassword(newUser.getId(), newUser.getProvider(), "wrong"));
+	}
+
+	@Test
+	void testIsCurrentPassword_noAccount() {
+		assertFalse(SecurityNativeUserUtils.isCurrentPassword("nobody", AuthProvider.NATIVE, "Test123!"));
 	}
 
 	///
@@ -472,7 +581,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 			assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 			String salt = AbstractSecurityUtils.generateSalt();
-			SecurityNativeUserUtils.storeUserPassword(newUser.getId(), newUser.getProvider().toString(),
+			storePassword(newUser.getId(), newUser.getProvider().toString(),
 					AbstractSecurityUtils.hash("Other123!", salt), salt,
 					Timestamp.valueOf(LocalDateTime.of(2100, 1, 1, 0, 0)));
 
@@ -516,6 +625,23 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		assertEquals("testid", SecurityNativeUserUtils.performResetPassword(newUser.getId(), "NewTest123!"));
 
 		assertTrue(SecurityNativeUserUtils.logIn(newUser.getUsername(), "NewTest123!"));
+	}
+
+	@Test
+	void testPerformResetPassword_leavesTheSameIdOfAnotherLoginTypeAsItIs() throws Exception {
+		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
+		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
+		addMicrosoftUser("test");
+
+		SecurityNativeUserUtils.performResetPassword(newUser.getId(), "NewTest123!");
+
+		assertTrue(SecurityNativeUserUtils.logIn(newUser.getUsername(), "NewTest123!"));
+		// the Microsoft account has no password of its own, and still has none
+		assertEquals(1, (int) QueryExecutionUtility.queryOne(securityDb,
+				"SELECT COUNT(*) FROM SMSS_USER WHERE ID=? AND TYPE=? AND PASSWORD IS NULL AND SALT IS NULL", ps -> {
+					ps.setString(1, newUser.getId());
+					ps.setString(2, AuthProvider.MICROSOFT.getLabel());
+				}, rs -> rs.getInt(1)));
 	}
 
 	@Test
@@ -563,5 +689,22 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 
 		assertEquals(2, storedPasswords(newUser.getId()).size());
 		assertTrue(SecurityNativeUserUtils.isPreviousPassword(newUser.getId(), AuthProvider.NATIVE, "NewTest123!"));
+	}
+
+	/**
+	 * Adds a person who signs in with Microsoft and has the id and username
+	 * {@link UnitTestSecurityAuthUtils#createAccessToken} gives the native user
+	 * with the same prefix, with another name and email. A native user with that
+	 * username is added first, since a native user cannot take a username someone
+	 * already has.
+	 *
+	 * @param prefix the start of the id and username, such as {@code test}
+	 */
+	private static void addMicrosoftUser(String prefix) {
+		AccessToken microsoft = UnitTestSecurityAuthUtils.createAccessToken(prefix);
+		microsoft.setProvider(AuthProvider.MICROSOFT);
+		microsoft.setName("Microsoft Name of " + prefix);
+		microsoft.setEmail("microsoft." + prefix + "@test.com");
+		assertTrue(SecurityUpdateUtils.addOAuthUser(microsoft));
 	}
 }

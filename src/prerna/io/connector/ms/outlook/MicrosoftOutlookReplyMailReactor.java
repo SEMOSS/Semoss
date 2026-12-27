@@ -71,6 +71,7 @@ public class MicrosoftOutlookReplyMailReactor extends AbstractReplyMailReactor {
 
 	/** Writes the reply as a draft in the thread of the message it answers; shared with SaveDraft's replyTo. */
 	static ComposedMail draftReplyFor(User user, ReplyMailRequest request) throws Exception {
+		MicrosoftOutlookArchive.requireMain(request.id());
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
 		// the files are read before anything is written to the mailbox, so one that
@@ -81,7 +82,8 @@ public class MicrosoftOutlookReplyMailReactor extends AbstractReplyMailReactor {
 		// a Collaboration owner's reply is HTML in their font and signature; anyone else's goes as given
 		BrainDraftFormat.Format look = BrainDraftFormat.forOwner(user);
 		boolean html = look != null || request.html();
-		String body = look == null ? request.body() : BrainDraftFormat.body(look, request.body(), request.html());
+		String body = look == null ? (request.html() ? BrainDraftFormat.safeHtml(request.body()) : request.body())
+				: BrainDraftFormat.body(look, request.body(), request.html());
 		Map<String, Object> draft;
 		MailRecipients recipients = request.recipients();
 		if (recipients != null) {

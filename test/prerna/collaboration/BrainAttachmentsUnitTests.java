@@ -42,11 +42,13 @@ import java.util.function.Supplier;
 
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
 import prerna.auth.User;
 
+@ExtendWith(BrainOnExtension.class)
 class BrainAttachmentsUnitTests {
 
     private static final long MB = 1024L * 1024L;

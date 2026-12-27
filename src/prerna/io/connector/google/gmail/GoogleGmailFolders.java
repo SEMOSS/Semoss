@@ -30,6 +30,7 @@ package prerna.io.connector.google.gmail;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Turns a folder named the way the mail reactors name folders into the label
@@ -87,6 +88,21 @@ final class GoogleGmailFolders {
 	 * @return where it points
 	 */
 	static Target resolve(GoogleGmailHelper gmail, String folder) {
+		return resolve(folder, gmail::listLabels);
+	}
+
+	/**
+	 * Work out which label a folder names, the way
+	 * {@link #resolve(GoogleGmailHelper, String)} does, from labels the caller
+	 * already has.
+	 *
+	 * @param folder a well known folder name, a label's whole or own name, or a
+	 *               label id
+	 * @param labels reads every label of the mailbox, called only when the name is
+	 *               not one Gmail keeps
+	 * @return where it points
+	 */
+	static Target resolve(String folder, Supplier<List<Map<String, Object>>> labels) {
 		String wanted = folder.trim();
 		switch (wanted.toLowerCase(Locale.ROOT)) {
 		case "inbox":
@@ -108,9 +124,8 @@ final class GoogleGmailFolders {
 		default:
 			break;
 		}
-		List<Map<String, Object>> labels = gmail.listLabels();
 		Map<String, Object> byOwnName = null;
-		for (Map<String, Object> label : labels) {
+		for (Map<String, Object> label : labels.get()) {
 			String name = String.valueOf(label.get("name"));
 			if (wanted.equalsIgnoreCase(String.valueOf(label.get("id"))) || wanted.equalsIgnoreCase(name)) {
 				return new Target(String.valueOf(label.get("id")), false);

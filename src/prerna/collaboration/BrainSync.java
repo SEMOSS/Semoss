@@ -32,10 +32,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -119,6 +117,12 @@ public final class BrainSync {
 
 	/** Starts (or returns the running) sync job; fails when onboarding has not imported mail yet. */
 	public static Map<String, Object> start(User user) {
+		if (!CollaborationUtils.brainEnabled()) {
+			Map<String, Object> skipped = new LinkedHashMap<>();
+			skipped.put("status", CollaborationJobUtils.DONE);
+			skipped.put("skipped", "live");
+			return skipped;
+		}
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
@@ -227,11 +231,12 @@ public final class BrainSync {
 		}
 		outcomes(job, ownerId, ownerType, touched, verdicts, startedAt);
 
-		// summaries and action items for the threads with new mail, on their own pool: the sync does not wait
+		// summaries for the threads with new mail, on their own pool: the sync does not wait
 		Set<String> summarize = new LinkedHashSet<>(touched);
 		summarize.removeIf(id -> AUTOMATED.equals(verdicts.get(id)) || "skipped".equals(verdicts.get(id)));
+		// not during setup: onboarding needs the model
+		if (!setupDone(ownerId, ownerType)) summarize.clear();
 		WorkThreadInsights.queue(user, ownerId, ownerType, summarize);
-		WorkPipeline.queue(user, ownerId, ownerType, summarize);
 		job.count("summarizing", summarize.size());
 		// a new project or event in the mail no topic holds: looked for at most once a day, on its own job
 		try {
@@ -262,6 +267,9 @@ public final class BrainSync {
 	 * mail waits for the next sync, whose window this does not move). Returns the threads that got mail.
 	 */
 	public static Set<String> pullNewMail(User user) throws Exception {
+		if (!CollaborationUtils.brainEnabled()) {
+			return Set.of();
+		}
 		var owner = CollaborationDbUtils.ownerOf(user);
 		return pullNewMail(user, owner.getValue0(), owner.getValue1(), BrainMailHeaderSource.current(), Instant.now(),
 				PULL_FOR_READ);
@@ -269,6 +277,9 @@ public final class BrainSync {
 
 	static Set<String> pullNewMail(User user, String ownerId, String ownerType, BrainMailHeaderSource source,
 			Instant now, String purpose) throws Exception {
+		if (!CollaborationUtils.brainEnabled()) {
+			return Set.of();
+		}
 		String owner = ownerType + ":" + ownerId;
 		if (!pullDue(purpose, ownerId, ownerType, now) || !canIngest(ownerId, ownerType)) {
 			return Set.of();
@@ -299,6 +310,9 @@ public final class BrainSync {
 
 	// whether a pull for this purpose may read the mailbox now; callers check it before handing one to a pool
 	static boolean pullDue(String purpose, String ownerId, String ownerType, Instant now) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return false;
+		}
 		Instant tried = PULL_TRIED.get(purpose + "|" + ownerType + ":" + ownerId);
 		return tried == null || !tried.plus(PULL_EVERY).isAfter(now);
 	}
@@ -310,6 +324,9 @@ public final class BrainSync {
 	 */
 	static Set<String> importHeaders(User user, String ownerId, String ownerType, BrainMailHeaderSource source,
 			List<Map<String, Object>> headers) throws Exception {
+		if (!CollaborationUtils.brainEnabled()) {
+			return Set.of();
+		}
 		Map<String, Map<String, Object>> unseen = new LinkedHashMap<>();
 		for (Map<String, Object> header : headers) {
 			String messageId = BrainMailImport.messageId(header);
@@ -363,48 +380,32 @@ public final class BrainSync {
 		for (String[] sent : run.ownerSent) {
 			WorkItemUtils.closeOnReply(ownerId, ownerType, sent[0], sent[1]);
 		}
-		WorkThreadInsights.queue(user, ownerId, ownerType, run.threads);
+		if (setupDone(ownerId, ownerType)) WorkThreadInsights.queue(user, ownerId, ownerType, run.threads);
 		// no Work yet: unclassified, a newsletter would raise steps and a new thread would have no topic. The next
 		// sync classifies these threads (threadsSince) and queues them
 		finishFollowUps(ownerId, ownerType, run);
 		return run.threads;
 	}
 
-	/**
-	 * The last after-import step, since it is the one that must not run twice: the run takes its messages off the
-	 * pending list one at a time, so a sync and a webhook holding the same message cannot both act on it, then an
-	 * approval request among those it took starts the owner's expense review. A run cut off before this leaves its
-	 * messages pending; the next sync reads them again and runs every step once more, the others being safe to repeat.
-	 */
-	// shortcut: a server stopped between the take and the trigger loses that review; add a trigger outbox if it matters
+	/** A sync cut off before this commit leaves its after-import work for the next sync. */
 	static void finishFollowUps(String ownerId, String ownerType, BrainMailImport.Run run) {
-		Set<String> taken = take(ownerId, ownerType, run.owed);
-		List<String[]> requests = new ArrayList<>(run.inbound);
-		requests.removeIf(message -> !taken.contains(message[0]));
-		WorkExpenseRoutine.onNewMail(ownerId, ownerType, requests);
-	}
-
-	// clears SYNC_PENDING on each key still marked, in one commit; returns the keys this call cleared
-	static Set<String> take(String ownerId, String ownerType, Collection<String> keys) {
-		Set<String> taken = new HashSet<>();
-		if (keys.isEmpty()) {
-			return taken;
-		}
-		CollaborationDbUtils.batch(conn -> {
-			for (String key : keys) {
-				if (CollaborationDbUtils.update(conn, "UPDATE BRAIN_MESSAGE SET SYNC_PENDING = NULL WHERE OWNER_ID = ? "
-						+ "AND OWNER_TYPE = ? AND MESSAGE_KEY = ? AND SYNC_PENDING = ?", ownerId, ownerType, key, true) > 0) {
-					taken.add(key);
+		if (!run.owed.isEmpty()) {
+			CollaborationDbUtils.batch(conn -> {
+				for (String key : run.owed) {
+					CollaborationDbUtils.update(conn, "UPDATE BRAIN_MESSAGE SET SYNC_PENDING = NULL WHERE OWNER_ID = ? "
+							+ "AND OWNER_TYPE = ? AND MESSAGE_KEY = ? AND SYNC_PENDING = ?", ownerId, ownerType, key, true);
 				}
-			}
-		});
-		return taken;
+			});
+		}
 	}
 
 	// ---- schedule ----
 
 	/** Looks every 5 minutes for enrolled owners due a sync; once per server, and not where the scheduler is off. */
 	public static void startSchedule() {
+		if (!CollaborationUtils.brainEnabled()) {
+			return;
+		}
 		if (!Utility.schedulerForceDisable() && SCHEDULED.compareAndSet(false, true)) {
 			SCHEDULE.scheduleWithFixedDelay(BrainSync::syncAll, FIRST.toMinutes(), TICK.toMinutes(), TimeUnit.MINUTES);
 		}
@@ -413,6 +414,9 @@ public final class BrainSync {
 	// shortcut: per server, like the owner locks, the jobs' ALIVE set and BrainMailWebhook.renewAll; before running
 	// more than one server, move this tick onto the clustered SEMOSS scheduler and give COLLAB_JOB a heartbeat
 	static void syncAll() {
+		if (!CollaborationUtils.brainEnabled()) {
+			return;
+		}
 		try {
 			if (!CollaborationDbUtils.isInitalized()) {
 				return;
@@ -667,5 +671,10 @@ public final class BrainSync {
 
 	private static Instant later(Instant a, Instant b) {
 		return a.isAfter(b) ? a : b;
+	}
+
+	private static boolean setupDone(String ownerId, String ownerType) {
+		return CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_SETTINGS WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND SETUP_DONE_AT IS NOT NULL",
+				ownerId, ownerType);
 	}
 }

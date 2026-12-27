@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -120,5 +121,33 @@ class WorkRoutineDocumentsUnitTests {
 		assertEquals(List.of(), WorkRoutineDocuments.copyInto(temp.resolve("none"), target));
 
 		assertFalse(Files.exists(target));
+	}
+
+	@Test
+	void copyFilesGivesASharedRoutinesDocumentsAsTheFilesTheyAre() throws Exception {
+		Path folder = Files.createDirectories(temp.resolve("routine"));
+		Files.writeString(folder.resolve("b.csv"), "b");
+		Files.writeString(folder.resolve("pushback.eml"), "From: someone");
+		Files.writeString(folder.resolve(".DS_Store"), "");
+		Files.createDirectories(folder.resolve("sub"));
+		try {
+			// a link is never followed: it could point outside the sharer's routine
+			Files.createSymbolicLink(folder.resolve("link.txt"),
+					Files.writeString(temp.resolve("outside.txt"), "outside"));
+		} catch (IOException | UnsupportedOperationException e) {
+			// an account that may not make links, as on Windows; the rest still holds
+		}
+		Path target = temp.resolve("copy");
+
+		assertEquals(List.of("b.csv", "pushback.eml"), WorkRoutineDocuments.copyFiles(folder, target));
+
+		// an email stays the file it is; only a run reads it as text
+		assertEquals("From: someone", Files.readString(target.resolve("pushback.eml")));
+		assertTrue(Files.exists(folder.resolve("b.csv")));
+		for (String left : List.of(".DS_Store", "sub", "link.txt")) {
+			assertFalse(Files.exists(target.resolve(left)), left);
+		}
+		assertEquals(List.of(), WorkRoutineDocuments.copyFiles(temp.resolve("none"), temp.resolve("empty")));
+		assertFalse(Files.exists(temp.resolve("empty")));
 	}
 }

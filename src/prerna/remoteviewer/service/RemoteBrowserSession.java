@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -42,6 +43,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
 
+import prerna.auth.AccessToken;
+import prerna.auth.User;
 import prerna.reactor.playwright.PlaywrightSession;
 import prerna.reactor.playwright.PlaywrightStep;
 import prerna.reactor.playwright.StepsEnvelope;
@@ -68,6 +71,7 @@ public class RemoteBrowserSession {
 
 	private final String sessionId;
 	private final String userId;
+	private final String userType;
 	private final PlaywrightSession playwrightSession;
 	private final int viewportWidth;
 	private final int viewportHeight;
@@ -127,10 +131,21 @@ public class RemoteBrowserSession {
 	/** Last CSS cursor sent to the remote viewer. */
 	private String browserCursor = "default";
 
-	public RemoteBrowserSession(String sessionId, String userId, PlaywrightSession playwrightSession, int viewportWidth,
-			int viewportHeight) {
+	/**
+	 * Wraps a user's Playwright session for the remote viewer.
+	 *
+	 * @param sessionId         the session id
+	 * @param userId            the user id of the login that opened it
+	 * @param userType          the login type of that login, such as {@code NATIVE}
+	 * @param playwrightSession the Playwright session it shows and drives
+	 * @param viewportWidth     the viewport width
+	 * @param viewportHeight    the viewport height
+	 */
+	public RemoteBrowserSession(String sessionId, String userId, String userType, PlaywrightSession playwrightSession,
+			int viewportWidth, int viewportHeight) {
 		this.sessionId = sessionId;
 		this.userId = userId;
+		this.userType = userType;
 		this.playwrightSession = playwrightSession;
 		this.viewportWidth = viewportWidth;
 		this.viewportHeight = viewportHeight;
@@ -145,6 +160,31 @@ public class RemoteBrowserSession {
 
 	public String getUserId() {
 		return userId;
+	}
+
+	/**
+	 * The login type of the login that opened this session.
+	 *
+	 * @return the login type, such as {@code NATIVE}
+	 */
+	public String getUserType() {
+		return userType;
+	}
+
+	/**
+	 * Whether this session belongs to the user's primary login: its id and login
+	 * type are the ones the session was opened with.
+	 *
+	 * @param user the signed in user
+	 * @return true when the session is theirs
+	 */
+	public boolean isOwnedBy(User user) {
+		AccessToken login = user == null ? null : user.getPrimaryLoginToken();
+		if (login == null || login.getProvider() == null) {
+			return false;
+		}
+		return Objects.equals(getUserId(), login.getId())
+				&& Objects.equals(getUserType(), login.getProvider().getLabel());
 	}
 
 	/**

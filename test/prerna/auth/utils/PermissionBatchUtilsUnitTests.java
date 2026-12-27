@@ -40,7 +40,9 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -138,14 +140,14 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 	@ParameterizedTest
 	@CsvSource({ "OWNER,1", "edit,2", " READ_ONLY ,3" })
 	void levelId_readsTheThreeLevels(String level, int id) {
-		assertEquals(id, PermissionBatchUtils.levelId(level));
+		assertEquals(id, PermissionBatchUtils.levelIdOfName(level));
 	}
 
 	@ParameterizedTest
 	@NullAndEmptySource
 	@ValueSource(strings = { "DISCOVERABLE", "4", "author" })
 	void levelId_nullForAnythingElse(String level) {
-		assertNull(PermissionBatchUtils.levelId(level));
+		assertNull(PermissionBatchUtils.levelIdOfName(level));
 	}
 
 	@Test
@@ -179,9 +181,34 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 		assertEquals("2030-01-01T00:00:00Z", change.getTo().getEndDate());
 	}
 
+	@Test
+	void readBatches_tellsAFieldLeftOutFromANullOne() {
+		List<PermissionBatch> batches = SecurityAccessPermissionBatchUtils
+				.readBatches("[{\"target\":{\"resourceType\":\"ENGINE\",\"id\":\"m1\"},\"changes\":["
+						+ "{\"action\":\"CHANGE\",\"subject\":{\"category\":\"USER\",\"id\":\"ada\"},"
+						+ "\"to\":{\"level\":\"EDIT\"}},"
+						+ "{\"action\":\"CHANGE\",\"subject\":{\"category\":\"USER\",\"id\":\"bob\"},"
+						+ "\"to\":{\"endDate\":null,\"usageLimit\":null}},"
+						+ "{\"action\":\"REMOVE\",\"subject\":{\"category\":\"USER\",\"id\":\"cy\"},"
+						+ "\"to\":null}]}]");
+
+		List<PermissionChange> changes = batches.get(0).getChanges();
+		PermissionGrant leavesOut = changes.get(0).getTo();
+		assertNull(leavesOut.getEndDate());
+		assertFalse(leavesOut.isUsageLimitGiven());
+		// null takes away what there is, which a blank end date says
+		PermissionGrant takesAway = changes.get(1).getTo();
+		assertNull(takesAway.getLevel());
+		assertEquals("", takesAway.getEndDate());
+		assertTrue(takesAway.isUsageLimitGiven());
+		assertNull(takesAway.getUsageLimit());
+		assertNull(changes.get(2).getTo());
+	}
+
 	@ParameterizedTest
 	@NullAndEmptySource
-	@ValueSource(strings = { "[]", "{\"target\":1}", "not json" })
+	@ValueSource(strings = { "[]", "{\"target\":1}", "not json",
+			"[{\"changes\":[{\"action\":\"ADD\",\"to\":\"EDIT\"}]}]" })
 	void readPlans_rejectsAnythingButAListOfBatches(String json) {
 		assertThrows(IllegalArgumentException.class, () -> SecurityAccessPermissionBatchUtils.readBatches(json));
 	}
@@ -273,10 +300,80 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		assertBlocked(changes.get(0), "The end date nope for user strangerid is not a valid date");
 		assertBlocked(changes.get(1), "The change for user managerid does not say which access level to give");
-		// a project keeps only the id, so a person needs no login type there
+		// a person given with no login type takes the type of their id's sole login
 		assertAllowed(changes.get(2));
 		assertAllowed(changes.get(3));
 		assertBlocked(changes.get(4), "user readerid is in the batch more than once");
+	}
+
+	@Test
+	void validateBatches_anAddNeedsALevelAndAChangeNeedsSomethingToChange() {
+		PermissionBatch batch = projectBatch(
+				PermissionChange.add(user("strangerid"), new PermissionGrant(null, "2099-01-01T00:00:00Z")),
+				PermissionChange.change(user("readerid"), new PermissionGrant(null, null)));
+
+		List<Map<String, Object>> changes = changes(
+				SecurityAccessPermissionBatchUtils.validateBatches(owner, List.of(batch)).get(0));
+
+		assertBlocked(changes.get(0), "The change for user strangerid does not say which access level to give");
+		assertBlocked(changes.get(1), "The change for user readerid does not say what to change. "
+				+ "Send a permission, an end date or both.");
+	}
+
+	@Test
+	void validateBatches_refusesAnEndDateThatHasPassedOrIsForAnAuthor() {
+		PermissionBatch batch = projectBatch(
+				PermissionChange.add(user("strangerid"), new PermissionGrant("EDIT", "2021-01-01T00:00:00Z")),
+				PermissionChange.change(user("readerid"), new PermissionGrant("OWNER", "2099-01-01T00:00:00Z")),
+				PermissionChange.change(user("ownerid"), new PermissionGrant(null, "2099-01-01T00:00:00Z")));
+
+		List<Map<String, Object>> changes = changes(
+				SecurityAccessPermissionBatchUtils.validateBatches(owner, List.of(batch)).get(0));
+
+		assertBlocked(changes.get(0),
+				"The end date 2021-01-01T00:00:00Z for user strangerid has already passed. Choose a later one.");
+		assertBlocked(changes.get(1), "An Author's access never ends, so user readerid cannot be given an end date");
+		assertBlocked(changes.get(2), "An Author's access never ends, so user ownerid cannot be given an end date");
+	}
+
+	@Test
+	void saveBatches_aChangeKeepsWhatItLeavesOut() throws Exception {
+		saveReaderChange("{\"endDate\":\"2099-01-01T00:00:00Z\"}");
+		assertReaderHas(3, Timestamp.valueOf("2099-01-01 00:00:00"));
+
+		saveReaderChange("{\"level\":\"EDIT\"}");
+		assertReaderHas(2, Timestamp.valueOf("2099-01-01 00:00:00"));
+
+		saveReaderChange("{\"endDate\":null}");
+		assertReaderHas(2, null);
+	}
+
+	@Test
+	void saveBatches_givesAccessAndAMembershipOverOnesThatHaveEnded() throws Exception {
+		SecurityAccessPermissionBatchUtils.saveBatches(owner, List.of(projectBatch(addTeam(GROUP_ID, "READ_ONLY"))));
+		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "strangerid", NATIVE);
+		for (String table : List.of("PROJECTPERMISSION", "GROUPPROJECTPERMISSION", "CUSTOMGROUPASSIGNMENT")) {
+			QueryExecutionUtility.executeUpdate(securityDb,
+					"UPDATE " + table + " SET ENDDATE=? WHERE "
+							+ (table.equals("PROJECTPERMISSION") ? "USERID='readerid'" : "1=1"),
+					ps -> ps.setTimestamp(1, Timestamp.valueOf("2021-01-01 00:00:00")));
+		}
+
+		SecurityAccessPermissionBatchUtils.saveBatches(owner,
+				List.of(projectBatch(add("readerid", "EDIT"), addTeam(GROUP_ID, "EDIT"))));
+		SecurityAccessPermissionBatchUtils.saveBatches(manager,
+				List.of(teamBatch(GROUP_ID, addMember("strangerid", "2099-01-01T00:00:00Z"))));
+
+		String person = " FROM PROJECTPERMISSION WHERE USERID='readerid' AND ENDDATE IS NULL AND PERMISSION=2";
+		String team = " FROM GROUPPROJECTPERMISSION WHERE ENDDATE IS NULL AND PERMISSION=2";
+		assertEquals(1L, UnitTestGroupTables.queryValue(securityDb, "SELECT COUNT(*)" + person));
+		assertEquals(1L, UnitTestGroupTables.queryValue(securityDb,
+				"SELECT COUNT(*) FROM PROJECTPERMISSION WHERE USERID='readerid'"));
+		assertEquals(1L, UnitTestGroupTables.queryValue(securityDb, "SELECT COUNT(*)" + team));
+		assertEquals(1L, UnitTestGroupTables.queryValue(securityDb, "SELECT COUNT(*) FROM GROUPPROJECTPERMISSION"));
+		assertEquals(List.of("strangerid:" + NATIVE), UnitTestGroupTables.members(securityDb, GROUP_ID));
+		assertEquals(Timestamp.valueOf("2099-01-01 00:00:00"),
+				UnitTestGroupTables.queryValue(securityDb, "SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT"));
 	}
 
 	@Test
@@ -399,6 +496,36 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 	}
 
 	@Test
+	void saveBatches_aChangeToAMemberSetsWhenTheirMembershipEnds() throws Exception {
+		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "strangerid", NATIVE);
+		PermissionBatch batch = teamBatch(GROUP_ID, new PermissionChange(PermissionChange.Action.CHANGE,
+				user("strangerid"), new PermissionGrant(null, "2099-01-01T00:00:00Z")));
+
+		SecurityAccessPermissionBatchUtils.saveBatches(manager, List.of(batch));
+
+		assertEquals(Timestamp.valueOf("2099-01-01 00:00:00"), UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=?", GROUP_ID, "strangerid"));
+	}
+
+	@Test
+	void validateBatches_aChangeToAMemberNeedsAMemberAndAGrant() throws Exception {
+		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "strangerid", NATIVE);
+		PermissionBatch batch = teamBatch(GROUP_ID,
+				new PermissionChange(PermissionChange.Action.CHANGE, user("strangerid"), null),
+				new PermissionChange(PermissionChange.Action.CHANGE, user("readerid"), new PermissionGrant(null, "")));
+
+		List<Map<String, Object>> results = changes(
+				SecurityAccessPermissionBatchUtils.validateBatches(manager, List.of(batch)).get(0));
+
+		assertBlocked(results.get(0), "The change for user strangerid does not say when their membership ends");
+		assertBlocked(results.get(1), "user readerid is no longer a member to change");
+		// a grant that gives no end date says no more than none at all
+		assertBlocked(changes(SecurityAccessPermissionBatchUtils
+				.validateBatches(manager, List.of(teamBatch(GROUP_ID, endMembership("strangerid", null)))).get(0))
+				.get(0), "The change for user strangerid does not say when their membership ends");
+	}
+
+	@Test
 	void validateBatches_checksManagerChangesAgainstTheCurrentManagers() {
 		PermissionChange endDated = new PermissionChange(PermissionChange.Action.ADD, user("strangerid"),
 				new PermissionGrant(null, ZonedDateTime.now().plusDays(5).toString()));
@@ -464,8 +591,8 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 	@Test
 	void validateBatches_anEndedTeamGrantGivesNoRights() throws Exception {
-		groups.addGroupProjectPermission(admin, GROUP_ID, CUSTOM, PROJECT_ID, 1,
-				ZonedDateTime.now().minusDays(1).toString());
+		groups.addGroupProjectPermission(admin, GROUP_ID, CUSTOM, PROJECT_ID, 1, null);
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPPROJECTPERMISSION", "PROJECTID", PROJECT_ID, GROUP_ID);
 		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "strangerid", NATIVE);
 
 		assertBlocked(
@@ -487,7 +614,7 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		assertTrue(e.getMessage().contains("Only this project's editors and owners can change who can use it"));
 		assertEquals(List.of(), UnitTestGroupTables.members(securityDb, GROUP_ID));
-		assertNull(SecurityProjectUtils.getUserProjectPermission("strangerid", PROJECT_ID));
+		assertNull(SecurityProjectUtils.getUserProjectPermission("strangerid", null, PROJECT_ID));
 	}
 
 	///
@@ -611,8 +738,8 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		// the person gets the access the batch gives, but the other project's request
 		// is left as it is
-		assertEquals(3, SecurityProjectUtils.getUserProjectPermission("managerid", PROJECT_ID));
-		assertNull(SecurityProjectUtils.getUserProjectPermission("managerid", OTHER_PROJECT_ID));
+		assertEquals(3, SecurityProjectUtils.getUserProjectPermission("managerid", null, PROJECT_ID));
+		assertNull(SecurityProjectUtils.getUserProjectPermission("managerid", null, OTHER_PROJECT_ID));
 		assertEquals("NEW_REQUEST", requestDecision(otherRequestId));
 	}
 
@@ -655,11 +782,11 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		assertEquals(1, result.get("targets"));
 		assertEquals(4, result.get("changes"));
-		Map<String, Integer> levels = SecurityProjectUtils
-				.getUserProjectPermissions(List.of("strangerid", "readerid", "editorid"), PROJECT_ID);
-		assertEquals(2, levels.get("strangerid"));
-		assertEquals(1, levels.get("readerid"));
-		assertFalse(levels.containsKey("editorid"));
+		Map<Pair<String, String>, Integer> levels = SecurityProjectUtils.getUserProjectPermissions(
+				List.of(login("strangerid"), login("readerid"), login("editorid")), PROJECT_ID);
+		assertEquals(2, levels.get(login("strangerid")));
+		assertEquals(1, levels.get(login("readerid")));
+		assertFalse(levels.containsKey(login("editorid")));
 		assertEquals(3, SecurityGroupProjectUtils.getGroupProjectPermission(GROUP_ID, CUSTOM, PROJECT_ID));
 	}
 
@@ -675,8 +802,9 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 				() -> SecurityAccessPermissionBatchUtils.saveBatches(editor, List.of(good, bad)));
 
 		assertTrue(e.getMessage().startsWith("Some changes cannot be made: project " + OTHER_PROJECT_ID));
-		assertFalse(SecurityProjectUtils.getUserProjectPermissions(List.of("strangerid"), PROJECT_ID)
-				.containsKey("strangerid"));
+		assertFalse(SecurityProjectUtils
+				.getUserProjectPermissions(List.of(Pair.with("strangerid", (String) null)), PROJECT_ID)
+				.containsKey(Pair.with("strangerid", (String) null)));
 	}
 
 	@Test
@@ -711,8 +839,9 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 				() -> SecurityAccessPermissionBatchUtils.saveBatches(admin, List.of(batch)));
 
 		assertTrue(e.getMessage().contains("Only a model's grants can have usage limits"));
-		assertNull(
-				SecurityUserEngineUtils.getUserEnginePermissions(List.of("strangerid"), ENGINE_ID).get("strangerid"));
+		assertNull(SecurityUserEngineUtils
+				.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), ENGINE_ID)
+				.get(Pair.with("strangerid", (String) null)));
 	}
 
 	@Test
@@ -748,8 +877,10 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 		SecurityAccessPermissionBatchUtils.saveBatches(admin, List.of(projectBatch(add)));
 
 		directory.verify(() -> MicrosoftGraphUserLookup.addMissingUser(admin, "directory-user"));
-		assertEquals(3, SecurityProjectUtils.getUserProjectPermissions(List.of("directory-user"), PROJECT_ID)
-				.get("directory-user"));
+		assertEquals(3,
+				SecurityProjectUtils
+						.getUserProjectPermissions(List.of(Pair.with("directory-user", (String) null)), PROJECT_ID)
+						.get(Pair.with("directory-user", (String) null)));
 	}
 
 	///
@@ -789,10 +920,30 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		List<Map<String, Object>> people = list(access.get("people"));
 		assertEquals("readerid", map(people.get(0).get("subject")).get("id"));
-		assertNull(people.get(0).get("access"));
+		// a member has no level, only when their membership ends, which is never here
+		assertEquals(Set.of("endDate"), map(people.get(0).get("access")).keySet());
+		assertNull(map(people.get(0).get("access")).get("endDate"));
 		assertEquals(true, map(access.get("allowedPermissionChanges")).get("canChangePeople"));
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityAccessPermissionBatchUtils.getPermissions(stranger, team));
+	}
+
+	@Test
+	void getAccess_readsWhenATeamsMembershipsEndAndABatchCanSendItBack() throws Exception {
+		PermissionTargetResource team = new PermissionTargetResource(PermissionTargetResource.TargetResourceType.TEAM,
+				GROUP_ID, null);
+		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "readerid", NATIVE);
+		SecurityAccessPermissionBatchUtils.saveBatches(manager,
+				List.of(teamBatch(GROUP_ID, endMembership("readerid", "2999-12-31T23:59:59Z"))));
+
+		String endDate = String.valueOf(readMemberEndDate(team, "readerid"));
+		assertEquals("2999-12-31T23:59:59Z", endDate);
+
+		// a date is sent back as it was read, and a blank one takes it away
+		SecurityAccessPermissionBatchUtils.saveBatches(manager,
+				List.of(teamBatch(GROUP_ID, addMember("strangerid", endDate), endMembership("readerid", ""))));
+		assertEquals(endDate, readMemberEndDate(team, "strangerid"));
+		assertNull(readMemberEndDate(team, "readerid"));
 	}
 
 	@Test
@@ -867,14 +1018,36 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		// the project's owners see whom they would bring in; its editors once the
 		// team can use it
-		assertNull(rowFor(SecurityAccessPermissionBatchUtils.getPermissionsToCopy(owner, team, project), "strangerid")
-				.get("source"));
+		assertEquals(Set.of("endDate"),
+				map(rowFor(SecurityAccessPermissionBatchUtils.getPermissionsToCopy(owner, team, project), "strangerid")
+						.get("source")).keySet());
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityAccessPermissionBatchUtils.getPermissionsToCopy(editor, team, project));
 
 		groups.addGroupProjectPermission(admin, GROUP_ID, CUSTOM, PROJECT_ID, 3, null);
-		assertNull(rowFor(SecurityAccessPermissionBatchUtils.getPermissionsToCopy(editor, team, project), "strangerid")
-				.get("source"));
+		assertEquals("strangerid",
+				map(rowFor(SecurityAccessPermissionBatchUtils.getPermissionsToCopy(editor, team, project), "strangerid")
+						.get("subject")).get("id"));
+	}
+
+	@Test
+	void getAccessToCopy_aTeamsMembersComeWithWhenTheirMembershipEnds() throws Exception {
+		groups.addGroup(admin, "otherteam", CUSTOM, "another team");
+		UnitTestGroupTables.insertManager(securityDb, "otherteam", "managerid", NATIVE);
+		UnitTestGroupTables.insertMember(securityDb, "otherteam", "strangerid", NATIVE);
+		SecurityAccessPermissionBatchUtils.saveBatches(manager,
+				List.of(teamBatch(GROUP_ID, addMember("strangerid", "2999-12-31T23:59:59Z"))));
+		PermissionTargetResource from = new PermissionTargetResource(PermissionTargetResource.TargetResourceType.TEAM,
+				GROUP_ID, null);
+		PermissionTargetResource to = new PermissionTargetResource(PermissionTargetResource.TargetResourceType.TEAM,
+				"otherteam", null);
+
+		Map<String, Object> row = rowFor(SecurityAccessPermissionBatchUtils.getPermissionsToCopy(manager, from, to),
+				"strangerid");
+
+		assertEquals("2999-12-31T23:59:59Z", map(row.get("source")).get("endDate"));
+		assertEquals(true, row.get("inTarget"));
+		assertNull(map(row.get("target")).get("endDate"));
 	}
 
 	@Test
@@ -943,6 +1116,29 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 		return new PermissionChange(PermissionChange.Action.REMOVE, user(userId), null);
 	}
 
+	/**
+	 * Saves a change to the reader's access as the pages send it.
+	 *
+	 * @param to what the change gives, as JSON
+	 */
+	private void saveReaderChange(String to) throws Exception {
+		SecurityAccessPermissionBatchUtils.saveBatches(owner,
+				SecurityAccessPermissionBatchUtils.readBatches("[{\"target\":{\"resourceType\":\"PROJECT\",\"id\":\""
+						+ PROJECT_ID + "\"},\"changes\":[{\"action\":\"CHANGE\",\"subject\":{\"category\":\"USER\","
+						+ "\"id\":\"readerid\",\"type\":\"" + NATIVE + "\"},\"to\":" + to + "}]}]"));
+	}
+
+	private void assertReaderHas(int level, Timestamp endDate) throws Exception {
+		assertEquals(level, SecurityProjectUtils.getUserProjectPermission("readerid", null, PROJECT_ID));
+		assertEquals(endDate, UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ENDDATE FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", "readerid", PROJECT_ID));
+	}
+
+	/** A login by its id alone, which reads its grants under any login type. */
+	private static Pair<String, String> login(String userId) {
+		return Pair.with(userId, (String) null);
+	}
+
 	private static PermissionChange addTeam(String groupId, String level) {
 		return new PermissionChange(PermissionChange.Action.ADD,
 				new PermissionSubject(PermissionSubject.SubjectCategory.TEAM, groupId, CUSTOM),
@@ -951,6 +1147,23 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 	private static PermissionChange addMember(String userId) {
 		return new PermissionChange(PermissionChange.Action.ADD, user(userId), null);
+	}
+
+	private static PermissionChange addMember(String userId, String endDate) {
+		return new PermissionChange(PermissionChange.Action.ADD, user(userId), new PermissionGrant(null, endDate));
+	}
+
+	/** Sets when a membership ends, or a blank date for never. */
+	private static PermissionChange endMembership(String userId, String endDate) {
+		return new PermissionChange(PermissionChange.Action.CHANGE, user(userId), new PermissionGrant(null, endDate));
+	}
+
+	/**
+	 * When a member's membership ends, as the manager reads it, or null for never.
+	 */
+	private Object readMemberEndDate(PermissionTargetResource team, String userId) throws Exception {
+		Map<String, Object> access = SecurityAccessPermissionBatchUtils.getPermissions(manager, team);
+		return map(rowFor(list(access.get("people")), userId).get("access")).get("endDate");
 	}
 
 	private static ModelUsageLimit tokensAWeek(long amount) {

@@ -31,7 +31,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 
 import org.apache.commons.text.StringSubstitutor;
 import org.apache.logging.log4j.LogManager;
@@ -44,6 +43,7 @@ import prerna.ds.py.PyUtils;
 import prerna.engine.api.GuardrailTypeEnum;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IGuardrailReactorFunctionEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.om.Insight;
 import prerna.sablecc2.om.GenRowStruct;
@@ -91,9 +91,9 @@ public class LocalPythonGuardrailReactorFunctionEngine extends AbstractPythonGua
 	protected Map<String, String> vars = new HashMap<>();
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		// sets engineDirectoryPath + cacheFolder
-		super.open(smssProp);
+		super.openEngine(smssProp);
 
 		this.pythonFileName = smssProp.getProperty(PYTHON_FILE_NAME, null);
 		if (this.pythonFileName == null) {

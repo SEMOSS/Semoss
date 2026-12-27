@@ -33,6 +33,10 @@
 				<include>PromptDatabase.smss</include>
 				<include>AuditLogs**/*</include>
 				<include>AuditLogs.smss</include>
+				<include>Collaboration**/*</include>
+				<include>Collaboration.smss</include>
+				<include>Notification**/*</include>
+				<include>Notification.smss</include>
 			</includes>
 		</fileSet>
 		<fileSet>
@@ -98,7 +102,7 @@
 			<directory>InsightCache</directory>
 			<outputDirectory>InsightCache</outputDirectory>
 			<includes>
-				<include>CSV_Insights/</include>
+				<include>.gitkeep</include>
 			</includes>
 		</fileSet>
 		<fileSet>

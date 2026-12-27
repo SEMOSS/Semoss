@@ -1,3 +1,4 @@
+from functools import partial
 from typing import Any, Dict, TYPE_CHECKING, Optional, Tuple, Union
 
 if TYPE_CHECKING:
@@ -16,11 +17,16 @@ from ..abstract_text_generation_client import AbstractTextGenerationClient
 from ...constants import AskModelEngineResponse2
 from ...message_builders.semoss_base.semoss_streaming_util import StreamUtil
 from ...message_builders.openai.openai_message_builder import OpenAIMessageBuilder
+from ...tokenizers.endpoint_tokenizer import EndpointTokenizer
 from smss_thread_local import get_smss_stream
 from .openai_image_client import OpenAiImageClient
 from .openai_audio_client import OpenAiAudioClient
-from ..model_engine_exception import ModelEngineException, ErrorDetails
-from ...utils import azure_openai_client, string_to_bool
+from ..model_engine_exception import (
+    ModelEngineException,
+    ErrorDetails,
+    result_or_provider_error,
+)
+from ...utils import azure_openai_client, azure_openai_v1_url, string_to_bool
 from ...usage_ceiling import (
     PromptCount,
     TextCounter,
@@ -55,6 +61,15 @@ class OpenAiClient(AbstractTextGenerationClient):
         "chat_reasoning_mode",
     }
 
+    # who serves the model: bedrock, google, or empty for an endpoint with an api key
+    provider = ""
+
+    # Azure serves Decisions only under its v1 url, which a client for an Azure
+    # resource url does not call: such a client gets one there for Decisions,
+    # made on the first Decisions call
+    _make_azure_v1_client = None
+    _azure_v1_client = None
+
     def __init__(
         self,
         is_azure: bool,
@@ -62,6 +77,8 @@ class OpenAiClient(AbstractTextGenerationClient):
     ):
         self.is_azure = is_azure
         self.endpoint = kwargs.pop("endpoint", None)
+        # optional vLLM-style /tokenize URL for exact prompt counts
+        tokenize_endpoint = kwargs.pop("tokenize_endpoint", None)
 
         if self.endpoint:
             kwargs["base_url"] = self.endpoint
@@ -80,6 +97,15 @@ class OpenAiClient(AbstractTextGenerationClient):
 
         self.chat_type = self.model_settings.chat_type
         self.client = self._get_client(is_azure, **client_kwargs)
+        self.endpoint_tokenizer = (
+            EndpointTokenizer(
+                url=tokenize_endpoint,
+                model=self.model_settings.model_name,
+                api_key=getattr(self.client, "api_key", None),
+            )
+            if tokenize_endpoint
+            else None
+        )
         self.simplify_messages = string_to_bool(
             parent_kwargs.get("simplify_messages", False)
         )
@@ -91,9 +117,11 @@ class OpenAiClient(AbstractTextGenerationClient):
         self.audio_client = OpenAiAudioClient(client=self)
 
     def _get_client(self, is_azure: bool, **kwargs) -> Union[OpenAI, AzureOpenAI]:
-        provider = (kwargs.pop("provider", None) or "").lower()
-        if provider == "bedrock":
+        self.provider = (kwargs.pop("provider", None) or "").lower()
+        if self.provider == "bedrock":
             return self._get_bedrock_client(**kwargs)
+        if self.provider == "google":
+            return self._get_google_client(**kwargs)
         api_key = kwargs.pop("api_key", None)
         if not api_key:
             raise ValueError("api_key is required for OpenAI and Azure OpenAI clients")
@@ -101,8 +129,24 @@ class OpenAiClient(AbstractTextGenerationClient):
             endpoint = kwargs.pop("endpoint", None)
             if endpoint is None:
                 endpoint = kwargs.pop("base_url", None)
-            return azure_openai_client(api_key, endpoint, **kwargs)
+            client = azure_openai_client(api_key, endpoint, **kwargs)
+            if endpoint and isinstance(client, AzureOpenAI):
+                self._make_azure_v1_client = partial(
+                    azure_openai_client,
+                    api_key,
+                    azure_openai_v1_url(endpoint),
+                    **kwargs,
+                )
+            return client
         return OpenAI(api_key=api_key, **kwargs)
+
+    def _decisions_client(self) -> OpenAI:
+        """The client a Decisions call uses."""
+        if self._make_azure_v1_client is None:
+            return self.client
+        if self._azure_v1_client is None:
+            self._azure_v1_client = self._make_azure_v1_client()
+        return self._azure_v1_client
 
     def _get_bedrock_client(self, **kwargs) -> OpenAI:
         from openai.providers import bedrock
@@ -143,6 +187,35 @@ class OpenAiClient(AbstractTextGenerationClient):
             timeout=kwargs.pop("timeout", 300.0),
         )
 
+    def _get_google_client(self, **kwargs) -> OpenAI:
+        """The client for a partner model Google serves in the OpenAI format, such as
+        Grok. It signs in with a service account, as the other Google clients do.
+        A Mistral model is named by publisher='mistralai', since Google serves it from
+        Mistral's own address."""
+        from ...clients.google_clients import (
+            GoogleClient,
+            GoogleClientConfig,
+            GoogleClientType,
+        )
+
+        publisher = (kwargs.pop("publisher", None) or "").lower()
+        if publisher not in ("", "mistralai"):
+            raise ValueError(
+                f"'{publisher}' is not a publisher OpenAiClient reaches on Google. "
+                "Set 'mistralai' for a Mistral model, and no publisher for any other."
+            )
+
+        config = GoogleClientConfig(
+            type=GoogleClientType.MISTRAL if publisher else GoogleClientType.OPENAI,
+            service_account_credentials=kwargs.pop("service_account_credentials", None),
+            service_account_key_file=kwargs.pop("service_account_key_file", None),
+            region=kwargs.pop("region", None),
+            project=kwargs.pop("project", None),
+            base_url=kwargs.pop("base_url", None),
+        )
+        # what is left are options of the OpenAI client, such as timeout
+        return GoogleClient(config=config).openai_client.with_options(**kwargs)
+
     def decisions(
         self,
         input: str | list[dict[str, Any]],
@@ -157,9 +230,11 @@ class OpenAiClient(AbstractTextGenerationClient):
         options pass through directly; chat settings and history do not apply.
         ``max_retries`` overrides the SDK retry policy for this call only.
         The platform's usage ceiling is checked locally and never sent to OpenAI.
-        SDK errors propagate to the caller, as with the batch methods.
+        A call the provider fails gives the provider's error response, as the
+        batch methods do. An Azure client sends the call to its resource's v1
+        url, where Azure serves Decisions, whichever endpoint form it has.
         """
-        client = self.client
+        client = self._decisions_client()
         if max_retries is not None:
             if type(max_retries) is not int or max_retries < 0:
                 raise ValueError("max_retries must be a nonnegative integer")
@@ -184,13 +259,16 @@ class OpenAiClient(AbstractTextGenerationClient):
                     client=type(self).__name__,
                     model=self.model_settings.model_name,
                 ).parse_error().model_dump()
-        decision = client.decisions.create(
-            model=self.model_settings.model_name,
-            input=input,
-            questions=questions,
-            **kwargs,
+        return result_or_provider_error(
+            lambda: client.decisions.create(
+                model=self.model_settings.model_name,
+                input=input,
+                questions=questions,
+                **kwargs,
+            ).model_dump(mode="json", exclude_unset=True),
+            type(self).__name__,
+            self.model_settings.model_name,
         )
-        return decision.model_dump(mode="json", exclude_unset=True)
 
     def ask_call(
         self, prefix: str = "", **kwargs
@@ -263,6 +341,13 @@ class OpenAiClient(AbstractTextGenerationClient):
         """Count the prompt of a built request: tiktoken for OpenAI and Azure
         models, the Hugging Face tokenizer for models served elsewhere, and a
         conservative estimate otherwise. Images and files are estimated."""
+        tokenizer = getattr(self, "endpoint_tokenizer", None)
+        if tokenizer is not None and chat_type == "chat-completion":
+            tokens = tokenizer.count_chat(
+                request.get("messages") or [], request.get("tools")
+            )
+            if tokens is not None:
+                return PromptCount(tokens=tokens, estimated=False)
         count_text, exact = self._usage_text_counter()
         if chat_type == "responses":
             items = request.get("input")
@@ -283,6 +368,13 @@ class OpenAiClient(AbstractTextGenerationClient):
             text_exact=exact,
             message_count=len(items) if isinstance(items, list) else 1,
         )
+
+    def count_request_tokens(self, semoss_messages) -> Optional[PromptCount]:
+        """Count the request these messages build, with the same counter as the usage ceiling."""
+        # build_request can extend tool lists in place, so count from copies
+        copies = [message.model_copy(deep=True) for message in semoss_messages]
+        request = self.message_builder.build_request(copies)
+        return self._count_prompt_tokens(request, self.chat_type)
 
     def _usage_text_counter(self) -> Tuple[Optional[TextCounter], bool]:
         """The text counter for prompts, resolved once per client, and whether
@@ -335,6 +427,8 @@ class OpenAiClient(AbstractTextGenerationClient):
         """True for OpenAI and Azure OpenAI endpoints, False for other servers."""
         if self.is_azure:
             return True
+        if self.provider == "google":
+            return False
         endpoint = (getattr(self, "endpoint", None) or "").lower()
         return (
             not endpoint or "openai.com" in endpoint or "openai.azure.com" in endpoint
@@ -856,7 +950,8 @@ class OpenAiClient(AbstractTextGenerationClient):
                     tool_result.append(
                         {
                             "id": tool_call["id"],
-                            "type": tool_call["type"],
+                            # the type is optional in Mistral's answers
+                            "type": tool_call["type"] or "function",
                             "name": tool_call["function"]["name"],
                             "arguments": arguments,
                         }
@@ -999,7 +1094,8 @@ class OpenAiClient(AbstractTextGenerationClient):
                 tools_result.append(
                     {
                         "id": tool_call.id,
-                        "type": tool_call.type,
+                        # the type is optional in Mistral's answers
+                        "type": tool_call.type or "function",
                         "name": tool_call.function.name,
                         "arguments": arguments,
                     }
@@ -1700,12 +1796,19 @@ class OpenAiClient(AbstractTextGenerationClient):
                         )
         return {"role": "assistant", "content": blocks} if blocks else None
 
-    def submit_batch(
+    def _ensure_batch_supported(self) -> None:
+        """Raise for a model served by Google, which has no batches in the OpenAI
+        format."""
+        if self.provider == "google":
+            self._batch_not_supported()
+
+    def submit_batch_call(
         self,
         requests,
         endpoint: Optional[str] = None,
         **kwargs,
     ):
+        self._ensure_batch_supported()
         # completion_window and metadata are read from kwargs since not all
         # providers honor them; OpenAI only allows a 24h completion window.
         metadata = kwargs.get("metadata")
@@ -1765,7 +1868,8 @@ class OpenAiClient(AbstractTextGenerationClient):
             "raw": batch.model_dump(),
         }
 
-    def get_batch_status(self, provider_batch_id: str, **kwargs):
+    def get_batch_status_call(self, provider_batch_id: str, **kwargs):
+        self._ensure_batch_supported()
         batch: Batch = self.client.batches.retrieve(provider_batch_id)
         rc: BatchRequestCounts | None = batch.request_counts
         counts = {}
@@ -1784,7 +1888,8 @@ class OpenAiClient(AbstractTextGenerationClient):
             "raw": batch.model_dump(),
         }
 
-    def get_batch_results(self, provider_batch_id: str, **kwargs):
+    def get_batch_results_call(self, provider_batch_id: str, **kwargs):
+        self._ensure_batch_supported()
         batch: Batch = self.client.batches.retrieve(provider_batch_id)
         batch_endpoint = batch.endpoint
         output_file_id = batch.output_file_id
@@ -1851,7 +1956,8 @@ class OpenAiClient(AbstractTextGenerationClient):
             "raw_jsonl": "\n".join(raw_lines),
         }
 
-    def list_batches(self, limit: int = 20, after: str | None = None, **kwargs):
+    def list_batches_call(self, limit: int = 20, after: str | None = None, **kwargs):
+        self._ensure_batch_supported()
         if not after:
             after = kwargs.get("after")
         resp = self.client.batches.list(
@@ -1875,7 +1981,8 @@ class OpenAiClient(AbstractTextGenerationClient):
             "next_cursor": resp.data[-1].id if resp.data and resp.has_more else None,
         }
 
-    def cancel_batch(self, provider_batch_id: str, **kwargs):
+    def cancel_batch_call(self, provider_batch_id: str, **kwargs):
+        self._ensure_batch_supported()
         batch: Batch = self.client.batches.cancel(provider_batch_id)
         return {
             "provider_batch_id": batch.id,

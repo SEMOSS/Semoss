@@ -39,6 +39,10 @@ public class PermissionProblem {
 		NOT_WELL_FORMED,
 		/** An end date is not a valid date */
 		INVALID_DATE,
+		/** An end date is over already, so the access would give nothing */
+		END_DATE_PASSED,
+		/** An end date is given to an Author, whose access never ends */
+		AUTHOR_END_DATE,
 		/** The same subject is in the batch more than once */
 		DUPLICATE,
 		/** The target does not exist, or cannot be changed this way */
@@ -57,10 +61,15 @@ public class PermissionProblem {
 		ALREADY_HAS_ACCESS,
 		/** The subject no longer has the access to change or take away */
 		NO_ACCESS,
-		/** The change gives the level the subject already has */
+		/** The change gives the level the subject already has, and no end date */
 		SAME_LEVEL,
 		/** The person or team does not exist */
 		SUBJECT_MISSING,
+		/**
+		 * The change for a person gives no login type, and their id has logins of
+		 * several types, so which login it is for is not known
+		 */
+		LOGIN_TYPE_NEEDED,
 		/**
 		 * The usage limit cannot be defined where the change puts it, such as a limit
 		 * on an engine that is not a model, a cost rule on a model without known

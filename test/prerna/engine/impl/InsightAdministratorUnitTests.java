@@ -45,11 +45,15 @@ import java.util.Collection;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
 import static prerna.engine.impl.InsightAdministrator.*;
 
 public class InsightAdministratorUnitTests {
+
+    // the SQL the mocked dialect returns for the insight insert
+    private static final String INSERT_INSIGHT_SQL = "insertInsight";
 
     private InsightAdministrator administrator;
 
@@ -75,12 +79,13 @@ public class InsightAdministratorUnitTests {
         when(queryUtil.allowArrayDatatype()).thenReturn(true);
         when(queryUtil.allowClobJavaObject()).thenReturn(true);
 
-        when(nativeEngine.bulkInsertPreparedStatement(new String[] {
-                TABLE_NAME, QUESTION_ID_COL, QUESTION_NAME_COL, QUESTION_LAYOUT_COL,
+        when(queryUtil.createInsertPreparedStatementString(TABLE_NAME, new String[] {
+                QUESTION_ID_COL, QUESTION_NAME_COL, QUESTION_LAYOUT_COL,
                 HIDDEN_INSIGHT_COL, CACHEABLE_COL, CACHE_MINUTES_COL,
                 CACHE_CRON_COL, CACHED_ON_COL, CACHE_ENCRYPT_COL, QUESTION_PKQL_COL,
                 SCHEMA_NAME_COL
-        })).thenReturn(ps);
+        })).thenReturn(INSERT_INSIGHT_SQL);
+        when(nativeEngine.getPreparedStatement(INSERT_INSIGHT_SQL)).thenReturn(ps);
 
         when(ps.getConnection()).thenReturn(conn);
         when(conn.getAutoCommit()).thenReturn(false);
@@ -163,6 +168,19 @@ public class InsightAdministratorUnitTests {
         verify(ps, times(1)).addBatch();
 
         assertEquals("testId", val);
+    }
+
+    @Test
+    void batchInsightThatCannotBeAddedKeepsTheFailureAsTheCause() throws SQLException {
+        SQLException failure = new SQLException("FOO BAR");
+        doThrow(failure).when(ps).addBatch();
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> administrator.batchInsight(ps, "testId", "InsightName", "layout", List.of("pixelRecipe-1"),
+                        true, true, 5, null, null, false, null));
+
+        assertEquals("Error occurred adding insight definition", e.getMessage());
+        assertSame(failure, e.getCause());
     }
 
     @Test
@@ -254,6 +272,24 @@ public class InsightAdministratorUnitTests {
 
         verify(conn2, times(1)).commit();
 
+    }
+
+    @Test
+    void updateInsightDescriptionReturnsBothPooledConnections() throws SQLException {
+        when(nativeEngine.isConnectionPooling()).thenReturn(true);
+        when(nativeEngine.getPreparedStatement("UPDATE INSIGHTMETA SET METAVALUE=? WHERE METAKEY=? AND INSIGHTID=?"))
+                .thenReturn(ps);
+        when(ps.getUpdateCount()).thenReturn(0);
+        PreparedStatement insert = mock(PreparedStatement.class);
+        Connection insertConn = mock(Connection.class);
+        when(insert.getConnection()).thenReturn(insertConn);
+        when(nativeEngine.getPreparedStatement("INSERT INTO INSIGHTMETA(INSIGHTID, METAKEY, METAVALUE, METAORDER) VALUES(?,?,?,?)"))
+                .thenReturn(insert);
+
+        administrator.updateInsightDescription("testId", "testDescription");
+
+        verify(conn, times(1)).close();
+        verify(insertConn, times(1)).close();
     }
 
     @Test
@@ -400,6 +436,21 @@ public class InsightAdministratorUnitTests {
     }
 
     @Test
+    void testDropInsightReturnsBothPooledConnections() throws SQLException {
+        when(nativeEngine.isConnectionPooling()).thenReturn(true);
+        when(nativeEngine.getPreparedStatement("DELETE FROM QUESTION_ID WHERE ID=?")).thenReturn(ps);
+        PreparedStatement metadata = mock(PreparedStatement.class);
+        Connection metadataConn = mock(Connection.class);
+        when(metadata.getConnection()).thenReturn(metadataConn);
+        when(nativeEngine.getPreparedStatement("DELETE FROM INSIGHTMETA WHERE INSIGHTID=?")).thenReturn(metadata);
+
+        administrator.dropInsight("testId");
+
+        verify(conn, times(1)).close();
+        verify(metadataConn, times(1)).close();
+    }
+
+    @Test
     void testDropInsightCollection() throws Exception {
         String insightId = "testId";
         String insightId2 = "testId2";
@@ -423,20 +474,18 @@ public class InsightAdministratorUnitTests {
     }
 
     @Test
-    void testGetAddInsightMetaPreparedStatement() throws SQLException {
-        when(nativeEngine.bulkInsertPreparedStatement(new String[] {"INSIGHTMETA", "INSIGHTID", "METAKEY", "METAVALUE", "METAORDER"}))
-                .thenReturn(ps);
-        PreparedStatement ps2 = administrator.getAddInsightMetaPreparedStatement();
-        assertEquals(ps2, ps);
+    void testGetAddInsightPreparedStatement() {
+        assertSame(ps, administrator.getAddInsightPreparedStatement());
     }
 
     @Test
-    void testGetAddInsightMetaPreparedStatementException() throws SQLException {
-        when(nativeEngine.bulkInsertPreparedStatement(new String[] {"INSIGHTMETA", "INSIGHTID", "METAKEY", "METAVALUE", "METAORDER"}))
-                .thenThrow(new SQLException("FOO BAR"));
+    void testGetAddInsightPreparedStatementException() throws SQLException {
+        SQLException failure = new SQLException("FOO BAR");
+        when(nativeEngine.getPreparedStatement(INSERT_INSIGHT_SQL)).thenThrow(failure);
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> administrator.getAddInsightMetaPreparedStatement());
-        assertEquals("Error occurred generating the prepared statement to insert the insight metadata", e.getMessage());
+                () -> administrator.getAddInsightPreparedStatement());
+        assertEquals("Error occurred generating the prepared statement to insert the insight", e.getMessage());
+        assertSame(failure, e.getCause());
     }
 
     @Test

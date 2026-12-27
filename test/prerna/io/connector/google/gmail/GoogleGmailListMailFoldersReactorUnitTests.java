@@ -29,6 +29,7 @@ package prerna.io.connector.google.gmail;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.List;
 import java.util.Map;
@@ -67,6 +68,47 @@ class GoogleGmailListMailFoldersReactorUnitTests {
 
 		assertNull(placed.get(1).parentId());
 		assertEquals(0, placed.get(1).depth());
+	}
+
+	@Test
+	void aParentListsOnlyTheLabelsDirectlyUnderItOneLevelDown() {
+		List<GoogleGmailListMailFoldersReactor.PlacedLabel> placed = GoogleGmailListMailFoldersReactor
+				.place(List.of(label("INBOX", "INBOX", "system"), label("L1", "Projects", "user"),
+						label("L2", "Projects/Alpha", "user"), label("L3", "Projects/Alpha/Specs", "user"),
+						label("L4", "Projects/Beta", "user")));
+
+		List<GoogleGmailListMailFoldersReactor.PlacedLabel> children = GoogleGmailListMailFoldersReactor
+				.childrenOf(placed, "L1", "projects");
+		assertEquals(List.of("L2", "L4"), children.stream().map(child -> child.label().get("id")).toList());
+		assertEquals("projects", children.get(0).parentId());
+		assertEquals("Projects", children.get(0).parentPath());
+		assertEquals(1, children.get(0).depth());
+		assertEquals(List.of(), GoogleGmailListMailFoldersReactor.childrenOf(placed, "INBOX", "inbox"));
+		assertEquals(List.of(), GoogleGmailListMailFoldersReactor.childrenOf(placed, null, "archive"));
+	}
+
+	@Test
+	void eachLabelCountsOnlyTheLabelsDirectlyUnderIt() {
+		Map<String, Long> counts = GoogleGmailListMailFoldersReactor
+				.childCounts(GoogleGmailListMailFoldersReactor.place(List.of(label("INBOX", "INBOX", "system"),
+						label("L1", "Projects", "user"), label("L2", "Projects/Alpha", "user"),
+						label("L3", "Projects/Alpha/Specs", "user"), label("L4", "Projects/Beta", "user"))));
+
+		assertEquals(Map.of("L1", 2L, "L2", 1L), counts);
+	}
+
+	@Test
+	void aParentResolvesLikeAFolderAndAnUnknownOneFails() {
+		List<Map<String, Object>> labels = List.of(label("INBOX", "INBOX", "system"), label("L1", "Projects", "user"),
+				label("L2", "Projects/Alpha", "user"));
+
+		assertEquals("INBOX", GoogleGmailListMailFoldersReactor.parentLabelId("inbox", labels));
+		assertEquals("L1", GoogleGmailListMailFoldersReactor.parentLabelId("Projects", labels));
+		assertEquals("L2", GoogleGmailListMailFoldersReactor.parentLabelId("alpha", labels));
+		assertEquals("L2", GoogleGmailListMailFoldersReactor.parentLabelId("l2", labels));
+		assertNull(GoogleGmailListMailFoldersReactor.parentLabelId("archive", labels));
+		assertThrows(IllegalArgumentException.class,
+				() -> GoogleGmailListMailFoldersReactor.parentLabelId("missing", labels));
 	}
 
 	private static Map<String, Object> label(String id, String name, String type) {

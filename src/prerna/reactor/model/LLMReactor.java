@@ -27,10 +27,12 @@
  *******************************************************************************/
 package prerna.reactor.model;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -39,7 +41,7 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
-import prerna.engine.impl.model.usage.ModelUsageTicket;
+import prerna.engine.impl.model.usage.AdmittedModelCall;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
@@ -60,6 +62,17 @@ public class LLMReactor extends AbstractReactor {
 	 */
 	private static final String MEDIA_KEY = ReactorKeysEnum.MEDIA.getKey() + "," + ReactorKeysEnum.IMAGE.getKey();
 
+	/**
+	 * A value that is one link and nothing else, such as
+	 * {@code https://example.com/cat.png}, {@code gs://bucket/cat.png} or a data
+	 * URI
+	 */
+	private static final Pattern LINK = Pattern.compile("(?:data:|[A-Za-z][A-Za-z0-9+.-]*://)\\S+");
+
+	/**
+	 * Sets the keys the reactor takes: the model and the prompt are required, and
+	 * the rest are optional.
+	 */
 	public LLMReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.COMMAND.getKey(),
 				ReactorKeysEnum.CONTEXT.getKey(), ReactorKeysEnum.USE_HISTORY.getKey(),
@@ -90,7 +103,7 @@ public class LLMReactor extends AbstractReactor {
 		}
 		// the usage ceiling comes from the usage limits that apply, never from the
 		// caller
-		paramMap.remove(ModelUsageTicket.USAGE_CEILING);
+		paramMap.remove(AdmittedModelCall.USAGE_CEILING);
 		Boolean useHistoryParam = Boolean
 				.parseBoolean(this.keyValue.getOrDefault(ReactorKeysEnum.USE_HISTORY.getKey(), "true") + "");
 		paramMap.put("use_history", useHistoryParam);
@@ -118,40 +131,70 @@ public class LLMReactor extends AbstractReactor {
 
 	// ----------- media/file helpers, paramMap etc. -------------
 	/**
-	 * Media files to attach to the message, from either accepted name. Not
-	 * images-only: any file type the model accepts (pdf, document, spreadsheet,
-	 * audio, video) travels the same way.
+	 * Media files to attach to the message, from either accepted name, or else from
+	 * the values passed without a name that are not links. Not images-only: any
+	 * file type the model accepts (pdf, document, spreadsheet, audio, video)
+	 * travels the same way.
+	 *
+	 * @return the files, each as a file name or a base64 data URI; empty when none
+	 *         are given
 	 */
 	private List<String> getMediaInputs() {
-		return getFileKeyValues(MEDIA_KEY);
-	}
-
-	private List<String> getMediaURLs() {
-		return getFileKeyValues(ReactorKeysEnum.URL.getKey());
+		List<String> named = getListStringForAliasedKey(MEDIA_KEY);
+		return named.isEmpty() ? getUnnamedMedia(false) : named;
 	}
 
 	/**
-	 * Values for an aliased key definition ("media,image"), falling back to the
-	 * unnamed current row only when no alias was supplied - preserving this
-	 * reactor's original positional-argument behavior.
+	 * The URLs of the media to attach to the message, from the {@code url} key, or
+	 * else the links passed without a name.
+	 *
+	 * @return the URLs; empty when none are given
 	 */
-	private List<String> getFileKeyValues(String keyDefinition) {
-		List<String> inputStrings = getListStringForAliasedKey(keyDefinition);
-		if (!inputStrings.isEmpty()) {
-			return inputStrings;
+	private List<String> getMediaURLs() {
+		List<String> named = getListStringForAliasedKey(ReactorKeysEnum.URL.getKey());
+		return named.isEmpty() ? getUnnamedMedia(true) : named;
+	}
+
+	/**
+	 * The values passed without a name that may be media, as links or as files. The
+	 * ones {@link #organizeKeys()} reads as the model and the prompt are not media,
+	 * so {@code LLM("engine id", "question")} attaches nothing.
+	 *
+	 * @param links true for the links, false for the values that are not links,
+	 *              which are file names and the base64 data URIs that are saved as
+	 *              files
+	 * @return the values as text, in the order they were passed; empty when there
+	 *         are none
+	 */
+	private List<String> getUnnamedMedia(boolean links) {
+		// the unnamed values fill the keys that were not named, in the order of the
+		// keys: the model comes first and then the prompt
+		int next = 0;
+		for (String key : List.of(ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.COMMAND.getKey())) {
+			GenRowStruct named = this.store.getGenRowStruct(key);
+			if (named == null || named.isEmpty()) {
+				next++;
+			}
 		}
-		int size = this.curRow.size();
-		for (int i = 0; i < size; i++) {
-			inputStrings.add(this.curRow.get(i).toString());
+
+		List<String> media = new ArrayList<>();
+		for (int i = next; i < this.curRow.size(); i++) {
+			String value = this.curRow.get(i) + "";
+			// a data URI that is saved as a file is not a link too, so it is attached
+			// once
+			boolean isLink = LINK.matcher(value.trim()).matches() && !RoomUtils.isBase64MediaDataUri(value);
+			if (isLink == links) {
+				media.add(value);
+			}
 		}
-		return inputStrings;
+		return media;
 	}
 
 	/**
 	 * Reads the model call's parameters: the {@code paramValues} map, else the
 	 * first map passed without a name; null when there is neither.
-	 * 
-	 * @return
+	 *
+	 * @return the parameters, or null when none are given
 	 */
 	@SuppressWarnings("unchecked")
 	private Map<String, Object> getParamMap() {
@@ -169,6 +212,16 @@ public class LLMReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * Takes the {@code PARENT_ROOM_ID} entry out of the model call's parameters, so
+	 * it is not sent to the model, and reads which room the call's room is a
+	 * sub-conversation of.
+	 *
+	 * @param paramMap the model call's parameters, which the entry is removed from
+	 * @param roomId   the room the call is made in, or null when none is given
+	 * @return the parent room's id, or null when none is given or it is the call's
+	 *         own room
+	 */
 	private String resolveParentRoomId(Map<String, Object> paramMap, String roomId) {
 		Object raw = paramMap.remove("PARENT_ROOM_ID");
 		if (raw == null) {

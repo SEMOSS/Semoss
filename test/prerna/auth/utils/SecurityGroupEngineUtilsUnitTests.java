@@ -95,26 +95,47 @@ public class SecurityGroupEngineUtilsUnitTests extends AbstractSecurityUtilsUnit
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		// an Author's access has no end date
+		String endDate = "OWNER".equals(permissionType) ? null : ZonedDateTime.now().plusDays(2).toString();
 		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", permissionType, endDate);
 
 		assertTrue(SecurityGroupEngineUtils.userGroupCanViewEngine(user, "eid1"));
 	}
 
 	@Test
-	void testUserGroupCanViewEngineUserGroupHasPermissionButExpired() throws IllegalAccessException {
+	void testUserGroupCanViewEngineUserGroupHasPermissionButExpired() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
-		String endDate = ZonedDateTime.now().minusDays(2).toString();
-		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "READ_ONLY", endDate);
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "READ_ONLY", null);
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPENGINEPERMISSION", "ENGINEID", "eid1", "groupId1");
 
 		ExpiredAccessRemoval.removeAllEndedAccess();
 
 		assertFalse(SecurityGroupEngineUtils.userGroupCanViewEngine(user, "eid1"));
 		assertNull(SecurityGroupEngineUtils.getGroupDatabasePermission("groupId1", "CUSTOM", "eid1"));
+	}
+
+	/**
+	 * An ended grant gives no access while its row is still in the table, before
+	 * {@link ExpiredAccessRemoval} runs.
+	 */
+	@Test
+	void testUserGroupCanViewEngine_anEndedGrantStillInTheTableDoesNotCount() throws Exception {
+		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User member = UnitTestSecurityAuthUtils.createUser("member", false);
+		UnitTestSecurityAuthUtils.createGroup(owner, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserToGroup(owner, "groupId1", "memberid", AuthProvider.NATIVE.getLabel());
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", owner);
+		SecurityGroupEngineUtils.addEngineGroupPermission(owner, "groupId1", "CUSTOM", "eid1", "READ_ONLY", null);
+		assertTrue(SecurityEngineUtils.userCanViewEngine(member, "eid1"));
+
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPENGINEPERMISSION", "ENGINEID", "eid1", "groupId1");
+
+		assertFalse(SecurityGroupEngineUtils.userGroupCanViewEngine(member, "eid1"));
+		assertFalse(SecurityEngineUtils.userCanViewEngine(member, "eid1"));
 	}
 
 	@Test
@@ -143,7 +164,8 @@ public class SecurityGroupEngineUtilsUnitTests extends AbstractSecurityUtilsUnit
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		// an Author's access has no end date
+		String endDate = "OWNER".equals(permissionType) ? null : ZonedDateTime.now().plusDays(2).toString();
 		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", permissionType, endDate);
 
 		if (permissionType.equalsIgnoreCase("READ_ONLY")) {
@@ -154,14 +176,14 @@ public class SecurityGroupEngineUtilsUnitTests extends AbstractSecurityUtilsUnit
 	}
 
 	@Test
-	void testUserGroupCanEditEngineUserGroupHasPermissionButExpired() throws IllegalAccessException {
+	void testUserGroupCanEditEngineUserGroupHasPermissionButExpired() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
-		String endDate = ZonedDateTime.now().minusDays(2).toString();
-		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "EDIT", endDate);
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "EDIT", null);
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPENGINEPERMISSION", "ENGINEID", "eid1", "groupId1");
 
 		ExpiredAccessRemoval.removeAllEndedAccess();
 
@@ -187,7 +209,8 @@ public class SecurityGroupEngineUtilsUnitTests extends AbstractSecurityUtilsUnit
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		// an Author's access has no end date
+		String endDate = "OWNER".equals(permissionType) ? null : ZonedDateTime.now().plusDays(2).toString();
 		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", permissionType, endDate);
 
 		if (permissionType.equalsIgnoreCase("OWNER")) {
@@ -267,11 +290,10 @@ public class SecurityGroupEngineUtilsUnitTests extends AbstractSecurityUtilsUnit
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "OWNER", endDate);
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "OWNER", null);
 
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> SecurityGroupEngineUtils
-				.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "OWNER", endDate));
+				.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "OWNER", null));
 		assertEquals("This group already has access to this engine. Please edit the existing permission level.",
 				e.getMessage());
 	}
@@ -283,8 +305,7 @@ public class SecurityGroupEngineUtilsUnitTests extends AbstractSecurityUtilsUnit
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "OWNER", endDate);
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "OWNER", null);
 
 		assertEquals(1, SecurityGroupEngineUtils.getGroupDatabasePermission("groupId1", "CUSTOM", "eid1").intValue());
 	}
@@ -515,7 +536,7 @@ public class SecurityGroupEngineUtilsUnitTests extends AbstractSecurityUtilsUnit
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
 		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupA", "CUSTOM", "eid1", "EDIT", endDate);
 		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupB", "CUSTOM", "eid1", "READ_ONLY", endDate);
-		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupC", "CUSTOM", "eid1", "OWNER", endDate);
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupC", "CUSTOM", "eid1", "OWNER", null);
 
 		List<Map<String, Object>> groups = SecurityGroupEngineUtils.getGroupsWithAccessToEngine(user, "eid1", 2, 0);
 		assertEquals(2, groups.size());

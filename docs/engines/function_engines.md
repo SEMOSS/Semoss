@@ -70,6 +70,7 @@ To create a new `FUNCTION` engine:
 *   **Implementation Highlights**:
     *   The `execute()` method would use an HTTP client library (e.g., Apache HttpClient, OkHttp) to construct an HTTP request (GET, POST, PUT, etc.).
     *   It maps the input `parameterValues` to HTTP query parameters, path parameters, request headers, or the request body (often JSON) based on how the function engine is configured in its SMSS file.
+    *   Parameter names and values are passed as plain text. For a `GET` or `HEAD` the engine URL encodes them into the query string, so a value can hold spaces and characters such as `&`, `#` and `%`.
     *   Handles sending the request, receiving the response, and parsing the response body (e.g., from JSON into a Java Map or List).
 *   **SMSS Configuration**:
     *   `API_ENDPOINT_URL`: The base URL of the REST API.
@@ -77,6 +78,30 @@ To create a new `FUNCTION` engine:
     *   Authentication details: This could involve properties for API keys (e.g., `API_KEY_HEADER_NAME`, `API_KEY_VALUE`), OAuth2 token URLs and credentials, or other auth mechanisms.
     *   `FUNCTION_NAME`, `FUNCTION_DESCRIPTION`, `FUNCTION_PARAMETERS` (defining how these map to the API request), `FUNCTION_REQUIRED_PARAMETERS`.
     *   Potentially, mappings for request/response content types.
+
+### `prerna.engine.impl.function.OauthRestFunctionEngine`
+*   **Purpose**: Calls one endpoint of a REST API that is protected with OAuth 2.0. The engine signs in with its own credentials and sends the access token it gets as the `Authorization: Bearer` header of the request.
+*   **Implementation Highlights**:
+    *   `prerna.io.connector.OAuthTokenProvider` requests the token and reuses it until shortly before it expires, so calls share one token.
+    *   When the token endpoint also returns a refresh token, the next access token is requested with it. If that request fails, the engine signs in with its own credentials again.
+    *   A request the API refuses with a 401 is sent once more with a new token, which covers a token revoked before its expiry.
+    *   The parameters of a call are sent as the URL encoded query string of a `GET` or `HEAD`, and as the body of a `POST` or `PUT`. The result is the response body as text, or the response headers for a `HEAD`.
+*   **SMSS Configuration**: `FUNCTION_TYPE` is `OAUTH_REST`. Besides `FUNCTION_NAME`, `FUNCTION_DESCRIPTION`, `FUNCTION_PARAMETERS` and `FUNCTION_REQUIRED_PARAMETERS`:
+
+| Key | Required | Value |
+|-----|----------|-------|
+| `URL` | yes | the endpoint to call |
+| `HTTP_METHOD` | yes | `GET`, `HEAD`, `POST` or `PUT` |
+| `CONTENT_TYPE` | no | the body of a `POST` or `PUT`: `json` (default) or `x-www-form-urlencoded` |
+| `HEADERS` | no | a JSON object of extra request headers |
+| `OAUTH_ENDPOINT` | yes | the token endpoint, as a full URL |
+| `OAUTH_CLIENT` | yes | the client id |
+| `OAUTH_SECRET` | yes | the client secret |
+| `OAUTH_GRANT_TYPE` | no | `client_credentials` (default) or `password` |
+| `OAUTH_USERNAME`, `OAUTH_PASSWORD` | for the `password` grant | the account to sign in as |
+| `OAUTH_SCOPE` | no | the scopes to request, separated by spaces |
+| `OAUTH_CLIENT_AUTH` | no | how the client id and secret are sent: `client_secret_post` (default) in the form, or `client_secret_basic` as HTTP Basic credentials |
+| `OAUTH_PARAMETERS` | no | a JSON object of extra form fields for the token request, such as `audience` or `resource` |
 
 ### `prerna.engine.impl.function.AbstractReactorFunctionEngine`
 *   **Purpose**: An interesting meta-engine that can wrap an existing SEMOSS Reactor, exposing its functionality as if it were a standard function engine.

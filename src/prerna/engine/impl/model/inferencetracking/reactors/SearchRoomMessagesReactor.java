@@ -32,6 +32,7 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
@@ -41,6 +42,16 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
+/**
+ * Implements {@code SearchRoomMessages}, the message search used by the
+ * Collaboration search palette. A SQL query matches a keyword in stored
+ * {@code MESSAGE} rows and returns one metadata row per matching room, paged by
+ * limit and offset. This keeps interactive search from loading and parsing room
+ * transcripts.
+ *
+ * @see prerna.reactor.room.SearchRoomTranscriptsReactor for visible-text matches
+ *      and snippets from the active transcript
+ */
 public class SearchRoomMessagesReactor extends AbstractReactor {
 	private static final Logger classLogger = LogManager.getLogger(SearchRoomMessagesReactor.class);
 
@@ -59,7 +70,7 @@ public class SearchRoomMessagesReactor extends AbstractReactor {
 		organizeKeys();
 
 		User user = requireUser();
-		String userId = user.getPrimaryLoginToken().getId();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 
 		String projectId = this.keyValue.get(this.keysToGet[0]);
 		if (projectId == null || projectId.trim().isEmpty()) {
@@ -101,7 +112,7 @@ public class SearchRoomMessagesReactor extends AbstractReactor {
 
 		List<Map<String, Object>> results;
 		try {
-			results = ModelInferenceLogsUtils.searchMessages(userId, projectId, keyword, limit, offset,
+			results = ModelInferenceLogsUtils.searchMessages(userIdAndType, projectId, keyword, limit, offset,
 					includeUnnamedRooms, includeChildRooms);
 		} catch (Exception e) {
 			classLogger.error("Error searching room messages", e);

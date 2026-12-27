@@ -42,6 +42,9 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -51,6 +54,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.ReadOnlyAccessToken;
@@ -62,6 +66,8 @@ import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.util.Constants;
 import prerna.util.DIHelperTestUtils;
 import prerna.util.InternalUtility;
+import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 public class UnitTestSecurityAuthUtils {
 
@@ -108,6 +114,7 @@ public class UnitTestSecurityAuthUtils {
 			statement.close();
 			connection.close();
 		}
+		CatalogDependencyLinks.markChanged();
 
 		return tables;
 	}
@@ -251,7 +258,7 @@ public class UnitTestSecurityAuthUtils {
 	}
 
 	static User createAdminAddedUser(String prefix, boolean admin) {
-		return doCreateUser(prefix + "@test.com", "ADMIN_ADDED_USER", "ADMIN_ADDED_USER", prefix + "@test.com", admin);
+		return doCreateUser(prefix + "@test.com", null, null, prefix + "@test.com", admin);
 	}
 
 	static User doCreateUser(String id, String name, String username, String email, boolean admin) {
@@ -260,7 +267,7 @@ public class UnitTestSecurityAuthUtils {
 		AccessToken at = doCreateAccessToken(id, name, username, email);
 		user.setAccessToken(at);
 
-		assertTrue(SecurityUpdateUtils.registerUser(at.getId(), at.getName(), at.getEmail(), "Test123!",
+		assertTrue(SecurityUpdateUtils.registerUser(null, at.getId(), at.getName(), at.getEmail(), "Test123!",
 				AuthProvider.NATIVE.getLabel(), "5555555555", "001", "US", admin, false, false, null));
 
 		return user;
@@ -313,11 +320,57 @@ public class UnitTestSecurityAuthUtils {
 		}
 	}
 
+	/**
+	 * Gives a person access to a project that ends in two days, or that never ends
+	 * for an Author.
+	 *
+	 * @param user       who gives the access
+	 * @param pid        the project
+	 * @param uid        the person
+	 * @param permission the name of the level
+	 */
 	static void addPermissionsToUserForProject(User user, String pid, String uid, String permission)
 			throws IllegalAccessException {
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		boolean isAuthor = AccessPermissionEnum.OWNER.getLevelName().equals(permission);
+		String endDate = isAuthor ? null : ZonedDateTime.now().plusDays(2).toString();
 		List<Map<String, String>> permissions = List.of(Map.of("userid", uid, "permission", permission));
 		SecurityProjectUtils.addProjectUserPermissions(user, pid, permissions, endDate);
+	}
+
+	/**
+	 * Sets the end date of a person's grant to yesterday and leaves its row in the
+	 * table, as it is until {@link ExpiredAccessRemoval} next runs.
+	 *
+	 * @param table    ENGINEPERMISSION, PROJECTPERMISSION or USERINSIGHTPERMISSION
+	 * @param idColumn the table's column for the engine, project or insight
+	 * @param id       the engine, project or insight
+	 * @param userId   the person
+	 */
+	static void endGrantYesterday(String table, String idColumn, String id, String userId) throws Exception {
+		QueryExecutionUtility.executeUpdate(SystemEngineRegistry.getSecurityDb(),
+				"UPDATE " + table + " SET ENDDATE=? WHERE " + idColumn + "=? AND USERID=?", ps -> {
+					ps.setTimestamp(1, Timestamp.valueOf(LocalDateTime.now(ZoneOffset.UTC).minusDays(1)));
+					ps.setString(2, id);
+					ps.setString(3, userId);
+				});
+	}
+
+	/**
+	 * {@link #endGrantYesterday} for a team's grant.
+	 *
+	 * @param table    GROUPENGINEPERMISSION, GROUPPROJECTPERMISSION or
+	 *                 GROUPINSIGHTPERMISSION
+	 * @param idColumn the table's column for the engine, project or insight
+	 * @param id       the engine, project or insight
+	 * @param groupId  the team
+	 */
+	static void endTeamGrantYesterday(String table, String idColumn, String id, String groupId) throws Exception {
+		QueryExecutionUtility.executeUpdate(SystemEngineRegistry.getSecurityDb(),
+				"UPDATE " + table + " SET ENDDATE=? WHERE " + idColumn + "=? AND ID=?", ps -> {
+					ps.setTimestamp(1, Timestamp.valueOf(LocalDateTime.now(ZoneOffset.UTC).minusDays(1)));
+					ps.setString(2, id);
+					ps.setString(3, groupId);
+				});
 	}
 
 	static void createGroup(User user, String groupId, String groupType) {
@@ -380,8 +433,8 @@ public class UnitTestSecurityAuthUtils {
 	}
 
 	/**
-	 * Adds an insight to a project as test setup, the way the platform does for
-	 * no user.
+	 * Adds an insight to a project as test setup, the way the platform does for no
+	 * user.
 	 *
 	 * @param projectId   the project
 	 * @param insightId   the insight

@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.theme;
 
+import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -38,6 +39,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.collaboration.CollaborationBrand;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
@@ -108,10 +110,10 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 	 */
 
 	/**
-	 * Get all the admin level themes. A failure reading the theme database is
-	 * logged and gives an empty list, so the UI still loads.
+	 * Get all the admin level themes, sorted by name. A failure reading the theme
+	 * database is logged and gives an empty list, so the UI still loads.
 	 *
-	 * @return the admin themes, or an empty list when the read fails
+	 * @return the admin themes by name, or an empty list when the read fails
 	 */
 	public List<Map<String, Object>> getAdminThemes(int limit, int offset) {
 		IRDBMSEngine themeDb = SystemEngineRegistry.getThemesDb();
@@ -121,6 +123,9 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 		qs.addSelector(new QueryColumnSelector(ADMIN_THEME_PREFIX + "THEME_NAME"));
 		qs.addSelector(new QueryColumnSelector(ADMIN_THEME_PREFIX + "THEME_MAP"));
 		qs.addSelector(new QueryColumnSelector(ADMIN_THEME_PREFIX + "IS_ACTIVE"));
+		// sorted by name, then id, so the list and its pages keep one order
+		qs.addOrderBy(ADMIN_THEME_PREFIX + "THEME_NAME", "ASC");
+		qs.addOrderBy(ADMIN_THEME_PREFIX + "ID", "ASC");
 		if (limit > 0) {
 			qs.setLimit(limit);
 		}
@@ -154,17 +159,7 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 		IRDBMSEngine themeDb = SystemEngineRegistry.getThemesDb();
 		try {
 			QueryExecutionUtility.write(themeDb, connection -> {
-				QueryExecutionUtility.executeUpdate(connection, "UPDATE ADMIN_THEME SET IS_ACTIVE=? WHERE IS_ACTIVE=?",
-						ps -> {
-							int parameterIndex = 1;
-							ps.setBoolean(parameterIndex++, false);
-							ps.setBoolean(parameterIndex++, true);
-						});
-				QueryExecutionUtility.executeUpdate(connection, "UPDATE ADMIN_THEME SET IS_ACTIVE=? WHERE ID=?", ps -> {
-					int parameterIndex = 1;
-					ps.setBoolean(parameterIndex++, true);
-					ps.setString(parameterIndex++, themeId);
-				});
+				activateOnly(connection, themeId);
 				return null;
 			});
 		} catch (Exception e) {
@@ -172,13 +167,17 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 			return false;
 		}
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+		CollaborationBrand.refresh();
 		return true;
 	}
 
 	/**
-	 * Set the active admin level theme to false so the UI resets to the base theme
-	 * 
-	 * @return
+	 * Set every admin level theme inactive, so the UI resets to the base theme. The
+	 * playground theme cache is refreshed after the write commits, so the
+	 * playground stops using the theme that was active.
+	 *
+	 * @return true when the themes were saved as inactive; false when the write
+	 *         failed (error logged)
 	 */
 	public boolean setAllThemesInactive() {
 		IRDBMSEngine themeDb = SystemEngineRegistry.getThemesDb();
@@ -186,7 +185,7 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 			QueryExecutionUtility.executeUpdate(themeDb, "UPDATE ADMIN_THEME SET IS_ACTIVE=? WHERE IS_ACTIVE=?", ps -> {
 				int parameterIndex = 1;
 				ps.setBoolean(parameterIndex++, false);
-				ps.setBoolean(parameterIndex++, false);
+				ps.setBoolean(parameterIndex++, true);
 			});
 		} catch (RuntimeException e) {
 			throw e;
@@ -195,33 +194,41 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 			return false;
 		}
 
+		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+
+		CollaborationBrand.refresh();
 		return true;
 	}
 
 	/**
-	 * Insert a new admin level theme. When the theme is active, it is then made the
-	 * only active theme by {@link #setActiveTheme(String)} in a separate write; a
-	 * failure there is logged and the inserted theme is kept.
-	 * 
-	 * @param themeId
-	 * @param themeName
-	 * @param themeMap
-	 * @param isActive
-	 * @return
+	 * Insert a new admin level theme. An active theme is inserted and made the only
+	 * active theme in one write, and the playground theme cache is refreshed after
+	 * that write commits.
+	 *
+	 * @param themeName the theme's name
+	 * @param themeMap  the theme's settings, as JSON text
+	 * @param isActive  whether the theme becomes the active theme
+	 * @return the new theme's id, or null when the write failed (error logged)
 	 */
 	public String createAdminTheme(String themeName, String themeMap, boolean isActive) {
 		IRDBMSEngine themeDb = SystemEngineRegistry.getThemesDb();
 		String themeId = UUID.randomUUID().toString();
 
 		try {
-			QueryExecutionUtility.executeUpdate(themeDb,
-					"INSERT INTO ADMIN_THEME (ID, THEME_NAME, THEME_MAP, IS_ACTIVE) VALUES (?,?,?,?)", ps -> {
-						int parameterIndex = 1;
-						ps.setString(parameterIndex++, themeId);
-						ps.setString(parameterIndex++, themeName);
-						themeDb.getQueryUtil().setNullableLargeText(ps, parameterIndex++, themeMap);
-						ps.setBoolean(parameterIndex++, isActive);
-					});
+			QueryExecutionUtility.write(themeDb, connection -> {
+				QueryExecutionUtility.executeUpdate(connection,
+						"INSERT INTO ADMIN_THEME (ID, THEME_NAME, THEME_MAP, IS_ACTIVE) VALUES (?,?,?,?)", ps -> {
+							int parameterIndex = 1;
+							ps.setString(parameterIndex++, themeId);
+							ps.setString(parameterIndex++, themeName);
+							themeDb.getQueryUtil().setNullableLargeText(ps, parameterIndex++, themeMap);
+							ps.setBoolean(parameterIndex++, isActive);
+						});
+				if (isActive) {
+					activateOnly(connection, themeId);
+				}
+				return null;
+			});
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
@@ -230,33 +237,42 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 		}
 
 		if (isActive) {
-			setActiveTheme(themeId);
+			PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+			CollaborationBrand.refresh();
 		}
 		return themeId;
 	}
 
 	/**
-	 * Edit an existing admin level theme. When the theme is active, it is then made
-	 * the only active theme by {@link #setActiveTheme(String)} in a separate write,
-	 * and the playground theme cache is refreshed again afterward.
-	 * 
-	 * @param themeId
-	 * @param themeName
-	 * @param themeMap
-	 * @param isActive
-	 * @return
+	 * Edit an existing admin level theme. A theme saved as active is made the only
+	 * active theme in the same write. The playground theme cache is refreshed after
+	 * the write commits, since the edited theme may be the active one, either now
+	 * or before the edit.
+	 *
+	 * @param themeId   id of the theme to edit
+	 * @param themeName the theme's name
+	 * @param themeMap  the theme's settings, as JSON text
+	 * @param isActive  whether the theme is the active theme
+	 * @return true when the theme was saved; false when the write failed (error
+	 *         logged)
 	 */
 	public boolean editAdminTheme(String themeId, String themeName, String themeMap, boolean isActive) {
 		IRDBMSEngine themeDb = SystemEngineRegistry.getThemesDb();
 		try {
-			QueryExecutionUtility.executeUpdate(themeDb,
-					"UPDATE ADMIN_THEME SET THEME_NAME=?, THEME_MAP=?, IS_ACTIVE=? WHERE ID=?", ps -> {
-						int parameterIndex = 1;
-						ps.setString(parameterIndex++, themeName);
-						themeDb.getQueryUtil().setNullableLargeText(ps, parameterIndex++, themeMap);
-						ps.setBoolean(parameterIndex++, isActive);
-						ps.setString(parameterIndex++, themeId);
-					});
+			QueryExecutionUtility.write(themeDb, connection -> {
+				QueryExecutionUtility.executeUpdate(connection,
+						"UPDATE ADMIN_THEME SET THEME_NAME=?, THEME_MAP=?, IS_ACTIVE=? WHERE ID=?", ps -> {
+							int parameterIndex = 1;
+							ps.setString(parameterIndex++, themeName);
+							themeDb.getQueryUtil().setNullableLargeText(ps, parameterIndex++, themeMap);
+							ps.setBoolean(parameterIndex++, isActive);
+							ps.setString(parameterIndex++, themeId);
+						});
+				if (isActive) {
+					activateOnly(connection, themeId);
+				}
+				return null;
+			});
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
@@ -264,18 +280,19 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 			return false;
 		}
 
-		if (isActive) {
-			setActiveTheme(themeId);
-			PlaygroundThemeUtils.refreshCacheFromActiveTheme();
-		}
+		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+
+		CollaborationBrand.refresh();
 		return true;
 	}
 
 	/**
-	 * Delete a admin level theme
-	 * 
-	 * @param themeId
-	 * @return
+	 * Delete an admin level theme. The playground theme cache is refreshed after
+	 * the delete commits, since the deleted theme may be the active one.
+	 *
+	 * @param themeId id of the theme to delete
+	 * @return true when the delete was saved, also when no theme has the id; false
+	 *         when the write failed (error logged)
 	 */
 	public boolean deleteAdminTheme(String themeId) {
 		IRDBMSEngine themeDb = SystemEngineRegistry.getThemesDb();
@@ -290,6 +307,30 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 			return false;
 		}
 
+		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+
+		CollaborationBrand.refresh();
 		return true;
+	}
+
+	/**
+	 * Makes a theme the only active admin level theme: the active theme is set
+	 * inactive, then the given theme is set active.
+	 *
+	 * @param connection the theme database connection, in the caller's transaction
+	 * @param themeId    id of the theme to activate
+	 * @throws Exception when an update fails
+	 */
+	private static void activateOnly(Connection connection, String themeId) throws Exception {
+		QueryExecutionUtility.executeUpdate(connection, "UPDATE ADMIN_THEME SET IS_ACTIVE=? WHERE IS_ACTIVE=?", ps -> {
+			int parameterIndex = 1;
+			ps.setBoolean(parameterIndex++, false);
+			ps.setBoolean(parameterIndex++, true);
+		});
+		QueryExecutionUtility.executeUpdate(connection, "UPDATE ADMIN_THEME SET IS_ACTIVE=? WHERE ID=?", ps -> {
+			int parameterIndex = 1;
+			ps.setBoolean(parameterIndex++, true);
+			ps.setString(parameterIndex++, themeId);
+		});
 	}
 }

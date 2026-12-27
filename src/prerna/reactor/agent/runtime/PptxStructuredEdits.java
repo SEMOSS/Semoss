@@ -35,14 +35,20 @@ import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** A bounded edit plan; user/model strings are data, never executable source. */
+import prerna.reactor.agent.skill.SkillStager;
+
+/**
+ * A bounded edit plan; user/model strings are data, never executable source.
+ */
 final class PptxStructuredEdits {
 
 	static final String TOOL = "ApplyPptxEdits";
 
 	static Map<String, Object> definition() {
 		JSONObject common = new JSONObject()
-				.put("type", field("string", "replaceText, setTextColor, or setBackground").put("enum", List.of("replaceText", "setTextColor", "setBackground")))
+				.put("type",
+						field("string", "replaceText, setTextColor, or setBackground").put("enum",
+								List.of("replaceText", "setTextColor", "setBackground")))
 				.put("part", field("string", "Exact selected slide part returned by PreparePptxEdit"))
 				.put("objectId", field("string", "Inspected objectId; required for text operations"))
 				.put("index", field("integer", "Inspected slide-wide text index; replaceText only").put("minimum", 0))
@@ -51,15 +57,20 @@ final class PptxStructuredEdits {
 				.put("color", field("string", "Six-digit RGB, without #; color operations only"));
 		JSONObject operation = new JSONObject().put("type", "object").put("properties", common)
 				.put("required", List.of("type", "part")).put("additionalProperties", false);
-		return new JSONObject().put("name", TOOL).put("title", "Apply selected slide edits")
-				.put("description", "After PreparePptxEdit, apply text, text-color or background changes without writing code. Call alone. Supply the COMPLETE operation list on every call, including repairs; edits always start from the protected original. Colors require editType=slides. Checks preservation and automatically reviews only the selected slides. Consider foreground readability when changing a background; add explicit setTextColor operations for the affected text objects.")
+		return new JSONObject().put("name", TOOL).put("title", "Apply selected slide edits").put("description",
+				"After PreparePptxEdit, apply text, text-color or background changes without writing code. Call alone. Supply the COMPLETE operation list on every call, including repairs; edits always start from the protected original. Colors require editType=slides. Checks preservation and automatically reviews only the selected slides. Consider foreground readability when changing a background; add explicit setTextColor operations for the affected text objects.")
 				.put("inputSchema", new JSONObject().put("type", "object").put("additionalProperties", false)
-						.put("properties", new JSONObject().put("operations", new JSONObject().put("type", "array")
-								.put("items", operation).put("minItems", 1).put("maxItems", 200))
-								.put("instructions", field("string", "Visual criteria limited to the requested edit, including readability"))
+						.put("properties", new JSONObject()
+								.put("operations",
+										new JSONObject().put("type", "array").put("items", operation).put("minItems", 1)
+												.put("maxItems", 200))
+								.put("instructions",
+										field("string",
+												"Visual criteria limited to the requested edit, including readability"))
 								.put("engine", field("string", "Optional exact caller-supplied vision engine ID")))
 						.put("required", List.of("operations")))
-				.put("_meta", new JSONObject().put("SMSS_TOOL_KIND", "semoss_pptx_workflow").put("SMSS_MCP_EXECUTION", "auto"))
+				.put("_meta", new JSONObject().put("SMSS_TOOL_KIND", "semoss_pptx_workflow").put("SMSS_MCP_EXECUTION",
+						"auto"))
 				.toMap();
 	}
 
@@ -68,7 +79,8 @@ final class PptxStructuredEdits {
 	}
 
 	static JSONArray validate(Object raw, JSONObject contract) {
-		if (contract == null) throw new IllegalArgumentException("Call PreparePptxEdit first");
+		if (contract == null)
+			throw new IllegalArgumentException("Call PreparePptxEdit first");
 		if (!(raw instanceof List<?> list) || list.isEmpty() || list.size() > 200)
 			throw new IllegalArgumentException("Supply 1 to 200 operations");
 		Set<String> allowed = new HashSet<>();
@@ -76,7 +88,8 @@ final class PptxStructuredEdits {
 		Set<String> seen = new HashSet<>();
 		JSONArray result = new JSONArray();
 		for (Object value : list) {
-			if (!(value instanceof Map<?, ?> map)) throw new IllegalArgumentException("Each operation must be an object");
+			if (!(value instanceof Map<?, ?> map))
+				throw new IllegalArgumentException("Each operation must be an object");
 			JSONObject op = new JSONObject(map);
 			String type = op.optString("type"), part = op.optString("part");
 			Set<String> keys = switch (type) {
@@ -85,24 +98,32 @@ final class PptxStructuredEdits {
 			case "setBackground" -> Set.of("type", "part", "color");
 			default -> throw new IllegalArgumentException("Unsupported edit operation: " + type);
 			};
-			if (!op.keySet().equals(keys)) throw new IllegalArgumentException("Expected operation fields: " + keys);
+			if (!op.keySet().equals(keys))
+				throw new IllegalArgumentException("Expected operation fields: " + keys);
 			if (!part.matches("ppt/slides/[^/]+\\.xml") || !allowed.contains(part))
 				throw new IllegalArgumentException("Operation must target a prepared slide part: " + part);
-			for (String key : keys) if (!"index".equals(key) && !(op.get(key) instanceof String))
-				throw new IllegalArgumentException(key + " must be a string");
+			for (String key : keys)
+				if (!"index".equals(key) && !(op.get(key) instanceof String))
+					throw new IllegalArgumentException(key + " must be a string");
 			if (!"setBackground".equals(type) && !op.getString("objectId").matches("[0-9]+"))
 				throw new IllegalArgumentException("Use the inspected objectId");
 			if ("replaceText".equals(type)) {
 				Object index = op.get("index");
 				if (!(index instanceof Number n) || n.doubleValue() != n.intValue() || n.intValue() < 0)
 					throw new IllegalArgumentException("index must be the inspected non-negative integer");
-				if (op.getString("oldText").equals(op.getString("newText"))) throw new IllegalArgumentException("Replacement must change text");
+				if (op.getString("oldText").equals(op.getString("newText")))
+					throw new IllegalArgumentException("Replacement must change text");
 			} else {
-				if (!"slides".equals(contract.getString("editType"))) throw new IllegalArgumentException("Color changes require preparing editType=slides before any build");
-				if (!op.getString("color").matches("[A-Fa-f0-9]{6}")) throw new IllegalArgumentException("Color must be six hexadecimal digits without #");
+				if (!"slides".equals(contract.getString("editType")))
+					throw new IllegalArgumentException(
+							"Color changes require preparing editType=slides before any build");
+				if (!op.getString("color").matches("[A-Fa-f0-9]{6}"))
+					throw new IllegalArgumentException("Color must be six hexadecimal digits without #");
 			}
-			String target = part + ":" + type + ":" + ("replaceText".equals(type) ? op.getInt("index") : op.optString("objectId", "background"));
-			if (!seen.add(target)) throw new IllegalArgumentException("Duplicate edit target: " + target);
+			String target = part + ":" + type + ":"
+					+ ("replaceText".equals(type) ? op.getInt("index") : op.optString("objectId", "background"));
+			if (!seen.add(target))
+				throw new IllegalArgumentException("Duplicate edit target: " + target);
 			result.put(op);
 		}
 		return result;
@@ -110,7 +131,8 @@ final class PptxStructuredEdits {
 
 	static String generator(String snapshot, String output, JSONArray operations) {
 		JSONObject data = new JSONObject().put("input", snapshot).put("output", output).put("operations", operations);
-		return "(async () => {\n const path = require('path');\n const edit = require(path.join(ROOT, '.claude/skills/pptx/scripts/structured-edit.js'));\n const args = "
-				+ data + ";\n return await edit.apply({...args, JSZip: require('jszip'), input: path.join(ROOT, args.input), output: path.join(ROOT, args.output)});\n})()\n";
+		return "(async () => {\n const path = require('path');\n const edit = require(path.join(ROOT, '"
+				+ SkillStager.STAGED_SKILLS_DIR + "/pptx/scripts/structured-edit.js'));\n const args = " + data
+				+ ";\n return await edit.apply({...args, JSZip: require('jszip'), input: path.join(ROOT, args.input), output: path.join(ROOT, args.output)});\n})()\n";
 	}
 }

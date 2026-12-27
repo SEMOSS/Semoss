@@ -27,6 +27,19 @@
  *******************************************************************************/
 package prerna.util;
 
+import static org.mockito.ArgumentMatchers.any;
+import org.mockito.Mockito;
+import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
+import prerna.auth.User;
+import prerna.auth.utils.CatalogTypes;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.project.api.IProject;
+import prerna.util.sql.RdbmsTypeEnum;
+import prerna.util.sql.SqlQueryUtilFactory;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -34,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -69,15 +83,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
-import prerna.auth.AccessToken;
-import prerna.auth.User;
-import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.project.api.IProject;
-import prerna.util.sql.RdbmsTypeEnum;
-import prerna.util.sql.SqlQueryUtilFactory;
-
 class AgentProjectArchiveUtilsUnitTests {
 
 	private static final String ID = "agent-id";
@@ -98,9 +103,10 @@ class AgentProjectArchiveUtilsUnitTests {
 	void setup() throws Exception {
 		connection = DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID());
 		try (var statement = connection.createStatement()) {
-			statement.execute("CREATE TABLE WORKSPACE (WORKSPACE_ID VARCHAR(255) PRIMARY KEY, OWNER VARCHAR(255), "
-					+ "NAME VARCHAR(255), DESCRIPTION CLOB, SYSTEM_PROMPT CLOB, CONFIG_JSON CLOB, IS_ACTIVE BOOLEAN, "
-					+ "DATE_CREATED TIMESTAMP, DATE_UPDATED TIMESTAMP)");
+			statement.execute(
+					"CREATE TABLE WORKSPACE (WORKSPACE_ID VARCHAR(255) PRIMARY KEY, OWNER VARCHAR(255), OWNER_TYPE VARCHAR(255), "
+							+ "NAME VARCHAR(255), DESCRIPTION CLOB, SYSTEM_PROMPT CLOB, CONFIG_JSON CLOB, IS_ACTIVE BOOLEAN, "
+							+ "DATE_CREATED TIMESTAMP, DATE_UPDATED TIMESTAMP)");
 			statement.execute("CREATE TABLE WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID VARCHAR(255) PRIMARY KEY, "
 					+ "WORKSPACE_ID VARCHAR(255), RESOURCE_ID VARCHAR(255), RESOURCE_TYPE VARCHAR(255) "
 					+ "CHECK (RESOURCE_TYPE <> 'FAIL'), RESOURCE_SUBTYPE VARCHAR(255))");
@@ -116,7 +122,10 @@ class AgentProjectArchiveUtilsUnitTests {
 		user = mock(User.class);
 		AccessToken token = new AccessToken();
 		token.setId("importing-user");
+		token.setProvider(AuthProvider.NATIVE);
 		when(user.getPrimaryLoginToken()).thenReturn(token);
+		when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
+		when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
 	}
 
 	@AfterEach
@@ -142,6 +151,7 @@ class AgentProjectArchiveUtilsUnitTests {
 			assertEquals(ID, row.getString("WORKSPACE_ID"));
 			assertEquals(NAME, row.getString("NAME"));
 			assertEquals("importing-user", row.getString("OWNER"));
+			assertEquals("NATIVE", row.getString("OWNER_TYPE"));
 			assertEquals("Description", row.getString("DESCRIPTION"));
 			assertEquals("Prompt with caf\u00e9\nSecond line", row.getString("SYSTEM_PROMPT"));
 			assertEquals(JsonParser.parseString(CONFIG), JsonParser.parseString(row.getString("CONFIG_JSON")));
@@ -183,13 +193,16 @@ class AgentProjectArchiveUtilsUnitTests {
 		metadata.add("resources", new JsonArray());
 		AccessToken otherOwner = new AccessToken();
 		otherOwner.setId("replacing-user");
+		otherOwner.setProvider(AuthProvider.NATIVE);
 		when(user.getPrimaryLoginToken()).thenReturn(otherOwner);
+		when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(otherOwner);
 		AgentProjectArchiveUtils.importAgent(ID, user, metadata, true);
 		try (var statement = connection.createStatement();
 				var row = statement.executeQuery("SELECT * FROM WORKSPACE")) {
 			row.next();
 			assertEquals("Replacement", row.getString("NAME"));
 			assertEquals("importing-user", row.getString("OWNER"));
+			assertEquals("NATIVE", row.getString("OWNER_TYPE"));
 			assertEquals(created, row.getTimestamp("DATE_CREATED"));
 			assertTrue(row.getBoolean("IS_ACTIVE"));
 			assertNull(row.getString("CONFIG_JSON"));
@@ -280,17 +293,29 @@ class AgentProjectArchiveUtilsUnitTests {
 				() -> AgentProjectArchiveUtils.readAgent(directory.toFile(), properties()));
 	}
 
+	/**
+	 * The platform skill is in the security database, which gives its type; the
+	 * tool is not, so its exported type is kept. The expected dependencies are
+	 * built before the static mock, whose verify would count the record's own
+	 * calls.
+	 */
 	@Test
-	void restoresDependenciesWithExportedTypesIncludingPlatformSkills() throws Exception {
-		Path file = directory.resolve(NAME + IProject.DEPENDENCIES_FILE_SUFFIX);
+	void restoresDependenciesWithTheirTypesIncludingPlatformSkills() throws Exception {
+		Path file = directory.resolve(NAME + IEngine.DEPENDENCIES_FILE_SUFFIX);
 		Files.writeString(file, """
 				[{"engine_id":"python","engine_type":"PROJECT"}, {"engine_id":"tool","engine_type":"FUNCTION"}]
 				""");
-		try (var projects = mockStatic(SecurityProjectUtils.class)) {
+		List<SecurityCatalogDependencyUtils.Dependency> expected = List.of(
+				new SecurityCatalogDependencyUtils.Dependency("python", "SKILL"),
+				new SecurityCatalogDependencyUtils.Dependency("tool", "FUNCTION"));
+		try (var types = mockStatic(CatalogTypes.class, Mockito.CALLS_REAL_METHODS);
+				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class, Mockito.CALLS_REAL_METHODS)) {
+			types.when(() -> CatalogTypes.readTypesOf(anyCollection())).thenReturn(Map.of("python", "SKILL"));
+			dependencies.when(() -> SecurityCatalogDependencyUtils.replaceAllDependencies(any(), any(), any(), any()))
+					.thenAnswer(invocation -> null);
 			AgentProjectArchiveUtils.importDependencies(directory.toFile(), NAME, ID, user);
-			projects.verify(() -> SecurityProjectUtils.updateProjectDependencies(user, ID,
-					List.of(Map.of("ENGINEID", "python", "ENGINETYPE", "PROJECT"),
-							Map.of("ENGINEID", "tool", "ENGINETYPE", "FUNCTION"))));
+			dependencies.verify(
+					() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, ID, "WORKSPACE", expected));
 		}
 		assertFalse(Files.exists(file));
 	}

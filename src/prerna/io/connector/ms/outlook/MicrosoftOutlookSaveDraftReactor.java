@@ -32,6 +32,7 @@ import java.util.Map;
 import prerna.auth.User;
 import prerna.collaboration.BrainDraftFormat;
 import prerna.collaboration.BrainThreadMessages;
+import prerna.collaboration.CollaborationUtils;
 import prerna.io.connector.mail.AbstractReplyMailReactor.ReplyMailRequest;
 import prerna.io.connector.mail.AbstractSaveDraftReactor;
 import prerna.io.connector.mail.ComposedMail;
@@ -66,7 +67,8 @@ public class MicrosoftOutlookSaveDraftReactor extends AbstractSaveDraftReactor {
 		BrainDraftFormat.Format look = BrainDraftFormat.forOwner(user);
 		String[] sender = look == null ? null : BrainDraftFormat.sender(user);
 		Map<String, Object> message = MicrosoftOutlookMailHelper.buildMessage(mail.subject(),
-				look == null ? mail.body() : BrainDraftFormat.body(look, mail.body(), mail.html()), look != null || mail.html(),
+				look == null ? (mail.html() ? BrainDraftFormat.safeHtml(mail.body()) : mail.body())
+						: BrainDraftFormat.body(look, mail.body(), mail.html()), look != null || mail.html(),
 				mail.toArray(), mail.ccArray(), mail.bccArray(), sender == null ? null : sender[0],
 				sender == null ? null : sender[1], mail.attachmentPaths());
 		// a null mailbox addresses /me, so the draft is saved in the signed in user's
@@ -93,13 +95,15 @@ public class MicrosoftOutlookSaveDraftReactor extends AbstractSaveDraftReactor {
 	}
 
 	// a Brain emailRef is mapped to its Outlook id, and only for mail in the owner's own Brain
-	private static String outlookId(User user, String id) {
+	static String outlookId(User user, String id) {
 		if (!id.startsWith("email:")) {
 			return id;
 		}
 		Map<String, Object> email = BrainThreadMessages.composeSource(user, id);
 		if (email == null || !(email.get("id") instanceof String outlookId)) {
-			throw new IllegalArgumentException("That emailRef is not in your Brain; pass an id or emailRef a read returned.");
+			throw new IllegalArgumentException(CollaborationUtils.brainEnabled()
+					? "That emailRef is not in your Brain; pass an id or emailRef a read returned."
+					: "That emailRef could not be found or is hidden by your rules; pass an id or emailRef a read returned.");
 		}
 		return outlookId;
 	}

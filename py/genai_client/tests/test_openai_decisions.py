@@ -4,9 +4,8 @@ import json
 
 import httpx2
 import pytest
-from openai import APIStatusError, BadRequestError
 
-from genai_client import OpenAiClient
+from genai_client import AzureOpenAiClient, OpenAiClient
 
 
 QUESTIONS = [
@@ -122,6 +121,51 @@ def test_decisions_preserves_native_answers_and_uses_configured_model(sdk):
     }
 
 
+@pytest.mark.parametrize(
+    "endpoint, url",
+    [
+        # a resource url's Decisions route is under v1, with no api-version
+        (
+            "https://x.openai.azure.com/",
+            "https://x.openai.azure.com/openai/v1/decisions",
+        ),
+        # Foundry's v1 url, or a route under it
+        (
+            "https://x.services.ai.azure.com/openai/v1",
+            "https://x.services.ai.azure.com/openai/v1/decisions",
+        ),
+        (
+            "https://x.services.ai.azure.com/openai/v1/responses/",
+            "https://x.services.ai.azure.com/openai/v1/decisions",
+        ),
+    ],
+)
+def test_an_azure_client_sends_decisions_to_its_v1_url(endpoint, url):
+    requests = []
+
+    def handle(request):
+        requests.append((request, json.loads(request.content)))
+        return httpx2.Response(200, json=DECISION)
+
+    with httpx2.Client(transport=httpx2.MockTransport(handle)) as http_client:
+        client = AzureOpenAiClient(
+            model_name="decisions-deployment",
+            api_key="fixture-key",
+            endpoint=endpoint,
+            api_version="2025-04-01-preview",
+            http_client=http_client,
+            max_retries=0,
+        )
+        result = client.decisions(input="Please fix my invoice.", questions=QUESTIONS)
+
+    assert result == DECISION
+    request, body = requests[0]
+    assert str(request.url) == url
+    assert request.headers["authorization"] == "Bearer fixture-key"
+    # Azure reads the deployment from the model field
+    assert body["model"] == "decisions-deployment"
+
+
 def test_decisions_passes_multimodal_input_and_sdk_options(sdk):
     create, requests = sdk
     input_messages = [
@@ -165,7 +209,7 @@ def test_decisions_passes_multimodal_input_and_sdk_options(sdk):
     assert request.extensions["timeout"]["read"] == 12.5
 
 
-def test_decisions_propagates_sdk_api_errors(sdk):
+def test_a_provider_error_gives_its_error_response(sdk):
     create, requests = sdk
     error = {
         "message": "Unsupported decision question.",
@@ -175,11 +219,12 @@ def test_decisions_propagates_sdk_api_errors(sdk):
     }
     client = create(payload={"error": error}, status_code=400)
 
-    with pytest.raises(BadRequestError) as caught:
-        client.decisions(input="Check this.", questions=QUESTIONS)
+    response = client.decisions(input="Check this.", questions=QUESTIONS)
 
-    assert caught.value.status_code == 400
-    assert caught.value.body == error
+    # Java logs the message and shows the user only what the status means
+    assert response["messageType"] == "ERROR"
+    assert response["code"] == 400
+    assert "Unsupported decision question." in response["message"]
     assert len(requests) == 1
 
 
@@ -213,10 +258,10 @@ def test_decisions_overrides_retries_for_one_call_only(status_code):
         assert len(requests) == 3
         assert client.openai_class.client.max_retries == 0
 
-        with pytest.raises(APIStatusError) as caught:
-            client.decisions(input="ticket", questions=QUESTIONS)
+        failed = client.decisions(input="ticket", questions=QUESTIONS)
 
-    assert caught.value.status_code == status_code
+    assert failed["messageType"] == "ERROR"
+    assert failed["code"] == status_code
     assert len(requests) == 4
     assert all(
         body

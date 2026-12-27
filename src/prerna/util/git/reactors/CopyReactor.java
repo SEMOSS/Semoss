@@ -39,6 +39,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 import org.json.JSONObject;
 
 import prerna.auth.AccessToken;
@@ -47,6 +48,7 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.collaboration.WorkTwinFiles;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -156,6 +158,11 @@ public class CopyReactor extends AbstractReactor {
 			lock.lock();
 		}
 		try {
+			if (targetType == SpaceType.PROJECT) {
+				// a Digital Twin's files are capped; a copy that replaces a file adds only what it grows by
+				WorkTwinFiles.requireRoom(target.project,
+						new File(sourceAbsolute).length() - (override ? new File(targetAbsolute).length() : 0));
+			}
 			File written = FileSystemUtil.copyResolvedFile(sourceAbsolute, targetAbsolute, override);
 			String writtenRelative = FileSystemUtil.siblingPath(targetRelative, written.getName());
 
@@ -213,8 +220,8 @@ public class CopyReactor extends AbstractReactor {
 		case ROOM: {
 			requireId(type, id);
 			AccessToken token = user.getPrimaryLoginToken();
-			String userId = token == null ? null : token.getId();
-			if (userId == null || ModelInferenceLogsUtils.getUserActiveRooms(id, userId).isEmpty()) {
+			Pair<String, String> userIdAndType = token == null ? null : User.getPrimaryUserIdAndTypePair(user);
+			if (userIdAndType == null || ModelInferenceLogsUtils.getUserActiveRooms(id, userIdAndType).isEmpty()) {
 				throw new IllegalArgumentException(
 						"Room " + id + " does not exist, is not active, or the user is not its owner");
 			}

@@ -41,6 +41,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.FunctionTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.om.ClientProcessWrapper;
 import prerna.om.Insight;
@@ -58,7 +59,10 @@ public class LocalPythonFunctionEngine extends AbstractFunctionEngine {
 	protected static final String PYTHON_FILE_NAME = "PYTHON_FILE_NAME";
 	/** The settings file key for how many seconds a call waits for python. */
 	protected static final String TIMEOUT_SECONDS_KEY = "TIMEOUT_SECONDS";
-	/** The settings file key for the error a call gets when python does not answer in time. */
+	/**
+	 * The settings file key for the error a call gets when python does not answer
+	 * in time.
+	 */
 	protected static final String TIMEOUT_MESSAGE_KEY = "TIMEOUT_MESSAGE";
 	private static final Duration MAX_TIMEOUT = Duration.ofHours(24);
 
@@ -70,15 +74,18 @@ public class LocalPythonFunctionEngine extends AbstractFunctionEngine {
 	protected PyTranslator pyTranslator = null;
 	/** How long a call waits for python, at most 24 hours. */
 	protected Duration timeout = MAX_TIMEOUT;
-	/** The error a call gets when python does not answer in time; null uses the default one. */
+	/**
+	 * The error a call gets when python does not answer in time; null uses the
+	 * default one.
+	 */
 	protected String timeoutMessage = null;
 
 	// string substitute vars
 	protected Map<String, String> vars = new HashMap<>();
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.pythonFileName = smssProp.getProperty(PYTHON_FILE_NAME, null);
 		if (this.pythonFileName == null) {
@@ -212,10 +219,8 @@ public class LocalPythonFunctionEngine extends AbstractFunctionEngine {
 			classLogger.info("Initializing '{}' python process with commands >>> {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), execCommand);
 		} catch (Exception e) {
-			classLogger.error("Failed to initialize python startup script for local function engine: {}",
+			classLogger.error("Started the python process for local function engine {} but the start script failed",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-			classLogger.warn("Started python process for local function engine '{}' but the start script failed",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId));
 			this.cpw.shutdown(false);
 			throw e;
 		}

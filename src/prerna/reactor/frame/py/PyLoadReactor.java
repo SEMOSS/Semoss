@@ -36,6 +36,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.Utility;
+import prerna.util.sandbox.SandboxPaths;
 
 public class PyLoadReactor extends AbstractReactor {
 
@@ -67,7 +68,8 @@ public class PyLoadReactor extends AbstractReactor {
 		PyTranslator pyt = this.insight.getPyTranslator();
 
 		// pyt.runScript(name + " = smssutil.runwrapper('smss', '" + path + "')");
-		pyt.runScript(name + " = smssutil.loadScript('smss', '" + path + "')");
+		String workerPath = SandboxPaths.toWorkerPath(this.insight.getUser(), path, true);
+		pyt.runScript(name + " = smssutil.loadScript('smss', '" + workerPath + "')");
 
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}

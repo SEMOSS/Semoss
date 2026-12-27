@@ -52,15 +52,14 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class AdminGetAgentRunRoomsReactor extends AbstractReactor {
 
 	private static final String AGENT_ID_KEY = "agentId";
-	private static final String USER_ID_KEY = "userId";
-	private static final String USER_TYPE_KEY = "userType";
 	private static final String STATUS_KEY = "status";
 	private static final long DEFAULT_LIMIT = 25L;
 	private static final long MAX_LIMIT = 200L;
 
 	public AdminGetAgentRunRoomsReactor() {
-		this.keysToGet = new String[] { AGENT_ID_KEY, USER_ID_KEY, USER_TYPE_KEY, ReactorKeysEnum.SEARCH.getKey(),
-				STATUS_KEY, ReactorKeysEnum.LIMIT.getKey(), ReactorKeysEnum.OFFSET.getKey() };
+		this.keysToGet = new String[] { AGENT_ID_KEY, ReactorKeysEnum.USER_ID.getKey(),
+				ReactorKeysEnum.USER_TYPE.getKey(), ReactorKeysEnum.SEARCH.getKey(), STATUS_KEY,
+				ReactorKeysEnum.LIMIT.getKey(), ReactorKeysEnum.OFFSET.getKey() };
 	}
 
 	@Override
@@ -78,8 +77,8 @@ public class AdminGetAgentRunRoomsReactor extends AbstractReactor {
 
 		AgentRunStore.RoomFilter filter = new AgentRunStore.RoomFilter(
 				StringUtils.trimToNull(this.keyValue.get(AGENT_ID_KEY)),
-				StringUtils.trimToNull(this.keyValue.get(USER_ID_KEY)),
-				StringUtils.trimToNull(this.keyValue.get(USER_TYPE_KEY)),
+				StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.USER_ID.getKey())),
+				StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.USER_TYPE.getKey())),
 				StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.SEARCH.getKey())), getStatuses());
 		return new NounMetadata(readService.getRooms(filter, limit, offset), PixelDataType.MAP,
 				PixelOperationType.OPERATION);
@@ -121,9 +120,9 @@ public class AdminGetAgentRunRoomsReactor extends AbstractReactor {
 				"Admin Only: Lists a page of rooms with agent runs across every user, most recently active first, with each room's user and login type, agent, run counts and first and last activity, and how many rooms match in all.")
 				.key(AGENT_ID_KEY,
 						"Lists only the rooms holding a run of this agent. This corresponds to AGENT_RUN.WORKSPACE_ID.")
-				.key(USER_ID_KEY, "Lists only this user's rooms.")
-				.key(USER_TYPE_KEY,
-						"The login type of the user filtered on, such as NATIVE. Runs that store no login type match the user id alone.")
+				.key(ReactorKeysEnum.USER_ID, "Lists only this user's rooms.")
+				.key(ReactorKeysEnum.USER_TYPE,
+						"The login type of the user filtered on, such as NATIVE. Left out, the user id is matched under any login type.")
 				.key(ReactorKeysEnum.SEARCH, "Lists only the rooms whose name or id contains this text, in any case.")
 				.key(STATUS_KEY,
 						"Lists only the rooms holding a run in one of these statuses: SUBMITTED, RUNNING, INPUT_REQUIRED, COMPLETED, FAILED or CANCELLED.")

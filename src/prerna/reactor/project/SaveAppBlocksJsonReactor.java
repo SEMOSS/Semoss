@@ -32,10 +32,8 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -45,13 +43,14 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.ToNumberPolicy;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectPortalsHelper;
-import prerna.project.impl.notebook.INotebookHelper;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -65,6 +64,13 @@ import prerna.util.gson.GsonUtility;
 import prerna.util.gson.LocalDateTimeAdapter;
 import prerna.util.gson.ZonedDateTimeAdapter;
 
+/**
+ * Saves the blocks json of a blocks app project and commits it to the project's
+ * version history.
+ *
+ * @deprecated the blocks app is being phased out
+ */
+@Deprecated
 public class SaveAppBlocksJsonReactor extends AbstractReactor {
 
 	protected static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
@@ -78,11 +84,13 @@ public class SaveAppBlocksJsonReactor extends AbstractReactor {
 
 	private static final String CLASS_NAME = SaveAppBlocksJsonReactor.class.getName();
 
+	@Deprecated
 	public SaveAppBlocksJsonReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.JSON.getKey(),
 				ReactorKeysEnum.COMMENT_KEY.getKey() };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		Logger logger = getLogger(CLASS_NAME);
@@ -135,10 +143,8 @@ public class SaveAppBlocksJsonReactor extends AbstractReactor {
 		ProjectPortalsHelper.notePortalChange(user, projectId);
 
 		// auto save the engine dependencies as well
-		Map<String, String> engineDependenciesMap = project.getEngineDependencies();
-		Set<String> engineDependencyIds = new HashSet<>(engineDependenciesMap.values());
-		engineDependencyIds.remove(INotebookHelper.UNDEFINED_VALUE);
-		SecurityProjectUtils.updateProjectDependenciesWithoutType(user, projectId, engineDependencyIds);
+		SecurityCatalogDependencyUtils.recordAfterSave(projectId,
+				() -> CatalogDependencySync.syncBlocks(user, projectId));
 		SecurityProjectUtils.updateProjectLastEditedDate(projectId);
 		UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_BLOCKS_UPDATE, projectId,
 				project.getProjectName(), Map.of("changedFields", List.of("blocks", "dependencies")));

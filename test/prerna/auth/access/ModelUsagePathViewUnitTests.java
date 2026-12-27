@@ -96,15 +96,15 @@ class ModelUsagePathViewUnitTests {
 		path.addCeiling(new Step(Layer.CEILING, StepLimitType.MODEL_TOTAL, ModelUsageLimitKey.modelTotal(MODEL),
 				limit(1_000_000L, Counts.SHARED)));
 		path.addStep(
-				new Step(Layer.BILLED, StepLimitType.DIRECT, ModelUsageLimitKey.direct(MODEL, "jdoe", null), null));
-		path.addStep(new Step(Layer.BILLED, StepLimitType.TEAM, ModelUsageLimitKey.team(MODEL, "data", "CUSTOM"),
+				new Step(Layer.SOURCE, StepLimitType.DIRECT, ModelUsageLimitKey.direct(MODEL, "jdoe", null), null));
+		path.addStep(new Step(Layer.SOURCE, StepLimitType.TEAM, ModelUsageLimitKey.team(MODEL, "data", "CUSTOM"),
 				limit(500_000L, Counts.SHARED))
 				.withTeamTotal(ModelUsageLimitKey.teamTotal("data", "CUSTOM"), limit(9_000_000L, Counts.SHARED)));
-		path.addStep(new Step(Layer.BILLED, StepLimitType.PUBLIC, ModelUsageLimitKey.publicUse(MODEL), null)
+		path.addStep(new Step(Layer.SOURCE, StepLimitType.PUBLIC, ModelUsageLimitKey.publicUse(MODEL), null)
 				.skipped(Reason.NOT_PUBLIC));
-		path.addStep(new Step(Layer.BILLED, StepLimitType.ALL_MODELS, ModelUsageLimitKey.allModels("jdoe", "NATIVE"),
+		path.addStep(new Step(Layer.SOURCE, StepLimitType.ALL_MODELS, ModelUsageLimitKey.allModels("jdoe", "NATIVE"),
 				limit(70_000L, Counts.EACH_PERSON)));
-		path.addStep(new Step(Layer.BILLED, StepLimitType.PLATFORM, ModelUsageLimitKey.platform(),
+		path.addStep(new Step(Layer.SOURCE, StepLimitType.PLATFORM, ModelUsageLimitKey.platform(),
 				limit(30_000L, Counts.EACH_PERSON)));
 		return path;
 	}

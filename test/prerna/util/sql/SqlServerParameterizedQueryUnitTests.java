@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.ZoneOffset;
 
@@ -42,11 +43,16 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 
 import com.microsoft.sqlserver.jdbc.SQLServerDataSource;
+import com.microsoft.sqlserver.jdbc.SQLServerException;
 
 import prerna.engine.api.IRDBMSEngine;
 import prerna.query.interpreters.sql.ParameterizedSqlInterpreterUnitTests;
 
 class SqlServerParameterizedQueryUnitTests {
+
+	private static final Duration SIGN_IN_LIMIT = Duration.ofMinutes(1);
+	// "Login failed for user 'sa'."
+	private static final int LOGIN_FAILED = 18456;
 
 	@Test
 	void disposableSqlServerExecutesCompiledQueriesAndReleasesReadTransactions() throws Exception {
@@ -63,7 +69,7 @@ class SqlServerParameterizedQueryUnitTests {
 					+ ";encrypt=true;trustServerCertificate=true");
 			dataSource.setLoginTimeout(20);
 			dataSource.setSocketTimeout(30_000);
-			try (var connection = dataSource.getConnection("sa", password)) {
+			try (var connection = signIn(dataSource, password)) {
 				IRDBMSEngine engine = mock(IRDBMSEngine.class);
 				when(engine.getConnection()).thenReturn(connection);
 				when(engine.isBasic()).thenReturn(true);
@@ -72,6 +78,25 @@ class SqlServerParameterizedQueryUnitTests {
 				ParameterizedSqlInterpreterUnitTests.roundTrip(engine);
 				assertTrue(connection.getAutoCommit());
 				assertFalse(connection.isClosed());
+			}
+		}
+	}
+
+	/**
+	 * Signs in as sa. The server refuses sa's password for about a second after it
+	 * says that it is ready for connections, so a refused sign in is tried again
+	 * for up to a minute. Any other error, or a refusal that lasts, fails the test.
+	 */
+	private static Connection signIn(SQLServerDataSource dataSource, String password) throws Exception {
+		long giveUpAt = System.nanoTime() + SIGN_IN_LIMIT.toNanos();
+		while (true) {
+			try {
+				return dataSource.getConnection("sa", password);
+			} catch (SQLServerException e) {
+				if (e.getErrorCode() != LOGIN_FAILED || System.nanoTime() - giveUpAt > 0) {
+					throw e;
+				}
+				Thread.sleep(500);
 			}
 		}
 	}

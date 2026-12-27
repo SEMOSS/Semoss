@@ -41,6 +41,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
@@ -65,10 +66,10 @@ import prerna.util.ZipUtils;
  * holds on it. The archive holds the project's folder, its metadata, its
  * dependencies, the agent files of an agent, and its smss file; in a cluster
  * the insights database of a project that holds insights is generated for the
- * archive. The project stays open while it is zipped. The export is recorded
- * in the audit trail once the archive is built. This is the admin counterpart
- * to {@link prerna.reactor.utils.ExportProjectReactor}, which exports a
- * project its user owns.
+ * archive. The project stays open while it is zipped. The export is recorded in
+ * the audit trail once the archive is built. This is the admin counterpart to
+ * {@link prerna.reactor.utils.ExportProjectReactor}, which exports a project
+ * its user owns.
  */
 public class AdminExportProjectReactor extends AbstractReactor {
 
@@ -134,12 +135,17 @@ public class AdminExportProjectReactor extends AbstractReactor {
 						projectNameAndId + "/" + Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER + "/.git");
 			}
 
+			// The metadata, dependency and agent files in the folder are left out,
+			// since fresh copies are written below
 			List<String> ignoreFiles = new ArrayList<>(
 					Arrays.asList(projectNameAndId + "/" + projectName + IEngine.METADATA_FILE_SUFFIX,
-							projectNameAndId + "/" + projectName + IProject.DEPENDENCIES_FILE_SUFFIX,
+							projectNameAndId + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX,
 							projectNameAndId + "/" + projectName + AgentProjectArchiveUtils.FILE_SUFFIX));
 
 			File insightsFile = null;
+			// In a cluster the insights database is built from the insights the
+			// security database holds, and that file takes the place of the one in
+			// the folder
 			if (ClusterUtil.IS_CLUSTER && project.getProjectType().holdsInsights()) {
 				logger.info("Creating insight database ...");
 				try {
@@ -172,10 +178,10 @@ public class AdminExportProjectReactor extends AbstractReactor {
 				logger.info("Done zipping project metadata...");
 
 				logger.info("Grabbing project dependencies to write to temporary file to zip...");
-				List<Map<String, Object>> projectDependencies = SecurityProjectUtils
-						.getProjectDependencyDetails(projectId, false);
+				List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
+						.getDependencyDetails(projectId, false);
 				ZipUtils.zipObjectToFile(zos, projectNameAndId,
-						outputDir + "/" + projectName + IProject.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
+						outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
 				logger.info("Done zipping project dependencies...");
 
 				AgentProjectArchiveUtils.exportAgent(zos, project, projectNameAndId);
@@ -227,8 +233,9 @@ public class AdminExportProjectReactor extends AbstractReactor {
 
 				Returns the key (FILE_DOWNLOAD/CONST_STRING) the archive is downloaded with from this insight.
 				""").key(ReactorKeysEnum.PROJECT, "Id of the project to export")
-				.key(KEEP_GIT_KEY, key -> key.type(Boolean.class).description(
-						"True to keep the project's version history in the archive; defaults to false"))
+				.key(KEEP_GIT_KEY,
+						key -> key.type(Boolean.class).description(
+								"True to keep the project's version history in the archive; defaults to false"))
 				.output(String.class, "The key the archive is downloaded with from this insight");
 	}
 

@@ -12,7 +12,8 @@ PY_DIR="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/py}"
 # same exclusions as Dockerfile.sandbox.dockerignore
 py_sha() {
   find . -type f -name '*.py' -not -path '*/__pycache__/*' -not -path './.pytest_cache/*' \
-    -not -path './.continue/*' -not -path '*.egg-info/*' -print0 \
+    -not -path './.continue/*' -not -path '*.egg-info/*' -not -path './testing/*' \
+    -not -path './install_config/.venv/*' -print0 \
     | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1
 }
 
@@ -34,11 +35,20 @@ docker run --rm --entrypoint bash -e EXPECT="$EXPECT" "$IMAGE" -ec "
   git --version
   # the Kubernetes driver forces 10001; the Docker driver runs the image's USER, which matches
   [ \"\$(id -u)\" = 10001 ] || { echo 'image does not run as uid 10001' >&2; exit 1; }
-  for d in /opt/semosshome /opt/semosshome/insight /opt/semosshome/py /opt/grants-rw /opt/grants-ro /Users /home; do
+  for d in /opt/semosshome /opt/semosshome/insight /opt/semosshome/project /opt/semosshome/room /opt/semosshome/user /opt/semosshome/InsightCache /opt/grants-rw /opt/grants-ro /Users /home; do
     f=\"\$d/.smoke-\$\$\"
     touch \"\$f\" 2>/dev/null || { echo \"uid 10001 cannot write \$d\" >&2; exit 1; }
     rm -f \"\$f\"
   done
+  if touch /opt/semosshome/py/.smoke-\$\$ 2>/dev/null; then
+    rm -f /opt/semosshome/py/.smoke-\$\$
+    echo 'uid 10001 can write /opt/semosshome/py (must be read-only)' >&2
+    exit 1
+  fi
+  # root's and sticky, so uid 10001 cannot move py/ aside and put its own there. Checked by mode:
+  # in a plain container the overlay filesystem refuses that rename for its own reasons
+  [ \"\$(stat -c '%u %a' /opt/semosshome)\" = '0 1775' ] \\
+    || { echo '/opt/semosshome must be root-owned with mode 1775' >&2; exit 1; }
   [ -w /opt/semosshome/insight/log.txt ] || { echo 'worker log is not writable' >&2; exit 1; }
 "
 echo "smoke test passed for $IMAGE"
