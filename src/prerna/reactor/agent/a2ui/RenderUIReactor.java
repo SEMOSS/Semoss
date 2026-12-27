@@ -133,7 +133,7 @@ public class RenderUIReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Render a non-blocking A2UI 1.0 visual interface (dashboards, KPI summaries, tables, "
-						+ "tabs, comparison cards, or structured views) in the Visual Summary beside the chat. "
+						+ "tabs, comparison cards, or structured views) in the Summary beside the chat. "
 						+ "Use ShowUI instead when you need the user to submit a form or click an interactive action button. "
 						+ "Use catalogId \"urn:semoss:a2ui:1\". Load the a2ui skill for detailed schemas if needed. "
 						+ "Available components: Heading, Text (variants h1-h5, body, caption), Row, Column, Grid, List, Card, "

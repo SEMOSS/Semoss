@@ -72,7 +72,7 @@ class CollaborationAgentToolsUnitTests {
 	@Test
 	void everyDedicatedToolHasAViewAndItsOwnApprovalSchema() throws Exception {
 		List<Map<String, Object>> tools = allDefinitions();
-		assertEquals(62, tools.size());
+		assertEquals(61, tools.size());
 		for (Map<String, Object> value : tools) {
 			JSONObject tool = new JSONObject(value);
 			JSONObject meta = tool.getJSONObject("_meta");
@@ -203,7 +203,8 @@ class CollaborationAgentToolsUnitTests {
 		assertEquals("auto", renderMeta.getString(MCPUtility.SMSS_MCP_EXECUTION));
 		assertEquals(RenderUIReactor.UI_RESOURCE_URI,
 				renderMeta.getJSONObject(MCPUtility.SMSS_MCP_UI).getString(MCPUtility.UI_RESOURCE_URI));
-		assertEquals("inline",
+		// A visual summary opens beside the chat, not inline in it
+		assertEquals("sidebar",
 				renderMeta.getJSONObject(MCPUtility.SMSS_MCP_UI).getString(MCPUtility.UI_DISPLAY_LOCATION));
 
 		Method definitions = CollaborationAgentTools.class.getDeclaredMethod("definitions", boolean.class,
@@ -228,7 +229,7 @@ class CollaborationAgentToolsUnitTests {
 			scopes.when(() -> ConnectorScopeAccess.requestsAnyScope(AuthProvider.MICROSOFT,
 					List.of("OnlineMeetingTranscript.Read.All"))).thenReturn(true);
 			List<Map<String, Object>> tools = allDefinitions();
-			assertEquals(63, tools.size());
+			assertEquals(62, tools.size());
 			JSONObject tool = new JSONObject(tools.stream()
 					.filter(value -> "GetMeetingTranscript".equals(value.get("name"))).findFirst().orElseThrow());
 			// a read, so it runs without waiting for the owner and a routine keeps it

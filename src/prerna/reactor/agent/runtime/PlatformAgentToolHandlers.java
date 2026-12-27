@@ -354,10 +354,10 @@ final class PlatformAgentToolHandlers {
 										prop("max_bytes", integerProp("Maximum bytes to return. Defaults to 8192."))),
 								List.of("skill_name")),
 						PlatformAgentToolHandlers::loadSkill));
-		add(tools, reactorToolHandler(ShowUIReactor.TOOL_NAME, new ShowUIReactor(), (params, tc) -> {
+		add(tools, reactorToolHandler(ShowUIReactor.TOOL_NAME, "Show Form", new ShowUIReactor(), (params, tc) -> {
 			throw new IllegalArgumentException(ShowUIReactor.APPROVAL_NOT_SUPPORTED_MESSAGE);
 		}));
-		add(tools, reactorToolHandler(RenderUIReactor.TOOL_NAME, new RenderUIReactor(),
+		add(tools, reactorToolHandler(RenderUIReactor.TOOL_NAME, "Show Summary", new RenderUIReactor(),
 				(params, tc) -> RenderUIReactor.executeTool(params)));
 		return Collections.unmodifiableMap(tools);
 	}
@@ -394,7 +394,12 @@ final class PlatformAgentToolHandlers {
 		};
 	}
 
-	private static ToolHandler reactorToolHandler(String name, AbstractReactor prototype, ToolExecutor executor) {
+	/**
+	 * @param title the name people see for the tool, such as in an agent's tool list; the
+	 *              function name stays the contract with the model
+	 */
+	private static ToolHandler reactorToolHandler(String name, String title, AbstractReactor prototype,
+			ToolExecutor executor) {
 		return new ToolHandler() {
 			@Override
 			public String getName() {
@@ -405,7 +410,7 @@ final class PlatformAgentToolHandlers {
 			public JSONObject asToolDefinition() {
 				JSONObject tool = prototype.asMcpTool();
 				tool.put("name", name);
-				tool.put("title", MCPUtility.formatToTitleCase(name));
+				tool.put("title", title);
 				JSONObject meta = tool.optJSONObject("_meta");
 				if (meta == null) {
 					meta = new JSONObject();

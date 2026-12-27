@@ -6,10 +6,10 @@ description: Reference for detailed A2UI 1.0 schemas and examples for Input Form
 # A2UI 1.0 Generative Interfaces in SEMOSS
 
 Use **`ShowUI`** when you need an explicit choice or structured response. The Input Form opens in the chat and the turn pauses until the user submits or dismisses it.
-Use **`RenderUI`** for comparative tables, dashboards, and other structured visuals. The Visual Summary opens beside the chat and the run continues.
+Use **`RenderUI`** for comparative tables, dashboards, and other structured visuals. The Summary opens beside the chat and the run continues.
 Use ordinary Markdown text for answers that need no visual structure or form input.
 
-Both tools accept `(title, messages)` using **A2UI 1.0 JSON** and catalog `urn:semoss:a2ui:1`. Never pass HTML, JSX, scripts, A2A payloads, or `functionCall` actions.
+Both tools accept `(title, messages)` using **A2UI 1.0 JSON** and catalog `urn:semoss:a2ui:1`. Never pass HTML, JSX, scripts, A2A payloads, or any function not listed under Functions below.
 
 ## Protocol & Design Rules
 
@@ -21,6 +21,7 @@ Both tools accept `(title, messages)` using **A2UI 1.0 JSON** and catalog `urn:s
   - Tabular records -> `Table` (`title`, `columns`, `rows`, optional `highlight`) placed directly inside `Column` or `Tabs`—do NOT wrap a `Table` or `ComparisonTable` inside an outer `Card`.
   - Key note / takeaway -> `Callout` (`title`, `text`).
   - Reserve `Card` for interactive forms/controls or genuinely distinct multi-line summary blocks inside a `Grid`/`Row`.
+- Every component also accepts `weight` (a flex-grow number) and inputs accept `@checks` (`required`, `regex`, `length`, `numeric`, `email`, combined with `and`/`or`/`not`).
 - Supply the complete interface in one call as an ordered array of A2UI 1.0 messages leaving **1 active surface**.
 - Give every component a unique `id`. Component IDs must match `[A-Za-z_][A-Za-z0-9_]{0,127}` and form one tree rooted at `"root"`. Use underscores in IDs such as `submit_button`.
 - Limits: **<= 32 messages**, **<= 128 components**, **<= 16 depth**, **<= 64 KiB JSON**, `title` **<= 200 chars**.
@@ -42,12 +43,28 @@ Both tools accept `(title, messages)` using **A2UI 1.0 JSON** and catalog `urn:s
 | `Card` | `child`: component ID | Compact padded panel (`p-4`) |
 | `Divider` | optional `axis`: `horizontal` \| `vertical` | Hairline separator |
 | `Badge` | `label`, optional `variant`: `default`\|`secondary`\|`destructive`\|`outline` | Small pill tag |
-| `Button` | `label` or `child` (`Text` ID), optional `variant`: `primary`\|`default`\|`borderless`, `action.event` | `ShowUI` requires at least 1 `Button` with `action.event` |
+| `Button` | `child` (a `Text` ID), optional `variant`: `primary`\|`default`\|`borderless`, `action` | `action` is `{"event":{"name":...,"context":{...}}}` or `{"functionCall":{"@call":"openUrl","args":{"url":...}}}`; `ShowUI` requires at least 1 `Button` with `action.event` |
 | `TextField` | `label`, `value`: `{"@path":...}`, `placeholder?`, `variant`: `shortText`\|`longText`\|`number` | Text / multiline / numeric input |
 | `CheckBox` | `label`, `value`: `{"@path":...}` (boolean) | Boolean toggle checkbox |
-| `ChoicePicker` | `label`, `options`, `value`: `{"@path":...}` (`string[]`), `variant` | `<=6` radio group; `>6` Select dropdown; `multipleSelection` checkboxes |
+| `ChoicePicker` | `label`, `options`, `value`: `{"@path":...}` (`string[]`), `variant`, optional `displayStyle`: `chips`, `filterable` | `<=6` radio group; `>6` Select dropdown; `multipleSelection` checkboxes; `chips` shows toggle chips |
 | `Slider` | `label`, `value`: `{"@path":...}` (number), `max`, `min?`, `steps?` | Range slider |
-| `DateTimeInput` | `label`, `value`: `{"@path":...}`, `enableDate`, `enableTime` | `YYYY-MM-DD`, `HH:mm`, or `YYYY-MM-DDTHH:mm` |
+| `DateTimeInput` | `label`, `value`: `{"@path":...}`, `enableDate`, `enableTime`, optional `min`, `max` | `YYYY-MM-DD`, `HH:mm`, or ISO 8601 `YYYY-MM-DDTHH:mm[:ss][Z\|+hh:mm]` |
+| `Image` | `url`, optional `description`, `fit`, `variant` | Embedded `data:` images and `/` paths show at once; remote `https` images stay hidden until the reader presses "Show media" |
+| `Video` / `AudioPlayer` | `url`, optional `description` | Same media rule as `Image`; never autoplay |
+| `Icon` | `name` (a named icon such as `mail`, `search`, `check`) | No raw SVG |
+| `Modal` | `trigger`: component ID, `content`: component ID | The trigger opens a dialog showing the content |
+
+## Lists from data
+
+`Row`, `Column`, `List`, and `Grid` accept `children: {"path":"/items","componentId":"item_row"}` instead of an id array. The component `item_row` is repeated for each entry of the array at `/items` (at most 200). Inside it, `@path` values without a leading `/` read the entry (`{"@path":"name"}`), and `{"@call":"@index"}` gives its position. Inputs inside a list may bind such relative paths.
+
+## Functions
+
+Use `{"@call":"name","args":{...}}` wherever a value is expected: `formatString` (`${/path}` interpolation), `formatNumber`, `formatCurrency`, `formatDate`, `pluralize`, plus the validators and `and`, `or`, `not`. `openUrl` is only valid as a Button `action.functionCall` and only for `https:`, `http:`, `mailto:`, `tel:`, or `/` paths. Any other function name is rejected.
+
+## Results
+
+When the reader presses a Button with `action.event`, the tool result is `{"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}`. A form must send its values: give the Button's `action.event` a `context` that binds each input, e.g. `"context":{"name":{"@path":"/name"}}` (or set `sendDataModel`). Collect values through those `context` bindings. Set `"sendDataModel": true` on `createSurface` only if you need the whole data model: it then arrives as `metadata.a2uiRendererDataModel` = `{"version":"1.0","surfaces":{"<surfaceId>": {...}}}`.
 
 ## Example (`RenderUI` Comparison / Dashboard Pattern)
 
@@ -89,7 +106,8 @@ Both tools accept `(title, messages)` using **A2UI 1.0 JSON** and catalog `urn:s
         "components": [
           {"id": "root", "component": "Column", "children": ["notes", "submit_button"]},
           {"id": "notes", "component": "TextField", "label": "Notes", "variant": "longText", "value": {"@path": "/notes"}},
-          {"id": "submit_button", "component": "Button", "label": "Submit", "action": {"event": {"name": "submit", "context": {"notes": {"@path": "/notes"}}}}}
+          {"id": "submit_button", "component": "Button", "child": "submit_text", "action": {"event": {"name": "submit", "context": {"notes": {"@path": "/notes"}}}}},
+          {"id": "submit_text", "component": "Text", "text": "Submit"}
         ]
       }
     }

@@ -51,7 +51,8 @@ import prerna.util.gson.GsonUtility;
 public final class A2uiPayloadValidator {
 
 	public static final String CATALOG_ID = "urn:semoss:a2ui:1";
-	public static final String LEGACY_CATALOG_ID = "urn:semoss:collaboration:a2ui:1";
+	/** The published basic catalog's id, accepted as an alias because the UI treats it as {@link #CATALOG_ID}. */
+	public static final String SPEC_BASIC_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 	public static final int MAX_TITLE_LENGTH = 200;
 	public static final int MAX_MESSAGES = 32;
 	public static final int MAX_COMPONENTS = 128;
@@ -63,18 +64,37 @@ public final class A2uiPayloadValidator {
 	private static final Set<String> INPUT_COMPONENTS = Set.of("TextField", "CheckBox", "ChoicePicker", "Slider",
 			"DateTimeInput");
 
-	private static final Set<String> ALLOWED_CATALOG_IDS = Set.of(CATALOG_ID, LEGACY_CATALOG_ID);
+	private static final Set<String> ALLOWED_CATALOG_IDS = Set.of(CATALOG_ID, SPEC_BASIC_CATALOG_ID);
 
 	private static final Set<String> SUPPORTED_COMPONENTS = Set.of(
 			"Text", "Heading", "Row", "Column", "Grid", "List", "Card", "Stat", "Tabs", "Divider", "Badge",
 			"Callout", "Table", "ComparisonTable", "Button", "TextField", "CheckBox", "ChoicePicker", "Slider",
-			"DateTimeInput");
+			"DateTimeInput", "Image", "Video", "AudioPlayer", "Icon", "Modal");
 
 	private static final Set<String> MESSAGE_OPERATIONS = Set.of(
 			"createSurface", "updateComponents", "updateDataModel", "deleteSurface");
 
-	private static final Set<String> FORBIDDEN_KEYS = Set.of(
-			"@call", "functionCall", "__proto__", "prototype", "constructor");
+	private static final Set<String> FORBIDDEN_KEYS = Set.of("__proto__", "prototype", "constructor");
+
+	/**
+	 * The functions a payload may call: validators, boolean logic, formatting,
+	 * {@code @index} for list items, and {@code openUrl}. All run locally in the UI on
+	 * plain data; none is routed to the agent. Mirrors {@code A2UI_FUNCTION_NAMES} in
+	 * {@code libs/a2ui}.
+	 */
+	private static final Set<String> ALLOWED_FUNCTIONS = Set.of("required", "regex", "length", "numeric", "email",
+			"and", "or", "not", "formatString", "formatNumber", "formatCurrency", "formatDate", "pluralize", "openUrl",
+			"@index");
+
+	/** Functions that act on the page, so they may only run from a button's action. */
+	private static final Set<String> ACTION_FUNCTIONS = Set.of("openUrl");
+
+	/** What {@code openUrl} may open: https, http, mailto, tel, or a path on this site. */
+	private static final Pattern OPENABLE_URL = Pattern.compile("^(?:https?:|mailto:|tel:|/(?!/))",
+			Pattern.CASE_INSENSITIVE);
+
+	/** Most items a list template may repeat over; the UI checks the data behind it. */
+	public static final int MAX_TEMPLATE_ITEMS = 200;
 
 	public record ValidationResult(String title, String surfaceId, int componentCount, JSONArray messages) {
 	}
@@ -82,6 +102,7 @@ public final class A2uiPayloadValidator {
 	private static final class SurfaceState {
 		final String surfaceId;
 		final Map<String, JSONObject> components = new LinkedHashMap<>();
+		boolean sendDataModel;
 
 		SurfaceState(String surfaceId) {
 			this.surfaceId = surfaceId;
@@ -170,19 +191,64 @@ public final class A2uiPayloadValidator {
 	}
 
 	private static void scanForbiddenKeys(Object node, String path) {
+		scan(node, path, null, false);
+	}
+
+	/**
+	 * Walks the payload for prototype keys and function calls. A call must name an allowed
+	 * function; a page-acting one ({@code openUrl}) may only be a button's
+	 * {@code action.functionCall}.
+	 *
+	 * @param parentKey the key holding {@code node}, which is how an action is recognized
+	 * @param inAction  whether {@code node} sits inside a button's action function call
+	 */
+	private static void scan(Object node, String path, String parentKey, boolean inAction) {
 		if (node instanceof JSONObject obj) {
 			for (String key : obj.keySet()) {
 				if (FORBIDDEN_KEYS.contains(key)) {
 					throw new IllegalArgumentException(
 							"Forbidden key \"" + key + "\" found at " + path + "." + key
-									+ ". Dynamic calls and prototype keys are not permitted.");
+									+ ". Prototype keys are not permitted.");
 				}
-				scanForbiddenKeys(obj.get(key), path + "." + key);
+				Object value = obj.get(key);
+				if ("functionCall".equals(key)) {
+					assertActionFunctionCall(parentKey, value, path + "." + key);
+				}
+				if ("@call".equals(key)) {
+					assertCallAllowed(String.valueOf(value), inAction, path + "." + key);
+				}
+				scan(value, path + "." + key, key, inAction || ("functionCall".equals(key) && "action".equals(parentKey)));
 			}
 		} else if (node instanceof JSONArray arr) {
 			for (int i = 0; i < arr.length(); i++) {
-				scanForbiddenKeys(arr.get(i), path + "[" + i + "]");
+				scan(arr.get(i), path + "[" + i + "]", parentKey, inAction);
 			}
+		}
+	}
+
+	private static void assertCallAllowed(String name, boolean inAction, String path) {
+		if (!ALLOWED_FUNCTIONS.contains(name)) {
+			throw new IllegalArgumentException("The interface calls \"" + name + "\" at " + path
+					+ ", which is not supported. Use only " + String.join(", ", new java.util.TreeSet<>(ALLOWED_FUNCTIONS))
+					+ ".");
+		}
+		if (ACTION_FUNCTIONS.contains(name) && !inAction) {
+			throw new IllegalArgumentException(
+					"\"" + name + "\" at " + path + " can only run from a button, as its action.functionCall.");
+		}
+	}
+
+	private static void assertActionFunctionCall(String parentKey, Object call, String path) {
+		Object name = call instanceof JSONObject callObject ? callObject.opt("@call") : null;
+		if (!"action".equals(parentKey) || !(name instanceof String fn) || !ACTION_FUNCTIONS.contains(fn)) {
+			throw new IllegalArgumentException("A button action at " + path + " may only call "
+					+ String.join(", ", ACTION_FUNCTIONS) + "; use an event to tell the agent something.");
+		}
+		JSONObject args = ((JSONObject) call).optJSONObject("args");
+		Object url = args == null ? null : args.opt("url");
+		if (url instanceof String text && !OPENABLE_URL.matcher(text.trim()).find()) {
+			throw new IllegalArgumentException(
+					"openUrl at " + path + " opens only https, http, mailto and tel links, or a path on this site.");
 		}
 	}
 
@@ -230,6 +296,7 @@ public final class A2uiPayloadValidator {
 						+ "].createSurface.catalogId must be \"" + CATALOG_ID + "\".");
 			}
 			SurfaceState state = new SurfaceState(surfaceId);
+			state.sendDataModel = payload.optBoolean("sendDataModel", false);
 			JSONArray components = payload.optJSONArray("components");
 			if (payload.has("components") && components == null) {
 				throw new IllegalArgumentException(
@@ -297,17 +364,24 @@ public final class A2uiPayloadValidator {
 	}
 
 	private static void validateInputBinding(JSONObject input, String path) {
-		if (trimmedString(input.opt("label")) == null) {
-			throw new IllegalArgumentException(path + ".label must be visible text.");
-		}
-		JSONObject binding = input.optJSONObject("value");
-		String dataPath = binding == null ? null : trimmedString(binding.opt("@path"));
-		if (dataPath == null || !dataPath.startsWith("/")) {
-			throw new IllegalArgumentException(path + ".value must bind to an absolute @path in the data model.");
-		}
 		if ("obscured".equals(input.opt("variant"))) {
 			throw new IllegalArgumentException(path + ".variant cannot be obscured.");
 		}
+	}
+
+	/** An input binds to an absolute path, or, inside a list template, to a path relative to its row. */
+	private static void validateInputPath(String id, JSONObject input, boolean scoped) {
+		JSONObject binding = input.optJSONObject("value");
+		String dataPath = binding == null ? null : trimmedString(binding.opt("@path"));
+		if (dataPath == null || (!scoped && !dataPath.startsWith("/"))) {
+			throw new IllegalArgumentException("Component \"" + id + "\" value must bind to "
+					+ (scoped ? "a" : "an absolute") + " @path in the data model.");
+		}
+	}
+
+	/** Visible text is a non-blank literal, or a binding or function call that computes it. */
+	private static boolean isVisibleText(Object value) {
+		return value instanceof JSONObject || trimmedString(value) != null;
 	}
 
 	private static void validateSurfaceGraph(SurfaceState surface, boolean requireButton) {
@@ -318,7 +392,7 @@ public final class A2uiPayloadValidator {
 
 		Set<String> visited = new HashSet<>();
 		int[] buttonCount = new int[1];
-		walkComponent("root", surface.components, visited, 1, buttonCount);
+		walkComponent("root", surface.components, visited, 1, buttonCount, false);
 
 		if (visited.size() < surface.components.size()) {
 			for (String definedId : surface.components.keySet()) {
@@ -333,10 +407,29 @@ public final class A2uiPayloadValidator {
 			throw new IllegalArgumentException(
 					"ShowUI surfaces require at least one Button with action.event (use RenderUI for display-only surfaces).");
 		}
+		if (requireButton && !surface.sendDataModel && hasInput(surface) && !sendsValues(surface)) {
+			throw new IllegalArgumentException(
+					"A form must send its values: give the Button's action.event a context that binds each input, "
+							+ "such as {\"name\":{\"@path\":\"/name\"}}, or set sendDataModel to true on createSurface.");
+		}
+	}
+
+	private static boolean hasInput(SurfaceState surface) {
+		return surface.components.values().stream().anyMatch(comp -> INPUT_COMPONENTS.contains(comp.optString("component")));
+	}
+
+	/** Whether some Button's event names at least one value to send back. */
+	private static boolean sendsValues(SurfaceState surface) {
+		return surface.components.values().stream().anyMatch(comp -> {
+			JSONObject action = "Button".equals(comp.optString("component")) ? comp.optJSONObject("action") : null;
+			JSONObject event = action == null ? null : action.optJSONObject("event");
+			JSONObject context = event == null ? null : event.optJSONObject("context");
+			return context != null && !context.isEmpty();
+		});
 	}
 
 	private static void walkComponent(String id, Map<String, JSONObject> components, Set<String> visited, int depth,
-			int[] buttonCount) {
+			int[] buttonCount, boolean scoped) {
 		if (depth > MAX_DEPTH) {
 			throw new IllegalArgumentException(
 					"Component tree exceeds maximum nesting depth of " + MAX_DEPTH + " at \"" + id + "\".");
@@ -355,18 +448,28 @@ public final class A2uiPayloadValidator {
 		switch (type) {
 		case "Row", "Column", "List", "Grid" -> {
 			Object rawChildren = comp.opt("children");
-			if (!(rawChildren instanceof JSONArray children)) {
-				throw new IllegalArgumentException(
-						type + " \"" + id + "\" requires children as an array of component IDs (templates are not supported).");
-			}
-			for (int i = 0; i < children.length(); i++) {
-				Object child = children.get(i);
-				if (!(child instanceof String childId) || childId.isBlank()) {
-					throw new IllegalArgumentException(
-							type + " \"" + id + "\".children[" + i + "] must be a component ID string.");
+			if (rawChildren instanceof JSONObject template) {
+				// A template repeats one component per item of a list in the data model
+				String templateId = trimmedString(template.opt("componentId"));
+				if (templateId == null || trimmedString(template.opt("path")) == null) {
+					throw new IllegalArgumentException(type + " \"" + id
+							+ "\" template needs a componentId and a path to the list.");
 				}
-				requireChildDefined(id, childId, components);
-				walkComponent(childId, components, visited, depth + 1, buttonCount);
+				requireChildDefined(id, templateId, components);
+				walkComponent(templateId, components, visited, depth + 1, buttonCount, true);
+			} else if (rawChildren instanceof JSONArray children) {
+				for (int i = 0; i < children.length(); i++) {
+					Object child = children.get(i);
+					if (!(child instanceof String childId) || childId.isBlank()) {
+						throw new IllegalArgumentException(
+								type + " \"" + id + "\".children[" + i + "] must be a component ID string.");
+					}
+					requireChildDefined(id, childId, components);
+					walkComponent(childId, components, visited, depth + 1, buttonCount, scoped);
+				}
+			} else {
+				throw new IllegalArgumentException(type + " \"" + id
+						+ "\" requires children as an array of component IDs or a {path, componentId} template.");
 			}
 		}
 		case "Card" -> {
@@ -375,7 +478,7 @@ public final class A2uiPayloadValidator {
 				throw new IllegalArgumentException("Card \"" + id + "\" requires a \"child\" component ID.");
 			}
 			requireChildDefined(id, childId, components);
-			walkComponent(childId, components, visited, depth + 1, buttonCount);
+			walkComponent(childId, components, visited, depth + 1, buttonCount, scoped);
 		}
 		case "Tabs" -> {
 			JSONArray tabs = comp.optJSONArray("tabs");
@@ -393,31 +496,51 @@ public final class A2uiPayloadValidator {
 							"Tabs \"" + id + "\".tabs[" + i + "] requires a \"child\" component ID.");
 				}
 				requireChildDefined(id, childId, components);
-				walkComponent(childId, components, visited, depth + 1, buttonCount);
+				walkComponent(childId, components, visited, depth + 1, buttonCount, scoped);
 			}
+		}
+		case "Modal" -> {
+			String triggerId = trimmedString(comp.opt("trigger"));
+			String contentId = trimmedString(comp.opt("content"));
+			if (triggerId == null || contentId == null) {
+				throw new IllegalArgumentException("Modal \"" + id + "\" needs a trigger and a content component ID.");
+			}
+			requireChildDefined(id, triggerId, components);
+			requireChildDefined(id, contentId, components);
+			walkComponent(triggerId, components, visited, depth + 1, buttonCount, scoped);
+			walkComponent(contentId, components, visited, depth + 1, buttonCount, scoped);
 		}
 		case "Button" -> {
 			String childId = trimmedString(comp.opt("child"));
-			if (childId != null) {
-				requireChildDefined(id, childId, components);
-				JSONObject child = components.get(childId);
-				if (!"Text".equals(child.opt("component")) || trimmedString(child.opt("text")) == null) {
-					throw new IllegalArgumentException("Button \"" + id + "\" needs a Text child with a visible label.");
-				}
-				walkComponent(childId, components, visited, depth + 1, buttonCount);
-			} else if (trimmedString(comp.opt("label")) == null) {
-				throw new IllegalArgumentException("Button \"" + id + "\" needs a visible label.");
+			if (childId == null) {
+				throw new IllegalArgumentException("Button \"" + id + "\" needs a child: a Text component with a visible label.");
 			}
+			requireChildDefined(id, childId, components);
+			JSONObject child = components.get(childId);
+			if (!"Text".equals(child.opt("component")) || !isVisibleText(child.opt("text"))) {
+				throw new IllegalArgumentException("Button \"" + id + "\" needs a Text child with a visible label.");
+			}
+			walkComponent(childId, components, visited, depth + 1, buttonCount, scoped);
 			JSONObject action = comp.optJSONObject("action");
-			Object event = action == null ? null : action.opt("event");
-			Object name = event instanceof JSONObject eventObject ? eventObject.opt("name") : event;
-			if (trimmedString(name) == null) {
-				throw new IllegalArgumentException("Button \"" + id + "\" needs an action.event name.");
+			if (action == null || (!action.has("event") && !action.has("functionCall"))) {
+				throw new IllegalArgumentException(
+						"Button \"" + id + "\" needs an action: an event, or a functionCall to openUrl.");
 			}
-			buttonCount[0]++;
+			if (action.has("event")) {
+				Object event = action.opt("event");
+				Object name = event instanceof JSONObject eventObject ? eventObject.opt("name") : event;
+				if (trimmedString(name) == null) {
+					throw new IllegalArgumentException("Button \"" + id + "\" needs an action.event name.");
+				}
+				// only a button that answers the agent counts for a ShowUI form
+				buttonCount[0]++;
+			}
 		}
 		default -> {
 			// Leaf component
+			if (INPUT_COMPONENTS.contains(type)) {
+				validateInputPath(id, comp, scoped);
+			}
 		}
 		}
 	}

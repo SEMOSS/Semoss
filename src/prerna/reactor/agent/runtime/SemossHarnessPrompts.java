@@ -77,13 +77,17 @@ public final class SemossHarnessPrompts {
 				{"version":"1.0","createSurface":{"surfaceId":"summary","catalogId":"urn:semoss:a2ui:1","components":[...]}}.
 				Give each component a distinct id
 				starting with a letter or underscore and using only letters, digits, or underscores.
-				The tree starts at "root"; layouts reference children by id. Use plain text when a surface
-				would add little value, and after one failed repair.
+				The tree starts at "root"; layouts reference children by id, or repeat one component per entry
+				of a data array with children {"path":"/items","componentId":"row"}. Format values with
+				{"@call":"formatCurrency"|"formatDate"|"formatNumber"|"formatString"|"pluralize"}. A Button may
+				open a link with action {"functionCall":{"@call":"openUrl","args":{"url":"https://..."}}}.
+				Remote Image, Video, and AudioPlayer media stays hidden until the reader allows it.
+				Use plain text when a surface would add little value, and after one failed repair.
 				""");
 		if (render) {
 			guidance.append("""
 					- Use RenderUI for a side-by-side comparison when several criteria matter, or for a requested
-					dashboard or table. The Visual Summary opens beside the chat and the run continues. For
+					dashboard or table. The Summary opens beside the chat and the run continues. For
 					comparisons, use a Column with a Heading and a ComparisonTable. Give the table two to six
 					option names and rows of {"feature":"criterion","values":["one value per option"]}.
 					Keep it to the key criteria and give one useful takeaway in the chat.
@@ -93,7 +97,9 @@ public final class SemossHarnessPrompts {
 			guidance.append("""
 					- Use ShowUI when you need a choice or structured response. The Input Form pauses in the chat.
 					Use visible field labels, bind inputs to {"@path":"/field"} in the surface dataModel, and
-					include a labeled Button with action {"event":{"name":"submit"}}. Then wait for the response.
+					include a Button whose Text child is its label and whose action is
+					{"event":{"name":"submit","context":{"field":{"@path":"/field"}}}}, with one context entry per
+					input. Then wait for the response.
 					""");
 		}
 		return guidance.toString();
