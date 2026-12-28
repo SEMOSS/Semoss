@@ -100,16 +100,16 @@ public class RiGraph extends AbstractTableDataFrame {
 		FileWriter writer = null;
 		BufferedWriter bufferedWriter = null;
 
-		String insightCacheDir = Utility.getInsightCacheDir();
-		String csvCache = Utility.getCsvInsightCacheDir();
-		String path = insightCacheDir + "/" + csvCache + "/" + Utility.getRandomString(10) + ".r";
+		// the script goes into the folder of the insight R runs for
+		String insightFolder = Utility.normalizePath(this.rJavaTranslator.getInsight().getInsightFolder());
+		String path = insightFolder + "/" + Utility.getRandomString(10) + ".r";
 		boolean isError = false;
 		try {
 			writer = new FileWriter(path);
 			bufferedWriter = new BufferedWriter(writer);
 		} catch (IOException ex) {
 			isError = true;
-			throw new IllegalArgumentException("Unable to write to file to import igraph");
+			throw new IllegalArgumentException("Unable to write the igraph import script", ex);
 		} finally {
 			if (isError) {
 				cleanUpWriters(writer, bufferedWriter);
@@ -149,8 +149,7 @@ public class RiGraph extends AbstractTableDataFrame {
 				}
 
 				// this is to replace the addRow method which needs to be called on the first
-				// iteration
-				// since edges do not exist yet
+				// iteration since edges do not exist yet
 				if (!hasRel) {
 					String node = headers[0];
 					Object nodeValue = values[0];
@@ -168,16 +167,20 @@ public class RiGraph extends AbstractTableDataFrame {
 		}
 
 		// execute the script which has all the insertions
-		String script = "source(\"" + path.replace("\\", "/") + "\")";
-		this.rJavaTranslator.executeEmptyR(script);
-		FileSystemUtil.deleteFileIfExists(path);
+		try {
+			String script = "source(\"" + path.replace("\\", "/") + "\")";
+			this.rJavaTranslator.executeEmptyR(script);
+		} finally {
+			// R has read the script, so the file is no longer needed
+			FileSystemUtil.deleteFileIfExists(path);
+		}
 	}
 
 	/**
-	 * Adding this cause this seems to be used a lot
-	 * 
-	 * @param writer
-	 * @param bufferedWriter
+	 * Closes the writers of an import script. A failure to close is logged.
+	 *
+	 * @param writer         the file's writer, or null
+	 * @param bufferedWriter the writer around it, or null
 	 */
 	private void cleanUpWriters(FileWriter writer, BufferedWriter bufferedWriter) {
 		try {
@@ -283,7 +286,6 @@ public class RiGraph extends AbstractTableDataFrame {
 
 	@Override
 	public long size(String tableName) {
-		// TODO Auto-generated method stub
 		return 0;
 	}
 
@@ -294,56 +296,45 @@ public class RiGraph extends AbstractTableDataFrame {
 
 	@Override
 	public Double getMax(String columnHeader) {
-		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public Double getMin(String columnHeader) {
-		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public IRawSelectWrapper query(String query) {
-		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public IRawSelectWrapper query(SelectQueryStruct qs) {
-		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public IQueryInterpreter getQueryInterpreter() {
-		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public CachePropFileFrameObject save(String fileName, Cipher cipher) {
-		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public void open(CachePropFileFrameObject cf, Cipher cipher) {
-		// TODO Auto-generated method stub
-
 	}
 
 	@Override
 	public void close() {
-		// TODO Auto-generated method stub
-
 	}
 
 	@Override
 	@Deprecated
 	public void addRow(Object[] cleanCells, String[] headers) {
-		// TODO Auto-generated method stub
 	}
 
 }

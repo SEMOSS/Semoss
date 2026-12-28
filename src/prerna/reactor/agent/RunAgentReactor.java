@@ -75,6 +75,11 @@ public class RunAgentReactor extends AbstractReactor {
 	private static final String WAIT_KEY = "wait";
 	/** The key for how long the wait lasts, in milliseconds. */
 	private static final String WAIT_TIMEOUT_MS_KEY = "waitTimeoutMs";
+	/**
+	 * The key for how a message sent while a run works in the room is delivered:
+	 * steer or after.
+	 */
+	private static final String DELIVERY_KEY = "delivery";
 
 	/**
 	 * "media" is the canonical key; "image" predates it and stays as an alias.
@@ -87,8 +92,8 @@ public class RunAgentReactor extends AbstractReactor {
 		this.keysToGet = new String[] { ReactorKeysEnum.ROOM_ID.getKey(), ReactorKeysEnum.COMMAND.getKey(),
 				ReactorKeysEnum.ENGINE.getKey(), HARNESS_TYPE_KEY, WORKSPACE_ID_KEY, SPACE_KEY, MAX_TURNS_KEY,
 				MAX_REFLECTIONS_KEY, WAIT_KEY, WAIT_TIMEOUT_MS_KEY, ReactorKeysEnum.PARAM_VALUES_MAP.getKey(),
-				ReactorKeysEnum.AGENT_PARAMS.getKey(), MEDIA_KEY, ReactorKeysEnum.URL.getKey(), };
-		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+				ReactorKeysEnum.AGENT_PARAMS.getKey(), MEDIA_KEY, ReactorKeysEnum.URL.getKey(), DELIVERY_KEY };
+		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	/**
@@ -121,6 +126,13 @@ public class RunAgentReactor extends AbstractReactor {
 		boolean wait = ValueUtils.parseBoolean(this.keyValue.get(WAIT_KEY), true);
 		long waitTimeoutMs = Objects
 				.requireNonNullElse(ValueUtils.toPositiveLongOrNull(this.keyValue.get(WAIT_TIMEOUT_MS_KEY)), 0L);
+		// How the message is delivered while a run works in the room; a value that is
+		// neither steer nor after is refused, so a typo never queues silently
+		String givenDelivery = ValueUtils.trimToNull(this.keyValue.get(DELIVERY_KEY));
+		String delivery = AgentRunRequest.deliveryValue(givenDelivery);
+		if (givenDelivery != null && delivery == null) {
+			throw new IllegalArgumentException("RunAgent delivery must be steer or after");
+		}
 		// The model parameters and the agent parameters, an empty map when not given
 		Map<String, Object> paramMap = getMap("paramMap");
 		Map<String, Object> agentParams = getMap("agentParams");
@@ -175,6 +187,11 @@ public class RunAgentReactor extends AbstractReactor {
 			AgentRunRequest request = new AgentRunRequest(roomId, input, engineIdFallback, harnessType,
 					explicitWorkspaceId, maxTurns, maxReflections, paramMap, agentParams, copiedMedia, inputMediaURLs,
 					this.insight);
+			// A message sent while a run works carries how it is delivered. It waits in
+			// the room's queue as any run does; the working run may read a steer
+			if (delivery != null) {
+				request = request.withDelivery(delivery);
+			}
 			// Writes the AGENT_RUN row as SUBMITTED, remembers the caller's context and
 			// wakes the queue loop, which starts the run on its own thread once the room is
 			// free
@@ -229,7 +246,9 @@ public class RunAgentReactor extends AbstractReactor {
 				.key(ReactorKeysEnum.URL, key -> key.type(List.class).description(
 						"Array of image file URLs whose contents will be fetched when building the initial agent message."))
 				.key(ReactorKeysEnum.PARAM_VALUES_MAP, key -> key.type(Map.class))
-				.key(ReactorKeysEnum.AGENT_PARAMS, key -> key.type(Map.class));
+				.key(ReactorKeysEnum.AGENT_PARAMS, key -> key.type(Map.class))
+				.key(DELIVERY_KEY,
+						"For a message sent while a run already works in the room: steer lets that run read the message once the tools it is running have finished, and it runs as the next turn when left unread; after waits and runs as the next turn. A steer with media is not read mid-run. Either value lists the message in GetQueuedAgentRuns until it is read, starts or is removed. Not given, the run queues as before.");
 	}
 
 	// Helpers

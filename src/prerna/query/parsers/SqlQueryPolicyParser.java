@@ -201,7 +201,14 @@ public final class SqlQueryPolicyParser {
 			analysis.operations.add(Operation.DESCRIBE);
 		} else if (statement instanceof ExplainStatement) {
 			analysis.operations.add(Operation.EXPLAIN);
-			inspectSelect(((ExplainStatement) statement).getStatement(), analysis);
+			Statement explained = ((ExplainStatement) statement).getStatement();
+			if (explained instanceof Select) {
+				inspectSelect((Select) explained, analysis);
+			} else if (explained != null) {
+				// EXPLAIN ANALYZE runs the statement it explains, so an explained write
+				// is authorized as that write too
+				inspectStatement(explained, analysis);
+			}
 		} else if (statement instanceof Block) {
 			analysis.operations.add(Operation.BLOCK);
 			Statements nested = ((Block) statement).getStatements();

@@ -70,7 +70,9 @@ import prerna.util.git.GitRepoUtils;
 // it, and taking out the placeholder.txt the file explorer leaves in a folder it makes, once that folder holds a
 // file. Copy and the upload endpoint serve every project and know nothing of twins, so the placeholders go here:
 // when a file is added from a chat, and on each pass over the twin's files (WorkTwinIndex), which the twin's
-// pages ask for after every change.
+// pages ask for after every change. How much a twin's files may hold is decided here too (requireRoom), and
+// every way a file gets into one asks: the two adds below, Copy, the upload endpoint, and the file explorer's
+// copy and unzip. A twin's pages show how full it is from the same count (measure).
 public final class WorkTwinFiles {
 
 	private static final Logger classLogger = LogManager.getLogger(WorkTwinFiles.class);
@@ -120,6 +122,7 @@ public final class WorkTwinFiles {
 		ReentrantLock lock = ProjectSyncUtility.getProjectLock(twinId);
 		lock.lock();
 		try {
+			requireRoom(folder, source.toFile().length());
 			File written = FileSystemUtil.copyResolvedFile(source.toString(), folder.resolve(requested).toString(),
 					false);
 			saved = FileSystemUtil.siblingPath(requested, written.getName());
@@ -214,6 +217,10 @@ public final class WorkTwinFiles {
 		ReentrantLock lock = ProjectSyncUtility.getProjectLock(twinId);
 		lock.lock();
 		try {
+			// all of the pages or none, since the answer names no reason for a page left out; a page the twin
+			// already holds is counted as new
+			requireRoom(folder, toCopy.stream()
+					.mapToLong(page -> page.content().getBytes(StandardCharsets.UTF_8).length).sum());
 			stagingDir = Files.createTempDirectory("wiki-twin-");
 			for (LoadedPage page : toCopy) {
 				String requested = FOLDER + "/" + page.fileName();
@@ -272,6 +279,78 @@ public final class WorkTwinFiles {
 		return out;
 	}
 
+	/**
+	 * Refuses files that would take a Digital Twin's own files past
+	 * {@link PersonaLimits#maxStorageBytes()}. Other projects have no cap.
+	 * Hold the project's lock where two adds must not both take the last of the room.
+	 *
+	 * @param project the project the files are going into
+	 * @param adding  how many bytes they add to it
+	 * @throws IllegalArgumentException when the project is a twin without that
+	 *                                  much room
+	 */
+	public static void requireRoom(IProject project, long adding) {
+		if (SecurityProjectUtils.isDigitalTwin(project.getProjectId())) {
+			requireRoom(filesFolder(project), adding);
+		}
+	}
+
+	static void requireRoom(Path folder, long adding) {
+		// nothing that adds no bytes is refused, so a copy in a full twin can still be replaced by a smaller one
+		if (adding <= 0) {
+			return;
+		}
+		long maxBytes = PersonaLimits.maxStorageBytes();
+		if (maxBytes == PersonaLimits.UNLIMITED) {
+			return;
+		}
+		long held = total(counted(folder));
+		if (adding > maxBytes - held) {
+			// the room left is rounded down, so what is refused is always larger than the room this names; and
+			// removing files makes no room for what is larger than the cap itself
+			throw new IllegalArgumentException("A persona can hold up to " + (maxBytes / FileUtils.ONE_MB)
+					+ " MB of files, and " + (adding > maxBytes ? "this is larger than that."
+							: "this one has " + FileUtils.byteCountToDisplaySize(Math.max(0, maxBytes - held))
+									+ " left. Remove files from it to make room."));
+		}
+	}
+
+	/**
+	 * How much a Digital Twin's own files hold and the most they may, for a page
+	 * that shows how full it is and what takes the room: counted as
+	 * {@link #requireRoom} counts. The caller has checked that the project is a
+	 * twin this user may change.
+	 *
+	 * @return {@code used} and {@code max} in bytes (-1 for unlimited), and
+	 *         {@code files}, the bytes of each file by its path inside the twin's files folder
+	 */
+	public static Map<String, Object> measure(String twinId) {
+		IProject project = Utility.getProject(twinId);
+		if (project == null) {
+			throw new IllegalArgumentException("The persona could not be opened");
+		}
+		return measure(filesFolder(project));
+	}
+
+	static Map<String, Object> measure(Path folder) {
+		Map<String, Long> files = counted(folder);
+		return Map.of("used", total(files), "max", PersonaLimits.maxStorageBytes(), "files", files);
+	}
+
+	private static long total(Map<String, Long> files) {
+		return files.values().stream().mapToLong(Long::longValue).sum();
+	}
+
+	// What counts is what a chat is told about (AgentFilesIndex.listFiles): the index and the explorer's
+	// placeholders are not files someone added.
+	private static Map<String, Long> counted(Path folder) {
+		try {
+			return Files.isDirectory(folder) ? AgentFilesIndex.listFiles(folder) : Map.of();
+		} catch (IOException e) {
+			throw new IllegalStateException("The persona's files could not be read", e);
+		}
+	}
+
 	/** Whether this person can change the shared copies belonging to this twin. */
 	public static boolean canManage(User user, String twinId) {
 		return user != null && twinId != null && SecurityProjectUtils.isDigitalTwin(twinId)
@@ -290,6 +369,18 @@ public final class WorkTwinFiles {
 		if (!canManage(user, twinId)) {
 			throw new IllegalArgumentException("Files can only be removed in your own chat with a persona you share");
 		}
+		return removeDocument(user, twinId, path, "from a chat with the persona");
+	}
+
+	/** Deletes one document selected in the creator's knowledge library without requiring a chat. */
+	public static Map<String, Object> deleteFile(User user, String twinId, String path) {
+		if (!canManage(user, twinId)) {
+			throw new IllegalArgumentException("The persona does not exist or is not yours to change");
+		}
+		return removeDocument(user, twinId, path, "from the persona's knowledge library");
+	}
+
+	private static Map<String, Object> removeDocument(User user, String twinId, String path, String origin) {
 		IProject project = Utility.getProject(twinId);
 		if (project == null) {
 			throw new IllegalArgumentException("The persona could not be opened");
@@ -304,7 +395,7 @@ public final class WorkTwinFiles {
 				List<String> changedAssets = new ArrayList<>();
 				removed = removeSharedCopy(folder, path, changedAssets);
 				record(user, project, folder.getParent(), changedAssets, List.of(removed),
-						"remove: " + removed + " from a chat with the persona");
+						"remove: " + removed + " " + origin);
 			} catch (IOException e) {
 				throw new IllegalStateException("The shared copy could not be removed", e);
 			} finally {
@@ -354,7 +445,14 @@ public final class WorkTwinFiles {
 		Map<Path, String> replacements = new LinkedHashMap<>();
 		if (Files.isRegularFile(sources, LinkOption.NOFOLLOW_LINKS)) {
 			JSONObject entries = new JSONObject(Files.readString(sources));
-			if (entries.remove(asset) != null) {
+			Object source = entries.remove(asset);
+			if (source != null) {
+				// Multiple copies of one item share a single drive lookup.
+				if (source instanceof String key && entries.has(WorkTwinUpdates.DRIVE_ENTRY + key)
+						&& entries.keySet().stream().noneMatch(other -> other.startsWith(Constants.PUBLIC_ASSETS_FOLDER + "/")
+								&& key.equals(entries.get(other)))) {
+					entries.remove(WorkTwinUpdates.DRIVE_ENTRY + key);
+				}
 				replacements.put(sources, entries.toString());
 			}
 		}

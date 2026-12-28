@@ -3,6 +3,7 @@
 import base64
 from copy import deepcopy
 import json
+import threading
 from urllib.parse import urlparse
 
 from google.genai import types
@@ -29,6 +30,25 @@ class InteractionErrorDetails(ErrorDetails):
     io: str = "OUTPUT"
     parts: list
     metadata: dict
+
+
+_CLIENT_INIT_LOCK = threading.Lock()
+
+
+def _get_interactions_client(client):
+    interactions_client = getattr(client, "_interactions_client", None)
+    if interactions_client is not None:
+        return interactions_client
+    lock = getattr(client, "_interactions_client_lock", None) or _CLIENT_INIT_LOCK
+    with lock:
+        interactions_client = getattr(client, "_interactions_client", None)
+        if interactions_client is None:
+            # A per-call version override in SDK 3.4 drops the Vertex project/location prefix.
+            interactions_client = GoogleClient(
+                client.client_config, api_version="v1"
+            ).genai_client
+            client._interactions_client = interactions_client
+        return interactions_client
 
 
 def _dict(value):
@@ -72,10 +92,16 @@ class InteractionStream:
             self._visible(event["step"])
         elif kind == "step.delta":
             index = event["index"]
-            if index not in self.steps or index in self.stopped:
-                raise ValueError("Interactions delta has no open step")
-            step, delta = self.steps[index], event["delta"]
+            delta = event["delta"]
             dtype = delta["type"]
+            if index not in self.steps:
+                raise ValueError("Interactions delta has no open step")
+            step = self.steps[index]
+            if index in self.stopped and not (
+                dtype in {"text_annotation_delta", "image_annotation_delta"}
+                and step["type"] == "model_output"
+            ):
+                raise ValueError("Interactions delta has no open step")
             if dtype == "text":
                 blocks = step.setdefault("content", [])
                 if not blocks or blocks[-1]["type"] != "text":
@@ -88,12 +114,27 @@ class InteractionStream:
                 )
             elif dtype == "text_annotation_delta":
                 blocks = step.setdefault("content", [])
-                if not blocks or blocks[-1]["type"] != "text":
+                target = next(
+                    (b for b in reversed(blocks) if b.get("type") == "text"),
+                    None,
+                )
+                if target is None:
                     # Grounded streams can announce citations before the associated text.
-                    blocks.append({"type": "text", "text": ""})
-                blocks[-1].setdefault("annotations", []).extend(
+                    target = {"type": "text", "text": ""}
+                    blocks.append(target)
+                target.setdefault("annotations", []).extend(
                     delta.get("annotations", [])
                 )
+            elif dtype == "image_annotation_delta":
+                blocks = step.setdefault("content", [])
+                target = next(
+                    (b for b in reversed(blocks) if b.get("type") == "image"),
+                    None,
+                )
+                if target is not None:
+                    target.setdefault("annotations", []).extend(
+                        delta.get("annotations", [])
+                    )
             elif dtype == "arguments_delta":
                 self.arguments[index] = self.arguments.get(index, "") + delta.get(
                     "arguments", ""
@@ -109,14 +150,23 @@ class InteractionStream:
                 step.setdefault("content", []).append(delta)
             elif dtype == step["type"]:
                 # Built-in tool deltas contain signed arguments/results, not client calls.
-                step.update(delta)
+                step.update(
+                    {
+                        k: v
+                        for k, v in delta.items()
+                        if not (k == "signature" and not v and step.get("signature"))
+                    }
+                )
             else:
                 raise ValueError(f"Unsupported Interactions delta: {dtype}")
         elif kind == "step.stop":
             index = event["index"]
             if index not in self.steps or index in self.stopped:
                 raise ValueError("Interactions stream stopped an unknown step")
-            if index in self.arguments:
+            if index in self.arguments and (
+                self.arguments[index]
+                or not isinstance(self.steps[index].get("arguments"), dict)
+            ):
                 self.steps[index]["arguments"] = json.loads(self.arguments[index])
             self.stopped.add(index)
         elif kind == "error":
@@ -199,6 +249,25 @@ def _usage(interaction, request):
     )
 
 
+def _is_output_limit_stop(interaction, request, usage=None, estimated=False):
+    details = interaction.get("incomplete_details") or {}
+    reason = details.get("reason")
+    if reason in {"max_output_tokens", "max_tokens"}:
+        return True
+    if interaction.get("status") != "incomplete" or reason:
+        return False
+    max_output_tokens = (request.get("generation_config") or {}).get(
+        "max_output_tokens"
+    )
+    if max_output_tokens is None or estimated:
+        return False
+    if usage is None:
+        usage, estimated = _usage(interaction, request)
+        if estimated:
+            return False
+    return usage["response_tokens"] >= max_output_tokens
+
+
 def _normalize(client, interaction, request, inline_citations):
     status = interaction.get("status")
     if status not in {"completed", "requires_action", "incomplete"}:
@@ -208,6 +277,11 @@ def _normalize(client, interaction, request, inline_citations):
     steps = deepcopy(interaction.get("steps") or [])
     replay = {"version": 1, "model": client.model_name, "steps": steps}
     validate_replay(replay)
+    resolved_calls = {
+        step.get("call_id")
+        for step in steps
+        if step.get("type") == "function_result" and step.get("call_id")
+    }
     parts, tools, text, wire_text = [], [], [], []
     media_index = 0
     for step in steps:
@@ -229,6 +303,8 @@ def _normalize(client, interaction, request, inline_citations):
                 raise ValueError(
                     "Google Interactions returned an invalid function call"
                 )
+            if step["id"] in resolved_calls:
+                continue
             tool = {
                 "id": step["id"],
                 "type": "function",
@@ -270,14 +346,13 @@ def _normalize(client, interaction, request, inline_citations):
                     parts.append({"type": "MEDIA", "media_info": media})
     if status == "requires_action" and not tools:
         raise ValueError("Google Interactions requires action without a function call")
-    if tools and status != "requires_action":
+    if tools and status not in {"requires_action", "completed"}:
         raise ValueError(
             "Google Interactions returned function calls without an action handoff"
         )
     usage, estimated = _usage(interaction, request)
     # Only a provider-reported output limit can mark a ceiling-lowered call capped.
-    details = interaction.get("incomplete_details") or {}
-    limited = details.get("reason") in {"max_output_tokens", "max_tokens"}
+    limited = _is_output_limit_stop(interaction, request, usage, estimated)
     note_output_stop(limited)
     metadata = {
         REPLAY_KEY: replay,
@@ -438,12 +513,8 @@ def ask_interactions(client, messages, inline_citations=True):
     if fit is not None and fit.lowered:
         config["max_output_tokens"] = fit.max_tokens
     # The SDK owns transport retries. Never restart a partially consumed generation.
-    if client._interactions_client is None:
-        # A per-call version override in SDK 3.4 drops the Vertex project/location prefix.
-        client._interactions_client = GoogleClient(
-            client.client_config, api_version="v1"
-        ).genai_client
-    result = client._interactions_client.interactions.create(
+    interactions_client = _get_interactions_client(client)
+    result = interactions_client.interactions.create(
         model=client.model_name,
         automatic_continuation=False,
         **request,
@@ -478,7 +549,10 @@ def ask_interactions(client, messages, inline_citations=True):
     else:
         interaction = _dict(result)
     try:
-        if interaction.get("status") not in {"completed", "requires_action"}:
+        if interaction.get("status") not in {
+            "completed",
+            "requires_action",
+        } and not _is_output_limit_stop(interaction, request):
             raise RuntimeError(
                 f"Google Interactions ended with status {interaction.get('status')}; start a new turn to continue"
             )

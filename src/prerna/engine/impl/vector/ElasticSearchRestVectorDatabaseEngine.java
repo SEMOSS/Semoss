@@ -38,7 +38,6 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.stream.Collectors;
 
 import org.apache.commons.io.FileUtils;
@@ -55,8 +54,10 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.om.Insight;
@@ -110,8 +111,8 @@ public class ElasticSearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 	private Map<String, String> otherPropsToType = new HashMap<>();
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.clusterUrl = this.smssProp.getProperty(Constants.HOSTNAME);
 		this.username = this.smssProp.getProperty(Constants.USERNAME);
@@ -301,8 +302,8 @@ public class ElasticSearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 			fileStatusMap.add(new FileEmbeddingStatus(file, status, inserted, failed, totalRecords));
 		}
 		if (errors) {
-			classLogger.warn(
-					"There were errors with some of the bulk insertions in the elastic search index " + this.indexName);
+			classLogger.warn("There were errors with some of the bulk insertions in Elasticsearch index '{}'",
+					this.indexName);
 		} else {
 			classLogger.info("All records inserted successfully into Elasticsearch index '{}'", this.indexName);
 		}
@@ -389,8 +390,8 @@ public class ElasticSearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 		}
 
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
-		EmbeddingsModelEngineResponse embeddingsResponse = engine
-				.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
+		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
+				Arrays.asList(new String[] { searchStatement }), insight, EmbeddingPurposeEnum.QUERY.toParameters());
 
 		// construct search query
 		JsonObject search = new JsonObject();

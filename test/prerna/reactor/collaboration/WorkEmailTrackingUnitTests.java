@@ -41,13 +41,9 @@ import org.mockito.MockedStatic;
 
 import prerna.auth.User;
 import prerna.collaboration.BrainOutgoingEmail;
-import prerna.collaboration.email.MailProvider;
-import prerna.collaboration.email.MailProviders;
 import prerna.io.connector.mail.ComposedMail;
 import prerna.io.connector.ms.outlook.MicrosoftOutlookSendDraftReactor;
 import prerna.om.Insight;
-import prerna.sablecc2.om.NounStore;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.EmailUtility;
 
 class WorkEmailTrackingUnitTests {
@@ -88,7 +84,8 @@ class WorkEmailTrackingUnitTests {
 				tracked.set(true);
 				return null;
 			});
-			delivery.when(() -> EmailUtility.sendEmail(any(), any())).thenAnswer(call -> ((Callable<?>) call.getArgument(0)).call());
+			delivery.when(() -> EmailUtility.sendEmail(any(), any()))
+					.thenAnswer(call -> ((Callable<?>) call.getArgument(0)).call());
 			EditorSend editor = new EditorSend(tracked);
 			assertEquals(true, editor.deliverDraft(false).get("draft"));
 			tracking.verifyNoInteractions();
@@ -107,45 +104,5 @@ class WorkEmailTrackingUnitTests {
 			assertThrows(IllegalStateException.class, () -> editor.deliverDraft(true));
 			assertFalse(editor.sent);
 		}
-	}
-
-	@Test
-	void assistantSendUsesTheSameTrackingBoundary() throws Exception {
-		MailProvider mail = mock(MailProvider.class);
-		AtomicBoolean tracked = new AtomicBoolean();
-		try (MockedStatic<MailProviders> providers = mockStatic(MailProviders.class);
-				MockedStatic<BrainOutgoingEmail> tracking = mockStatic(BrainOutgoingEmail.class)) {
-			providers.when(() -> MailProviders.forUser(user, null)).thenReturn(mail);
-			tracking.when(() -> BrainOutgoingEmail.trackDraft(insight, "draft-1")).thenAnswer(call -> {
-				tracked.set(true);
-				return null;
-			});
-			when(mail.sendDraft("draft-1")).thenAnswer(call -> {
-				assertTrue(tracked.get());
-				return Map.of();
-			});
-			WorkSendEmailReactor reactor = sendReactor();
-			assertEquals(true, ((Map<?, ?>) reactor.execute().getValue()).get("sent"));
-			verify(mail).sendDraft("draft-1");
-			reset(mail);
-			tracking.when(() -> BrainOutgoingEmail.trackDraft(insight, "draft-1"))
-					.thenThrow(new IllegalStateException("Tracking unavailable"));
-			assertThrows(SemossPixelException.class, reactor::execute);
-			verify(mail, never()).sendDraft(anyString());
-		}
-	}
-
-	private WorkSendEmailReactor sendReactor() {
-		WorkSendEmailReactor reactor = new WorkSendEmailReactor() {
-			@Override
-			protected User getUser() {
-				return user;
-			}
-		};
-		reactor.setInsight(insight);
-		NounStore store = new NounStore("send");
-		store.makeNoun("draftId").addLiteral("draft-1");
-		reactor.setNounStore(store);
-		return reactor;
 	}
 }

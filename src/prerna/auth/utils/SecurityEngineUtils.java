@@ -63,6 +63,7 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.SmssUtilities;
+import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.notifications.NotificationDbUtils;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.AndQueryFilter;
@@ -109,12 +110,16 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			+ "VALUES (?,?,?,?,?,?,?,?,?,?,?)";
 
 	/**
-	 * Add an entire database into the security db
-	 * 
-	 * @param engineId
-	 * 
-	 *                 PLEASE DEFINE GLOBAL
-	 *                 {@link #addEngine(String, boolean, User)}
+	 * Adds an engine to the security database as one that is not public, or updates
+	 * the type and subtype of one that is there already. A caller that knows
+	 * whether the engine is public says so with
+	 * {@link #addEngine(String, boolean, User)}, whose rules for the user apply
+	 * here too.
+	 *
+	 * @param engineId the engine; nothing is done for the platform's own databases
+	 *                 and for asset engines
+	 * @param user     the signed in user, or null when the platform registers the
+	 *                 engine
 	 */
 	@Deprecated
 	public static void addEngine(String engineId, User user) {
@@ -194,12 +199,15 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Utility method to get the engine type, subtype, and cost This returns
-	 * ENGINETYPE as the enum IEngine.CATALOG_TYPE and not the String format it is
-	 * stored in
-	 * 
-	 * @param prop
-	 * @return
+	 * Reads an engine's type, subtype and cost for the catalog from its smss. The
+	 * type and subtype come from the engine class the smss names, with the type as
+	 * the enum {@link IEngine.CATALOG_TYPE} and not the text it is stored as. The
+	 * cost is always {@code $}.
+	 *
+	 * @param smssProp the engine's smss properties, which must name its class under
+	 *                 {@link Constants#ENGINE_TYPE}
+	 * @return the type, the subtype and the cost, in that order; a type or subtype
+	 *         that cannot be read from the class is null
 	 */
 	public static Object[] getEngineTypeAndSubTypeAndCost(Properties smssProp) {
 		IEngine.CATALOG_TYPE engineType = null;
@@ -222,11 +230,13 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * This returns ENGINETYPE as the enum IEngine.CATALOG_TYPE and not the String
-	 * format it is stored in
-	 * 
-	 * @param engineId
-	 * @return
+	 * Reads an engine's type from the security database, as the enum
+	 * {@link IEngine.CATALOG_TYPE} and not the text it is stored as.
+	 *
+	 * @param engineId the engine's id
+	 * @return the engine's type
+	 * @throws IllegalArgumentException when no engine has the id, or its stored
+	 *                                  type is not a catalog type
 	 */
 	public static IEngine.CATALOG_TYPE getEngineType(String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -242,11 +252,14 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * This returns ENGINETYPE as the enum IEngine.CATALOG_TYPE and not the String
-	 * format it is stored in
-	 * 
-	 * @param engineId
-	 * @return
+	 * Reads an engine's type and subtype from the security database, with the type
+	 * as the enum {@link IEngine.CATALOG_TYPE} and not the text it is stored as.
+	 *
+	 * @param engineId the engine's id
+	 * @return the type, then the subtype as text, which is null when the engine has
+	 *         none
+	 * @throws IllegalArgumentException when no engine has the id, or its stored
+	 *                                  type is not a catalog type
 	 */
 	public static Object[] getEngineTypeAndSubtype(String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -267,14 +280,15 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * Adds an engine to the security database with its name as its display name.
 	 * The engine is not discoverable, and the user, when given, is recorded as its
 	 * creator.
-	 * 
-	 * @param engineId
-	 * @param engineName
-	 * @param engineType
-	 * @param engineSubType
-	 * @param engineCost
-	 * @param global
-	 * @param user
+	 *
+	 * @param engineId      the new engine's id
+	 * @param engineName    its name, also used as its display name
+	 * @param engineType    its type
+	 * @param engineSubType its subtype
+	 * @param engineCost    its cost
+	 * @param global        whether it is public
+	 * @param user          the signed in user who creates it, or null when the
+	 *                      platform registers it
 	 */
 	public static void addEngine(String engineId, String engineName, IEngine.CATALOG_TYPE engineType,
 			String engineSubType, String engineCost, boolean global, User user) {
@@ -317,6 +331,12 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 						engineSubType, engineCost, global, user);
 				return null;
 			});
+			// The access check asks whether an engine exists and whether it is public.
+			// With a user, addEngineOwner marks the change once they hold the engine:
+			// until then the check lets them use it as one being created
+			if (user == null) {
+				AccessChangeVersion.markChanged();
+			}
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
@@ -330,9 +350,18 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * user, when given, is recorded as its creator. A blank display name gives the
 	 * engine's name as its display name.
 	 *
-	 * @param connection the security database connection, in the caller's
-	 *                   transaction
-	 * @param queryUtil  the security database's query util, for its binders
+	 * @param connection        the security database connection, in the caller's
+	 *                          transaction
+	 * @param queryUtil         the security database's query util, for its binders
+	 * @param engineId          the new engine's id
+	 * @param engineName        its name
+	 * @param engineDisplayName its display name, or blank for its name
+	 * @param engineType        its type
+	 * @param engineSubType     its subtype, or null
+	 * @param engineCost        its cost, or null
+	 * @param global            whether it is public
+	 * @param user              the user recorded as its creator, or null for none
+	 * @throws Exception when the row cannot be inserted
 	 */
 	private static void insertEngine(Connection connection, AbstractSqlQueryUtil queryUtil, String engineId,
 			String engineName, String engineDisplayName, IEngine.CATALOG_TYPE engineType, String engineSubType,
@@ -365,6 +394,14 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		});
 	}
 
+	/**
+	 * Saves the type and subtype of an engine that is in the security database, as
+	 * its smss gives them now. A database error is logged and not thrown.
+	 *
+	 * @param engineId      the engine
+	 * @param engineType    its type
+	 * @param engineSubType its subtype, or null when it has none
+	 */
 	static void updateEngineTypeAndSubType(String engineId, IEngine.CATALOG_TYPE engineType, String engineSubType) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String query = "UPDATE ENGINE SET ENGINETYPE=?, ENGINESUBTYPE=? WHERE ENGINEID=?";
@@ -424,15 +461,17 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 				classLogger.error("Failed to add engine owner", e);
 			}
 		}
-		// Grants decide which model usage limit applies, so the cached limits are
-		// read again
-		SecurityModelUsageLimitUtils.markChanged();
+		// The owner's grant decides what they can use and which usage limit applies,
+		// so the cached access and limits are read again
+		AccessChangeVersion.markChanged();
 	}
 
 	/**
-	 * Get the database alias for a id
-	 * 
-	 * @return
+	 * Reads the name of an engine, of any type, by its id.
+	 * {@link #getEngineDisplayNameForId} gives the name to show people.
+	 *
+	 * @param id the engine's id
+	 * @return the engine's name, or null when no engine has the id
 	 */
 	public static String getEngineAliasForId(String id) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -451,9 +490,10 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the database alias for a id
-	 * 
-	 * @return
+	 * Reads the names of several engines, of any type, by their ids.
+	 *
+	 * @param ids the engines' ids
+	 * @return each engine's name by its id; an id that no engine has is left out
 	 */
 	public static Map<Object, Object> getEngineAliasForIds(Collection<String> ids) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -468,8 +508,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * Get the display name for an engine id. Falls back to canonical name
 	 * (ENGINENAME) if display name is null or blank.
 	 *
-	 * @param id
-	 * @return
+	 * @param id the engine's id
+	 * @return the name to show for the engine, or null when no engine has the id
 	 */
 	public static String getEngineDisplayNameForId(String id) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -494,11 +534,15 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * Set the display name for an engine. Only the engine owner can perform this
 	 * action.
 	 *
-	 * @param user
-	 * @param engineId
-	 * @param newDisplayName
-	 * @return
-	 * @throws IllegalAccessException
+	 * @param user           the signed in user, one of whose logins must hold OWNER
+	 *                       on the engine; a team's OWNER grant does not count
+	 * @param engineId       the engine
+	 * @param newDisplayName the name to show for it, which cannot be blank
+	 * @return true once the display name is saved
+	 * @throws IllegalAccessException   when none of the user's logins owns the
+	 *                                  engine
+	 * @throws IllegalArgumentException when the display name is blank or cannot be
+	 *                                  saved
 	 */
 	public static boolean setEngineDisplayName(User user, String engineId, String newDisplayName)
 			throws IllegalAccessException {
@@ -531,17 +575,20 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Lists the ids of every engine on the server, of any type.
-	 * 
-	 * @return
+	 *
+	 * @return the engines' ids
 	 */
 	public static List<String> getAllEngineIds() {
 		return getAllEngineIds(null);
 	}
 
 	/**
-	 * Get a list of the database ids
-	 * 
-	 * @return
+	 * Lists the ids of the engines on the server, of every type or only of the
+	 * types given.
+	 *
+	 * @param engineTypes keep only the engines of these types; null or empty for
+	 *                    every type
+	 * @return the engines' ids
 	 */
 	public static List<String> getAllEngineIds(List<String> engineTypes) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -558,11 +605,15 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get markdown for a given engine
-	 * 
-	 * @param user
-	 * @param engineId
-	 * @return
+	 * Reads the markdown that describes an engine, from its metadata. It is given
+	 * to everyone who can view the engine, on a grant of their own, through a team
+	 * or because it is public, and to anyone when the engine is discoverable or has
+	 * no discoverable flag.
+	 *
+	 * @param user     the signed in user
+	 * @param engineId the engine
+	 * @return the markdown, or null when the engine has none or the user cannot
+	 *         read it
 	 */
 	public static String getEngineMarkdown(User user, String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -570,23 +621,14 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("ENGINEMETA__METAVALUE"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEMETA__METAKEY", "==", Constants.MARKDOWN));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEMETA__ENGINEID", "==", engineId));
-		{
-			// The markdown is read only for an engine that is discoverable (a null
-			// DISCOVERABLE counts) or that one of the user's ids holds a grant on.
-			// The inner join to ENGINEPERMISSION keeps only engines with a grant row
-			SelectQueryStruct qs1 = new SelectQueryStruct();
-			qs1.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
-			{
-				OrQueryFilter orFilter = new OrQueryFilter();
-				orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__DISCOVERABLE", "==",
-						Arrays.asList(true, null), PixelDataType.BOOLEAN));
-				orFilter.addFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
-				qs1.addExplicitFilter(orFilter);
-			}
-			qs1.addRelation("ENGINE", "ENGINEPERMISSION", "join");
-			IRelation subQuery = new SubqueryRelationship(qs1, "ENGINE", "join",
-					new String[] { "ENGINE__ENGINEID", "ENGINEMETA__ENGINEID", "=" });
-			qs.addRelation(subQuery);
+		// Someone who cannot view the engine reads the markdown only when the engine is
+		// discoverable, where no flag counts as discoverable
+		if (!userCanViewEngine(user, engineId)) {
+			SelectQueryStruct discoverable = new SelectQueryStruct();
+			discoverable.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
+			discoverable.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__DISCOVERABLE", "==",
+					Arrays.asList(true, null), PixelDataType.BOOLEAN));
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ENGINEMETA__ENGINEID", "==", discoverable));
 		}
 		return QueryExecutionUtility.flushToString(securityDb, qs);
 	}
@@ -617,6 +659,13 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		updateEngineMetadata(user, engineId, defaultMetadata);
 	}
 
+	/**
+	 * Whether a metadata value holds any text. A collection does when at least one
+	 * of its items does.
+	 *
+	 * @param value the value, or a collection of values; may be null
+	 * @return whether there is a value that is not blank
+	 */
 	private static boolean hasMetadataValue(Object value) {
 		if (value == null) {
 			return false;
@@ -634,7 +683,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Get one login's own grant level on an engine: the grant with its id and its
-	 * login type.
+	 * login type that has not ended.
 	 *
 	 * @param userId   the login's id
 	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
@@ -679,15 +728,17 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 *
 	 * <p>
 	 * Once the save has committed, each requester is sent a notification and an
-	 * email. Each is sent on its own, and a failure is logged and does not undo the
-	 * save; nothing is sent when the save fails.
+	 * email, which say when the access ends. Each is sent on its own, and a failure
+	 * is logged and does not undo the save; nothing is sent when the save fails.
 	 * </p>
 	 *
 	 * @param user     the user approving
 	 * @param engineId the engine
 	 * @param requests the requests, each with {@code requestid}, {@code userid},
 	 *                 {@code type} and {@code permission}
-	 * @param endDate  when the access ends, or null
+	 * @param endDate  when the access ends, blank for never, or null to keep the
+	 *                 end date of the people who have access and give the others
+	 *                 access that never ends
 	 *
 	 * @throws IllegalAccessException when the user cannot change people's access
 	 */
@@ -708,12 +759,15 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			}
 			for (Map<String, String> request : requests) {
 				try {
+					// read back from the save, which may have kept the end date they had
+					String accessEndsAt = PermissionBatchUtils.readPersonEndDate(target, request.get("userid"),
+							request.get("type"));
 					NotificationDbUtils.createNotification(user, request.get("userid"), request.get("type"), engineId,
 							NotificationConstants.Type.REQUEST_APPROVAL, engineType,
-							NotificationConstants.Priority.MEDIUM, null, request.get("permission"),
+							NotificationConstants.Priority.MEDIUM, null, request.get("permission"), accessEndsAt,
 							NotificationConstants.DisplaySurface.BELL);
 					EmailUtility.sendAccessRequestApprovalEmailNotification(user, request.get("userid"),
-							request.get("type"), engineId, request.get("permission"),
+							request.get("type"), engineId, request.get("permission"), accessEndsAt,
 							EmailUtility.RESOURCE_TYPE.ENGINE);
 				} catch (Exception e) {
 					classLogger.warn("Could not tell {} their request for engine {} was approved",
@@ -768,7 +822,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 					NotificationDbUtils.createNotification(user, (String) request.get("userId"),
 							(String) request.get("type"), engineId, NotificationConstants.Type.REQUEST_DENIAL,
 							engineType, NotificationConstants.Priority.MEDIUM, null,
-							AccessPermissionEnum.getPermissionValueById(permission),
+							AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission),
 							NotificationConstants.DisplaySurface.BELL);
 				} catch (Exception e) {
 					classLogger.warn("Could not tell the requester that request {} for engine {} was denied",
@@ -796,11 +850,13 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the request pending engine permission for a specific user
-	 * 
-	 * @param singleUserId
-	 * @param engineId
-	 * @return
+	 * Lists the access requests on an engine that wait for a decision, each with
+	 * who made it.
+	 *
+	 * @param engineId the engine
+	 * @return one map per request, with its id, the level asked for, when it was
+	 *         made, and the requester's id, login type, name, email and username; a
+	 *         request whose requester has no account is left out
 	 */
 	public static List<Map<String, Object>> getUserAccessRequestsByEngine(String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -857,10 +913,10 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Validate if the given engineId exists in the database.
-	 * 
-	 * @param engineId
-	 * @return
+	 * Whether the security database has an engine, of any type, with this id.
+	 *
+	 * @param engineId the engine's id
+	 * @return whether the engine exists; false also when the check fails
 	 */
 	public static boolean engineExists(String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -877,9 +933,11 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * See if specific engine is global
-	 * 
-	 * @return
+	 * Whether an engine is public, which lets everyone on this instance read it.
+	 *
+	 * @param engineId the engine's id
+	 * @return whether the engine is public; false also when no engine has the id or
+	 *         the check fails
 	 */
 	public static boolean engineIsGlobal(String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -905,6 +963,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * Whether the user is an owner of the engine, which the UI calls Author. Grants
 	 * that have ended do not count.
 	 *
+	 * @param user       the user
+	 * @param databaseId the engine, of any type
 	 * @return whether the user is an owner of the engine now, directly or through a
 	 *         team; see {@link CurrentPermissionLevel}
 	 */
@@ -916,6 +976,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * Whether the user can edit the engine, as an editor or an owner. Grants that
 	 * have ended do not count.
 	 *
+	 * @param user       the user
+	 * @param databaseId the engine, of any type
 	 * @return whether the user is an editor or an owner of the engine now, directly
 	 *         or through a team; see {@link CurrentPermissionLevel}
 	 */
@@ -924,11 +986,12 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Determine if a user can view a engine
-	 * 
-	 * @param user
-	 * @param engineId
-	 * @return
+	 * Whether the user can view an engine: it is public, or one of their logins or
+	 * teams holds a grant on it.
+	 *
+	 * @param user     the user
+	 * @param engineId the engine
+	 * @return whether the user can view the engine, at any level
 	 */
 	public static boolean userCanViewEngine(User user, String engineId) {
 		return SecurityUserEngineUtils.userCanViewEngine(user, engineId)
@@ -973,11 +1036,13 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Determine if the user can edit the engine
-	 * 
-	 * @param userId
-	 * @param engineId
-	 * @return
+	 * The highest level the user's own logins hold on an engine, on grants that
+	 * have not ended. A team's grant does not count.
+	 *
+	 * @param user     the user
+	 * @param engineId the engine
+	 * @return the level's id, or the id of READ_ONLY when none of the logins holds
+	 *         a grant
 	 */
 	static int getMaxUserEnginePermission(User user, String engineId) {
 		return SecurityUserEngineUtils.getMaxUserEnginePermission(user, engineId);
@@ -995,25 +1060,30 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * The people to show with the engine: for a global engine, its owners and
 	 * editors plus a PUBLIC DATABASE row at Read-Only; otherwise everyone with
 	 * access to it.
-	 * 
-	 * @param databaseId
-	 * @return
+	 *
+	 * @param databaseId the engine, of any type
+	 * @return one map per row, each with at least a {@code name} and a {@code
+	 *         permission}
 	 */
 	public static List<Map<String, Object>> getDisplayDatabaseOwnersAndEditors(String databaseId) {
 		return SecurityUserEngineUtils.getDisplayEngineOwnersAndEditors(databaseId);
 	}
 
 	/**
-	 * Retrieve the list of users for a given database
-	 * 
-	 * @param user
-	 * @param engineId
-	 * @param searchParam
-	 * @param permission
-	 * @param limit
-	 * @param offset
-	 * @return
-	 * @throws IllegalAccessException
+	 * Lists the people who were given access to an engine, one page at a time, for
+	 * a user who can view the engine. Each row has the person's model usage limit
+	 * on the engine as {@code usage_limit}, or null for no limit defined.
+	 *
+	 * @param user        the signed in user
+	 * @param engineId    the engine
+	 * @param searchParam text to find in the person's id, name, username or email,
+	 *                    or null or blank for everyone
+	 * @param permission  the level to keep, by name, or null or blank for all; a
+	 *                    name that is not a level reads as Read-Only
+	 * @param limit       the most rows, or 0 or less for all
+	 * @param offset      the rows to skip
+	 * @return the people, the highest level first
+	 * @throws IllegalAccessException when the user cannot view the engine
 	 */
 	public static List<Map<String, Object>> getEngineUsers(User user, String engineId, String searchParam,
 			String permission, long limit, long offset) throws IllegalAccessException {
@@ -1027,13 +1097,15 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * Counts the users who hold a level on the engine, for paging its user list.
 	 * The search matches user id, name, username or email, and the permission keeps
 	 * only users at that level. The user must be able to view the engine.
-	 * 
-	 * @param user
-	 * @param engineId
-	 * @param userId
-	 * @param permission
-	 * @return
-	 * @throws IllegalAccessException
+	 *
+	 * @param user        the signed in user
+	 * @param engineId    the engine
+	 * @param searchParam text to find in the person's id, name, username or email,
+	 *                    or null or blank for everyone
+	 * @param permission  the level to count, by name, or null or blank for all; a
+	 *                    name that is not a level reads as Read-Only
+	 * @return how many users match
+	 * @throws IllegalAccessException when the user cannot view the engine
 	 */
 	public static long getEngineUsersCount(User user, String engineId, String searchParam, String permission)
 			throws IllegalAccessException {
@@ -1060,7 +1132,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		}
 		if (hasPermission) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "==",
-					AccessPermissionEnum.getIdByPermission(permission)));
+					AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission)));
 		}
 		// Each login counts its own grant
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
@@ -1130,16 +1202,19 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a person's access to an engine, as a permission batch, and tells
-	 * them. The engine's editors can; only its owners change an Author's access or
-	 * give Author access, and only its owners change a usage limit.
+	 * Changes a person's level, end date and usage limit on an engine, as a
+	 * permission batch, and tells them of a new level. The engine's editors can;
+	 * only its owners change an Author's access or give Author access, and only its
+	 * owners change a usage limit.
 	 *
 	 * @param user             the user changing the access
 	 * @param existingUserId   the person
 	 * @param existingUserType the person's login type, for the notification
 	 * @param engineId         the engine
-	 * @param newPermission    the level, by name; anything else is Read-Only
-	 * @param endDate          when the access ends, or null for never
+	 * @param newPermission    the level, by name, or null or blank to keep the one
+	 *                         the person has; anything else is Read-Only
+	 * @param endDate          when the access ends, blank for never, or null to
+	 *                         keep the end date the person has
 	 * @param usageLimit       the person's model usage limit on a model engine, or
 	 *                         null for no limit defined
 	 * @throws IllegalAccessException when the user cannot change the access, or is
@@ -1150,29 +1225,51 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			throws IllegalAccessException {
 		saveEngineUserChange(user, existingUserId, existingUserType, engineId,
 				new PermissionGrant(newPermission, endDate).withUsageLimit(usageLimit),
-				PermissionBatchOptions.userMode().notifying(false, true), endDate);
+				PermissionBatchOptions.userMode().notifying(false, true).keepingLevels().keepingEndDates(), endDate);
 	}
 
 	/**
-	 * Changes a person's level and end date on an engine, as a permission batch,
-	 * and tells them. Their model usage limit stays as it is. The engine's editors
-	 * can; only its owners change an Author's access or give Author access.
+	 * Changes a person's level, end date or both on an engine, as a permission
+	 * batch, and tells them of a new level. Their model usage limit stays as it is.
+	 * The engine's editors can; only its owners change an Author's access or give
+	 * Author access.
 	 *
 	 * @param user             the user changing the access
 	 * @param existingUserId   the person
 	 * @param existingUserType the person's login type, for the notification
 	 * @param engineId         the engine
-	 * @param newPermission    the level, by name; anything else is Read-Only
-	 * @param endDate          when the access ends, or null for never
+	 * @param newPermission    the level, by name, or null or blank to keep the one
+	 *                         the person has; anything else is Read-Only
+	 * @param endDate          when the access ends, blank for never, or null to
+	 *                         keep the end date the person has
 	 * @throws IllegalAccessException when the user cannot change the access
 	 */
 	public static void editEngineUserPermission(User user, String existingUserId, String existingUserType,
 			String engineId, String newPermission, String endDate) throws IllegalAccessException {
 		saveEngineUserChange(user, existingUserId, existingUserType, engineId,
-				new PermissionGrant(newPermission, endDate),
-				PermissionBatchOptions.userMode().notifying(false, true).keepingModelLimits(), endDate);
+				new PermissionGrant(newPermission, endDate), PermissionBatchOptions.userMode().notifying(false, true)
+						.keepingLevels().keepingModelLimits().keepingEndDates(),
+				endDate);
 	}
 
+	/**
+	 * Saves a change to one person's access to an engine, as a permission batch,
+	 * with the exceptions and messages the {@code editEngineUserPermission} methods
+	 * throw.
+	 *
+	 * @param user             the user changing the access
+	 * @param existingUserId   the person
+	 * @param existingUserType the person's login type, or null to take the type of
+	 *                         the id's sole login
+	 * @param engineId         the engine
+	 * @param grant            the level, the end date and the usage limit to give
+	 * @param options          how the change is checked and saved, such as what a
+	 *                         value not given keeps
+	 * @param endDate          the end date as the caller gave it, for the message
+	 *                         when it cannot be read
+	 * @throws IllegalAccessException when the user cannot change people's access,
+	 *                                or needs to be an owner to make this change
+	 */
 	private static void saveEngineUserChange(User user, String existingUserId, String existingUserType, String engineId,
 			PermissionGrant grant, PermissionBatchOptions options, String endDate) throws IllegalAccessException {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.engine(engineId),
@@ -1191,11 +1288,12 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Changes many people's access to an engine together, as a permission batch,
-	 * and tells them. Each entry has {@code userid}, {@code permission}, and
-	 * optionally {@code type}, {@code endDate} and, on a model, {@code usageLimit},
-	 * which only the engine's owners change. An entry without {@code usageLimit}
-	 * keeps the person's current limit, and one whose {@code usageLimit} is null
-	 * removes it.
+	 * and tells them of a new level. Each entry has {@code userid}, and optionally
+	 * {@code type}, {@code permission}, {@code endDate} and, on a model,
+	 * {@code usageLimit}, which only the engine's owners change. An entry without
+	 * one of the last three keeps what the person has, and has to give at least one
+	 * of them. A null or blank {@code endDate}, or a null {@code usageLimit},
+	 * removes the one the person has.
 	 *
 	 * @param user       the user changing the access
 	 * @param engineId   the engine
@@ -1206,7 +1304,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			throws IllegalAccessException {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.engine(engineId),
 				PermissionBatchUtils.engineChanges(PermissionChange.Action.CHANGE, permission),
-				PermissionBatchOptions.userMode().notifying(false, true).keepingModelLimits(),
+				PermissionBatchOptions.userMode().notifying(false, true).keepingLevels().keepingModelLimits()
+						.keepingEndDates(),
 				new PermissionErrorRules()
 						.illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, INSUFFICIENT_PRIVILEGES)
 						.illegalArgumentWithIds(PermissionProblem.ErrorCode.NO_ACCESS,
@@ -1268,6 +1367,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 				classLogger.error("Failed to delete engine", e);
 			}
 		}
+		// the model's prices went with its MODELMETADATA row
+		ModelUsageCost.clearCache(engineId);
 		SecurityCatalogDependencyUtils.deleteAllDependencies(engineId);
 		// every model usage limit on the engine: people's, teams', apps', engines',
 		// public use and its total, and the limits other models give the engine
@@ -1282,35 +1383,39 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		} catch (Exception e) {
 			classLogger.error("Failed to delete the engine's model usage limits", e);
 		} finally {
-			// the grants are gone even when the limits are not, so the cached limits are
-			// read again
-			SecurityModelUsageLimitUtils.markChanged();
+			// The grants are gone even when the limits are not, so the cached access and
+			// limits are read again
+			AccessChangeVersion.markChanged();
 		}
 	}
 
 	/**
-	 * Gives an app or another engine a permission on an engine, or changes the one
-	 * it has, as a permission batch. An app's custom reactors, or the other
-	 * engine's own code, use the permission in place of the signed in user's own,
-	 * so an app can write to a database for people who have no access to it
-	 * themselves, and a vector database can embed with the model it is given. Only
-	 * the engine's owners can, and where only admins give access to the engine,
-	 * only in admin mode ({@link SecurityAdminUtils#setEngineGranteePermission}).
+	 * Gives an app or another engine a permission on an engine, or changes the
+	 * level, the end date or both of the one it has, as a permission batch. An
+	 * app's custom reactors, or the other engine's own code, use the permission in
+	 * place of the signed in user's own, so an app can write to a database for
+	 * people who have no access to it themselves, and a vector database can embed
+	 * with the model it is given. Only the engine's owners can, and where only
+	 * admins give access to the engine, only in admin mode
+	 * ({@link SecurityAdminUtils#setEngineDelegatedPermission}).
 	 *
 	 * @param user              the user giving the access
 	 * @param granteeEngineId   the app or engine given the access
 	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app
 	 * @param engineId          the engine
-	 * @param permission        the level, READ_ONLY or EDIT
-	 * @param endDate           when the access ends, or null
+	 * @param permission        the level, READ_ONLY or EDIT; null or blank keeps
+	 *                          the one it has
+	 * @param endDate           when the access ends, an ISO date and time with a
+	 *                          zone; blank for never, and null keeps the end date
+	 *                          it has, or gives new access that never ends
 	 * @throws IllegalAccessException when the user is not an owner of the engine
 	 */
-	public static void setEngineGranteePermission(User user, String granteeEngineId, String granteeEngineType,
+	public static void setEngineDelegatedPermission(User user, String granteeEngineId, String granteeEngineType,
 			String engineId, String permission, String endDate) throws IllegalAccessException {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.engine(engineId),
-				List.of(granteePermissionChange(granteeEngineId, granteeEngineType, engineId,
+				List.of(delegatedPermissionChange(granteeEngineId, granteeEngineType, engineId,
 						new PermissionGrant(permission, endDate))),
-				PermissionBatchOptions.bulkAccessManagement(false).keepingModelLimits(), granteeErrorRules(endDate));
+				PermissionBatchOptions.bulkAccessManagement(false), granteeErrorRules(endDate));
 	}
 
 	/**
@@ -1325,17 +1430,20 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * @param granteeEngineId   the app or engine given the access
 	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app
 	 * @param engineId          the model
-	 * @param permission        the level, READ_ONLY or EDIT
-	 * @param endDate           when the access ends, or null
+	 * @param permission        the level, READ_ONLY or EDIT; null or blank keeps
+	 *                          the one it has
+	 * @param endDate           when the access ends, an ISO date and time with a
+	 *                          zone; blank for never, and null keeps the end date
+	 *                          it has, or gives new access that never ends
 	 * @param usageLimit        the App Limit or Engine Limit, or null for no limit
 	 *                          defined
 	 * @throws IllegalAccessException when the user is not an owner of the model
 	 */
-	public static void setEngineGranteePermission(User user, String granteeEngineId, String granteeEngineType,
+	public static void setEngineDelegatedPermission(User user, String granteeEngineId, String granteeEngineType,
 			String engineId, String permission, String endDate, ModelUsageLimit usageLimit)
 			throws IllegalAccessException {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.engine(engineId),
-				List.of(granteePermissionChange(granteeEngineId, granteeEngineType, engineId,
+				List.of(delegatedPermissionChange(granteeEngineId, granteeEngineType, engineId,
 						new PermissionGrant(permission, endDate).withUsageLimit(usageLimit))),
 				PermissionBatchOptions.bulkAccessManagement(false), granteeErrorRules(endDate));
 	}
@@ -1367,7 +1475,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Builds the change that leaves an app or another engine with a grant on an
-	 * engine: an add when the engine gives it none now, otherwise a change.
+	 * engine: an add when the engine gives it none now, otherwise a change
+	 * ({@link #granteeChange}).
 	 *
 	 * @param granteeEngineId   the app or engine
 	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app
@@ -1377,15 +1486,38 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 *                          gives one
 	 * @return the change
 	 */
-	static PermissionChange granteePermissionChange(String granteeEngineId, String granteeEngineType, String engineId,
+	static PermissionChange delegatedPermissionChange(String granteeEngineId, String granteeEngineType, String engineId,
 			PermissionGrant grant) {
-		PermissionSubject grantee = PermissionSubject.ofEngine(granteeEngineId, granteeEngineType);
+		return granteeChange(granteeEngineId, granteeEngineType, engineId, false, grant);
+	}
+
+	/**
+	 * Builds the change that leaves an app or an engine with a grant on an engine
+	 * or a project. It is a change when the grantee has access now, and an add when
+	 * it has none. A grant that has ended stays in its table until
+	 * {@link ExpiredAccessRemoval} removes it: it is changed only by a grant that
+	 * says when it ends, a blank end date included, and any other gives the access
+	 * again.
+	 *
+	 * @param granteeEngineId   the app or engine
+	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app
+	 * @param targetId          the engine or project
+	 * @param targetIsProject   whether the target is a project
+	 * @param grant             the level, the end date and the usage limit to give
+	 * @return the change
+	 */
+	static PermissionChange granteeChange(String granteeEngineId, String granteeEngineType, String targetId,
+			boolean targetIsProject, PermissionGrant grant) {
+		PermissionSubject grantee = PermissionSubject.ofGrantee(granteeEngineId, granteeEngineType);
 		// The stored row is looked up with the type read as the batch reads it,
 		// trimmed and in upper case, and with the id trimmed
 		String catalogType = PermissionBatchUtils.catalogTypeOf(granteeEngineType);
-		boolean given = granteeEngineId != null && catalogType != null && SecurityEngine2EngineUtils
-				.getGranteePermission(new EngineGrantee(granteeEngineId.trim(), catalogType), engineId) != null;
-		return given ? PermissionChange.change(grantee, grant) : PermissionChange.add(grantee, grant);
+		StoredAccess stored = granteeEngineId == null || catalogType == null ? null
+				: SecurityEngine2EngineUtils.getStoredAccess(new EngineGrantee(granteeEngineId.trim(), catalogType),
+						targetId, targetIsProject);
+		boolean isChange = stored != null && stored.levelId() != null
+				&& (stored.hasAccessNow() || grant.getEndDate() != null);
+		return isChange ? PermissionChange.change(grantee, grant) : PermissionChange.add(grantee, grant);
 	}
 
 	/**
@@ -1398,10 +1530,10 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * @param engineId          the engine
 	 * @throws IllegalAccessException when the user is not an owner of the engine
 	 */
-	public static void removeEngineGranteePermission(User user, String granteeEngineId, String granteeEngineType,
+	public static void removeEngineDelegatedPermission(User user, String granteeEngineId, String granteeEngineType,
 			String engineId) throws IllegalAccessException {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.engine(engineId),
-				List.of(PermissionChange.remove(PermissionSubject.ofEngine(granteeEngineId, granteeEngineType))),
+				List.of(PermissionChange.remove(PermissionSubject.ofGrantee(granteeEngineId, granteeEngineType))),
 				PermissionBatchOptions.bulkAccessManagement(false), granteeRemovalErrorRules());
 	}
 
@@ -1416,16 +1548,16 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * @return one entry for each app and engine, ordered by catalog type and id
 	 * @throws IllegalAccessException when the user cannot edit the engine
 	 */
-	public static List<Map<String, Object>> getEngineGranteePermissions(User user, String engineId)
+	public static List<Map<String, Object>> getEngineDelegatedPermissions(User user, String engineId)
 			throws IllegalAccessException {
 		if (engineId == null || engineId.isBlank()) {
 			throw new IllegalArgumentException("The engine id must not be null or blank");
 		}
-		if (!PermissionBatchUtils.canViewEngines(user, engineId.trim(), false)) {
+		if (!PermissionBatchUtils.canViewGrantees(user, engineId.trim(), false)) {
 			throw new IllegalAccessException(
 					"Only this engine's editors and owners can see which apps and engines can use it");
 		}
-		return PermissionBatchUtils.readEngines(engineId.trim());
+		return PermissionBatchUtils.readEngineGrantees(engineId.trim());
 	}
 
 	/**
@@ -1484,12 +1616,16 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Set if the engine is public to all users on this instance
-	 * 
-	 * @param user
-	 * @param engineId
-	 * @param global
-	 * @return
-	 * @throws IllegalAccessException
+	 *
+	 * @param user     the signed in user, one of whose logins must hold OWNER on
+	 *                 the engine; a team's OWNER grant does not count
+	 * @param engineId the engine
+	 * @param global   true to make it public, false to limit it to those given
+	 *                 access
+	 * @return true once the setting is saved, or when the engine already had it
+	 * @throws IllegalAccessException when none of the user's logins owns the engine
+	 * @throws IllegalStateException  when the engine does not exist or the setting
+	 *                                cannot be saved
 	 */
 	public static boolean setEngineGlobal(User user, String engineId, boolean global) throws IllegalAccessException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1516,8 +1652,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			if (updated != 1) {
 				throw new IllegalArgumentException("Engine not found");
 			}
-			// public use applies only on a public model
-			SecurityModelUsageLimitUtils.markChanged();
+			// Anyone can read a public engine, and the public use limit applies only on
+			// a public model
+			AccessChangeVersion.markChanged();
 		} catch (Exception e) {
 			classLogger.error("Failed to update engine global visibility setting", e);
 			UserAuditTrailUtils.recordFailure(user, AuditEventType.ENGINE_GLOBAL_UPDATE, AuditTargetType.ENGINE,
@@ -1532,12 +1669,16 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Set if the engine is discoverable to all users on this instance
-	 * 
-	 * @param user
-	 * @param engineId
-	 * @param discoverable
-	 * @return
-	 * @throws IllegalAccessException
+	 *
+	 * @param user         the signed in user, one of whose logins must hold OWNER
+	 *                     on the engine; a team's OWNER grant does not count
+	 * @param engineId     the engine
+	 * @param discoverable true to let people see the engine and ask for access,
+	 *                     false to stop that
+	 * @return true once the setting is saved, or when the engine already had it
+	 * @throws IllegalAccessException when none of the user's logins owns the engine
+	 * @throws IllegalStateException  when the engine does not exist or the setting
+	 *                                cannot be saved
 	 */
 	public static boolean setEngineDiscoverable(User user, String engineId, boolean discoverable)
 			throws IllegalAccessException {
@@ -1562,6 +1703,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			if (updated != 1) {
 				throw new IllegalArgumentException("Engine not found");
 			}
+			// The platform reads a discoverable engine for anyone, so the cached access
+			// is read again
+			AccessChangeVersion.markChanged();
 		} catch (Exception e) {
 			classLogger.error("Failed to update engine discoverability setting", e);
 			UserAuditTrailUtils.recordFailure(user, AuditEventType.ENGINE_DISCOVERABLE_UPDATE, AuditTargetType.ENGINE,
@@ -1587,8 +1731,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 */
 	public static void setEngineVisibility(User user, String engineId, boolean visibility) throws Exception {
 		if (!userCanViewEngine(user, engineId)) {
-			throw new IllegalAccessException(
-					"The user doesn't have the permission to modify his visibility of this engine");
+			throw new IllegalAccessException("The user doesn't have the permission to show or hide this engine");
 		}
 		setUserPreference(user, "USERENGINEPREFERENCE", List.of(Pair.with("ENGINEID", engineId)), "VISIBILITY",
 				visibility);
@@ -1611,21 +1754,23 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 */
 	public static void setEngineFavorite(User user, String engineId, boolean isFavorite) throws Exception {
 		if (!engineIsGlobal(engineId) && !userCanViewEngine(user, engineId)) {
-			throw new IllegalAccessException(
-					"The user doesn't have the permission to modify his visibility of this engine");
+			throw new IllegalAccessException("The user doesn't have the permission to favorite this engine");
 		}
 		setUserPreference(user, "USERENGINEPREFERENCE", List.of(Pair.with("ENGINEID", engineId)), "FAVORITE",
 				isFavorite);
 	}
 
 	/**
-	 * update the database name
-	 * 
-	 * @param user
-	 * @param engineId
-	 * @param isPublic
-	 * @return
-	 * @throws IllegalAccessException
+	 * Renames an engine in the security database. Its display name stays as it is.
+	 *
+	 * @param user          the signed in user, one of whose logins must hold OWNER
+	 *                      on the engine; a team's OWNER grant does not count
+	 * @param engineId      the engine
+	 * @param newEngineName its name from now on
+	 * @return true once the name is saved
+	 * @throws IllegalAccessException   when none of the user's logins owns the
+	 *                                  engine
+	 * @throws IllegalArgumentException when the name cannot be saved
 	 */
 	public static boolean setEngineName(User user, String engineId, String newEngineName)
 			throws IllegalAccessException {
@@ -1662,8 +1807,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Lists every metadata key defined for engines.
-	 * 
-	 * @return
+	 *
+	 * @return the metadata keys
 	 */
 	public static List<String> getAllMetakeys() {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1736,13 +1881,15 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the wrapper for additional database metadata
-	 * 
-	 * @param engineIds
-	 * @param metaKeys
-	 * @param ignoreMarkdown
-	 * @return
-	 * @throws Exception
+	 * Opens a query for the metadata values of engines, with one row per value. The
+	 * caller closes it.
+	 *
+	 * @param engineIds      the engines to read; null or empty for every engine
+	 * @param metaKeys       the metadata keys to read; null or empty for every key
+	 * @param ignoreMarkdown whether to leave out the markdown, which can be large
+	 * @return the open rows of engine id, metadata key, value and order, sorted by
+	 *         order
+	 * @throws Exception when the query fails
 	 */
 	public static IRawSelectWrapper getEngineMetadataWrapper(Collection<String> engineIds, List<String> metaKeys,
 			boolean ignoreMarkdown) throws Exception {
@@ -1771,12 +1918,14 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the metadata for a specific database
-	 * 
-	 * @param engineId
-	 * @param metaKeys
-	 * @param ignoreMarkdown
-	 * @return
+	 * Reads one engine's metadata as a map by metadata key. A key with several
+	 * values holds them as a list, in their saved order.
+	 *
+	 * @param engineId       the engine
+	 * @param metaKeys       the metadata keys to read; null or empty for every key
+	 * @param ignoreMarkdown whether to leave out the markdown, which can be large
+	 * @return each key's value, as text or a list of texts; empty when the engine
+	 *         has none, and only what was read when the query fails
 	 */
 	public static Map<String, Object> getAggregateEngineMetadata(String engineId, List<String> metaKeys,
 			boolean ignoreMarkdown) {
@@ -1835,10 +1984,19 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	/////////////////////////////////////////////////////////////////////////////////////
 
 	/**
-	 * Returns List of users that have no access credentials to a given engine
-	 * 
-	 * @param engineId
-	 * @return
+	 * Lists the people who were not given access to an engine themselves, so they
+	 * can be picked to add, one page at a time. A person whose access has ended is
+	 * listed.
+	 *
+	 * @param user       the signed in user, who must be able to view the engine
+	 * @param engineId   the engine
+	 * @param searchTerm text to find in the person's id, name, username or email,
+	 *                   or null or blank for everyone
+	 * @param limit      the most rows, or 0 or less for all
+	 * @param offset     the rows to skip
+	 * @return the people, sorted by name, each with {@code id}, {@code type},
+	 *         {@code username}, {@code name} and {@code email}
+	 * @throws IllegalAccessException when the user cannot view the engine
 	 */
 	public static List<Map<String, Object>> getEngineUsersNoCredentials(User user, String engineId, String searchTerm,
 			long limit, long offset) throws IllegalAccessException {
@@ -1853,8 +2011,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME", "username"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
-		// Leaves out each login with a level on the engine; a row with no level is no
-		// access, so its login stays in the list
+		// Leaves out each login with a level on the engine; a row with no level or that
+		// has ended is no access, so its login stays in the list
 		qs.addExplicitFilter(getLoginsWithoutGrantFilter(securityDb, "ENGINEPERMISSION", () -> {
 			SelectQueryStruct grants = new SelectQueryStruct();
 			grants.addExplicitFilter(
@@ -1885,10 +2043,12 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Return the engines the user has explicit access to
-	 * 
-	 * @param singleUserId
-	 * @return
+	 * Lists the ids of the engines that are public or that one of the user's logins
+	 * holds a grant on. An engine the user reaches only through a team is not
+	 * listed.
+	 *
+	 * @param user the user
+	 * @return the engines' ids
 	 */
 	public static Set<String> getEngineUserHasExplicitAccess(User user) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1905,21 +2065,24 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Return if user has explicit permissions to this engine
-	 * 
-	 * @param user
-	 * @param engineId
-	 * @return
+	 * Whether one of the user's logins holds a grant on the engine that has not
+	 * ended. The engine being public, or a team's grant on it, does not count.
+	 *
+	 * @param user     the user
+	 * @param engineId the engine
+	 * @return whether the user was given access to the engine directly
 	 */
 	public static boolean userHasExplicitAccess(User user, String engineId) {
 		return SecurityUserEngineUtils.getUserEnginePermission(user, engineId) != null;
 	}
 
 	/**
-	 * Determine if a user can request a engine
-	 * 
-	 * @param engineId
-	 * @return
+	 * Whether an engine is discoverable, which lets people who have no access see
+	 * it and ask for access.
+	 *
+	 * @param engineId the engine's id
+	 * @return whether the engine is discoverable; false also when no engine has the
+	 *         id or the check fails
 	 */
 	public static boolean engineIsDiscoverable(String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1939,14 +2102,19 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * set user access request
-	 * 
-	 * @param userId
-	 * @param userType
-	 * @param engineId
-	 * @param requestReasonComment
-	 * @param permission
-	 * @param user
+	 * Saves a person's request for access to an engine, to wait for a decision. A
+	 * request of theirs on the engine that was already waiting is marked {@code
+	 * OLD} in the same transaction, so one waits at a time.
+	 *
+	 * @param userId               the id of the person who asks for access
+	 * @param userType             their login type, such as {@code NATIVE}
+	 * @param engineId             the engine
+	 * @param requestReasonComment why they ask, or null
+	 * @param permission           the id of the level they ask for
+	 * @param user                 the signed in user who submits the request,
+	 *                             recorded by their primary login
+	 * @throws IllegalArgumentException when the user has no primary login, or the
+	 *                                  request cannot be saved
 	 */
 	public static void setUserAccessRequest(String userId, String userType, String engineId,
 			String requestReasonComment, int permission, User user) {
@@ -1968,7 +2136,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 					}
 				} catch (Exception e) {
-					classLogger.error("Failed to update the user access request record", e);
+					classLogger.error("Failed to mark the earlier access requests of user {} for engine {} as old",
+							Utility.cleanLogString(userId), Utility.cleanLogString(engineId), e);
 					throw new IllegalArgumentException(
 							"An error occurred while marking old user access request with detailed message = "
 									+ e.getMessage());
@@ -1999,7 +2168,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 					}
 				} catch (Exception e) {
-					classLogger.error("Failed to update the user access request record", e);
+					classLogger.error("Failed to add the access request of user {} for engine {}",
+							Utility.cleanLogString(userId), Utility.cleanLogString(engineId), e);
 					throw new IllegalArgumentException(
 							"An error occurred while adding user access request detailed message = " + e.getMessage());
 				}
@@ -2008,21 +2178,21 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to update the user access request record", e);
+			classLogger.error("Failed to save the access request of user {} for engine {}",
+					Utility.cleanLogString(userId), Utility.cleanLogString(engineId), e);
 			throw new IllegalArgumentException(
-					"An error occurred while marking old user access request with detailed message = "
-							+ e.getMessage());
+					"An error occurred while saving the user access request with detailed message = " + e.getMessage());
 		}
 	}
 
 	/**
-	 * The level the user asked for in their pending access request on the engine,
-	 * from their primary login's newest request that is not approved, denied or
-	 * old, or -1 when there is none.
-	 * 
-	 * @param user
-	 * @param engineId
-	 * @return
+	 * The level the user asked for in their access request on the engine that waits
+	 * for a decision, from their primary login's newest one, or -1 when none waits.
+	 *
+	 * @param user     the signed in user
+	 * @param engineId the engine
+	 * @return the id of the level asked for, or -1 when no request waits or the
+	 *         requests cannot be read
 	 */
 	public static int getUserPendingAccessRequest(User user, String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2030,24 +2200,21 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		Pair<String, String> requesterDetails = User.getPrimaryUserIdAndTypePair(user);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("ENGINEACCESSREQUEST__APPROVER_DECISION"));
 		qs.addSelector(new QueryColumnSelector("ENGINEACCESSREQUEST__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__REQUEST_USERID", "==",
 				requesterDetails.getValue0()));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__REQUEST_TYPE", "==",
 				requesterDetails.getValue1()));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__ENGINEID", "==", engineId));
+		// a request waits only while it is NEW_REQUEST: it is approved, denied,
+		// withdrawn by the person who made it, or marked old by a newer one
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__APPROVER_DECISION", "==", "NEW_REQUEST"));
 		qs.addOrderBy("ENGINEACCESSREQUEST__REQUEST_TIMESTAMP", "desc");
 		int pendingPermission = -1;
 		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (it.hasNext()) {
-				Object[] values = it.next().getValues();
-				String mostRecentAction = (String) values[0];
-				if (!mostRecentAction.equals("APPROVED") && !mostRecentAction.equals("DENIED")
-						&& !mostRecentAction.equals("OLD")) {
-					pendingPermission = ((Number) values[1]).intValue();
-					break;
-				}
+			if (it.hasNext()) {
+				pendingPermission = ((Number) it.next().getValues()[0]).intValue();
 			}
 		} catch (Exception e) {
 			classLogger.error("Failed to retrieve pending user access requests", e);
@@ -2057,10 +2224,12 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the list of engines the user does not have access to but can request
-	 * 
-	 * @param allUserEngines
-	 * @throws Exception
+	 * Lists the discoverable engines the user has no access to, which are the ones
+	 * they can ask for access to.
+	 *
+	 * @param allUserEngines the ids of the engines the user has access to, which
+	 *                       are left out
+	 * @return one map per engine, with its id, name and display name
 	 */
 	public static List<Map<String, Object>> getUserRequestableEngines(Collection<String> allUserEngines) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2074,6 +2243,14 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
 
+	/**
+	 * Reads the names and display names of several engines, of any type, by their
+	 * ids.
+	 *
+	 * @param engineFilter the engines' ids
+	 * @return one map per engine, with its id, name and display name; an id that no
+	 *         engine has is left out
+	 */
 	public static List<Map<String, Object>> getEngineInfo(Collection<String> engineFilter) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
@@ -2085,13 +2262,12 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Retrieve the engine owner
-	 * 
-	 * @param user
-	 * @param engineId
-	 * @param insightId
-	 * @return
-	 * @throws IllegalAccessException
+	 * Lists the email addresses of an engine's owners, for the emails sent to them.
+	 * An owner is a person with an OWNER grant of their own; a team's grant does
+	 * not count. An owner with no email is left out.
+	 *
+	 * @param engineId the engine
+	 * @return the owners' email addresses, in the order of their user ids
 	 */
 	public static List<String> getEngineOwners(String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2103,13 +2279,13 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
 		qs.addRelation("ENGINEPERMISSION", "PERMISSION", "inner.join");
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));
-		return QueryExecutionUtility.flushToListString(securityDb, qs);
+		return readUserEmails(securityDb, qs);
 	}
 
 	/**
-	 * Get global engines
-	 * 
-	 * @return
+	 * Lists the ids of the public engines, of every type.
+	 *
+	 * @return the engines' ids
 	 */
 	public static Set<String> getGlobalEngineIds() {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2119,6 +2295,32 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		return QueryExecutionUtility.flushToSetString(securityDb, qs, false);
 	}
 
+	/**
+	 * Lists the engines the user can see, sorted by name, with no filter on the
+	 * effective permission or the creator. Each argument works as in
+	 * {@link #getUserEngineList(User, List, List, boolean, Map, List, String, String, String, Map, Collection, Collection)}.
+	 *
+	 * @param user                 the user; their ids come from every login in the
+	 *                             session
+	 * @param engineTypes          keep only the engines of these types; null or
+	 *                             empty for every type
+	 * @param engineIdFilters      keep only these engine ids; null or empty for
+	 *                             every engine
+	 * @param favoritesOnly        keep only the user's favorites
+	 * @param engineMetadataFilter keep only the engines whose metadata holds each
+	 *                             of these key and value pairs; null or empty for
+	 *                             no filter
+	 * @param permissionFilters    keep only the engines on which the user's own
+	 *                             grant is one of these level ids, ignoring team
+	 *                             grants; null or empty for no filter
+	 * @param searchTerm           keep only the engines whose id, name, or display
+	 *                             name matches; null or blank for no search
+	 * @param limit                the most engines to return; null or empty for no
+	 *                             limit
+	 * @param offset               how many engines to skip; null or empty for none
+	 * @return one map per engine, with its details, the user's and their teams'
+	 *         grants, and the effective {@code permission}
+	 */
 	public static List<Map<String, Object>> getUserEngineList(User user, List<String> engineTypes,
 			List<String> engineIdFilters, boolean favoritesOnly, Map<String, Object> engineMetadataFilter,
 			List<Integer> permissionFilters, String searchTerm, String limit, String offset) {
@@ -2127,19 +2329,33 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the list of the database information that the user has access to
-	 * 
-	 * @param user
-	 * @param engineTypes
-	 * @param engineIdFilters
-	 * @param favoritesOnly
-	 * @param engineMetadataFilter
-	 * @param permissionFilters
-	 * @param searchTerm
-	 * @param limit
-	 * @param offset
-	 * @param sortFields
-	 * @return
+	 * Lists the engines the user can see, in the order asked for, with no filter on
+	 * the effective permission or the creator. Each argument works as in
+	 * {@link #getUserEngineList(User, List, List, boolean, Map, List, String, String, String, Map, Collection, Collection)}.
+	 *
+	 * @param user                 the user; their ids come from every login in the
+	 *                             session
+	 * @param engineTypes          keep only the engines of these types; null or
+	 *                             empty for every type
+	 * @param engineIdFilters      keep only these engine ids; null or empty for
+	 *                             every engine
+	 * @param favoritesOnly        keep only the user's favorites
+	 * @param engineMetadataFilter keep only the engines whose metadata holds each
+	 *                             of these key and value pairs; null or empty for
+	 *                             no filter
+	 * @param permissionFilters    keep only the engines on which the user's own
+	 *                             grant is one of these level ids, ignoring team
+	 *                             grants; null or empty for no filter
+	 * @param searchTerm           keep only the engines whose id, name, or display
+	 *                             name matches; null or blank for no search
+	 * @param limit                the most engines to return; null or empty for no
+	 *                             limit
+	 * @param offset               how many engines to skip; null or empty for none
+	 * @param sortFields           sort keys and directions: ENGINENAME or
+	 *                             DATECREATED mapped to ASC or DESC; null or empty
+	 *                             to sort by name
+	 * @return one map per engine, with its details, the user's and their teams'
+	 *         grants, and the effective {@code permission}
 	 */
 	public static List<Map<String, Object>> getUserEngineList(User user, List<String> engineTypes,
 			List<String> engineIdFilters, boolean favoritesOnly, Map<String, Object> engineMetadataFilter,
@@ -2173,9 +2389,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * @param limit                the most engines to return; null or empty for no
 	 *                             limit
 	 * @param offset               how many engines to skip; null or empty for none
-	 * @param sortFields           sort keys and directions: {@code ENGINENAME} or
-	 *                             {@code DATECREATED} mapped to {@code ASC} or
-	 *                             {@code DESC}; null or empty to sort by name
+	 * @param sortFields           sort keys and directions: ENGINENAME or
+	 *                             DATECREATED mapped to ASC or DESC; null or empty
+	 *                             to sort by name
 	 * @param effectivePermissions keep only the engines whose effective permission
 	 *                             is one of these
 	 *                             {@link prerna.auth.AccessPermissionEnum} ids: the
@@ -2460,13 +2676,24 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the list of the database ids that the user has access to
-	 * 
-	 * @param user
-	 * @param includeGlobal
-	 * @param includeDiscoverable
-	 * @param includeExistingAccess
-	 * @return
+	 * Lists the ids of the engines the user can see, with a flag for each way an
+	 * engine gets into the list. Without existing access, the list leaves out every
+	 * engine the user or one of their teams holds a grant on, which gives the
+	 * engines they could ask for.
+	 *
+	 * @param user                  the user; their ids come from every login in the
+	 *                              session
+	 * @param engineTypes           keep only the engines of these types; null or
+	 *                              empty for every type
+	 * @param includeGlobal         whether to list public engines
+	 * @param includeDiscoverable   whether to list discoverable engines
+	 * @param includeExistingAccess true to list the engines the user or one of
+	 *                              their teams holds a grant on, false to leave
+	 *                              them out even when they are public or
+	 *                              discoverable
+	 * @return the engines' ids
+	 * @throws IllegalArgumentException when existing access and discoverable
+	 *                                  engines are both left out
 	 */
 	public static List<String> getUserEngineIdList(User user, List<String> engineTypes, boolean includeGlobal,
 			boolean includeDiscoverable, boolean includeExistingAccess) {
@@ -2500,7 +2727,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		}
 		if (!includeExistingAccess && !includeDiscoverable) {
 			throw new IllegalArgumentException(
-					"Fitler combinations can result in ids that the user does not have access to. Please adjust your parameters");
+					"Filter combinations can result in ids that the user does not have access to. Please adjust your parameters");
 		}
 		{
 			// user access
@@ -2536,11 +2763,13 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get all the available engine metadata and their counts for given keys
-	 * 
-	 * @param engineFilters
-	 * @param metaKey
-	 * @return
+	 * Lists the values that engines have for the given metadata keys, and how many
+	 * times each is used, such as for the choices of a filter.
+	 *
+	 * @param engineFilters count only these engines; null or empty for every engine
+	 * @param metaKeys      the metadata keys
+	 * @return one map per key and value, with the key, the value and its {@code
+	 *         count}
 	 */
 	public static List<Map<String, Object>> getAvailableMetaValues(List<String> engineFilters, List<String> metaKeys) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2566,10 +2795,14 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get all user database and database ids regardless of it being hidden or not
-	 * 
-	 * @param userId
-	 * @return
+	 * Lists the engines, of any type, that are public or that one of the user's
+	 * logins holds a grant on, whether or not the user hid them. A public engine
+	 * the user also holds a grant on is listed twice.
+	 *
+	 * @param user the user
+	 * @return one map per engine, with {@code app_id}, {@code app_name}, {@code
+	 *         app_type}, {@code app_subtype} and {@code app_cost}; the engines with
+	 *         a grant come first
 	 */
 	public static List<Map<String, Object>> getAllUserDatabaseList(User user) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2602,10 +2835,16 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the list of the engine information that the user has access to
-	 * 
-	 * @param userId
-	 * @return
+	 * Lists the engines the user can find, sorted by display name: the public and
+	 * the discoverable ones, and those one of their logins or teams holds a grant
+	 * on.
+	 *
+	 * @param user             the user
+	 * @param engineFilter     the id of the only engine to keep; null or empty for
+	 *                         every engine
+	 * @param engineTypeFilter keep only the engines of these types; null or empty
+	 *                         for every type
+	 * @return one map per engine, with its details
 	 */
 	public static List<Map<String, Object>> getUserEngineList(User user, String engineFilter,
 			List<String> engineTypeFilter) {
@@ -2665,11 +2904,18 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the list of the database information that the user has access to
-	 * 
-	 * @param user
-	 * @param engineTypeFilter
-	 * @return
+	 * Lists the engines that are public or that one of the user's logins holds a
+	 * grant on, without the ones the user hid, sorted by name and one page at a
+	 * time.
+	 *
+	 * @param user             the user
+	 * @param engineTypeFilter keep only the engines of these types; null or empty
+	 *                         for every type
+	 * @param limit            the most engines to return; null, or 0 or less, for
+	 *                         no limit
+	 * @param offset           how many engines to skip; null, or 0 or less, for
+	 *                         none
+	 * @return one map per engine, with its id, name, type, subtype and cost
 	 */
 	public static List<Map<String, Object>> getUserEngineList(User user, List<String> engineTypeFilter, Integer limit,
 			Integer offset) {
@@ -2721,10 +2967,14 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the list of the engine information that the user has access to
-	 * 
-	 * @param userId
-	 * @return
+	 * Lists the discoverable engines, sorted by display name. They are the same for
+	 * everyone, so no user is needed.
+	 *
+	 * @param engineFilter     the id of the only engine to keep; null or empty for
+	 *                         every engine
+	 * @param engineTypeFilter keep only the engines of these types; null or empty
+	 *                         for every type
+	 * @return one map per engine, with its details
 	 */
 	public static List<Map<String, Object>> getDiscoverableEngineList(String engineFilter,
 			List<String> engineTypeFilter) {
@@ -2762,17 +3012,25 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the list of the database information that the user does not have access
-	 * to, but is discoverable
-	 * 
-	 * @param user
-	 * @param engineTypes
-	 * @param engineFilters
-	 * @param engineMetadataFilter
-	 * @param searchTerm
-	 * @param limit
-	 * @param offset
-	 * @return
+	 * Lists the discoverable engines the user was not given access to and can ask
+	 * for, sorted by name and one page at a time. It leaves out public engines, and
+	 * those the user has access to now, on a grant of their own or through a login
+	 * provider group or custom team they are in.
+	 *
+	 * @param user                 the user
+	 * @param engineTypes          keep only the engines of these types; null or
+	 *                             empty for every type
+	 * @param engineFilters        keep only these engine ids; null or empty for
+	 *                             every engine
+	 * @param engineMetadataFilter keep only the engines whose metadata holds each
+	 *                             of these key and value pairs; null or empty for
+	 *                             no filter
+	 * @param searchTerm           keep only the engines whose id, name, or display
+	 *                             name matches; null or blank for no search
+	 * @param limit                the most engines to return; null or blank for no
+	 *                             limit
+	 * @param offset               how many engines to skip; null or blank for none
+	 * @return one map per engine, with its details
 	 */
 	public static List<Map<String, Object>> getUserDiscoverableEngineList(User user, List<String> engineTypes,
 			List<String> engineFilters, Map<String, Object> engineMetadataFilter, String searchTerm, String limit,
@@ -2809,29 +3067,11 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			subQsUser.addExplicitFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
 			qs1.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ENGINE__ENGINEID", "!=", subQsUser));
 		}
-		{
-			// remove group permission access
-			SelectQueryStruct subQsGroup = new SelectQueryStruct();
-			subQsGroup.addSelector(new QueryColumnSelector("GROUPENGINEPERMISSION__ENGINEID"));
-			OrQueryFilter orFilter = new OrQueryFilter();
-			List<AuthProvider> logins = user.getLogins();
-			for (AuthProvider login : logins) {
-				if (user.getAccessToken(login).getUserGroups().isEmpty()) {
-					continue;
-				}
-				AndQueryFilter andFilter = new AndQueryFilter();
-				andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__TYPE", "==",
-						user.getAccessToken(login).getUserGroupType()));
-				andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__ID", "==",
-						user.getAccessToken(login).getUserGroups()));
-				orFilter.addFilter(andFilter);
-			}
-			// With no provider groups on any login there is no team grant to leave
-			// out, and no subquery is added
-			if (!orFilter.isEmpty()) {
-				subQsGroup.addExplicitFilter(orFilter);
-				qs1.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ENGINE__ENGINEID", "!=", subQsGroup));
-			}
+		// remove team permission access; with no teams there is nothing to leave out
+		SelectQueryStruct teamEngineIds = CurrentPermissionLevel
+				.teamResourceIdsQuery(PermissionTargetResource.TargetResourceType.ENGINE, user);
+		if (teamEngineIds != null) {
+			qs1.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ENGINE__ENGINEID", "!=", teamEngineIds));
 		}
 		// filters
 		if (engineFilters != null && !engineFilters.isEmpty()) {
@@ -2881,10 +3121,12 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get user engines + global engines
-	 * 
-	 * @param userId
-	 * @return
+	 * Lists the ids of the engines, of any type, that are public or that one of the
+	 * user's logins holds a grant on. The ones the user hid are listed too, and a
+	 * team's grant does not count.
+	 *
+	 * @param user the user
+	 * @return the engines' ids, sorted, each once
 	 */
 	public static List<String> getFullUserEngineIds(User user) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2897,10 +3139,11 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the visual user databases
-	 * 
-	 * @param userId
-	 * @return
+	 * Lists the ids of the engines, of any type, that are public or that one of the
+	 * user's logins holds a grant on, without the ones the user hid.
+	 *
+	 * @param user the user
+	 * @return the engines' ids
 	 */
 	public static List<String> getVisibleUserDatabaseIds(User user) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2926,9 +3169,11 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * Reads the settings of the engine metadata keys: whether each takes one value
 	 * or many, its display order and options, and its default values. Reads only
 	 * the given key when one is passed, or every key otherwise.
-	 * 
-	 * @param metakey
-	 * @return
+	 *
+	 * @param metakey the metadata key to read; null or empty for every key
+	 * @return one map per key, with {@code metakey}, {@code single_multi}, {@code
+	 *         display_order}, {@code display_options} and its default values as
+	 *         {@code display_values}
 	 */
 	public static List<Map<String, Object>> getMetakeyOptions(String metakey) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2945,41 +3190,19 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Replaces every engine metadata key definition with the given ones, each with
-	 * its key, single or multi setting, display order and display options, in one
-	 * write.
-	 * 
-	 * @param metaoptions
-	 * @return
+	 * Replaces every engine metadata key definition with the given ones, by
+	 * {@link AbstractSecurityUtils#replaceMetakeyOptions}.
+	 *
+	 * @param metaoptions the definitions, each with {@code metakey},
+	 *                    {@code singlemulti}, {@code order} as a number,
+	 *                    {@code displayoptions} and, optionally,
+	 *                    {@code displayvalues}; a definition without
+	 *                    {@code displayvalues} keeps its key's default values
+	 * @return true once they are saved, or false when the write fails and the
+	 *         definitions stay as they were
 	 */
 	public static boolean updateMetakeyOptions(List<Map<String, Object>> metaoptions) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String tableName = "ENGINEMETAKEYS";
-		try {
-			return QueryExecutionUtility.write(securityDb, connection -> {
-				// first truncate table clean
-				String truncateSql = "DELETE FROM " + tableName + " WHERE 1=1";
-				QueryExecutionUtility.executeUpdate(connection, truncateSql, QueryExecutionUtility.NO_PARAMETERS);
-				try (PreparedStatement insertPs = connection.prepareStatement(securityDb.getQueryUtil()
-						.createInsertPreparedStatementString(tableName, new String[] { Constants.METAKEY,
-								Constants.SINGLE_MULTI, Constants.DISPLAY_ORDER, Constants.DISPLAY_OPTIONS }))) {
-					// then insert latest options
-					for (int i = 0; i < metaoptions.size(); i++) {
-						insertPs.setString(1, (String) metaoptions.get(i).get("metakey"));
-						insertPs.setString(2, (String) metaoptions.get(i).get("singlemulti"));
-						insertPs.setInt(3, ((Number) metaoptions.get(i).get("order")).intValue());
-						insertPs.setString(4, (String) metaoptions.get(i).get("displayoptions"));
-						insertPs.addBatch();
-					}
-					insertPs.executeBatch();
-
-					return true;
-				}
-			});
-		} catch (Exception e) {
-			classLogger.error("Failed to update metadata key options", e);
-		}
-		return false;
+		return replaceMetakeyOptions(Constants.ENGINE_METAKEYS, metaoptions);
 	}
 
 	/**
@@ -2996,6 +3219,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 *                          {@code engineType}, {@code engineSubType} and
 	 *                          {@code permission}
 	 * @return the permissions whose engines were added
+	 * @throws Exception                when the permissions cannot be saved, as an
+	 *                                  {@link IllegalArgumentException}
 	 * @throws IllegalArgumentException when the permissions cannot be saved, or the
 	 *                                  call is not the platform's own work; nothing
 	 *                                  is saved, the engines it would add included
@@ -3042,7 +3267,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 						String permission = (String) permissionMap.get("permission");
 						ps.setString(1, userId);
 						ps.setString(2, userType);
-						ps.setInt(3, AccessPermissionEnum.getIdByPermission(permission));
+						ps.setInt(3, AccessPermissionEnum.getLevelIdByNameOrReadOnly(permission));
 						ps.setString(4, (String) permissionMap.get("engineId"));
 						ps.setTimestamp(5, currentTimestamp);
 					});
@@ -3054,16 +3279,19 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			classLogger.error("Failed to update engine user permissions", e);
 			throw new IllegalArgumentException("An error occurred while updating the user engine permissions in db ");
 		}
-		// the grants decide which limits apply, so the cached limits are read again
-		SecurityModelUsageLimitUtils.markChanged();
+		// The grants decide who can use the engine and which limits apply, so the
+		// cached access and limits are read again
+		AccessChangeVersion.markChanged();
 		return newEngines;
 	}
 
 	/**
-	 * Get all authors for a specific engine (for engine-related notifications)
-	 * 
-	 * @param engineId
-	 * @return
+	 * Lists the people who own an engine, whom the UI calls Authors, for the
+	 * notifications sent to them. An owner is a person with an OWNER grant of their
+	 * own; a team's grant does not count.
+	 *
+	 * @param engineId the engine
+	 * @return one map per owner, with {@code userId} and {@code userType}
 	 */
 	public static List<Map<String, Object>> getEngineAuthors(String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -3081,9 +3309,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	/**
 	 * Maps each of the given engine ids to its engine name. Ids with no engine are
 	 * left out, and no ids give an empty map.
-	 * 
-	 * @param engineIds
-	 * @return
+	 *
+	 * @param engineIds the engines' ids; null or empty for none
+	 * @return each engine's name by its id
 	 */
 	public static Map<String, String> getEngineNamesByIds(Collection<String> engineIds) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();

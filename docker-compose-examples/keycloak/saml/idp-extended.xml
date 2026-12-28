@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<EntityConfig entityID="http://localhost:8180/realms/semoss" hosted="0" xmlns="urn:sun:fm:SAML:2.0:entityconfig">
+    <IDPSSOConfig>
+        <Attribute name="cotlist">
+            <Value>semoss-cot</Value>
+        </Attribute>
+    </IDPSSOConfig>
+</EntityConfig>

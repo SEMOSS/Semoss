@@ -147,6 +147,46 @@ public class SecurityGroupInsightsUtilsUnitTests extends AbstractSecurityUtilsUn
 		assertFalse(SecurityGroupInsightsUtils.userGroupCanViewInsight(member, "pid1", "iid2"));
 	}
 
+	/**
+	 * A custom team counts by its members, so a person whose login carries no
+	 * provider group sees what the team is given.
+	 */
+	@Test
+	void userGroupCanViewInsight_countsTheCustomTeamsTheUserIsIn() throws Exception {
+		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User member = UnitTestSecurityAuthUtils.createUser("member", false);
+		UnitTestSecurityAuthUtils.createGroup(owner, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserToGroup(owner, "groupId1", "memberid", AuthProvider.NATIVE.getLabel());
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", owner);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+		assertFalse(SecurityInsightUtils.userCanViewInsight(member, "pid1", "iid1"));
+
+		SecurityGroupInsightsUtils.addInsightGroupPermission(owner, "groupId1", "CUSTOM", "pid1", "iid1", "READ_ONLY",
+				null);
+
+		assertTrue(SecurityGroupInsightsUtils.userGroupCanViewInsight(member, "pid1", "iid1"));
+		assertTrue(SecurityInsightUtils.userCanViewInsight(member, "pid1", "iid1"));
+		assertFalse(SecurityInsightUtils.userCanEditInsight(member, "pid1", "iid1"));
+	}
+
+	/**
+	 * An ended grant gives no access while its row is still in the table, before
+	 * {@link ExpiredAccessRemoval} runs.
+	 */
+	@Test
+	void userGroupCanViewInsight_anEndedGrantStillInTheTableDoesNotCount() throws Exception {
+		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User member = teamMemberOnProjectWithTwoInsights(owner);
+		SecurityGroupInsightsUtils.addInsightGroupPermission(owner, "groupId1", "CUSTOM", "pid1", "iid1", "EDIT", null);
+		assertTrue(SecurityInsightUtils.userCanViewInsight(member, "pid1", "iid1"));
+
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPINSIGHTPERMISSION", "INSIGHTID", "iid1", "groupId1");
+
+		assertFalse(SecurityGroupInsightsUtils.userGroupCanViewInsight(member, "pid1", "iid1"));
+		assertFalse(SecurityInsightUtils.userCanViewInsight(member, "pid1", "iid1"));
+		assertNull(SecurityGroupInsightsUtils.getBestInsightPermission(member, "pid1", "iid1"));
+	}
+
 	@Test
 	void userGroupCanEditInsight_onlyTheInsightSharedWithTheTeam() throws Exception {
 		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
@@ -295,12 +335,10 @@ public class SecurityGroupInsightsUtilsUnitTests extends AbstractSecurityUtilsUn
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		SecurityGroupInsightsUtils.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER",
-				endDate);
+		SecurityGroupInsightsUtils.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER", null);
 
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> SecurityGroupInsightsUtils
-				.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER", endDate));
+				.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER", null));
 		assertEquals("This group already has access to this insight. Please edit the existing permission level.",
 				e.getMessage());
 	}
@@ -317,9 +355,7 @@ public class SecurityGroupInsightsUtilsUnitTests extends AbstractSecurityUtilsUn
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		SecurityGroupInsightsUtils.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER",
-				endDate);
+		SecurityGroupInsightsUtils.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER", null);
 
 		assertEquals(1,
 				SecurityGroupInsightsUtils.getGroupInsightPermission("groupId1", "CUSTOM", "pid1", "iid1").intValue());
@@ -528,6 +564,7 @@ public class SecurityGroupInsightsUtilsUnitTests extends AbstractSecurityUtilsUn
 		assertEquals(1, groups.size());
 		assertEquals("attached", groups.get(0).get("ID"));
 		assertEquals("CUSTOM", groups.get(0).get("TYPE"));
+		assertTrue(groups.get(0).containsKey("ENDDATE"));
 		assertEquals(1L, SecurityGroupInsightsUtils.getNumGroupsWithAccessToInsight(admin, "pid1", "iid1"));
 		List<Object> available = SecurityGroupInsightsUtils
 				.getAvailableGroupsForInsight(admin, "pid1", "iid1", null, 0, 0).stream().map(row -> row.get("id"))

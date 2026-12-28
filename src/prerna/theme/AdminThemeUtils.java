@@ -39,6 +39,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.collaboration.CollaborationBrand;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
@@ -109,10 +110,10 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 	 */
 
 	/**
-	 * Get all the admin level themes. A failure reading the theme database is
-	 * logged and gives an empty list, so the UI still loads.
+	 * Get all the admin level themes, sorted by name. A failure reading the theme
+	 * database is logged and gives an empty list, so the UI still loads.
 	 *
-	 * @return the admin themes, or an empty list when the read fails
+	 * @return the admin themes by name, or an empty list when the read fails
 	 */
 	public List<Map<String, Object>> getAdminThemes(int limit, int offset) {
 		IRDBMSEngine themeDb = SystemEngineRegistry.getThemesDb();
@@ -122,6 +123,9 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 		qs.addSelector(new QueryColumnSelector(ADMIN_THEME_PREFIX + "THEME_NAME"));
 		qs.addSelector(new QueryColumnSelector(ADMIN_THEME_PREFIX + "THEME_MAP"));
 		qs.addSelector(new QueryColumnSelector(ADMIN_THEME_PREFIX + "IS_ACTIVE"));
+		// sorted by name, then id, so the list and its pages keep one order
+		qs.addOrderBy(ADMIN_THEME_PREFIX + "THEME_NAME", "ASC");
+		qs.addOrderBy(ADMIN_THEME_PREFIX + "ID", "ASC");
 		if (limit > 0) {
 			qs.setLimit(limit);
 		}
@@ -163,6 +167,7 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 			return false;
 		}
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+		CollaborationBrand.refresh();
 		return true;
 	}
 
@@ -190,6 +195,8 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 		}
 
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+
+		CollaborationBrand.refresh();
 		return true;
 	}
 
@@ -231,6 +238,7 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 
 		if (isActive) {
 			PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+			CollaborationBrand.refresh();
 		}
 		return themeId;
 	}
@@ -273,6 +281,8 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 		}
 
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+
+		CollaborationBrand.refresh();
 		return true;
 	}
 
@@ -298,6 +308,8 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 		}
 
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+
+		CollaborationBrand.refresh();
 		return true;
 	}
 

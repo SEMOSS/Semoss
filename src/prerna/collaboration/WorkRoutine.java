@@ -86,6 +86,7 @@ import prerna.reactor.automation.run.AutomationRunStore;
 import prerna.reactor.automation.run.RunAutomationDefinitionReactor;
 import prerna.reactor.automation.utils.AutomationRuntimeUtils;
 import prerna.reactor.scheduler.ScheduleJobReactor;
+import prerna.reactor.scheduler.SchedulerConstants;
 import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.reactor.scheduler.SchedulerFactorySingleton;
 import prerna.rpa.config.JobConfigKeys;
@@ -140,9 +141,8 @@ final class WorkRoutine {
 	 * hold.
 	 */
 	static final int MAX_PREFERENCES = 2000;
-	private static final String GROUP = "SYSTEM__COLLABORATION_ROUTINES";
-	// an unscheduled routine keeps a durable job for
-	// trigger(); its cron trigger never comes due
+	private static final String GROUP = SchedulerConstants.COLLABORATION_ROUTINES_GROUP;
+	// A section of the daily brief keeps a durable job for the brief to trigger without its own due date.
 	private static final String NEVER = "0 0 0 1 1 ? 2099";
 	private static final String OWNED = " WHERE OWNER_ID = ? AND OWNER_TYPE = ?";
 	private static final Set<String> TERMINAL = Set.of(AutomationConstants.STATUS_SUCCESS,
@@ -165,21 +165,21 @@ final class WorkRoutine {
 			return "collaboration:" + id;
 		}
 
-		/**
-		 * Whether the owner picks a time and days; an unscheduled kind's job runs only
-		 * when {@link #trigger} fires it.
-		 */
+		/** Whether the owner picks a time and days. */
 		boolean scheduled() {
 			return defaults.containsKey("time");
 		}
 
 		String failed() {
-			return "The " + label + " failed. Check your Microsoft connection and Teamwork model, then "
-					+ (scheduled() ? "run it again, or wait for its next scheduled run."
+			return "The " + label + " failed. Check your Microsoft connection and " + CollaborationBrand.name()
+					+ " model, then " + (scheduled() ? "run it again, or wait for its next scheduled run."
 							: "it runs again on the next request.");
 		}
 
 		String timedOut() {
+			if (this == WorkExecutiveEmailRoutine.KIND) {
+				return "The Executive Email Assistant ran out of time. Check Outlook Drafts for any replies it saved.";
+			}
 			return "The " + label + " ran out of time before it finished, so nothing was delivered. Ask it for less, "
 					+ "such as fewer emails to read, then run it again.";
 		}
@@ -297,13 +297,14 @@ final class WorkRoutine {
 		result.put("schedulerAvailable", schedulerAvailable);
 		result.put("mailboxAvailable", mailboxAvailable);
 		result.put("assistantAvailable", assistantAvailable);
-		result.put("availabilityMessage", !schedulerAvailable
-				? "The SEMOSS scheduler is unavailable. Ask your administrator to enable it."
-				: !mailboxAvailable ? mailboxUnavailable(mailboxId)
-						: !pythonAvailable ? kind.pythonDisabled()
-								: !assistantAvailable
-										? "Ask your administrator to configure a Teamwork text model and grant your primary account access."
-										: null);
+		result.put("availabilityMessage",
+				!schedulerAvailable ? "The SEMOSS scheduler is unavailable. Ask your administrator to enable it."
+						: !mailboxAvailable ? mailboxUnavailable(mailboxId)
+								: !pythonAvailable ? kind.pythonDisabled()
+										: !assistantAvailable
+												? "Ask your administrator to configure a " + CollaborationBrand.name()
+														+ " text model and grant your primary account access."
+												: null);
 		// a routine the daily brief runs has no run of its own to come
 		result.put("nextRunAt", enabled && schedulerAvailable && kind.scheduled()
 				&& !WorkCustomRoutine.BRIEF.equals(result.get("delivery")) ? nextRun(slot) : null);
@@ -338,7 +339,8 @@ final class WorkRoutine {
 				throw new IllegalArgumentException(kind.pythonDisabled());
 			}
 			if (model(user) == null) {
-				throw new IllegalArgumentException("A Teamwork text model is required for " + kind.label() + "s");
+				throw new IllegalArgumentException(
+						"A " + CollaborationBrand.name() + " text model is required for " + kind.label() + "s");
 			}
 		}
 		synchronized (CollaborationDbUtils.ownerLock(kind.id(), owner.getValue0(), owner.getValue1())) {
@@ -504,34 +506,6 @@ final class WorkRoutine {
 	}
 
 	/**
-	 * Fires an unscheduled routine's durable job, now or after a delay, with the
-	 * Pixel this run executes in place of the job's recipe, as the owner on the
-	 * scheduler like a Run now. Nothing happens while the routine is off.
-	 */
-	static void trigger(Kind kind, Pair<String, String> owner, String pixel, Duration delay) {
-		Slot slot = new Slot(kind, owner, null);
-		Map<String, Object> row = stored(slot);
-		if (row == null || !Boolean.TRUE.equals(row.get("enabled")) || !schedulerAvailable()) {
-			return;
-		}
-		try {
-			Scheduler scheduler = SchedulerFactorySingleton.getInstance().getScheduler();
-			// after a restart the scheduler stands by until a schedule is saved; a fired
-			// trigger would wait with it
-			SchedulerDatabaseUtility.startScheduler(scheduler);
-			JobDataMap data = new JobDataMap(Map.of(JobConfigKeys.PIXEL, pixel));
-			if (delay == null) {
-				scheduler.triggerJob(jobKey(slot), data);
-			} else {
-				scheduler.scheduleJob(TriggerBuilder.newTrigger().forJob(jobKey(slot)).usingJobData(data)
-						.startAt(Date.from(Instant.now().plus(delay))).build());
-			}
-		} catch (SchedulerException e) {
-			throw new IllegalStateException("Could not start the " + kind.label(), e);
-		}
-	}
-
-	/**
 	 * Deletes one routine of a many-per-owner kind: stops its run if one is going,
 	 * then deletes its runs with the chats and agent rooms they made, its schedule
 	 * and its row.
@@ -580,21 +554,15 @@ final class WorkRoutine {
 
 	/** Runs one routine; now runs it on a day off its schedule too (Run now). */
 	static Map<String, Object> run(Kind kind, Insight insight, String routineId, boolean now) {
-		return run(kind, insight, routineId, now, Map.of());
-	}
-
-	/**
-	 * The same, with the inputs a trigger supplies, such as the mail that set an
-	 * unscheduled routine off.
-	 */
-	static Map<String, Object> run(Kind kind, Insight insight, String routineId, boolean now,
-			Map<String, Object> triggerInputs) {
 		User user = insight.getUser();
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		Slot slot = new Slot(kind, owner, routineId);
 		Map<String, Object> row = stored(slot);
 		if (row == null || !Boolean.TRUE.equals(row.get("enabled"))) {
 			return Map.of("status", "skipped");
+		}
+		if (kind == WorkExecutiveEmailRoutine.KIND && "running".equals(row.get("status"))) {
+			settle(slot);
 		}
 		Map<String, Object> config = settings(kind, row);
 		LocalDate today = LocalDate.now(ZoneId.of((String) config.get("timezone")));
@@ -617,7 +585,8 @@ final class WorkRoutine {
 				+ "FINISHED_AT = NULL, ROOM_ID = NULL, RUN_ID = NULL, SUMMARY = NULL, ERROR = NULL, ERROR_CAUSE = NULL"
 				+ slot.where()
 				// a run already going keeps the row; Run now while it runs is skipped
-				+ " AND ENABLED = ?" + (now ? " AND (RUN_STATUS IS NULL OR RUN_STATUS <> 'running')" : ""),
+				+ " AND ENABLED = ?" + (now || kind == WorkExecutiveEmailRoutine.KIND
+						? " AND (RUN_STATUS IS NULL OR RUN_STATUS <> 'running')" : ""),
 				slot.args(of(today.toString(), "running", startedAt), true));
 		if (claimed == 0) {
 			return Map.of("status", "skipped");
@@ -658,7 +627,8 @@ final class WorkRoutine {
 			}
 			String engine = model(user);
 			if (engine == null) {
-				throw new RoutineFailure(CAUSE_MODEL, "A Teamwork text model is required for " + kind.label() + "s.");
+				throw new RoutineFailure(CAUSE_MODEL,
+						"A " + CollaborationBrand.name() + " text model is required for " + kind.label() + "s.");
 			}
 			// a kind's agent step can need the routine's
 			// own id, such as for its reference documents
@@ -670,6 +640,8 @@ final class WorkRoutine {
 					kind.agent() == null ? null : kind.agent().config(user, agentSettings));
 			Map<String, Object> inputs = new LinkedHashMap<>();
 			inputs.put("owner_email", recipient);
+			// the name, draft folder and email styling the Python steps use
+			inputs.put("brand", CollaborationBrand.asInputs());
 			inputs.put("timezone", config.get("timezone"));
 			inputs.putAll(kind.inputs().apply(row, config));
 			if (kind == WorkInboxRoutine.KIND) {
@@ -680,7 +652,6 @@ final class WorkRoutine {
 			if (config.containsKey("preferences")) {
 				inputs.put("preferences", config.get("preferences"));
 			}
-			inputs.putAll(triggerInputs);
 			String runId = UUID.randomUUID().toString();
 			// Attach before running; no row means the routine
 			// was paused or a newer run took the day.
@@ -1041,7 +1012,7 @@ final class WorkRoutine {
 			boolean saved = existing
 					? SchedulerDatabaseUtility.updateJobRecipesTable(owner.getValue0(), owner.getValue1(),
 							key.getName(), jobName, GROUP, expression, zone, slot.recipe(), "", "Routine", false, null,
-							jobName, GROUP, List.of("collaboration", kind.id()))
+							GROUP, List.of("collaboration", kind.id()))
 					: SchedulerDatabaseUtility.insertIntoJobRecipesTable(owner.getValue0(), owner.getValue1(),
 							key.getName(), jobName, GROUP, expression, zone, slot.recipe(), "", "Routine", false, null,
 							List.of("collaboration", kind.id()));
@@ -1247,7 +1218,7 @@ final class WorkRoutine {
 		Object delivery = config.getOrDefault("delivery", "email");
 		// kept in Routines, or a section of the daily brief,
 		// which says itself that the section is missing
-		if ("none".equals(delivery) || WorkCustomRoutine.BRIEF.equals(delivery)) {
+		if (kind == WorkExecutiveEmailRoutine.KIND || "none".equals(delivery) || WorkCustomRoutine.BRIEF.equals(delivery)) {
 			return;
 		}
 		String what = config.get("name") instanceof String name && !name.isBlank() ? "routine \"" + name + "\""

@@ -32,7 +32,6 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
-import java.util.Properties;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -51,6 +50,7 @@ import org.apache.logging.log4j.Logger;
 
 import com.google.gson.Gson;
 
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.model.responses.IModelEngineResponseHandler;
 import prerna.engine.impl.model.responses.IModelEngineResponseStreamHandler;
 import prerna.om.ThreadStore;
@@ -71,8 +71,8 @@ public abstract class AbstractRESTModelEngine extends AbstractModelEngine {
 	private long timeoutDelay; // Delay after which the timeoutMethod is called
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		String timeout = this.smssProp.getProperty(Constants.IDLE_TIMEOUT, "30");
 		this.timeoutDelay = Long.parseLong(timeout);
@@ -211,7 +211,7 @@ public abstract class AbstractRESTModelEngine extends AbstractModelEngine {
 									|| (jobRunner != null && jobRunner.isCancelRequested())) {
 								throw new IllegalStateException("LLM stream cancelled by user");
 							}
-							classLogger.error(Constants.STACKTRACE, e);
+							classLogger.error("Failed to read the response of model engine {}", this.engineId, e);
 							throw new IllegalArgumentException(
 									"There was an error processing the response from " + url);
 						} finally {
@@ -228,7 +228,7 @@ public abstract class AbstractRESTModelEngine extends AbstractModelEngine {
 				throw new IllegalArgumentException("Connected to " + url + " but received error = " + errorResponse);
 			}
 		} catch (IOException | ParseException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to get a response from model engine {}", this.engineId, e);
 			throw new IllegalArgumentException("Could not connect to URL at " + url);
 		} finally {
 			try {

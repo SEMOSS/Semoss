@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -35,7 +34,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AccessPermissionEnum;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionErrorRules;
@@ -46,15 +44,12 @@ import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
-import prerna.query.querystruct.filters.AndQueryFilter;
-import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnOrderBySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
@@ -112,7 +107,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean userGroupCanEditInsight(User user, String projectId, String insightId) {
 		Integer permission = bestTeamInsightPermission(user, projectId, insightId);
-		return permission != null && AccessPermissionEnum.isEditor(permission);
+		return permission != null && AccessPermissionEnum.canEdit(permission);
 	}
 
 	/**
@@ -187,9 +182,11 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Returns the strongest permission any of the user's teams has on one insight.
-	 * Only grants on that insight count, not grants on other insights of the same
-	 * project.
+	 * Returns the strongest permission any team the user is in now, a login
+	 * provider group or a custom team, has on one insight, by
+	 * {@link CurrentPermissionLevel#teamLevelOf}. Only grants on that insight
+	 * count, not grants on other insights of the same project, and a grant that has
+	 * ended does not count.
 	 *
 	 * @param user      the signed in user
 	 * @param projectId the project the insight belongs to
@@ -199,48 +196,9 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	 *         grant on the insight
 	 */
 	private static Integer bestTeamInsightPermission(User user, String projectId, String insightId) {
-		// Matches the provider groups each login brings, each team by its type and id
-		OrQueryFilter teamFilter = new OrQueryFilter();
-		boolean anyUserGroups = false;
-		for (AuthProvider login : user.getLogins()) {
-			Collection<String> userGroups = user.getAccessToken(login).getUserGroups();
-			if (userGroups.isEmpty()) {
-				continue;
-			}
-			anyUserGroups = true;
-			AndQueryFilter loginTeams = new AndQueryFilter();
-			loginTeams.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__TYPE", "==",
-					user.getAccessToken(login).getUserGroupType()));
-			loginTeams.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__ID", "==", userGroups));
-			teamFilter.addFilter(loginTeams);
-		}
-		// A user in no team has no team grant, so the query is not run
-		if (!anyUserGroups) {
-			return null;
-		}
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__PERMISSION"));
-		addInsightFilters(qs, projectId, insightId);
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__PERMISSION", "!=", null,
-				PixelDataType.CONST_INT));
-		qs.addExplicitFilter(teamFilter);
-		// Ascending ids put the highest level first
-		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPINSIGHTPERMISSION__PERMISSION"));
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance()
-				.getRawWrapper(SystemEngineRegistry.getSecurityDb(), qs)) {
-			if (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val != null) {
-					return ((Number) val).intValue();
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to read the team permissions on insight {} of project {}", insightId, projectId,
-					e);
-			throw new IllegalArgumentException("Failed to retrieve the team permissions on the insight for user", e);
-		}
-		return null;
+		CurrentPermissionLevel.LevelAndTeam level = CurrentPermissionLevel.teamLevelOf(user,
+				PermissionTargetResource.insight(projectId, insightId));
+		return level == null ? null : level.levelId();
 	}
 
 	/**
@@ -303,16 +261,19 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a team's access to an insight, as a permission batch. Only the
-	 * insight's owners can.
+	 * Changes a team's level, end date or both on an insight, as a permission
+	 * batch, keeping what is not given. Only the insight's owners can.
 	 *
 	 * @param user          the user changing the access
 	 * @param groupId       the team
 	 * @param groupType     the team's type
 	 * @param projectId     the project the insight belongs to
 	 * @param insightId     the insight
-	 * @param newPermission the level, by name; anything else is Read-Only
-	 * @param endDate       when the access ends, or null
+	 * @param newPermission the level, by name, or null or blank to keep the one the
+	 *                      team has; anything else is Read-Only
+	 * @param endDate       when the access ends, an ISO date and time with a zone;
+	 *                      blank removes the end date the team has, and null keeps
+	 *                      it
 	 * @throws IllegalAccessException when the user is not one of the insight's
 	 *                                owners
 	 */
@@ -321,7 +282,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.insight(projectId, insightId),
 				List.of(PermissionChange.change(PermissionSubject.ofTeam(groupId, groupType),
 						new PermissionGrant(newPermission, endDate))),
-				PermissionBatchOptions.userMode().keepingTeamType(),
+				PermissionBatchOptions.userMode().keepingTeamType().keepingLevels().keepingEndDates(),
 				new PermissionErrorRules(endDate).illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, OWNERS_ONLY)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 								"Attempting to modify insight permission for a group who does not currently have access to the insight"));
@@ -358,8 +319,8 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	 * @param limit     page size, or 0 or less for all
 	 * @param offset    rows to skip
 	 * @return the groups, with the keys {@code ID}, {@code TYPE},
-	 *         {@code PERMISSION} and {@code DATEADDED}, as the project and engine
-	 *         versions return them
+	 *         {@code PERMISSION}, {@code DATEADDED} and {@code ENDDATE}, as the
+	 *         project and engine versions return them
 	 * @throws IllegalAccessException when the user cannot view the insight
 	 */
 	public static List<Map<String, Object>> getGroupsWithAccessToInsight(User user, String projectId, String insightId,
@@ -371,6 +332,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__TYPE"));
 		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__PERMISSION"));
 		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__DATEADDED"));
+		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__ENDDATE"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPINSIGHTPERMISSION__ID"));
 		addInsightFilters(qs, projectId, insightId);
 		if (limit > 0) {
@@ -425,13 +387,15 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__ID"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__TYPE"));
 		{
-			// leave out the groups that already have access
+			// leave out the groups that already have access; a grant that has ended is
+			// none, so its team can be given access again.
 			// A team is its id and type together, so both are joined into one key to
 			// compare
 			SelectQueryStruct attachedQs = new SelectQueryStruct();
 			attachedQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction("GROUPINSIGHTPERMISSION__ID",
 					"GROUPINSIGHTPERMISSION__TYPE", "GROUPKEY"));
 			addInsightFilters(attachedQs, projectId, insightId);
+			attachedQs.addExplicitFilter(getUnexpiredFilter("GROUPINSIGHTPERMISSION__ENDDATE"));
 			qs.addExplicitFilter(SimpleQueryFilter.makeQuerySelectorToSubQuery(
 					QueryFunctionSelector.makeConcat2ColumnsFunction("SMSS_GROUP__ID", "SMSS_GROUP__TYPE", "GROUPKEY"),
 					"!=", attachedQs));

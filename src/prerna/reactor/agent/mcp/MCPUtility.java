@@ -94,12 +94,14 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.AbstractTask;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.sablecc2.om.task.ITask;
+import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.MimeTypeUtility;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.util.gson.GsonUtility;
+import prerna.util.sandbox.SandboxPaths;
 
 public final class MCPUtility {
 
@@ -157,7 +159,6 @@ public final class MCPUtility {
 	/** Names for {@link #UI_COMPONENT}; one name per kind of content. */
 	public static final String COMPONENT_EMAIL_COMPOSE = "email-compose";
 	public static final String COMPONENT_EMAIL_DRAFT = "email-draft";
-	public static final String COMPONENT_EMAIL_SEND = "email-send";
 	public static final String COMPONENT_CALENDAR_EVENT = "calendar-event";
 	public static final String COMPONENT_MEMORY = "memory";
 	public static final String COMPONENT_ORG_CHART = "org-chart";
@@ -382,7 +383,8 @@ public final class MCPUtility {
 		if (pyt == null) {
 			pyt = insight.getPyTranslator();
 		}
-		// Resolve after the worker is started so cold-start deposits have been replayed.
+		// Resolve after the worker is started so
+		// cold-start deposits have been replayed.
 		if (useUserSandbox) {
 			pyFolderLoc = insight.getUser().getSandbox().resolvePath(pyFolderLoc).replace("\\", "/");
 		}
@@ -1275,7 +1277,7 @@ public final class MCPUtility {
 				import smssutil
 				filePath = '''%s'''
 				smssutil.get_all_function_names_from_file(filePath)
-				""".formatted(filePath.replace("'", "\\'"));
+				""".formatted(SandboxPaths.toWorkerPath(insight.getUser(), filePath, true).replace("'", "\\'"));
 		List<String> functionNames = (List<String>) insight.getPyTranslator().runDirectPy(script);
 		return functionNames;
 	}
@@ -1294,7 +1296,8 @@ public final class MCPUtility {
 				filePath = '''%s'''
 				function_name = '%s'
 				smssutil.remove_function_from_file(filePath, function_name)
-				""".formatted(filePath.replace("\\", "/"), functionName);
+				""".formatted(SandboxPaths.toWorkerPath(insight.getUser(), filePath.replace("\\", "/"), true),
+				functionName);
 		return (boolean) insight.getPyTranslator().runDirectPy(script);
 	}
 
@@ -1577,7 +1580,10 @@ public final class MCPUtility {
 		try {
 			return ToolExecutionResult.success(executeTool(engineId, toolName, paramMap, insight));
 		} catch (RuntimeException e) {
-			String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+			// the error is the model's tool result and is kept in the room's history, so
+			// a token a failed connector call quoted is taken out first
+			String message = e.getMessage() != null ? SecretRedactor.redactError(e.getMessage())
+					: e.getClass().getSimpleName();
 			return ToolExecutionResult.error(message, message);
 		}
 	}
@@ -1593,8 +1599,9 @@ public final class MCPUtility {
 	 * <p>
 	 * Each MEDIA part holding base64 data is written to the room folder, and the
 	 * result is replaced by a {@code SEMOSSMultimodalToolResponse} envelope that
-	 * names those files relative to the room. Image and PDF references are expanded
-	 * back into inline data only in the payload sent to the model (see
+	 * names those files relative to the room. Image and PDF references are turned
+	 * into the files' checked absolute paths only in the payload sent to the model,
+	 * where the model's Python client reads them (see
 	 * {@code MessageUtils#toJsonArrayWithImageData}); other media is named in the
 	 * text only. Pixel response wrappers retain their other outputs and metadata in
 	 * a text block, with the inline media replaced by room file references. Raw

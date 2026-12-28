@@ -49,6 +49,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -69,6 +70,7 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -78,6 +80,7 @@ import prerna.notifications.NotificationDbUtils;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
+import prerna.query.querystruct.SelectQueryStruct;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.DIHelperTestUtils;
@@ -839,6 +842,20 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertEquals("admin@test.com", owners.getFirst());
 	}
 
+	@Test
+	void testGetProjectOwners_leavesOutAnOwnerWithNoEmail() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createUser("user3", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user, "testProjectId", "user2id", "OWNER");
+		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user, "testProjectId", "user3id", "OWNER");
+		securityDb.insertData("UPDATE SMSS_USER SET EMAIL=NULL WHERE ID='adminid'");
+		securityDb.insertData("UPDATE SMSS_USER SET EMAIL=' ' WHERE ID='user2id'");
+
+		assertEquals(List.of("user3@test.com"), SecurityProjectUtils.getProjectOwners("testProjectId"));
+	}
+
 	///
 	/// getProjectUsers
 	///
@@ -994,28 +1011,6 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// testUserProjectIdForAlias
-	///
-
-	@Test
-	void testTestUserProjectIdForAlias_notFound() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-
-		// Method returns the input if no project is found
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user, "nonExistent");
-		assertEquals("nonExistent", result);
-	}
-
-	@Test
-	void testTestUserProjectIdForAlias_byId() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user, "testProjectId");
-		assertEquals("testProjectId", result);
-	}
-
-	///
 	/// deleteProject
 	///
 
@@ -1118,7 +1113,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 		IllegalAccessException ex = assertThrows(IllegalAccessException.class,
 				() -> SecurityProjectUtils.setProjectFavorite(user2, "testProjectId", true));
-		assertEquals("The user doesn't have the permission to modify his visibility of this project.", ex.getMessage());
+		assertEquals("The user doesn't have the permission to favorite this project.", ex.getMessage());
 	}
 
 	@Test
@@ -1173,7 +1168,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 		IllegalAccessException ex = assertThrows(IllegalAccessException.class,
 				() -> SecurityProjectUtils.setProjectVisibility(user2, "testProjectId", true));
-		assertEquals("The user doesn't have the permission to modify his visibility of this project.", ex.getMessage());
+		assertEquals("The user doesn't have the permission to show or hide this project.", ex.getMessage());
 	}
 
 	@Test
@@ -1297,6 +1292,23 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 	/// getAggregateProjectMetadata
 	///
+
+	/**
+	 * Values come back by their saved order, not by the order of the rows.
+	 */
+	@Test
+	void testGetAggregateProjectMetadata_valuesInTheirSavedOrder() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		SecurityProjectUtils.updateProjectMetadata(user, "testProjectId", Map.of("tag", List.of("a", "b", "c")));
+		// the rows stay where they are and their order is turned around
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"UPDATE PROJECTMETA SET METAORDER = 10 - METAORDER WHERE PROJECTID=?",
+				ps -> ps.setString(1, "testProjectId"));
+
+		assertEquals(List.of("c", "b", "a"),
+				SecurityProjectUtils.getAggregateProjectMetadata("testProjectId", List.of("tag"), true).get("tag"));
+	}
 
 	@Test
 	void testGetAggregateProjectMetadata() {
@@ -1459,6 +1471,21 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertEquals(-1, pending);
 	}
 
+	@Test
+	void testGetUserPendingAccessRequest_aWithdrawnRequestNoLongerWaits() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User secondUser = UnitTestSecurityAuthUtils.createUser("second", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		SecurityProjectUtils.setUserAccessRequest("secondid", "NATIVE", "testProjectId", "reason",
+				AccessPermissionEnum.EDIT.getId(), secondUser);
+		assertEquals(AccessPermissionEnum.EDIT.getId(),
+				SecurityProjectUtils.getUserPendingAccessRequest(secondUser, "testProjectId"));
+
+		assertTrue(OwnAccessRequests.withdraw(OwnAccessRequests.PROJECT, "testProjectId", secondUser));
+
+		assertEquals(-1, SecurityProjectUtils.getUserPendingAccessRequest(secondUser, "testProjectId"));
+	}
+
 	///
 	/// getUserAccessRequestsByProject
 	///
@@ -1533,6 +1560,31 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
+	/// setProjectGlobal and setProjectDiscoverable, when the save fails
+	///
+
+	@Test
+	void testSetProjectGlobalAndDiscoverable_aSaveThatFailsIsAnError() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", false);
+		SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", false);
+
+		UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_PROJECT", "UPDATE", "PROJECT");
+		try {
+			assertThrows(IllegalArgumentException.class,
+					() -> SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true));
+			assertThrows(IllegalArgumentException.class,
+					() -> SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", true));
+		} finally {
+			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_PROJECT");
+		}
+
+		assertFalse(SecurityProjectUtils.projectIsGlobal("testProjectId"));
+		assertFalse(SecurityProjectUtils.projectIsDiscoverable("testProjectId"));
+	}
+
+	///
 	/// getProjectMarkdown
 	///
 
@@ -1544,6 +1596,45 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 		String markdown = SecurityProjectUtils.getProjectMarkdown(user2, "testProjectId");
 		assertNull(markdown);
+	}
+
+	/**
+	 * A private project's markdown is read by the people in a team with access and,
+	 * once the project is public or discoverable, by everyone.
+	 */
+	@Test
+	void testGetProjectMarkdown_teamPublicAndDiscoverable() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", false);
+		SecurityProjectUtils.updateProjectMetadata(user, "testProjectId", Map.of(Constants.MARKDOWN, "# Title"));
+		assertEquals("# Title", SecurityProjectUtils.getProjectMarkdown(user, "testProjectId"));
+		assertNull(SecurityProjectUtils.getProjectMarkdown(user2, "testProjectId"));
+
+		joinTeamWithProjectAccess(user, "user2id", "testProjectId");
+		assertEquals("# Title", SecurityProjectUtils.getProjectMarkdown(user2, "testProjectId"));
+		assertNull(SecurityProjectUtils.getProjectMarkdown(user3, "testProjectId"));
+
+		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true);
+		assertEquals("# Title", SecurityProjectUtils.getProjectMarkdown(user3, "testProjectId"));
+
+		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", false);
+		SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", true);
+		assertEquals("# Title", SecurityProjectUtils.getProjectMarkdown(user3, "testProjectId"));
+	}
+
+	/**
+	 * Makes a custom team with Read-Only access to a project and puts a native user
+	 * in it.
+	 */
+	private static void joinTeamWithProjectAccess(User admin, String userId, String projectId) throws Exception {
+		AdminSecurityGroupUtils teams = AdminSecurityGroupUtils.getInstance(admin);
+		teams.addGroup(admin, "team", "CUSTOM", "a team");
+		teams.addUserToGroup(admin, "team", userId, "NATIVE", null);
+		teams.addGroupProjectPermission(admin, "team", "CUSTOM", projectId, AccessPermissionEnum.READ_ONLY.getId(),
+				null);
 	}
 
 	@Test
@@ -1984,31 +2075,6 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// testUserProjectIdForAlias - additional cases
-	///
-
-	@Test
-	void testTestUserProjectIdForAlias_byName() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user, "testProjectName");
-		assertEquals("testProjectId", result);
-	}
-
-	@Test
-	void testTestUserProjectIdForAlias_globalProject() throws IllegalAccessException {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true);
-
-		// User2 doesn't have explicit access but project is global
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user2, "testProjectName");
-		assertEquals("testProjectId", result);
-	}
-
-	///
 	/// approveProjectUserAccessRequests & denyProjectUserAccessRequests
 	///
 
@@ -2160,6 +2226,30 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 				null, null, null, null);
 		assertNotNull(projects);
 		assertEquals(1, projects.size());
+	}
+
+	/**
+	 * A project a custom team gives access to is not one to ask for, and it is
+	 * again once the team's access has ended.
+	 */
+	@Test
+	void testGetUserDiscoverableProjectList_leavesOutTeamAccess() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", true);
+		joinTeamWithProjectAccess(user, "user2id", "testProjectId");
+
+		assertTrue(SecurityProjectUtils.getUserDiscoverableProjectList(user2, null, null, null, null, null, null)
+				.isEmpty());
+
+		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE GROUPPROJECTPERMISSION SET ENDDATE=? WHERE PROJECTID=?",
+				ps -> {
+					ps.setTimestamp(1, Timestamp.valueOf(LocalDateTime.now().minusDays(2)));
+					ps.setString(2, "testProjectId");
+				});
+		assertEquals(1,
+				SecurityProjectUtils.getUserDiscoverableProjectList(user2, null, null, null, null, null, null).size());
 	}
 
 	///
@@ -2454,7 +2544,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> SecurityProjectUtils.createInsightsDatabase(user, "exported", folder.toString()));
-		assertEquals("Error occured creating the insights database", e.getMessage());
+		assertEquals("Error occurred creating the insights database", e.getMessage());
 		assertFalse(new File(folder.toFile(), "insights_database.mv.db").exists());
 	}
 
@@ -2550,7 +2640,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 				MockedStatic<EmailUtility> emails = mockStatic(EmailUtility.class)) {
 			utility.when(Utility::isNotificationDatabaseEnabled).thenReturn(true);
 			notifications.when(() -> NotificationDbUtils.createNotification(any(), any(), any(), any(), any(), any(),
-					any(), any(), any(), any())).thenAnswer(invocation -> {
+					any(), any(), any(), any(), any())).thenAnswer(invocation -> {
 						// the save has committed: no transaction holds the connection, and
 						// a read sees the grant and the approval
 						assertFalse(insideSecurityTransaction());
@@ -2562,11 +2652,13 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 			SecurityProjectUtils.approveProjectUserAccessRequests(user, "testProjectId", requests, null);
 
-			notifications.verify(() -> NotificationDbUtils.createNotification(eq(user), eq("secondid"), eq("NATIVE"),
-					eq("testProjectId"), eq(NotificationConstants.Type.REQUEST_APPROVAL),
-					eq(NotificationConstants.APP_CATALOG), any(), isNull(), eq("EDIT"), any()), times(1));
+			notifications.verify(
+					() -> NotificationDbUtils.createNotification(eq(user), eq("secondid"), eq("NATIVE"),
+							eq("testProjectId"), eq(NotificationConstants.Type.REQUEST_APPROVAL),
+							eq(NotificationConstants.APP_CATALOG), any(), isNull(), eq("EDIT"), isNull(), any()),
+					times(1));
 			emails.verify(() -> EmailUtility.sendAccessRequestApprovalEmailNotification(user, "secondid", "NATIVE",
-					"testProjectId", "EDIT", EmailUtility.RESOURCE_TYPE.PROJECT), times(1));
+					"testProjectId", "EDIT", null, EmailUtility.RESOURCE_TYPE.PROJECT), times(1));
 		}
 	}
 
@@ -2679,7 +2771,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 				MockedStatic<NotificationDbUtils> notifications = mockStatic(NotificationDbUtils.class)) {
 			utility.when(Utility::isNotificationDatabaseEnabled).thenReturn(true);
 			notifications.when(() -> NotificationDbUtils.createNotification(any(), any(), any(), any(), any(), any(),
-					any(), any(), any(), any())).thenAnswer(invocation -> {
+					any(), any(), any(), any(), any())).thenAnswer(invocation -> {
 						// the save has committed: no transaction holds the connection, and
 						// a read sees everyone it added
 						assertFalse(insideSecurityTransaction());
@@ -2694,7 +2786,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 			notifications.verify(() -> NotificationDbUtils.createNotification(any(), any(), any(), eq("testProjectId"),
 					eq(NotificationConstants.Type.USER_ADDITION), eq(NotificationConstants.APP_CATALOG), any(), any(),
-					any(), any()), times(2));
+					any(), isNull(), any()), times(2));
 		}
 	}
 
@@ -2738,7 +2830,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 				MockedStatic<NotificationDbUtils> notifications = mockStatic(NotificationDbUtils.class)) {
 			utility.when(Utility::isNotificationDatabaseEnabled).thenReturn(true);
 			notifications.when(() -> NotificationDbUtils.createNotification(any(), any(), any(), any(), any(), any(),
-					any(), any(), any(), any())).thenAnswer(invocation -> {
+					any(), any(), any(), any(), any())).thenAnswer(invocation -> {
 						// the save has committed: no transaction holds the connection, and
 						// a read sees the change
 						assertFalse(insideSecurityTransaction());
@@ -2751,7 +2843,8 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 			notifications.verify(() -> NotificationDbUtils.createNotification(eq(user), eq("secondid"), any(),
 					eq("testProjectId"), eq(NotificationConstants.Type.PERMISSION_CHANGE),
-					eq(NotificationConstants.APP_CATALOG), any(), eq("READ_ONLY"), eq("EDIT"), any()), times(1));
+					eq(NotificationConstants.APP_CATALOG), any(), eq("READ_ONLY"), eq("EDIT"), isNull(), any()),
+					times(1));
 		}
 	}
 
@@ -2784,6 +2877,37 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		SecurityProjectUtils.setProjectVisibility(user, "testProjectId", false);
 		assertEquals(2L, count("SELECT COUNT(*) FROM USERPROJECTPREFERENCE WHERE PROJECTID=? AND VISIBILITY=FALSE",
 				"testProjectId"));
+	}
+
+	///
+	/// getProjectDisplayNamesByIds
+	///
+
+	@Test
+	void projectNamesAreReadForMoreIdsThanOneListOfValuesHolds() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("first", "First", user);
+		UnitTestSecurityAuthUtils.createProject("middle", "Middle", user);
+		UnitTestSecurityAuthUtils.createProject("last", "Last", user);
+		List<String> ids = new ArrayList<>();
+		for (int i = 0; i < 1200; i++) {
+			ids.add("missing" + i);
+		}
+		ids.set(0, "first");
+		ids.set(600, "middle");
+		ids.set(1199, "last");
+
+		try (MockedStatic<QueryExecutionUtility> queries = mockStatic(QueryExecutionUtility.class,
+				CALLS_REAL_METHODS)) {
+			assertEquals(Map.of("first", "First", "middle", "Middle", "last", "Last"),
+					SecurityProjectUtils.getProjectDisplayNamesByIds(ids));
+			// the ids are read in parts that stay under every database's limit on the
+			// values of one IN list
+			queries.verify(
+					() -> QueryExecutionUtility.flushRsToMap(any(IDatabaseEngine.class), any(SelectQueryStruct.class)),
+					times(3));
+		}
+		assertEquals(Map.of(), SecurityProjectUtils.getProjectDisplayNamesByIds(List.of()));
 	}
 
 	private long count(String sql, Object... params) throws SQLException {

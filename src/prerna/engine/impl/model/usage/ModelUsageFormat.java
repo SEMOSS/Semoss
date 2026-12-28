@@ -78,7 +78,7 @@ final class ModelUsageFormat {
 		// the soonest reset among them
 		if (step.getLimitType() == StepLimitType.TEAM) {
 			List<String> teams = new ArrayList<>();
-			for (Step team : evaluation.getTeamsReached()) {
+			for (Step team : evaluation.getTeamsUsedUp()) {
 				teams.add(team.getKey().subjectId());
 			}
 			if (teams.size() <= 1) {
@@ -125,6 +125,14 @@ final class ModelUsageFormat {
 				ModelUsageWindows.isSliding(check.window()), resetsAt);
 	}
 
+	/**
+	 * Words which limit is used up, for the start of a refusal's message.
+	 *
+	 * @param limitType the kind of limit that refused the call
+	 * @param check     the rule that refused, or null
+	 * @param modelName the model's name
+	 * @return the sentence
+	 */
 	private static String sentence(StepLimitType limitType, RuleCheck check, String modelName) {
 		String amount = check == null ? "limit" : amount(check.rule.getMetric(), check.amount);
 		String per = check == null ? "" : " " + per(check.window(), check.length());
@@ -178,7 +186,7 @@ final class ModelUsageFormat {
 	 */
 	private static String granteeName(Step step) {
 		String granteeId = step.getKey().subjectId();
-		return step.getKey().isAppGrantee() ? SecurityProjectUtils.getProjectDisplayNameForId(granteeId)
+		return step.getKey().isProjectGrantee() ? SecurityProjectUtils.getProjectDisplayNameForId(granteeId)
 				: SecurityEngineUtils.getEngineAliasForId(granteeId);
 	}
 
@@ -189,9 +197,16 @@ final class ModelUsageFormat {
 	 * @return the words before the app's or engine's name
 	 */
 	private static String granteeWay(Step step) {
-		return step.getKey().isAppGrantee() ? "in " : "through ";
+		return step.getKey().isProjectGrantee() ? "in " : "through ";
 	}
 
+	/**
+	 * Names the limit a rule belongs to, to fit inside a sentence.
+	 *
+	 * @param check     the rule
+	 * @param modelName the model's name
+	 * @return the limit's name, such as "your limit on" the model
+	 */
 	private static String source(RuleCheck check, String modelName) {
 		switch (check.step.getLimitType()) {
 		case MODEL_TOTAL:
@@ -257,6 +272,12 @@ final class ModelUsageFormat {
 		return "$" + format.format(shown);
 	}
 
+	/**
+	 * Writes a length of time in the largest unit it is a whole number of.
+	 *
+	 * @param millis milliseconds
+	 * @return the length, such as {@code 2 hours}
+	 */
 	private static String duration(long millis) {
 		if (millis % ModelUsageWindows.HOUR_MILLIS == 0) {
 			long hours = millis / ModelUsageWindows.HOUR_MILLIS;
@@ -273,6 +294,13 @@ final class ModelUsageFormat {
 		return millis + " milliseconds";
 	}
 
+	/**
+	 * Words how often an amount is given, to follow the amount.
+	 *
+	 * @param window the rule's window
+	 * @param length how many minutes or hours a sliding window is, 1 otherwise
+	 * @return the words, such as {@code a day} or {@code every 5 hours}
+	 */
 	private static String per(Window window, int length) {
 		switch (window) {
 		case MINUTE:
@@ -290,6 +318,13 @@ final class ModelUsageFormat {
 		}
 	}
 
+	/**
+	 * Words how long a used up limit stays used up, to end a sentence with.
+	 *
+	 * @param window the rule's window
+	 * @param length how many minutes or hours a sliding window is, 1 otherwise
+	 * @return the words, such as {@code for today} or {@code for these 5 hours}
+	 */
 	private static String during(Window window, int length) {
 		switch (window) {
 		case MINUTE:

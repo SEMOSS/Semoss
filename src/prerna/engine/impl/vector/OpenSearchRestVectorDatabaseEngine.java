@@ -41,7 +41,6 @@ import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -70,8 +69,10 @@ import com.jayway.jsonpath.spi.json.GsonJsonProvider;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.om.Insight;
@@ -255,8 +256,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 	private Map<String, String> otherPropsToType = new HashMap<>();
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.clusterUrl = this.smssProp.getProperty(Constants.HOSTNAME);
 		this.username = this.smssProp.getProperty(Constants.USERNAME);
@@ -592,8 +593,9 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 				throw new IllegalArgumentException("Insight must be provided to run Model Engine Encoder");
 			}
 			IModelEngine engine = Utility.getModel(this.embedderEngineId);
-			EmbeddingsModelEngineResponse embeddingsResponse = engine
-					.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
+			EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
+					Arrays.asList(new String[] { searchStatement }), insight,
+					EmbeddingPurposeEnum.QUERY.toParameters());
 			vectorString = GSON.toJson(convertListNumToJsonArray(embeddingsResponse.getResponse().get(0)));
 		}
 
@@ -604,7 +606,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				sizeParam = Integer.parseInt(parameters.get("size") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Given illegal size parameter: ", e.getMessage());
+				classLogger.warn("Invalid size parameter: {}", Utility.cleanLogString(e.getMessage()));
 			}
 		}
 		size = Math.min(limitParam, sizeParam);
@@ -615,7 +617,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				kParam = Integer.parseInt(parameters.get("k") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Given illegal size parameter: ", e.getMessage());
+				classLogger.warn("Invalid k parameter: {}", Utility.cleanLogString(e.getMessage()));
 			}
 		}
 		k = Math.min(kParam, 9999);
@@ -626,7 +628,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				fromParam = Integer.parseInt(parameters.get("from") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Given illegal from parameter: ", e.getMessage());
+				classLogger.warn("Invalid from parameter: {}", Utility.cleanLogString(e.getMessage()));
 			}
 		}
 		baseFrom = Math.max(fromParam, 0);
@@ -749,7 +751,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				sizeParam = Integer.valueOf(parameters.get("size") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Given illegal size parameter: ", e.getMessage());
+				classLogger.warn("Invalid size parameter: {}", Utility.cleanLogString(e.getMessage()));
 			}
 		}
 		if (sizeParam != null && sizeParam > 0) {
@@ -894,7 +896,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				sizeParam = Integer.valueOf(parameters.get("size") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Given illegal size parameter: ", e.getMessage());
+				classLogger.warn("Invalid size parameter: {}", Utility.cleanLogString(e.getMessage()));
 			}
 		}
 		if (sizeParam != null && sizeParam > 0) {
@@ -1189,7 +1191,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 				return false;
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed HEAD request to {}: {}", url, e.getMessage());
+			classLogger.error("Failed HEAD request to {}", url, e);
 			throw new RuntimeException("Failed to check index existence; see above log.", e);
 		}
 	}

@@ -28,6 +28,7 @@
 package prerna.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -205,5 +206,38 @@ class UtilityUnitTests {
 		assertEquals("", Utility.toValidName(null));
 		assertEquals("", Utility.toValidName("2024 (1)"));
 		assertEquals("", Utility.toValidName("\u65e5\u672c"));
+	}
+
+	@Test
+	void textWrittenAsItIsKeepsEveryPercentSignAndPlus() {
+		String query = "Query(\"select * from t where c like '%F23r2%' and d = 'a+b'\");";
+		assertEquals(query, Utility.decodeURIComponentWhenEncoded(query));
+		assertEquals("50% off", Utility.decodeURIComponentWhenEncoded("50% off"));
+		assertEquals("{\"a\":\"%41\"}", Utility.decodeURIComponentWhenEncoded("{\"a\":\"%41\"}"));
+		String presignedUrl = "https://bucket.example.com/a%20b.png?X-Amz-Signature=ab%2Fcd%2Bef";
+		assertEquals(presignedUrl, Utility.decodeURIComponentWhenEncoded(presignedUrl));
+		assertNull(Utility.decodeURIComponentWhenEncoded(null));
+		assertEquals("", Utility.decodeURIComponentWhenEncoded(""));
+	}
+
+	@Test
+	void textThatIsEntirelyUriEncodedIsDecoded() {
+		String query = "Query(\"select * from t where c like '%F23r2%' and d = 'a+b'\");";
+		assertEquals(query, Utility.decodeURIComponentWhenEncoded(
+				"Query(%22select%20*%20from%20t%20where%20c%20like%20'%25F23r2%25'%20and%20d%20%3D%20'a%2Bb'%22)%3B"));
+		assertEquals(query, Utility.decodeURIComponentWhenEncoded(Utility.encodeURIComponent(query)));
+		assertEquals("caf\u00e9 = 1", Utility.decodeURIComponentWhenEncoded("caf%C3%A9%20%3D%201"));
+		assertEquals("https://example.com/a b.png",
+				Utility.decodeURIComponentWhenEncoded("https%3A%2F%2Fexample.com%2Fa%20b.png"));
+	}
+
+	@Test
+	void textThatOnlyLooksEncodedIsKept() {
+		// a byte that is not UTF-8, or a percent sign without two hex digits
+		assertEquals("Run%F2()", Utility.decodeURIComponentWhenEncoded("Run%F2()"));
+		assertEquals("Run%2()", Utility.decodeURIComponentWhenEncoded("Run%2()"));
+		assertEquals("Run%", Utility.decodeURIComponentWhenEncoded("Run%"));
+		// a plus sign is not something encodeURIComponent writes
+		assertEquals("a+b%20c", Utility.decodeURIComponentWhenEncoded("a+b%20c"));
 	}
 }

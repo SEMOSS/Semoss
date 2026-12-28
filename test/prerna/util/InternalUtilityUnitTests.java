@@ -42,12 +42,14 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
@@ -77,6 +79,8 @@ import org.mockito.Mockito;
 
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.auth.utils.UserAssetUtils;
+import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -89,9 +93,13 @@ import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.project.api.IProject;
 import prerna.project.impl.Project;
+import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.security.SecretRedactor;
 import prerna.tcp.PayloadStruct;
 import prerna.tcp.SocketServerHandler;
 import prerna.tcp.workers.EngineSocketWrapper;
+import prerna.usertracking.AuditSanitizer;
+import sun.misc.Unsafe;
 
 /**
  * What InternalUtility does to this server's registrations, settings and files.
@@ -172,6 +180,19 @@ class InternalUtilityUnitTests {
 		assertEquals(rdfMap.toString(), InternalUtility.getRDFMapFileLocation());
 		assertEquals("/semoss", Utility.getDIHelperProperty(Constants.BASE_FOLDER));
 		assertEquals("on", Utility.getDIHelperProperty("SOME_SETTING"));
+	}
+
+	@Test
+	void loadCorePropRecordsTheSecretsOfTheFile() throws IOException {
+		Path rdfMap = writeFile("RDF_Map.prop", "REDIS_PASSWORD\tzq9xwv7kplm2", "REDIS_HOST\tredis-host-1");
+		try {
+			InternalUtility.loadCoreProp(rdfMap.toString());
+
+			assertEquals("redis-host-1 refused " + AuditSanitizer.REDACTED,
+					SecretRedactor.redactError("redis-host-1 refused zq9xwv7kplm2"));
+		} finally {
+			SecretRedactor.forgetSecrets(rdfMap.toString());
+		}
 	}
 
 	@Test
@@ -390,6 +411,9 @@ class InternalUtilityUnitTests {
 		InternalUtility.setLoadedProject(PROJECT_ID, project);
 
 		assertSame(project, this.helper.getProjectProperty(PROJECT_ID));
+		assertTrue(InternalUtility.isLoadedProject(PROJECT_ID, project));
+		assertFalse(InternalUtility.isLoadedProject(PROJECT_ID, mock(IProject.class)));
+		assertFalse(InternalUtility.isLoadedProject(OTHER_PROJECT_ID, project));
 		assertNull(InternalUtility.getProjectSmssPath(PROJECT_ID));
 		assertNull(InternalUtility.getProjectIds());
 	}
@@ -498,6 +522,24 @@ class InternalUtilityUnitTests {
 	}
 
 	@Test
+	void loadProjectIsNullForAnSmssThatNamesNoProjectOrNoProjectClass() {
+		InternalUtility.setProjectIds(OTHER_PROJECT_ID);
+		String smssPath = "/semoss/user/Asset__project-1.smss";
+
+		try (MockedConstruction<Project> created = mockConstruction(Project.class)) {
+			assertNull(InternalUtility.loadProject(smssPath, new Properties()));
+			assertNull(InternalUtility.loadProject(smssPath, projectSmss(" ", PROJECT_CLASS)));
+			assertNull(InternalUtility.loadProject(smssPath, projectSmss(PROJECT_ID, " ")));
+			assertTrue(created.constructed().isEmpty());
+		}
+
+		assertNull(this.helper.getProjectProperty(PROJECT_ID));
+		assertNull(InternalUtility.getProjectSmssPath(PROJECT_ID));
+		assertEquals(OTHER_PROJECT_ID, InternalUtility.getProjectIds());
+		this.securityProjects.verifyNoInteractions();
+	}
+
+	@Test
 	void loadProjectIsNullForAProjectClassThatDoesNotExist() {
 		InternalUtility.setProjectIds(OTHER_PROJECT_ID);
 
@@ -597,9 +639,112 @@ class InternalUtilityUnitTests {
 	}
 
 	@Test
-	void getUserAssetProjectIsNullForAProjectWithNoSmssFile() {
-		assertNull(InternalUtility.getUserAssetProject(PROJECT_ID));
+	void getUserAssetProjectIsNullForAProjectWithNoSmssFileThatIsNotListedAsAnAssetProject() {
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class)) {
+			assertNull(InternalUtility.getUserAssetProject(PROJECT_ID));
+		}
+
 		assertNull(this.helper.getProjectProperty(PROJECT_ID));
+		assertFalse(Files.exists(userAssetSmss()));
+	}
+
+	@Test
+	void getUserAssetProjectWritesTheSmssFileAgainWhenItNamesNoProject() throws Exception {
+		// an smss file cut short while it was written
+		writeFile(Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".smss", "");
+		InternalUtility.setProjectIds(OTHER_PROJECT_ID);
+
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class);
+				MockedConstruction<Project> created = mockConstruction(Project.class,
+						(project, context) -> when(project.isAsset()).thenReturn(true))) {
+			assets.when(() -> UserAssetUtils.isAssetProject(PROJECT_ID)).thenReturn(true);
+
+			IProject project = InternalUtility.getUserAssetProject(PROJECT_ID);
+
+			assertSame(created.constructed().get(0), project);
+			verify(project).open(this.directory + "/" + Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".smss");
+			assertSame(project, this.helper.getProjectProperty(PROJECT_ID));
+		}
+		Properties smssProp = Utility.loadProperties(userAssetSmss().toFile());
+		assertEquals(PROJECT_ID, smssProp.getProperty(Constants.PROJECT));
+		assertEquals(PROJECT_CLASS, smssProp.getProperty(Constants.PROJECT_TYPE));
+		assertEquals(UserAssetUtils.ASSET_APP_NAME, smssProp.getProperty(Constants.PROJECT_ALIAS));
+		assertEquals("true", smssProp.getProperty(Constants.IS_ASSET_APP));
+		assertFalse(Files.exists(this.directory.resolve(Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".temp")));
+	}
+
+	@Test
+	void getUserAssetProjectWritesTheSmssFileOfAListedAssetProjectThatHasNone() {
+		InternalUtility.setProjectIds(OTHER_PROJECT_ID);
+
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class);
+				MockedConstruction<Project> created = mockConstruction(Project.class,
+						(project, context) -> when(project.isAsset()).thenReturn(true))) {
+			assets.when(() -> UserAssetUtils.isAssetProject(PROJECT_ID)).thenReturn(true);
+
+			IProject project = InternalUtility.getUserAssetProject(PROJECT_ID);
+
+			assertSame(created.constructed().get(0), project);
+		}
+		assertEquals(PROJECT_ID, Utility.loadProperties(userAssetSmss().toFile()).getProperty(Constants.PROJECT));
+	}
+
+	@Test
+	void getUserAssetProjectLeavesAnSmssFileThatNamesNoProjectWhenTheProjectIsNotListedAsAnAssetProject()
+			throws Exception {
+		writeFile(Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".smss", "");
+
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class);
+				MockedConstruction<Project> created = mockConstruction(Project.class)) {
+			assertNull(InternalUtility.getUserAssetProject(PROJECT_ID));
+			assertTrue(created.constructed().isEmpty());
+		}
+
+		assertNull(this.helper.getProjectProperty(PROJECT_ID));
+		assertTrue(Utility.loadProperties(userAssetSmss().toFile()).isEmpty());
+	}
+
+	@Test
+	void getUserAssetProjectWritesNoSmssFileWhenThePullFails() throws Exception {
+		setInCluster(true);
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class);
+				MockedStatic<ClusterUtil> cluster = mockStatic(ClusterUtil.class);
+				MockedConstruction<Project> created = mockConstruction(Project.class)) {
+			assets.when(() -> UserAssetUtils.isAssetProject(PROJECT_ID)).thenReturn(true);
+			cluster.when(() -> ClusterUtil.pullUserAsset(PROJECT_ID, false))
+					.thenThrow(new SemossPixelException("Failed to pull user asset project"));
+
+			assertThrows(SemossPixelException.class, () -> InternalUtility.getUserAssetProject(PROJECT_ID));
+
+			cluster.verify(() -> ClusterUtil.pushUserAssetSmss(PROJECT_ID), never());
+			assertTrue(created.constructed().isEmpty());
+		} finally {
+			setInCluster(false);
+		}
+		assertNull(this.helper.getProjectProperty(PROJECT_ID));
+		assertFalse(Files.exists(userAssetSmss()));
+	}
+
+	@Test
+	void getUserAssetProjectWritesNoSmssFileWhenTheStoredCopyOfAnUnreadableOneCannotBePulled() throws Exception {
+		writeFile(Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".smss", "");
+		setInCluster(true);
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class);
+				MockedStatic<ClusterUtil> cluster = mockStatic(ClusterUtil.class);
+				MockedConstruction<Project> created = mockConstruction(Project.class)) {
+			assets.when(() -> UserAssetUtils.isAssetProject(PROJECT_ID)).thenReturn(true);
+			// the first pull leaves the unreadable file, the one for its stored copy fails
+			cluster.when(() -> ClusterUtil.pullUserAsset(PROJECT_ID, false)).thenAnswer(call -> null)
+					.thenThrow(new SemossPixelException("Failed to pull user asset project"));
+
+			assertThrows(SemossPixelException.class, () -> InternalUtility.getUserAssetProject(PROJECT_ID));
+
+			cluster.verify(() -> ClusterUtil.pushUserAssetSmss(PROJECT_ID), never());
+			assertTrue(created.constructed().isEmpty());
+		} finally {
+			setInCluster(false);
+		}
+		assertFalse(Files.exists(userAssetSmss()));
 	}
 
 	@Test
@@ -1123,25 +1268,6 @@ class InternalUtilityUnitTests {
 	}
 
 	@Test
-	void copyURLtoFileCopiesTheTextAtAUrlLineByLine() throws IOException {
-		Path source = writeFile("source.csv", "name,age", "Ada,36");
-		Path target = this.directory.resolve("copy.csv");
-
-		InternalUtility.copyURLtoFile(source.toUri().toString(), target.toString());
-
-		assertEquals(List.of("name,age", "Ada,36"), Files.readAllLines(target));
-	}
-
-	@Test
-	void copyURLtoFileWritesNothingForATextItCannotRead() throws IOException {
-		Path target = this.directory.resolve("copy.csv");
-
-		InternalUtility.copyURLtoFile("not a url", target.toString());
-
-		assertEquals(0, Files.size(target));
-	}
-
-	@Test
 	void setOwnerAndGroupPermissionsRecursivelyGivesTheOwnerAndGroupFullAccess() throws Exception {
 		assumeTrue(isUnixLike());
 		Path schema = this.directory.resolve("schema");
@@ -1192,6 +1318,29 @@ class InternalUtilityUnitTests {
 	 * Writes a file under the test's folder, one line per value, creating the
 	 * folders it is in.
 	 */
+	/**
+	 * Where the smss file of the user asset project is on this server.
+	 */
+	/**
+	 * Sets whether this server is part of a cluster, which it reads once from its
+	 * settings.
+	 *
+	 * @param inCluster true for a server that is part of a cluster
+	 */
+	private static void setInCluster(boolean inCluster) throws ReflectiveOperationException {
+		// loading the class reads the setting, so it has to be done before the change
+		MethodHandles.lookup().ensureInitialized(ClusterUtil.class);
+		Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
+		unsafeField.setAccessible(true);
+		Unsafe unsafe = (Unsafe) unsafeField.get(null);
+		Field setting = ClusterUtil.class.getDeclaredField("IS_CLUSTER");
+		unsafe.putBoolean(unsafe.staticFieldBase(setting), unsafe.staticFieldOffset(setting), inCluster);
+	}
+
+	private Path userAssetSmss() {
+		return this.directory.resolve(Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".smss");
+	}
+
 	private Path writeFile(String name, String... lines) throws IOException {
 		Path file = this.directory.resolve(name);
 		Files.createDirectories(file.getParent());

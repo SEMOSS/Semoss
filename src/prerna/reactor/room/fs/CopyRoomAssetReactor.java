@@ -31,6 +31,7 @@ import java.util.List;
 
 import org.json.JSONObject;
 
+import prerna.auth.User;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -39,26 +40,41 @@ import prerna.util.FileSystemUtil.SavedAsset;
 
 public class CopyRoomAssetReactor extends AbstractRoomAssetsReactor {
 
+	public static final String SOURCE_ROOM_ID = "sourceRoomId";
+
 	public CopyRoomAssetReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ROOM_ID.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
-				ReactorKeysEnum.NEW_VALUE.getKey(), ReactorKeysEnum.OVERRIDE.getKey() };
-		this.keyRequired = new int[] { 1, 1, 1, 0 };
+				ReactorKeysEnum.NEW_VALUE.getKey(), ReactorKeysEnum.OVERRIDE.getKey(), SOURCE_ROOM_ID };
+		// newValue is only optional when copying from another room
+		this.keyRequired = new int[] { 1, 1, 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		String roomFolder = getRoomFolder(requireUser());
+		User user = requireUser();
+		String roomFolder = getRoomFolder(user);
 
 		String sourceFileName = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
 		String destFileName = this.keyValue.get(ReactorKeysEnum.NEW_VALUE.getKey());
-		if (sourceFileName == null || sourceFileName.trim().isEmpty() || destFileName == null
-				|| destFileName.trim().isEmpty()) {
-			throw new IllegalArgumentException("Must pass both source path and destination path");
+		String sourceRoomId = this.keyValue.get(SOURCE_ROOM_ID);
+		boolean override = getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false);
+		if (sourceFileName == null || sourceFileName.trim().isEmpty()) {
+			throw new IllegalArgumentException("Must pass the source path");
 		}
 
-		SavedAsset savedAsset = FileSystemUtil.copyAsset(roomFolder, sourceFileName, destFileName,
-				getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false));
+		SavedAsset savedAsset;
+		if (sourceRoomId != null && !sourceRoomId.trim().isEmpty() && !sourceRoomId.trim().equals(getRoomId())) {
+			// the user must own the other room too; its folder may first come from cloud storage
+			String sourceFolder = roomFolder(user, sourceRoomId.trim());
+			savedAsset = FileSystemUtil.copyAssetBetweenRooms(sourceFolder, sourceFileName, roomFolder, destFileName,
+					override);
+		} else {
+			if (destFileName == null || destFileName.trim().isEmpty()) {
+				throw new IllegalArgumentException("Must pass both source path and destination path");
+			}
+			savedAsset = FileSystemUtil.copyAsset(roomFolder, sourceFileName, destFileName, override);
+		}
 
 		pushRoom();
 		return FileSystemUtil.savedAssetsAsNounMetadata(List.of(savedAsset));
@@ -74,10 +90,16 @@ public class CopyRoomAssetReactor extends AbstractRoomAssetsReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
-				.description("Copy (clone) a file or directory in a room's folder to a new path")
-				.key(ReactorKeysEnum.FILE_PATH, "The source file or directory to copy, relative to the room's folder.")
+				.description("Copy (clone) a file or directory in a room's folder to a new path, or, with sourceRoomId, "
+						+ "copy one file from another room the user owns into this room's folder")
+				.key(ReactorKeysEnum.FILE_PATH,
+						"The source file or directory to copy, relative to the room's folder (or to the source room's "
+								+ "folder with sourceRoomId).")
 				.key(ReactorKeysEnum.NEW_VALUE,
-						"The destination path for the copy, relative to the room's folder. When something already exists there, override decides whether it is replaced or the copy is written beside it under the next copy number.")
+						"The destination path for the copy, relative to the room's folder. When something already exists there, override decides whether it is replaced or the copy is written beside it under the next copy number. Required within one room; with sourceRoomId it defaults to the file's own name.")
+				.key(SOURCE_ROOM_ID,
+						"Optional. Another room the signed in user owns to copy from. Only a single file, not a folder "
+								+ "or a link, of at most 10 MB.")
 				.key(ReactorKeysEnum.OVERRIDE,
 						key -> key.type(Boolean.class).description(FileSystemUtil.OVERRIDE_KEEP_DESCRIPTION))
 				.outputList(SavedAsset.class, FileSystemUtil.SAVED_ASSETS_OUTPUT_DESCRIPTION);

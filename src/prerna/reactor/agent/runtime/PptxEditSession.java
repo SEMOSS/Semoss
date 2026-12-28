@@ -50,6 +50,8 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 
+import prerna.reactor.agent.skill.SkillStager;
+
 /**
  * Original input and edit scope belong to the run, not to the generated
  * program.
@@ -78,8 +80,8 @@ final class PptxEditSession {
 	void capture() throws Exception {
 		Files.createDirectories(directory);
 		try (var paths = Files.walk(root)) {
-			for (Path path : paths.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".pptx"))
-					.filter(p -> !p.startsWith(root.resolve(".semoss")) && !p.startsWith(root.resolve(".claude")))
+			for (Path path : paths.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".pptx")).filter(
+					p -> !p.startsWith(root.resolve(".semoss")) && !p.startsWith(root.resolve(SkillStager.STAGING_DIR)))
 					.toList()) {
 				if (!path.toRealPath().startsWith(root.toRealPath())) {
 					throw new IllegalArgumentException("PPTX input escapes the working directory");
@@ -156,15 +158,15 @@ final class PptxEditSession {
 		}
 		Map<String, Set<Integer>> owners = owners(parts, ordered);
 		for (Object item : extras) {
-			if (!(item instanceof String)) throw new IllegalArgumentException("additionalParts must contain strings");
+			if (!(item instanceof String))
+				throw new IllegalArgumentException("additionalParts must contain strings");
 		}
 		JSONObject next = new JSONObject().put("sourceFilePath", source).put("filePath", output).put("editType", mode)
 				.put("slides", new JSONArray(selected)).put("allowedParts", new JSONArray(allowed))
 				.put("slideCount", ordered.size()).put("sourceHash", inputs.getString(source));
 		if (contract != null && (!source.equals(contract.getString("sourceFilePath"))
 				|| !output.equals(contract.getString("filePath")))) {
-			throw new IllegalArgumentException(
-					"Keep the original edit source and output filename");
+			throw new IllegalArgumentException("Keep the original edit source and output filename");
 		}
 		if (inputs.has(output) && !source.equals(output)
 				&& !inputs.getString(output).equals(inputs.getString(source))) {
@@ -193,8 +195,8 @@ final class PptxEditSession {
 					linked.put(new JSONObject().put("part", entry.getKey()).put("usedBySlides", entry.getValue()));
 				}
 			}
-			inspected.put(PptxSlideInspector.inspect(document, texts)
-					.put("slide", number).put("part", name).put("texts", texts).put("linkedParts", linked));
+			inspected.put(PptxSlideInspector.inspect(document, texts).put("slide", number).put("part", name)
+					.put("texts", texts).put("linkedParts", linked));
 		}
 		contract = next;
 		return new JSONObject().put("status", "prepared").put("edit", next)
@@ -207,9 +209,9 @@ final class PptxEditSession {
 		if (contract == null) {
 			if (inputs.has(output)) {
 				contract = new JSONObject().put("sourceFilePath", output).put("filePath", output)
-						.put("sourceHash", inputs.getString(output)).put("slideCount", orderedSlides(parts(original(output))).size())
-						.put("slides", new JSONArray()).put("allowedParts", new JSONArray())
-						.put("editType", "slides").put("scopeUnspecified", true);
+						.put("sourceHash", inputs.getString(output))
+						.put("slideCount", orderedSlides(parts(original(output))).size()).put("slides", new JSONArray())
+						.put("allowedParts", new JSONArray()).put("editType", "slides").put("scopeUnspecified", true);
 			}
 		} else if (!output.equals(contract.getString("filePath"))) {
 			throw new IllegalArgumentException("Keep the prepared output filename");
@@ -228,52 +230,71 @@ final class PptxEditSession {
 		Map<String, byte[]> before = parts(original(contract.getString("sourceFilePath"))), after = parts(output);
 		Set<String> broken = missingTargets(after);
 		broken.removeAll(missingTargets(before));
-		if (!broken.isEmpty()) throw new IllegalArgumentException("Edited package has missing linked files: " + broken);
+		if (!broken.isEmpty())
+			throw new IllegalArgumentException("Edited package has missing linked files: " + broken);
 		List<String> beforeSlides = orderedSlides(before), afterSlides = orderedSlides(after);
 		Map<String, Set<Integer>> beforeOwners = owners(before, beforeSlides), afterOwners = owners(after, afterSlides);
 		Set<Integer> selected = new TreeSet<>(), affected = new TreeSet<>();
 		contract.getJSONArray("slides").forEach(value -> selected.add(((Number) value).intValue()));
-		Set<String> names = new TreeSet<>(before.keySet()); names.addAll(after.keySet());
+		Set<String> names = new TreeSet<>(before.keySet());
+		names.addAll(after.keySet());
 		List<String> changed = new ArrayList<>(), meaningful = new ArrayList<>(), unassigned = new ArrayList<>();
 		List<String> added = new ArrayList<>(), removed = new ArrayList<>(), formatting = new ArrayList<>();
 		for (String part : names) {
 			byte[] a = before.get(part), b = after.get(part);
-			if (Arrays.equals(a, b)) continue;
+			if (Arrays.equals(a, b))
+				continue;
 			changed.add(part);
-			if (a == null) added.add(part);
-			if (b == null) removed.add(part);
+			if (a == null)
+				added.add(part);
+			if (b == null)
+				removed.add(part);
 			boolean isXml = part.endsWith(".xml") || part.endsWith(".rels");
-			if (a != null && b != null && isXml && canonical(xml(a)).equals(canonical(xml(b)))) continue;
+			if (a != null && b != null && isXml && canonical(xml(a)).equals(canonical(xml(b))))
+				continue;
 			meaningful.add(part);
 			Set<Integer> users = new TreeSet<>(beforeOwners.getOrDefault(part, Set.of()));
 			users.addAll(afterOwners.getOrDefault(part, Set.of()));
 			affected.addAll(users);
-			if (users.isEmpty()) unassigned.add(part);
-			if ("text".equals(contract.getString("editType")) && beforeSlides.contains(part)
-					&& a != null && b != null && !sameExceptText(a, b)) formatting.add(part);
+			if (users.isEmpty())
+				unassigned.add(part);
+			if ("text".equals(contract.getString("editType")) && beforeSlides.contains(part) && a != null && b != null
+					&& !sameExceptText(a, b))
+				formatting.add(part);
 		}
 		if (meaningful.isEmpty()) {
 			throw new IllegalArgumentException("No requested edit was saved; presentation content is unchanged");
 		}
-		Set<Integer> outside = new TreeSet<>(affected); outside.removeAll(selected);
+		Set<Integer> outside = new TreeSet<>(affected);
+		outside.removeAll(selected);
 		boolean orderChanged = !beforeSlides.equals(afterSlides);
 		List<String> warnings = new ArrayList<>();
-		if (contract.optBoolean("scopeUnspecified")) warnings.add("The requested slide scope was not recorded.");
-		else if (!outside.isEmpty()) warnings.add("Changes also affect slides outside the requested scope: " + outside + ".");
-		if (orderChanged) warnings.add("Slide order or slide count changed.");
-		if (!unassigned.isEmpty()) warnings.add("Some changed package parts could not be attributed to individual slides: " + unassigned + ".");
-		if (!formatting.isEmpty()) warnings.add("A wording edit also changed formatting or objects: " + formatting + ".");
-		Set<Integer> review = new TreeSet<>(selected); review.addAll(affected);
+		if (contract.optBoolean("scopeUnspecified"))
+			warnings.add("The requested slide scope was not recorded.");
+		else if (!outside.isEmpty())
+			warnings.add("Changes also affect slides outside the requested scope: " + outside + ".");
+		if (orderChanged)
+			warnings.add("Slide order or slide count changed.");
+		if (!unassigned.isEmpty())
+			warnings.add(
+					"Some changed package parts could not be attributed to individual slides: " + unassigned + ".");
+		if (!formatting.isEmpty())
+			warnings.add("A wording edit also changed formatting or objects: " + formatting + ".");
+		Set<Integer> review = new TreeSet<>(selected);
+		review.addAll(affected);
 		if (orderChanged || !unassigned.isEmpty() || contract.optBoolean("scopeUnspecified")) {
-			review.clear(); for (int i = 1; i <= afterSlides.size(); i++) review.add(i);
+			review.clear();
+			for (int i = 1; i <= afterSlides.size(); i++)
+				review.add(i);
 		}
 		boolean proposal = !warnings.isEmpty();
 		return new JSONObject().put("status", proposal ? "attention_required" : "passed")
-				.put("disposition", proposal ? "proposal" : "revision").put("sourceHash", contract.getString("sourceHash"))
-				.put("editType", contract.getString("editType")).put("slides", contract.getJSONArray("slides"))
-				.put("affectedSlides", affected).put("outsideRequestedSlides", outside).put("reviewSlides", review)
-				.put("changedParts", changed).put("contentChangedParts", meaningful).put("unassignedParts", unassigned)
-				.put("addedParts", added).put("removedParts", removed).put("warnings", warnings)
+				.put("disposition", proposal ? "proposal" : "revision")
+				.put("sourceHash", contract.getString("sourceHash")).put("editType", contract.getString("editType"))
+				.put("slides", contract.getJSONArray("slides")).put("affectedSlides", affected)
+				.put("outsideRequestedSlides", outside).put("reviewSlides", review).put("changedParts", changed)
+				.put("contentChangedParts", meaningful).put("unassignedParts", unassigned).put("addedParts", added)
+				.put("removedParts", removed).put("warnings", warnings)
 				.put("unchangedParts", before.size() - changed.size() + added.size());
 	}
 
@@ -368,7 +389,8 @@ final class PptxEditSession {
 				throw new IllegalArgumentException("Internal package relationship must target a package part");
 			}
 			target = uri.getPath();
-			if (target == null || target.isEmpty()) target = "/" + part;
+			if (target == null || target.isEmpty())
+				target = "/" + part;
 			Path parent = Path.of(part).getParent();
 			Path resolved = (target.startsWith("/") ? Path.of(target.substring(1))
 					: (parent == null ? Path.of("") : parent).resolve(target)).normalize();
@@ -403,12 +425,15 @@ final class PptxEditSession {
 	private static Set<String> missingTargets(Map<String, byte[]> parts) throws Exception {
 		Set<String> missing = new TreeSet<>();
 		for (String name : parts.keySet()) {
-			if (!name.endsWith(".rels")) continue;
+			if (!name.endsWith(".rels"))
+				continue;
 			int marker = name.lastIndexOf("_rels/");
-			if (marker < 0) continue;
+			if (marker < 0)
+				continue;
 			String source = name.substring(0, marker) + name.substring(marker + 6, name.length() - 5);
 			for (var link : relationships(parts, source).entrySet()) {
-				if (!parts.containsKey(link.getValue())) missing.add(name + "#" + link.getKey() + " -> " + link.getValue());
+				if (!parts.containsKey(link.getValue()))
+					missing.add(name + "#" + link.getKey() + " -> " + link.getValue());
 			}
 		}
 		return missing;
@@ -444,7 +469,11 @@ final class PptxEditSession {
 		}
 		return canonical(a).equals(canonical(b));
 	}
-	/** Compare XML content without treating namespace prefixes, attribute order or indentation as edits. */
+
+	/**
+	 * Compare XML content without treating namespace prefixes, attribute order or
+	 * indentation as edits.
+	 */
 	private static String canonical(Node node) {
 		StringBuilder result = new StringBuilder();
 		canonical(node, result, false);
@@ -458,28 +487,41 @@ final class PptxEditSession {
 
 	private static void canonical(Node node, StringBuilder out, boolean preserveSpace) {
 		if (node instanceof Element element) {
-			out.append('<'); token(out, element.getNamespaceURI()); token(out, element.getLocalName());
+			out.append('<');
+			token(out, element.getNamespaceURI());
+			token(out, element.getLocalName());
 			Map<String, String> attributes = new TreeMap<>();
 			var attrs = element.getAttributes();
 			for (int i = 0; i < attrs.getLength(); i++) {
 				Node attr = attrs.item(i);
 				if (!XMLConstants.XMLNS_ATTRIBUTE_NS_URI.equals(attr.getNamespaceURI()))
-					attributes.put(String.valueOf(attr.getNamespaceURI()) + "|" + attr.getLocalName(), attr.getNodeValue());
+					attributes.put(String.valueOf(attr.getNamespaceURI()) + "|" + attr.getLocalName(),
+							attr.getNodeValue());
 			}
-			attributes.forEach((key, value) -> { token(out, key); token(out, value); });
+			attributes.forEach((key, value) -> {
+				token(out, key);
+				token(out, value);
+			});
 			out.append('>');
 			String space = element.getAttributeNS(XMLConstants.XML_NS_URI, "space");
-			if (!space.isEmpty()) preserveSpace = space.equals("preserve");
+			if (!space.isEmpty())
+				preserveSpace = space.equals("preserve");
 		}
 		boolean elements = false;
 		for (Node child = node.getFirstChild(); child != null; child = child.getNextSibling())
-			if (child instanceof Element) elements = true;
+			if (child instanceof Element)
+				elements = true;
 		for (Node child = node.getFirstChild(); child != null; child = child.getNextSibling()) {
 			if (child.getNodeType() == Node.TEXT_NODE || child.getNodeType() == Node.CDATA_SECTION_NODE) {
-				if (!elements || preserveSpace || !child.getNodeValue().isBlank()) { out.append('T'); token(out, child.getNodeValue()); }
-			} else if (child instanceof Element) canonical(child, out, preserveSpace);
+				if (!elements || preserveSpace || !child.getNodeValue().isBlank()) {
+					out.append('T');
+					token(out, child.getNodeValue());
+				}
+			} else if (child instanceof Element)
+				canonical(child, out, preserveSpace);
 		}
-		if (node instanceof Element) out.append('/');
+		if (node instanceof Element)
+			out.append('/');
 	}
 
 }

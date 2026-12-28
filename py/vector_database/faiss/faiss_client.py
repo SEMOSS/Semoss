@@ -13,6 +13,7 @@ import re
 
 # CFG/SEMOSS packages
 from gaas_gpt_model import ModelEngine
+from genai_client.constants import EMBEDDING_PURPOSE, EmbeddingPurpose
 from ..constants import ENCODING_OPTIONS
 from ..utils.bm25_client import BM25Searcher
 from ._legacy_pickle_migration import migrate_pickle_to_safe
@@ -352,7 +353,9 @@ class FAISSSearcher:
             columns_to_return = list(self.ds.columns)
 
         search_vector = self.embeddings_engine.embeddings(
-            strings_to_embed=[question], insight_id=insight_id
+            strings_to_embed=[question],
+            param_dict={EMBEDDING_PURPOSE: EmbeddingPurpose.QUERY.value},
+            insight_id=insight_id,
         )
 
         if isinstance(search_vector, List):
@@ -946,6 +949,7 @@ class FAISSSearcher:
                     # get the embeddings for the document
                     vectors = self.embeddings_engine.embeddings(
                         strings_to_embed=list(source_dataset[target_column]),
+                        param_dict={EMBEDDING_PURPOSE: EmbeddingPurpose.DOCUMENT.value},
                         insight_id=insight_id,
                     )
                     vectors = np.array(vectors[0]["response"], dtype=np.float32)

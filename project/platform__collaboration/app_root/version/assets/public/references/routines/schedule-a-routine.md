@@ -85,6 +85,11 @@ Write it by following [skills/write-a-skill.md](../skills/write-a-skill.md): the
 files go in this chat's folder and `PublishSkill` saves them. A fixed layout goes
 in an HTML template so every run looks the same.
 
+Pass `CreateRoutine` an array of skill ID strings, for example
+`"skills": ["skill-id-1", "skill-id-2"]`, not skill objects or names. Get the IDs
+from `ListMySkills` or the published skill. These are added to the routine's
+existing skills, which remain unchanged. Omit `skills` to leave them unchanged.
+
 Skip the skill for a one-line answer.
 
 When the owner later wants a routine's result to look or work differently, change

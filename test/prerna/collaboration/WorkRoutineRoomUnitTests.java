@@ -46,6 +46,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
@@ -108,7 +109,8 @@ class WorkRoutineRoomUnitTests {
 		registry.when(SystemEngineRegistry::getCollaborationDb).thenReturn(engine);
 		try (Statement statement = connection.createStatement()) {
 			for (String table : List.of("WORK_INBOX_ROUTINE", "WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
-					"WORK_CUSTOM_ROUTINE", "WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE")) {
+					"WORK_CUSTOM_ROUTINE", "WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE",
+					"WORK_EXECUTIVE_EMAIL_ROUTINE")) {
 				statement.execute(
 						"CREATE TABLE " + table + " (OWNER_ID VARCHAR, OWNER_TYPE VARCHAR, ROUTINE_ID VARCHAR, "
 								+ "SETTINGS_JSON CLOB, ENABLED BOOLEAN, RUN_STATUS VARCHAR, STARTED_AT TIMESTAMP, "
@@ -169,9 +171,9 @@ class WorkRoutineRoomUnitTests {
 		connection.close();
 	}
 
-	@ParameterizedTest
-	@ValueSource(strings = { WorkInboxRoutine.ID, WorkAgendaRoutine.ID })
-	void opensExactOutputAsFirstAssistantMessageWithCollaborationTools(String routineId) {
+	@Test
+	void opensExactOutputAsFirstAssistantMessageWithCollaborationTools() {
+		String routineId = WorkInboxRoutine.ID;
 		String summary = "# Latest output\n\nEmail follow-ups and upcoming meetings.";
 		completed(user, routineId, STARTED, summary);
 
@@ -276,19 +278,51 @@ class WorkRoutineRoomUnitTests {
 
 	@Test
 	void aRoutineWhoseAgentAnsweredOpensTheRoomItWorkedInWithoutAChat() {
-		completed(user, WorkExpenseRoutine.ID, STARTED, "Suggested decision");
+		completed(user, WorkExecutiveEmailRoutine.ID, STARTED, "Saved one reply draft.");
 		User other = owner("owner-two");
-		try (MockedStatic<AutomationRunStore> history = runHistory(WorkExpenseRoutine.KIND, "run-1",
+		try (MockedStatic<AutomationRunStore> history = runHistory(WorkExecutiveEmailRoutine.KIND, "run-1",
 				AutomationConstants.STATUS_SUCCESS)) {
-			assertEquals("automation-room", open(WorkExpenseRoutine.ID));
+			assertEquals("automation-room", open(WorkExecutiveEmailRoutine.ID));
 			assertEquals("agent-room",
-					WorkRoutineRoom.open(insight, WorkExpenseRoutine.ID, null, "run-1").get("roomId"));
+					WorkRoutineRoom.open(insight, WorkExecutiveEmailRoutine.ID, null, "run-1").get("roomId"));
 			assertThrows(IllegalArgumentException.class,
-					() -> WorkRoutineRoom.open(insight(other), WorkExpenseRoutine.ID, null, "run-1"));
+					() -> WorkRoutineRoom.open(insight(other), WorkExecutiveEmailRoutine.ID, null, "run-1"));
 			rooms.verifyNoInteractions();
 		} finally {
 			other.removeUserMemory();
 		}
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "weekly-meeting-agendas,WORK_AGENDA_ROUTINE", "event-planning,WORK_EVENT_PLANNING_ROUTINE",
+			"expense-review,WORK_EXPENSE_ROUTINE", "wiki-maintenance,WORK_WIKI_ROUTINE" })
+	void retiredRoutinesAreAbsentEvenWithAnOldSchedule(String id, String table) throws Exception {
+		for (String type : List.of(AuthProvider.NATIVE.getLabel(), "other-provider")) {
+			CollaborationDbUtils.update("INSERT INTO " + table
+					+ " (OWNER_ID, OWNER_TYPE, ENABLED, STARTED_AT, SUMMARY) VALUES (?, ?, ?, ?, ?)",
+					"owner-one", type, true, CollaborationDbUtils.toTimestamp(STARTED, "startedAt"), "Previous report");
+		}
+		assertTrue(WorkRoutineRoom.recentRuns(insight).isEmpty());
+		assertThrows(IllegalArgumentException.class, () -> WorkRoutineRoom.runs(insight, id));
+		registry.when(SystemEngineRegistry::isSchedulerDbLoaded).thenReturn(true);
+		utility.when(() -> Utility.getDIHelperProperty(Constants.SCHEDULER_ENDPOINT))
+				.thenReturn("https://semoss.test/Monolith");
+		Scheduler scheduler = mock(Scheduler.class);
+		SchedulerFactorySingleton factory = mock(SchedulerFactorySingleton.class);
+		when(factory.getScheduler()).thenReturn(scheduler);
+		try (var factories = mockStatic(SchedulerFactorySingleton.class);
+				var recipes = mockStatic(SchedulerDatabaseUtility.class)) {
+			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
+			assertEquals("retired", WorkRoutineRoom.retire(user, id).get("status"));
+			verify(scheduler).deleteJob(any());
+			recipes.verify(() -> SchedulerDatabaseUtility.removeFromJobRecipesTable(anyString(), anyString()));
+		}
+		assertEquals(1, CollaborationDbUtils.count("SELECT COUNT(*) FROM " + table
+				+ " WHERE OWNER_TYPE = ? AND ENABLED = ? AND SUMMARY IS NOT NULL", AuthProvider.NATIVE.getLabel(), false));
+		assertEquals(1, CollaborationDbUtils.count("SELECT COUNT(*) FROM " + table
+				+ " WHERE OWNER_TYPE = ? AND ENABLED = ?", "other-provider", true));
+		assertThrows(IllegalArgumentException.class, () -> WorkRoutineRoom.retire(user, WorkInboxRoutine.ID));
+		assertThrows(IllegalArgumentException.class, () -> WorkRoutineRoom.retire(user, WorkExecutiveEmailRoutine.ID));
 	}
 
 	@Test
@@ -389,14 +423,14 @@ class WorkRoutineRoomUnitTests {
 					.thenReturn(List.of(Map.of(AutomationConstants.ROOM_ID, "custom-agent-room")));
 			history.when(() -> AutomationRunStore.deleteRuns(eq(scope), anyString())).thenReturn(1);
 
-			// five system routines and the owner's own
-			assertEquals(6, WorkRoutineRoom.deleteAll(user));
+			// both system routines, four retired histories, and the owner's own
+			assertEquals(7, WorkRoutineRoom.deleteAll(user));
 
 			assertTrue(closed.containsAll(List.of("agent-room", "loop-room", "custom-agent-room")));
 			history.verify(() -> AutomationRunStore.deleteRuns(scope, custom));
-			verify(scheduler, times(6)).deleteJob(any());
+			verify(scheduler, times(7)).deleteJob(any());
 			recipes.verify(() -> SchedulerDatabaseUtility.removeFromJobRecipesTable(anyString(), anyString()),
-					times(6));
+					times(7));
 		}
 	}
 
@@ -532,7 +566,7 @@ class WorkRoutineRoomUnitTests {
 
 	private void completed(User owner, String routineId, String started, String summary) {
 		String table = WorkInboxRoutine.ID.equals(routineId) ? "WORK_INBOX_ROUTINE"
-				: WorkExpenseRoutine.ID.equals(routineId) ? "WORK_EXPENSE_ROUTINE" : "WORK_AGENDA_ROUTINE";
+				: "WORK_EXECUTIVE_EMAIL_ROUTINE";
 		var identity = CollaborationDbUtils.ownerOf(owner);
 		CollaborationDbUtils.update("DELETE FROM " + table + " WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
 				identity.getValue0(), identity.getValue1());

@@ -42,7 +42,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.stream.Stream;
@@ -51,6 +50,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 
 /**
  * A local filesystem storage engine that performs all I/O via
@@ -79,8 +79,8 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 	protected Path pathPrefixRoot;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		migrateLegacyProperty(smssProp, PATH_PREFIX, LEGACY_LOCAL_PATH_PREFIX);
 
@@ -226,6 +226,22 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 		Path destination = Files.isDirectory(source) ? destinationRoot
 				: destinationRoot.resolve(source.getFileName().toString());
 		mirror(source, destination);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * The first file that cannot be copied stops the sync with its own exception,
+	 * so a sync that returns has copied every file.
+	 */
+	@Override
+	public void syncStorageToLocalRequireAllFiles(String storagePath, String localPath) throws Exception {
+		if (!Files.exists(resolveStoragePath(storagePath))) {
+			Files.createDirectories(Paths.get(localPath));
+			classLogger.debug("No files found to sync for: {}", storagePath);
+			return;
+		}
+		syncStorageToLocal(storagePath, localPath);
 	}
 
 	/**
@@ -379,6 +395,22 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 		} else {
 			Files.copy(source, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
 		}
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * The first file that cannot be copied stops the copy with its own exception,
+	 * so a copy that returns has copied every file.
+	 */
+	@Override
+	public void copyToLocalRequireAllFiles(String storageFilePath, String localFolderPath) throws Exception {
+		if (!Files.exists(resolveStoragePath(storageFilePath))) {
+			Files.createDirectories(Paths.get(localFolderPath));
+			classLogger.debug("No files found to copy for: {}", storageFilePath);
+			return;
+		}
+		copyToLocal(storageFilePath, localFolderPath);
 	}
 
 	private void copyDirectory(Path source, Path destination) throws Exception {

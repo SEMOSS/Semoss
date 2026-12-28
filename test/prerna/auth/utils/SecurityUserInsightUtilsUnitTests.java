@@ -113,6 +113,24 @@ public class SecurityUserInsightUtilsUnitTests extends AbstractSecurityUtilsUnit
 		assertEquals("EDIT", permission);
 	}
 
+	@Test
+	void aGrantGivesNothingFromItsEndDateOnWhileItsRowIsStillThere() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
+		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
+		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1",
+				List.of(Map.of("userid", user2Id, "permission", "EDIT")), null);
+		assertTrue(SecurityUserInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
+
+		UnitTestSecurityAuthUtils.endGrantYesterday("USERINSIGHTPERMISSION", "INSIGHTID", "iid1", user2Id);
+
+		assertFalse(SecurityUserInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
+		assertFalse(SecurityUserInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
+		assertNull(SecurityUserInsightUtils.getActualUserInsightPermission(user2, "pid1", "iid1"));
+	}
+
 	///
 	/// userCanViewInsight
 	///
@@ -426,6 +444,32 @@ public class SecurityUserInsightUtilsUnitTests extends AbstractSecurityUtilsUnit
 
 		long count = SecurityUserInsightUtils.getInsightUsersCount(user, "pid1", "iid1", null, "EDIT");
 		assertEquals(1, count);
+	}
+
+	/**
+	 * The list and its count find people by the same id, name, username and email,
+	 * so the total is of the people the list shows.
+	 */
+	@Test
+	void testGetInsightUsersCount_countsThePeopleTheSearchLists() throws IllegalAccessException {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+		UnitTestSecurityAuthUtils.createUser("jane", false);
+		UnitTestSecurityAuthUtils.createUser("omar", false);
+		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1",
+				List.of(Map.of("userid", "janeid", "permission", "EDIT"),
+						Map.of("userid", "omarid", "permission", "READ_ONLY")),
+				null);
+
+		for (String search : List.of("janeid", "janename", "jane@test.com", " jane ")) {
+			List<Map<String, Object>> users = SecurityUserInsightUtils.getInsightUsers(user, "pid1", "iid1", search,
+					null, -1, -1);
+			assertEquals(1, users.size(), search);
+			assertEquals("janeid", users.getFirst().get("id"), search);
+			assertEquals(1, SecurityUserInsightUtils.getInsightUsersCount(user, "pid1", "iid1", search, null), search);
+		}
+		assertEquals(0, SecurityUserInsightUtils.getInsightUsersCount(user, "pid1", "iid1", "nobody", null));
 	}
 
 	///

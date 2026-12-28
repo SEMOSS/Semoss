@@ -34,8 +34,11 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.security.spec.InvalidKeySpecException;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -282,9 +285,7 @@ public abstract class AbstractSecurityUtils {
 				// Drop TOOL_APP when the table has it, as SecurityOwlCreator does not declare
 				// it
 				if (allCols.stream().anyMatch("TOOL_APP"::equalsIgnoreCase)) {
-					String dropToolAppColumn = queryUtil.alterTableDropColumn("ENGINE", "TOOL_APP");
-					classLogger.info("Running sql {}", dropToolAppColumn);
-					securityDb.insertData(dropToolAppColumn);
+					dropRemovedColumn(securityDb, conn, queryUtil, "ENGINE", "TOOL_APP", database, schema);
 				}
 
 				// engines with no type are databases, and existing rows get their display name
@@ -440,7 +441,7 @@ public abstract class AbstractSecurityUtils {
 			SecurityUpdateUtils.fillAwaitingFirstLogin(securityDb);
 			// a person's limit on a model is kept with their login type; the limits kept
 			// with none get it from SMSS_USER where the user id has one login
-			SecurityModelUsageLimitUtils.fillDirectLimitLoginTypes(securityDb);
+			PermissionTablesLoginTypeMigration.fillDirectLimitLoginTypes(securityDb);
 
 			// SMSS_USER_ACCESS_KEYS
 			{
@@ -453,9 +454,7 @@ public abstract class AbstractSecurityUtils {
 							"DELETE FROM SMSS_USER_ACCESS_KEYS WHERE USERID IS NULL",
 							QueryExecutionUtility.NO_PARAMETERS);
 					classLogger.info("Deleted {} access keys with no USERID", deleted);
-					String dropIdColumn = queryUtil.alterTableDropColumn("SMSS_USER_ACCESS_KEYS", "ID");
-					classLogger.info("Running sql {}", dropIdColumn);
-					securityDb.insertData(dropIdColumn);
+					dropRemovedColumn(securityDb, conn, queryUtil, "SMSS_USER_ACCESS_KEYS", "ID", database, schema);
 				}
 			}
 
@@ -630,6 +629,45 @@ public abstract class AbstractSecurityUtils {
 	}
 
 	/**
+	 * Drops a column SecurityOwlCreator no longer declares, once a stage has found
+	 * it in the table. Several servers can start on one security database at the
+	 * same time and each finds the column before any of them drops it, so a column
+	 * another server dropped first is no failure. A database with IF EXISTS column
+	 * syntax drops it with IF EXISTS. On another database a failed drop is ignored
+	 * when the column is no longer in the table.
+	 *
+	 * @param securityDb the security database
+	 * @param conn       the connection of the stage, used to look up the columns
+	 * @param queryUtil  its query utility
+	 * @param table      the table
+	 * @param column     the column to drop
+	 * @param database   its database name
+	 * @param schema     its schema
+	 * @throws Exception when the drop fails and the column is still in the table
+	 */
+	private static void dropRemovedColumn(IRDBMSEngine securityDb, Connection conn, AbstractSqlQueryUtil queryUtil,
+			String table, String column, String database, String schema) throws Exception {
+		if (queryUtil.allowIfExistsModifyColumnSyntax()) {
+			String dropColumnSql = queryUtil.alterTableDropColumnIfExists(table, column);
+			classLogger.info("Running sql {}", dropColumnSql);
+			securityDb.insertData(dropColumnSql);
+			return;
+		}
+		String dropColumnSql = queryUtil.alterTableDropColumn(table, column);
+		classLogger.info("Running sql {}", dropColumnSql);
+		try {
+			securityDb.insertData(dropColumnSql);
+		} catch (SQLException e) {
+			// another server starting on this database dropped the column first
+			if (queryUtil.getTableColumns(conn, table, database, schema).stream().anyMatch(column::equalsIgnoreCase)) {
+				throw e;
+			}
+			classLogger.info("Column {} of {} is already dropped, by another server starting on this database", column,
+					table);
+		}
+	}
+
+	/**
 	 * Moves the model usage limits a security database from before MODELUSAGELIMIT
 	 * keeps in a table's four limit columns, through the deprecated
 	 * {@link ModelUsageLimitColumnMigration}, which is safe when several servers
@@ -637,7 +675,6 @@ public abstract class AbstractSecurityUtils {
 	 *
 	 * @param table ENGINEPERMISSION or SMSS_USER
 	 */
-	@SuppressWarnings("deprecation")
 	private static void moveModelUsageLimitColumns(IRDBMSEngine securityDb, Connection conn, String table,
 			List<String> columns, boolean allowIfExistsIndexs, String database, String schema) throws Exception {
 		ModelUsageLimitColumnMigration.move(securityDb, conn, table, columns, allowIfExistsIndexs, database, schema);
@@ -708,6 +745,57 @@ public abstract class AbstractSecurityUtils {
 			QueryExecutionUtility.executeUpdate(connection, queryUtil.insertIntoTable(table, colNames, types, row),
 					QueryExecutionUtility.NO_PARAMETERS);
 		}
+	}
+
+	/**
+	 * Replaces every metadata key definition of the engines, the projects or the
+	 * insights with the given ones, in one write: each key with its single or multi
+	 * setting, display order, display options and default values. A definition
+	 * given without default values keeps the ones its key has.
+	 *
+	 * @param table       the table of the definitions, such as
+	 *                    {@code ENGINEMETAKEYS}
+	 * @param metaoptions the definitions, each with {@code metakey},
+	 *                    {@code singlemulti}, {@code order} as a number,
+	 *                    {@code displayoptions} and, optionally,
+	 *                    {@code displayvalues}, the default values separated by
+	 *                    commas
+	 * @return true once they are saved, or false when the write fails and the
+	 *         definitions stay as they were
+	 */
+	static boolean replaceMetakeyOptions(String table, List<Map<String, Object>> metaoptions) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		try {
+			return QueryExecutionUtility.write(securityDb, connection -> {
+				// read before the rows are deleted, for the definitions that do not give theirs
+				Map<String, String> presentDefaults = new HashMap<>();
+				for (String[] row : QueryExecutionUtility.queryList(connection,
+						"SELECT METAKEY, DEFAULTVALUES FROM " + table, QueryExecutionUtility.NO_PARAMETERS,
+						rs -> new String[] { rs.getString(1), rs.getString(2) })) {
+					presentDefaults.put(row[0], row[1]);
+				}
+
+				QueryExecutionUtility.executeUpdate(connection, "DELETE FROM " + table + " WHERE 1=1",
+						QueryExecutionUtility.NO_PARAMETERS);
+				String insertSql = securityDb.getQueryUtil().createInsertPreparedStatementString(table,
+						new String[] { Constants.METAKEY, Constants.SINGLE_MULTI, Constants.DISPLAY_ORDER,
+								Constants.DISPLAY_OPTIONS, Constants.DEFAULT_VALUES });
+				QueryExecutionUtility.executeBatch(connection, insertSql, metaoptions, (ps, option) -> {
+					String metakey = (String) option.get("metakey");
+					ps.setString(1, metakey);
+					ps.setString(2, (String) option.get("singlemulti"));
+					ps.setInt(3, ((Number) option.get("order")).intValue());
+					ps.setString(4, (String) option.get("displayoptions"));
+					// given values replace the key's, and an empty value clears them
+					ps.setString(5, option.containsKey("displayvalues") ? (String) option.get("displayvalues")
+							: presentDefaults.get(metakey));
+				});
+				return true;
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to save the metadata key definitions in {}", table, e);
+		}
+		return false;
 	}
 
 	/**
@@ -1198,6 +1286,25 @@ public abstract class AbstractSecurityUtils {
 	}
 
 	/**
+	 * Reads the email addresses a query selects, without the people who have none,
+	 * so a person with no email never stops the email to the others.
+	 *
+	 * @param securityDb the security database
+	 * @param qs         a query whose one selector is {@code SMSS_USER__EMAIL}
+	 * @return the emails, in the order of the query; a list the caller may add to
+	 */
+	static List<String> readUserEmails(IRDBMSEngine securityDb, SelectQueryStruct qs) {
+		// flushToListString fails on a null value, so the query leaves out accounts
+		// with a null email
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("SMSS_USER__EMAIL", "!=", null, PixelDataType.NULL_VALUE));
+		List<String> emails = QueryExecutionUtility.flushToListString(securityDb, qs);
+		// or a blank one, which is no address to write to
+		emails.removeIf(ValueUtils::isBlank);
+		return emails;
+	}
+
+	/**
 	 * Keeps the SMSS_USER rows of any of the user's logins, each matched as
 	 * {@link #getLoginAccountFilter(String, String)} matches it.
 	 *
@@ -1221,7 +1328,8 @@ public abstract class AbstractSecurityUtils {
 
 	/**
 	 * Keep the rows of a person permission table that grant any of the user's
-	 * logins: a row whose id and login type match one of them.
+	 * logins now: a row whose id and login type match one of them and that has not
+	 * ended.
 	 *
 	 * @param user            the user; their logins come from the session
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
@@ -1239,8 +1347,8 @@ public abstract class AbstractSecurityUtils {
 	}
 
 	/**
-	 * Keep the rows of a person permission table that grant any of the given
-	 * logins, each as {@link #getLoginGrantsFilter} keeps them.
+	 * Keep the rows of a person permission table that grant any of the given logins
+	 * now, each as {@link #getLoginGrantsFilter} keeps them.
 	 *
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
 	 *                        USERINSIGHTPERMISSION
@@ -1251,14 +1359,15 @@ public abstract class AbstractSecurityUtils {
 	static IQueryFilter getLoginsGrantsFilter(String permissionTable, Collection<Pair<String, String>> logins) {
 		OrQueryFilter anyLogin = new OrQueryFilter();
 		for (Pair<String, String> login : logins) {
-			anyLogin.addFilter(getLoginGrantsFilter(permissionTable, login.getValue0(), login.getValue1()));
+			anyLogin.addFilter(getLoginRowsFilter(permissionTable, login.getValue0(), login.getValue1()));
 		}
 		if (anyLogin.isEmpty()) {
 			// No logins must never become an unrestricted query.
 			return new SimpleQueryFilter(new NounMetadata(1, PixelDataType.CONST_INT), "==",
 					new NounMetadata(0, PixelDataType.CONST_INT));
 		}
-		return anyLogin;
+		// The end date is checked once, for the rows of every login
+		return leaveOutEndedGrants(permissionTable, anyLogin);
 	}
 
 	/**
@@ -1294,9 +1403,12 @@ public abstract class AbstractSecurityUtils {
 	}
 
 	/**
-	 * Keep the rows of a person permission table that grant one login: the rows
-	 * with its id and its login type. With no login type given, every row of the id
-	 * is kept.
+	 * Keep the rows of a person permission table that grant one login now: the rows
+	 * with its id and its login type that have not ended. With no login type given,
+	 * the rows of the id under any type are kept. A row whose end date has passed
+	 * is left out from that moment, whether or not {@link ExpiredAccessRemoval} has
+	 * removed it yet. A row with no level is kept, so a query that needs a level
+	 * checks {@code PERMISSION} itself.
 	 *
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
 	 *                        USERINSIGHTPERMISSION
@@ -1306,6 +1418,36 @@ public abstract class AbstractSecurityUtils {
 	 * @return the filter
 	 */
 	static IQueryFilter getLoginGrantsFilter(String permissionTable, String userId, String userType) {
+		return leaveOutEndedGrants(permissionTable, getLoginRowsFilter(permissionTable, userId, userType));
+	}
+
+	/**
+	 * Narrows a filter on a permission table to the rows that have not ended, by
+	 * their {@code ENDDATE}.
+	 *
+	 * @param permissionTable the permission table the filter is on
+	 * @param rows            the filter to narrow
+	 * @return a filter for the rows it keeps that have not ended
+	 */
+	private static IQueryFilter leaveOutEndedGrants(String permissionTable, IQueryFilter rows) {
+		AndQueryFilter inEffect = new AndQueryFilter();
+		inEffect.addFilter(rows);
+		inEffect.addFilter(getUnexpiredFilter(permissionTable + "__ENDDATE"));
+		return inEffect;
+	}
+
+	/**
+	 * Keep every row of a person permission table that is one login's, ended or
+	 * not: the rows with its id and its login type.
+	 *
+	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
+	 *                        USERINSIGHTPERMISSION
+	 * @param userId          the login's id
+	 * @param userType        the login's type, such as {@code NATIVE}; null matches
+	 *                        the id under any type
+	 * @return the filter
+	 */
+	private static IQueryFilter getLoginRowsFilter(String permissionTable, String userId, String userType) {
 		SimpleQueryFilter id = SimpleQueryFilter.makeColToValFilter(permissionTable + "__USERID", "==", userId);
 		if (userType == null) {
 			return id;
@@ -1319,9 +1461,9 @@ public abstract class AbstractSecurityUtils {
 	/**
 	 * Keep the SMSS_USER logins that hold none of the grants a query over a person
 	 * permission table selects, such as the rows of one engine that give a level. A
-	 * row grants a login when it has the login's id and its login type. The login
-	 * types the grants hold are read first, so the filter has one subquery for each
-	 * of them.
+	 * row grants a login when it has the login's id and its login type and has not
+	 * ended, so a person whose access has ended is kept. The login types the grants
+	 * hold are read first, so the filter has one subquery for each of them.
 	 *
 	 * @param securityDb      the security database
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
@@ -1332,16 +1474,23 @@ public abstract class AbstractSecurityUtils {
 	 */
 	static IQueryFilter getLoginsWithoutGrantFilter(IRDBMSEngine securityDb, String permissionTable,
 			Supplier<SelectQueryStruct> grants) {
+		// A row that has ended gives no access, though it stays in the table until
+		// ExpiredAccessRemoval removes it
+		Supplier<SelectQueryStruct> grantsInEffect = () -> {
+			SelectQueryStruct qs = grants.get();
+			qs.addExplicitFilter(getUnexpiredFilter(permissionTable + "__ENDDATE"));
+			return qs;
+		};
 		AndQueryFilter noGrant = new AndQueryFilter();
 		// A row grants only the login of its type; a row still waiting for its type,
 		// as the first admin's do until their first sign in, grants none
-		SelectQueryStruct typesQs = grants.get();
+		SelectQueryStruct typesQs = grantsInEffect.get();
 		typesQs.setDistinct(true);
 		typesQs.addSelector(new QueryColumnSelector(permissionTable + "__TYPE"));
 		typesQs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "!=", null, PixelDataType.NULL_VALUE));
 		for (String type : QueryExecutionUtility.flushToListString(securityDb, typesQs)) {
-			SelectQueryStruct typed = grants.get();
+			SelectQueryStruct typed = grantsInEffect.get();
 			typed.addSelector(new QueryColumnSelector(permissionTable + "__USERID"));
 			typed.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "==", type));
 			OrQueryFilter otherTypeOrNoGrant = new OrQueryFilter();
@@ -1520,6 +1669,31 @@ public abstract class AbstractSecurityUtils {
 		active.addFilter(SimpleQueryFilter.makeColToValFilter(endDateColumn, ">",
 				new SemossDate(Utility.getCurrentZonedDateTimeUTC()), PixelDataType.CONST_TIMESTAMP));
 		return active;
+	}
+
+	/**
+	 * Whether a permission or membership read from its table has ended, by the rule
+	 * {@link #getUnexpiredFilter} keeps rows with: its end date is the current time
+	 * in UTC or earlier. One with no end date never ends.
+	 *
+	 * @param endDate an end date as stored, in UTC, or null
+	 * @return whether it has ended
+	 */
+	static boolean hasEnded(Object endDate) {
+		OffsetDateTime end = toEndDateInUtc(endDate);
+		return end != null && !end.isAfter(OffsetDateTime.now(ZoneOffset.UTC));
+	}
+
+	/**
+	 * Reads an end date as the moment it stands for, so two of them can be compared
+	 * whatever class each was read as.
+	 *
+	 * @param endDate an end date as stored, in UTC, or null
+	 * @return the moment, or null for access that never ends
+	 */
+	static OffsetDateTime toEndDateInUtc(Object endDate) {
+		String iso = PermissionBatchUtils.toIsoUtc(endDate);
+		return iso == null ? null : OffsetDateTime.parse(iso);
 	}
 
 	/**
