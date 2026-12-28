@@ -90,7 +90,9 @@ class SchedulerPostgresUnitTests {
 	static void makeTheSchedulerDatabase() throws Exception {
 		assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "Disposable PostgreSQL requires Docker");
 		postgres = new GenericContainer<>("postgres:18").withEnv("POSTGRES_PASSWORD", "test-only")
-				.withEnv("POSTGRES_DB", "scheduler_test").withExposedPorts(5432).waitingFor(Wait.forListeningPort());
+				.withEnv("POSTGRES_DB", "scheduler_test").withExposedPorts(5432)
+				// over TCP, which the temporary server that sets up the database does not answer
+				.waitingFor(Wait.forSuccessfulCommand("pg_isready -h localhost -U postgres"));
 		postgres.start();
 		connection = DriverManager.getConnection(
 				"jdbc:postgresql://" + postgres.getHost() + ":" + postgres.getMappedPort(5432) + "/scheduler_test",
