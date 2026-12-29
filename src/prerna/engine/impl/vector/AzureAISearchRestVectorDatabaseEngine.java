@@ -331,10 +331,7 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -542,10 +539,7 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 		JsonObject responseJson = JsonParser.parseString(response).getAsJsonObject();
 		JsonArray sourceArr = responseJson.getAsJsonObject("@search.facets")
 				.getAsJsonArray(VectorDatabaseCSVTable.SOURCE);
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR
 				+ DOCUMENTS_FOLDER_NAME);

@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.io.connector.google.drive;
 
+import java.io.File;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -41,7 +43,17 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
+/**
+ * Downloads a Google Drive file into the insight folder.
+ *
+ * <p>
+ * The insight folder is the root the file path is resolved against, so callers
+ * name where to save the file relative to it, and nothing outside it can be
+ * written.
+ * </p>
+ */
 public class GoogleDriveDownloadReactor extends AbstractGoogleReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(GoogleDriveDownloadReactor.class);
@@ -60,24 +72,26 @@ public class GoogleDriveDownloadReactor extends AbstractGoogleReactor {
 		this.organizeKeys();
 		String fileId = this.keyValue.get(this.keysToGet[0]);
 		String path = this.keyValue.get(this.keysToGet[1]);
-		String fileName = null;
+		String fileName = ValueUtils.trimToNull(this.keyValue.get(this.keysToGet[2]));
 		if (fileId == null || fileId.trim().isEmpty()) {
 			throw new SemossPixelException("File ID is required to download a Google Drive file.");
 		}
 		if (path == null || path.trim().isEmpty()) {
 			throw new SemossPixelException("Destination path is required to download a Google Drive file.");
 		}
-
-		if (this.keyValue.get(this.keysToGet[2]) != null && !this.keyValue.get(this.keysToGet[2]).isEmpty()) {
-			fileName = this.keyValue.get(this.keysToGet[2]);
-		}
 		try {
+			// the name is joined first, so it is held to the insight folder as well
+			File target = getInsightFileToSave(fileName == null ? path : path.trim() + "/" + fileName);
 			User user = this.insight.getUser();
 			String accessToken = GoogleLoginUtils.getGoogleAccessToken(user);
-			GoogleDriveHelper.downloadFile(accessToken, fileId, path, fileName);
+			// the target already ends in the file name, so there is none left to add
+			GoogleDriveHelper.downloadFile(accessToken, fileId, target.getAbsolutePath(), null);
 			Map<String, Object> result = new HashMap<>();
 			result.put(SUCCESS, true);
 			result.put(ID, fileId);
+			// where the file is in the insight folder, for the tools that read it next
+			result.put(ReactorKeysEnum.FILE_PATH.getKey(), Path.of(this.insight.getInsightFolder()).toRealPath()
+					.relativize(target.toPath()).toString().replace('\\', '/'));
 			return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE);
 		} catch (SemossPixelException e) {
 			classLogger.error("Error while downloading a Google Drive file", e);
@@ -90,9 +104,11 @@ public class GoogleDriveDownloadReactor extends AbstractGoogleReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Download a file from Google Drive to a local path.")
+		return super.getReactorDefinition()
+				.description("Download a file from the signed in user's Google Drive into the insight folder.")
 				.key(ReactorKeysEnum.ID, "Google Drive file ID for the file to download.")
-				.key(ReactorKeysEnum.FILE_PATH, "Local path where the file should be downloaded.")
-				.key(FILE_NAME, "Optional local file name to use for the downloaded file.");
+				.key(ReactorKeysEnum.FILE_PATH,
+						"Path to save the file at, relative to the insight folder. With a fileName, this is the folder to save it in, which is created when it is not there. A file already at that path is replaced.")
+				.key(FILE_NAME, "Optional name to save the file as, in the folder that filePath names.");
 	}
 }

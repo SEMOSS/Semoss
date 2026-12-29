@@ -78,6 +78,72 @@ public ReactorDefinition getReactorDefinition() {
   change that touches a reactor still overriding them moves the values into
   `getReactorDefinition()`, as each method's javadoc shows, and deletes the old methods.
 
+## A path a caller sends goes through a shared method
+
+A file path, a file name or an id that becomes part of a path can come from a caller: a reactor or
+REST input, an agent, a remote service, or a file or table a user can write. It has to stay inside
+the folder it is meant for. These methods check that, so new code calls one of them. It does not join
+the value to a folder by hand and does not add a check of its own, such as a search for `..`:
+
+| What you have | What to call |
+| --- | --- |
+| A caller's file to read, in a reactor | `AbstractReactor.getInsightFile` |
+| Several of a caller's files to read, in a reactor | `AbstractReactor.readInsightFiles` |
+| A place to save a caller's file, in a reactor | `AbstractReactor.getInsightFileToSave` |
+| A place to save an export the user downloads, in a reactor | `AbstractReactor.getExportFile` |
+| An address in a page that an export renders, such as a picture or a frame | `AbstractReactor.exportCanLoad` |
+| The address of a page to take a picture of, in a reactor | `AbstractReactor.requireScreenshotAddress` |
+| An existing file in any other folder | `Utility.resolveContainedFile` |
+| A path in any other folder that may not exist yet | `Utility.resolveWithin` |
+| One name directly in a folder, such as an engine id | `Utility.childPath` |
+| A file name that may carry folders, to keep only its last part | `Utility.baseName` |
+| A path the server built, to tidy, compare or log | `Utility.normalizePath` |
+
+```java
+File source = getInsightFile(path);
+File target = getInsightFileToSave(path);
+File export = getExportFile(folder, fileName);
+Path cached = Utility.resolveWithin(cacheFolder, path);
+```
+
+- **`normalizePath` is not a check.** Tidying a path is canonicalization, and checking that it stays in
+  a folder is containment. `normalizePath` only does the first: an absolute path stays absolute, a
+  folder joined with `../secret.txt` becomes a path beside the folder, and links are not looked at.
+  Using it as the check is a path traversal bug.
+- **What an insight path means.** It is relative to the insight folder. A leading slash is the root of
+  that folder, not of the server.
+- **What is refused.** A path or a symbolic link that leads out of the folder. The errors of the
+  `AbstractReactor` methods do not name the folder on the server.
+- **An export.** The folder is one in the insight folder. Folders the path names are made when they are
+  missing.
+- **A page that an export renders.** Chrome, IText and Docx4j open what the HTML refers to by themselves,
+  so each one asks `exportCanLoad` before it opens an address. Web addresses load, and a local file loads
+  only from the insight folder. A renderer added later asks it too.
+- **A case none of them covers.** Extend `Utility`, or `AbstractReactor` for reactors, with a test
+  beside `UtilityUnitTests` or `AbstractReactorInsightFileUnitTests`, instead of writing the check in
+  the class that needs it.
+
+## A connector tool that changes something asks the user first
+
+A connector reactor that writes, sends, shares or deletes declares that an agent asks the user before
+running it:
+
+```java
+@Override
+public Map<String, String> getMcpToolMetadata() {
+	Map<String, String> meta = super.getMcpToolMetadata();
+	meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+	return meta;
+}
+```
+
+- **It covers the whole tool.** A reactor that reads and writes by its `action` asks for every action,
+  so reading has a reactor of its own that runs right away, as `JiraGetComments` does next to
+  `JiraComment`. A scheduled routine can only use one that runs right away.
+- **The mail and calendar abstracts** declare it with `getExecution()` instead.
+- **A tool that runs right away** is listed in `ConnectorReactorApprovalTest`, which fails for a new
+  connector reactor that neither asks nor is on that list.
+
 ## A value goes into a pixel through PixelUtility.toPixelJson
 
 Code that builds a pixel writes each value with `PixelUtility.toPixelJson`, never as a Gson or
