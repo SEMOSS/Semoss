@@ -38,6 +38,7 @@ import org.javatuples.Pair;
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -88,12 +89,9 @@ public class JiraAttachmentReactor extends AbstractReactor {
 				if (filePath == null || filePath.trim().isEmpty()) {
 					throw new SemossPixelException("File path (filePath) is required for the add action.");
 				}
-				String localFilePath = getLocalFilePath(filePath);
-				File localFile = new File(localFilePath);
-				if (!localFile.exists() || !localFile.isFile()) {
-					throw new SemossPixelException("File not found in insight folder: " + new File(filePath).getName());
-				}
-				Map<String, Object> result = JiraHelper.addAttachment(accessToken, baseUrl, issueKey, localFilePath);
+				File file = getInsightFile(filePath);
+				Map<String, Object> result = JiraHelper.addAttachment(accessToken, baseUrl, issueKey,
+						file.getAbsolutePath());
 				return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 			}
 			case "delete": {
@@ -115,11 +113,13 @@ public class JiraAttachmentReactor extends AbstractReactor {
 		}
 	}
 
-	public String getLocalFilePath(String filePath) {
-		String insightFolder = this.insight.getInsightFolder();
-		String audioFileName = new File(filePath).getName();
-		String tempFilePath = insightFolder + File.separator + audioFileName;
-		return new File(tempFilePath).getAbsolutePath();
+	@Override
+	public Map<String, String> getMcpToolMetadata() {
+		// some actions write to Jira and the setting covers the whole
+		// tool, so an agent asks before running it, also to read
+		Map<String, String> meta = super.getMcpToolMetadata();
+		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+		return meta;
 	}
 
 	@Override
@@ -131,7 +131,7 @@ public class JiraAttachmentReactor extends AbstractReactor {
 				.key(JIRAID,
 						"Jira issue key in KEY-NUMBER format (for example, RTJ-123). Required for get and add actions.")
 				.key(FILE_PATH,
-						"Name or path of the file to upload from the insight folder (for example, screenshot.png). Required for add action.")
+						"Path of the file to upload, relative to the insight folder (for example, screenshot.png). Required for add action.")
 				.key(ATTACHMENT_ID, "Numeric attachment id. Required for delete action.");
 	}
 }

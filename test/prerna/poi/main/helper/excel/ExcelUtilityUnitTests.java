@@ -130,4 +130,19 @@ public class ExcelUtilityUnitTests extends SemossUnitTest {
 		assertEquals("Could not handle file location. See logs for details.", ex.getMessage());
 	}
 
+	@Test
+	void aWorkbookThatCannotBeWrittenIsReported() {
+		// the location names a folder, so no file can be opened there
+		String folder = tempDir.toString();
+
+		assertEquals("Could not write the Excel file",
+				assertThrows(IllegalStateException.class, () -> ExcelUtility.writeToFile(new XSSFWorkbook(), folder))
+						.getMessage());
+		assertEquals("Could not write the Excel file",
+				assertThrows(IllegalStateException.class, () -> ExcelUtility.writeToFile(new SXSSFWorkbook(), folder))
+						.getMessage());
+		assertEquals("Could not write the encrypted Excel file", assertThrows(IllegalStateException.class,
+				() -> ExcelUtility.encrypt(new XSSFWorkbook(), folder, "password123")).getMessage());
+	}
+
 }

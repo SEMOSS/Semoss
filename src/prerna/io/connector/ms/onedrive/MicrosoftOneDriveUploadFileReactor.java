@@ -28,7 +28,6 @@
 package prerna.io.connector.ms.onedrive;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
@@ -42,7 +41,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Utility;
 import prerna.util.ValueUtils;
 
 /**
@@ -113,7 +111,7 @@ public class MicrosoftOneDriveUploadFileReactor extends AbstractMicrosoftOneDriv
 			User user = this.insight.getUser();
 			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 
-			File sourceFile = resolveInsightFile(filePath);
+			File sourceFile = getInsightFile(filePath);
 			// default the name in the drive to whatever the source file is called
 			if (name == null) {
 				name = sourceFile.getName();
@@ -134,44 +132,12 @@ public class MicrosoftOneDriveUploadFileReactor extends AbstractMicrosoftOneDriv
 		}
 	}
 
-	/**
-	 * Resolves a path against the insight folder, which is the root this reactor
-	 * uploads from.
-	 *
-	 * <p>
-	 * {@link Utility#normalizePath} collapses any {@code ..} segments and rejects a
-	 * path that climbs above its root, which is the same guard the insight asset
-	 * reactors use. Stripping a leading slash afterwards keeps an absolute path
-	 * from being read as one, so it resolves under the insight folder like any
-	 * other relative path, and {@link Utility#resolveContainedFile} refuses a
-	 * symbolic link that leads out of the folder.
-	 * </p>
-	 *
-	 * @param requestedPath path relative to the insight folder
-	 * @return the resolved, readable file
-	 * @throws SemossPixelException if the path is not valid or does not point at a
-	 *                              readable file
-	 */
-	private File resolveInsightFile(String requestedPath) {
-		String relativePath;
-		try {
-			relativePath = Utility.normalizePath(requestedPath);
-		} catch (IllegalArgumentException e) {
-			classLogger.error("Rejected an invalid OneDrive upload path '{}'", requestedPath, e);
-			throw new SemossPixelException("The file path is not valid: " + requestedPath);
-		}
-		while (relativePath.startsWith("/")) {
-			relativePath = relativePath.substring(1);
-		}
-		if (relativePath.isEmpty()) {
-			throw new SemossPixelException("A file path is required to upload to OneDrive.");
-		}
-
-		try {
-			return Utility.resolveContainedFile(this.insight.getInsightFolder(), relativePath).toFile();
-		} catch (IOException | IllegalArgumentException e) {
-			throw new SemossPixelException("No file exists in the insight folder at: " + relativePath);
-		}
+	@Override
+	public Map<String, String> getMcpToolMetadata() {
+		// writes to the user's OneDrive, so an agent asks before running it
+		Map<String, String> meta = super.getMcpToolMetadata();
+		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+		return meta;
 	}
 
 	@Override
@@ -188,13 +154,5 @@ public class MicrosoftOneDriveUploadFileReactor extends AbstractMicrosoftOneDriv
 				.key(CONFLICT_BEHAVIOR,
 						key -> key.allowedValues(MicrosoftOneDriveHelper.CONFLICT_BEHAVIORS).description(
 								"Optional behavior when a file of the same name is already there: fail, rename or replace. Defaults to rename."));
-	}
-
-	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// writes to the user's OneDrive, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
 	}
 }

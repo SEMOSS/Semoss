@@ -37,6 +37,8 @@ import java.util.Map;
 import java.util.Vector;
 
 import org.apache.commons.io.FileUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import prerna.reactor.ReactorDefinition;
 import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
@@ -48,6 +50,8 @@ import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.util.Utility;
 
 public class CollectVizNetworkReactor extends TaskBuilderReactor {
+
+	private static final Logger classLogger = LogManager.getLogger(CollectVizNetworkReactor.class);
 
 	/**
 	 * This class is responsible for collecting data from a task and returning it
@@ -68,9 +72,6 @@ public class CollectVizNetworkReactor extends TaskBuilderReactor {
 		rJavaTranslator.startR();
 		rJavaTranslator.checkPackages(new String[] { "igraph", "visNetwork", "htmlwidgets" });
 
-		// TODO: come back to how we handle custom selectors....
-		// TODO: come back to how we handle custom selectors....
-		// TODO: come back to how we handle custom selectors....
 		// TODO: come back to how we handle custom selectors....
 
 		this.task = getTask();
@@ -133,9 +134,9 @@ public class CollectVizNetworkReactor extends TaskBuilderReactor {
 		try {
 			outputMap.put("values", new String[] { FileUtils.readFileToString(filePathF, StandardCharsets.UTF_8) });
 		} catch (IOException e) {
-			// classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to read the network visualization from {}", filePathF, e);
 			throw new IllegalArgumentException(
-					"Error occurred reading the html file with full message: " + e.getMessage());
+					"Error occurred reading the html file with full message: " + e.getMessage(), e);
 		}
 		outputMap.put("visNetwork", visNetworkCommand);
 		outputMap.put("format", "html");

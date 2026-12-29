@@ -29,7 +29,6 @@ package prerna.io.connector.mail;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -50,7 +49,9 @@ public abstract class AbstractDownloadAttachmentReactor extends AbstractMailReac
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractDownloadAttachmentReactor.class);
 
-	/** Whether to also write a plain text copy of an Office or mail file beside it. */
+	/**
+	 * Whether to also write a plain text copy of an Office or mail file beside it.
+	 */
 	public static final String INCLUDE_TEXT = "includeText";
 
 	private static final String[] KEYS = { ID, ATTACHMENT_ID, FILE_NAME, INCLUDE_TEXT };
@@ -97,7 +98,7 @@ public abstract class AbstractDownloadAttachmentReactor extends AbstractMailReac
 			output.put("filePath", saved);
 			output.put("size", bytes.length);
 			if (readBoolean(INCLUDE_TEXT, false)) {
-				writeText(output, Path.of(this.insight.getInsightFolder(), saved), attachment.name());
+				writeText(output, saved, attachment.name());
 			}
 			output.put("success", true);
 			return output;
@@ -106,25 +107,25 @@ public abstract class AbstractDownloadAttachmentReactor extends AbstractMailReac
 
 	/**
 	 * Write a {@code <file>.txt} copy of a Word, Excel, PowerPoint, .msg or .eml
-	 * file beside it, as {@code textPath}, read by {@link AttachmentText},
-	 * as Collaboration reads mail attachments. A copy
-	 * that cannot be written says why in {@code textError}; the file itself is
-	 * still saved.
+	 * file beside it, as {@code textPath}, read by {@link AttachmentText}, as
+	 * Collaboration reads mail attachments. A copy that cannot be written says why
+	 * in {@code textError}; the file itself is still saved.
 	 *
 	 * @param output what the reactor answers with, added to
-	 * @param file   the saved file
+	 * @param saved  the saved file, below the insight folder
 	 * @param name   the attachment's own name, whose extension says what it is
 	 */
-	private static void writeText(Map<String, Object> output, Path file, String name) {
+	private void writeText(Map<String, Object> output, String saved, String name) {
 		if (!AttachmentText.supports(name)) {
 			return;
 		}
 		try {
 			// a text document reaches a model without its file name
-			AttachmentText.Extracted text = AttachmentText.extract(file, name, "Attachment: " + name + "\n\n",
-					AttachmentText.MAX_CHARS);
-			String textName = file.getFileName() + ".txt";
-			Files.writeString(file.resolveSibling(textName), text.text(), StandardCharsets.UTF_8);
+			AttachmentText.Extracted text = AttachmentText.extract(getInsightFile(saved).toPath(), name,
+					"Attachment: " + name + "\n\n", AttachmentText.MAX_CHARS);
+			String textName = saved + ".txt";
+			// the copy is held to the insight folder as the file itself is
+			Files.writeString(getInsightFileToSave(textName).toPath(), text.text(), StandardCharsets.UTF_8);
 			output.put("textPath", textName);
 			if (text.truncated()) {
 				output.put("textTruncated", true);
@@ -136,7 +137,6 @@ public abstract class AbstractDownloadAttachmentReactor extends AbstractMailReac
 			output.put("textError", "The text of this file could not be read.");
 		}
 	}
-
 
 	@Override
 	protected final MCPExecution getExecution() {

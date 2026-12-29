@@ -204,14 +204,6 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 		// get file name
 		String retFile = rJavaTranslator.runRAndReturnOutput(ggsaveFile);
 
-		// also try to encode it
-		/*
-		 * String encode = "base64Encode(readBin(" + ggsaveFile +
-		 * " , \"raw\", file.info(" + ggsaveFile + ")[1, \"size\"]), \"txt\")";
-		 * 
-		 * String dataURI = rJavaTranslator.runRAndReturnOutput(encode);
-		 * System.out.println(dataURI);
-		 */
 		String ggremove = "rm(" + ggsaveFile + ", txt);detach(\"package:ggplot2\", unload=FALSE);";
 		if (animate) {
 			ggremove = ggremove + "detach(\"package:gganimate\", unload=FALSE);";

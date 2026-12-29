@@ -137,6 +137,26 @@ final class ConnectorReactorRunner {
 	 */
 	static String failure(Class<?> type, Map<String, Object> inputs, Path insightFolder)
 			throws ReflectiveOperationException {
+		AbstractReactor reactor = signedIn(type, inputs, insightFolder);
+		try (MockedStatic<HttpHelperUtility> http = mockStatic(HttpHelperUtility.class, call -> {
+			throw new IllegalStateException(PROVIDER_CALLED);
+		})) {
+			return String.valueOf(assertThrows(RuntimeException.class, reactor::execute).getMessage());
+		}
+	}
+
+	/**
+	 * Makes a reactor that is ready to run for a user signed in to every provider.
+	 * The caller stubs the calls to the provider.
+	 *
+	 * @param type          the reactor
+	 * @param inputs        the inputs of the call, as {@link #failure} takes them
+	 * @param insightFolder the insight folder files are read from, or null when the
+	 *                      call names none
+	 * @return the reactor
+	 */
+	static AbstractReactor signedIn(Class<?> type, Map<String, Object> inputs, Path insightFolder)
+			throws ReflectiveOperationException {
 		AccessToken token = new AccessToken();
 		token.setAccess_token("token");
 		// the Jira site a call goes to is the id of its token
@@ -153,11 +173,7 @@ final class ConnectorReactorRunner {
 		AbstractReactor reactor = create(type);
 		reactor.setInsight(insight);
 		reactor.setNounStore(store);
-		try (MockedStatic<HttpHelperUtility> http = mockStatic(HttpHelperUtility.class, call -> {
-			throw new IllegalStateException(PROVIDER_CALLED);
-		})) {
-			return String.valueOf(assertThrows(RuntimeException.class, reactor::execute).getMessage());
-		}
+		return reactor;
 	}
 
 	/**
