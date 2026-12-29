@@ -604,9 +604,6 @@ public class MessageUtils {
 					ToolActivityDescription.restoreInHistory(toolCallElement.getAsJsonObject());
 					continue;
 				}
-				if (roomFolderPath == null) {
-					continue;
-				}
 				JsonElement toolResultElement = part.get("toolResult");
 				if (toolResultElement == null || !toolResultElement.isJsonObject()) {
 					continue;
