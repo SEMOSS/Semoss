@@ -155,17 +155,17 @@ public class MicrosoftTeamsListChatsReactor extends AbstractMicrosoftTeamsMessag
 		return super.getReactorDefinition().description(
 				"List or search the Microsoft Teams chats the signed in user is part of (by topic/name, participant, or unread state).")
 				.key(ReactorKeysEnum.LIMIT,
-						"Optional maximum number of chats to return. Defaults to " + DEFAULT_LIMIT
-								+ " and is capped at " + MAX_LIMIT + ".")
-				.key(INCLUDE_LAST_MESSAGE,
-						"Optional boolean for whether the last message of each chat comes back, which is also what decides whether the chat is reported as unread. Defaults to false (leave false when searching or listing unless you need unread status).")
-				.key(UNREAD_ONLY,
+						key -> key.minimum(1).description("Optional maximum number of chats to return. Defaults to "
+								+ DEFAULT_LIMIT + " and is capped at " + MAX_LIMIT + "."))
+				.key(INCLUDE_LAST_MESSAGE, key -> key.type(Boolean.class).description(
+						"Optional boolean for whether the last message of each chat comes back, which is also what decides whether the chat is reported as unread. Defaults to false (leave false when searching or listing unless you need unread status)."))
+				.key(UNREAD_ONLY, key -> key.type(Boolean.class).description(
 						"Optional boolean for returning only the chats holding messages the signed in user has not read, newest first. Looks back "
-								+ DEFAULT_UNREAD_DAYS + " days unless days is given. Defaults to false.")
-				.key(DAYS,
+								+ DEFAULT_UNREAD_DAYS + " days unless days is given. Defaults to false."))
+				.key(DAYS, key -> key.type(Integer.class).minimum(1).description(
 						"Optional number of days back to look, by when each chat's last message arrived. Defaults to "
 								+ DEFAULT_UNREAD_DAYS + " with unreadOnly and to no limit otherwise; capped at "
-								+ MAX_DAYS + ".")
+								+ MAX_DAYS + "."))
 				.key(QUERY,
 						"Optional keyword(s) to match against chat topic/name and participant names or emails across up to 250 recent chats (for unnamed 1:1 chats, filter with person without query).")
 				.key(PERSON,

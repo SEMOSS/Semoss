@@ -98,7 +98,7 @@ public class MicrosoftTeamsHelper {
 	private static final String CONFLICT_FAIL = "fail";
 	private static final String CONFLICT_RENAME = "rename";
 	private static final String CONFLICT_REPLACE = "replace";
-	private static final List<String> CONFLICT_BEHAVIORS = Arrays.asList(CONFLICT_FAIL, CONFLICT_RENAME,
+	static final List<String> CONFLICT_BEHAVIORS = Arrays.asList(CONFLICT_FAIL, CONFLICT_RENAME,
 			CONFLICT_REPLACE);
 
 	/**

@@ -1065,13 +1065,20 @@ public abstract class AbstractReactor implements IReactor {
 	public JSONObject getMcpProperties() {
 		JSONObject properties = new JSONObject();
 		for (ReactorDefinition.Key key : getReactorDefinition().getKeys()) {
-			JSONObject paramMap = new JSONObject();
-			paramMap.put("title", key.getName());
-			MCP_KEY_TYPE type = key.getType() == null ? null : ReactorDefinition.mcpType(key.getType());
-			paramMap.put("type", (type == null ? defaultKeyType(key.getName()) : type).getValue());
-			if (type == MCP_KEY_TYPE.ARRAY && key.getItems() != Void.class) {
-				paramMap.put("items", ReactorDefinition.schemaOf(key.getItems()));
+			JSONObject paramMap;
+			if (key.getType() == null || ReactorDefinition.mcpType(key.getType()) == null) {
+				// no declared type, or any value, which MCP has no type for
+				paramMap = new JSONObject().put("type", defaultKeyType(key.getName()).getValue());
+			} else if (key.getItems() != Void.class) {
+				paramMap = ReactorDefinition.listSchema(key.getItems());
+			} else {
+				// an enum brings its values, and a record its fields
+				paramMap = ReactorDefinition.schemaOf(key.getType());
 			}
+			paramMap.put("title", key.getName());
+			// wrap writes a list or a map as JSON, so the schema reads the same as one
+			// parsed from text
+			key.getSchemaKeywords().forEach((keyword, value) -> paramMap.put(keyword, JSONObject.wrap(value)));
 			String description = key.getDescription();
 			paramMap.put("description", description == null ? "No description present" : description);
 			properties.put(key.getName(), paramMap);

@@ -100,7 +100,7 @@ public class JiraCreateIssueReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Creates a new Jira issue. Only accepts issue creation fields as returned by JiraGetCreateFields. Returns the created issue id and key.")
-				.key(PARAM_MAP,
-						"Required object / MAP of issue creation field key-value pairs as returned by JiraGetCreateFields. Pass paramMap as a raw JSON object / MAP, not as a quoted JSON string.");
+				.key(PARAM_MAP, key -> key.type(Map.class).minProperties(1).description(
+						"Required object / MAP of issue creation field key-value pairs as returned by JiraGetCreateFields. Pass paramMap as a raw JSON object / MAP, not as a quoted JSON string."));
 	}
 }

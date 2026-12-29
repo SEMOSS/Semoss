@@ -57,6 +57,10 @@ public ReactorDefinition getReactorDefinition() {
 
 - **Metadata only.** `keysToGet` and `keyRequired` still decide how a call's inputs are read.
   The definition can say more, such as `key.required(true)`, without changing that.
+- **Say which values a key takes.** A key whose reactor refuses some values says which it takes, with
+  the methods named after JSON Schema's keywords, such as `key.minimum(1)`, `key.maxLength(100)` or
+  `key.allowedValues(List.of("day", "week"))`. The reactor still checks the value. When it adjusts a
+  value instead of refusing it, such as a limit it caps, the key's description says so.
 - **No keys on purpose.** A reactor that takes no input says `.noKeys()`.
 - **Admin reactors say so first.** A reactor only admins can run starts its description with
   `Admin Only: `, such as `"Admin Only: Returns every engine on the server, ..."`. A reactor that

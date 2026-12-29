@@ -186,7 +186,8 @@ public class MicrosoftOneDriveUploadFileReactor extends AbstractMicrosoftOneDriv
 				.key(PATH,
 						"Optional path of the folder to upload into, relative to the drive root, or relative to the folder the item id names when both are given. The folder has to exist already.")
 				.key(CONFLICT_BEHAVIOR,
-						"Optional behavior when a file of the same name is already there: fail, rename or replace. Defaults to rename.");
+						key -> key.allowedValues(MicrosoftOneDriveHelper.CONFLICT_BEHAVIORS).description(
+								"Optional behavior when a file of the same name is already there: fail, rename or replace. Defaults to rename."));
 	}
 
 	@Override

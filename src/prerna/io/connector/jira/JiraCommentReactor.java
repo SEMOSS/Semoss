@@ -51,6 +51,9 @@ public class JiraCommentReactor extends AbstractReactor {
 	private static final String COMMENT_ID = "commentId";
 	private static final String COMMENT = "comment";
 
+	/** Every action the reactor takes. */
+	private static final List<String> ACTIONS = List.of("get", "add", "edit", "delete");
+
 	public JiraCommentReactor() {
 		this.keysToGet = new String[] { ACTION, JIRAID, COMMENT_ID, COMMENT };
 		this.keyRequired = new int[] { 1, 1, 0, 0 };
@@ -63,7 +66,7 @@ public class JiraCommentReactor extends AbstractReactor {
 			String action = this.keyValue.get(ACTION);
 			if (action == null || action.trim().isEmpty()) {
 				throw new SemossPixelException(
-						"The action parameter is required. Valid values are: get, add, edit, delete.");
+						"The action parameter is required. Valid values are: " + String.join(", ", ACTIONS) + ".");
 			}
 			action = action.trim().toLowerCase();
 
@@ -102,7 +105,7 @@ public class JiraCommentReactor extends AbstractReactor {
 			}
 			default:
 				throw new SemossPixelException(
-						"Invalid action '" + action + "'. Valid values are: get, add, edit, delete.");
+						"Invalid action '" + action + "'. Valid values are: " + String.join(", ", ACTIONS) + ".");
 			}
 		} catch (SemossPixelException e) {
 			classLogger.error("Error in JiraCommentReactor", e);
@@ -117,8 +120,8 @@ public class JiraCommentReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Manages comments on a Jira issue. Supports get, add, edit, and delete operations.")
-				.key(ACTION,
-						"Required operation to perform. Valid values: get - lists all comments (jiraid required). add - adds a new comment (jiraid, comment required). edit - updates an existing comment (jiraid, commentId, comment required). delete - removes a comment (jiraid, commentId required).")
+				.key(ACTION, key -> key.allowedValues(ACTIONS).description(
+						"Required operation to perform. Valid values: get - lists all comments (jiraid required). add - adds a new comment (jiraid, comment required). edit - updates an existing comment (jiraid, commentId, comment required). delete - removes a comment (jiraid, commentId required)."))
 				.key(JIRAID, "Required Jira issue key in KEY-NUMBER format (for example, RTJ-123).")
 				.key(COMMENT_ID,
 						"Numeric comment id from a previous get response. Required for edit and delete actions.")
