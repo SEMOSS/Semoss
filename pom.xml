@@ -33,6 +33,10 @@
 		<ci.version>0.0.1-SNAPSHOT</ci.version>
 		<project.build.sourceEncoding>cp1252</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>cp1252</project.reporting.outputEncoding>
+		<!-- How many processes run the test classes at the same time: one for every two
+		     cores, and at least one. -DforkCount=1 on the command line runs them all in
+		     one process. -->
+		<forkCount>0.5C</forkCount>
 		<!-- Multi-artifact families that must move together. Each version below is
 		     shared by two or more declared dependencies; bump the property, not the
 		     individual <version> elements. -->
