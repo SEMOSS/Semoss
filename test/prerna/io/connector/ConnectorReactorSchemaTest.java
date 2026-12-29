@@ -90,7 +90,12 @@ class ConnectorReactorSchemaTest {
 	private static final Map<String, Map<String, Object>> INPUTS = Map.ofEntries(
 			Map.entry("GitHubBranchReactor", Map.of("action", "list", "owner", "acme", "repo", "app")),
 			Map.entry("GitHubIssueReactor", Map.of("action", "get", "owner", "acme", "repo", "app", "issueNumber", 1)),
+			Map.entry("GitHubListBranchesReactor", Map.of("owner", "acme", "repo", "app")),
 			Map.entry("GitHubPullRequestReactor",
+					Map.of("action", "get", "owner", "acme", "repo", "app", "pullNumber", 1)),
+			Map.entry("GitHubReadIssuesReactor",
+					Map.of("action", "get", "owner", "acme", "repo", "app", "issueNumber", 1)),
+			Map.entry("GitHubReadPullRequestsReactor",
 					Map.of("action", "get", "owner", "acme", "repo", "app", "pullNumber", 1)),
 			Map.entry("GitHubRepoReactor", Map.of("action", "list_orgs")),
 			Map.entry("GoogleCalendarCreateEventReactor", EVENT_TIMES),
