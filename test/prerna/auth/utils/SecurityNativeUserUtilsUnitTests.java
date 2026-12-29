@@ -425,23 +425,6 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	///
-	/// GetUsernameById
-	///
-
-	@Test
-	void testGetUsernameByuserId_Successful() {
-		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
-		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
-
-		assertEquals("testname", SecurityNativeUserUtils.getUsernameByUserId(newUser.getId()));
-	}
-
-	@Test
-	void testGetUsernameByuserId_Failed() {
-		assertNull(SecurityNativeUserUtils.getUsernameByUserId("wrong"));
-	}
-
-	///
 	/// GetUserId
 	///
 

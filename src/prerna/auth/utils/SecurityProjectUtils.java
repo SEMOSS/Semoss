@@ -3333,38 +3333,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the public projects and the projects one of the user's logins holds a
-	 * grant on, whether or not the user has hidden them.
-	 *
-	 * @param user the user; their logins come from the session
-	 * @return one map per project, with its {@code project_id}, {@code
-	 *         project_name}, {@code project_type} and {@code project_cost}
-	 */
-	public static List<Map<String, Object>> getAllUserProjectList(User user) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID", "project_id"));
-		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTNAME", "project_name"));
-		qs.addSelector(new QueryColumnSelector("PROJECT__TYPE", "project_type"));
-		qs.addSelector(new QueryColumnSelector("PROJECT__COST", "project_cost"));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("PROJECT__GLOBAL", "==", true, PixelDataType.BOOLEAN));
-		List<Map<String, Object>> allGlobalEnginesMap = QueryExecutionUtility.flushRsToMap(securityDb, qs);
-
-		SelectQueryStruct qs2 = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID", "project_id"));
-		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTNAME", "project_name"));
-		qs.addSelector(new QueryColumnSelector("PROJECT__TYPE", "project_type"));
-		qs.addSelector(new QueryColumnSelector("PROJECT__COST", "project_cost"));
-		qs2.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
-		qs.addRelation("PROJECT", "PROJECTPERMISSION", "left.outer.join");
-
-		List<Map<String, Object>> engineMap = QueryExecutionUtility.flushRsToMap(securityDb, qs2);
-		engineMap.addAll(allGlobalEnginesMap);
-		return engineMap;
-	}
-
-	/**
 	 * Get the details of the projects the user can see, or of one of them: the
 	 * public ones, and those the user or one of their teams holds a grant on.
 	 * Projects the user has hidden are included.
@@ -3724,42 +3692,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean userHasExplicitAccess(User user, String projectId) {
 		return SecurityUserProjectUtils.getUserProjectPermission(user, projectId) != null;
-	}
-
-	/**
-	 * Reads the name of each of the given projects.
-	 *
-	 * @param dbFilter the project ids
-	 * @return one map per project found, with its {@code PROJECTID} and {@code
-	 *         PROJECTNAME}
-	 */
-	public static List<Map<String, Object>> getProjectInfo(Collection dbFilter) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID"));
-		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTNAME"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTID", "==", dbFilter));
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	/**
-	 * Get the list of projects the user does not have access to but can request,
-	 * which are the discoverable projects outside the given ones.
-	 *
-	 * @param allUserProjects the ids of the projects the user has access to, which
-	 *                        are left out
-	 * @return one map per project, with its {@code PROJECTID} and {@code
-	 *         PROJECTNAME}
-	 */
-	public static List<Map<String, Object>> getUserRequestableProjects(Collection<String> allUserProjects) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID"));
-		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTNAME"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTID", "!=", allUserProjects));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("PROJECT__DISCOVERABLE", "==", true, PixelDataType.BOOLEAN));
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
 
 	/**

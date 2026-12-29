@@ -150,7 +150,7 @@ public class SemossClassLoader extends ClassLoader {
 	 * says so beside each one.
 	 */
 	private static final List<String> ACCESS_QUESTION_PREFIXES = List.of("userCan", "userIs", "userHas", "userGroupCan",
-			"userGroupIs", "adminOnly", "adminSet");
+			"adminOnly", "adminSet");
 
 	/**
 	 * The method of {@link prerna.auth.CustomReactorSecurity} a custom reactor

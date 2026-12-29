@@ -245,31 +245,6 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// getAllInsightIds
-	///
-
-	@Test
-	void testGetAllInsightIds_empty() {
-		List<String> insightIds = SecurityInsightUtils.getAllInsightIds();
-		assertEquals(0, insightIds.size());
-	}
-
-	@Test
-	void testGetAllInsightIds() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insightId1", "Insight1", "grid");
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insightId2", "Insight2", "grid");
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insightId3", "Insight3", "grid");
-
-		List<String> insightIds = SecurityInsightUtils.getAllInsightIds();
-		assertEquals(3, insightIds.size());
-		assertTrue(insightIds.contains("insightId1"));
-		assertTrue(insightIds.contains("insightId2"));
-		assertTrue(insightIds.contains("insightId3"));
-	}
-
-	///
 	/// insightIsGlobal
 	///
 

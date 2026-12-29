@@ -166,7 +166,7 @@ class EngineDelegatedPermissionUnitTests extends AbstractSecurityUtilsUnitTestsS
 
 		assertEquals(AccessPermissionEnum.READ_ONLY,
 				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
-		assertEquals(1, SecurityEngine2EngineUtils.getEngineGrantees(ENGINE_ID).size());
+		assertEquals(1, SecurityEngine2EngineUtils.getGrantees(ENGINE_ID, false).size());
 	}
 
 	@Test
@@ -455,7 +455,7 @@ class EngineDelegatedPermissionUnitTests extends AbstractSecurityUtilsUnitTestsS
 		// the other owner's level stays
 		assertEquals(AccessPermissionEnum.READ_ONLY,
 				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
-		assertEquals(1, SecurityEngine2EngineUtils.getEngineGrantees(ENGINE_ID).size());
+		assertEquals(1, SecurityEngine2EngineUtils.getGrantees(ENGINE_ID, false).size());
 	}
 
 	@Test
