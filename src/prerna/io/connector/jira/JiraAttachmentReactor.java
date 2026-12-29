@@ -52,6 +52,9 @@ public class JiraAttachmentReactor extends AbstractReactor {
 	private static final String FILE_PATH = "filePath";
 	private static final String ATTACHMENT_ID = "attachmentId";
 
+	/** Every action the reactor takes. */
+	private static final List<String> ACTIONS = List.of("get", "add", "delete");
+
 	public JiraAttachmentReactor() {
 		this.keysToGet = new String[] { ACTION, JIRAID, FILE_PATH, ATTACHMENT_ID };
 		this.keyRequired = new int[] { 1, 0, 0, 0 };
@@ -63,7 +66,8 @@ public class JiraAttachmentReactor extends AbstractReactor {
 			this.organizeKeys();
 			String action = this.keyValue.get(ACTION);
 			if (action == null || action.trim().isEmpty()) {
-				throw new SemossPixelException("The action parameter is required. Valid values are: get, add, delete.");
+				throw new SemossPixelException(
+						"The action parameter is required. Valid values are: " + String.join(", ", ACTIONS) + ".");
 			}
 			action = action.trim().toLowerCase();
 
@@ -98,7 +102,8 @@ public class JiraAttachmentReactor extends AbstractReactor {
 				return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 			}
 			default:
-				throw new SemossPixelException("Invalid action '" + action + "'. Valid values are: get, add, delete.");
+				throw new SemossPixelException(
+						"Invalid action '" + action + "'. Valid values are: " + String.join(", ", ACTIONS) + ".");
 			}
 		} catch (SemossPixelException e) {
 			classLogger.error("Error in JiraAttachmentReactor", e);
@@ -121,8 +126,8 @@ public class JiraAttachmentReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Manages file attachments on a Jira issue. Supports listing, uploading, and deleting attachments.")
-				.key(ACTION,
-						"Required operation to perform. Valid values: get - lists all attachments (jiraid required). add - uploads a file attachment (jiraid, filePath required). delete - removes an attachment (attachmentId required).")
+				.key(ACTION, key -> key.allowedValues(ACTIONS).description(
+						"Required operation to perform. Valid values: get - lists all attachments (jiraid required). add - uploads a file attachment (jiraid, filePath required). delete - removes an attachment (attachmentId required)."))
 				.key(JIRAID,
 						"Jira issue key in KEY-NUMBER format (for example, RTJ-123). Required for get and add actions.")
 				.key(FILE_PATH,

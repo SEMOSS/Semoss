@@ -146,14 +146,14 @@ public class MicrosoftOneDriveHelper {
 	private static final String CONFLICT_FAIL = "fail";
 	private static final String CONFLICT_RENAME = "rename";
 	private static final String CONFLICT_REPLACE = "replace";
-	private static final List<String> CONFLICT_BEHAVIORS = Arrays.asList(CONFLICT_FAIL, CONFLICT_RENAME,
+	static final List<String> CONFLICT_BEHAVIORS = Arrays.asList(CONFLICT_FAIL, CONFLICT_RENAME,
 			CONFLICT_REPLACE);
 
 	/** What a sharing link lets whoever holds it do. */
-	private static final List<String> LINK_TYPES = Arrays.asList("view", "edit", "embed");
+	static final List<String> LINK_TYPES = Arrays.asList("view", "edit", "embed");
 
 	/** Who a sharing link works for. */
-	private static final List<String> LINK_SCOPES = Arrays.asList("anonymous", "organization", "users");
+	static final List<String> LINK_SCOPES = Arrays.asList("anonymous", "organization", "users");
 
 	/**
 	 * Graph recommends a resumable upload session for anything larger than 4MB.

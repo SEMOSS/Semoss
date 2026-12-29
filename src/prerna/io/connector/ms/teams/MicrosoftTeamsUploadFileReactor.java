@@ -172,8 +172,8 @@ public class MicrosoftTeamsUploadFileReactor extends AbstractMicrosoftReactor {
 				.key(ReactorKeysEnum.FILE_PATH, "Path of the file to upload, relative to the insight folder.")
 				.key(FOLDER_PATH,
 						"Optional folder path relative to the channel root folder. The file lands in the channel root folder when omitted.")
-				.key(CONFLICT_BEHAVIOR,
-						"Optional behavior when a file of the same name exists: fail, rename or replace. Defaults to rename.");
+				.key(CONFLICT_BEHAVIOR, key -> key.allowedValues(MicrosoftTeamsHelper.CONFLICT_BEHAVIORS).description(
+						"Optional behavior when a file of the same name exists: fail, rename or replace. Defaults to rename."));
 	}
 
 	@Override
