@@ -29,6 +29,7 @@ package prerna.engine.impl.r;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Vector;
@@ -45,6 +46,7 @@ import prerna.ds.util.flatfile.CsvFileIterator;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.impl.AbstractDatabaseEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssUtilities;
 import prerna.om.Insight;
 import prerna.query.interpreters.IQueryInterpreter;
@@ -56,7 +58,6 @@ import prerna.reactor.frame.r.util.RJavaTranslatorFactory;
 import prerna.reactor.imports.RImporter;
 import prerna.util.CSVToOwlMaker;
 import prerna.util.Constants;
-import prerna.util.InternalUtility;
 import prerna.util.Utility;
 
 public class RNativeEngine extends AbstractDatabaseEngine {
@@ -162,7 +163,7 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 		maker.makeFlatOwl(getOWLEngineFactory().getWriteOWL(), dataFile, owlFile, getDatabaseType(), false);
 		if (owlFile.equals("REMAKE")) {
 			try {
-				InternalUtility.changePropertiesFileValue(this.smssFilePath, Constants.OWL, owlFileName);
+				SmssFile.update(Path.of(this.smssFilePath), Constants.OWL, owlFileName);
 			} catch (IOException e) {
 				classLogger.error("Failed to save the OWL file name in the smss of R engine {}",
 						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);

@@ -164,3 +164,30 @@ String pixel = "SetProjectMetadata(project=[" + PixelUtility.toPixelJson(project
   recipe step. The block is the whole quoted value: its opening tag right after the opening quote
   and its closing tag right before the closing quote. Each value can be its own block, and a tag
   anywhere else in a value is part of its text.
+
+## An smss file is changed through SmssFile
+
+Code that changes a value in an engine's or project's smss file calls `SmssFile`, under the lock
+of that engine or project:
+
+```java
+ReentrantLock lock = EngineSyncUtility.getEngineLock(engineId);
+lock.lock();
+try {
+	SmssFile.update(Path.of(engine.getSmssFilePath()), Constants.OWL, "Sales.owl");
+	engine.getSmssProp().setProperty(Constants.OWL, "Sales.owl");
+	ClusterUtil.pushEngineSmss(engineId);
+} finally {
+	lock.unlock();
+}
+```
+
+- **Values are plain text.** `SmssFile` escapes them, so the caller never does.
+- **Several changes.** `SmssFile.update` also takes a function in place of the key and value. It
+  makes them all on a `PropertiesTextEditor`, and the file is written once.
+- **The lock.** `EngineSyncUtility.getEngineLock` for an engine and
+  `ProjectSyncUtility.getProjectLock` for a project, held for the file, the loaded properties and
+  the push together, so two saves at once keep both changes. A new smss no one can use yet needs
+  no lock.
+- **Writing a new smss.** Each line is `PropertiesTextParser.format(key, value)`, never a key, a tab
+  and a value joined by hand.

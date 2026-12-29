@@ -44,10 +44,11 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.project.api.IProject;
+import prerna.query.parsers.PropertiesTextEditor;
+import prerna.query.parsers.PropertiesTextParser;
 import prerna.security.SensitiveKeys;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
-import prerna.util.InternalUtility;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
@@ -110,7 +111,7 @@ public class SmssUtilities {
 			Path path = Paths.get(owlPropStr);
 			String filename = path.getFileName().toString();
 			try {
-				InternalUtility.changePropertiesFileValue(smssFilePath, Constants.OWL, filename);
+				SmssFile.update(Paths.get(smssFilePath), Constants.OWL, filename);
 			} catch (IOException e) {
 				classLogger.error("Failed to update the OWL file location in the smss file {} for engine {}",
 						smssFilePath, engineId, e);
@@ -461,28 +462,22 @@ public class SmssUtilities {
 			projectTempSmss.delete();
 		}
 
-		final String newLine = "\n";
-		final String tab = "\t";
-
 		// also write the base properties
 		File newFile = new File(projectTempSmssLoc);
 		try (FileWriter writer = new FileWriter(newFile); BufferedWriter bufferedWriter = new BufferedWriter(writer);) {
-			bufferedWriter.write("#Base Properties" + newLine);
-			bufferedWriter.write(Constants.PROJECT + tab + Utility.escapePropertyValue(projectId) + newLine);
-			bufferedWriter.write(Constants.PROJECT_ALIAS + tab + Utility.escapePropertyValue(projectName) + newLine);
-			bufferedWriter
-					.write(Constants.PROJECT_DISPLAY_NAME + tab + Utility.escapePropertyValue(projectName) + newLine);
-			bufferedWriter.write(Constants.PROJECT_TYPE + tab + prerna.project.impl.Project.class.getName() + newLine);
-			bufferedWriter.write(Constants.PROJECT_ENUM_TYPE + tab + projectEnumType.name() + newLine);
+			bufferedWriter.write("#Base Properties\n");
+			writeProperty(bufferedWriter, Constants.PROJECT, projectId);
+			writeProperty(bufferedWriter, Constants.PROJECT_ALIAS, projectName);
+			writeProperty(bufferedWriter, Constants.PROJECT_DISPLAY_NAME, projectName);
+			writeProperty(bufferedWriter, Constants.PROJECT_TYPE, prerna.project.impl.Project.class.getName());
+			writeProperty(bufferedWriter, Constants.PROJECT_ENUM_TYPE, projectEnumType.name());
 
 			// git details
 			if (gitProvider != null && !(gitProvider = gitProvider.trim()).isEmpty()) {
-				bufferedWriter.write(
-						Constants.PROJECT_GIT_PROVIDER + tab + Utility.escapePropertyValue(gitProvider) + newLine);
+				writeProperty(bufferedWriter, Constants.PROJECT_GIT_PROVIDER, gitProvider);
 			}
 			if (gitCloneUrl != null && !(gitCloneUrl = gitCloneUrl.trim()).isEmpty()) {
-				bufferedWriter
-						.write(Constants.PROJECT_GIT_CLONE + tab + Utility.escapePropertyValue(gitCloneUrl) + newLine);
+				writeProperty(bufferedWriter, Constants.PROJECT_GIT_CLONE, gitCloneUrl);
 			}
 
 			if (projectEnumType.holdsInsights()) {
@@ -503,29 +498,27 @@ public class SmssUtilities {
 				// label
 				rdbmsTypeStr = rdbmsType.getLabel();
 
-				bufferedWriter.write(
-						Constants.RDBMS_INSIGHTS + tab + getParamedSmssInsightDatabaseLocation(rdbmsTypeStr) + newLine);
-				bufferedWriter.write(Constants.RDBMS_INSIGHTS_TYPE + tab + rdbmsTypeStr + newLine);
-				bufferedWriter.write(Constants.DRIVER + tab + rdbmsType.getDriver() + newLine);
-				bufferedWriter.write(Constants.RDBMS_TYPE + tab + rdbmsType.getLabel() + newLine);
+				writeProperty(bufferedWriter, Constants.RDBMS_INSIGHTS,
+						getParamedSmssInsightDatabaseLocation(rdbmsTypeStr));
+				writeProperty(bufferedWriter, Constants.RDBMS_INSIGHTS_TYPE, rdbmsTypeStr);
+				writeProperty(bufferedWriter, Constants.DRIVER, rdbmsType.getDriver());
+				writeProperty(bufferedWriter, Constants.RDBMS_TYPE, rdbmsType.getLabel());
 				if (rdbmsType == RdbmsTypeEnum.SQLITE) {
 					// sqlite has no username/password
-					bufferedWriter.write(Constants.USERNAME + tab + "" + newLine);
-					bufferedWriter.write(Constants.PASSWORD + tab + "" + newLine);
+					writeProperty(bufferedWriter, Constants.USERNAME, "");
+					writeProperty(bufferedWriter, Constants.PASSWORD, "");
 				} else {
-					bufferedWriter.write(Constants.USERNAME + tab + "sa" + newLine);
-					bufferedWriter.write(Constants.PASSWORD + tab + "" + newLine);
+					writeProperty(bufferedWriter, Constants.USERNAME, "sa");
+					writeProperty(bufferedWriter, Constants.PASSWORD, "");
 				}
 				String connectionUrl = getParamedNewInsightDatabaseConnectionUrl(rdbmsType, projectId, projectName);
-				bufferedWriter
-						.write(Constants.CONNECTION_URL + tab + Utility.escapePropertyValue(connectionUrl) + newLine);
+				writeProperty(bufferedWriter, Constants.CONNECTION_URL, connectionUrl);
 			}
 
-			bufferedWriter.write(IEngine.PIPELINE + tab + "pipeline.json" + newLine);
+			writeProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 
 			for (Map.Entry<String, String> property : additionalProperties.entrySet()) {
-				bufferedWriter
-						.write(property.getKey() + tab + Utility.escapePropertyValue(property.getValue()) + newLine);
+				writeProperty(bufferedWriter, property.getKey(), property.getValue());
 			}
 		} catch (IOException e) {
 			classLogger.error("Failed to write the temporary project smss file for project {}", projectId, e);
@@ -562,18 +555,14 @@ public class SmssUtilities {
 			projectTempSmss.delete();
 		}
 
-		final String newLine = "\n";
-		final String tab = "\t";
-
 		// also write the base properties
 		File newFile = new File(projectTempSmssLoc);
 		try (FileWriter writer = new FileWriter(newFile); BufferedWriter bufferedWriter = new BufferedWriter(writer);) {
-			bufferedWriter.write("#Base Properties" + newLine);
-			bufferedWriter.write(Constants.PROJECT + tab + Utility.escapePropertyValue(projectId) + newLine);
-			bufferedWriter.write(Constants.PROJECT_ALIAS + tab + Utility.escapePropertyValue(projectName) + newLine);
-			bufferedWriter
-					.write(Constants.PROJECT_DISPLAY_NAME + tab + Utility.escapePropertyValue(projectName) + newLine);
-			bufferedWriter.write(Constants.PROJECT_TYPE + tab + prerna.project.impl.Project.class.getName() + newLine);
+			bufferedWriter.write("#Base Properties\n");
+			writeProperty(bufferedWriter, Constants.PROJECT, projectId);
+			writeProperty(bufferedWriter, Constants.PROJECT_ALIAS, projectName);
+			writeProperty(bufferedWriter, Constants.PROJECT_DISPLAY_NAME, projectName);
+			writeProperty(bufferedWriter, Constants.PROJECT_TYPE, prerna.project.impl.Project.class.getName());
 
 			String rdbmsTypeStr = null;
 			RdbmsTypeEnum rdbmsType = null;
@@ -593,23 +582,23 @@ public class SmssUtilities {
 			rdbmsTypeStr = rdbmsType.getLabel();
 
 			// this smss is only ever generated for a user asset project
-			bufferedWriter.write(Constants.IS_ASSET_APP + tab + "true" + newLine);
+			writeProperty(bufferedWriter, Constants.IS_ASSET_APP, "true");
 			// normal output
-			bufferedWriter.write(
-					Constants.RDBMS_INSIGHTS + tab + getParamedSmssInsightDatabaseLocation(rdbmsTypeStr) + newLine);
-			bufferedWriter.write(Constants.RDBMS_INSIGHTS_TYPE + tab + rdbmsTypeStr + newLine);
-			bufferedWriter.write(Constants.DRIVER + tab + rdbmsType.getDriver() + newLine);
-			bufferedWriter.write(Constants.RDBMS_TYPE + tab + rdbmsType.getLabel() + newLine);
+			writeProperty(bufferedWriter, Constants.RDBMS_INSIGHTS,
+					getParamedSmssInsightDatabaseLocation(rdbmsTypeStr));
+			writeProperty(bufferedWriter, Constants.RDBMS_INSIGHTS_TYPE, rdbmsTypeStr);
+			writeProperty(bufferedWriter, Constants.DRIVER, rdbmsType.getDriver());
+			writeProperty(bufferedWriter, Constants.RDBMS_TYPE, rdbmsType.getLabel());
 			if (rdbmsType == RdbmsTypeEnum.SQLITE) {
 				// sqlite has no username/password
-				bufferedWriter.write(Constants.USERNAME + tab + "" + newLine);
-				bufferedWriter.write(Constants.PASSWORD + tab + "" + newLine);
+				writeProperty(bufferedWriter, Constants.USERNAME, "");
+				writeProperty(bufferedWriter, Constants.PASSWORD, "");
 			} else {
-				bufferedWriter.write(Constants.USERNAME + tab + "sa" + newLine);
-				bufferedWriter.write(Constants.PASSWORD + tab + "" + newLine);
+				writeProperty(bufferedWriter, Constants.USERNAME, "sa");
+				writeProperty(bufferedWriter, Constants.PASSWORD, "");
 			}
 			String connectionUrl = getParamedNewInsightDatabaseConnectionUrl(rdbmsType, projectId, projectName);
-			bufferedWriter.write(Constants.CONNECTION_URL + tab + Utility.escapePropertyValue(connectionUrl) + newLine);
+			writeProperty(bufferedWriter, Constants.CONNECTION_URL, connectionUrl);
 		} catch (IOException e) {
 			classLogger.error("Failed to write the temporary asset smss file for project {}", projectId, e);
 			throw new IOException("Could not generate project smss file");
@@ -778,39 +767,25 @@ public class SmssUtilities {
 		insightEngine.commit();
 	}
 
+	private static void writeProperty(BufferedWriter bufferedWriter, String key, Object value) throws IOException {
+		bufferedWriter.write(PropertiesTextParser.format(key, value) + "\n");
+	}
+
 	/**
 	 * Hides the values of the secret keys in smss text, so the text can be shown in
-	 * the smss editor. Each secret key keeps its line, with the value replaced by
-	 * {@link Constants#SENSITIVE_INFO_MASK}; the lines a multi-line secret value
-	 * continues onto are left out. Which keys are secret is decided by
+	 * the smss editor. Each secret key keeps its place, on one line, with the value
+	 * replaced by {@link Constants#SENSITIVE_INFO_MASK}, and the text ends in a
+	 * line break. Which keys are secret is decided by
 	 * {@link SensitiveKeys#isSensitiveKey(String)}.
 	 *
 	 * @param currentSmssContent the smss text
 	 * @return the smss text with secret values masked
 	 */
 	public static String concealSmssSensitiveInfo(String currentSmssContent) {
-		StringBuilder concealedSmssContent = new StringBuilder();
-		boolean continuesValue = false;
-		boolean maskingValue = false;
-		for (String curLine : currentSmssContent.split("\n")) {
-			if (continuesValue) {
-				continuesValue = continuesOnNextLine(curLine);
-				if (!maskingValue) {
-					concealedSmssContent.append(curLine).append("\n");
-				}
-				continue;
-			}
-			String key = smssLineKey(curLine);
-			maskingValue = key != null && SensitiveKeys.isSensitiveKey(key);
-			if (maskingValue) {
-				concealedSmssContent.append(key).append("\t").append(Constants.SENSITIVE_INFO_MASK);
-			} else {
-				concealedSmssContent.append(curLine);
-			}
-			concealedSmssContent.append("\n");
-			continuesValue = key != null && continuesOnNextLine(curLine);
-		}
-		return concealedSmssContent.toString();
+		PropertiesTextEditor smss = new PropertiesTextEditor(currentSmssContent);
+		smss.replaceValues((key, value) -> SensitiveKeys.isSensitiveKey(key) ? Constants.SENSITIVE_INFO_MASK : value);
+		String concealedSmssContent = smss.text();
+		return concealedSmssContent.endsWith("\n") ? concealedSmssContent : concealedSmssContent + "\n";
 	}
 
 	/**
@@ -839,99 +814,21 @@ public class SmssUtilities {
 	 */
 	public static String unconcealSmssSensitiveInfo(String newSmssContent, Properties currentSmssProperties,
 			Map<String, Object> secretStoreValues) {
-		Properties newProperties = Utility.loadPropertiesString(newSmssContent);
-		if (newProperties == null) {
-			throw new IllegalArgumentException("New SMSS content is not a valid properties file format");
-		}
-
-		boolean requireProcessing = false;
-		for (String key : newProperties.stringPropertyNames()) {
-			if (SensitiveKeys.isSensitiveKey(key)
-					&& Constants.SENSITIVE_INFO_MASK.equals(newProperties.getProperty(key))) {
-				requireProcessing = true;
-				break;
-			}
-		}
-		if (!requireProcessing) {
-			return newSmssContent;
-		}
+		// Refuses a text no engine could load, such as one with a broken unicode escape
+		Utility.loadPropertiesString(newSmssContent);
 
 		CaseInsensitiveProperties currentValues = new CaseInsensitiveProperties(currentSmssProperties);
 		if (secretStoreValues != null) {
 			currentValues.putAll(secretStoreValues);
 		}
-		StringBuilder constructedSmssContent = new StringBuilder();
-		boolean continuesValue = false;
-		for (String curLine : newSmssContent.split("\n")) {
-			if (continuesValue) {
-				continuesValue = continuesOnNextLine(curLine);
-				constructedSmssContent.append(curLine).append("\n");
-				continue;
-			}
-			String key = smssLineKey(curLine);
-			if (key != null && SensitiveKeys.isSensitiveKey(key)
-					&& Constants.SENSITIVE_INFO_MASK.equals(newProperties.getProperty(key))) {
-				Object value = currentValues.get(key);
-				constructedSmssContent.append(key).append("\t").append(Utility.escapePropertyValue(value));
-			} else {
-				constructedSmssContent.append(curLine);
-			}
-			constructedSmssContent.append("\n");
-			continuesValue = key != null && continuesOnNextLine(curLine);
-		}
-		return constructedSmssContent.toString();
-	}
-
-	/**
-	 * The key on an smss line, read the way {@link Properties#load} reads it: after
-	 * any leading white space, up to the first unescaped {@code =}, {@code :} or
-	 * white space.
-	 *
-	 * @param line one line of smss text
-	 * @return the key, or null for a blank or comment line
-	 */
-	private static String smssLineKey(String line) {
-		int start = 0;
-		while (start < line.length() && isSmssWhitespace(line.charAt(start))) {
-			start++;
-		}
-		if (start == line.length() || line.charAt(start) == '\r' || line.charAt(start) == '#'
-				|| line.charAt(start) == '!') {
-			return null;
-		}
-		int end = start;
-		while (end < line.length()) {
-			char c = line.charAt(end);
-			if (c == '\\') {
-				end += 2;
-				continue;
-			}
-			if (c == '=' || c == ':' || c == '\r' || isSmssWhitespace(c)) {
-				break;
-			}
-			end++;
-		}
-		return line.substring(start, Math.min(end, line.length()));
-	}
-
-	/**
-	 * Whether a value goes on past the end of this smss line, which it does when
-	 * the line ends with an odd number of backslashes.
-	 *
-	 * @param line one line of smss text
-	 * @return true when the next line is part of this line's value
-	 */
-	private static boolean continuesOnNextLine(String line) {
-		int end = line.endsWith("\r") ? line.length() - 1 : line.length();
-		int backslashes = 0;
-		while (end - backslashes > 0 && line.charAt(end - backslashes - 1) == '\\') {
-			backslashes++;
-		}
-		return backslashes % 2 == 1;
-	}
-
-	private static boolean isSmssWhitespace(char c) {
-		return c == ' ' || c == '\t' || c == '\f';
+		PropertiesTextEditor smss = new PropertiesTextEditor(newSmssContent);
+		// Spaces around a value are not part of it, so a mask with a space after it is
+		// still the mask
+		smss.replaceValues((key, value) -> {
+			boolean isMasked = SensitiveKeys.isSensitiveKey(key) && Constants.SENSITIVE_INFO_MASK.equals(value.trim());
+			return isMasked ? currentValues.get(key) : value;
+		});
+		return smss.text();
 	}
 
 }

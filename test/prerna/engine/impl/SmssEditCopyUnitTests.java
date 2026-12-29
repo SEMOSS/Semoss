@@ -41,6 +41,8 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -140,6 +142,19 @@ class SmssEditCopyUnitTests {
 
 		assertTrue(smss.contains("LAST\tvalue\n#Comments below this section will be lost\n"), smss);
 		assertFalse(smss.contains("abc"), smss);
+	}
+
+	@Test
+	void theCopyShowsWhatTheEngineReads() throws IOException {
+		Path smss = this.folder.resolve("engine.smss");
+		for (Charset savedAs : List.of(StandardCharsets.UTF_8, StandardCharsets.ISO_8859_1)) {
+			Files.write(smss, "ENGINE\tid\nNOTE\tCaf\u00e9\n".getBytes(savedAs));
+
+			SmssEditCopy copy = SmssEditCopy.read(engineAt(smss));
+
+			assertEquals("ENGINE\tid\nNOTE\tCaf\u00e9\n", copy.getSmss());
+			assertEquals("Caf\u00e9", copy.getEntries().get(1).value());
+		}
 	}
 
 	@Test

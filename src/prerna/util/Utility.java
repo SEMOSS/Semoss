@@ -78,10 +78,6 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 
 import org.apache.commons.io.FilenameUtils;
-import org.apache.commons.text.translate.AggregateTranslator;
-import org.apache.commons.text.translate.CharSequenceTranslator;
-import org.apache.commons.text.translate.JavaUnicodeEscaper;
-import org.apache.commons.text.translate.LookupTranslator;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -114,6 +110,7 @@ import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.om.IStringExportProcessor;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
+import prerna.query.parsers.PropertiesTextParser;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.task.ITask;
 import prerna.sablecc2.om.task.TaskUtility;
@@ -132,12 +129,6 @@ public final class Utility {
 	// A query parameter such as @Title@, or @Title-value@ where the value can hold
 	// slashes, dots and colons
 	private static final String SPECIFIED_PATTERN = "[@]{1}\\w+[-]*[\\w/.:]+[@]";
-	// Writes a value the way Properties.load reads it back: a backslash and the
-	// control characters Properties.load knows by letter are escaped by letter, and
-	// every other character outside printable ASCII becomes a unicode escape
-	private static final CharSequenceTranslator PROPERTY_VALUE_ESCAPER = new AggregateTranslator(new LookupTranslator(
-			Map.<CharSequence, CharSequence>of("\\", "\\\\", "\t", "\\t", "\n", "\\n", "\r", "\\r", "\f", "\\f")),
-			JavaUnicodeEscaper.outsideOf(0x20, 0x7e));
 
 	/**
 	 * Finds the parameters in a query. A parameter is a name between two at signs,
@@ -2557,7 +2548,9 @@ public final class Utility {
 
 	/**
 	 * Loads a properties file, such as an smss file, with the spaces around each
-	 * value left out. A file that cannot be read is logged and not thrown.
+	 * value left out. The file can be UTF-8 or ISO-8859-1, see
+	 * {@link PropertiesTextParser#decode(byte[])}. A file that cannot be read is
+	 * logged and not thrown.
 	 *
 	 * @param filePath the path of the file, or null
 	 * @return the properties, empty for null or a file that cannot be read
@@ -2569,7 +2562,7 @@ public final class Utility {
 		Properties retProp = new Properties();
 		if (filePath != null) {
 			try (FileInputStream fis = new FileInputStream(Utility.normalizePath(filePath))) {
-				retProp.load(fis);
+				retProp.load(new StringReader(PropertiesTextParser.decode(fis.readAllBytes())));
 			} catch (IOException ioe) {
 				classLogger.error("Failed to load properties file: {}", ioe.getMessage(), ioe);
 			}
@@ -2586,7 +2579,9 @@ public final class Utility {
 
 	/**
 	 * Loads a properties file, such as an smss file, with the spaces around each
-	 * value left out. A file that cannot be read is logged and not thrown.
+	 * value left out. The file can be UTF-8 or ISO-8859-1, see
+	 * {@link PropertiesTextParser#decode(byte[])}. A file that cannot be read is
+	 * logged and not thrown.
 	 *
 	 * @param file the file, or null
 	 * @return the properties, empty for null or a file that cannot be read
@@ -2597,7 +2592,7 @@ public final class Utility {
 		Properties retProp = new Properties();
 		if (file != null) {
 			try (FileInputStream fis = new FileInputStream(file)) {
-				retProp.load(fis);
+				retProp.load(new StringReader(PropertiesTextParser.decode(fis.readAllBytes())));
 			} catch (IOException ioe) {
 				classLogger.error("Failed to load properties file: {}", ioe.getMessage(), ioe);
 			}
@@ -2610,25 +2605,6 @@ public final class Utility {
 			}
 		}
 		return retProp;
-	}
-
-	/**
-	 * Escapes a value for a line of an smss or other properties file, so
-	 * {@link #loadProperties(String)} reads it back exactly as given. Backslashes
-	 * and control characters are escaped, so a value can never end its line early,
-	 * add a line of its own or run on into the next line. Characters outside
-	 * printable ASCII are written as unicode escapes, since Properties.load reads a
-	 * file as ISO 8859-1. It is for values only: a key also needs its spaces,
-	 * {@code =} and {@code :} escaped.
-	 *
-	 * @param value the value, or null for an empty value
-	 * @return the escaped value
-	 */
-	public static String escapePropertyValue(Object value) {
-		if (value == null) {
-			return "";
-		}
-		return PROPERTY_VALUE_ESCAPER.translate(value.toString());
 	}
 
 	/**

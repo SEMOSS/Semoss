@@ -34,11 +34,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Properties;
 import java.util.TimeZone;
 
@@ -152,37 +155,25 @@ class UtilityUnitTests {
 	}
 
 	@Test
-	void anEscapedPropertyValueReadsBackExactly() throws IOException {
-		// line breaks, a tab, a backslash before a placeholder, a backspace, an
-		// accented letter and an emoji
-		String value = "First line\nSecond line with \\${PLACEHOLDER}\tand\r\f\b caf\u00e9 \uD83D\uDE00 end";
-		Path file = this.tempDir.resolve("escaped.smss");
-		Files.writeString(file, "PROPERTY\t" + Utility.escapePropertyValue(value) + "\nNEXT\tnext\n");
+	void aPropertiesFileIsReadWithItsEscapesAndWithoutTheSpacesAroundAValue() throws IOException {
+		Path file = this.tempDir.resolve("engine.smss");
+		Files.writeString(file, "FOLDER\t C:\\\\data  \nNAME\tCaf\\u00e9\n");
 
 		Properties read = Utility.loadProperties(file.toFile());
 
-		assertEquals(value, read.getProperty("PROPERTY"));
-		assertEquals("next", read.getProperty("NEXT"));
-		assertEquals(2, read.size());
+		assertEquals("C:\\data", read.getProperty("FOLDER"));
+		assertEquals("Caf\u00e9", read.getProperty("NAME"));
 	}
 
 	@Test
-	void anEscapedPropertyValueIsPrintableAsciiOnOneLine() {
-		String escaped = Utility.escapePropertyValue("token\nCONNECTION_URL\tjdbc:h2:mem:other\u0000caf\u00e9");
+	void aPropertiesFileIsReadInTheEncodingItWasSavedIn() throws IOException {
+		Path file = this.tempDir.resolve("engine.smss");
+		for (Charset savedAs : List.of(StandardCharsets.UTF_8, StandardCharsets.ISO_8859_1)) {
+			Files.write(file, "NAME\tCaf\u00e9\n".getBytes(savedAs));
 
-		assertTrue(escaped.chars().allMatch(character -> character >= 0x20 && character <= 0x7e), escaped);
-	}
-
-	@Test
-	void aPlainPropertyValueIsWrittenAsItIs() {
-		String value = "https://mcp.example.com/mcp?user=a:b#top \"quoted\" 'single' !";
-
-		assertEquals(value, Utility.escapePropertyValue(value));
-	}
-
-	@Test
-	void aNullPropertyValueIsWrittenEmpty() {
-		assertEquals("", Utility.escapePropertyValue(null));
+			assertEquals("Caf\u00e9", Utility.loadProperties(file.toFile()).getProperty("NAME"));
+			assertEquals("Caf\u00e9", Utility.loadProperties(file.toString()).getProperty("NAME"));
+		}
 	}
 
 	@Test
