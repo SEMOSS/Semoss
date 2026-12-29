@@ -31,6 +31,7 @@ import java.io.BufferedReader;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestOutputStream;
@@ -40,6 +41,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Properties;
 
+import prerna.engine.impl.SmssFile;
 import prerna.project.api.IProject;
 import prerna.util.Constants;
 
@@ -120,9 +122,7 @@ final class PrivateKeyJwtProfile {
 			throw new IllegalArgumentException("Expected a project .smss file.");
 		}
 		Properties smss = new Properties();
-		try (var input = Files.newInputStream(Path.of(args[0]))) {
-			smss.load(input);
-		}
+		smss.load(new StringReader(SmssFile.read(Path.of(args[0]))));
 		String projectId = smss.getProperty(Constants.PROJECT, "").trim();
 		String scheme = smss.getProperty(IProject.MCP_AUTH_SCHEME, "").trim();
 		if (projectId.isEmpty() || !"private_key_jwt".equalsIgnoreCase(scheme)) {
