@@ -34,6 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.BufferedReader;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -189,9 +191,7 @@ class NonoSandboxUnitTests {
 	void liveNonoEnforcesLandlockReadWriteReadOnlyAndBlockNet(@TempDir Path temp) throws Exception {
 		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
 
-		// Use a workspace under user home cache (not /tmp) to avoid host /tmp implicit grants
-		Path base = Files.createTempDirectory(
-				Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")), "nono-junit-");
+		Path base = createLiveTestFolder("nono-junit-");
 		try {
 			NonoWorkspace ws = new NonoWorkspace(base.resolve("ws"), base.resolve("io"));
 			NonoTransporter transporter = new NonoTransporter(ws);
@@ -230,11 +230,14 @@ class NonoSandboxUnitTests {
 			ProcessBuilder pb = new ProcessBuilder(cmd);
 			pb.directory(ws.rwRoot().toFile());
 			NonoCommandBuilder.configureEnvironment(pb.environment(), ws, true, null);
-			// Keep stderr separate so nono's startup banner does not mix into Python's stdout protocol.
+			// stderr goes to its own file: nono's startup banner stays out of the stdout
+			// the test reads, and a failure can still show why nono stopped
+			Path errors = base.resolve("nono-errors.txt");
+			pb.redirectError(errors.toFile());
 			Process p = pb.start();
 			String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
 			assertTrue(p.waitFor(15, TimeUnit.SECONDS), "nono command timed out: " + out);
-			assertEquals(0, p.exitValue(), "nono probe failed:\n" + out);
+			assertEquals(0, p.exitValue(), "nono probe failed:\n" + out + Files.readString(errors));
 			assertTrue(out.contains("OK_SECRET_BLOCKED"), out);
 			assertTrue(out.contains("OK_RO_ENFORCED"), out);
 			assertTrue(out.contains("OK_RW_WRITE"), out);
@@ -281,8 +284,7 @@ class NonoSandboxUnitTests {
 		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
 		Assumptions.assumeTrue(Files.exists(Path.of("/usr/bin/python3")), "/usr/bin/python3 required");
 
-		Path base = Files.createTempDirectory(
-				Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")), "nono-py-");
+		Path base = createLiveTestFolder("nono-py-");
 		try {
 			NonoWorkspace ws = new NonoWorkspace(base.resolve("ws"), base.resolve("io"));
 			NonoTransporter transporter = new NonoTransporter(ws);
@@ -315,13 +317,16 @@ class NonoSandboxUnitTests {
 			ProcessBuilder pb = new ProcessBuilder(cmd);
 			pb.directory(ws.rwRoot().toFile());
 			NonoCommandBuilder.configureEnvironment(pb.environment(), ws, true, null);
-			// Keep stderr separate so nono's startup banner does not mix into Python's stdout protocol.
+			// stderr goes to its own file: nono's startup banner stays out of the stdout
+			// the test reads, and a failure can still show why nono stopped
+			Path errors = base.resolve("nono-errors.txt");
+			pb.redirectError(errors.toFile());
 			Process p = pb.start();
-			try (var reader = new java.io.BufferedReader(
+			try (var reader = new BufferedReader(
 					new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
 					var writer = new java.io.BufferedWriter(
 							new java.io.OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8))) {
-				assertEquals("READY", reader.readLine());
+				assertNextLine("READY", reader, errors);
 
 				// Mid-session deposit while Python is alive
 				assertTrue(transporter.transport(dynProj.toString(), false));
@@ -329,7 +334,7 @@ class NonoSandboxUnitTests {
 				writer.write(deposited + "\n");
 				writer.flush();
 
-				assertEquals("PHASE2_OK", reader.readLine());
+				assertNextLine("PHASE2_OK", reader, errors);
 				assertEquals(1, transporter.fetchBack(dynProj.toString()));
 				assertEquals("live-edit", Files.readString(dynProj.resolve("created.txt")));
 
@@ -338,7 +343,7 @@ class NonoSandboxUnitTests {
 				writer.write("CHECK_REVOKE\n");
 				writer.flush();
 
-				assertEquals("REVOKE_OK", reader.readLine());
+				assertNextLine("REVOKE_OK", reader, errors);
 			}
 			assertTrue(p.waitFor(10, TimeUnit.SECONDS));
 			assertEquals(0, p.exitValue());
@@ -494,8 +499,7 @@ class NonoSandboxUnitTests {
 	void liveNonoBaseHardeningProfileBlocksHostTmpWrite() throws Exception {
 		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
 
-		Path base = Files.createTempDirectory(
-				Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")), "nono-tmp-");
+		Path base = createLiveTestFolder("nono-tmp-");
 		try {
 			NonoWorkspace ws = new NonoWorkspace(base.resolve("ws"), base.resolve("io"));
 			Path baseProfile = NonoSecrets.writeBaseHardeningProfile(ws, "tmptest");
@@ -580,6 +584,34 @@ class NonoSandboxUnitTests {
 	/** The {@code true} program on this machine: macOS has it only in /usr/bin, some Linux images only in /bin. */
 	private static String trueProgram() {
 		return Files.isExecutable(Path.of("/usr/bin/true")) ? "/usr/bin/true" : "/bin/true";
+	}
+
+	/**
+	 * Creates the folder a live test works in, under {@code user.home}, which the
+	 * Maven test run points at the build folder. It is not a {@code @TempDir},
+	 * because nono grants access to the system's temporary folders on its own.
+	 *
+	 * <p>
+	 * The sandboxed command gets a {@code HOME} inside this folder, and nono keeps
+	 * its own state under {@code HOME}. On macOS nono lets every command read
+	 * {@code /private}, where {@code /tmp} and {@code /var} really are, and it
+	 * refuses to start when its state would be in there. The test is skipped when
+	 * this folder is in {@code /private}.
+	 */
+	private static Path createLiveTestFolder(String prefix) throws IOException {
+		Path parent = Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")).toRealPath();
+		Assumptions.assumeFalse(OS.MAC.isCurrentOs() && parent.startsWith("/private"),
+				() -> "nono does not start on macOS with its HOME under /private: " + parent);
+		return Files.createTempDirectory(parent, prefix);
+	}
+
+	/**
+	 * Reads the next line the sandboxed command printed and checks it. A failure
+	 * shows what the command wrote to its error file.
+	 */
+	private static void assertNextLine(String expected, BufferedReader reader, Path errors) throws IOException {
+		String line = reader.readLine();
+		assertEquals(expected, line, "the sandboxed command wrote these errors:\n" + Files.readString(errors));
 	}
 
 	/**
