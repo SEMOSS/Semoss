@@ -30,6 +30,7 @@ package prerna.util.sandbox;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -67,15 +68,32 @@ class NamespaceSandboxUnitTests {
 		assertTrue(launcher.waitFor(5, java.util.concurrent.TimeUnit.SECONDS), "the launcher is still running");
 		for (ProcessHandle child : children) {
 			long until = System.currentTimeMillis() + 5_000;
-			while (child.isAlive() && System.currentTimeMillis() < until) {
+			while (isRunning(child) && System.currentTimeMillis() < until) {
 				Thread.sleep(50);
 			}
-			assertFalse(child.isAlive(), "a child of the launcher is still running");
+			assertFalse(isRunning(child), "a child of the launcher is still running");
 		}
 		for (Path folder : new Path[] { server, io, jail, control }) {
 			assertFalse(Files.exists(folder), folder + " was left behind");
 		}
 		Files.deleteIfExists(root);
+	}
+
+	/**
+	 * Tells whether a process still runs. A process that ended stays in the process
+	 * list until its parent collects it, and in a container without an init process
+	 * nobody collects the child of a launcher that is gone.
+	 */
+	private static boolean isRunning(ProcessHandle process) {
+		try {
+			String stat = Files.readString(Path.of("/proc", String.valueOf(process.pid()), "stat"));
+			// the state follows the name of the program, which is in brackets
+			boolean ended = stat.charAt(stat.lastIndexOf(')') + 2) == 'Z';
+			return !ended && process.isAlive();
+		} catch (IOException e) {
+			// the process is gone, or the system has no /proc
+			return process.isAlive();
+		}
 	}
 
 	@Test

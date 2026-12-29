@@ -31,9 +31,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
@@ -55,6 +57,10 @@ class UtilityUnitTests {
 
 	private Path folder;
 
+	/**
+	 * Creates a folder with a file and an empty folder in it, and a file next to it
+	 * that a path in the folder must not reach.
+	 */
 	@BeforeEach
 	void createTheFolderAndAFileOutsideIt() throws IOException {
 		this.folder = Files.createDirectories(this.tempDir.resolve("insight"));
@@ -63,6 +69,7 @@ class UtilityUnitTests {
 		Files.writeString(this.tempDir.resolve("outside.txt"), "secret");
 	}
 
+	/** Gives the folder as text, for the methods that take a path as text. */
 	private String folderPath() {
 		return this.folder.toString();
 	}
@@ -295,8 +302,23 @@ class UtilityUnitTests {
 	// full-width brackets, and an accent that is stored as its own character
 	@ValueSource(strings = { "report\uFF081\uFF09.txt", "re\u0301sume\u0301.txt" })
 	void onlyAPlainPathMayNotHoldCharactersThatNormalizingChanges(String name) throws IOException {
-		assertEquals(this.folder.toRealPath().resolve(name), Utility.resolveWithin(this.folder, name));
 		assertThrows(IllegalArgumentException.class, () -> Utility.pathWithin(folderPath(), name, "file"));
+
+		assumeTrue(canNameAFile(name), "The locale of this system has no such characters for a file name");
+		assertEquals(this.folder.toRealPath().resolve(name), Utility.resolveWithin(this.folder, name));
+	}
+
+	/**
+	 * Tells whether this system can use a name for a file. The locale decides which
+	 * characters a path can hold, and a container often has no UTF-8 locale.
+	 */
+	private static boolean canNameAFile(String name) {
+		try {
+			Path.of(name);
+			return true;
+		} catch (InvalidPathException e) {
+			return false;
+		}
 	}
 
 	@ParameterizedTest
