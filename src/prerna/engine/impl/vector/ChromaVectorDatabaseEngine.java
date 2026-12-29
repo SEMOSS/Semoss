@@ -246,10 +246,7 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -376,10 +373,7 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		// TODO: needs to grab 'Source' from the database
 		// TODO: needs to grab 'Source' from the database
 
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR
 				+ DOCUMENTS_FOLDER_NAME);

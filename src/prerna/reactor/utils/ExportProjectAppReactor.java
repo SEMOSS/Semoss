@@ -28,7 +28,6 @@
 package prerna.reactor.utils;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -107,7 +106,6 @@ public class ExportProjectAppReactor extends AbstractReactor {
 		// boolean closed = false;
 		try {
 			// zip project
-			ZipOutputStream zos = null;
 			try {
 				// if(lock != null) {
 				// logger.info("Stopping the engine... ");
@@ -124,51 +122,42 @@ public class ExportProjectAppReactor extends AbstractReactor {
 
 				// zip project folder
 				logger.info("Zipping project app files...");
-				zos = ZipUtils.zipFolder(projectAssetFolder, zipFilePath, null, null);
-				logger.info("Done zipping project app files...");
+				try (ZipOutputStream zos = ZipUtils.zipFolder(projectAssetFolder, zipFilePath, null, null)) {
+					logger.info("Done zipping project app files...");
 
-				// zip up the project metadata
-				{
-					logger.info("Grabbing project metadata to write to temporary file to zip...");
-					Map<String, Object> projectMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectId, null,
-							false);
-					ZipUtils.zipObjectToFile(zos, null, outputDir + "/" + projectName + IEngine.METADATA_FILE_SUFFIX,
-							projectMeta);
-					logger.info("Done zipping project metadata...");
+					// zip up the project metadata
+					{
+						logger.info("Grabbing project metadata to write to temporary file to zip...");
+						Map<String, Object> projectMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectId,
+								null, false);
+						ZipUtils.zipObjectToFile(zos, null,
+								outputDir + "/" + projectName + IEngine.METADATA_FILE_SUFFIX, projectMeta);
+						logger.info("Done zipping project metadata...");
+					}
+
+					// zip up the project dependencies
+					{
+						logger.info("Grabbing project dependencies to write to temporary file to zip...");
+						List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
+								.getDependencyDetails(projectId, false);
+						ZipUtils.zipObjectToFile(zos, null,
+								outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
+						logger.info("Done zipping project dependencies...");
+					}
+
+					AgentProjectArchiveUtils.exportAgent(zos, project, null);
+
+					// add smss file
+					logger.info("Zipping project smss...");
+					File smss = new File(baseProjectDir + "/" + projectNameAndId + ".smss");
+					ZipUtils.addToZipFile(smss, zos);
+					logger.info("Done zipping project smss files...");
+					logger.info("Zipping Complete");
 				}
-
-				// zip up the project dependencies
-				{
-					logger.info("Grabbing project dependencies to write to temporary file to zip...");
-					List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
-							.getDependencyDetails(projectId, false);
-					ZipUtils.zipObjectToFile(zos, null,
-							outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
-					logger.info("Done zipping project dependencies...");
-				}
-
-				AgentProjectArchiveUtils.exportAgent(zos, project, null);
-
-				// add smss file
-				logger.info("Zipping project smss...");
-				File smss = new File(baseProjectDir + "/" + projectNameAndId + ".smss");
-				ZipUtils.addToZipFile(smss, zos);
-				logger.info("Done zipping project smss files...");
-				logger.info("Zipping Complete");
 			} catch (Exception e) {
 				classLogger.error("Failed to export project {} to archive {}", projectId, zipFilePath, e);
 				throw new SemossPixelException(
-						"Error occurred generating zip file. Detailed message = " + e.getMessage());
-			} finally {
-				try {
-					if (zos != null) {
-						zos.flush();
-						zos.close();
-					}
-				} catch (IOException e) {
-					classLogger.error("Failed to finish writing the export archive {} for project {}", zipFilePath,
-							projectId, e);
-				}
+						"Error occurred generating zip file. Detailed message = " + e.getMessage(), e);
 			}
 		} finally {
 			// since we do not include the insights database and it is auto generated

@@ -136,12 +136,12 @@ public class MicrosoftTeamsMessageHelper {
 	private static final String SOFT_DELETE = "/softDelete";
 	private static final String HOSTED_CONTENTS = "/hostedContents";
 	// what one message may show inline
-	private static final int MAX_INLINE_IMAGES = 10;
+	static final int MAX_INLINE_IMAGES = 10;
 	private static final long MAX_INLINE_IMAGE_BYTES = 4L * 1024 * 1024;
 
 	private static final String ONE_ON_ONE = "oneOnOne";
 	private static final String GROUP = "group";
-	private static final List<String> CHAT_TYPES = Arrays.asList(ONE_ON_ONE, GROUP);
+	static final List<String> CHAT_TYPES = Arrays.asList(ONE_ON_ONE, GROUP);
 
 	private static final String MEMBERS = "members";
 	// members kept per chat in a list of chats; GetChat returns them all

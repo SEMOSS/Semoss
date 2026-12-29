@@ -41,6 +41,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Utility;
 
 /**
  * Downloads a file from a channel into the insight folder.
@@ -91,7 +92,7 @@ public class MicrosoftTeamsDownloadFileReactor extends AbstractMicrosoftReactor 
 		}
 		// the file lands in the insight folder, so only the base name is honored. A
 		// name carrying separators would otherwise write outside that folder
-		fileName = toBaseName(fileName);
+		fileName = Utility.baseName(fileName);
 
 		try {
 			User user = this.insight.getUser();
@@ -132,25 +133,5 @@ public class MicrosoftTeamsDownloadFileReactor extends AbstractMicrosoftReactor 
 						"Optional name to save the file as in the insight folder. The name it carries in the channel is used when omitted.")
 				.key(DRIVE_ID,
 						"Optional SharePoint drive ID returned by MicrosoftTeamsListFiles, which skips the channel lookup.");
-	}
-
-	/**
-	 * Reduces a requested file name to its base name, so the download cannot be
-	 * steered outside the insight folder.
-	 *
-	 * @param fileName the requested name, may be null or blank
-	 * @return the base name, or null when nothing usable was supplied
-	 */
-	private static String toBaseName(String fileName) {
-		if (fileName == null) {
-			return null;
-		}
-		String trimmed = fileName.trim().replace('\\', '/');
-		int lastSlash = trimmed.lastIndexOf('/');
-		if (lastSlash >= 0) {
-			trimmed = trimmed.substring(lastSlash + 1);
-		}
-		trimmed = trimmed.trim();
-		return trimmed.isEmpty() || trimmed.equals(".") || trimmed.equals("..") ? null : trimmed;
 	}
 }

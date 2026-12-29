@@ -125,13 +125,14 @@ public class MicrosoftTeamsListChatMessagesReactor extends AbstractMicrosoftTeam
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Read the messages of a Microsoft Teams chat, newest first by when each was sent. When the result has nextBefore, older messages exist: call again with before set to it to read the next older page.")
-				.key(CHAT_ID, CHAT_ID_DESCRIPTION).key(MAX_BODY_CHARS, MAX_BODY_CHARS_DESCRIPTION)
+				.key(CHAT_ID, CHAT_ID_DESCRIPTION)
+				.key(MAX_BODY_CHARS, key -> key.type(Integer.class).minimum(1).description(MAX_BODY_CHARS_DESCRIPTION))
 				.key(ReactorKeysEnum.LIMIT,
-						"Optional maximum number of messages to return. Defaults to " + DEFAULT_LIMIT
-								+ " and is capped at " + MAX_LIMIT + ".")
+						key -> key.minimum(1).description("Optional maximum number of messages to return. Defaults to "
+								+ DEFAULT_LIMIT + " and is capped at " + MAX_LIMIT + "."))
 				.key(BEFORE,
 						"Optional ISO-8601 UTC time such as 2026-12-07T14:03:22Z. Only messages sent before it are returned. Use the nextBefore of a previous result to page back through a long chat.")
-				.key("includeDisplayBody",
-						"Optional boolean for whether each message also carries displayBody, its formatted original for showing in a UI, with media labels. Defaults to false.");
+				.key("includeDisplayBody", key -> key.type(Boolean.class).description(
+						"Optional boolean for whether each message also carries displayBody, its formatted original for showing in a UI, with media labels. Defaults to false."));
 	}
 }

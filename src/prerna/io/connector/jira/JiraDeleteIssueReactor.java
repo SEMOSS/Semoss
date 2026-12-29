@@ -36,6 +36,7 @@ import org.javatuples.Pair;
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -80,12 +81,20 @@ public class JiraDeleteIssueReactor extends AbstractReactor {
 	}
 
 	@Override
+	public Map<String, String> getMcpToolMetadata() {
+		// deletes from Jira, so an agent asks before running it
+		Map<String, String> meta = super.getMcpToolMetadata();
+		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+		return meta;
+	}
+
+	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Permanently deletes a Jira issue by project key and issue key.")
 				.key(PROJECT, "Required Jira project key in uppercase (for example, RTJ).")
 				.key(JIRAID, "Required Jira issue key in KEY-NUMBER format (for example, RTJ-123).")
-				.key(DELETE_SUBTASKS,
-						"Optional boolean string ('true' or 'false') to delete subtasks with the parent issue. Defaults to false.");
+				.key(DELETE_SUBTASKS, key -> key.type(Boolean.class)
+						.description("Optional boolean to delete subtasks with the parent issue. Defaults to false."));
 	}
 }
