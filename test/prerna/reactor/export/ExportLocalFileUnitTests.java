@@ -84,7 +84,6 @@ import org.mockito.MockedStatic;
 
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.Playwright;
-import com.microsoft.playwright.PlaywrightException;
 import com.sun.net.httpserver.HttpServer;
 
 import prerna.auth.User;
@@ -128,18 +127,28 @@ class ExportLocalFileUnitTests {
 	private MockedStatic<ChromeDriverUtility> chrome;
 	private final List<MockedStatic<?>> mocks = new ArrayList<>();
 
+	/**
+	 * Starts Chrome once to find out whether the exports that need it can run. A
+	 * server that builds the project may not have the browser, or the system
+	 * libraries that Playwright needs.
+	 */
 	@BeforeAll
 	static void lookForChrome() {
-		// a server that builds the project may not have the browser
 		Playwright.CreateOptions options = new Playwright.CreateOptions()
 				.setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1"));
 		try (Playwright playwright = Playwright.create(options); Browser browser = playwright.chromium().launch()) {
 			chromeIsInstalled = browser.isConnected();
-		} catch (PlaywrightException e) {
+		} catch (RuntimeException e) {
 			chromeIsInstalled = false;
 		}
 	}
 
+	/**
+	 * Creates an insight folder with two pictures and a link that leads out of it,
+	 * and a folder next to it with the files that no export may show. Starts a
+	 * small web server with a page, and an address that redirects to one of those
+	 * files.
+	 */
 	@BeforeEach
 	void anInsightNextToOtherFiles() throws IOException {
 		this.folder = Files.createDirectories(this.tempDir.resolve("insight"));
@@ -191,20 +200,24 @@ class ExportLocalFileUnitTests {
 		return mock;
 	}
 
+	/** Closes the static mocks, the last one first, and stops the web server. */
 	@AfterEach
 	void closeMocksAndWeb() {
 		this.mocks.reversed().forEach(MockedStatic::close);
 		this.web.stop(0);
 	}
 
+	/** Creates a picture whose width tells which one it is in a document. */
 	private static void writePicture(Path path, int width) throws IOException {
 		ImageIO.write(new BufferedImage(width, 9, BufferedImage.TYPE_INT_RGB), "png", path.toFile());
 	}
 
+	/** Gives the file: address of a file on the server. */
 	private static String address(Path file) {
 		return file.toUri().toString();
 	}
 
+	/** Gives the address of a path on the web server of the test. */
 	private String webAddress(String path) {
 		return "http://localhost:" + this.web.getAddress().getPort() + path;
 	}
@@ -214,14 +227,27 @@ class ExportLocalFileUnitTests {
 		return export(export, "", body, frontend);
 	}
 
+	/**
+	 * Exports a page that also has content in its head, and gives the text and the
+	 * pictures of the document.
+	 */
 	private Document export(Export export, String head, String body, String frontend) throws IOException {
 		String page = "<!DOCTYPE html><html><head>" + head + "</head><body>" + body + "</body></html>";
 		run(export, ReactorKeysEnum.HTML, page, frontend);
 		return exported(export);
 	}
 
-	private void run(Export export, ReactorKeysEnum input, String content, String frontend) {
+	/** Skips the test of an export that needs Chrome where it is not installed. */
+	private static void assumeItsBrowserIsInstalled(Export export) {
 		assumeTrue(export != Export.PDF_FROM_CHROME || chromeIsInstalled, "Chrome is not installed");
+	}
+
+	/**
+	 * Runs the reactor of an export on HTML or Markdown. The frontend is the
+	 * address of the user interface, which a page with semoss tags needs.
+	 */
+	private void run(Export export, ReactorKeysEnum input, String content, String frontend) {
+		assumeItsBrowserIsInstalled(export);
 		this.utility.when(() -> Utility.getDIHelperProperty(Constants.PLAYWRIGHT_EXPORT))
 				.thenReturn(String.valueOf(export == Export.PDF_FROM_CHROME));
 		AbstractReactor reactor = export == Export.WORD ? new ToDocxReactor() : new ToPdfReactor();
@@ -234,6 +260,7 @@ class ExportLocalFileUnitTests {
 		reactor.execute();
 	}
 
+	/** Reads the text and the widths of the pictures from the exported file. */
 	private Document exported(Export export) throws IOException {
 		ArgumentCaptor<InsightFile> file = ArgumentCaptor.forClass(InsightFile.class);
 		verify(this.insight).addExportFile(any(), file.capture());
@@ -260,9 +287,11 @@ class ExportLocalFileUnitTests {
 		}
 	}
 
+	/** The text of an exported document, and the widths of its pictures. */
 	private record Document(String text, List<Integer> pictures) {
 	}
 
+	/** Gives the names of the files in a folder, in alphabetical order. */
 	private static List<String> namesIn(Path folder) throws IOException {
 		try (Stream<Path> files = Files.list(folder)) {
 			return files.map(file -> file.getFileName().toString()).sorted().toList();
@@ -373,6 +402,8 @@ class ExportLocalFileUnitTests {
 	@ParameterizedTest
 	@EnumSource(Export.class)
 	void aPictureIsNotTakenOfAFileOfTheServer(Export export) throws IOException {
+		// assertThrows would take the skip for the error it expects
+		assumeItsBrowserIsInstalled(export);
 		List<String> before = namesIn(this.folder);
 		String tags = "<semoss url='" + webAddress("/insight") + "'></semoss><semoss url='"
 				+ address(this.outside.resolve("secret.txt")) + "'></semoss>";
@@ -387,6 +418,7 @@ class ExportLocalFileUnitTests {
 		verify(this.insight, never()).addExportFile(any(), any());
 	}
 
+	/** Gives a new reactor for each export that is made of screenshots. */
 	static Stream<AbstractReactor> screenshotExports() {
 		return Stream.of(new ExportImageReactor(), new ToPPTReactor());
 	}

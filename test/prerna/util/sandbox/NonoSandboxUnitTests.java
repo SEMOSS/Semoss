@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -107,7 +108,9 @@ class NonoSandboxUnitTests {
 
 		Path proj = temp.resolve("project/App2");
 		Files.createDirectories(proj);
-		Files.writeString(proj.resolve("data.txt"), "v1");
+		Path hostData = Files.writeString(proj.resolve("data.txt"), "v1");
+		// the worker edits a file that is older than its deposit
+		Files.setLastModifiedTime(hostData, FileTime.fromMillis(1_700_000_000_000L));
 
 		Path outsideSecret = temp.resolve("outside.txt");
 		Files.writeString(outsideSecret, "do-not-overwrite");
@@ -253,7 +256,7 @@ class NonoSandboxUnitTests {
 		Path hostNote = Files.writeString(proj.resolve("note.txt"), "initial");
 		// "initial" and "updated" have the same length, so only the modified time tells the edit apart.
 		// A fixed past time keeps the two writes from landing in the same millisecond.
-		Files.setLastModifiedTime(hostNote, java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L));
+		Files.setLastModifiedTime(hostNote, FileTime.fromMillis(1_700_000_000_000L));
 
 		// Before deposit, resolves to host path unchanged
 		assertEquals(proj.toString(), transporter.resolveSandboxPath(proj.toString()));
@@ -544,7 +547,7 @@ class NonoSandboxUnitTests {
 		Files.createDirectories(hostDir.resolve("portals"));
 		Path hostIndex = hostDir.resolve("portals/index.html");
 		Files.writeString(hostIndex, "<html>old template (short)</html>");
-		Files.setLastModifiedTime(hostIndex, java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L));
+		Files.setLastModifiedTime(hostIndex, FileTime.fromMillis(1_700_000_000_000L));
 
 		assertTrue(transporter.transport(hostDir.toString(), false));
 		Path sandboxIndex = Path.of(transporter.resolveSandboxPath(hostIndex.toString()));
@@ -553,7 +556,7 @@ class NonoSandboxUnitTests {
 		// Simulate WriteFile editing the host file directly with newer mtime and different size
 		String updated = "<html>brand new prime sieve app with much more content</html>";
 		Files.writeString(hostIndex, updated);
-		Files.setLastModifiedTime(hostIndex, java.nio.file.attribute.FileTime.fromMillis(1_700_000_010_000L));
+		Files.setLastModifiedTime(hostIndex, FileTime.fromMillis(1_700_000_010_000L));
 
 		// Post-Python syncBack must NOT revert the newer host file
 		assertEquals(0, transporter.syncBack(hostDir.toString()));
@@ -569,6 +572,7 @@ class NonoSandboxUnitTests {
 		assertEquals("x = 42\n", Files.readString(sandboxTempPy));
 	}
 
+	/** Puts a value in single quotes, so that a shell reads it as one word. */
 	private static String shellQuote(String s) {
 		return "'" + s.replace("'", "'\"'\"'") + "'";
 	}
@@ -578,6 +582,10 @@ class NonoSandboxUnitTests {
 		return Files.isExecutable(Path.of("/usr/bin/true")) ? "/usr/bin/true" : "/bin/true";
 	}
 
+	/**
+	 * Tells whether nono is installed and can run a command in its sandbox on this
+	 * machine.
+	 */
 	private static boolean isNonoAvailable() {
 		try {
 			Process p = new ProcessBuilder("nono", "--version").redirectErrorStream(true).start();
