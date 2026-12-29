@@ -30,12 +30,12 @@ package prerna.reactor.export;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
-import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.algorithm.api.SemossDataType;
@@ -48,17 +48,19 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.HttpHelperUtility;
-import prerna.util.Utility;
 
 public class DropBoxUploaderReactor extends TaskBuilderReactor {
+
+	private static final Logger classLogger = LogManager.getLogger(DropBoxUploaderReactor.class);
+
+	private static final String CLASS_NAME = DropBoxUploaderReactor.class.getName();
+
+	private String fileLocation = null;
+	private Logger logger;
+
 	public DropBoxUploaderReactor() {
 		this.keysToGet = new String[] { "filename" };
 	}
-
-	private static final String CLASS_NAME = DropBoxUploaderReactor.class.getName();
-	private static final String STACKTRACE = "StackTrace: ";
-	private String fileLocation = null;
-	private Logger logger;
 
 	@Override
 	public NounMetadata execute() {
@@ -93,14 +95,13 @@ public class DropBoxUploaderReactor extends TaskBuilderReactor {
 
 		// get a random file name
 		String randomKey = UUID.randomUUID().toString();
-		this.fileLocation = Utility.getBaseFolder() + DIR_SEPARATOR + randomKey + ".csv";
+		this.fileLocation = getExportFile(null, randomKey + ".csv").getPath();
 		// make file
 		buildTask();
 
 		// make call to dropbox to upload
 		String url_str = "https://content.dropboxapi.com/2/files/upload";
-		String output = HttpHelperUtility.makeBinaryFilePostCall(url_str, accessToken, fileName,
-				this.fileLocation.toString());
+		HttpHelperUtility.makeBinaryFilePostCall(url_str, accessToken, fileName, this.fileLocation);
 
 		return new NounMetadata(randomKey, PixelDataType.CONST_STRING, PixelOperationType.FILE_DOWNLOAD);
 	}
@@ -112,19 +113,7 @@ public class DropBoxUploaderReactor extends TaskBuilderReactor {
 		try {
 			long start = System.currentTimeMillis();
 
-			try {
-				f.createNewFile();
-			} catch (IOException e) {
-				logger.error(STACKTRACE, e);
-			}
-
-			FileWriter writer = null;
-			BufferedWriter bufferedWriter = null;
-
-			try {
-				writer = new FileWriter(f);
-				bufferedWriter = new BufferedWriter(writer);
-
+			try (BufferedWriter bufferedWriter = new BufferedWriter(new FileWriter(f))) {
 				// store some variables and just reset
 				// should be faster than creating new ones each time
 				int i = 0;
@@ -202,34 +191,23 @@ public class DropBoxUploaderReactor extends TaskBuilderReactor {
 					bufferedWriter.write(builder.append("\n").toString());
 
 					if (counter % 10_000 == 0) {
-						logger.info("Finished writing line " + counter);
+						logger.info("Finished writing line {}", counter);
 					}
 					counter++;
-				}
-
-			} catch (IOException e) {
-				logger.error(STACKTRACE, e);
-			} finally {
-				try {
-					if (bufferedWriter != null) {
-						bufferedWriter.close();
-					}
-					if (writer != null) {
-						writer.close();
-					}
-				} catch (IOException e) {
-					logger.error(STACKTRACE, e);
 				}
 			}
 
 			long end = System.currentTimeMillis();
-			logger.info("Time to output file = " + (end - start) + " ms");
+			logger.info("Time to output file = {} ms", (end - start));
 		} catch (Exception e) {
-			logger.error(STACKTRACE, e);
+			classLogger.error("Failed to write the CSV file to upload to {}", f, e);
+			// a file that is missing rows is not kept
 			if (f.exists()) {
 				f.delete();
 			}
-			throw new IllegalArgumentException("Encountered error while writing to CSV file");
+			throw new IllegalArgumentException("Encountered error while writing to CSV file", e);
+		} finally {
+			closeTask();
 		}
 	}
 

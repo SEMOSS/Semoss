@@ -162,10 +162,12 @@ public class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
+			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			WrapperManager wmInstance = mock(WrapperManager.class);
 			wm.when(WrapperManager::getInstance).thenReturn(wmInstance);
-			when(wmInstance.getRawWrapper(any(IRDBMSEngine.class), any(SelectQueryStruct.class))).thenThrow(new RuntimeException("DB is down"));
+			when(wmInstance.getRawWrapper(any(IRDBMSEngine.class), any(SelectQueryStruct.class)))
+					.thenThrow(new RuntimeException("DB is down"));
 
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
 			assertTrue(e.getMessage().contains("An error occurred retrieving the users"));
@@ -191,6 +193,7 @@ public class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
+			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
 					.thenReturn("All_Users_export.xlsx");
@@ -228,6 +231,7 @@ public class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
+			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
 					.thenReturn("All_Users_export.xlsx");
@@ -261,6 +265,7 @@ public class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
+			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
 					.thenReturn("All_Users_export.xlsx");
@@ -295,6 +300,7 @@ public class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
+			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			// Capture the prefixName argument to verify it defaults to "All_Users"
 			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
@@ -307,7 +313,8 @@ public class AdminExportAllUsersReactorUnitTests {
 
 			reactor.execute();
 
-			aet.verify(() -> AbstractExportTxtReactor.getExportFileName(any(), Mockito.eq("All_Users"), Mockito.eq("xlsx")));
+			aet.verify(() -> AbstractExportTxtReactor.getExportFileName(any(), Mockito.eq("All_Users"),
+					Mockito.eq("xlsx")));
 		}
 	}
 
@@ -330,6 +337,7 @@ public class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
+			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
 					.thenReturn("MyCustomExport_export.xlsx");
@@ -341,7 +349,8 @@ public class AdminExportAllUsersReactorUnitTests {
 
 			reactor.execute();
 
-			aet.verify(() -> AbstractExportTxtReactor.getExportFileName(any(), Mockito.eq("MyCustomExport"), Mockito.eq("xlsx")));
+			aet.verify(() -> AbstractExportTxtReactor.getExportFileName(any(), Mockito.eq("MyCustomExport"),
+					Mockito.eq("xlsx")));
 		}
 	}
 
@@ -364,9 +373,9 @@ public class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
+			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
-			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
-					.thenReturn("export.xlsx");
+			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any())).thenReturn("export.xlsx");
 
 			WrapperManager wmInstance = mock(WrapperManager.class);
 			wm.when(WrapperManager::getInstance).thenReturn(wmInstance);
@@ -397,9 +406,9 @@ public class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
+			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
-			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
-					.thenReturn("export.xlsx");
+			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any())).thenReturn("export.xlsx");
 
 			WrapperManager wmInstance = mock(WrapperManager.class);
 			wm.when(WrapperManager::getInstance).thenReturn(wmInstance);

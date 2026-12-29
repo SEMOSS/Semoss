@@ -29,6 +29,7 @@ package prerna.engine.impl.vector;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertLinesMatch;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -37,9 +38,13 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
 import prerna.SemossUnitTest;
 
 public class VectorDatabaseUtilsUnitTests extends SemossUnitTest {
@@ -56,6 +61,49 @@ public class VectorDatabaseUtilsUnitTests extends SemossUnitTest {
 	final private String part = "part";
 	final private int tokens = 10;
 	final private String content = "content";
+
+	@Test
+	void aCallThatNamesNoIndexClassUsesTheDefault() {
+		assertEquals("default", VectorDatabaseUtils.getIndexClass(null, "default"));
+		assertEquals("default", VectorDatabaseUtils.getIndexClass(Map.of(), "default"));
+		assertEquals("default", VectorDatabaseUtils.getIndexClass(Map.of("indexClass", " "), "default"));
+		assertEquals(List.of("default"), VectorDatabaseUtils.getIndexClasses(Map.of(), "default"));
+		assertEquals(List.of("default"),
+				VectorDatabaseUtils.getIndexClasses(Map.of("indexClass", List.of()), "default"));
+	}
+
+	@Test
+	void anIndexClassIsReadAsItWasSent() {
+		assertEquals("Q1 reports", VectorDatabaseUtils.getIndexClass(Map.of("indexClass", "Q1 reports"), "default"));
+		assertEquals(List.of("one"), VectorDatabaseUtils.getIndexClasses(Map.of("indexClass", "one"), "default"));
+		assertEquals(List.of("one", "two"),
+				VectorDatabaseUtils.getIndexClasses(Map.of("indexClass", List.of("one", "two")), "default"));
+	}
+
+	@Test
+	void anEmptyDefaultMeansTheSchemaFolderItself() {
+		assertEquals("", VectorDatabaseUtils.getIndexClass(Map.of(), ""));
+		assertEquals(List.of(""), VectorDatabaseUtils.getIndexClasses(Map.of(), ""));
+		assertEquals("one", VectorDatabaseUtils.getIndexClass(Map.of("indexClass", "one"), ""));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "..", ".", "../other", "..\\other", "sub/folder", "/etc" })
+	void anIndexClassThatIsNotOneFolderNameIsRefused(String indexClass) {
+		assertThrows(IllegalArgumentException.class,
+				() -> VectorDatabaseUtils.getIndexClass(Map.of("indexClass", indexClass), "default"));
+		assertThrows(IllegalArgumentException.class, () -> VectorDatabaseUtils.getIndexClass(Map.of(), indexClass));
+		assertThrows(IllegalArgumentException.class,
+				() -> VectorDatabaseUtils.getIndexClasses(Map.of("indexClass", List.of("one", indexClass)), "default"));
+	}
+
+	@Test
+	void anIndexClassThatIsNotTextIsRefused() {
+		assertThrows(IllegalArgumentException.class,
+				() -> VectorDatabaseUtils.getIndexClass(Map.of("indexClass", List.of("one")), "default"));
+		assertThrows(IllegalArgumentException.class,
+				() -> VectorDatabaseUtils.getIndexClasses(Map.of("indexClass", 1), "default"));
+	}
 
 	@Test
 	void testConvertFilesToCSV() throws Exception {

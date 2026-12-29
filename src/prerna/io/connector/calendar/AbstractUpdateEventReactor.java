@@ -86,6 +86,9 @@ public abstract class AbstractUpdateEventReactor extends AbstractEventWriteReact
 		case OPTIONAL_ATTENDEES:
 			return "Optional email addresses of the optional attendees, as a list. Passing any attendees replaces "
 					+ "the whole guest list, so pass everybody who should be on it.";
+		case RECURRENCE:
+			return super.describeKey(key) + " Pass " + START + " too, even when it stays the same, since the event "
+					+ "repeats from it.";
 		default:
 			return super.describeKey(key);
 		}
