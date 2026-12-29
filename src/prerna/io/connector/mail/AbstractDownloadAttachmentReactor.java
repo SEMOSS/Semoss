@@ -148,7 +148,7 @@ public abstract class AbstractDownloadAttachmentReactor extends AbstractMailReac
 		return null;
 	}
 
-	// only the room UI asks for the copy; offered to an agent, its schema would type this boolean as a string
+	// only the room UI asks for the copy, to show it to a person
 	@Override
 	protected final Set<String> getViewerKeys() {
 		return Set.of(INCLUDE_TEXT);

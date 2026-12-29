@@ -39,6 +39,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
 /**
  * Manages GitHub pull request listing, retrieval, mutation, comments, and
@@ -63,6 +64,10 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 	private static final String QUERY = "query";
 	private static final String PAGE = "page";
 	private static final String PER_PAGE = "perPage";
+
+	/** Every action the reactor takes. */
+	private static final List<String> ACTIONS = List.of("list", "get", "get_files", "get_comments", "create", "update",
+			"add_comment", "edit_comment", "delete_comment", "search", "list_labels", "list_collaborators");
 
 	/**
 	 * Configures supported keys for pull request actions.
@@ -95,7 +100,7 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 			String pageValue = this.keyValue.get(PAGE);
 			if (pageValue != null && !pageValue.trim().isEmpty()) {
 				try {
-					page = Integer.parseInt(pageValue.trim());
+					page = ValueUtils.parseWholeNumber(pageValue);
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException("Invalid number for pagination: '" + pageValue.trim() + "'.", e);
 				}
@@ -105,7 +110,7 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 			String perPageValue = this.keyValue.get(PER_PAGE);
 			if (perPageValue != null && !perPageValue.trim().isEmpty()) {
 				try {
-					perPage = Integer.parseInt(perPageValue.trim());
+					perPage = ValueUtils.parseWholeNumber(perPageValue);
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException("Invalid number for pagination: '" + perPageValue.trim() + "'.", e);
 				}
@@ -187,7 +192,7 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 				}
 				int pullNumber;
 				try {
-					pullNumber = Integer.parseInt(pullNumberValue.trim());
+					pullNumber = ValueUtils.parseWholeNumber(pullNumberValue);
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException(
 							PULL_NUMBER + " must be a number, got: '" + pullNumberValue.trim() + "'.", e);
@@ -211,7 +216,7 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 				}
 				int pullNumber;
 				try {
-					pullNumber = Integer.parseInt(pullNumberValue.trim());
+					pullNumber = ValueUtils.parseWholeNumber(pullNumberValue);
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException(
 							PULL_NUMBER + " must be a number, got: '" + pullNumberValue.trim() + "'.", e);
@@ -235,7 +240,7 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 				}
 				int pullNumber;
 				try {
-					pullNumber = Integer.parseInt(pullNumberValue.trim());
+					pullNumber = ValueUtils.parseWholeNumber(pullNumberValue);
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException(
 							PULL_NUMBER + " must be a number, got: '" + pullNumberValue.trim() + "'.", e);
@@ -289,7 +294,7 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 				}
 				int pullNumber;
 				try {
-					pullNumber = Integer.parseInt(pullNumberValue.trim());
+					pullNumber = ValueUtils.parseWholeNumber(pullNumberValue);
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException(
 							PULL_NUMBER + " must be a number, got: '" + pullNumberValue.trim() + "'.", e);
@@ -335,7 +340,7 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 				}
 				int pullNumber;
 				try {
-					pullNumber = Integer.parseInt(pullNumberValue.trim());
+					pullNumber = ValueUtils.parseWholeNumber(pullNumberValue);
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException(
 							PULL_NUMBER + " must be a number, got: '" + pullNumberValue.trim() + "'.", e);
@@ -431,8 +436,8 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 				break;
 			}
 			default:
-				throw new SemossPixelException("Invalid action '" + action
-						+ "'. Valid values are: list, get, get_files, get_comments, create, update, add_comment, edit_comment, delete_comment, search, list_labels, list_collaborators.");
+				throw new SemossPixelException(
+						"Invalid action '" + action + "'. Valid values are: " + String.join(", ", ACTIONS) + ".");
 			}
 
 			return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
@@ -450,12 +455,12 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Lists, retrieves, creates, updates, comments on, and searches GitHub pull requests, and can list labels and collaborators.")
-				.key(ACTION,
-						"Required action: list, get, get_files, get_comments, create, update, add_comment, edit_comment, delete_comment, search, list_labels, or list_collaborators.")
+				.key(ACTION, key -> key.allowedValues(ACTIONS).description(
+						"Required action: list, get, get_files, get_comments, create, update, add_comment, edit_comment, delete_comment, search, list_labels, or list_collaborators."))
 				.key(OWNER, "Repository owner. Required for all actions except search.")
 				.key(REPO, "Repository name. Required for all actions except search.")
-				.key(PULL_NUMBER,
-						"Pull request number. Required for get, get_files, get_comments, update, and add_comment.")
+				.key(PULL_NUMBER, key -> key.type(Integer.class).minimum(1).description(
+						"Pull request number. Required for get, get_files, get_comments, update, and add_comment."))
 				.key(TITLE, "Pull request title. Required for create. Optional for update.")
 				.key(BODY,
 						"Pull request description or comment text. Required for add_comment and edit_comment. Optional for create and update.")
@@ -463,9 +468,10 @@ public class GitHubPullRequestReactor extends AbstractReactor {
 				.key(STATE, "Pull request state. Used by list as a filter or by update as a value.")
 				.key(ASSIGNEES, "Comma-separated GitHub usernames. Used by create and update.")
 				.key(LABELS, "Comma-separated labels. Used by create and update.")
-				.key(COMMENT_ID, "Comment ID. Required for edit_comment and delete_comment.")
+				.key(COMMENT_ID, "Numeric comment ID. Required for edit_comment and delete_comment.")
 				.key(QUERY, "GitHub pull request search query. Required for search.")
-				.key(PAGE, "Pagination page number. Defaults to 1.")
-				.key(PER_PAGE, "Pagination size per page. Defaults to 30 and is capped at 100.");
+				.key(PAGE, key -> key.type(Integer.class).description("Pagination page number. Defaults to 1."))
+				.key(PER_PAGE, key -> key.type(Integer.class)
+						.description("Pagination size per page. Defaults to 30 and is capped at 100."));
 	}
 }

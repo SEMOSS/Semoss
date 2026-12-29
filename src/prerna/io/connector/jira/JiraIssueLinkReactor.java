@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.io.connector.jira;
 
+import java.util.List;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
@@ -51,6 +52,9 @@ public class JiraIssueLinkReactor extends AbstractReactor {
 	private static final String OUTWARD_ISSUE = "outwardIssue";
 	private static final String LINK_ID = "linkId";
 
+	/** Every action the reactor takes. */
+	private static final List<String> ACTIONS = List.of("link", "unlink");
+
 	public JiraIssueLinkReactor() {
 		this.keysToGet = new String[] { ACTION, LINK_TYPE, INWARD_ISSUE, OUTWARD_ISSUE, LINK_ID };
 		this.keyRequired = new int[] { 1, 0, 0, 0, 0 };
@@ -62,7 +66,8 @@ public class JiraIssueLinkReactor extends AbstractReactor {
 			this.organizeKeys();
 			String action = this.keyValue.get(ACTION);
 			if (action == null || action.trim().isEmpty()) {
-				throw new SemossPixelException("The action parameter is required. Valid values are: link, unlink.");
+				throw new SemossPixelException(
+						"The action parameter is required. Valid values are: " + String.join(", ", ACTIONS) + ".");
 			}
 			action = action.trim().toLowerCase();
 
@@ -93,7 +98,8 @@ public class JiraIssueLinkReactor extends AbstractReactor {
 				return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 			}
 			default:
-				throw new SemossPixelException("Invalid action '" + action + "'. Valid values are: link, unlink.");
+				throw new SemossPixelException(
+						"Invalid action '" + action + "'. Valid values are: " + String.join(", ", ACTIONS) + ".");
 			}
 		} catch (SemossPixelException e) {
 			classLogger.error("Error in JiraIssueLinkReactor", e);
@@ -109,8 +115,8 @@ public class JiraIssueLinkReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Manages links between Jira issues. Supports link and unlink operations.")
-				.key(ACTION,
-						"Required operation to perform. Valid values: link - creates a link between two issues (linkType, inwardIssue, outwardIssue required). unlink - removes an existing link (linkId required).")
+				.key(ACTION, key -> key.allowedValues(ACTIONS).description(
+						"Required operation to perform. Valid values: link - creates a link between two issues (linkType, inwardIssue, outwardIssue required). unlink - removes an existing link (linkId required)."))
 				.key(LINK_TYPE,
 						"Exact link type name (for example, Blocks, Relates, Duplicate). Required for link action.")
 				.key(INWARD_ISSUE,

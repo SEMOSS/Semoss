@@ -234,13 +234,18 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 		return super.getReactorDefinition()
 				.description(
 						"Send a message in a Microsoft Teams chat, either to an existing chat or to the people named.")
-				.key(MESSAGE, MESSAGE_DESCRIPTION).key(HTML, HTML_DESCRIPTION).key(MENTIONS, MENTIONS_DESCRIPTION)
-				.key(ATTACHMENT_URLS, ATTACHMENT_URLS_DESCRIPTION).key(ATTACHMENT_NAMES, ATTACHMENT_NAMES_DESCRIPTION)
-				.key(IMAGE_PATHS, IMAGE_PATHS_DESCRIPTION).key(FILE_PATHS, FILE_PATHS_DESCRIPTION)
+				.key(MESSAGE, MESSAGE_DESCRIPTION)
+				.key(HTML, key -> key.type(Boolean.class).description(HTML_DESCRIPTION))
+				.key(MENTIONS, key -> key.list(String.class).description(MENTIONS_DESCRIPTION))
+				.key(ATTACHMENT_URLS, key -> key.list(String.class).description(ATTACHMENT_URLS_DESCRIPTION))
+				.key(ATTACHMENT_NAMES, key -> key.list(String.class).description(ATTACHMENT_NAMES_DESCRIPTION))
+				.key(IMAGE_PATHS, key -> key.list(String.class).maxItems(MicrosoftTeamsMessageHelper.MAX_INLINE_IMAGES)
+						.description(IMAGE_PATHS_DESCRIPTION))
+				.key(FILE_PATHS, key -> key.list(String.class).description(FILE_PATHS_DESCRIPTION))
 				.key(CHAT_ID,
 						"Id of the chat to send to, as returned by MicrosoftTeamsListChats. Not needed when recipients are named.")
-				.key(RECIPIENTS,
-						"Email addresses or user ids to message, passed as several values or as one comma separated value. The one on one chat with one person is used or started, as is the group chat with exactly the people named when there are several, and the user's own address sends to their chat with themselves. Not needed when a chat id is given.");
+				.key(RECIPIENTS, key -> key.list(String.class).description(
+						"Email addresses or user ids to message, as a list. The one on one chat with one person is used or started, as is the group chat with exactly the people named when there are several, and the user's own address sends to their chat with themselves. Not needed when a chat id is given."));
 	}
 
 	@Override

@@ -85,7 +85,7 @@ public class JiraDeleteIssueReactor extends AbstractReactor {
 				.description("Permanently deletes a Jira issue by project key and issue key.")
 				.key(PROJECT, "Required Jira project key in uppercase (for example, RTJ).")
 				.key(JIRAID, "Required Jira issue key in KEY-NUMBER format (for example, RTJ-123).")
-				.key(DELETE_SUBTASKS,
-						"Optional boolean string ('true' or 'false') to delete subtasks with the parent issue. Defaults to false.");
+				.key(DELETE_SUBTASKS, key -> key.type(Boolean.class)
+						.description("Optional boolean to delete subtasks with the parent issue. Defaults to false."));
 	}
 }
