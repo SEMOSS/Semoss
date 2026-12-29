@@ -1445,20 +1445,6 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	///
-	/// checkUserHasAccessToDatabase
-	///
-
-	@Test
-	void testCheckUserHasAccessToDatabase() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
-		User user2 = UnitTestSecurityAuthUtils.createUser("second", true);
-
-		assertTrue(SecurityEngineUtils.checkUserHasAccessToDatabase("testId", "adminid", null));
-		assertFalse(SecurityEngineUtils.checkUserHasAccessToDatabase("testId", "secondid", null));
-	}
-
-	///
 	/// getEngineUsersNoCredentials
 	///
 
@@ -1484,62 +1470,19 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	///
-	/// getUserHasExplicitAccess
+	/// userHasExplicitAccess
 	///
 
 	@Test
-	void testGetUserHasExplicitAccess() {
+	void testUserHasExplicitAccess_aPublicEngineAloneIsNotExplicitAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
 		User user2 = UnitTestSecurityAuthUtils.createUser("second", true);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, "secondid", "testId", "EDIT");
 		UnitTestSecurityAuthUtils.createEngineGlobal("testId2", "testAlias2", user);
-		UnitTestSecurityAuthUtils.createEngine("testId3", "testAlias3", user);
 
-		Set<String> engines = SecurityEngineUtils.getEngineUserHasExplicitAccess(user2);
-		assertEquals(2, engines.size());
-		assertTrue(engines.contains("testId"));
-		assertTrue(engines.contains("testId2"));
-
-		// NOTE: This seems weird that two methods called something similar differ on if
-		// the engine is set to global
 		assertTrue(SecurityEngineUtils.userHasExplicitAccess(user2, "testId"));
 		assertFalse(SecurityEngineUtils.userHasExplicitAccess(user2, "testId2"));
-	}
-
-	///
-	/// getUserRequestableEngines
-	///
-
-	@Test
-	void testGetUserRequestableEngines() throws IllegalAccessException {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
-		SecurityEngineUtils.setEngineDiscoverable(user, "testId", true);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("second", true);
-		UnitTestSecurityAuthUtils.createEngine("second", "blah", user2);
-
-		List<Map<String, Object>> requestable = SecurityEngineUtils.getUserRequestableEngines(List.of("second"));
-		assertEquals(1, requestable.size());
-		assertEquals("testId", requestable.getFirst().get("ENGINEID"));
-	}
-
-	///
-	/// getEngineInfo
-	///
-
-	@Test
-	void testGetEngineInfo() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
-
-		List<Map<String, Object>> engineInfo = SecurityEngineUtils.getEngineInfo(List.of("testId"));
-		assertEquals(1, engineInfo.size());
-		assertEquals("testId", engineInfo.getFirst().get("ENGINEID"));
-
-		engineInfo = SecurityEngineUtils.getEngineInfo(List.of("foobar"));
-		assertEquals(0, engineInfo.size());
 	}
 
 	///
@@ -1602,27 +1545,6 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		Map<String, Object> map = metadata.getFirst();
 		assertEquals("domain", map.get("METAKEY").toString());
 		assertEquals("value1", map.get("METAVALUE").toString());
-	}
-
-	///
-	/// getAllUserDatabaseList
-	///
-
-	@Test
-	void testGetAllUserDatabaseList() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		User user2 = UnitTestSecurityAuthUtils.createUser("second", true);
-		UnitTestSecurityAuthUtils.createEngine("testId", "ta", user);
-		UnitTestSecurityAuthUtils.createEngineGlobal("testId2", "ta2", user2);
-
-		List<Map<String, Object>> vals = SecurityEngineUtils.getAllUserDatabaseList(user);
-		assertEquals(2, vals.size());
-
-		Map<String, Object> users = vals.getFirst();
-		assertEquals("testId", users.get("app_id"));
-
-		Map<String, Object> global = vals.get(1);
-		assertEquals("testId2", global.get("app_id"));
 	}
 
 	///

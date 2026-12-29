@@ -1963,22 +1963,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		return retMap;
 	}
 
-	/**
-	 * Checks whether a login holds a grant on an engine: one with its id and its
-	 * login type.
-	 *
-	 * @param engineId the engine
-	 * @param userId   the login's id
-	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
-	 *                 under any type
-	 * @return whether the login holds a grant
-	 * @throws Exception when the query fails
-	 */
-	public static boolean checkUserHasAccessToDatabase(String engineId, String userId, String userType)
-			throws Exception {
-		return SecurityUserEngineUtils.checkUserHasAccessToEngine(engineId, userId, userType);
-	}
-
 	/////////////////////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////////
@@ -2040,28 +2024,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		}
 
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	/**
-	 * Lists the ids of the engines that are public or that one of the user's logins
-	 * holds a grant on. An engine the user reaches only through a team is not
-	 * listed.
-	 *
-	 * @param user the user
-	 * @return the engines' ids
-	 */
-	public static Set<String> getEngineUserHasExplicitAccess(User user) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
-		// Public engines are listed along with those one of the user's ids holds
-		// a grant on
-		OrQueryFilter orFilter = new OrQueryFilter();
-		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__GLOBAL", "==", true, PixelDataType.BOOLEAN));
-		orFilter.addFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
-		qs.addExplicitFilter(orFilter);
-		qs.addRelation("ENGINE", "ENGINEPERMISSION", "left.outer.join");
-		return QueryExecutionUtility.flushToSetString(securityDb, qs, false);
 	}
 
 	/**
@@ -2221,44 +2183,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		}
 
 		return pendingPermission;
-	}
-
-	/**
-	 * Lists the discoverable engines the user has no access to, which are the ones
-	 * they can ask for access to.
-	 *
-	 * @param allUserEngines the ids of the engines the user has access to, which
-	 *                       are left out
-	 * @return one map per engine, with its id, name and display name
-	 */
-	public static List<Map<String, Object>> getUserRequestableEngines(Collection<String> allUserEngines) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINENAME"));
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEDISPLAYNAME"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINEID", "!=", allUserEngines));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINE__DISCOVERABLE", "==", true, PixelDataType.BOOLEAN));
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	/**
-	 * Reads the names and display names of several engines, of any type, by their
-	 * ids.
-	 *
-	 * @param engineFilter the engines' ids
-	 * @return one map per engine, with its id, name and display name; an id that no
-	 *         engine has is left out
-	 */
-	public static List<Map<String, Object>> getEngineInfo(Collection<String> engineFilter) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINENAME"));
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEDISPLAYNAME"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINEID", "==", engineFilter));
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
 
 	/**
@@ -2792,46 +2716,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		qs.addGroupBy(new QueryColumnSelector("ENGINEMETA__METAVALUE"));
 
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	/**
-	 * Lists the engines, of any type, that are public or that one of the user's
-	 * logins holds a grant on, whether or not the user hid them. A public engine
-	 * the user also holds a grant on is listed twice.
-	 *
-	 * @param user the user
-	 * @return one map per engine, with {@code app_id}, {@code app_name}, {@code
-	 *         app_type}, {@code app_subtype} and {@code app_cost}; the engines with
-	 *         a grant come first
-	 */
-	public static List<Map<String, Object>> getAllUserDatabaseList(User user) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID", "app_id"));
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINENAME", "app_name"));
-		// qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEDISPLAYNAME",
-		// "app_display_name"));
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINETYPE", "app_type"));
-		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINESUBTYPE", "app_subtype"));
-		qs.addSelector(new QueryColumnSelector("ENGINE__COST", "app_cost"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__GLOBAL", "==", true, PixelDataType.BOOLEAN));
-		List<Map<String, Object>> allGlobalEnginesMap = QueryExecutionUtility.flushRsToMap(securityDb, qs);
-
-		SelectQueryStruct qs2 = new SelectQueryStruct();
-		qs2.addSelector(new QueryColumnSelector("ENGINE__ENGINEID", "app_id"));
-		qs2.addSelector(new QueryColumnSelector("ENGINE__ENGINENAME", "app_name"));
-		// qs2.addSelector(new QueryColumnSelector("ENGINE__ENGINEDISPLAYNAME",
-		// "app_display_name"));
-		qs2.addSelector(new QueryColumnSelector("ENGINE__ENGINETYPE", "app_type"));
-		qs2.addSelector(new QueryColumnSelector("ENGINE__ENGINESUBTYPE", "app_subtype"));
-		qs2.addSelector(new QueryColumnSelector("ENGINE__COST", "app_cost"));
-		qs2.addExplicitFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
-		qs2.addRelation("ENGINE", "ENGINEPERMISSION", "inner.join");
-
-		List<Map<String, Object>> databaseMap = QueryExecutionUtility.flushRsToMap(securityDb, qs2);
-		databaseMap.addAll(allGlobalEnginesMap);
-		return databaseMap;
 	}
 
 	/**

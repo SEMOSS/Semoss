@@ -1058,28 +1058,6 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	///
-	/// userInCustomGroup
-	///
-
-	@Test
-	void testUserInCustomGroup_notIn() throws Exception {
-		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
-
-		assertFalse(instance.userInCustomGroup("gid", adminUser.getPrimaryLoginToken().getId(),
-				adminUser.getPrimaryLogin().getLabel()));
-	}
-
-	@Test
-	void testUserInCustomGroup_In() throws Exception {
-		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
-
-		UnitTestSecurityAuthUtils.addUserToGroupAsUser(adminUser, "gid");
-
-		assertTrue(instance.userInCustomGroup("gid", adminUser.getPrimaryLoginToken().getId(),
-				adminUser.getPrimaryLogin().getLabel()));
-	}
-
-	///
 	/// groupExists
 	///
 

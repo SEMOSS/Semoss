@@ -258,28 +258,8 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	///
-	/// checkUserHasAccessToEngine
+	/// ended grants
 	///
-
-	@Test
-	void testCheckUserHasAccessToEngine_True() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
-
-		String userId = user.getAccessToken(AuthProvider.NATIVE).getId();
-		assertTrue(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", userId, null));
-	}
-
-	@Test
-	void testCheckUserHasAccessToEngine_False() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-
-		assertFalse(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", user2Id, null));
-	}
 
 	@Test
 	void aGrantGivesNothingFromItsEndDateOnWhileItsRowIsStillThere() throws Exception {
@@ -300,14 +280,13 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		// with the login type and without it
 		assertNull(SecurityUserEngineUtils.getUserEnginePermission(user2Id, login.getValue1(), "eid1"));
 		assertNull(SecurityUserEngineUtils.getUserEnginePermission(user2Id, null, "eid1"));
-		assertFalse(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", user2Id, login.getValue1()));
 		assertTrue(SecurityUserEngineUtils.getUserEnginePermissions(List.of(login), "eid1").isEmpty());
 		// the other owner's grant has no end date
 		assertTrue(SecurityUserEngineUtils.userIsOwner(user, "eid1"));
 	}
 
 	@Test
-	void testCheckUserHasAccessToEngine_FalseOnceAnEndedGrantIsRemoved() throws Exception {
+	void anEndedGrantIsRemovedWithItsUsageLimit() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
@@ -327,7 +306,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		});
 		ExpiredAccessRemoval.removeAllEndedAccess();
 
-		assertFalse(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", user2Id, null));
+		assertNull(SecurityUserEngineUtils.getUserEnginePermission(user2Id, null, "eid1"));
 		assertNull(SecurityModelUsageLimitUtils.getLimit(direct));
 	}
 
