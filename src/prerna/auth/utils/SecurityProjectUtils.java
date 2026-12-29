@@ -30,6 +30,7 @@ package prerna.auth.utils;
 import java.io.File;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -71,6 +72,7 @@ import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.InsightAdministrator;
+import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssUtilities;
 import prerna.notifications.NotificationDbUtils;
 import prerna.project.api.IProject;
@@ -412,7 +414,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (reloadInsights) {
 			classLogger.info("Modifying force reload to false");
 			try {
-				InternalUtility.changePropertiesFileValue(smssFile, Constants.RELOAD_INSIGHTS, "false");
+				SmssFile.update(Path.of(smssFile), Constants.RELOAD_INSIGHTS, "false");
 			} catch (IOException e) {
 				classLogger.error("Failed to set RELOAD_INSIGHTS to false in the smss file of project {}",
 						Utility.cleanLogString(projectId), e);

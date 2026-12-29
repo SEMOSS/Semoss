@@ -77,6 +77,7 @@ import prerna.om.MosfetFile;
 import prerna.poi.main.FormUtility;
 import prerna.poi.main.helper.CSVFileHelper;
 import prerna.poi.main.helper.FileHelperUtil;
+import prerna.query.parsers.PropertiesTextParser;
 import prerna.security.SecretRedactor;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.git.GitUtils;
@@ -640,7 +641,8 @@ public final class UploadUtilities {
 						String currentLine;
 						while ((currentLine = bufferedReader.readLine()) != null) {
 							if (currentLine.contains("@FileName@")) {
-								currentLine = currentLine.replace("@FileName@", Utility.escapePropertyValue(jnlName));
+								currentLine = currentLine.replace("@FileName@",
+										PropertiesTextParser.escapeValue(jnlName));
 							}
 							bufferedWriter.write(currentLine + newLine);
 						}
@@ -669,7 +671,8 @@ public final class UploadUtilities {
 						String currentLine;
 						while ((currentLine = bufferedReader.readLine()) != null) {
 							if (currentLine.contains("@FileName@")) {
-								currentLine = currentLine.replace("@FileName@", Utility.escapePropertyValue(jnlName));
+								currentLine = currentLine.replace("@FileName@",
+										PropertiesTextParser.escapeValue(jnlName));
 							}
 							bufferedWriter.write(currentLine + newLine);
 						}
@@ -1149,7 +1152,7 @@ public final class UploadUtilities {
 	}
 
 	private static void writeSmssProperty(BufferedWriter bufferedWriter, String key, Object value) throws IOException {
-		bufferedWriter.write(key + "\t" + Utility.escapePropertyValue(value) + "\n");
+		bufferedWriter.write(PropertiesTextParser.format(key, value) + "\n");
 	}
 
 	/**

@@ -30,8 +30,8 @@ package prerna.engine.impl;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
+import java.nio.file.Path;
 import java.time.ZoneId;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.List;
@@ -62,7 +62,6 @@ import prerna.ui.components.RDFEngineHelper;
 import prerna.util.CSVToOwlMaker;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
-import prerna.util.InternalUtility;
 import prerna.util.SystemDefaultEngines;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -178,9 +177,7 @@ public abstract class AbstractDatabaseEngine extends AbstractEngine implements I
 				// store in the OWL
 				// so that the local master can pick up the OWL
 				if (owlPropStr == null || (owlPropStr = owlPropStr.trim()).isEmpty()) {
-					Map<String, String> mods = new HashMap<>();
-					mods.put(Constants.OWL, new File(owlFile).getName());
-					InternalUtility.addKeysAtLocationIntoPropertiesFile(this.smssFilePath, null, mods);
+					SmssFile.update(Path.of(this.smssFilePath), Constants.OWL, new File(owlFile).getName());
 				}
 				ExternalDatabaseMetadataHelper.parseJsonToOwl(this);
 			} catch (Exception e) {
@@ -229,7 +226,7 @@ public abstract class AbstractDatabaseEngine extends AbstractEngine implements I
 		maker.makeFlatOwl(getOWLEngineFactory().getWriteOWL(), dataFile, owlFile, getDatabaseType(), true);
 		if (owlFile.equals("REMAKE")) {
 			try {
-				InternalUtility.changePropertiesFileValue(this.smssFilePath, Constants.OWL, owlFileName);
+				SmssFile.update(Path.of(this.smssFilePath), Constants.OWL, owlFileName);
 			} catch (IOException e) {
 				classLogger.error("Failed to save the OWL file name {} in the SMSS file for engine {}",
 						Utility.cleanLogString(owlFileName),
