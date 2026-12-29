@@ -33,7 +33,6 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionErrorRules;
@@ -83,122 +82,20 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Says whether one of the user's teams can view an insight, through a team
-	 * grant on that insight.
+	 * Whether a team the user is in now, a login provider group or a custom team,
+	 * has access to an insight, by {@link CurrentPermissionLevel#teamLevelOf}. Only
+	 * grants on that insight count, not grants on other insights of the same
+	 * project, and a grant that has ended does not count.
 	 *
 	 * @param user      the signed in user
 	 * @param projectId the project the insight belongs to
 	 * @param insightId the insight
-	 * @return true when one of the user's teams has any permission on the insight
+	 * @return whether one of the user's teams can view the insight
+	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
 	public static boolean userGroupCanViewInsight(User user, String projectId, String insightId) {
-		return bestTeamInsightPermission(user, projectId, insightId) != null;
-	}
-
-	/**
-	 * Says whether one of the user's teams can edit an insight, through a team
-	 * grant on that insight.
-	 *
-	 * @param user      the signed in user
-	 * @param projectId the project the insight belongs to
-	 * @param insightId the insight
-	 * @return true when one of the user's teams is an editor or an owner of the
-	 *         insight
-	 */
-	public static boolean userGroupCanEditInsight(User user, String projectId, String insightId) {
-		Integer permission = bestTeamInsightPermission(user, projectId, insightId);
-		return permission != null && AccessPermissionEnum.canEdit(permission);
-	}
-
-	/**
-	 * Says whether one of the user's teams owns an insight, through a team grant on
-	 * that insight.
-	 *
-	 * @param user      the signed in user
-	 * @param projectId the project the insight belongs to
-	 * @param insightId the insight
-	 * @return true when one of the user's teams is an owner of the insight
-	 */
-	public static boolean userGroupIsOwner(User user, String projectId, String insightId) {
-		Integer permission = bestTeamInsightPermission(user, projectId, insightId);
-		return permission != null && AccessPermissionEnum.isOwner(permission);
-	}
-
-	/**
-	 * Returns the strongest permission the user has on an insight, from their own
-	 * grant or one of their teams' grants. A public insight the user has no grant
-	 * on gives Read-Only.
-	 *
-	 * @param user      the signed in user
-	 * @param projectId the project the insight belongs to
-	 * @param insightId the insight
-	 * @return the permission id ({@link AccessPermissionEnum}, lower is stronger),
-	 *         or null when the user has no access
-	 */
-	public static Integer getBestInsightPermission(User user, String projectId, String insightId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		Integer bestUserInsightPermission = null;
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
-		// Ascending ids put the highest level among the user's logins first
-		qs.addOrderBy(new QueryColumnOrderBySelector("USERINSIGHTPERMISSION__PERMISSION"));
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			if (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val != null) {
-					bestUserInsightPermission = ((Number) val).intValue();
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to read the user's own permission on insight {} of project {}", insightId,
-					projectId, e);
-			throw new IllegalArgumentException("Failed to retrieve existing insight permissions for user", e);
-		}
-
-		// The user's own owner grant is the highest level, so the team grants are not
-		// read
-		if (bestUserInsightPermission != null && AccessPermissionEnum.isOwner(bestUserInsightPermission)) {
-			return bestUserInsightPermission;
-		}
-
-		Integer bestGroupInsightPermission = bestTeamInsightPermission(user, projectId, insightId);
-		if (bestGroupInsightPermission == null && bestUserInsightPermission == null) {
-			if (SecurityInsightUtils.insightIsGlobal(projectId, insightId)) {
-				return AccessPermissionEnum.READ_ONLY.getId();
-			}
-			return null;
-		}
-		if (bestGroupInsightPermission == null) {
-			return bestUserInsightPermission;
-		}
-		if (bestUserInsightPermission == null) {
-			return bestGroupInsightPermission;
-		}
-		return Math.min(bestUserInsightPermission, bestGroupInsightPermission);
-	}
-
-	/**
-	 * Returns the strongest permission any team the user is in now, a login
-	 * provider group or a custom team, has on one insight, by
-	 * {@link CurrentPermissionLevel#teamLevelOf}. Only grants on that insight
-	 * count, not grants on other insights of the same project, and a grant that has
-	 * ended does not count.
-	 *
-	 * @param user      the signed in user
-	 * @param projectId the project the insight belongs to
-	 * @param insightId the insight
-	 * @return the permission id ({@link AccessPermissionEnum}, lower is stronger),
-	 *         or null when the user is in no team or none of their teams has a
-	 *         grant on the insight
-	 */
-	private static Integer bestTeamInsightPermission(User user, String projectId, String insightId) {
-		CurrentPermissionLevel.LevelAndTeam level = CurrentPermissionLevel.teamLevelOf(user,
-				PermissionTargetResource.insight(projectId, insightId));
-		return level == null ? null : level.levelId();
+		// every level can view, so any level a team gives is enough
+		return CurrentPermissionLevel.teamLevelOf(user, PermissionTargetResource.insight(projectId, insightId)) != null;
 	}
 
 	/**

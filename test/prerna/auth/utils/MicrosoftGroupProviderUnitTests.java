@@ -135,8 +135,8 @@ class MicrosoftGroupProviderUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 		assertTrue(SecurityGroupProjectUtils.userGroupCanViewProject(member, "project"));
 		assertEquals(3, SecurityGroupInsightsUtils.getGroupInsightPermission("group",
 				member.getPrimaryLoginToken().getUserGroupType(), "project", "insight"));
-		assertFalse(SecurityGroupEngineUtils.userGroupCanEditEngine(member, "engine"));
-		assertFalse(SecurityGroupProjectUtils.userGroupCanEditProject(member, "project"));
+		assertFalse(SecurityEngineUtils.userCanEditEngine(member, "engine"));
+		assertFalse(SecurityProjectUtils.userCanEditProject(member, "project"));
 	}
 
 	private void assertStoredType(String groupId, String expectedType) throws Exception {

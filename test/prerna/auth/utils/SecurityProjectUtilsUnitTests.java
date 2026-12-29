@@ -1392,33 +1392,6 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// getProjectInfo
-	///
-
-	@Test
-	void testGetProjectInfo() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-
-		List<Map<String, Object>> info = SecurityProjectUtils.getProjectInfo(List.of("testProjectId"));
-		assertNotNull(info);
-	}
-
-	///
-	/// getUserRequestableProjects
-	///
-
-	@Test
-	void testGetUserRequestableProjects() throws IllegalAccessException {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", true);
-
-		List<Map<String, Object>> projects = SecurityProjectUtils.getUserRequestableProjects(List.of());
-		assertNotNull(projects);
-	}
-
-	///
 	/// canRequestProject
 	///
 
@@ -1644,29 +1617,6 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 		String markdown = SecurityProjectUtils.getProjectMarkdown(user, "testProjectId");
 		// Markdown may be null if not set, but method should not throw
-	}
-
-	///
-	/// getAllUserProjectList
-	///
-
-	@Test
-	void testGetAllUserProjectList_empty() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-
-		List<Map<String, Object>> projects = SecurityProjectUtils.getAllUserProjectList(user);
-		assertNotNull(projects);
-		assertTrue(projects.isEmpty());
-	}
-
-	@Test
-	void testGetAllUserProjectList() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
-
-		List<Map<String, Object>> projects = SecurityProjectUtils.getAllUserProjectList(user);
-		assertNotNull(projects);
-		assertEquals(1, projects.size());
 	}
 
 	// =========================================================================

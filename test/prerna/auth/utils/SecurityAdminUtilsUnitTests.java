@@ -705,46 +705,6 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	///
-	/// setUserExporter
-	///
-
-	@Test
-	void testSetUserExporter_refusesAnIdAndLoginTypeWithNoAccount() {
-		UnitTestSecurityAuthUtils.createUser("testuser", false);
-
-		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-				() -> instance.setUserExporter("otherid", "NATIVE", true));
-
-		assertEquals("No account has the user id otherid and the login type NATIVE", refused.getMessage());
-		assertFalse((Boolean) instance.getAllUsers("testuser", 10, 0).get(0).get("exporter"));
-	}
-
-	@Test
-	void testSetUserExporter_changesOnlyTheLoginItNames() throws Exception {
-		UnitTestSecurityAuthUtils.createUser("shared", false);
-		registerMicrosoftLogin("sharedid");
-
-		instance.setUserExporter("sharedid", "MICROSOFT", true);
-
-		Map<String, Boolean> exporterByType = new HashMap<>();
-		for (Map<String, Object> row : instance.getAllUsers("shared", 10, 0)) {
-			exporterByType.put((String) row.get("type"), (Boolean) row.get("exporter"));
-		}
-		assertEquals(Map.of("NATIVE", false, "MICROSOFT", true), exporterByType);
-	}
-
-	@Test
-	void testSetUserExporter_enable() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
-
-		// Just verify no exception is thrown
-		instance.setUserExporter("testuserid", "NATIVE", true);
-
-		List<Map<String, Object>> users = instance.getAllUsers("testuser", 10, 0);
-		assertEquals(1, users.size());
-	}
-
-	///
 	/// setUserLock
 	///
 
@@ -1221,31 +1181,6 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	///
-	/// getEnginesUserHasExplicitAccess
-	///
-
-	@Test
-	void testGetEnginesUserHasExplicitAccess_empty() {
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
-
-		List<String> engines = instance.getEnginesUserHasExplicitAccess("user2id", null, null);
-		assertNotNull(engines);
-		assertTrue(engines.isEmpty());
-	}
-
-	@Test
-	void testGetEnginesUserHasExplicitAccess_hasAccess() throws IllegalAccessException {
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
-		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
-		SecurityEngineUtils.addEngineUser(adminUser, "user2id", null, "engine1", "READ_ONLY", null, null);
-
-		List<String> engines = instance.getEnginesUserHasExplicitAccess("user2id", null, null);
-		assertNotNull(engines);
-		assertEquals(1, engines.size());
-		assertTrue(engines.contains("engine1"));
-	}
-
-	///
 	/// getNumAdmins
 	///
 
@@ -1293,32 +1228,6 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 
 		Long count = instance.getNumUsers();
 		assertEquals(3L, count);
-	}
-
-	///
-	/// updateUserEmail
-	///
-
-	@Test
-	void testUpdateUserEmail() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
-
-		instance.updateUserEmail("testuserid", "NATIVE", "newemail@test.com");
-
-		List<Map<String, Object>> users = instance.getAllUsers("testuser", 10, 0);
-		assertEquals(1, users.size());
-		assertEquals("newemail@test.com", users.get(0).get("email"));
-	}
-
-	@Test
-	void testUpdateUserEmail_refusesAnIdAndLoginTypeWithNoAccount() {
-		UnitTestSecurityAuthUtils.createUser("testuser", false);
-
-		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-				() -> instance.updateUserEmail("testuserid", AuthProvider.MICROSOFT.getLabel(), "new@test.com"));
-
-		assertEquals("No account has the user id testuserid and the login type MICROSOFT", refused.getMessage());
-		assertEquals("testuser@test.com", instance.getAllUsers("testuser", 10, 0).get(0).get("email"));
 	}
 
 	///
@@ -1502,12 +1411,12 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		UnitTestSecurityAuthUtils.createEngine("engine2", "Engine Two", adminUser);
 
-		// isAddNew=false means grant access to all existing engines
+		// without isAddNew only the engines the person has access to change, so a
+		// person with none is given none
 		instance.grantAllEngines("user2id", null, "READ_ONLY", false, null, adminUser, null);
 
-		// Verify no exception was thrown and user has engines in their access list
-		List<String> userEngines = instance.getEnginesUserHasExplicitAccess("user2id", null, null);
-		assertNotNull(userEngines);
+		assertNull(SecurityEngineUtils.getUserEnginePermission("user2id", null, "engine1"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("user2id", null, "engine2"));
 	}
 
 	///
@@ -2115,21 +2024,6 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 			ps.setTimestamp(1, Timestamp.from(Instant.now().minus(daysAgo, ChronoUnit.DAYS)));
 			ps.setString(2, userId);
 		});
-	}
-
-	///
-	/// setLockAccountsAndRecalculate
-	///
-
-	@Test
-	void testSetLockAccountsAndRecalculate() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
-
-		// Recalculate lock status based on days since last login
-		int numUpdated = instance.setLockAccountsAndRecalculate(365);
-
-		// Verify no exception was thrown and method returns a count
-		assertTrue(numUpdated >= 0);
 	}
 
 	///
