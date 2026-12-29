@@ -62,6 +62,8 @@ import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.MessagePart;
 import prerna.engine.impl.model.message.MessageUtils;
 import prerna.engine.impl.model.message.ResponseMessage;
+import prerna.engine.impl.model.message.TextMessagePart;
+import prerna.engine.impl.model.message.ToolCallMessagePart;
 import prerna.engine.impl.model.message.ToolResultMessagePart;
 import prerna.engine.impl.model.message.ToolResultPart;
 import prerna.engine.impl.model.responses.AskErrorModelEngineResponse;
@@ -776,7 +778,7 @@ public class SemossAgentHarness implements IAgentHarness {
 
 					} else {
 						// No reflection rounds left: this reply is the run's answer and ends the loop
-						state.setFinalText(response.getContent());
+						state.setFinalText(finalAnswerText(response));
 						finalOutputMessageId = response.getMessageId();
 						tagAgentRun(response, ctx.getRunId(), RUN_ROLE_FINAL_OUTPUT);
 						state.setTerminal(true);
@@ -1309,6 +1311,37 @@ public class SemossAgentHarness implements IAgentHarness {
 	}
 
 	/**
+	 * A provider can search between updates and the answer within one reply.
+	 * Keep all text after the last matched search, or all text when there is no
+	 * clear boundary. Other consumers still use the legacy first text block.
+	 */
+	static String finalAnswerText(ResponseMessage response) {
+		List<String> text = new ArrayList<>();
+		String providerCall = null;
+		int start = 0;
+		for (MessagePart part : response.getParts()) {
+			if (part instanceof TextMessagePart block) {
+				if (block.getText() != null && !block.getText().isBlank()) {
+					text.add(block.getText());
+				}
+			} else if (part instanceof ToolCallMessagePart call) {
+				Map<String, Object> tool = call.getToolCall();
+				providerCall = MessageUtils.isServerToolCall(tool) && tool.get("id") instanceof String id ? id : null;
+				start = 0;
+			} else if (part instanceof ToolResultMessagePart result && providerCall != null) {
+				ToolResultPart tool = result.getToolResult();
+				if (tool != null && providerCall.equals(tool.getToolCallId())) {
+					start = text.size();
+				}
+			}
+		}
+		if (text.isEmpty()) {
+			return response.getContent();
+		}
+		return String.join("\n\n", start < text.size() ? text.subList(start, text.size()) : text);
+	}
+
+	/**
 	 * Closes the run's open reasoning and text items on its live stream with the
 	 * saved reply, and shows the tools the provider ran inside that reply.
 	 */
@@ -1322,7 +1355,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		AgentRunStreamService streams = AgentRunStreamService.get();
 		streams.completeActiveReasoning(runId);
 		streams.completeActiveMessage(runId, response != null ? response.getMessageId() : null,
-				response != null ? response.getContent() : null);
+				response != null ? finalAnswerText(response) : null);
 		// Tools the provider ran inside the reply show as completed items
 		publishServerToolItems(runId, response);
 	}
@@ -1393,7 +1426,7 @@ public class SemossAgentHarness implements IAgentHarness {
 			if (output != null && !output.isBlank()) {
 				item.put("output", output);
 			}
-			AgentRunStreamService.get().publishToolCompleted(runId, item);
+			AgentRunStreamService.get().publishProviderTool(runId, item);
 		}
 	}
 

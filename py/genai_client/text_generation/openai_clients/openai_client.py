@@ -528,6 +528,8 @@ class OpenAiClient(AbstractTextGenerationClient):
                     if content is not None:
                         aggregated_content += content
                         data = StreamUtil.create_content_chunk(content)
+                        if getattr(chunk, "output_index", None) is not None:
+                            data["output_index"] = chunk.output_index
                         smss_stream(data, stream_type="content")
                         print(prefix + content, end="")
 
@@ -555,6 +557,11 @@ class OpenAiClient(AbstractTextGenerationClient):
                         )
                         if message_text:
                             streamed_text_by_index[idx] = message_text
+                            # Deltas omit the citation markers on the completed item.
+                            smss_stream(
+                                {"output_index": idx, "text": message_text},
+                                stream_type="response_item",
+                            )
 
                     elif item and getattr(item, "type", None) == "function_call":
                         if idx not in streamed_tools:
@@ -600,6 +607,17 @@ class OpenAiClient(AbstractTextGenerationClient):
                         if server_tool_entry is not None:
                             streamed_server_tools[idx] = server_tool_entry
                             tool_call = server_tool_entry["tool_call"]
+                            # Preserve ordering relative to the next message. Keep
+                            # the existing tool chunks for ordinary streaming jobs.
+                            smss_stream(
+                                {
+                                    "id": tool_call["id"],
+                                    "name": tool_call["name"],
+                                    "arguments": tool_call["arguments"],
+                                    "output": server_tool_entry["tool_result"]["output"][:12000],
+                                },
+                                stream_type="response_item",
+                            )
 
                             if tool_call.get("id"):
                                 data = StreamUtil.create_tool_id_chunk(
@@ -705,9 +723,8 @@ class OpenAiClient(AbstractTextGenerationClient):
                     fallback_text=aggregated_content,
                 )
 
-                if not ordered_parts and final_content:
-                    ordered_parts = [{"type": "TEXT", "text": final_content}]
-
+                # The aggregate prefix below already covers streams without
+                # completed message items. Keep each fallback delta only once.
                 return AskModelEngineResponse2(
                     response=final_content,
                     response_tokens=response_tokens,

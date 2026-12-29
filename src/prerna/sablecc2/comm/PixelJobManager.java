@@ -225,6 +225,11 @@ public final class PixelJobManager {
 			AgentRunStreamService.get().acceptEnvelope(jobId, stream);
 			return;
 		}
+		// Only agent runs consume these completions. Ordinary jobs already
+		// receive their content and tool deltas through the original channels.
+		if (AgentRunStreamService.RESPONSE_ITEM.equals(stream.get("stream_type"))) {
+			return;
+		}
 		// Any other job keeps the payload in its own buffer, which the pixel job
 		// poll reads through getStreamOut
 		JobOutputHolder<Map<String, Object>> holder = jobStreamMap.computeIfAbsent(jobId, k -> new JobOutputHolder<>());
