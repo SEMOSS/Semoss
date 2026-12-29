@@ -10,7 +10,7 @@ Use the bundled read-only inventory before choosing a round-trip method:
 ```python
 import runpy
 
-helpers = runpy.run_path(str(root / ".claude/skills/xlsx/scripts/inspect_workbook.py"))
+helpers = runpy.run_path(str(root / ".agents/skills/xlsx/scripts/inspect_workbook.py"))
 original_report = helpers["inspect_workbook"](root / "source.xlsx")
 original_report
 ```

@@ -46,7 +46,6 @@ import org.apache.poi.EncryptedDocumentException;
 import org.javatuples.Pair;
 
 import prerna.auth.User;
-import prerna.reactor.agent.skill.SkillStager;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.Utility;
 import prerna.io.connector.mail.AttachmentText;
@@ -64,9 +63,9 @@ public final class BrainAttachments {
 	private static final long MB = 1024L * 1024L;
 	// leaves room for the text copy's ".txt" within common file name limits
 	private static final int MAX_NAME_CHARS = 150;
-	// what this chat's folder already holds; downloads never land on a dot path, so
-	// it cannot be overwritten
-	private static final String STAGED_FILE = SkillStager.STAGING_DIR + "/attachments.json";
+	// Keep existing chat attachment indexes independent of skill staging.
+	// Downloads never land on a dot path, so they cannot overwrite the index.
+	private static final String STAGED_FILE = ".claude/attachments.json";
 	private static final Object STAGED_LOCK = new Object();
 	private static final int DOWNLOADS_AT_ONCE = 2;
 	private static final Map<String, Semaphore> DOWNLOAD_SLOTS = new ConcurrentHashMap<>();

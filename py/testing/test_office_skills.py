@@ -31,7 +31,7 @@ class OfficeSkillsTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.skills = self.root / ".claude/skills"
+        self.skills = self.root / ".agents/skills"
         for name in ("docx", "xlsx"):
             shutil.copytree(REPO / f"project/platform__{name}/app_root/version/assets/public",
                             self.skills / name)

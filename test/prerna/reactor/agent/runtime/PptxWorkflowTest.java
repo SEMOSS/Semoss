@@ -445,6 +445,7 @@ class PptxWorkflowTest {
 	@Test
 	void pathsCannotEscapeAndRepairCannotChangeTheDeliveryTarget() throws Exception {
 		assertThrows(IllegalArgumentException.class, () -> workflow.resolve("../deck.pptx", ".pptx"));
+		assertThrows(IllegalArgumentException.class, () -> workflow.resolve(".agents/a.js", ".js"));
 		assertThrows(IllegalArgumentException.class, () -> workflow.resolve(".claude/a.js", ".js"));
 		Path outside = Files.createTempDirectory("pptx-outside-");
 		try {

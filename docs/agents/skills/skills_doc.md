@@ -121,12 +121,14 @@ Results contain `name`, `path`, `directory`, and `description`. Paths are relati
 [AgentConfigLoader](../../../src/prerna/reactor/agent/config/AgentConfigLoader.java) merges attached skill IDs from workspace resources, configuration JSON, and room additions. [SkillStager](../../../src/prerna/reactor/agent/skill/SkillStager.java) then resolves each package and copies its content to:
 
 ```text
-<working-directory>/.claude/skills/<slug>/
+<working-directory>/.agents/skills/<slug>/
 ```
 
-The first attached skill resolving to a slug wins; duplicates are skipped with a warning. A `.skill-meta` sidecar records source identity and a modification-time fingerprint. On a detected source change, staging replaces the existing copy. Treat the project package as the source; edits to a staged copy can be overwritten.
+All harnesses stage attached skills here. The first attached skill with a given slug wins. SEMOSS skips duplicates and leaves project-owned directories in place. If a project already owns the destination, the run reports that the attached skill could not be copied.
 
-Staging is best effort: failures are logged and do not automatically fail the run. Detachment is not a filesystem cleanup operation, and the scanner can still discover copies already present in a target. Check both attachments and physical files when investigating stale skill behavior. Although configuration references can carry `pinned_version`, the current stager resolves the available project content; do not assume it checks out a historical version.
+A `.skill-meta` file records the skill ID and a fingerprint of the source paths and contents. When the source changes, SEMOSS refreshes the managed copy. Make permanent edits in the source skill project. The stager resolves the available project content even if a reference carries `pinned_version`.
+
+Staging leaves existing `.claude/skills/` directories in place. The native scanner prefers `.agents/skills/` when both contain the same folder name under the same base. The [Claude Code harness](../../claude_code/claude_code.md) uses its own discovery rules. When an assistant room removes a managed skill, it checks both locations for copies with the matching skill ID.
 
 The harness advertises discovered skill summaries. The native tool calls use the discovered folder name:
 

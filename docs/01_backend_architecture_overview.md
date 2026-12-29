@@ -87,7 +87,7 @@ Detailed behavior is documented in [the harness guide](agents/semoss_harness.md)
 
 An agent is a project with type `WORKSPACE`, supplemented by configuration in the model-inference database's `WORKSPACE` and `WORKSPACE_RESOURCE` tables. The configuration includes instructions, MCP resources, skills, model defaults, and runtime limits. Project permissions govern access to the reusable agent.
 
-A skill is a project with type `SKILL`. Its instructions and supporting assets live under the project's assets directory. [SkillStager](../src/prerna/reactor/agent/skill/SkillStager.java) materializes attached skills under the run target's `.claude/skills/`; [SkillScanner](../src/prerna/reactor/agent/skill/SkillScanner.java) supplies the available-skill catalog. `LoadSkill` retrieves instructions and reference files on demand.
+A skill is a project with type `SKILL`. Its instructions and supporting assets live under the project's assets directory. [SkillStager](../src/prerna/reactor/agent/skill/SkillStager.java) materializes attached skills under the run target's `.agents/skills/`; [SkillScanner](../src/prerna/reactor/agent/skill/SkillScanner.java) supplies the available-skill catalog. `LoadSkill` retrieves instructions and reference files on demand.
 
 The agent workspace identifies **which agent to run**. The `space` argument and resolved working directory identify **where it works**: a room/insight folder, the user's assets, or an editable target project. These identifiers are not interchangeable. See [agent configuration](agents/agent_configuration.md).
 

@@ -37,7 +37,9 @@ The manager resolves the CLI path from deployment configuration, an SDK-bundled 
 
 The integration routes model requests through the configured SEMOSS model endpoint and uses the caller's permitted model context. The working directory comes from the agent runner's authorized target; there is no automatic `client/` suffix. Select a relative subdirectory explicitly when needed.
 
-Workspace MCP resources are passed to the adapter. Attached skills are staged under `.claude/skills/` before execution, using the shared [skill lifecycle](../agents/skills/skills_doc.md). The external runtime then applies its own instruction/tool loading behavior.
+Workspace MCP resources are passed to the adapter. Attached skills are staged under `.agents/skills/` before execution, using the shared [skill lifecycle](../agents/skills/skills_doc.md). For each connection, the adapter passes a temporary additional directory to the Claude Agent SDK. Its `.claude/skills/` points to the staged skills or holds a temporary copy on hosts that cannot create directory symlinks. The adapter removes the directory on disconnect and leaves the working directory and its project settings unchanged.
+
+Claude Code continues to discover existing project skills in `.claude/skills/`. If the same name appears in both locations, the CLI bundled with Claude Agent SDK 0.2.178 prefers the project copy over the additional directory. Staging does not migrate existing copies.
 
 ## Sessions and limits
 

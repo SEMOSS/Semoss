@@ -61,7 +61,7 @@ Read `references/generation.md`. When `BuildPptx` is available,
 call it alone to execute the generator, validate the saved deck and, when visual review is enabled, start review automatically.
 Use its `filePath` and `expectedSlides` arguments to preserve the request.
 Apply subsequent changes to that generator and rerun it. Do not repeatedly emit the
-complete deck in `ExecuteNodeCode` or patch files under `.claude/skills/pptx`.
+complete deck in `ExecuteNodeCode` or patch files under `.agents/skills/pptx`.
 Use component options or native slide calls for styling and geometry.
 
 ## Design before authoring
@@ -88,7 +88,7 @@ labels editable. Never invent source values to fill an example chart.
   `USER_ROOT` identify project and user assets when available.
 - For new presentations, inside the IIFE: `const path = require("path");`,
   `const PptxGenJS = require("pptxgenjs");`, and
-  `const deck = require(path.join(ROOT, ".claude/skills/pptx/scripts/deck.js"));`.
+  `const deck = require(path.join(ROOT, ".agents/skills/pptx/scripts/deck.js"));`.
   Inject `PptxGenJS` into `deck.create({ PptxGenJS, ... })`. The skill folder cannot
   resolve curated packages itself. All examples show these declarations in place.
 - `deck.create` sets the layout before slides and returns a native presentation.

@@ -1,3 +1,8 @@
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from pathlib import Path
+from shutil import copytree
+from tempfile import TemporaryDirectory
 from typing import Optional
 from uuid import uuid4
 import asyncio, os
@@ -32,6 +37,11 @@ from ...utils import string_to_bool
 
 # def _stderr_handler(line: str):
 #     logger.debug(f"Claude-Code-stderr:: {line.rstrip()}")
+
+
+def _skip_links(directory, names):
+    """Keep the copy fallback inside the same skill tree."""
+    return [name for name in names if (Path(directory) / name).is_symlink()]
 
 
 class MCP(BaseModel):
@@ -143,7 +153,28 @@ class ClaudeCodeClient:
             ),
         )
 
-        self.sdk_client = ClaudeSDKClient(self.agent_options)
+    @asynccontextmanager
+    async def _connect(self):
+        """Expose staged skills to Claude Code without changing the project."""
+        skills = Path(self.configuration.cwd_path).absolute() / ".agents" / "skills"
+        if not skills.is_dir() or skills.parent.is_symlink() or skills.is_symlink():
+            async with ClaudeSDKClient(self.agent_options) as client:
+                yield client
+            return
+
+        # Claude Code discovers .claude/skills in each additional directory.
+        # Keep the view alive for this connection only, including resumed turns.
+        with TemporaryDirectory(prefix="semoss-claude-") as directory:
+            view = Path(directory) / ".claude" / "skills"
+            view.parent.mkdir()
+            try:
+                view.symlink_to(skills, target_is_directory=True)
+            except OSError:
+                # Some Windows hosts do not permit directory symlinks.
+                copytree(skills, view, ignore=_skip_links)
+            options = replace(self.agent_options, add_dirs=[directory])
+            async with ClaudeSDKClient(options) as client:
+                yield client
 
     def query_cc(
         self, prompt: str, system_prompt: Optional[str] = None, **kwargs
@@ -173,7 +204,7 @@ class ClaudeCodeClient:
                 stream_type="content",
             )
 
-        async with self.sdk_client as client:
+        async with self._connect() as client:
             await client.query(prompt)
             async for message in client.receive_response():
                 # logger.info(f"Claude-Code-chunk:: {message}")

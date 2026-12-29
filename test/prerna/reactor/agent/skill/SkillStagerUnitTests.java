@@ -41,6 +41,8 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
@@ -159,7 +161,67 @@ class SkillStagerUnitTests {
 
 		List<String> found = SkillScanner.scan(workingDir.toString()).stream()
 				.map(SkillScanner.DiscoveredSkill::getDirectory).toList();
-		assertEquals(List.of(SkillStager.STAGED_SKILLS_DIR + "/" + SLUG), found);
+		assertEquals(List.of(".agents/skills/" + SLUG), found);
+		assertFalse(Files.exists(workingDir.resolve(".claude")));
+	}
+
+	@Test
+	void legacySkillsStayInPlaceAndStagedSkillsTakePrecedence() throws IOException {
+		Path legacy = Files.createDirectories(workingDir.resolve(".claude/skills"));
+		for (String name : List.of(SLUG, "local")) {
+			Files.writeString(Files.createDirectory(legacy.resolve(name)).resolve("SKILL.md"), "Original");
+		}
+		writeSkill();
+
+		stageMySkill();
+
+		List<String> found = SkillScanner.scan(workingDir.toString()).stream()
+				.map(SkillScanner.DiscoveredSkill::getDirectory).toList();
+		assertEquals(List.of(".agents/skills/" + SLUG, ".claude/skills/local"), found);
+		assertEquals("Original", Files.readString(legacy.resolve(SLUG).resolve("SKILL.md")));
+	}
+
+	@Test
+	void detachRemovesManagedCopiesFromBothLocationsAndKeepsLocalSkills() throws IOException {
+		writeSkill();
+		stageMySkill();
+		Path legacy = Files.createDirectories(workingDir.resolve(".claude/skills"));
+		Files.move(staged(""), legacy.resolve(SLUG));
+		Path local = Files.createDirectory(legacy.resolve("local"));
+		stageMySkill();
+		assertTrue(Files.exists(legacy.resolve(SLUG)));
+
+		SkillStager.unstageOthers(workingDir.toString(), List.of(), SKILL_ID::equals);
+
+		assertFalse(Files.exists(staged("")));
+		assertFalse(Files.exists(legacy.resolve(SLUG)));
+		assertTrue(Files.isDirectory(local));
+	}
+
+	@Test
+	@DisabledOnOs(OS.WINDOWS)
+	void linkedSkillRootCannotRedirectStagingOrDetachment(@TempDir Path outside) throws IOException {
+		writeSkill();
+		Files.createSymbolicLink(workingDir.resolve(".agents"), outside);
+		Path other = Files.createDirectories(outside.resolve("skills/other"));
+		Files.writeString(other.resolve(".skill-meta"), "{\"skill_id\":\"myskill\"}");
+
+		assertEquals(List.of(new SkillStager.SkillNotLoaded(SKILL_ID, SkillStager.NOT_COPIED)), tryStageMySkill());
+		SkillStager.unstage(workingDir.toString(), SKILL_ID);
+
+		assertFalse(Files.exists(outside.resolve("skills").resolve(SLUG)));
+		assertTrue(Files.isDirectory(other));
+	}
+
+	@Test
+	void stagingLeavesAProjectOwnedSkillWithTheSameNameAlone() throws IOException {
+		writeSkill();
+		Files.createDirectories(staged(""));
+		Files.writeString(staged("SKILL.md"), "Project instructions");
+
+		assertEquals(List.of(new SkillStager.SkillNotLoaded(SKILL_ID, SkillStager.NOT_COPIED)), tryStageMySkill());
+
+		assertEquals("Project instructions", Files.readString(staged("SKILL.md")));
 	}
 
 	/**
@@ -186,6 +248,10 @@ class SkillStagerUnitTests {
 	 * out.
 	 */
 	private void stageMySkill() {
+		assertEquals(List.of(), tryStageMySkill());
+	}
+
+	private List<SkillStager.SkillNotLoaded> tryStageMySkill() {
 		User person = mock(User.class);
 		try (MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class);
 				MockedStatic<SkillProjects> skills = mockStatic(SkillProjects.class)) {
@@ -193,10 +259,7 @@ class SkillStagerUnitTests {
 			skills.when(() -> SkillProjects.resolve(SKILL_ID))
 					.thenReturn(new SkillProjects.SkillInfo(SKILL_ID, SLUG, SLUG, null, SLUG, skillSource, true));
 
-			List<SkillStager.SkillNotLoaded> notLoaded = SkillStager.stage(workingDir.toString(),
-					List.of(Map.of("skill_id", SKILL_ID)), person);
-
-			assertEquals(List.of(), notLoaded);
+			return SkillStager.stage(workingDir.toString(), List.of(Map.of("skill_id", SKILL_ID)), person);
 		}
 	}
 
@@ -204,7 +267,7 @@ class SkillStagerUnitTests {
 	 * Where a file of the skill sits in the run's working directory.
 	 */
 	private Path staged(String relativePath) {
-		return workingDir.resolve(".claude/skills").resolve(SLUG).resolve(relativePath);
+		return workingDir.resolve(".agents/skills").resolve(SLUG).resolve(relativePath);
 	}
 
 }

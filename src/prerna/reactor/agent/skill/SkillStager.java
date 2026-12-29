@@ -59,8 +59,7 @@ import prerna.engine.impl.pipeline.AgentRunOperation;
 
 /**
  * Materializes attached skills into {@value #STAGED_SKILLS_DIR} under a working
- * directory, where Claude Code and the SEMOSS harness ({@link SkillScanner})
- * both discover them at agent run time.
+ * directory for all harnesses. See {@link SkillScanner} for discovery.
  *
  * <p>
  * For each skill ref in the merged {@code agentConfig.getSkills()} list, this
@@ -92,11 +91,11 @@ public final class SkillStager {
 	private static final Logger logger = LogManager.getLogger(SkillStager.class);
 
 	/**
-	 * Folder in the working directory that holds what the platform stages for a
-	 * run, such as the attached skills. An agent's own files are kept out of it.
-	 * Claude Code looks for a project's skills under this name only.
+	 * Provider-neutral home of the attached skills for every harness.
 	 */
-	public static final String STAGING_DIR = ".claude";
+	public static final String STAGING_DIR = ".agents";
+	/** Earlier working directories may still contain managed skills here. */
+	public static final String LEGACY_STAGING_DIR = ".claude";
 	/**
 	 * Where attached skills are staged, relative to the working directory. The
 	 * platform skills under {@code project/} and the agent docs spell this path
@@ -152,6 +151,11 @@ public final class SkillStager {
 		}
 
 		Path skillsRoot = Paths.get(workingDir, STAGED_SKILLS_DIR);
+		if (Files.isSymbolicLink(skillsRoot.getParent()) || Files.isSymbolicLink(skillsRoot)) {
+			logger.warn("SkillStager: refusing to stage through a symbolic link at '{}'", skillsRoot);
+			return skillRefs.stream().filter(Objects::nonNull).map(ref -> ref.get("skill_id"))
+					.filter(Objects::nonNull).map(id -> new SkillNotLoaded(id, NOT_COPIED)).toList();
+		}
 		try {
 			Files.createDirectories(skillsRoot);
 		} catch (IOException e) {
@@ -243,29 +247,11 @@ public final class SkillStager {
 		if (workingDir == null || workingDir.isBlank()) {
 			return;
 		}
-		Path skillsRoot = Paths.get(workingDir, STAGED_SKILLS_DIR);
-		if (!Files.isDirectory(skillsRoot) || Files.isSymbolicLink(skillsRoot)) {
-			return;
-		}
 		Set<String> attached = new HashSet<>();
 		if (skillRefs != null) {
 			skillRefs.stream().filter(Objects::nonNull).forEach(ref -> attached.add(ref.get("skill_id")));
 		}
-		Set<String> stale = new HashSet<>();
-		try (Stream<Path> children = Files.list(skillsRoot)) {
-			for (Path child : children.toList()) {
-				Path meta = child.resolve(SKILL_META_FILE);
-				if (Files.isRegularFile(meta) && !Files.isSymbolicLink(meta)) {
-					String skillId = new JSONObject(Files.readString(meta)).optString("skill_id", null);
-					if (skillId != null && !attached.contains(skillId) && gone.test(skillId)) {
-						stale.add(skillId);
-					}
-				}
-			}
-		} catch (IOException | RuntimeException e) {
-			logger.warn("SkillStager: could not check for detached skills at '{}': {}", skillsRoot, e.getMessage());
-		}
-		stale.forEach(skillId -> unstage(workingDir, skillId));
+		removeManagedCopies(workingDir, id -> !attached.contains(id) && gone.test(id));
 	}
 
 	/** Remove only managed copies of a skill that is no longer attached. */
@@ -273,10 +259,21 @@ public final class SkillStager {
 		if (workingDir == null || workingDir.isBlank() || skillId == null || skillId.isBlank()) {
 			return;
 		}
-		Path skillsRoot = Paths.get(workingDir, STAGED_SKILLS_DIR);
-		if (!Files.isDirectory(skillsRoot) || Files.isSymbolicLink(skillsRoot)) {
-			return;
+		removeManagedCopies(workingDir, skillId::equals);
+	}
+
+	// Detach also applies to managed copies from previous releases. Staging
+	// alone never moves or removes them.
+	private static void removeManagedCopies(String workingDir, Predicate<String> remove) {
+		for (String dir : List.of(STAGED_SKILLS_DIR, LEGACY_STAGING_DIR + "/skills")) {
+			Path root = Paths.get(workingDir, dir);
+			if (!Files.isSymbolicLink(root.getParent()) && !Files.isSymbolicLink(root) && Files.isDirectory(root)) {
+				removeManagedCopies(root, remove);
+			}
 		}
+	}
+
+	private static void removeManagedCopies(Path skillsRoot, Predicate<String> remove) {
 		try (Stream<Path> children = Files.list(skillsRoot)) {
 			for (Path target : children.toList()) {
 				if (!Files.isDirectory(target) || Files.isSymbolicLink(target)) {
@@ -288,7 +285,8 @@ public final class SkillStager {
 				}
 				try {
 					JSONObject identity = new JSONObject(Files.readString(meta));
-					if (skillId.equals(identity.optString("skill_id", null))) {
+					String skillId = identity.optString("skill_id");
+					if (!skillId.isBlank() && remove.test(skillId)) {
 						deleteTree(target);
 						logger.info("SkillStager: removed detached skill '{}' from '{}'", skillId, target);
 					}
@@ -313,18 +311,42 @@ public final class SkillStager {
 			throws IOException {
 		String sourceFingerprint = computeFingerprint(sourceDir);
 		Path targetDir = skillsRoot.resolve(slug);
-		if (cacheHit(targetDir, identity, sourceFingerprint)) {
-			return StageOutcome.CACHED;
+		// A project may already own this name in .agents/skills. Only replace
+		// a directory that the platform previously staged.
+		if (Files.isSymbolicLink(targetDir)) {
+			return StageOutcome.FAILED;
+		}
+		boolean replacing = Files.exists(targetDir);
+		if (replacing) {
+			Path meta = targetDir.resolve(SKILL_META_FILE);
+			if (Files.isSymbolicLink(meta) || !Files.isRegularFile(meta)) {
+				return StageOutcome.FAILED;
+			}
+			JSONObject previous = new JSONObject(Files.readString(meta));
+			if (previous.optString("skill_id").isBlank()) {
+				return StageOutcome.FAILED;
+			}
+			if (identity.equals(previous.optString("skill_id"))
+					&& sourceFingerprint.equals(previous.optString("source_fingerprint"))) {
+				return StageOutcome.CACHED;
+			}
 		}
 
-		if (Files.exists(targetDir)) {
-			deleteTree(targetDir);
-			logger.info("SkillStager: re-staging skill '{}' (slug='{}') - wiped existing dir", identity, slug);
+		// A failed copy must not leave an unmarked folder that would block retries.
+		// Prepare outside the scanner's search path and publish only a complete skill.
+		Path pending = Files.createTempDirectory(skillsRoot.getParent(), ".stage-");
+		try {
+			copyTree(sourceDir, pending);
+			writeMetaSidecar(pending, identity, sourceFingerprint);
+			if (replacing) {
+				deleteTree(targetDir);
+			}
+			Files.move(pending, targetDir);
+		} finally {
+			if (Files.exists(pending)) {
+				deleteTree(pending);
+			}
 		}
-		Files.createDirectories(targetDir);
-
-		copyTree(sourceDir, targetDir);
-		writeMetaSidecar(targetDir, identity, sourceFingerprint);
 		logger.info("SkillStager: staged skill '{}' from '{}' into '{}'", identity, sourceDir, targetDir);
 		return StageOutcome.STAGED;
 	}
@@ -382,23 +404,6 @@ public final class SkillStager {
 			return MessageDigest.getInstance(FINGERPRINT_ALGORITHM);
 		} catch (NoSuchAlgorithmException e) {
 			throw new IllegalStateException("The " + FINGERPRINT_ALGORITHM + " digest is not available", e);
-		}
-	}
-
-	private static boolean cacheHit(Path targetDir, String skillId, String expectedFingerprint) {
-		Path meta = targetDir.resolve(SKILL_META_FILE);
-		if (!Files.exists(meta)) {
-			return false;
-		}
-		try {
-			String text = new String(Files.readAllBytes(meta), StandardCharsets.UTF_8);
-			JSONObject obj = new JSONObject(text);
-			String metaSkillId = obj.optString("skill_id", null);
-			String metaFingerprint = obj.optString("source_fingerprint", null);
-			return skillId.equals(metaSkillId) && expectedFingerprint.equals(metaFingerprint);
-		} catch (Exception e) {
-			logger.debug("SkillStager: cache miss for skill '{}' - unreadable sidecar: {}", skillId, e.getMessage());
-			return false;
 		}
 	}
 

@@ -22,7 +22,7 @@ made in the browser editor. Preserve the source unless replacement was requested
 Load only the needed resources, for example
 `LoadSkill(skill_name="docx/references/editing.md")`. Entry, references, and examples
 fit the default 8192-byte read. Follow any continuation offset reported by the tool.
-Keep packaged files under `.claude/skills/docx` read-only.
+Keep packaged files under `.agents/skills/docx` read-only.
 
 ## Managed execution
 

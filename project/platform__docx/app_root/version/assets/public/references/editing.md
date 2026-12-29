@@ -27,7 +27,7 @@ formatting. Use it when that is the intended style.
 ```python
 import runpy
 
-helpers = runpy.run_path(str(root / ".claude/skills/docx/scripts/replace_text.py"))
+helpers = runpy.run_path(str(root / ".agents/skills/docx/scripts/replace_text.py"))
 report = helpers["replace_text"](
     root / "source.docx", root / "revised.docx",
     "Previous project title", "Updated project title", expected=1,

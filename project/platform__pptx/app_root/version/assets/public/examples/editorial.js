@@ -5,7 +5,7 @@
 (async () => {
   const path = require("path");
   const PptxGenJS = require("pptxgenjs");
-  const deck = require(path.join(ROOT, ".claude/skills/pptx/scripts/deck.js"));
+  const deck = require(path.join(ROOT, ".agents/skills/pptx/scripts/deck.js"));
   const pres = deck.create({ PptxGenJS, title: "Room to begin again",
     theme: { palette: { bg: "FFFFFF", ink: "23251F", muted: "55594E", accent: "A83420" },
       fonts: { heading: "Cambria", body: "Arial" } } });

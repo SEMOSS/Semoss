@@ -94,7 +94,7 @@ class CollaborationLearningUnitTests {
 	// ---- what the prompt lists ----
 
 	private static void skill(Path root, String name, String description) throws IOException {
-		Path folder = Files.createDirectories(root.resolve(".claude/skills").resolve(name));
+		Path folder = Files.createDirectories(root.resolve(".agents/skills").resolve(name));
 		Files.writeString(folder.resolve("SKILL.md"), Skill.buildFrontmatter(name, description) + "Do it well.\n");
 	}
 

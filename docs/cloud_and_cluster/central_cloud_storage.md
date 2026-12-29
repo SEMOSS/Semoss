@@ -37,7 +37,7 @@ A pull of a user's asset project succeeds when every file that storage lists for
 
 ## Agents and skills
 
-The agent runner resolves a file target and stages attached skill packages into that target's `.claude/skills/` directory. The source skill project remains the canonical package. Its staged copy is a working copy that can be refreshed during later runs.
+The agent runner resolves a file target and stages attached skill packages into that target's `.agents/skills/` directory. The source skill project remains the canonical package. Its staged copy is a working copy that can be refreshed during later runs.
 
 After agent execution, configured cloud-mode paths push the target and room assets through the runner's synchronization lifecycle. Conversation history, run status, and approval decisions are persisted separately in the model-inference database. Redis room caches and agent event buffers are not substitutes for either store.
 
