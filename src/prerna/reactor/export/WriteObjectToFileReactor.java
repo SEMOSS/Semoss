@@ -61,7 +61,7 @@ public class WriteObjectToFileReactor extends AbstractReactor {
 			FileUtils.writeStringToFile(f, value.toString(), "UTF-8");
 			return new NounMetadata(f.getName(), PixelDataType.CONST_STRING);
 		} catch (IOException e) {
-			classLogger.error("An error occurred wrting the object to the file", e);
+			classLogger.error("Failed to write the object to the file {}", f, e);
 			throw new SemossPixelException("Unable to write object to file");
 		}
 	}

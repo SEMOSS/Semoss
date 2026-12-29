@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.io.connector.google.drive;
 
+import java.io.File;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
@@ -36,11 +37,20 @@ import prerna.auth.User;
 import prerna.io.connector.google.AbstractGoogleReactor;
 import prerna.io.connector.google.GoogleLoginUtils;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
+/**
+ * Uploads a file from the insight folder to Google Drive.
+ *
+ * <p>
+ * The insight folder is the root the file path is resolved against, so callers
+ * name a file relative to it, and no file outside it can be uploaded.
+ * </p>
+ */
 public class GoogleDriveUploadReactor extends AbstractGoogleReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(GoogleDriveUploadReactor.class);
@@ -62,9 +72,10 @@ public class GoogleDriveUploadReactor extends AbstractGoogleReactor {
 			throw new SemossPixelException("File path is required to upload to Google Drive.");
 		}
 		try {
+			File source = getInsightFile(path);
 			User user = this.insight.getUser();
 			String accessToken = GoogleLoginUtils.getGoogleAccessToken(user);
-			Map<String, Object> result = GoogleDriveHelper.uploadFile(accessToken, name, path);
+			Map<String, Object> result = GoogleDriveHelper.uploadFile(accessToken, name, source.getAbsolutePath());
 			return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE);
 		} catch (SemossPixelException e) {
 			classLogger.error("Error while uploading a Google Drive file", e);
@@ -76,10 +87,19 @@ public class GoogleDriveUploadReactor extends AbstractGoogleReactor {
 	}
 
 	@Override
+	public Map<String, String> getMcpToolMetadata() {
+		// writes to the user's Google Drive, so an agent asks before running it
+		Map<String, String> meta = super.getMcpToolMetadata();
+		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+		return meta;
+	}
+
+	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Upload a local file to the user's Google Drive.")
+		return super.getReactorDefinition()
+				.description("Upload a file from the insight folder to the signed in user's Google Drive.")
 				.key(ReactorKeysEnum.NAME, "Name to assign to the uploaded file in Google Drive.")
-				.key(ReactorKeysEnum.FILE_PATH, "Local file path of the file to upload.");
+				.key(ReactorKeysEnum.FILE_PATH, "Path of the file to upload, relative to the insight folder.");
 	}
 
 }

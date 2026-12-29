@@ -287,8 +287,7 @@ public class MakeDefaultRoomToolsForEngineReactor extends AbstractReactor {
 		if (engineRoomTool == EngineRoomTool.SQL_QUERY || engineRoomTool == EngineRoomTool.SPARQL_QUERY) {
 			properties.getJSONObject("limit").put("type", "integer").put("minimum", 1);
 			String flag = engineRoomTool == EngineRoomTool.SQL_QUERY ? "commit" : "raw";
-			// Leave optional defaults to the reactor. The current MCP executor reads
-			// catalog defaults as strings, which cannot represent typed JSON defaults.
+			// the reactor applies its own default when the flag is left out
 			properties.getJSONObject(flag).put("type", "boolean");
 		}
 

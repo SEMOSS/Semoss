@@ -36,11 +36,17 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
 import java.util.Properties;
+import java.util.TimeZone;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class UtilityUnitTests {
 
@@ -239,5 +245,120 @@ class UtilityUnitTests {
 		assertEquals("Run%", Utility.decodeURIComponentWhenEncoded("Run%"));
 		// a plus sign is not something encodeURIComponent writes
 		assertEquals("a+b%20c", Utility.decodeURIComponentWhenEncoded("a+b%20c"));
+	}
+
+	/** Links out of the folder, to a folder and to a file that does not exist. */
+	private void linkOutOfTheFolder() throws IOException {
+		Files.createDirectories(this.tempDir.resolve("insight-other"));
+		Files.createSymbolicLink(this.folder.resolve("linked"), this.tempDir.resolve("insight-other"));
+		Files.createSymbolicLink(this.folder.resolve("broken.txt"), this.tempDir.resolve("new.txt"));
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "audio.mp3, audio.mp3", "new/q1.txt, new/q1.txt", "new\\q1.txt, new/q1.txt", "sub/../q1.txt, q1.txt" })
+	void aPathInsideTheFolderIsResolved(String relative, String resolved) throws IOException {
+		Path expected = this.folder.toRealPath().resolve(resolved);
+
+		assertEquals(expected, Utility.resolveWithin(this.folder, relative));
+		assertEquals(expected.toString(), Utility.pathWithin(folderPath(), relative, "file"));
+	}
+
+	@ParameterizedTest
+	@NullSource
+	@ValueSource(strings = { "", " ", ".", "sub/..", "../outside.txt", "..\\outside.txt", "sub/../../outside.txt",
+			"../insight-other/q1.txt", "/q1.txt", "linked/q1.txt", "broken.txt" })
+	void aPathThatIsNotInsideTheFolderIsRefused(String relative) throws IOException {
+		linkOutOfTheFolder();
+
+		assertThrows(IllegalArgumentException.class, () -> Utility.resolveWithin(this.folder, relative));
+		assertThrows(IllegalArgumentException.class, () -> Utility.pathWithin(folderPath(), relative, "file"));
+	}
+
+	@Test
+	void textThatIsNotAPathIsRefusedLikeAPathOutOfTheFolder() {
+		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+				() -> Utility.resolveWithin(this.folder, "q1\u0000.txt"));
+
+		assertEquals("Not a path inside the folder: q1\u0000.txt", refused.getMessage());
+	}
+
+	@Test
+	void theFolderOfAPathMayNotExistYet() throws IOException {
+		Path missing = this.tempDir.resolve("missing/folder");
+		Path expected = this.tempDir.toRealPath().resolve("missing/folder/q1.txt");
+
+		assertEquals(expected, Utility.resolveWithin(missing, "q1.txt"));
+		assertEquals(expected.toString(), Utility.pathWithin(missing.toString(), "q1.txt", "file"));
+	}
+
+	@ParameterizedTest
+	// full-width brackets, and an accent that is stored as its own character
+	@ValueSource(strings = { "report\uFF081\uFF09.txt", "re\u0301sume\u0301.txt" })
+	void onlyAPlainPathMayNotHoldCharactersThatNormalizingChanges(String name) throws IOException {
+		assertEquals(this.folder.toRealPath().resolve(name), Utility.resolveWithin(this.folder, name));
+		assertThrows(IllegalArgumentException.class, () -> Utility.pathWithin(folderPath(), name, "file"));
+	}
+
+	@ParameterizedTest
+	@CsvSource(nullValues = "none", value = { "q1.txt, q1.txt", "' q1.txt ', q1.txt", "reports/q1.txt, q1.txt",
+			"..\\..\\q1.txt, q1.txt", "/etc/q1.txt, q1.txt", "reports/, none", "reports/.., none", "., none",
+			"'', none", "' ', none", "none, none" })
+	void aNameIsReducedToItsLastPart(String fileName, String baseName) {
+		assertEquals(baseName, Utility.baseName(fileName));
+	}
+
+	@ParameterizedTest
+	@CsvSource(nullValues = "none", value = { "2020-01-05, 2020-01-05", "2020/1/5, 2020-01-05",
+			"2020-01-05 10:11:12.0, 2020-01-05", "1/2/2020, 2020-01-02", "01/02/2020, 2020-01-02",
+			"13/02/2020, 2020-02-13", "02/13/2020, 2020-02-13", "15-01-2020, 2020-01-15", "'Jan 5, 2020', 2020-01-05",
+			"'Jan_05,_2020', 2020-01-05", "05 Jan 2020, 2020-01-05", "2020-13-45, none", "2020-01-05 junk, none",
+			"junk, none", "'', none", "none, none" })
+	void aDateIsWrittenWithTheYearFirst(String input, String expected) {
+		assertEquals(expected, Utility.getDate(input));
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "-1, 0 B", "0, 0 B", "1, 1 B", "1023, '1,023 B'", "1024, 1 KB", "1536, 1.5 KB", "1048576, 1 MB",
+			"1073741824, 1 GB", "1099511627776, 1 TB", "1125899906842624, 1 PB", "9223372036854775807, 8 EB" })
+	void everyFileSizeHasAUnit(long size, String readable) {
+		assertEquals(readable, Utility.getReadableFileSize(size));
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "/files/movies_2020_01_02_03_04_05_0006.csv, movies.csv", "a_2020_01_02_03_04_05_0006.csv, a.csv",
+			"PastedData2020_01_02_03_04_05_0006.csv, PastedData.csv", "movies.csv, movies.csv",
+			"movies.csv.csv, movies.csv.csv", "movies_2020.csv, movies_2020.csv", "movies, movies",
+			"2020_01_02_03_04_05_0006.csv, 2020_01_02_03_04_05_0006.csv" })
+	void theTimeAddedToAnUploadedFileIsLeftOut(String location, String original) {
+		assertEquals(original, Utility.getOriginalFileName(location));
+	}
+
+	@ParameterizedTest
+	@CsvSource(nullValues = "none", value = { "none, cmd", "' ', cmd", "cmd, cmd", "CMD, cmd", "PowerShell, powershell",
+			"bash, cmd" })
+	void theTerminalIsAlwaysOneThatWindowsHas(String setting, String terminal) {
+		try (MockedDIHelper settings = MockedDIHelper.start().withProperty(Constants.TERMINAL_MODE, setting)) {
+			assertEquals(terminal, Utility.getDefaultTerminalMode());
+		}
+	}
+
+	@Test
+	void aResponseValueCannotStartALineOfItsOwn() {
+		assertEquals("a_b_c_d_e_f_g_h_&lt;b&gt;", Utility.cleanHttpResponse("a\nb\rc\td%0ae%0Af%0dg%0Dh%09<b>"));
+		assertEquals("50%25", Utility.cleanHttpResponse("50%25"));
+		assertNull(Utility.cleanHttpResponse(null));
+	}
+
+	@Test
+	void aTimeOnTheServerIsConvertedToUtc() {
+		TimeZone serverZone = TimeZone.getDefault();
+		try {
+			TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));
+
+			assertEquals(LocalDateTime.parse("2020-01-02T01:30:00"),
+					Utility.getLocalDateTimeUTC(LocalDateTime.parse("2020-01-01T20:30:00")));
+		} finally {
+			TimeZone.setDefault(serverZone);
+		}
 	}
 }

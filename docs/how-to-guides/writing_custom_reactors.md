@@ -206,18 +206,40 @@ public class AddNumbersReactor extends AbstractReactor {
 | `.key(name, key -> key.type(Integer.class).description(text))` | A key's type and description together. |
 | `.key(name, key -> key.list(String.class).description(text))` | A key that takes a list, with the type of its items. |
 | `.key(name, key -> key.required(true))` | Whether the key must be passed, for the MCP tool and the OpenAPI contract. |
+| `.key(name, key -> key.type(Integer.class).minimum(1).maximum(100))` | Which values the key takes. See [Saying Which Values a Key Takes](#saying-which-values-a-key-takes). |
 | `.output(String.class, text)` | What the reactor returns. `.outputList(String.class, text)` declares a list. |
 | `.noKeys()` | The reactor takes no keys on purpose. |
 
--   **Types**: A key or output takes `String`, `Integer`, `Long`, `Double`, `Boolean`, an enum, `Map`, `List`, a record, or `Object` for any value. In the MCP tool, `String` and enums become `string`, `Integer` and `Long` become `integer`, `Double` becomes `number`, `Boolean` becomes `boolean`, lists become `array`, and `Map` and records become `object`. A typed key lets an agent pass `25` rather than `"25"`.
+-   **Types**: A key or output takes `String`, `Integer`, `Long`, `Double`, `Boolean`, an enum, `Map`, `List`, a record, or `Object` for any value. In the MCP tool, `String` and enums become `string`, `Integer` and `Long` become `integer`, `Double` becomes `number`, `Boolean` becomes `boolean`, lists become `array`, and `Map` and records become `object`. An enum lists its values and a record its fields. A typed key lets an agent pass `25` rather than `"25"`.
 -   **Metadata only**: `keysToGet` and `keyRequired` decide how `organizeKeys()` reads a call's inputs; the definition describes them. Every key the definition names is one in `keysToGet`.
 -   **Placement**: `getReactorDefinition()` is the last method in the reactor class.
 
+### Saying Which Values a Key Takes
+
+A key says which values it takes with the keywords of [JSON Schema 2020-12](https://json-schema.org/draft/2020-12/json-schema-validation), the schema language of MCP tools and OpenAPI 3.1. Each method writes the keyword of the same name, except where the table names another.
+
+| Key | Methods |
+| --- | --- |
+| Any | `allowedValues` (`enum`), `defaultValue` (`default`), `examples`, `deprecated` |
+| Number | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` |
+| Text | `minLength`, `maxLength`, `pattern`, `format` |
+| List | `minItems`, `maxItems`, `uniqueItems` |
+| Map | `minProperties`, `maxProperties` |
+
+```java
+.key("limit", key -> key.type(Integer.class).description("How many rows to return").minimum(1).defaultValue(25))
+.key("period", key -> key.description("The period to report on").allowedValues(List.of("day", "week", "month")))
+.key("tags", key -> key.list(String.class).description("The tags to apply").minItems(1).uniqueItems(true))
+```
+
+-   **Refused values**: Set a limit when the reactor refuses the values outside it, and keep the check in `execute()`. When the reactor adjusts a value instead, such as lowering a limit to the most it returns, say so in the key's description.
+-   **Defaults**: A tool call that leaves out a key with a `defaultValue` passes that value to the reactor, in its own type.
+
 ### Where the Definition Is Read
 
--   **MCP tools**: `MakePixelMCP` scans the app's compiled reactors and writes each one as a tool in the app's `assets/mcp/pixel_mcp.json`. The description becomes the tool's `description`, each key becomes an `inputSchema` property with its type and description, the required keys are listed in `required`, and the output becomes the tool's `outputSchema`. Agents and rooms that use the app read these tools to decide when to call the reactor and what to pass it. [MCP Tools and `_meta` Options](../agents/mcp_tools.md) covers the execution and display settings a reactor sets through `getMcpToolMetadata()`.
+-   **MCP tools**: `MakePixelMCP` scans the app's compiled reactors and writes each one as a tool in the app's `assets/mcp/pixel_mcp.json`. The description becomes the tool's `description`, each key becomes an `inputSchema` property with its type, its description and the values it takes, the required keys are listed in `required`, and the output becomes the tool's `outputSchema`. Agents and rooms that use the app read these tools to decide when to call the reactor and what to pass it. [MCP Tools and `_meta` Options](../agents/mcp_tools.md) covers the execution and display settings a reactor sets through `getMcpToolMetadata()`.
 -   **Pixel help**: `AddNumbers --help;` returns the reactor's description, each input with its description, its MCP tool schema, and its response schema.
--   **OpenAPI (swagger)**: Every reactor in the SEMOSS `prerna` packages that declares a definition is published under `x-semoss-reactor` in the OpenAPI 3.1 document Monolith generates, and the TypeScript SDK in `semoss-ui/libs/sdk` is generated from that document. The description, key types and output become the reactor's input and output schemas there. `docs/openapi.md` in the Monolith repository covers generating the document and the SDK.
+-   **OpenAPI (swagger)**: Every reactor in the SEMOSS `prerna` packages that declares a definition is published under `x-semoss-reactor` in the OpenAPI 3.1 document Monolith generates, and the TypeScript SDK in `semoss-ui/libs/sdk` is generated from that document. The description, key types, the values keys take and the output become the reactor's input and output schemas there. `docs/openapi.md` in the Monolith repository covers generating the document and the SDK.
 
 ## Deploying and Using Custom Reactors
 
