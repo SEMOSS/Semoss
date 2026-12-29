@@ -575,10 +575,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
 
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -832,10 +829,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		qs.addSelector(new QueryColumnSelector(tablePrefix + VectorDatabaseCSVTable.SOURCE, "fileName"));
 		List<Map<String, Object>> sourcesInPostgresDb = QueryExecutionUtility.flushRsToMap(this, qs);
 
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + "/" + indexClass + "/"
 				+ AbstractVectorDatabaseEngine.DOCUMENTS_FOLDER_NAME);
@@ -1044,10 +1038,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			}
 		}
 
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		int chunkMaxTokenLength = this.contentLength;
 		if (parameters.containsKey(VectorDatabaseParamOptionsEnum.CONTENT_LENGTH.getKey())) {
@@ -1195,9 +1186,10 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 						classLogger.info("Creating chunks from extracted text for {}", documentName);
 
 						StringBuilder splitTextCommand = new StringBuilder();
-						splitTextCommand.append("vector_database.split_text(csv_file_location = '")
-								.append(extractedFileName).append("', chunk_unit = '").append(chunkUnit)
-								.append("', chunk_size = ").append(chunkMaxTokenLength).append(", chunk_overlap = ")
+						splitTextCommand.append("vector_database.split_text(csv_file_location = ")
+								.append(PyUtils.pyQuote(extractedFileName)).append(", chunk_unit = ")
+								.append(PyUtils.pyQuote(chunkUnit)).append(", chunk_size = ")
+								.append(chunkMaxTokenLength).append(", chunk_overlap = ")
 								.append(tokenOverlapBetweenChunks).append(", chunking_strategy = ")
 								.append(chunkingStrategy).append(", cfg_tokenizer = cfg_tokenizer)");
 

@@ -27,10 +27,6 @@
  *******************************************************************************/
 package prerna.auth.utils.reactors.admin;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
@@ -53,7 +49,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.util.SystemEngineRegistry;
-import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public class AdminExportUserDatabasePermissionsReactor extends ToExcelReactor {
 
@@ -106,9 +102,7 @@ public class AdminExportUserDatabasePermissionsReactor extends ToExcelReactor {
 		}
 
 		IRDBMSEngine database = SystemEngineRegistry.getSecurityDb();
-		IRawSelectWrapper iterator = null;
-		try {
-			iterator = WrapperManager.getInstance().getRawWrapper(database, qs);
+		try (IRawSelectWrapper iterator = WrapperManager.getInstance().getRawWrapper(database, qs)) {
 			this.task = new BasicIteratorTask(qs, iterator);
 
 			// get a random file name
@@ -117,20 +111,9 @@ public class AdminExportUserDatabasePermissionsReactor extends ToExcelReactor {
 				prefixName = "Database_Users";
 			}
 			String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "xlsx");
-			// grab file path to write the file
-			this.fileLocation = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-			// if the file location is not defined generate a random path and set
-			// location so that the front end will download
-			if (this.fileLocation == null) {
-				String insightFolder = this.insight.getInsightFolder();
-				{
-					Path p = Paths.get(Utility.normalizePath(insightFolder));
-					if (!Files.exists(p)) {
-						Files.createDirectories(p);
-					}
-				}
-				this.fileLocation = insightFolder + DIR_SEPARATOR + exportName;
-			}
+			// the file path names the file itself
+			String filePath = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
+			this.fileLocation = getExportFile(ValueUtils.isBlank(filePath) ? exportName : filePath).getPath();
 
 			// store the insight file
 			// in the insight so the FE can download it
@@ -148,17 +131,9 @@ public class AdminExportUserDatabasePermissionsReactor extends ToExcelReactor {
 			retNoun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully generated the excel file"));
 			return retNoun;
 		} catch (Exception e) {
-			classLogger.error("Unable to export user database permissions.", e);
-			throw new IllegalArgumentException(
-					"An error occurred retrieving the users. Message is : " + e.getMessage());
-		} finally {
-			if (iterator != null) {
-				try {
-					iterator.close();
-				} catch (IOException e) {
-					classLogger.error("Unable to export user database permissions.", e);
-				}
-			}
+			classLogger.error("Unable to export user database permissions", e);
+			throw new IllegalArgumentException("An error occurred retrieving the users. Message is : " + e.getMessage(),
+					e);
 		}
 	}
 

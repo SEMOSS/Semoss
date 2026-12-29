@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.io.connector.github;
 
+import java.util.List;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -36,6 +38,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
 /**
  * Handles GitHub repository and organization discovery operations.
@@ -49,6 +52,9 @@ public class GitHubRepoReactor extends AbstractReactor {
 	private static final String QUERY = "query";
 	private static final String PAGE = "page";
 	private static final String PER_PAGE = "perPage";
+
+	/** Every action the reactor takes. */
+	private static final List<String> ACTIONS = List.of("list_repos", "search_repos", "list_orgs", "list_org_repos");
 
 	/**
 	 * Configures supported keys for repository actions.
@@ -80,7 +86,7 @@ public class GitHubRepoReactor extends AbstractReactor {
 			String pageValue = this.keyValue.get(PAGE);
 			if (pageValue != null && !pageValue.trim().isEmpty()) {
 				try {
-					page = Integer.parseInt(pageValue.trim());
+					page = ValueUtils.parseWholeNumber(pageValue);
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException("Invalid number for pagination: '" + pageValue.trim() + "'.", e);
 				}
@@ -90,7 +96,7 @@ public class GitHubRepoReactor extends AbstractReactor {
 			String perPageValue = this.keyValue.get(PER_PAGE);
 			if (perPageValue != null && !perPageValue.trim().isEmpty()) {
 				try {
-					perPage = Integer.parseInt(perPageValue.trim());
+					perPage = ValueUtils.parseWholeNumber(perPageValue);
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException("Invalid number for pagination: '" + perPageValue.trim() + "'.", e);
 				}
@@ -130,8 +136,8 @@ public class GitHubRepoReactor extends AbstractReactor {
 				break;
 			}
 			default:
-				throw new SemossPixelException("Invalid action '" + action
-						+ "'. Valid values are: list_repos, search_repos, list_orgs, list_org_repos.");
+				throw new SemossPixelException(
+						"Invalid action '" + action + "'. Valid values are: " + String.join(", ", ACTIONS) + ".");
 			}
 
 			return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
@@ -149,10 +155,13 @@ public class GitHubRepoReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Lists or searches repositories, and lists organizations and organization repositories for the authenticated GitHub user.")
-				.key(ACTION, "Required action: list_repos, search_repos, list_orgs, or list_org_repos.")
+				.key(ACTION,
+						key -> key.allowedValues(ACTIONS).description(
+								"Required action: list_repos, search_repos, list_orgs, or list_org_repos."))
 				.key(OWNER, "Owner login (user or organization). Optional for list_repos. Required for list_org_repos.")
 				.key(QUERY, "Repository search query. Required for search_repos.")
-				.key(PAGE, "Pagination page number. Defaults to 1.")
-				.key(PER_PAGE, "Pagination size per page. Defaults to 30 and is capped at 100.");
+				.key(PAGE, key -> key.type(Integer.class).description("Pagination page number. Defaults to 1."))
+				.key(PER_PAGE, key -> key.type(Integer.class)
+						.description("Pagination size per page. Defaults to 30 and is capped at 100."));
 	}
 }

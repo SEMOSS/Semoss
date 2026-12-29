@@ -115,13 +115,13 @@ public class PostgresCopyReactor extends AbstractReactor {
 				copySyntax = "COPY " + tableName + " FROM STDIN (" + options + ", HEADER)";
 			}
 
-			classLogger.info(User.getSingleLogginName(user) + " is running copy command on " + engineId + " with sql: "
-					+ copySyntax + " on file " + filePath);
+			classLogger.info("{} is copying the file {} into engine {} with sql: {}", User.getSingleLogginName(user),
+					filePath, engineId, copySyntax);
 			try (BufferedReader reader = new BufferedReader(new FileReader(filePath))) {
 				rowsInserted = new CopyManager((BaseConnection) postgresConn).copyIn(copySyntax, reader);
 			}
-			classLogger.info(User.getSingleLogginName(user) + " is ran copy command on " + engineId + " and added "
-					+ rowsInserted + " rows");
+			classLogger.info("{} copied {} rows into table {} of engine {}", User.getSingleLogginName(user),
+					rowsInserted, tableName, engineId);
 
 			// commit the copy
 			if (!postgresConn.getAutoCommit()) {

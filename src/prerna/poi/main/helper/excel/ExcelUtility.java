@@ -29,7 +29,6 @@ package prerna.poi.main.helper.excel;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -77,143 +76,80 @@ public class ExcelUtility {
 	}
 
 	/**
-	 * Encrypts and writes a workbook to disk using the provided password.
+	 * Encrypt a workbook with a password and write it to a file. The workbook is
+	 * closed, so it cannot be changed after this.
 	 *
 	 * @param workbook     workbook to encrypt and write
-	 * @param fileLocation target workbook file path
-	 * @param password     password used for workbook encryption
+	 * @param fileLocation path of the file, in a folder that exists
+	 * @param password     password that opens the file
+	 * @throws IllegalStateException when the workbook cannot be encrypted or the
+	 *                               file cannot be written
 	 */
 	public static void encrypt(Workbook workbook, String fileLocation, String password) {
 		String normalizedPath = Utility.normalizePath(fileLocation);
-		POIFSFileSystem fs = null;
-		OutputStream os = null;
-		OutputStream encos = null;
-		try {
-			fs = new POIFSFileSystem();
+		try (workbook; POIFSFileSystem fs = new POIFSFileSystem()) {
 			EncryptionInfo info = new EncryptionInfo(EncryptionMode.agile);
 			Encryptor enc = info.getEncryptor();
 			enc.confirmPassword(password);
 
-			// write the workbook into an encrypted outputstream
-			encos = enc.getDataStream(fs);
-			workbook.write(encos);
-			workbook.close();
-			encos.close();
-
-			os = new FileOutputStream(normalizedPath);
-			fs.writeFilesystem(os);
-		} catch (GeneralSecurityException e) {
-			classLogger.error("Failed to encrypt workbook for file: {}", normalizedPath, e);
-			throw new RuntimeException("Failed to encrypt workbook for file: " + normalizedPath, e);
-		} catch (IOException e) {
-			classLogger.error("Failed to write encrypted workbook to file: {}", normalizedPath, e);
-		} finally {
-			if (workbook != null) {
-				try {
-					workbook.close();
-				} catch (IOException e) {
-					classLogger.error("Failed to close workbook after encryption for file: {}", normalizedPath, e);
-				}
+			// the encrypted content is complete only once its stream is closed, so that
+			// happens before the file is written
+			try (OutputStream encryptedStream = enc.getDataStream(fs)) {
+				workbook.write(encryptedStream);
 			}
-			if (os != null) {
-				try {
-					os.close();
-				} catch (IOException e) {
-					classLogger.error("Failed to close output stream for encrypted workbook: {}", normalizedPath, e);
-				}
+			try (OutputStream fileOut = new FileOutputStream(normalizedPath)) {
+				fs.writeFilesystem(fileOut);
 			}
-			if (fs != null) {
-				try {
-					fs.close();
-				} catch (IOException e) {
-					classLogger.error("Failed to close POIFS filesystem for encrypted workbook: {}", normalizedPath, e);
-				}
-			}
+		} catch (GeneralSecurityException | IOException e) {
+			classLogger.error("Failed to write the encrypted workbook to {}", normalizedPath, e);
+			throw new IllegalStateException("Could not write the encrypted Excel file", e);
 		}
 	}
 
 	/**
-	 * Write the file Also closes the workbook so no additional changes can be
-	 * performed
-	 * 
-	 * @param workbook     streaming workbook instance
-	 * @param fileLocation target workbook file path
+	 * Write a streaming workbook to a file, and make the file's folder when it does
+	 * not exist. The workbook is closed, which also deletes its temporary files, so
+	 * it cannot be changed after this.
+	 *
+	 * @param workbook     streaming workbook to write
+	 * @param fileLocation path of the file
+	 * @throws IllegalStateException when the file cannot be written
 	 */
 	public static void writeToFile(SXSSFWorkbook workbook, String fileLocation) {
-		fileLocation = Utility.normalizePath(fileLocation);
-		// make sure the directory exists
-		{
-			File file = new File(fileLocation);
-			if (!file.getParentFile().exists() || !file.getParentFile().isDirectory()) {
-				file.getParentFile().mkdirs();
-			}
-		}
-
-		FileOutputStream fileOut = null;
-		try {
-			fileOut = new FileOutputStream(fileLocation);
-			workbook.write(fileOut);
-		} catch (IOException e) {
-			classLogger.error("Failed to write SXSSFWorkbook to file: {}", fileLocation, e);
-		} finally {
-			if (fileOut != null) {
-				try {
-					fileOut.close();
-				} catch (IOException e) {
-					classLogger.error("Failed to close file output stream for SXSSFWorkbook file: {}", fileLocation, e);
-				}
-			}
-			if (workbook != null) {
-				try {
-					workbook.close();
-					workbook.dispose();
-				} catch (IOException e) {
-					classLogger.error("Failed to close SXSSFWorkbook after writing file: {}", fileLocation, e);
-				}
-			}
-		}
+		write(workbook, fileLocation);
 	}
 
 	/**
-	 * Write the file Also closes the workbook so no additional changes can be
-	 * performed
-	 * 
-	 * @param workbook     workbook instance
-	 * @param fileLocation target workbook file path
+	 * Write a workbook to a file, and make the file's folder when it does not
+	 * exist. The workbook is closed, so it cannot be changed after this.
+	 *
+	 * @param workbook     workbook to write
+	 * @param fileLocation path of the file
+	 * @throws IllegalStateException when the file cannot be written
 	 */
 	public static void writeToFile(XSSFWorkbook workbook, String fileLocation) {
-		fileLocation = Utility.normalizePath(fileLocation);
+		write(workbook, fileLocation);
+	}
+
+	/**
+	 * Write a workbook of either kind to a file and close it.
+	 *
+	 * @param workbook     workbook to write
+	 * @param fileLocation path of the file
+	 * @throws IllegalStateException when the file cannot be written
+	 */
+	private static void write(Workbook workbook, String fileLocation) {
+		File file = new File(Utility.normalizePath(fileLocation));
 		// make sure the directory exists
-		{
-			File file = new File(fileLocation);
-			if (!file.getParentFile().exists() || !file.getParentFile().isDirectory()) {
-				file.getParentFile().mkdirs();
-			}
+		if (!file.getParentFile().isDirectory()) {
+			file.getParentFile().mkdirs();
 		}
 
-		FileOutputStream out = null;
-		try {
-			out = new FileOutputStream(fileLocation);
-			workbook.write(out);
-		} catch (FileNotFoundException e) {
-			classLogger.error("Workbook output path not found: {}", fileLocation, e);
+		try (workbook; OutputStream fileOut = new FileOutputStream(file)) {
+			workbook.write(fileOut);
 		} catch (IOException e) {
-			classLogger.error("Failed to write XSSFWorkbook to file: {}", fileLocation, e);
-		} finally {
-			if (out != null) {
-				try {
-					out.close();
-				} catch (IOException e) {
-					classLogger.error("Failed to close file output stream for XSSFWorkbook file: {}", fileLocation, e);
-				}
-			}
-			if (workbook != null) {
-				try {
-					workbook.close();
-				} catch (Exception e) {
-					classLogger.error("Failed to close XSSFWorkbook after writing file: {}", fileLocation, e);
-				}
-			}
+			classLogger.error("Failed to write the workbook to {}", file, e);
+			throw new IllegalStateException("Could not write the Excel file", e);
 		}
 	}
 

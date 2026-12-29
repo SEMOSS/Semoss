@@ -50,6 +50,7 @@ import prerna.io.connector.calendar.EventRequest;
 import prerna.io.connector.calendar.EventTime;
 import prerna.io.connector.calendar.Recurrence;
 import prerna.io.connector.ms.MicrosoftMessageDisplay;
+import prerna.reactor.ReactorDefinition;
 import prerna.util.ValueUtils;
 
 /**
@@ -126,6 +127,23 @@ public final class GoogleCalendarEventMapper {
 		}
 		return "A single event color, as its id from 1 to " + MAX_COLOR_ID
 				+ ", which is how a Google Calendar tags an event.";
+	}
+
+	/**
+	 * Say in the schema what a Google Calendar event accepts, which is what
+	 * {@link #checkEventValues(EventRequest)} checks.
+	 *
+	 * @param key the key to add the accepted values to
+	 */
+	public static void defineEventValues(ReactorDefinition.Key key) {
+		switch (key.getName()) {
+		case "showAs" -> key.allowedValues(SHOW_AS_VALUES);
+		// an event carries one color
+		case "categories" -> key.maxItems(1);
+		default -> {
+			// every other key takes any value
+		}
+		}
 	}
 
 	/**
