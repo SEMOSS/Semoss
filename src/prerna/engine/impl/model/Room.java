@@ -38,7 +38,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -90,21 +89,13 @@ public class Room implements Serializable {
 
 	private static final Logger classLogger = LogManager.getLogger(Room.class);
 
-	private static final Gson GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
+	protected static final Gson GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
 			.disableHtmlEscaping().create();
 
 	private static final Pattern SYSTEM_PROMPT_VARIABLE_PATTERN = Pattern
 			.compile("\\{\\{\\s*([A-Z][A-Z0-9_]*)\\s*((?:\\.|\\[)[^}]*)?\\s*\\}\\}");
 	private static final Pattern SAFE_SINGLE_STATEMENT_PIXEL = Pattern
 			.compile("^\\s*[A-Za-z_][A-Za-z0-9_]*\\s*\\(.*\\)\\s*;?\\s*$", Pattern.DOTALL);
-
-	private static final List<String> TEXT_MODEL_PARAM_KEYS = List.of("temperature");
-
-	/**
-	 * Per-room in-memory mutex for message mutations. Kept transient because lock
-	 * state is not part of persisted room state.
-	 */
-	private transient ReentrantLock messageLock = new ReentrantLock();
 
 	private String room_id;
 	private String userId;
@@ -128,6 +119,8 @@ public class Room implements Serializable {
 	private transient Insight insight;
 	private String roomFolderPath;
 
+	public static final List<String> TEXT_MODEL_PARAM_KEYS = List.of("temperature");
+
 	/**
 	 * Per-call reverse lookup map: LLM-facing tool name to enriched tool entry
 	 * (containing engine metadata and original untruncated function name).
@@ -141,25 +134,6 @@ public class Room implements Serializable {
 	 * and ad-hoc object construction.
 	 */
 	public Room() {
-	}
-
-	/**
-	 * Returns the room-level message lock, lazily reinitializing after
-	 * deserialization when transient fields are null.
-	 */
-	private ReentrantLock getMessageLock() {
-		ReentrantLock lock = this.messageLock;
-		if (lock != null) {
-			return lock;
-		}
-		synchronized (this) {
-			lock = this.messageLock;
-			if (lock == null) {
-				lock = new ReentrantLock();
-				this.messageLock = lock;
-			}
-		}
-		return lock;
 	}
 
 	/**
@@ -249,6 +223,78 @@ public class Room implements Serializable {
 	}
 
 	/**
+	 * Persist a caller-provided input + prebuilt response as a completed turn.
+	 * Skips the LLM call; everything else matches the live {@link #ask} tail
+	 * (mutation lock, latest projection refresh, orphan tool normalization,
+	 * parent-id resolution, append, room-name inference, persist) so the
+	 * persisted turn is indistinguishable from an LLM-generated one.
+	 *
+	 * <p>Used by the cancel-persistence path — callers assemble
+	 * {@code prebuiltResponse} from whatever the FE saw on the wire before the
+	 * user hit stop.
+	 *
+	 * @param msg              input message
+	 * @param modelEngine      model engine (used for model-type/room stamping)
+	 * @param parentMessageId  explicit parent id; when null/blank the latest
+	 *                         message is used
+	 * @param prebuiltResponse assistant response to slot in place of an LLM
+	 *                         call; required (non-null)
+	 * @return {@code prebuiltResponse}, after linkage + persistence
+	 */
+	public synchronized ResponseMessage commitPrebuiltTurn(InputMessage msg, IModelEngine modelEngine,
+			String parentMessageId, ResponseMessage prebuiltResponse) {
+		if (prebuiltResponse == null) {
+			throw new IllegalArgumentException("prebuiltResponse is required for commitPrebuiltTurn");
+		}
+		prebuiltResponse.setModel(modelEngine);
+		prebuiltResponse.setRoom(this);
+
+		String userId = insight.getUser().getPrimaryLoginToken().getId();
+		try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
+			RoomMessageStore.refreshFromLatestProjection(this, userId);
+			RoomMessageStore.normalizeForProviderPayload(this);
+
+			msg.setModel(modelEngine);
+
+			if (!messages.isEmpty()) {
+				if (parentMessageId != null && !parentMessageId.isEmpty()) {
+					msg.setParentMessageId(parentMessageId);
+				} else {
+					AbstractMessage lastMsg = messages.get(messages.size() - 1);
+					msg.setParentMessageId(lastMsg.getMessageId());
+				}
+			} else {
+				msg.setParentMessageId(null);
+			}
+			prebuiltResponse.setParentMessageId(msg.getMessageId());
+
+			messages.add(msg);
+			messages.add(prebuiltResponse);
+
+			String prevRoomName = this.roomName;
+			if (prevRoomName == null || prevRoomName.trim().isEmpty()) {
+				for (AbstractMessage m : this.messages) {
+					if (m instanceof InputMessage) {
+						String prompt = ((InputMessage) m).getInputUIPrompt();
+						if (prompt != null && !prompt.trim().isEmpty()) {
+							this.roomName = prompt.substring(0, Math.min(prompt.length(), 100));
+							break;
+						}
+					}
+				}
+			}
+
+			if ((prevRoomName == null || prevRoomName.trim().isEmpty()) && this.roomName != null
+					&& !this.roomName.trim().isEmpty()) {
+				RoomMessageStore.persist(this, userId, this.roomName, modelEngine.getEngineId());
+			} else {
+				RoomMessageStore.persist(this, userId);
+			}
+		}
+		return prebuiltResponse;
+	}
+
+	/**
 	 * Core room ask flow.
 	 * <p>
 	 * Builds message payload, applies tool metadata, executes model inference, and
@@ -261,153 +307,129 @@ public class Room implements Serializable {
 	 * @param appendToHistory whether to append and persist messages to room history
 	 * @return assistant response message
 	 */
-	public ResponseMessage ask(InputMessage msg, IModelEngine modelEngine, String parentMessageId,
+	public synchronized ResponseMessage ask(InputMessage msg, IModelEngine modelEngine, String parentMessageId,
 			Boolean appendToHistory) {
-		ReentrantLock lock = getMessageLock();
-		lock.lock();
-		try {
-			Map<String, Object> kwArgMap = new HashMap<>(msg.getParamMap());
 
-			// if it is full prompt, process that first.
-			if (kwArgMap.containsKey(AbstractModelEngine.FULL_PROMPT)) {
-				AskModelEngineResponse llmResponse = modelEngine.askRoom(msg.getInputPrompt(), this, msg, kwArgMap);
-				applyInputUsageFromModelResponse(msg, llmResponse);
-				return buildAssistantResponseFromModelResponse(llmResponse, modelEngine, msg);
+		Map<String, Object> kwArgMap = new HashMap<>(msg.getParamMap());
+
+		// if it is full prompt, process that first.
+		if (kwArgMap.containsKey(AbstractModelEngine.FULL_PROMPT)) {
+			AskModelEngineResponse llmResponse = modelEngine.askRoom(msg.getInputPrompt(), this, msg, kwArgMap);
+			applyInputUsageFromModelResponse(msg, llmResponse);
+			return buildAssistantResponseFromModelResponse(llmResponse, modelEngine, msg);
+		}
+
+		// if a specific system message is sent to use, overwrite the existing in the db
+		if (msg.getSystemPrompt() != null) {
+			ModelInferenceLogsUtils.setRoomContext(this.insight.getInsightId(),
+					this.insight.getUser().getPrimaryLoginToken().getId(), msg.getSystemPrompt());
+		}
+
+		// this will modify tools if name is too large
+		appendToolsToParams(kwArgMap, modelEngine);
+
+		applyTextModelParams(kwArgMap);
+
+		boolean useHistory = true;
+		Object useHistoryObj = kwArgMap.get("use_history");
+		if (useHistoryObj instanceof Boolean) {
+			useHistory = (Boolean) useHistoryObj;
+			kwArgMap.remove("use_history");
+		} else if (useHistoryObj != null && "false".equalsIgnoreCase(useHistoryObj.toString())) {
+			useHistory = false;
+			kwArgMap.remove("use_history");
+		}
+
+		// does the model have keep keep input output off or is use_history false? if so
+		// then just ask the model and send the response back.
+		if (!modelEngine.keepInputOutput() || !useHistory) {
+			String singleMessageJson = MessageUtils.toJsonArrayWithImageData(Arrays.asList(msg));
+			kwArgMap.put("message_json", singleMessageJson);
+
+			AskModelEngineResponse llmResponse = modelEngine.askRoom(msg.getInputPrompt(), this, msg, kwArgMap);
+			applyInputUsageFromModelResponse(msg, llmResponse);
+			return buildAssistantResponseFromModelResponse(llmResponse, modelEngine, msg);
+		}
+
+		String userId = insight.getUser().getPrimaryLoginToken().getId();
+		try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
+			RoomMessageStore.refreshFromLatestProjection(this, userId);
+			// if we dont have to keep history. then wipe all previous messages.
+			if (!modelEngine.keepsConversationHistory()) {
+				messages.clear();
 			}
 
-			// if a specific system message is sent to use, overwrite the existing in the db
-			if (msg.getSystemPrompt() != null) {
-				ModelInferenceLogsUtils.setRoomContext(this.insight.getInsightId(),
-						this.insight.getUser().getPrimaryLoginToken().getId(), msg.getSystemPrompt());
-			}
+			// drop orphan tool_use (cancel mid-tool, crash) before building the outbound
+			// branch so providers do not reject the next payload
+			RoomMessageStore.normalizeForProviderPayload(this);
 
-			// this will modify tools if name is too large
-			appendToolsToParams(kwArgMap, modelEngine);
+			// Set model type and add message to history
+			msg.setModel(modelEngine);
 
-			applyTextModelParams(kwArgMap);
-
-			boolean persistTurn = shouldPersistTurn(msg, modelEngine);
-			Object useHistoryObj = kwArgMap.get("use_history");
-			if (useHistoryObj instanceof Boolean) {
-				kwArgMap.remove("use_history");
-			} else if (useHistoryObj != null && "false".equalsIgnoreCase(useHistoryObj.toString())) {
-				kwArgMap.remove("use_history");
-			}
-
-			// does the model have keep keep input output off or is use_history false? if so
-			// then just ask the model and send the response back.
-			if (!persistTurn) {
-				String singleMessageJson = MessageUtils.toJsonArrayWithImageData(Arrays.asList(msg));
-				kwArgMap.put("message_json", singleMessageJson);
-
-				AskModelEngineResponse llmResponse = modelEngine.askRoom(msg.getInputPrompt(), this, msg, kwArgMap);
-				applyInputUsageFromModelResponse(msg, llmResponse);
-				return buildAssistantResponseFromModelResponse(llmResponse, modelEngine, msg);
-			}
-
-			String userId = insight.getUser().getPrimaryLoginToken().getId();
-			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
-				RoomMessageStore.refreshFromLatestProjection(this, userId);
-				// if we dont have to keep history. then wipe all previous messages.
-				if (!modelEngine.keepsConversationHistory()) {
-					messages.clear();
-				}
-
-				// drop orphan tool_use (cancel mid-tool, crash) before building the outbound
-				// branch so providers do not reject the next payload
-				RoomMessageStore.normalizeForProviderPayload(this);
-
-				// Set model type and add message to history
-				msg.setModel(modelEngine);
-
-				// Set parentMessageId for this message
-				// first check that messages is not empty. otherwise its the first message of
-				// the thread and parent is null
-				if (!messages.isEmpty()) {
-					// if a parent message id is passed in, validate it exists and use it.
-					if (parentMessageId != null && !parentMessageId.isEmpty()) {
-						msg.setParentMessageId(parentMessageId);
-					} else {
-						// if no parent message id is passed in, use the last message as the parent.
-						AbstractMessage lastMsg = messages.get(messages.size() - 1);
-						msg.setParentMessageId(lastMsg.getMessageId());
-					}
+			// Set parentMessageId for this message
+			// first check that messages is not empty. otherwise its the first message of
+			// the thread and parent is null
+			if (!messages.isEmpty()) {
+				// if a parent message id is passed in, validate it exists and use it.
+				if (parentMessageId != null && !parentMessageId.isEmpty()) {
+					msg.setParentMessageId(parentMessageId);
 				} else {
-					msg.setParentMessageId(null); // first message
+					// if no parent message id is passed in, use the last message as the parent.
+					AbstractMessage lastMsg = messages.get(messages.size() - 1);
+					msg.setParentMessageId(lastMsg.getMessageId());
 				}
+			} else {
+				msg.setParentMessageId(null); // first message
+			}
 
-				ResponseMessage response = null;
-				try {
-					String messageJsonString = RoomMessageStore.messageHistoryWithNewMessage(this, msg);
-					kwArgMap.put("message_json", messageJsonString);
+			ResponseMessage response = null;
+			try {
+				String messageJsonString = RoomMessageStore.messageHistoryWithNewMessage(this, msg);
+				kwArgMap.put("message_json", messageJsonString);
 
-					AskModelEngineResponse llmResponse = modelEngine.askRoom(msg.getInputPrompt(), this, msg, kwArgMap);
-					applyInputUsageFromModelResponse(msg, llmResponse);
-					response = buildAssistantResponseFromModelResponse(llmResponse, modelEngine, msg);
-				} catch (Exception e) {
-					classLogger.error("Error running new message in room", e);
-					throw e;
-				}
-				// on success, add the message
-				if (appendToHistory) {
-					messages.add(msg);
-					messages.add(response);
-				}
+				AskModelEngineResponse llmResponse = modelEngine.askRoom(msg.getInputPrompt(), this, msg, kwArgMap);
+				applyInputUsageFromModelResponse(msg, llmResponse);
+				response = buildAssistantResponseFromModelResponse(llmResponse, modelEngine, msg);
+			} catch (Exception e) {
+				classLogger.error("Error running new message in room", e);
+				throw e;
+			}
+			// on success, add the message
+			if (appendToHistory) {
+				messages.add(msg);
+				messages.add(response);
+			}
 
-				// Save the old (before) roomName for comparison
-				String prevRoomName = this.roomName;
+			// Save the old (before) roomName for comparison
+			String prevRoomName = this.roomName;
 
-				// Try to infer/set roomName if missing
-				if (prevRoomName == null || prevRoomName.trim().isEmpty()) {
-					for (AbstractMessage m : this.messages) {
-						if (m instanceof InputMessage) {
-							InputMessage im = (InputMessage) m;
-							String prompt = im.getInputUIPrompt();
-							if (prompt != null && !prompt.trim().isEmpty()) {
-								this.roomName = prompt.substring(0, Math.min(prompt.length(), 100));
-								break;
-							}
+			// Try to infer/set roomName if missing
+			if (prevRoomName == null || prevRoomName.trim().isEmpty()) {
+				for (AbstractMessage m : this.messages) {
+					if (m instanceof InputMessage) {
+						InputMessage im = (InputMessage) m;
+						String prompt = im.getInputUIPrompt();
+						if (prompt != null && !prompt.trim().isEmpty()) {
+							this.roomName = prompt.substring(0, Math.min(prompt.length(), 100));
+							break;
 						}
 					}
 				}
-
-				// Persist message history - room name was just updated
-				if (appendToHistory) {
-					if ((prevRoomName == null || prevRoomName.trim().isEmpty()) && this.roomName != null
-							&& !this.roomName.trim().isEmpty()) {
-						// Only update with room name if we just set it now!
-						RoomMessageStore.persist(this, userId, this.roomName, modelEngine.getEngineId());
-					} else {
-						// Otherwise, regular update
-						RoomMessageStore.persist(this, userId);
-					}
-				}
-				return response;
 			}
-		} finally {
-			lock.unlock();
-		}
-	}
 
-	/**
-	 * Returns whether a turn should be appended to room history. This is shared by
-	 * live asks and FE-driven cancel persistence so both paths honor the same
-	 * retention controls.
-	 */
-	public static boolean shouldPersistTurn(InputMessage msg, IModelEngine modelEngine) {
-		Map<String, Object> paramMap = msg.getParamMap();
-		if (paramMap != null && paramMap.containsKey(AbstractModelEngine.FULL_PROMPT)) {
-			return false;
+			// Persist message history - room name was just updated
+			if (appendToHistory) {
+				if ((prevRoomName == null || prevRoomName.trim().isEmpty()) && this.roomName != null
+						&& !this.roomName.trim().isEmpty()) {
+					// Only update with room name if we just set it now!
+					RoomMessageStore.persist(this, userId, this.roomName, modelEngine.getEngineId());
+				} else {
+					// Otherwise, regular update
+					RoomMessageStore.persist(this, userId);
+				}
+			}
+			return response;
 		}
-		if (!modelEngine.keepInputOutput()) {
-			return false;
-		}
-
-		Object useHistoryObj = paramMap == null ? null : paramMap.get("use_history");
-		if (useHistoryObj instanceof Boolean) {
-			return (Boolean) useHistoryObj;
-		}
-		return useHistoryObj == null || !"false".equalsIgnoreCase(useHistoryObj.toString());
 	}
 
 	/**
@@ -432,90 +454,27 @@ public class Room implements Serializable {
 	 * @throws IllegalArgumentException if {@code toolCallId} does not match the
 	 *                                  current assistant tool-call payload
 	 */
-	public AskModelEngineResponse addToolExecutionResult(String toolCallId, String toolName,
+	public synchronized AskModelEngineResponse addToolExecutionResult(String toolCallId, String toolName,
 			String toolExecutionResponse, Map<String, Object> toolParameterValues, Map<String, Object> paramValuesMap,
 			String parentMessageId, IModelEngine modelEngine, Insight insight, String toolStatus) {
-		ReentrantLock lock = getMessageLock();
-		lock.lock();
-		try {
-			return addToolExecutionResultInternal(toolCallId, toolName, toolExecutionResponse, toolParameterValues,
-					paramValuesMap, parentMessageId, modelEngine, insight, toolStatus, true, null);
-		} finally {
-			lock.unlock();
-		}
+		return addToolExecutionResult(toolCallId, toolName, toolExecutionResponse, toolParameterValues, paramValuesMap,
+				parentMessageId, modelEngine, insight, toolStatus, null);
 	}
 
-	// Cancel-persistence overload: when all tools are answered, slots in prebuiltResponse instead of calling the LLM.
-	public AskModelEngineResponse addToolExecutionResult(String toolCallId, String toolName,
+	/**
+	 * Overload for the cancel-persistence path. Behaves exactly like
+	 * {@link #addToolExecutionResult(String, String, String, Map, Map, String, IModelEngine, Insight, String)}
+	 * except that when all tool_call_ids are answered and {@code prebuiltResponse}
+	 * is non-null, the LLM follow-up call is skipped and {@code prebuiltResponse}
+	 * is used as the next assistant message. Returns {@code null} in the
+	 * prebuilt path (the appended response is the last message in room history);
+	 * callers should route on the prebuilt-response presence, not the return
+	 * value, when using this overload.
+	 */
+	public synchronized AskModelEngineResponse addToolExecutionResult(String toolCallId, String toolName,
 			String toolExecutionResponse, Map<String, Object> toolParameterValues, Map<String, Object> paramValuesMap,
 			String parentMessageId, IModelEngine modelEngine, Insight insight, String toolStatus,
 			ResponseMessage prebuiltResponse) {
-		ReentrantLock lock = getMessageLock();
-		lock.lock();
-		try {
-			return addToolExecutionResultInternal(toolCallId, toolName, toolExecutionResponse, toolParameterValues,
-					paramValuesMap, parentMessageId, modelEngine, insight, toolStatus, true, prebuiltResponse);
-		} finally {
-			lock.unlock();
-		}
-	}
-
-	/**
-	 * Adds a tool execution result to the active tool-call context and persists it
-	 * without invoking the model. Used by durable agent HITL resumes so the worker
-	 * owns the follow-up model call.
-	 */
-	public void addToolExecutionResultWithoutModel(String toolCallId, String toolName, String toolExecutionResponse,
-			Map<String, Object> toolParameterValues, String parentMessageId, IModelEngine modelEngine, Insight insight,
-			String toolStatus) {
-		ReentrantLock lock = getMessageLock();
-		lock.lock();
-		try {
-			addToolExecutionResultInternal(toolCallId, toolName, toolExecutionResponse, toolParameterValues, null,
-					parentMessageId, modelEngine, insight, toolStatus, false, null);
-		} finally {
-			lock.unlock();
-		}
-	}
-
-	/**
-	 * Continues from a completed tool-result input message. Returns {@code null}
-	 * when the tool-call batch is still incomplete.
-	 */
-	public AskModelEngineResponse continueAfterToolExecutionResults(Map<String, Object> paramValuesMap,
-			String parentMessageId, IModelEngine modelEngine, Insight insight) {
-		ReentrantLock lock = getMessageLock();
-		lock.lock();
-		try {
-			String userId = insight.getUser().getPrimaryLoginToken().getId();
-			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
-				RoomMessageStore.refreshFromLatestProjection(this, userId);
-				if (messages.isEmpty()) {
-					throw new IllegalStateException("No messages to match tool call context");
-				}
-
-				String lastMessageId = resolveToolContinuationMessageId(parentMessageId);
-				ToolExecutionContext context = findToolExecutionContext(lastMessageId);
-				InputMessage toolResultsMessage = findToolResultsMessage(context.toolResponse, context.toolResponseIdx);
-				if (toolResultsMessage == null) {
-					throw new IllegalStateException("No tool execution result message found to continue.");
-				}
-				if (!allToolCallsAnswered(context.toolResponse, context.toolResponseIdx, null)) {
-					RoomMessageStore.persist(this, userId);
-					return null;
-				}
-				return continueFromToolResultsMessage(context.toolResponseIdx, toolResultsMessage, paramValuesMap,
-						modelEngine, userId, false);
-			}
-		} finally {
-			lock.unlock();
-		}
-	}
-
-	private AskModelEngineResponse addToolExecutionResultInternal(String toolCallId, String toolName,
-			String toolExecutionResponse, Map<String, Object> toolParameterValues, Map<String, Object> paramValuesMap,
-			String parentMessageId, IModelEngine modelEngine, Insight insight, String toolStatus,
-			boolean continueWhenReady, ResponseMessage prebuiltResponse) {
 		String userId = insight.getUser().getPrimaryLoginToken().getId();
 		try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
 			RoomMessageStore.refreshFromLatestProjection(this, userId);
@@ -523,312 +482,225 @@ public class Room implements Serializable {
 				throw new IllegalStateException("No messages to match tool call context");
 			}
 
-			String lastMessageId = resolveToolContinuationMessageId(parentMessageId);
-			ToolExecutionContext context = findToolExecutionContext(lastMessageId);
-			validateToolCallId(context.toolResponse, toolCallId);
-
-			if (hasToolCallBeenAnswered(toolCallId)) {
-				classLogger.warn(
-						"Skipping duplicate tool execution result for toolCallId={} (toolName={}) on parentMessageId={}",
-						toolCallId, toolName, context.toolResponse.getMessageId());
-				RoomMessageStore.persist(this, userId);
-				return null;
+			String lastMessageId = null;
+			if (parentMessageId != null && !parentMessageId.isEmpty()) {
+				lastMessageId = parentMessageId;
+			} else {
+				// if no parent message id is passed in, use the last message as the parent.
+				AbstractMessage lastMsg = messages.get(messages.size() - 1);
+				lastMessageId = lastMsg.getMessageId();
 			}
 
-			InputMessage toolResultsMessage = findToolResultsMessage(context.toolResponse, context.toolResponseIdx);
-			boolean isToolResultsInputMessage = false;
-			boolean appendedPartThisCall = false;
+			// 1. Find the last RESPONSE_TOOL message (assistant tool_calls)
+			ResponseMessage toolResponse = null;
+			List<AbstractMessage> branchMessages = MessageUtils.getMessageBranchFromParent(messages, lastMessageId);
+			for (int i = branchMessages.size() - 1; i >= 0; --i) {
+				AbstractMessage m = branchMessages.get(i);
+				// Stop if a user or assistant non-tool-response appears
+				if (m instanceof ResponseMessage) {
+					if (((ResponseMessage) m).hasToolResponses() || m.hasToolCallPart()) {
+						toolResponse = (ResponseMessage) m;
+						break;
+					} else if (m.hasTextPart()) {
+						break;
+					}
+				} else if (m instanceof InputMessage) {
+					if (m.hasToolResultPart()) {
+						continue;
+					}
+					break;
+				}
+			}
+			if (toolResponse == null) {
+				throw new IllegalStateException(
+						"No previous assistant tool_calls (RESPONSE_TOOL) message found immediately before tool execution(s).");
+			}
 
-			// Idempotency guard: reuse the existing carrier if toolCallId was already answered, to avoid duplicate tool_result blocks.
-			InputMessage existingCarrier = null;
-			for (int i = context.toolResponseIdx + 1; i < messages.size(); ++i) {
+			// 2. Confirm tool_call_id is present in that RESPONSE_TOOL message's tool_calls
+			Map<String, Object> matchingToolCall = null;
+			for (Map<String, Object> toolCall : toolResponse.getToolResponses()) {
+				String thisId = String.valueOf(toolCall.get("id"));
+				if (toolCallId.equals(thisId)) {
+					matchingToolCall = toolCall;
+					break;
+				}
+			}
+			if (matchingToolCall == null) {
+				throw new IllegalArgumentException("No matching tool_call_id in last assistant tool_calls response.");
+			}
+
+			// 3. Add tool execution result as a part to a single pending input message
+			int toolResponseIdx = -1;
+			for (int i = messages.size() - 1; i >= 0; --i) {
+				AbstractMessage m = messages.get(i);
+				if (m != null && toolResponse.getMessageId().equals(m.getMessageId())) {
+					toolResponseIdx = i;
+					break;
+				}
+			}
+			if (toolResponseIdx < 0) {
+				throw new IllegalStateException("Unable to locate tool response message in room history.");
+			}
+
+			boolean isToolResultsInputMessage = false;
+			InputMessage toolResultsMessage = null;
+			for (int i = messages.size() - 1; i > toolResponseIdx; --i) {
 				AbstractMessage m = messages.get(i);
 				if (m instanceof ResponseMessage) {
 					break;
 				}
-				if (m instanceof InputMessage && m.hasToolResultPart()) {
-					for (MessagePart p : m.getParts()) {
-						if (p instanceof ToolResultMessagePart) {
-							ToolResultPart tr = ((ToolResultMessagePart) p).getToolResult();
-							if (tr != null && toolCallId.equals(tr.getToolCallId())) {
-								existingCarrier = (InputMessage) m;
-								break;
-							}
-						}
-					}
-					if (existingCarrier != null) {
-						break;
-					}
+				if (m instanceof InputMessage && m.hasToolResultPart()
+						&& toolResponse.getMessageId().equals(m.getParentMessageId())) {
+					toolResultsMessage = (InputMessage) m;
+					break;
 				}
 			}
 
-			if (existingCarrier != null) {
-				// Duplicate submission - reuse the existing message instead of appending a second part.
-				toolResultsMessage = existingCarrier;
-			} else if (toolResultsMessage == null) {
+			if (toolResultsMessage == null) {
 				isToolResultsInputMessage = true;
-				toolResultsMessage = InputMessage
-						.builder(this).withSystemPrompt(this.getSystemPromptForModel()).withToolResult(toolCallId,
-								toolName, toolExecutionResponse, toolParameterValues, toolStatus, false)
+				toolResultsMessage = InputMessage.builder(this).withSystemPrompt(this.getSystemPromptForModel())
+						.withToolResult(toolCallId, toolName, toolExecutionResponse, toolParameterValues, toolStatus,
+								false)
 						.withModelType(modelEngine.getModelType()).build();
-				toolResultsMessage.setParentMessageId(context.toolResponse.getMessageId());
+				toolResultsMessage.setParentMessageId(toolResponse.getMessageId());
 				toolResultsMessage.setModel(modelEngine);
 				toolResultsMessage.setVisible(false);
 			} else {
 				toolResultsMessage.addPart(new ToolResultMessagePart(new ToolResultPart(toolCallId, toolName,
 						toolExecutionResponse, toolParameterValues, toolStatus, false)));
 				toolResultsMessage.normalizeForWrite();
-				appendedPartThisCall = true;
+			}
+
+			// 4. After the last RESPONSE_TOOL, gather all tool execution messages for that
+			// context
+			Set<String> allIds = new HashSet<>();
+			for (Map<String, Object> tc : toolResponse.getToolResponses()) {
+				allIds.add(String.valueOf(tc.get("id")));
+			}
+
+			Set<String> answeredIds = new HashSet<>();
+			// add this new tool call id
+			answeredIds.add(toolCallId);
+			// scan forward from toolResponse idx+1 to the end
+			for (int i = toolResponseIdx + 1; i < messages.size(); ++i) {
+				AbstractMessage m = messages.get(i);
+				if (m instanceof InputMessage && m.hasToolResultPart()) {
+					for (MessagePart p : m.getParts()) {
+						if (p instanceof ToolResultMessagePart) {
+							ToolResultPart tr = ((ToolResultMessagePart) p).getToolResult();
+							if (tr != null && tr.getToolCallId() != null) {
+								answeredIds.add(tr.getToolCallId());
+							}
+						}
+					}
+					// legacy fallback
+					if (m instanceof InputMessage) {
+						String legacyId = ((InputMessage) m).getToolCallId();
+						if (legacyId != null) {
+							answeredIds.add(legacyId);
+						}
+					}
+				}
 			}
 
 			if (isToolResultsInputMessage) {
+				// add to the messages array if it is new
 				messages.add(toolResultsMessage);
 			}
-			if (!continueWhenReady
-					|| !allToolCallsAnswered(context.toolResponse, context.toolResponseIdx, toolCallId)) {
+			// 5. If all tool_call_ids fulfilled, trigger next model.ask
+			// otherwise, we add the message and save the result
+			if (!answeredIds.containsAll(allIds) || allIds.size() == 0) {
+				// persist the new message (or just the part) into the room
 				RoomMessageStore.persist(this, userId);
-				return null;
-			}
-			return continueFromToolResultsMessage(context.toolResponseIdx, toolResultsMessage, paramValuesMap,
-					modelEngine, userId, true, prebuiltResponse, toolCallId, isToolResultsInputMessage,
-					appendedPartThisCall);
-		}
-	}
-
-	private String resolveToolContinuationMessageId(String parentMessageId) {
-		if (parentMessageId != null && !parentMessageId.isEmpty()) {
-			return parentMessageId;
-		}
-		AbstractMessage lastMsg = messages.get(messages.size() - 1);
-		return lastMsg.getMessageId();
-	}
-
-	private ToolExecutionContext findToolExecutionContext(String lastMessageId) {
-		ResponseMessage toolResponse = null;
-		List<AbstractMessage> branchMessages = MessageUtils.getMessageBranchFromParent(messages, lastMessageId);
-		for (int i = branchMessages.size() - 1; i >= 0; --i) {
-			AbstractMessage m = branchMessages.get(i);
-			if (m instanceof ResponseMessage) {
-				if (((ResponseMessage) m).hasToolResponses() || m.hasToolCallPart()) {
-					toolResponse = (ResponseMessage) m;
-					break;
-				} else if (m.hasTextPart()) {
-					break;
+			} else {
+				// we have to add the tool results into the message history
+				// so that we can track for multiple tools
+				// so we are calling getting the current message history as the messages array
+				// already has the result
+				// as opposed to the normal
+				// getMessageHistoryWithNewMessage(List<AbstractMessage> messages,
+				// AbstractMessage newMessage) method
+				String messageJsonString = RoomMessageStore.currentMessageHistory(this);
+				if (paramValuesMap == null) {
+					paramValuesMap = new HashMap<>();
 				}
-			} else if (m instanceof InputMessage) {
-				if (m.hasToolResultPart()) {
-					continue;
-				}
-				break;
-			}
-		}
-		if (toolResponse == null) {
-			throw new IllegalStateException(
-					"No previous assistant tool_calls (RESPONSE_TOOL) message found immediately before tool execution(s).");
-		}
+				paramValuesMap.put("message_json", messageJsonString);
+				appendToolsToParams(paramValuesMap, modelEngine);
 
-		int toolResponseIdx = -1;
-		for (int i = messages.size() - 1; i >= 0; --i) {
-			AbstractMessage m = messages.get(i);
-			if (m != null && toolResponse.getMessageId().equals(m.getMessageId())) {
-				toolResponseIdx = i;
-				break;
-			}
-		}
-		if (toolResponseIdx < 0) {
-			throw new IllegalStateException("Unable to locate tool response message in room history.");
-		}
-		return new ToolExecutionContext(toolResponse, toolResponseIdx);
-	}
-
-	private static void validateToolCallId(ResponseMessage toolResponse, String toolCallId) {
-		for (Map<String, Object> toolCall : toolResponse.getToolResponses()) {
-			String thisId = String.valueOf(toolCall.get("id"));
-			if (toolCallId.equals(thisId)) {
-				return;
-			}
-		}
-		throw new IllegalArgumentException("No matching tool_call_id in last assistant tool_calls response.");
-	}
-
-	private InputMessage findToolResultsMessage(ResponseMessage toolResponse, int toolResponseIdx) {
-		for (int i = messages.size() - 1; i > toolResponseIdx; --i) {
-			AbstractMessage m = messages.get(i);
-			if (m instanceof ResponseMessage) {
-				break;
-			}
-			if (m instanceof InputMessage && m.hasToolResultPart()
-					&& toolResponse.getMessageId().equals(m.getParentMessageId())) {
-				return (InputMessage) m;
-			}
-		}
-		return null;
-	}
-
-	public boolean hasToolCallBeenAnswered(String toolCallId) {
-		ReentrantLock lock = getMessageLock();
-		lock.lock();
-		try {
-			for (AbstractMessage m : messages) {
-				if (!(m instanceof InputMessage) || !m.hasToolResultPart()) {
-					continue;
-				}
-				for (MessagePart p : m.getParts()) {
-					if (p instanceof ToolResultMessagePart) {
-						ToolResultPart tr = ((ToolResultMessagePart) p).getToolResult();
-						if (tr != null && toolCallId.equals(tr.getToolCallId())) {
-							return true;
+				// Build a loggable string from tool result parts so the INPUT_TOOL_EXEC
+				// message row stores the actual tool output instead of null.
+				StringBuilder toolResultsForLogging = new StringBuilder();
+				for (MessagePart part : toolResultsMessage.getParts()) {
+					if (part instanceof ToolResultMessagePart) {
+						ToolResultPart tr = ((ToolResultMessagePart) part).getToolResult();
+						if (tr != null && tr.getOutput() != null) {
+							if (toolResultsForLogging.length() > 0) {
+								toolResultsForLogging.append("\n");
+							}
+							toolResultsForLogging.append(tr.getOutput());
 						}
 					}
 				}
-				if (toolCallId.equals(((InputMessage) m).getToolCallId())) {
-					return true;
-				}
-			}
-			return false;
-		} finally {
-			lock.unlock();
-		}
-	}
 
-	private boolean allToolCallsAnswered(ResponseMessage toolResponse, int toolResponseIdx, String newToolCallId) {
-		Set<String> allIds = new HashSet<>();
-		for (Map<String, Object> tc : toolResponse.getToolResponses()) {
-			allIds.add(String.valueOf(tc.get("id")));
-		}
-		if (allIds.isEmpty()) {
-			return false;
-		}
-
-		Set<String> answeredIds = new HashSet<>();
-		if (newToolCallId != null) {
-			answeredIds.add(newToolCallId);
-		}
-		for (int i = toolResponseIdx + 1; i < messages.size(); ++i) {
-			AbstractMessage m = messages.get(i);
-			if (m instanceof InputMessage && m.hasToolResultPart()) {
-				for (MessagePart p : m.getParts()) {
-					if (p instanceof ToolResultMessagePart) {
-						ToolResultPart tr = ((ToolResultMessagePart) p).getToolResult();
-						if (tr != null && tr.getToolCallId() != null) {
-							answeredIds.add(tr.getToolCallId());
-						}
-					}
-				}
-				String legacyId = ((InputMessage) m).getToolCallId();
-				if (legacyId != null) {
-					answeredIds.add(legacyId);
-				}
-			}
-		}
-		return answeredIds.containsAll(allIds);
-	}
-
-	private AskModelEngineResponse continueFromToolResultsMessage(int toolResponseIdx, InputMessage toolResultsMessage,
-			Map<String, Object> paramValuesMap, IModelEngine modelEngine, String userId,
-			boolean removeToolResultsOnFailure) {
-		return continueFromToolResultsMessage(toolResponseIdx, toolResultsMessage, paramValuesMap, modelEngine, userId,
-				removeToolResultsOnFailure, null, null, false, false);
-	}
-
-	private AskModelEngineResponse continueFromToolResultsMessage(int toolResponseIdx, InputMessage toolResultsMessage,
-			Map<String, Object> paramValuesMap, IModelEngine modelEngine, String userId,
-			boolean removeToolResultsOnFailure, ResponseMessage prebuiltResponse, String toolCallId,
-			boolean isToolResultsInputMessage, boolean appendedPartThisCall) {
-		String messageJsonString = RoomMessageStore.currentMessageHistory(this);
-		if (paramValuesMap == null) {
-			paramValuesMap = new HashMap<>();
-		}
-		paramValuesMap.put("message_json", messageJsonString);
-		appendToolsToParams(paramValuesMap, modelEngine);
-
-		StringBuilder toolResultsForLogging = new StringBuilder();
-		for (MessagePart part : toolResultsMessage.getParts()) {
-			if (part instanceof ToolResultMessagePart) {
-				ToolResultPart tr = ((ToolResultMessagePart) part).getToolResult();
-				if (tr != null && tr.getOutput() != null) {
-					if (toolResultsForLogging.length() > 0) {
-						toolResultsForLogging.append("\n");
-					}
-					toolResultsForLogging.append(tr.getOutput());
-				}
-			}
-		}
-
-		AskModelEngineResponse llmResponse = null;
-		ResponseMessage nextAssistant = null;
-		if (prebuiltResponse != null) {
-			// Cancel-persistence path: skip the LLM call, slot in the caller-supplied response.
-			nextAssistant = prebuiltResponse;
-			nextAssistant.setModel(modelEngine);
-			nextAssistant.setRoom(this);
-			nextAssistant.setParentMessageId(toolResultsMessage.getMessageId());
-		} else {
-			try {
-				llmResponse = modelEngine.askRoom(toolResultsForLogging.toString(), this, toolResultsMessage,
-						paramValuesMap);
-				applyInputUsageFromModelResponse(toolResultsMessage, llmResponse);
-				nextAssistant = buildAssistantResponseFromModelResponse(llmResponse, modelEngine, toolResultsMessage);
-			} catch (Exception e) {
-				// Rollback: remove only what this call added, not the whole message.
-				if (removeToolResultsOnFailure && !messages.isEmpty()) {
-					if (isToolResultsInputMessage) {
+				AskModelEngineResponse llmResponse = null;
+				ResponseMessage nextAssistant = null;
+				if (prebuiltResponse != null) {
+					// Cancel-persistence path: caller supplied the follow-up response
+					// (assembled from FE-streamed parts). Skip the LLM call and slot
+					// the pre-built message in as the next assistant message. Model /
+					// room / parent linkage still gets applied so downstream reads
+					// see a fully-formed message.
+					nextAssistant = prebuiltResponse;
+					nextAssistant.setModel(modelEngine);
+					nextAssistant.setRoom(this);
+					nextAssistant.setParentMessageId(toolResultsMessage.getMessageId());
+				} else {
+					try {
+						llmResponse = modelEngine.askRoom(toolResultsForLogging.toString(), this, toolResultsMessage,
+								paramValuesMap);
+						applyInputUsageFromModelResponse(toolResultsMessage, llmResponse);
+						nextAssistant = buildAssistantResponseFromModelResponse(llmResponse, modelEngine,
+								toolResultsMessage);
+					} catch (Exception e) {
+						// remove the entire input message since it failed
 						messages.removeLast();
-					} else if (toolCallId != null) {
-						// Only strip the part when this call actually appended it; on the dedupe-reuse
-						// path the part pre-existed and must survive the failure.
-						if (appendedPartThisCall) {
-							// getParts() returns a defensive copy, so removeIf on it wouldn't touch the
-							// message; strip on the copy and set it back so the part is actually dropped.
-							List<MessagePart> remainingParts = toolResultsMessage.getParts();
-							remainingParts.removeIf(p -> {
-								if (p instanceof ToolResultMessagePart) {
-									ToolResultPart tr = ((ToolResultMessagePart) p).getToolResult();
-									return tr != null && toolCallId.equals(tr.getToolCallId());
-								}
-								return false;
-							});
-							toolResultsMessage.setParts(remainingParts);
-							toolResultsMessage.normalizeForWrite();
-						}
-					} else {
-						messages.removeLast();
+						classLogger.error("Error adding the tool result message and getting a model response. Error: {}",
+								e.getMessage(), e);
+						throw e;
 					}
 				}
-				classLogger.error("Error adding the tool result message and getting a model response. Error: {}",
-						e.getMessage(), e);
-				throw e;
+				// we have already added to the messages above
+				// we dont need to add again, only the response
+				// messages.add(toolResultsMessage);
+				messages.add(nextAssistant);
+
+				// --------- BEGIN TRANSACTION ID PROPAGATION ---------
+				// Step 1: retrieve or create transactionId from nextAssistant
+				String transactionId = nextAssistant.getTransactionId();
+				if (transactionId == null || transactionId.isEmpty()) {
+					transactionId = GUID.v7().toUUID().toString();
+					nextAssistant.setTransactionId(transactionId);
+				}
+
+				// Find all INPUT_TOOL_EXECs after toolResponse up through nextAssistant
+				// (exclusive)
+				for (int i = toolResponseIdx + 1; i < messages.size(); ++i) {
+					AbstractMessage m = messages.get(i);
+					if (m == nextAssistant) {
+						break; // Stop at nextAssistant (exclusive)
+					}
+					if (m == toolResultsMessage) {
+						m.setTransactionId(transactionId);
+					}
+				}
+				// --------- END TRANSACTION ID PROPAGATION ---------
+
+				RoomMessageStore.persist(this, userId);
+
+				return llmResponse;
 			}
-		}
-		messages.add(nextAssistant);
-
-		String transactionId = nextAssistant.getTransactionId();
-		if (transactionId == null || transactionId.isEmpty()) {
-			transactionId = GUID.v7().toUUID().toString();
-			nextAssistant.setTransactionId(transactionId);
-		}
-
-		for (int i = toolResponseIdx + 1; i < messages.size(); ++i) {
-			AbstractMessage m = messages.get(i);
-			if (m == nextAssistant) {
-				break;
-			}
-			if (m == toolResultsMessage) {
-				m.setTransactionId(transactionId);
-			}
-		}
-
-		RoomMessageStore.persist(this, userId);
-		return llmResponse;
-	}
-
-	private static final class ToolExecutionContext {
-		private final ResponseMessage toolResponse;
-		private final int toolResponseIdx;
-
-		private ToolExecutionContext(ResponseMessage toolResponse, int toolResponseIdx) {
-			this.toolResponse = toolResponse;
-			this.toolResponseIdx = toolResponseIdx;
+			// Not all tool_calls fulfilled yet
+			return null;
 		}
 	}
 
@@ -976,11 +848,12 @@ public class Room implements Serializable {
 	 * full tool definition maps for the LLM call.
 	 *
 	 * <p>
-	 * External-CLI harnesses ({@code claude_code}, {@code github_copilot_py}) take
-	 * a sibling path: {@code AgentConfig.getMcps()}, populated by
-	 * {@code AgentConfigLoader} from the same two sources, but returning engine
-	 * refs ({@code id}/{@code name}) rather than resolved tool defs - the external
-	 * CLI does its own MCP handshake to discover tools.
+	 * External-CLI harnesses ({@code claude_code}, {@code github_copilot},
+	 * {@code github_copilot_py}) take a sibling path:
+	 * {@code AgentConfig.getMcps()}, populated by {@code AgentConfigLoader} from
+	 * the same two sources, but returning engine refs ({@code id}/{@code name})
+	 * rather than resolved tool defs - the external CLI does its own MCP handshake
+	 * to discover tools.
 	 *
 	 * <p>
 	 * Both paths honor {@code room.options.workspace.workspace_id}, so the

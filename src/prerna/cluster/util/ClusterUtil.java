@@ -39,8 +39,6 @@ import java.util.List;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.cluster.sync.IClusterSynchronizer;
-import prerna.cluster.sync.impl.ClusterSynchronizerFactory;
 import prerna.cluster.util.clients.CentralCloudStorage;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.owl.WriteOWLEngine;
@@ -64,6 +62,15 @@ public class ClusterUtil {
 					? Boolean.parseBoolean(Utility.getDIHelperProperty(IS_CLUSTER_KEY))
 					: ((System.getenv().containsKey(IS_CLUSTER_KEY))
 							? Boolean.parseBoolean(System.getenv(IS_CLUSTER_KEY))
+							: false);
+
+	// are we running the zk cluster synchronizer
+	private static final String IS_CLUSTER_ZK_KEY = "SEMOSS_IS_CLUSTER_ZK";
+	public static final boolean IS_CLUSTER_ZK = (Utility.getDIHelperProperty(IS_CLUSTER_ZK_KEY) != null
+			&& !(Utility.getDIHelperProperty(IS_CLUSTER_ZK_KEY).isEmpty()))
+					? Boolean.parseBoolean(Utility.getDIHelperProperty(IS_CLUSTER_ZK_KEY))
+					: ((System.getenv().containsKey(IS_CLUSTER_ZK_KEY))
+							? Boolean.parseBoolean(System.getenv(IS_CLUSTER_ZK_KEY))
 							: false);
 
 	private static final String STORAGE_PROVIDER_KEY = "SEMOSS_STORAGE_PROVIDER";
@@ -175,14 +182,12 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Convenience accessor for the active cluster synchronizer, delegating to
-	 * {@link ClusterSynchronizerFactory#getClusterSynchronizer()}.
-	 *
-	 * @return the active {@link IClusterSynchronizer} for the configured backend
-	 * @throws Exception if no backend is configured or it fails to initialize
+	 * 
+	 * @return
+	 * @throws Exception
 	 */
-	public static IClusterSynchronizer getClusterSynchronizer() throws Exception {
-		return ClusterSynchronizerFactory.getClusterSynchronizer();
+	public static ClusterSynchronizer getClusterSynchronizer() throws Exception {
+		return ClusterSynchronizer.getInstance();
 	}
 
 	/**
@@ -259,9 +264,9 @@ public class ClusterUtil {
 			}
 		}
 
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
+		if (ClusterUtil.IS_CLUSTER_ZK) {
 			try {
-				getClusterSynchronizer().publishEngineChange(engineId, ClusterSyncMethod.PULL_ENGINE, engineId);
+				getClusterSynchronizer().publishEngineChange(engineId, "pullEngine", engineId);
 			} catch (Exception e) {
 				classLogger.error("Failed to publish engine '{}' change to ZK cluster", engineId, e);
 				SemossPixelException err = new SemossPixelException(
@@ -288,9 +293,9 @@ public class ClusterUtil {
 				throw err;
 			}
 		}
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
+		if (ClusterUtil.IS_CLUSTER_ZK) {
 			try {
-				getClusterSynchronizer().publishEngineChange(engineId, ClusterSyncMethod.PULL_ENGINE, engineId);
+				getClusterSynchronizer().publishEngineChange(engineId, "pullEngine", engineId);
 			} catch (Exception e) {
 				classLogger.error("Failed to publish engine '{}' smss change to ZK cluster", engineId, e);
 				SemossPixelException err = new SemossPixelException(
@@ -318,9 +323,9 @@ public class ClusterUtil {
 				throw err;
 			}
 		}
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
+		if (ClusterUtil.IS_CLUSTER_ZK) {
 			try {
-				getClusterSynchronizer().publishEngineChange(engineId, ClusterSyncMethod.PULL_ENGINE, engineId);
+				getClusterSynchronizer().publishEngineChange(engineId, "pullEngine", engineId);
 			} catch (Exception e) {
 				classLogger.error("Failed to publish engine '{}' of type '{}' smss change to ZK cluster", engineId,
 						engineType, e);
@@ -599,9 +604,9 @@ public class ClusterUtil {
 				throw err;
 			}
 		}
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
+		if (ClusterUtil.IS_CLUSTER_ZK) {
 			try {
-				getClusterSynchronizer().publishProjectChange(projectId, ClusterSyncMethod.PULL_INSIGHTS_DB, projectId);
+				getClusterSynchronizer().publishProjectChange(projectId, "pullInsightsDB", projectId);
 			} catch (Exception e) {
 				classLogger.error("Failed to publish project '{}' insight database change to ZK cluster", projectId, e);
 				SemossPixelException err = new SemossPixelException(
@@ -665,9 +670,9 @@ public class ClusterUtil {
 				throw err;
 			}
 		}
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
+		if (ClusterUtil.IS_CLUSTER_ZK) {
 			try {
-				getClusterSynchronizer().publishEngineChange(databaseId, ClusterSyncMethod.PULL_OWL, databaseId);
+				getClusterSynchronizer().publishEngineChange(databaseId, "pullOwl", databaseId);
 			} catch (Exception e) {
 				classLogger.error("Failed to publish owl change for '{}' to ZK cluster", databaseId, e);
 				SemossPixelException err = new SemossPixelException(
@@ -697,9 +702,9 @@ public class ClusterUtil {
 			}
 		}
 
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
+		if (ClusterUtil.IS_CLUSTER_ZK) {
 			try {
-				getClusterSynchronizer().publishProjectChange(projectId, ClusterSyncMethod.PULL_PROJECT, projectId);
+				getClusterSynchronizer().publishProjectChange(projectId, "pullProject", projectId);
 			} catch (Exception e) {
 				classLogger.error("Failed to publish project '{}' change to ZK cluster", projectId, e);
 				SemossPixelException err = new SemossPixelException(
@@ -781,10 +786,10 @@ public class ClusterUtil {
 				throw err;
 			}
 		}
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
+		if (ClusterUtil.IS_CLUSTER_ZK) {
 			try {
-				getClusterSynchronizer().publishProjectChange(projectId, ClusterSyncMethod.PULL_PROJECT_FOLDER,
-						projectId, absolutePath, remoteRelativePath);
+				getClusterSynchronizer().publishProjectChange(projectId, "pullProjectFolder", projectId, absolutePath,
+						remoteRelativePath);
 			} catch (Exception e) {
 				classLogger.error("Failed to publish project folder for '{}' to ZK cluster", projectId, e);
 				SemossPixelException err = new SemossPixelException(
@@ -879,8 +884,8 @@ public class ClusterUtil {
 
 			String engineHome = EngineUtility.getSpecificEngineBaseFolder(engine.getCatalogType(), engine.getEngineId(),
 					engine.getEngineName());
-			Path engineHomePath = Paths.get(engineHome);
-			Path relative = engineHomePath.relativize(Paths.get(absolutePath));
+			Path projectHomePath = Paths.get(engineHome);
+			Path relative = projectHomePath.relativize(Paths.get(absolutePath));
 			ClusterUtil.pushEngineFolder(engine.getEngineId(), absolutePath, relative.toString());
 		}
 	}
@@ -901,10 +906,10 @@ public class ClusterUtil {
 				throw err;
 			}
 		}
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
+		if (ClusterUtil.IS_CLUSTER_ZK) {
 			try {
-				getClusterSynchronizer().publishEngineChange(engineId, ClusterSyncMethod.PULL_ENGINE_FOLDER, engineId,
-						absolutePath, remoteRelativePath);
+				getClusterSynchronizer().publishEngineChange(engineId, "pullEngineFolder", engineId, absolutePath,
+						remoteRelativePath);
 			} catch (Exception e) {
 				classLogger.error("Failed to publish engine folder for '{}' to ZK cluster", engineId, e);
 				SemossPixelException err = new SemossPixelException(
@@ -944,8 +949,8 @@ public class ClusterUtil {
 
 			String engineHome = EngineUtility.getSpecificEngineBaseFolder(engine.getCatalogType(), engine.getEngineId(),
 					engine.getEngineName());
-			Path engineHomePath = Paths.get(engineHome);
-			Path relative = engineHomePath.relativize(Paths.get(absolutePath));
+			Path projectHomePath = Paths.get(engineHome);
+			Path relative = projectHomePath.relativize(Paths.get(absolutePath));
 			ClusterUtil.pullEngineFolder(engine.getEngineId(), absolutePath, relative.toString());
 		}
 	}
@@ -986,10 +991,9 @@ public class ClusterUtil {
 			}
 		}
 
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
+		if (ClusterUtil.IS_CLUSTER_ZK) {
 			try {
-				getClusterSynchronizer().publishProjectChange(projectId, ClusterSyncMethod.PULL_INSIGHT, projectId,
-						rdbmsId);
+				getClusterSynchronizer().publishProjectChange(projectId, "pullInsight", projectId, rdbmsId);
 			} catch (Exception e) {
 				classLogger.error("Failed to publish insight '{}' for project '{}' to ZK cluster", rdbmsId, projectId,
 						e);
@@ -1100,9 +1104,9 @@ public class ClusterUtil {
 			}
 		}
 
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
+		if (ClusterUtil.IS_CLUSTER_ZK) {
 			try {
-				getClusterSynchronizer().publishUserChange(projectId, ClusterSyncMethod.PULL_USER_ASSET, projectId);
+				getClusterSynchronizer().publishUserChange(projectId, "pullUserAsset", projectId);
 			} catch (Exception e) {
 				classLogger.error("Failed to publish user asset project '{}' change to ZK cluster", projectId, e);
 				SemossPixelException err = new SemossPixelException(

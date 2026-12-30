@@ -50,7 +50,7 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.evaluator.QueryStructExpressionIterator;
 import prerna.usertracking.UserQueryTrackingThread;
 import prerna.util.Constants;
-import prerna.util.SystemDefaultEngines;
+import prerna.util.SystemDefaultDatabases;
 
 public final class WrapperManager {
 
@@ -64,7 +64,7 @@ public final class WrapperManager {
 	private static final Logger classLogger = LogManager.getLogger(WrapperManager.class);
 	private static List<String> ignoreDatabases = new ArrayList<>();
 	{
-		ignoreDatabases.addAll(SystemDefaultEngines.getIgnoreDatabaseOwlList());
+		ignoreDatabases.addAll(SystemDefaultDatabases.getIgnoreDatabaseOwlList());
 		// add the OWLs as well
 		ignoreDatabases.add(Constants.LOCAL_MASTER_DB + "_" + Constants.OWL_ENGINE_SUFFIX);
 		ignoreDatabases.add(Constants.SECURITY_DB + "_" + Constants.OWL_ENGINE_SUFFIX);
@@ -146,7 +146,7 @@ public final class WrapperManager {
 				IQueryInterpreter interpreter = engine.getQueryInterpreter();
 				interpreter.setQueryStruct(qs);
 				String query = interpreter.composeQuery();
-				classLogger.debug("Executing query on engine {}", engine.getEngineId());
+				classLogger.debug("Executing query on engine " + engine.getEngineId());
 				returnWrapper.setEngine(engine);
 				returnWrapper.setQuery(query);
 				// we need to pass the qs to properly set the limit/offset
@@ -154,7 +154,7 @@ public final class WrapperManager {
 				// entries
 				((RawRSelectWrapper) returnWrapper).execute(qs);
 				long end = System.currentTimeMillis();
-				classLogger.debug("Engine execution time = {}ms", end - start);
+				classLogger.debug("Engine execution time = " + (end - start) + "ms");
 				break;
 			}
 			case JSON: {
@@ -188,7 +188,7 @@ public final class WrapperManager {
 				returnWrapper.execute();
 				queryT.setEndTimeNow();
 				long end = System.currentTimeMillis();
-				classLogger.debug("Engine execution time = {}ms", end - start);
+				classLogger.debug("Engine execution time = " + (end - start) + "ms");
 				break;
 			}
 			case JANUS_GRAPH: {
@@ -203,7 +203,7 @@ public final class WrapperManager {
 				returnWrapper = new QueryStructExpressionIterator(gdi, qs);
 				returnWrapper.execute();
 				long end = System.currentTimeMillis();
-				classLogger.debug("Engine execution time = {}ms", end - start);
+				classLogger.debug("Engine execution time = " + (end - start) + "ms");
 				break;
 			}
 			case DATASTAX_GRAPH: {
@@ -218,8 +218,11 @@ public final class WrapperManager {
 				returnWrapper = new QueryStructExpressionIterator(gdi, qs);
 				returnWrapper.execute();
 				long end = System.currentTimeMillis();
-				classLogger.debug("Engine execution time = {}ms", end - start);
+				classLogger.debug("Engine execution time = " + (end - start) + "ms");
 				break;
+			}
+			case REMOTE_SEMOSS: {
+				// TODO >>>timb: REST - either replace with rest remote or remove this
 			}
 //				case NEO4J_EMBEDDED : {
 //					returnWrapper = new Neo4jWrapper();
@@ -230,7 +233,7 @@ public final class WrapperManager {
 				break;
 			}
 			default: {
-				classLogger.warn("No iterator found for type {}", engine.getDatabaseType());
+				// TODO: build iterator
 				break;
 			}
 			}
@@ -253,14 +256,14 @@ public final class WrapperManager {
 					returnWrapper.setQuery(query);
 					if (ignoreQueryLogging) {
 						if (!delayExecIfPossible) {
-							classLogger.debug("{} Running query on {}", User.getSingleLogginName(user),
-									engine.getEngineId());
+							classLogger.debug(
+									User.getSingleLogginName(user) + " Running query on " + engine.getEngineId());
 							returnWrapper.execute();
 
 							long end = System.currentTimeMillis();
 							long execTime = end - start;
-							classLogger.debug("{} Running query on {} finished execution time = {}ms",
-									User.getSingleLogginName(user), engine.getEngineId(), execTime);
+							classLogger.debug(User.getSingleLogginName(user) + " Running query on "
+									+ engine.getEngineId() + " finished execution time = " + execTime + "ms");
 						} else {
 							classLogger.debug("Delaying query execution");
 						}
@@ -268,8 +271,8 @@ public final class WrapperManager {
 						// set the query for tracking
 						queryT.setQuery(query);
 						if (!delayExecIfPossible) {
-							classLogger.info("{} Running query on {}", User.getSingleLogginName(user),
-									engine.getEngineId());
+							classLogger
+									.info(User.getSingleLogginName(user) + " Running query on " + engine.getEngineId());
 							// set the start time
 							queryT.setStartTimeNow();
 							// run
@@ -279,11 +282,11 @@ public final class WrapperManager {
 
 							long end = System.currentTimeMillis();
 							long execTime = end - start;
-							classLogger.info("{} Running query on {} finished execution time = {}ms",
-									User.getSingleLogginName(user), engine.getEngineId(), execTime);
+							classLogger.info(User.getSingleLogginName(user) + " Running query on "
+									+ engine.getEngineId() + " finished execution time = " + execTime + "ms");
 						} else {
-							classLogger.info("{} Delayed query execution on {}", User.getSingleLogginName(user),
-									engine.getEngineId());
+							classLogger.info(User.getSingleLogginName(user) + " Delayed query execution on "
+									+ engine.getEngineId());
 						}
 					}
 				} catch (Exception e) {
@@ -291,8 +294,9 @@ public final class WrapperManager {
 						queryT.setFailed();
 					}
 					classLogger.error(
-							"Failed to compose or execute SelectQueryStruct query for engine {} (database type {}). Generated query = {}",
-							engine.getEngineId(), engine.getDatabaseType(), query, e);
+							"Failed to compose or execute SelectQueryStruct query for engine " + engine.getEngineId()
+									+ " (database type " + engine.getDatabaseType() + "). Generated query = " + query,
+							e);
 					error = true;
 					throw e;
 				} finally {
@@ -301,14 +305,14 @@ public final class WrapperManager {
 					// but not returned
 					if (error && returnWrapper != null) {
 						if (classLogger.isDebugEnabled()) {
-							classLogger.error("Error occurred executing query on engine {} with query = {}",
-									engine.getEngineId(), query);
+							classLogger.error("Error occurred executing query on engine " + engine.getEngineId()
+									+ " with query = " + query);
 						}
 						try {
 							returnWrapper.close();
 						} catch (IOException e) {
-							classLogger.error("Failed to close raw wrapper {} after query execution error on engine {}",
-									returnWrapper.getClass().getSimpleName(), engine.getEngineId(), e);
+							classLogger.error("Failed to close raw wrapper " + returnWrapper.getClass().getSimpleName()
+									+ " after query execution error on engine " + engine.getEngineId(), e);
 						}
 					}
 				}
@@ -317,7 +321,7 @@ public final class WrapperManager {
 			return returnWrapper;
 		} finally {
 			if (queryT != null && !ignoreQueryLogging && !delayExecIfPossible) {
-				Thread.ofVirtual().start(queryT);
+				new Thread(queryT).start();
 			}
 		}
 	}
@@ -387,6 +391,11 @@ public final class WrapperManager {
 				returnWrapper = new WebWrapper();
 				break;
 			}
+			case REMOTE_SEMOSS: {
+				// TODO >>>timb: REST - either replace with rest remote or remove this
+				// TODO: build iterator
+				break;
+			}
 //				case NEO4J_EMBEDDED : {
 //					returnWrapper = new Neo4jWrapper();
 //					break;
@@ -396,8 +405,7 @@ public final class WrapperManager {
 				break;
 			}
 			default: {
-				classLogger.warn("No iterator found for type {}", engine.getDatabaseType());
-				break;
+
 			}
 			}
 
@@ -411,9 +419,9 @@ public final class WrapperManager {
 				returnWrapper.setEngine(engine);
 				returnWrapper.setQuery(query);
 				if (ignoreQueryLogging) {
-					classLogger.debug("{} Running query on {}", User.getSingleLogginName(user), engine.getEngineId());
+					classLogger.debug(User.getSingleLogginName(user) + " Running query on " + engine.getEngineId());
 				} else {
-					classLogger.info("{} Running query on {}", User.getSingleLogginName(user), engine.getEngineId());
+					classLogger.info(User.getSingleLogginName(user) + " Running query on " + engine.getEngineId());
 				}
 				long start = System.currentTimeMillis();
 				if (ignoreQueryLogging) {
@@ -433,11 +441,11 @@ public final class WrapperManager {
 				long execTime = end - start;
 
 				if (ignoreQueryLogging) {
-					classLogger.debug("{} Running query on {} finished execution time = {}ms",
-							User.getSingleLogginName(user), engine.getEngineId(), execTime);
+					classLogger.debug(User.getSingleLogginName(user) + " Running query on " + engine.getEngineId()
+							+ " finished execution time = " + execTime + "ms");
 				} else {
-					classLogger.info("{} Running query on {} finished execution time = {}ms",
-							User.getSingleLogginName(user), engine.getEngineId(), execTime);
+					classLogger.info(User.getSingleLogginName(user) + " Running query on " + engine.getEngineId()
+							+ " finished execution time = " + execTime + "ms");
 				}
 
 			} catch (Exception e) {
@@ -445,8 +453,8 @@ public final class WrapperManager {
 					queryT.setFailed();
 				}
 				;
-				classLogger.error("Failed to execute raw query for engine {} (database type {}). Query = {}",
-						engine.getEngineId(), engine.getDatabaseType(), query, e);
+				classLogger.error("Failed to execute raw query for engine " + engine.getEngineId() + " (database type "
+						+ engine.getDatabaseType() + "). Query = " + query, e);
 				error = true;
 				throw e;
 			} finally {
@@ -455,14 +463,14 @@ public final class WrapperManager {
 				// but not returned
 				if (error && returnWrapper != null) {
 					if (classLogger.isDebugEnabled()) {
-						classLogger.error("Error occurred executing query on engine {} with query = {}",
-								engine.getEngineId(), query);
+						classLogger.error("Error occurred executing query on engine " + engine.getEngineId()
+								+ " with query = " + query);
 					}
 					try {
 						returnWrapper.close();
 					} catch (IOException e) {
-						classLogger.error("Failed to close raw wrapper {} after raw query execution error on engine {}",
-								returnWrapper.getClass().getSimpleName(), engine.getEngineId(), e);
+						classLogger.error("Failed to close raw wrapper " + returnWrapper.getClass().getSimpleName()
+								+ " after raw query execution error on engine " + engine.getEngineId(), e);
 					}
 				}
 			}
@@ -470,7 +478,7 @@ public final class WrapperManager {
 			return returnWrapper;
 		} finally {
 			if (!ignoreQueryLogging && queryT != null) {
-				Thread.ofVirtual().start(queryT);
+				new Thread(queryT).start();
 			}
 		}
 	}
@@ -496,6 +504,10 @@ public final class WrapperManager {
 			returnWrapper = new JenaSelectWrapper();
 			break;
 		}
+		case SEMOSS_SESAME_REMOTE: {
+			returnWrapper = new RemoteSesameSelectWrapper();
+			break;
+		}
 		case RDBMS: {
 			returnWrapper = new RDBMSSelectWrapper();
 			break;
@@ -510,15 +522,14 @@ public final class WrapperManager {
 					"No wrapper has been identifier for engine of type " + engine.getDatabaseType());
 		}
 
-		classLogger.debug("{} executing query: {}", returnWrapper.getClass(), query);
+		classLogger.debug(returnWrapper.getClass() + " executing query: " + query);
 		returnWrapper.setEngine(engine);
 		returnWrapper.setQuery(query);
 		try {
 			returnWrapper.execute();
 		} catch (Exception e) {
-			classLogger.error(
-					"Failed to execute deprecated getSWrapper query on engine {} (database type {}). Query = {}",
-					engine.getEngineId(), engine.getDatabaseType(), query, e);
+			classLogger.error("Failed to execute deprecated getSWrapper query on engine " + engine.getEngineId()
+					+ " (database type " + engine.getDatabaseType() + "). Query = " + query, e);
 		}
 		returnWrapper.getDisplayVariables();
 		returnWrapper.getPhysicalVariables();
@@ -535,6 +546,10 @@ public final class WrapperManager {
 		}
 		case JENA: {
 			returnWrapper = new JenaConstructWrapper();
+			break;
+		}
+		case SEMOSS_SESAME_REMOTE: {
+			returnWrapper = new RemoteSesameConstructWrapper();
 			break;
 		}
 		case RDBMS: {
@@ -555,9 +570,8 @@ public final class WrapperManager {
 		try {
 			returnWrapper.execute();
 		} catch (Exception e) {
-			classLogger.error(
-					"Failed to execute deprecated getCWrapper query on engine {} (database type {}). Query = {}",
-					engine.getEngineId(), engine.getDatabaseType(), query, e);
+			classLogger.error("Failed to execute deprecated getCWrapper query on engine " + engine.getEngineId()
+					+ " (database type " + engine.getDatabaseType() + "). Query = " + query, e);
 		}
 		return returnWrapper;
 	}
@@ -597,9 +611,8 @@ public final class WrapperManager {
 		try {
 			returnWrapper.execute();
 		} catch (Exception e) {
-			classLogger.error(
-					"Failed to execute deprecated getChWrapper query on engine {} (database type {}). Query = {}",
-					engine.getEngineId(), engine.getDatabaseType(), query, e);
+			classLogger.error("Failed to execute deprecated getChWrapper query on engine " + engine.getEngineId()
+					+ " (database type " + engine.getDatabaseType() + "). Query = " + query, e);
 		}
 		return returnWrapper;
 	}

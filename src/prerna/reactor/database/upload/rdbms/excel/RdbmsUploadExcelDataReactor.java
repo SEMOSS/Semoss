@@ -101,12 +101,6 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Uploads an Excel file (.xlsx, .xlsm, .xls) to create a new relational (RDBMS) database or append to an existing one. "
-				+ "Each sheet/range is loaded as a table using the user-defined data types, headers, and table names.";
-	}
-
-	@Override
 	public void generateNewDatabase(User user, final String newDatabaseName, final String filePath) throws Exception {
 		/*
 		 * Things we need to do 1) make directory 2) make owl 3) make temporary smss 4)
@@ -135,29 +129,29 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 
 		// start by validation
 		int stepCounter = 1;
-		logger.info("{}. Create metadata for database...", stepCounter);
+		logger.info(stepCounter + ". Create metadata for database...");
 		File owlFile = UploadUtilities.generateOwlFile(IEngine.CATALOG_TYPE.DATABASE, this.databaseId, newDatabaseName);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create properties file for database...", stepCounter);
+		logger.info(stepCounter + ". Create properties file for database...");
 		this.tempSmss = UploadUtilities.createTemporaryFileBasedRdbmsSmss(this.databaseId, newDatabaseName, owlFile,
 				RdbmsTypeEnum.H2_DB, null);
 		UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.databaseId, this.tempSmss.getAbsolutePath());
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create database store...", stepCounter);
+		logger.info(stepCounter + ". Create database store...");
 		this.database = new RDBMSNativeEngine();
 		this.database.setEngineId(this.databaseId);
 		this.database.setEngineName(newDatabaseName);
 		Properties smssProps = Utility.loadProperties(this.tempSmss.getAbsolutePath());
 		smssProps.put("TEMP", true);
 		this.database.open(smssProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Start loading data..", stepCounter);
+		logger.info(stepCounter + ". Start loading data..");
 		logger.info("Load excel file...");
 		this.helper = new ExcelWorkbookFileHelper();
 		this.helper.parse(filePath);
@@ -171,7 +165,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 		owlEngine.commit();
 		owlEngine.export();
 		owlEngine.close();
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		// TODO
@@ -300,7 +294,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 		// logger.info("Done getting existing database schema");
 
 		int stepCounter = 1;
-		logger.info("{}. Start loading data..", stepCounter);
+		logger.info(stepCounter + ". Start loading data..");
 		logger.info("Load excel file...");
 		this.helper = new ExcelWorkbookFileHelper();
 		this.helper.parse(filePath);
@@ -317,7 +311,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 		owlEngine.commit();
 		owlEngine.export();
 		owlEngine.close();
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 	}
 
@@ -706,7 +700,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 
 				// batch commit based on size
 				if (++count % batchSize == 0) {
-					logger.info("Done inserting {} number of rows", count);
+					logger.info("Done inserting " + count + " number of rows");
 					ps.executeBatch();
 				}
 			}
@@ -714,7 +708,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 			// well, we are done looping through now
 			ps.executeBatch(); // insert any remaining records
 			logger.info("Finished");
-			logger.info("Completed {} number of rows", count);
+			logger.info("Completed " + count + " number of rows");
 			ps.close();
 		} catch (SQLException e) {
 			logger.error("Error occurred while bulk inserting Excel data into table '{}': {}", TABLE_NAME,

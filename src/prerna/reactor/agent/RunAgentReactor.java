@@ -29,21 +29,32 @@ package prerna.reactor.agent;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.json.JSONArray;
+
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
+import prerna.engine.impl.model.message.AbstractMessage;
+import prerna.engine.impl.model.message.InputMessage;
+import prerna.engine.impl.model.message.MessageUtils;
+import prerna.engine.impl.model.message.ResponseMessage;
+import prerna.playground.PlaygroundUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.agent.exceptions.AgentMaxTurnsException;
 import prerna.reactor.agent.run.AgentRuntimeManager;
 import prerna.reactor.agent.run.RunAgentRequest;
 import prerna.reactor.agent.run.RunAgentResult;
+import prerna.reactor.agent.runtime.SemossAgentHarness;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -59,9 +70,28 @@ public class RunAgentReactor extends AbstractReactor {
     private static final String HARNESS_TYPE_KEY    = "harnessType";
     private static final String WORKSPACE_ID_KEY    = "workspaceId";
     private static final String MAX_TURNS_KEY       = "maxTurns";
+    private static final String MAX_ITERATIONS_KEY  = "maxIterations";
     private static final String MAX_REFLECTIONS_KEY = "maxReflections";
     private static final String WAIT_KEY            = "wait";
     private static final String WAIT_TIMEOUT_MS_KEY = "waitTimeoutMs";
+    private static final String INCLUDE_MESSAGES_KEY = "includeMessages";
+
+    /**
+     * When present, the agent loop is skipped and the reactor persists a
+     * single input+response turn assembled from these parts. Used by the FE
+     * cancel flow to commit whatever streamed before the user hit stop on the
+     * initial ask of a RunAgent turn. Reflection and tool-followup cancel
+     * points are not covered by this key.
+     */
+    private static final String RESPONSE_PARTS_KEY = "responseParts";
+
+    /**
+     * Cancel-flow only. When paired with {@link #RESPONSE_PARTS_KEY}, a hidden
+     * user note carrying this string is appended after the visible turn (plus
+     * an auto-generated assistant ack) so the model sees on the next turn that
+     * its previous response was cut short. Ignored on live runs.
+     */
+    private static final String HIDDEN_MESSAGE_KEY = "hiddenMessage";
 
     public RunAgentReactor() {
         this.keysToGet = new String[] {
@@ -71,15 +101,20 @@ public class RunAgentReactor extends AbstractReactor {
                 HARNESS_TYPE_KEY,
                 WORKSPACE_ID_KEY,
                 MAX_TURNS_KEY,
+                MAX_ITERATIONS_KEY,
                 MAX_REFLECTIONS_KEY,
                 WAIT_KEY,
                 WAIT_TIMEOUT_MS_KEY,
+                INCLUDE_MESSAGES_KEY,
                 ReactorKeysEnum.PARAM_VALUES_MAP.getKey(),
                 ReactorKeysEnum.AGENT_PARAMS.getKey(),
                 ReactorKeysEnum.IMAGE.getKey(),
                 ReactorKeysEnum.URL.getKey(),
+                ReactorKeysEnum.PARENT_MESSAGE_ID.getKey(),
+                RESPONSE_PARTS_KEY,
+                HIDDEN_MESSAGE_KEY,
         };
-        this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     }
 
     @Override
@@ -104,11 +139,21 @@ public class RunAgentReactor extends AbstractReactor {
         // workspaceId overrides room.options.workspace.workspace_id for this run.
         String explicitWorkspaceId = StringUtils.trimToNull(this.keyValue.get(WORKSPACE_ID_KEY));
 
-        int maxTurns = parseIntAtLeast(this.keyValue.get(MAX_TURNS_KEY), AgentRunContext.DEFAULT_MAX_TURNS, 1);
+        int maxTurns = parseIntAtLeast(
+                StringUtils.firstNonBlank(
+                        this.keyValue.get(MAX_TURNS_KEY),
+                        this.keyValue.get(MAX_ITERATIONS_KEY)),
+                AgentRunContext.DEFAULT_MAX_TURNS, 1);
         int maxReflections = parseIntAtLeast(
                 this.keyValue.get(MAX_REFLECTIONS_KEY),
                 AgentRunContext.DEFAULT_MAX_REFLECTIONS, 0);
         boolean wait = parseBoolean(this.keyValue.get(WAIT_KEY), true);
+        // Returning the run's message history requires a completed run, so this flag
+        // implies wait=true even if the caller passed wait=false.
+        boolean includeMessages = parseBoolean(this.keyValue.get(INCLUDE_MESSAGES_KEY), false);
+        if (includeMessages) {
+            wait = true;
+        }
         long waitTimeoutMs = parseLongAtLeast(this.keyValue.get(WAIT_TIMEOUT_MS_KEY), 0L, 0L);
         Map<String, Object> paramMap = getMap("paramMap");
         Map<String, Object> agentParams = getMap("agentParams");
@@ -122,15 +167,25 @@ public class RunAgentReactor extends AbstractReactor {
             throw new IllegalArgumentException("command (input) is required for RunAgent");
         }
 
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> responseParts = getList(RESPONSE_PARTS_KEY);
+        if (responseParts != null) {
+            // Cancel-persistence short-circuit: skip the agent loop entirely,
+            // commit the FE-supplied parts as a single input+response turn.
+            // Only the initial-ask cancel point is covered here; reflection
+            // and tool-followup cancels are not supported by this path.
+            String hiddenMessage = this.keyValue.get(HIDDEN_MESSAGE_KEY);
+            String parentMessageId = this.keyValue.get(ReactorKeysEnum.PARENT_MESSAGE_ID.getKey());
+            return commitCancelledInitialAsk(roomId, input, engineIdFallback, paramMap, inputImages, inputImageURLs,
+                    parentMessageId, responseParts, hiddenMessage);
+        }
+
         logger.info("RunAgentReactor: roomId={} engineFallback={} harnessType={} workspaceId={} maxTurns={} maxReflections={} wait={} waitTimeoutMs={} images={} urls={}",
                 roomId, engineIdFallback, harnessType, explicitWorkspaceId, maxTurns, maxReflections, wait,
                 waitTimeoutMs, sizeOf(inputImages), sizeOf(inputImageURLs));
 
         try {
-            // Resolve every explicit harness name before submission. This keeps a typo
-            // from creating a durable run that later executes under the default harness.
-            IAgentHarness harness = AgentHarnessRegistry.getOrDefault(harnessType);
-            validateMediaSupported(harness, inputImages, inputImageURLs);
+            validateMediaSupported(harnessType, inputImages, inputImageURLs);
             List<String> copiedImages = stageMediaInputs(roomId, input, engineIdFallback, inputImages);
             RunAgentRequest request = new RunAgentRequest(
                     roomId,
@@ -150,8 +205,18 @@ public class RunAgentReactor extends AbstractReactor {
             if (wait) {
                 output = AgentRuntimeManager.get().waitForRun(handle.getRunId(), this.insight, waitTimeoutMs);
             }
-            // async submit handle; terminal output (when wait=true) comes from waitForRun above
-            logger.info("RunAgentReactor: runId={} status={}", handle.getRunId(), handle.getStatus());
+            if (includeMessages) {
+                output.put("messages", collectRunMessages(roomId, handle.getRunId()));
+            }
+            AgentHarnessResult result = handle.getResult();
+
+            if (result != null) {
+                logger.info("RunAgentReactor: completed runId={} iterations={} reflections={} tools={}",
+                        handle.getRunId(), result.getIterations(), result.getReflectionsUsed(),
+                        result.getToolCallRecords().size());
+            } else {
+                logger.info("RunAgentReactor: runId={} status={}", handle.getRunId(), handle.getStatus());
+            }
 
             return new NounMetadata(output, PixelDataType.MAP,
                     PixelOperationType.OPERATION);
@@ -167,6 +232,72 @@ public class RunAgentReactor extends AbstractReactor {
     @Override
     public String getReactorDescription() {
         return "Start a durable generic agent loop using a pluggable harness. By default RunAgent waits for terminal state; pass wait=false for async submission. maxTurns applies to the SEMOSS harness tool loop; maxReflections controls optional self-critique rounds.";
+    }
+
+    /**
+     * Persist a cancelled initial-ask turn without running the agent loop.
+     * Assembles the assistant response from {@code responseParts} and commits
+     * the input/response pair via {@link Room#ask(InputMessage, IModelEngine, String, ResponseMessage)}.
+     * Optionally appends a hidden user-note / assistant-ack pair so the next
+     * turn's provider payload signals the prior response was cut short.
+     *
+     * <p>Returns a playground-shape map ({@code inputMessage}, {@code responseMessage},
+     * {@code extraMessages}) rather than {@link RunAgentResult#toMap()}, since
+     * there is no runId or harness result to report — the FE cancel flow already
+     * consumes this shape from AskPlayground.
+     */
+    private NounMetadata commitCancelledInitialAsk(String roomId, String input, String engineIdFallback,
+            Map<String, Object> paramMap, List<String> inputImages, List<String> inputImageURLs,
+            String parentMessageId, List<Map<String, Object>> responseParts, String hiddenMessage) {
+        if (engineIdFallback == null || engineIdFallback.trim().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "engine is required for RunAgent cancel-commit (responseParts) — the harness normally resolves"
+                            + " it from room options but the cancel-commit path does not run the harness");
+        }
+        IModelEngine modelEngine = Utility.getModel(engineIdFallback.trim());
+        if (modelEngine == null) {
+            throw new IllegalArgumentException(
+                    "Could not load model engine '" + engineIdFallback + "' for room '" + roomId + "'");
+        }
+
+        List<String> copiedImages = stageMediaInputs(roomId, input, engineIdFallback, inputImages);
+        Room room = RoomUtils.createRoomIfNotExists(roomId, insight, modelEngine, input);
+
+        String systemPrompt = room.getSystemPromptForModel();
+        InputMessage msg = InputMessage.builder(room).withSystemPrompt(systemPrompt).withText(input)
+                .withMediaInputs(copiedImages, room).withMediaUrls(inputImageURLs)
+                .withModelType(modelEngine.getModelType())
+                .withParamMap(paramMap != null ? paramMap : new HashMap<>()).build();
+
+        ResponseMessage prebuilt = PlaygroundUtils.buildResponseMessageFromParts(responseParts);
+        ResponseMessage response = room.commitPrebuiltTurn(msg, modelEngine, parentMessageId, prebuilt);
+
+        List<AbstractMessage> extraMessages = new ArrayList<>();
+        if (hiddenMessage != null && !hiddenMessage.isEmpty()) {
+            PlaygroundUtils.appendHiddenPair(room, modelEngine, hiddenMessage, response.getMessageId(),
+                    insight.getUser().getPrimaryLoginToken().getId(), extraMessages);
+        }
+
+        Map<String, Object> pixelReturn = new LinkedHashMap<>();
+        pixelReturn.put("inputMessage", jsonToMap(MessageUtils.toJsonWithImage(msg)));
+        pixelReturn.put("responseMessage", jsonToMap(MessageUtils.toJsonWithImage(response)));
+
+        List<Map<String, Object>> extraMessagesList = new ArrayList<>();
+        for (int i = 0; i + 1 < extraMessages.size(); i += 2) {
+            Map<String, Object> pair = new LinkedHashMap<>();
+            pair.put("inputMessage", jsonToMap(MessageUtils.toJsonWithImage(extraMessages.get(i))));
+            pair.put("responseMessage", jsonToMap(MessageUtils.toJsonWithImage(extraMessages.get(i + 1))));
+            extraMessagesList.add(pair);
+        }
+        pixelReturn.put("extraMessages", extraMessagesList);
+
+        pixelReturn.put("runId", null);
+        pixelReturn.put("status", "CANCELLED_COMMIT");
+        pixelReturn.put("roomId", roomId);
+
+        logger.info("RunAgentReactor: cancel-commit persisted roomId={} extraPairs={}", roomId,
+                extraMessagesList.size());
+        return new NounMetadata(pixelReturn, PixelDataType.MAP, PixelOperationType.OPERATION);
     }
 
     // Helpers
@@ -191,11 +322,51 @@ public class RunAgentReactor extends AbstractReactor {
         return RoomUtils.copyFilesToRoomFolder(inputImages, room, insight);
     }
 
-    private void validateMediaSupported(IAgentHarness harness, List<String> inputImages,
-            List<String> inputImageURLs) {
+    /**
+     * Collect the full message history for a single agent run, in chronological
+     * order. Filters the room's messages by the {@code agentRunId} ornament that the
+     * harness stamps on every message it produces, then serializes each via the same
+     * parts-based projection used for persistence (rich {@code parts}/{@code ornaments}
+     * shape, base64 image data excluded). Returns an empty list when no tagged
+     * messages exist, or {@code null} on a lookup/serialization failure (best-effort).
+     */
+    private List<Object> collectRunMessages(String roomId, String runId) {
+        if (runId == null || runId.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        try {
+            Room room = RoomUtils.getOrLoadRoom(roomId, this.insight);
+            List<AbstractMessage> all = room != null ? room.getMessages() : null;
+            if (all == null || all.isEmpty()) {
+                return Collections.emptyList();
+            }
+            List<AbstractMessage> runMessages = new ArrayList<>();
+            for (AbstractMessage m : all) {
+                if (m == null) {
+                    continue;
+                }
+                Object tag = m.getOrnament(SemossAgentHarness.ORNAMENT_AGENT_RUN_ID);
+                if (tag != null && runId.equals(String.valueOf(tag))) {
+                    runMessages.add(m);
+                }
+            }
+            if (runMessages.isEmpty()) {
+                return Collections.emptyList();
+            }
+            // Parse the serialized projection back into plain Maps/Lists so the value
+            // nests cleanly in the reactor's MAP return (vs. a raw JSON string).
+            return new JSONArray(MessageUtils.toJsonArray(runMessages)).toList();
+        } catch (Exception e) {
+            logger.warn("RunAgentReactor: failed to collect run messages for runId={}: {}", runId, e.getMessage());
+            return null;
+        }
+    }
+
+    private void validateMediaSupported(String harnessType, List<String> inputImages, List<String> inputImageURLs) {
         if (sizeOf(inputImages) == 0 && sizeOf(inputImageURLs) == 0) {
             return;
         }
+        IAgentHarness harness = AgentHarnessRegistry.getOrDefault(harnessType);
         if (!harness.supportsMediaInput()) {
             throw new IllegalArgumentException("RunAgent media input is not supported for harnessType='"
                     + harness.getName() + "'");
@@ -282,7 +453,8 @@ public class RunAgentReactor extends AbstractReactor {
 
     @Override
     protected MCP_KEY_TYPE getKeyTypeForMCP(String key) {
-        if (key.equals(ReactorKeysEnum.IMAGE.getKey()) || key.equals(ReactorKeysEnum.URL.getKey())) {
+        if (key.equals(ReactorKeysEnum.IMAGE.getKey()) || key.equals(ReactorKeysEnum.URL.getKey())
+                || RESPONSE_PARTS_KEY.equals(key)) {
             return MCP_KEY_TYPE.ARRAY;
         }
         if (key.equals(ReactorKeysEnum.PARAM_VALUES_MAP.getKey()) || key.equals(ReactorKeysEnum.AGENT_PARAMS.getKey())) {
@@ -298,6 +470,20 @@ public class RunAgentReactor extends AbstractReactor {
         }
         if (key.equals(ReactorKeysEnum.URL.getKey())) {
             return "Array of image file URLs whose contents will be fetched when building the initial agent message.";
+        }
+        if (key.equals(INCLUDE_MESSAGES_KEY)) {
+            return "When true, returns the run's full message history (input, assistant turns, tool calls/results) under 'messages'. Implies wait=true.";
+        }
+        if (RESPONSE_PARTS_KEY.equals(key)) {
+            return "Optional. When provided, the agent loop is skipped and this array of response parts"
+                    + " (each a map with type=THINKING|TEXT and matching payload) is persisted as the assistant"
+                    + " response for a single initial-ask turn. Used by the FE cancel flow to commit whatever"
+                    + " streamed before the user hit stop on the first ask of a RunAgent turn. Requires engine.";
+        }
+        if (HIDDEN_MESSAGE_KEY.equals(key)) {
+            return "Optional. Cancel-flow only (paired with " + RESPONSE_PARTS_KEY + "). A hidden user-side note"
+                    + " appended after the visible turn, plus an auto-generated assistant ack, so the model sees on"
+                    + " the next turn that its previous response was cut short. Ignored on live runs.";
         }
         return super.getDescriptionForKey(key);
     }

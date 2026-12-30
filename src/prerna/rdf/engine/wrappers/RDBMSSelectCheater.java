@@ -75,7 +75,7 @@ public class RDBMSSelectCheater extends AbstractWrapper implements IConstructWra
 			rs = (ResultSet) map.get(IRDBMSEngine.RESULTSET_OBJECT);
 			setVariables(); // get the variables
 		} catch (Exception e) {
-			classLogger.error("Error executing the query and retrieving the result set", e);
+			classLogger.error(Constants.STACKTRACE, e);
 			ConnectionUtils.closeAllConnections(conn, stmt, rs);
 		}
 	}
@@ -98,9 +98,8 @@ public class RDBMSSelectCheater extends AbstractWrapper implements IConstructWra
 	}
 
 	private IConstructStatement populateQueryResults() {
-		// I know I need to run the magic of doing multiple indexes, but this is how we
-		// run it for now i.e. assumes 3 only
-		IConstructStatement stmt = null;
+		IConstructStatement stmt = null; // I know I need to run the magic of doing multiple indexes, but this is how we
+											// run it for now i.e. assumes 3 only
 		try {
 			if (rs.next()) {
 				stmt = new ConstructStatement();
@@ -139,7 +138,7 @@ public class RDBMSSelectCheater extends AbstractWrapper implements IConstructWra
 				stmt.setPredicate(predicate);
 			}
 		} catch (SQLException e) {
-			classLogger.error("Error reading the next construct statement from the result set", e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 		return stmt;
 	}
@@ -206,7 +205,7 @@ public class RDBMSSelectCheater extends AbstractWrapper implements IConstructWra
 
 				if (query.startsWith("SELECT")) {
 					SQLQueryParser p = new SQLQueryParser(query);
-					Map<String, Map<String, String>> h = p.getReturnVarsFromQuery(query);
+					Hashtable<String, Hashtable<String, String>> h = p.getReturnVarsFromQuery(query);
 
 					if (h != null && !h.isEmpty()) {
 						for (String tab : h.keySet()) {
@@ -240,13 +239,14 @@ public class RDBMSSelectCheater extends AbstractWrapper implements IConstructWra
 				int type = rsmd.getColumnType(colIndex);
 				columnTypes.put(headers[colIndex - 1], type);
 
-				// will use this to find what is the type to strap it together
-				if (logName != null && logName.length() != 0) {
+				if (logName != null && logName.length() != 0) // will use this to find what is the type to strap it
+																// together
+				{
 					columnTables.put(headers[colIndex - 1], logName);
 				}
 			}
 		} catch (SQLException e) {
-			classLogger.error("Error setting the variables from the result set metadata", e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 	}
 

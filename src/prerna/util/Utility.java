@@ -34,6 +34,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
@@ -55,6 +56,9 @@ import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.KeyManagementException;
+import java.security.KeyStoreException;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.text.DateFormat;
 import java.text.DecimalFormat;
@@ -69,17 +73,21 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.StringTokenizer;
+import java.util.TreeMap;
 import java.util.Vector;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
@@ -102,6 +110,18 @@ import javax.xml.parsers.ParserConfigurationException;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
+import org.apache.http.HttpEntity;
+import org.apache.http.NameValuePair;
+import org.apache.http.client.entity.UrlEncodedFormEntity;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpPost;
+import org.apache.http.client.utils.URIBuilder;
+import org.apache.http.conn.ssl.SSLConnectionSocketFactory;
+import org.apache.http.conn.ssl.SSLContextBuilder;
+import org.apache.http.conn.ssl.TrustSelfSignedStrategy;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.HttpClients;
+import org.apache.http.message.BasicNameValuePair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -316,13 +336,13 @@ public final class Utility {
 		// NOTE: this process always assumes only one parameter is selected
 		// Hashtable is of pattern <String to be replaced> <replacement>
 		// key will be surrounded with @ just to be in sync
-		classLogger.debug("Param Hash is {}", paramHash);
+		classLogger.debug("Param Hash is " + paramHash);
 
 		Iterator keys = paramHash.keySet().iterator();
 		while (keys.hasNext()) {
 			String key = (String) keys.next();
 			String value = paramHash.get(key).get(0) + "";
-			classLogger.debug("Replacing {}<<>>{}{}", key, value, query.indexOf("@" + key + "@"));
+			classLogger.debug("Replacing " + key + "<<>>" + value + query.indexOf("@" + key + "@"));
 			if (!value.equalsIgnoreCase(Constants.EMPTY)) {
 				query = query.replace("@" + key + "@", value);
 			}
@@ -343,7 +363,7 @@ public final class Utility {
 		// NOTE: this process always assumes only one parameter is selected
 		// Hashtable is of pattern <String to be replaced> <replacement>
 		// key will be surrounded with @ just to be in sync
-		classLogger.debug("Param Hash is {}", paramHash);
+		classLogger.debug("Param Hash is " + paramHash);
 
 		Iterator keys = paramHash.keySet().iterator();
 		while (keys.hasNext()) {
@@ -382,6 +402,78 @@ public final class Utility {
 		}
 
 		return instanceName;
+	}
+
+	/**
+	 * Splits up a URI into tokens based on "/" character and uses logic to return
+	 * the node instance name for a display name of a property where the node's
+	 * display name is prior to the property display name.
+	 * 
+	 * @param String URI to be split into tokens.
+	 * @return String Instance name.
+	 */
+	public static String getInstanceNodeName(String uri) {
+		StringTokenizer tokens = new StringTokenizer(uri + "", "/");
+		int totalTok = tokens.countTokens() - 1;
+		String instanceName = null;
+
+		for (int tokIndex = 0; tokIndex <= totalTok && tokens.hasMoreElements(); tokIndex++) {
+			if (tokIndex + 2 == totalTok) {
+				tokens.nextToken();
+			} else if (tokIndex + 1 == totalTok) {
+				instanceName = tokens.nextToken();
+			} else {
+				tokens.nextToken();
+			}
+		}
+
+		return instanceName;
+	}
+
+	/**
+	 * Splits up a URI into tokens based on "/" character and uses logic to return
+	 * the primary key.
+	 * 
+	 * @param String URI to be split into tokens.
+	 *               (BASE_URI/Concept/PRIMARY_KEY/INSTANCE_NAME
+	 * 
+	 * @return String Primary Key
+	 */
+	public static String getPrimaryKeyFromURI(String uri) {
+		String[] elements = uri.split("/");
+		if (elements.length >= 2) {
+			return elements[elements.length - 2];
+		} else {
+			return uri;
+		}
+	}
+
+	public static String getFQNodeName(IDatabaseEngine engine, String URI) {
+		if (engine.getDatabaseType() == IDatabaseEngine.DATABASE_TYPE.RDBMS) {
+			return getInstanceName(URI) + "__" + getPrimaryKeyFromURI(URI);
+		} else {
+			return getInstanceName(URI);
+		}
+	}
+
+	/**
+	 * Splits up a URI into tokens based on "/" character and uses logic to return
+	 * the base URI
+	 * 
+	 * @param String URI to be split into tokens.
+	 * @return String Base URI
+	 */
+	public static String getBaseURI(String uri) {
+		int indexOf = uri.lastIndexOf('/');
+		String baseURI = uri.substring(0, indexOf);
+
+		indexOf = baseURI.lastIndexOf('/');
+		baseURI = baseURI.substring(0, indexOf);
+
+		indexOf = baseURI.lastIndexOf('/');
+		baseURI = baseURI.substring(0, indexOf);
+
+		return baseURI;
 	}
 
 	/**
@@ -682,6 +774,15 @@ public final class Utility {
 		return formatter.format(roundedValue);
 	}
 
+	public static boolean isFactorType(String dataType) {
+		dataType = dataType.toUpperCase().trim();
+		if (dataType.startsWith("FACTOR") || dataType.startsWith("ORDER")) {
+			return true;
+		}
+
+		return false;
+	}
+
 	/**
 	 * Changes a value within the properties file for a given key
 	 * 
@@ -923,26 +1024,26 @@ public final class Utility {
 		String retString = original;
 
 		retString = retString.trim();
-		retString = retString.replace("\t", " ");// replace tabs with spaces
+		retString = retString.replaceAll("\t", " ");// replace tabs with spaces
 		while (retString.contains("  ")) {
 			retString = retString.replace("  ", " ");
 		}
-		retString = retString.replace("{", "(");
-		retString = retString.replace("}", ")");
+		retString = retString.replaceAll("\\{", "(");
+		retString = retString.replaceAll("\\}", ")");
 		retString = retString.replace("'", "");// remove apostrophe
 		if (replaceForRDF) {
-			retString = retString.replace("\"", "'");// replace double quotes with single quotes
+			retString = retString.replaceAll("\"", "'");// replace double quotes with single quotes
 		}
 		retString = retString.replace(" ", "_");// replace spaces with underscores
 		if (!property) {
 			if (replaceForwardSlash) {
 				retString = retString.replace("/", "-");// replace forward slashes with dashes
 			}
-			retString = retString.replace("\\", "-");// replace backslashes with dashes
+			retString = retString.replaceAll("\\\\", "-");// replace backslashes with dashes
 		}
 
-		retString = retString.replace("|", "-");// replace vertical lines with dashes
-		retString = retString.replace("\n", " ");
+		retString = retString.replaceAll("\\|", "-");// replace vertical lines with dashes
+		retString = retString.replaceAll("\n", " ");
 		retString = retString.replace("<", "(");
 		retString = retString.replace(">", ")");
 
@@ -1017,9 +1118,148 @@ public final class Utility {
 		}
 	}
 
+	public static String retrieveResult(String api, Hashtable<String, String> params) {
+		String output = "";
+		BufferedReader stream = null;
+		InputStreamReader inputStream = null;
+		CloseableHttpClient httpclient = null;
+		try {
+			URIBuilder uri = new URIBuilder(api);
+
+			classLogger.debug("Getting data from the API...  " + api);
+			classLogger.debug("Params is " + params);
+
+			SSLContextBuilder builder = new SSLContextBuilder();
+			builder.loadTrustMaterial(null, new TrustSelfSignedStrategy());
+			SSLConnectionSocketFactory sslsf = new SSLConnectionSocketFactory(builder.build(),
+					SSLConnectionSocketFactory.ALLOW_ALL_HOSTNAME_VERIFIER);
+			httpclient = HttpClients.custom().setSSLSocketFactory(sslsf).build();
+
+			HttpPost get = new HttpPost(api);
+			if (params != null) // add the parameters
+			{
+				List<NameValuePair> nvps = new ArrayList<>();
+				for (Enumeration<String> keys = params.keys(); keys.hasMoreElements();) {
+					String key = keys.nextElement();
+					String value = params.get(key);
+					uri.addParameter(key, cleanHttpResponse(value));
+					nvps.add(new BasicNameValuePair(key, value));
+				}
+				get.setEntity(new UrlEncodedFormEntity(nvps));
+				// get = new HttpPost(uri.build());
+			}
+
+			CloseableHttpResponse response = httpclient.execute(get);
+			HttpEntity entity = response.getEntity();
+
+			if (entity != null) {
+				inputStream = new InputStreamReader(entity.getContent());
+				stream = new BufferedReader(inputStream);
+				String data = null;
+				while ((data = stream.readLine()) != null) {
+					output = output + data;
+				}
+			}
+		} catch (RuntimeException ex) {
+			classLogger.error("Failed to retrieve HTTP response body: {}", ex.getMessage(), ex);
+		} catch (IOException ioe) {
+			classLogger.error("Failed to retrieve HTTP response body: {}", ioe.getMessage(), ioe);
+		} catch (NoSuchAlgorithmException nsae) {
+			classLogger.error("Failed to retrieve HTTP response body: {}", nsae.getMessage(), nsae);
+		} catch (KeyStoreException kse) {
+			classLogger.error("Failed to retrieve HTTP response body: {}", kse.getMessage(), kse);
+		} catch (URISyntaxException use) {
+			classLogger.error("Failed to retrieve HTTP response body: {}", use.getMessage(), use);
+		} catch (KeyManagementException kme) {
+			classLogger.error("Failed to retrieve HTTP response body: {}", kme.getMessage(), kme);
+		} finally {
+			try {
+				if (inputStream != null) {
+					inputStream.close();
+				}
+				if (stream != null) {
+					stream.close();
+				}
+			} catch (IOException e) {
+				classLogger.error("Failed to close image response stream", e);
+			}
+			try {
+				if (httpclient != null) {
+					httpclient.close();
+				}
+				if (stream != null) {
+					stream.close();
+				}
+			} catch (IOException e) {
+				classLogger.error("Failed to close HTTP client while retrieving response body", e);
+			}
+		}
+		if (output.length() == 0) {
+			output = null;
+		}
+
+		return output;
+	}
+
+	public static InputStream getStream(String api, Hashtable<String, String> params) {
+		HttpEntity entity;
+		CloseableHttpClient httpclient = null;
+		try {
+			URIBuilder uri = new URIBuilder(api);
+
+			classLogger.info("Getting data from the API...  " + Utility.cleanLogString(api));
+			classLogger.info("Params are " + Utility.cleanLogMap(params, "HASHTABLE"));
+
+			SSLContextBuilder builder = new SSLContextBuilder();
+			builder.loadTrustMaterial(null, new TrustSelfSignedStrategy());
+			SSLConnectionSocketFactory sslsf = new SSLConnectionSocketFactory(builder.build(),
+					SSLConnectionSocketFactory.ALLOW_ALL_HOSTNAME_VERIFIER);
+			httpclient = HttpClients.custom().setSSLSocketFactory(sslsf).build();
+
+			HttpPost get = new HttpPost(api);
+			if (params != null) // add the parameters
+			{
+				List<NameValuePair> nvps = new ArrayList<>();
+				for (Enumeration<String> keys = params.keys(); keys.hasMoreElements();) {
+					String key = keys.nextElement();
+					String value = params.get(key);
+					uri.addParameter(key, value);
+					nvps.add(new BasicNameValuePair(key, value));
+				}
+				get.setEntity(new UrlEncodedFormEntity(nvps));
+				// get = new HttpPost(uri.build());
+			}
+
+			CloseableHttpResponse response = httpclient.execute(get);
+			entity = response.getEntity();
+			return entity.getContent();
+
+		} catch (RuntimeException ex) {
+			classLogger.error("Failed to retrieve HTTP response stream: {}", ex.getMessage(), ex);
+		} catch (IOException ioe) {
+			classLogger.error("Failed to retrieve HTTP response stream: {}", ioe.getMessage(), ioe);
+		} catch (NoSuchAlgorithmException nsae) {
+			classLogger.error("Failed to retrieve HTTP response stream: {}", nsae.getMessage(), nsae);
+		} catch (KeyStoreException kse) {
+			classLogger.error("Failed to retrieve HTTP response stream: {}", kse.getMessage(), kse);
+		} catch (URISyntaxException use) {
+			classLogger.error("Failed to retrieve HTTP response stream: {}", use.getMessage(), use);
+		} catch (KeyManagementException kme) {
+			classLogger.error("Failed to retrieve HTTP response stream: {}", kme.getMessage(), kme);
+		}
+		return null;
+	}
+
 	public static ISelectWrapper processQuery(IDatabaseEngine engine, String query) {
-		classLogger.debug("PROCESSING QUERY: {}", query);
+		classLogger.debug("PROCESSING QUERY: " + query);
+
 		ISelectWrapper wrapper = WrapperManager.getInstance().getSWrapper(engine, query);
+
+		/*
+		 * SesameJenaSelectWrapper sjsw = new SesameJenaSelectWrapper(); //run the query
+		 * against the engine provided sjsw.setEngine(engine); sjsw.setQuery(query);
+		 * sjsw.executeQuery(); return sjsw;
+		 */
 		return wrapper;
 	}
 
@@ -1132,7 +1372,7 @@ public final class Utility {
 	}
 
 	public static IPlaySheet getPlaySheet(IDatabaseEngine engine, String psName) {
-		classLogger.info("Trying to get playsheet for {}", Utility.cleanLogString(psName));
+		classLogger.info("Trying to get playsheet for " + Utility.cleanLogString(psName));
 		String psClassName = null;
 		if (engine != null) {
 			psClassName = engine.getProperty(psName);
@@ -1156,7 +1396,7 @@ public final class Utility {
 	}
 
 	public static IDataMaker getDataMaker(IDatabaseEngine engine, String dataMakerName) {
-		classLogger.info("Trying to get data maker for {}", Utility.cleanLogString(dataMakerName));
+		classLogger.info("Trying to get data maker for " + Utility.cleanLogString(dataMakerName));
 		String dmClassName = null;
 		if (engine != null) {
 			dmClassName = engine.getProperty(dataMakerName);
@@ -1180,7 +1420,7 @@ public final class Utility {
 	}
 
 	public static ISEMOSSTransformation getTransformation(IDatabaseEngine engine, String transName) {
-		classLogger.info("Trying to get transformation for {}", Utility.cleanLogString(transName));
+		classLogger.info("Trying to get transformation for " + Utility.cleanLogString(transName));
 		String transClassName = (String) DIHelper.getInstance().getLocalProp(transName);
 		if (transClassName == null) {
 			transClassName = Utility.getDIHelperProperty(transName);
@@ -1194,7 +1434,7 @@ public final class Utility {
 	}
 
 	public static ISEMOSSAction getAction(IDatabaseEngine engine, String actionName) {
-		classLogger.info("Trying to get action for {}", Utility.cleanLogString(actionName));
+		classLogger.info("Trying to get action for " + Utility.cleanLogString(actionName));
 		String actionClassName = (String) DIHelper.getInstance().getLocalProp(actionName);
 		if (actionClassName == null) {
 			actionClassName = Utility.getDIHelperProperty(actionName);
@@ -1210,7 +1450,7 @@ public final class Utility {
 	public static Object getClassFromString(String className) {
 		Object obj = null;
 		try {
-			classLogger.debug("Dataframe name is {}", Utility.cleanLogString(className));
+			classLogger.debug("Dataframe name is " + Utility.cleanLogString(className));
 			obj = Class.forName(className).getDeclaredConstructor().newInstance();
 		} catch (ClassNotFoundException cnfe) {
 			classLogger.error("Failed to instantiate class from name: {}", cnfe.getMessage(), cnfe);
@@ -1425,7 +1665,7 @@ public final class Utility {
 
 	public static boolean isIntegerType(String dataType) {
 		dataType = dataType.toUpperCase().trim();
-		return (dataType.startsWith("IDENTITY") || dataType.startsWith("LONG") || dataType.startsWith("INT")
+		if (dataType.startsWith("IDENTITY") || dataType.startsWith("LONG") || dataType.startsWith("INT")
 				|| dataType.startsWith("INTEGER") || dataType.startsWith("MEDIUMINT") || dataType.startsWith("INT4")
 				|| dataType.startsWith("SIGNED") || dataType.startsWith("SERIAL")
 
@@ -1439,29 +1679,41 @@ public final class Utility {
 				|| dataType.startsWith("BIGINT") || dataType.startsWith("INT8")
 
 				// PANDAS
-				|| dataType.contains("DTYPE('INT64')"));
+				|| dataType.contains("DTYPE('INT64')")) {
+			return true;
+		}
+
+		return false;
 	}
 
 	public static boolean isBoolean(String dataType) {
 		dataType = dataType.toUpperCase().trim();
-		return (dataType.startsWith("BOOL") || dataType.startsWith("BIT"));
+		if (dataType.startsWith("BOOL") || dataType.startsWith("BIT")) {
+			return true;
+		}
+
+		return false;
 	}
 
 	public static boolean isDoubleType(String dataType) {
 		dataType = dataType.toUpperCase().trim();
-		return (dataType.startsWith("NUMBER") || dataType.startsWith("MONEY") || dataType.startsWith("SMALLMONEY")
+		if (dataType.startsWith("NUMBER") || dataType.startsWith("MONEY") || dataType.startsWith("SMALLMONEY")
 				|| dataType.startsWith("DECIMAL") || dataType.startsWith("DEC") || dataType.startsWith("NUMERIC")
 				|| dataType.startsWith("DOUBLE") || dataType.startsWith("PRECISION") || dataType.startsWith("FLOAT")
 				|| dataType.startsWith("FLOAT8")
 				// REAL TYPE
 				|| dataType.startsWith("REAL") || dataType.startsWith("FLOAT4")
 				// PANDAS
-				|| dataType.contains("DTYPE('FLOAT64')"));
+				|| dataType.contains("DTYPE('FLOAT64')")) {
+			return true;
+		}
+
+		return false;
 	}
 
 	public static boolean isStringType(String dataType) {
 		dataType = dataType.toUpperCase().trim();
-		return (dataType.equals("STRING")
+		if (dataType.equals("STRING")
 				// VARCHAR TYPE
 				|| dataType.startsWith("VARCHAR") || dataType.startsWith("TEXT") || dataType.startsWith("LONGVARCHAR")
 				|| dataType.startsWith("VARCHAR2") || dataType.startsWith("NVARCHAR")
@@ -1477,22 +1729,25 @@ public final class Utility {
 				|| dataType.startsWith("FACTOR")
 
 				// PANDAS
-				|| dataType.contains("DTYPE('O')"));
+				|| dataType.contains("DTYPE('O')")
+
+		) {
+			return true;
+		}
+
+		return false;
 	}
 
 	public static boolean isDateType(String dataType) {
 		dataType = dataType.toUpperCase().trim();
+
 		return dataType.equals("DATE");
 	}
 
 	public static boolean isTimeStamp(String dataType) {
 		dataType = dataType.toUpperCase().trim();
-		return dataType.startsWith("TIMESTAMP") || dataType.startsWith("DATETIME");
-	}
 
-	public static boolean isFactorType(String dataType) {
-		dataType = dataType.toUpperCase().trim();
-		return dataType.startsWith("FACTOR") || dataType.startsWith("ORDER");
+		return dataType.startsWith("TIMESTAMP") || dataType.startsWith("DATETIME");
 	}
 
 	/**
@@ -1565,7 +1820,7 @@ public final class Utility {
 			DIHelper.getInstance().setEngineProperty(Constants.ENGINES, engineNames);
 		}
 
-		classLogger.info("Loading engine {} of type = {}", engineId, engineType);
+		classLogger.info("Loading engine " + engineId + " of type = " + engineType);
 		if (syncToLocalMaster) {
 			// sync up the engine metadata now
 			Utility.synchronizeEngineMetadata(engineId);
@@ -1605,7 +1860,7 @@ public final class Utility {
 
 			if (engines.startsWith(engineId) || engines.contains(";" + engineId + ";")
 					|| engines.endsWith(";" + engineId)) {
-				classLogger.debug("Engine {} is already loaded...", engineId);
+				classLogger.debug("Engine " + engineId + " is already loaded...");
 				// engines are by default loaded so that we can keep track on the front end of
 				// engine/all call
 				// so even though it is added here there is a good possibility it is not loaded
@@ -1628,8 +1883,8 @@ public final class Utility {
 			File engineAssets = new File(
 					EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engineId, engineName));
 			boolean hasAssetsFolder = engineAssets.exists() && engineAssets.isDirectory();
-			classLogger.info("Engine assets directory for {} exists = {}",
-					SmssUtilities.getUniqueName(engineName, engineId), hasAssetsFolder);
+			classLogger.info("Engine assets directory for " + SmssUtilities.getUniqueName(engineName, engineId)
+					+ " exists = " + hasAssetsFolder);
 
 			if (smssFilePath == null) {
 				engine.open(smssProp);
@@ -1650,7 +1905,7 @@ public final class Utility {
 					|| Boolean.parseBoolean(DIHelper.getInstance().getLocalProp("core") + "")) {
 				// for database, load into local master as well
 				if (engine.getCatalogType() == IEngine.CATALOG_TYPE.DATABASE) {
-					if (!SystemDefaultEngines.getDatabaseIgnoreLocalMaster().contains(engineId)) {
+					if (!SystemDefaultDatabases.getDatabaseIgnoreLocalMaster().contains(engineId)) {
 						synchronizeEngineMetadata(engineId);
 					}
 				}
@@ -1663,13 +1918,12 @@ public final class Utility {
 				// we didn't have the assets directory when we started, do we have it now?
 				hasAssetsFolder = engineAssets.exists() && engineAssets.isDirectory();
 				if (hasAssetsFolder) {
-					classLogger.info(
-							"After loading engine {} assets directory exists. Sync to cloud storage if enabled",
-							SmssUtilities.getUniqueName(engineName, engineId));
+					classLogger.info("After loading engine " + SmssUtilities.getUniqueName(engineName, engineId)
+							+ " assets directory exists. Sync to cloud storage if enabled");
 					ClusterUtil.pushEngine(engineId);
 				} else {
-					classLogger.info("After loading engine {} assets directory still does not exist",
-							SmssUtilities.getUniqueName(engineName, engineId));
+					classLogger.info("After loading engine " + SmssUtilities.getUniqueName(engineName, engineId)
+							+ " assets directory still does not exist");
 				}
 			}
 		} catch (Exception e) {
@@ -1703,13 +1957,32 @@ public final class Utility {
 
 			if (projects.startsWith(projectId) || projects.contains(";" + projectId + ";")
 					|| projects.endsWith(";" + projectId)) {
-				classLogger.debug("Project {} is already loaded...", projectId);
+				classLogger.debug("Project " + projectId + " is already loaded...");
 				// engines are by default loaded so that we can keep track on the front end of
 				// engine/all call
 				// so even though it is added here there is a good possibility it is not loaded
 				// so check to see this
 				if (DIHelper.getInstance().getProjectProperty(projectId) instanceof IProject) {
 					return (IProject) DIHelper.getInstance().getProjectProperty(projectId);
+				}
+			}
+
+			// clean up the SMSS files
+			{
+				try {
+					Properties props = Utility.loadProperties(smssFilePath);
+					boolean isAsset = Boolean.parseBoolean(props.getProperty(Constants.IS_ASSET_APP) + "");
+					if (!isAsset && props.get(Settings.PUBLIC_HOME_ENABLE) == null) {
+						classLogger.info("Updating project smss to include public home property");
+						Map<String, String> mods = new HashMap<>();
+						mods.put(Settings.PUBLIC_HOME_ENABLE, "false");
+						Utility.addKeysAtLocationIntoPropertiesFile(smssFilePath, Constants.CONNECTION_URL, mods);
+						// push to cloud
+						ClusterUtil.pushProjectSmss(projectId);
+					}
+				} catch (Exception e) {
+					classLogger.error("Failed to load project from SMSS metadata: {}", e.getMessage(), e);
+					// ignore
 				}
 			}
 
@@ -1793,7 +2066,7 @@ public final class Utility {
 		Date rdbmsDate = MasterDatabaseUtility.getEngineDate(engineId);
 		File owlFile = SmssUtilities.getOwlFile(smssFile, prop);
 		if (owlFile == null) {
-			classLogger.warn("Engine {} does not have an OWL file", SmssUtilities.getUniqueName(prop));
+			classLogger.warn("Engine " + SmssUtilities.getUniqueName(prop) + " does not have an OWL file");
 			return;
 		}
 		// block for removal in future version
@@ -1851,7 +2124,7 @@ public final class Utility {
 		SecureRandom secureRandom = new SecureRandom();
 		for (int i = 0; i < len; i++) {
 			double num = secureRandom.nextInt(alpha.length());
-			retString = retString + alpha.charAt(Double.valueOf(num).intValue());
+			retString = retString + alpha.charAt(new Double(num).intValue());
 		}
 
 		return retString;
@@ -1891,12 +2164,12 @@ public final class Utility {
 				// Acquire the lock on the engine,
 				// don't want several calls to try and load the engine at the same
 				// time
-				classLogger.info("Applying lock for project {}", Utility.cleanLogString(projectId));
+				classLogger.info("Applying lock for project " + Utility.cleanLogString(projectId));
 				ReentrantLock lock = null;
 				try {
 					lock = ProjectSyncUtility.getProjectLock(projectId);
 					lock.lock();
-					classLogger.info("Project {} is locked", Utility.cleanLogString(projectId));
+					classLogger.info("Project " + Utility.cleanLogString(projectId) + " is locked");
 
 					// Need to do a double check here,
 					// so if a different thread was waiting for the engine to load,
@@ -1921,13 +2194,13 @@ public final class Utility {
 						// actual load engine process
 						project = Utility.loadProject(smssFile, Utility.loadProperties(smssFile));
 					} else {
-						classLogger.debug("There is no SMSS File for the project {}...", projectId);
+						classLogger.debug("There is no SMSS File for the project " + projectId + "...");
 					}
 				} finally {
 					if (lock != null) {
 						// Make sure to unlock now
 						lock.unlock();
-						classLogger.info("Project {} is unlocked", Utility.cleanLogString(projectId));
+						classLogger.info("Project " + Utility.cleanLogString(projectId) + " is unlocked");
 					}
 				}
 			}
@@ -1957,10 +2230,10 @@ public final class Utility {
 			// Acquire the lock on the engine,
 			// don't want several calls to try and load the engine at the same
 			// time
-			classLogger.info("Applying lock for user asset project {}", projectId);
+			classLogger.info("Applying lock for user asset project " + projectId);
 			ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
 			lock.lock();
-			classLogger.info("User asset project {} is locked", projectId);
+			classLogger.info("User asset project " + projectId + " is locked");
 
 			try {
 				// Need to do a double check here,
@@ -1986,12 +2259,12 @@ public final class Utility {
 					// actual load engine process
 					project = Utility.loadProject(smssFile, Utility.loadProperties(Utility.normalizePath(smssFile)));
 				} else {
-					classLogger.debug("There is no SMSS File for the user asset project {}...", projectId);
+					classLogger.debug("There is no SMSS File for the user asset project " + projectId + "...");
 				}
 			} finally {
 				// Make sure to unlock now
 				lock.unlock();
-				classLogger.info("User asset project {} is unlocked", projectId);
+				classLogger.info("User asset project " + projectId + " is unlocked");
 			}
 		}
 
@@ -2097,12 +2370,12 @@ public final class Utility {
 				// Acquire the lock on the engine,
 				// don't want several calls to try and load the engine at the same
 				// time
-				classLogger.info("Applying lock for engine {} to pull", Utility.cleanLogString(engineId));
+				classLogger.info("Applying lock for engine " + Utility.cleanLogString(engineId) + " to pull");
 				ReentrantLock lock = null;
 				try {
 					lock = EngineSyncUtility.getEngineLock(engineId);
 					lock.lock();
-					classLogger.info("Engine {} is locked", Utility.cleanLogString(engineId));
+					classLogger.info("Engine " + Utility.cleanLogString(engineId) + " is locked");
 
 					// Need to do a double check here,
 					// so if a different thread was waiting for the engine to load,
@@ -2125,13 +2398,13 @@ public final class Utility {
 					} else if (prop != null) {
 						engine = Utility.loadEngine(null, prop);
 					} else {
-						classLogger.info("There is no SMSS File for the engine {}...",
-								Utility.cleanLogString(engineId));
+						classLogger.info(
+								"There is no SMSS File for the engine " + Utility.cleanLogString(engineId) + "...");
 					}
 
 					// Start with because the insights RDBMS has the id security_InsightsRDBMS
-					if (!SystemDefaultEngines.valueStartsWith(engineId,
-							SystemDefaultEngines.getDatabaseIgnoreSecurity())) {
+					if (!SystemDefaultDatabases.valueStartsWith(engineId,
+							SystemDefaultDatabases.getDatabaseIgnoreSecurity())) {
 						Map<String, String> envMap = System.getenv();
 						if (envMap.containsKey(ZKClient.ZK_SERVER)
 								|| envMap.containsKey(ZKClient.ZK_SERVER.toUpperCase())) {
@@ -2160,7 +2433,7 @@ public final class Utility {
 					// Make sure to unlock now
 					if (lock != null) {
 						lock.unlock();
-						classLogger.info("Engine {} is unlocked", Utility.cleanLogString(engineId));
+						classLogger.info("Engine " + Utility.cleanLogString(engineId) + " is unlocked");
 					}
 				}
 			}
@@ -2658,14 +2931,14 @@ public final class Utility {
 		}
 
 		long end = System.currentTimeMillis();
-		classLogger.info("Time to output file = {} ms. File written to:{}", (end - start),
-				Utility.normalizePath(fileLocation));
+		classLogger.info("Time to output file = " + (end - start) + " ms. File written to:"
+				+ Utility.normalizePath(fileLocation));
 
 		return f;
 	}
 
 	/**
-	 *
+	 * 
 	 * @param fileLocation
 	 * @param it
 	 * @return
@@ -2847,8 +3120,8 @@ public final class Utility {
 		}
 
 		long end = System.currentTimeMillis();
-		classLogger.info("Time to output file = {} ms. File written to:{}", (end - start),
-				Utility.normalizePath(fileLocation));
+		classLogger.info("Time to output file = " + (end - start) + " ms. File written to:"
+				+ Utility.normalizePath(fileLocation));
 
 		return f;
 	}
@@ -2966,7 +3239,7 @@ public final class Utility {
 		}
 
 		long end = System.currentTimeMillis();
-		classLogger.info("Time to output file = {} ms.", (end - start));
+		classLogger.info("Time to output file = " + (end - start) + " ms.");
 		return jsonArray;
 	}
 
@@ -2974,8 +3247,8 @@ public final class Utility {
 		if (s == null) {
 			return null;
 		}
-		s = URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20").replace("!", "\\%21").replace("'", "\\%27")
-				.replace("(", "\\%28").replace(")", "\\%29").replace("~", "\\%7E");
+		s = URLEncoder.encode(s, StandardCharsets.UTF_8).replaceAll("\\+", "%20").replace("!", "\\%21")
+				.replace("'", "\\%27").replace("(", "\\%28").replace(")", "\\%29").replace("~", "\\%7E");
 		return s;
 	}
 
@@ -2994,8 +3267,8 @@ public final class Utility {
 			}
 		}
 
-		String newS = s.replace("%20", "+").replace("%21", "!").replace("%27", "'").replace("%28", "(")
-				.replace("%29", ")").replace("%7E", "~");
+		String newS = s.replaceAll("\\%20", "+").replaceAll("\\%21", "!").replaceAll("\\%27", "'")
+				.replaceAll("\\%28", "(").replaceAll("\\%29", ")").replaceAll("\\%7E", "~");
 		s = URLDecoder.decode(newS, StandardCharsets.UTF_8);
 		return s;
 	}
@@ -3012,6 +3285,37 @@ public final class Utility {
 		}
 
 		return message;
+	}
+
+	public static Map<String, String> cleanLogMap(Map<String, String> paramTable, String typeOfMap) {
+		Map<String, String> cleanedParams = null;
+
+		switch (typeOfMap.toUpperCase(Locale.ENGLISH)) {
+		case "HASHTABLE":
+			cleanedParams = new Hashtable<>();
+			break;
+		case "HASHMAP":
+			cleanedParams = new HashMap<>();
+			break;
+		case "LINKEDHASHMAP":
+			cleanedParams = new LinkedHashMap<>();
+			break;
+		case "TREEMAP":
+			cleanedParams = new TreeMap<>();
+			break;
+		default:
+			cleanedParams = new HashMap<>();
+			break;
+		}
+
+		for (Entry<String, String> map : paramTable.entrySet()) {
+			String cleanedKey = Utility.cleanLogString(map.getKey());
+			String cleanedValue = Utility.cleanLogString(map.getValue());
+
+			cleanedParams.put(cleanedKey, cleanedValue);
+		}
+
+		return cleanedParams;
 	}
 
 	// ensure no CRLF injection into responses for malicious attacks
@@ -3964,8 +4268,8 @@ public final class Utility {
 		valid.add("powershell");
 
 		if (!valid.contains(terminalMode) && !valid.contains(terminalMode.toLowerCase())) {
-			classLogger.warn("Invalid terminal mode = {}. Switching to cmd for windows and bash for mac/linux.",
-					terminalMode);
+			classLogger.warn("Invalid terminal mode = " + terminalMode
+					+ ". Switching to cmd for windows and bash for mac/linux.");
 		}
 
 		return terminalMode;
@@ -4050,8 +4354,8 @@ public final class Utility {
 
 		if (!sameSiteString.equalsIgnoreCase("strict") && !sameSiteString.equalsIgnoreCase("lax")
 				&& !sameSiteString.equalsIgnoreCase("none")) {
-			classLogger.warn("Invalid samesite cookie option = '{}'. Must be 'strict', 'lax', or 'none'",
-					sameSiteString);
+			classLogger.warn(
+					"Invalid samesite cookie option = '" + sameSiteString + "'. Must be 'strict', 'lax', or 'none'");
 			classLogger.warn("Default to samesite cookie option 'none'");
 			return "none";
 		}
@@ -4309,7 +4613,7 @@ public final class Utility {
 		Path path = Paths.get(Utility.normalizePath(javaFolder));
 
 		if (Files.isDirectory(path)) {
-			classLogger.info("Compiling Java in Folder {}", javaFolder);
+			classLogger.info("Compiling Java in Folder " + javaFolder);
 			try (Stream<Path> p = Files.walk(path, FileVisitOption.FOLLOW_LINKS)) {
 				List<File> files = p.filter(Files::isRegularFile).map(Path::toAbsolutePath).filter(Utility::isJavaFile)
 						.filter(s -> !Utility.fileInRelativeHiddenDirectory(s, path)).map(Path::toFile)
@@ -4321,7 +4625,7 @@ public final class Utility {
 			} catch (IOException e) {
 				classLogger.error("Failed to compile Java source files: {}", e.getMessage(), e);
 			}
-			classLogger.info("Done compiling Java in Folder {}", javaFolder);
+			classLogger.info("Done compiling Java in Folder " + javaFolder);
 		}
 
 		return status;
@@ -4409,14 +4713,8 @@ public final class Utility {
 	}
 
 	/**
-	 * Validates that the given URL's domain is within the configured whitelist
-	 * ({@link Constants#WHITE_LIST_DOMAINS}). When no whitelist is configured all
-	 * domains are permitted.
-	 *
-	 * @param urlString the URL whose domain should be validated
-	 * @throws IllegalArgumentException when the URL is malformed, has no resolvable
-	 *                                  host/domain, or its domain is not
-	 *                                  whitelisted
+	 * 
+	 * @param urlString
 	 */
 	public static void checkIfValidDomain(String urlString) {
 		String whiteListDomains = Utility.getDIHelperProperty(Constants.WHITE_LIST_DOMAINS);
@@ -4424,34 +4722,18 @@ public final class Utility {
 			return;
 		}
 
-		List<String> domainList = Arrays.stream(whiteListDomains.split(",")).map(String::trim).filter(d -> !d.isEmpty())
-				.collect(Collectors.toList());
-
-		// URI is used instead of the deprecated java.net.URL constructor (deprecated
-		// since Java 20)
-		final String host;
+		List<String> domainList = Arrays.stream(whiteListDomains.split(",")).collect(Collectors.toList());
+		URL url = null;
 		try {
-			host = new URI(urlString).getHost();
-		} catch (URISyntaxException e) {
+			url = new URL(urlString);
+			final String host = url.getHost();
+			final InternetDomainName domainName = InternetDomainName.from(host).topPrivateDomain();
+			if (!domainList.contains(domainName.toString())) {
+				throw new IllegalArgumentException("You are not allowed to make requests to the URL: " + urlString);
+			}
+		} catch (MalformedURLException e) {
 			classLogger.error("Failed to validate domain URL: {}", e.getMessage(), e);
 			throw new IllegalArgumentException("Invalid URL: " + urlString + ". Detailed message: " + e.getMessage());
-		}
-
-		if (host == null || host.isBlank()) {
-			throw new IllegalArgumentException("Invalid URL: " + urlString + ". Unable to determine the host.");
-		}
-
-		final String topPrivateDomain;
-		try {
-			topPrivateDomain = InternetDomainName.from(host).topPrivateDomain().toString();
-		} catch (IllegalStateException | IllegalArgumentException e) {
-			// host is a raw IP or is not under a recognized public suffix (e.g. an internal
-			// hostname)
-			throw new IllegalArgumentException("You are not allowed to make requests to the URL: " + urlString);
-		}
-
-		if (!domainList.contains(topPrivateDomain)) {
-			throw new IllegalArgumentException("You are not allowed to make requests to the URL: " + urlString);
 		}
 	}
 
@@ -4577,7 +4859,7 @@ public final class Utility {
 		try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
 			String line;
 			while ((line = reader.readLine()) != null) {
-				classLogger.info(line);
+				System.out.println(line); // Replace with your logger
 			}
 		}
 
@@ -4588,7 +4870,10 @@ public final class Utility {
 			throw new IOException("Failed to set permissions on " + directory.getAbsolutePath()
 					+ ", chmod command exited with code " + exitCode);
 		} else {
-			classLogger.info("Changed permissions on {} with exit code {}", directory.getAbsolutePath(), exitCode);
+			System.out.println("Changed permissions on " + directory.getAbsolutePath() + " with exit code " + exitCode); // Replace
+																															// with
+																															// your
+																															// logger
 		}
 	}
 

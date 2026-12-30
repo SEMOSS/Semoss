@@ -35,8 +35,6 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import com.github.f4b6a3.uuid.alt.GUID;
-
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.message.AbstractMessage;
@@ -52,24 +50,22 @@ import prerna.reactor.agent.config.SubAgentSpec;
 import prerna.reactor.agent.exceptions.AgentBudgetException;
 import prerna.reactor.agent.exceptions.AgentBudgetException.BudgetKind;
 import prerna.reactor.agent.exceptions.AgentCancelledException;
-import prerna.reactor.agent.exceptions.AgentInputRequiredException;
 import prerna.reactor.agent.exceptions.AgentMaxTurnsException;
-import prerna.reactor.agent.mcp.MCPUtility;
-import prerna.reactor.agent.run.AgentRunActionStore;
 import prerna.reactor.agent.skill.SkillScanner;
 import prerna.reactor.agent.skill.SkillScanner.DiscoveredSkill;
 import prerna.reactor.agent.subagent.AgentSubAgentRegistry;
 import prerna.reactor.agent.subagent.SubAgentToolSynthesizer;
 
 /**
- * SEMOSS-native agent harness.
+ * SEMOSS-native agent harness - the canonical replacement for
+ * {@link prerna.reactor.agent.RoomAgentHarness}.
  *
  * <p>Capabilities:
  * <ul>
  * <li>Multi-turn tool loop with parallel tool execution
  * <li>Configurable reflection rounds
  * <li>Cooperative cancellation via {@code Thread.isInterrupted()}
- * <li>Run-time budget from {@link AgentConfig.Budgets} (0 = unlimited)
+ * <li>Run-time budget via {@code max_seconds} paramMap key (0 = unlimited)
  * <li>Turn cap, reflection cap, and spawn depth from {@link AgentRunContext#getAgentConfig()}
  * <li>Subagent spawning with per-run and per-turn spawn caps
  * <li>Pre/post tool hooks and run lifecycle hooks via {@link prerna.reactor.agent.IAgentRunHook}
@@ -85,7 +81,7 @@ public class SemossAgentHarness implements IAgentHarness {
 	/** Registry key {@value}. */
 	public static final String NAME = "semoss";
 
-	/** Harness-only paramMap key stripped before provider model calls. */
+	/** paramMap key for an optional run-time limit in seconds (0 = no limit). */
 	public static final String PARAM_MAX_SECONDS = "max_seconds";
 
 	private static final String PARAM_FILE_PATH = "file_path";
@@ -120,12 +116,9 @@ public class SemossAgentHarness implements IAgentHarness {
 	@Override
 	public AgentHarnessResult execute(AgentRunContext ctx) throws Exception {
 		Room room = ctx.getRoom();
-		AgentConfig agentConfig = ctx.getAgentConfig();
 		Map<String, Object> runtimeParamMap = ctx.getParamMap();
 		Map<String, Object> paramMap = new HashMap<>(runtimeParamMap);
-		// AgentConfigLoader has already combined the caller's requested limit with
-		// the workspace cap. This is the one wall-clock budget the harness enforces.
-		int enforcedMaxSeconds = agentConfig.getBudgets().getMaxSeconds();
+		int maxSeconds = resolveMaxSeconds(paramMap);
 		List<Map<String, Object>> defaultAndExplicitTools = PlatformAgentTools.resolveDefaultTools(paramMap);
 		stripHarnessOnlyParams(paramMap);
 		paramMap.put("stream", true);
@@ -133,6 +126,7 @@ public class SemossAgentHarness implements IAgentHarness {
 
 		// Spawn tools are shown when this run is below the configured depth cap.
 		// max_subagent_depth=0 disables spawning entirely; =1 = root only; =2 = root + one level; etc.
+		AgentConfig agentConfig = ctx.getAgentConfig();
 		AgentConfig.SubAgentSpawnPolicy policy = agentConfig.getSpawnPolicy();
 		List<SubAgentSpec> subAgentSpecs = agentConfig.getSubagents();
 		boolean canSpawn = ctx.getSpawnDepth() < policy.getMaxSubagentDepth();
@@ -193,70 +187,30 @@ public class SemossAgentHarness implements IAgentHarness {
 		try {
 			String systemPrompt = room.getSystemPromptForModel();
 
-			// Start the clock BEFORE the first model call so it counts against the resolved budget.
+			// Start the clock BEFORE the first model call so it counts against max_seconds.
 			AgentLoopState state = new AgentLoopState();
 			String inputMessageId = null;
 			String finalOutputMessageId = null;
 			int runMessageStartIndex = room.getMessages().size();
 
-			ResponseMessage response;
+			InputMessage firstMsg = InputMessage.builder(room).withSystemPrompt(systemPrompt).withText(ctx.getInput())
+					.withMediaInputs(ctx.getMediaInputPaths(), room).withMediaUrls(ctx.getMediaUrls())
+					.withModelType(ctx.getModelEngine().getModelType()).withParamMap(paramMap).build();
+			tagAgentRun(firstMsg, ctx.getRunId(), RUN_ROLE_INPUT);
+			inputMessageId = firstMsg.getMessageId();
 
-			if (ctx.isResumeMode()) {
-				// --- Resume mode ---
-				// The tool results were already written to the room by RunMCPToolReactor.
-				// If an older path already produced an assistant response, pick it up.
-				// Otherwise continue from the completed tool-result message here so the
-				// worker owns the post-HITL model call and harness prompt/tool context.
-				List<AbstractMessage> messages = room.getMessages();
-				AbstractMessage last = messages.isEmpty() ? null : messages.get(messages.size() - 1);
-				if (last instanceof ResponseMessage) {
-					response = (ResponseMessage) last;
-					logger.info("SemossAgentHarness: resume mode room={} picking up from messageId={}",
-							room.getId(), response.getMessageId());
-				} else if (last instanceof InputMessage && last.hasToolResultPart()) {
-					logger.info("SemossAgentHarness: resume mode room={} continuing from tool results messageId={}",
-							room.getId(), last.getMessageId());
-					Map<String, Object> resumeParams = new HashMap<>(paramMap);
-					injectHarnessTools(resumeParams, defaultAndExplicitTools, subAgentTools);
-					Object resumeModelResponse = room.continueAfterToolExecutionResults(resumeParams, last.getParentMessageId(),
-							ctx.getModelEngine(), ctx.getInsight());
-					if (resumeModelResponse == null) {
-						throw new IllegalStateException("Cannot resume agent run because tool results are incomplete");
-					}
-					AbstractMessage continuedLast = room.getMessages().isEmpty() ? null : room.getMessages().getLast();
-					if (!(continuedLast instanceof ResponseMessage)) {
-						throw new IllegalStateException("Cannot resume agent run because model continuation did not "
-								+ "produce an assistant response");
-					}
-					response = (ResponseMessage) continuedLast;
-				} else {
-					throw new IllegalStateException("Cannot resume agent run because latest room message is not a "
-							+ "tool result or assistant response room=" + room.getId());
-				}
-				if (response == null) {
-					throw new IllegalStateException("Cannot resume agent run because no assistant response was produced");
-				}
-				tagAgentRun(response, ctx.getRunId(), roleForAssistant(response));
-			} else {
-				// --- Normal mode: initial ask ---
-				InputMessage firstMsg = InputMessage.builder(room).withSystemPrompt(systemPrompt)
-						.withText(ctx.getInput())
-						.withMediaInputs(ctx.getMediaInputPaths(), room).withMediaUrls(ctx.getMediaUrls())
-						.withModelType(ctx.getModelEngine().getModelType()).withParamMap(paramMap).build();
-				tagAgentRun(firstMsg, ctx.getRunId(), RUN_ROLE_INPUT);
-				inputMessageId = firstMsg.getMessageId();
+			logger.info("SemossAgentHarness: initial ask room={} model={} inputLen={}", room.getId(),
+					ctx.getModelEngine().getEngineId(), ctx.getInput().length());
 
-				logger.info("SemossAgentHarness: initial ask room={} model={} inputLen={}", room.getId(),
-						ctx.getModelEngine().getEngineId(), ctx.getInput().length());
-
-				response = requireModelResponse(room.ask(firstMsg, ctx.getModelEngine(), null),
-						"during initial model call");
-				tagAgentRun(response, ctx.getRunId(), roleForAssistant(response));
-			}
+			ResponseMessage response = room.ask(firstMsg, ctx.getModelEngine(), null);
+			tagAgentRun(response, ctx.getRunId(), roleForAssistant(response));
 			if (Thread.currentThread().isInterrupted()) {
 				throw new AgentCancelledException("Agent run cancelled during initial model call");
 			}
-			enforceRunTimeBudget(state, enforcedMaxSeconds, "during initial model call");
+			if (maxSeconds > 0 && state.getElapsedMs() > maxSeconds * 1000L) {
+				throw new AgentBudgetException(BudgetKind.RUN_TIME, "Run-time budget of " + maxSeconds
+						+ "s exceeded during initial model call (" + state.getElapsedMs() + "ms elapsed)");
+			}
 
 			while (!state.isTerminal()) {
 
@@ -273,8 +227,18 @@ public class SemossAgentHarness implements IAgentHarness {
 					throw new AgentMaxTurnsException(ctx.getMaxTurns());
 				}
 
-				enforceRunTimeBudget(state, enforcedMaxSeconds,
-						"after " + state.getIterations() + " iterations");
+				if (maxSeconds > 0 && state.getElapsedMs() > maxSeconds * 1000L) {
+					throw new AgentBudgetException(BudgetKind.RUN_TIME,
+							"Run-time budget of " + maxSeconds + "s exceeded after " + state.getIterations()
+									+ " iterations (" + state.getElapsedMs() + "ms elapsed)");
+				}
+
+				if (response == null) {
+					logger.warn("SemossAgentHarness: null response from model at iteration={} - treating as terminal",
+							state.getIterations());
+					state.setTerminal(true);
+					break;
+				}
 
 				// Continue the agent loop while the assistant response contains tool calls.
 				// Messages may also contain text/thinking parts; tool-call presence is the
@@ -285,22 +249,18 @@ public class SemossAgentHarness implements IAgentHarness {
 					// Re-inject harness-owned tools so the tool-result follow-up call sees a fresh
 					// list (Room.appendToolsToParams mutates the existing 'tools' value in place).
 					injectHarnessTools(paramMap, defaultAndExplicitTools, subAgentTools);
-					ResponseMessage next;
-					try {
-						next = HarnessToolExecutor.executeToolBatch(response, state, paramMap, ctx);
-					} catch (AgentInputRequiredException pauseEx) {
-						// One or more tools require user approval (SMSS_MCP_EXECUTION=ask).
-						// Non-ask tools may already have written results to the room, so tag
-						// and persist those messages before releasing the worker.
-						tagAgentRunMessagesFrom(room, runMessageStartIndex, ctx.getRunId());
-						persistAgentRunTags(room, ctx);
-						persistPendingActions(ctx, room, pauseEx);
-						throw pauseEx;
-					}
+					ResponseMessage next = HarnessToolExecutor.executeToolBatch(response, state, paramMap, ctx);
 					tagAgentRunMessagesFrom(room, runMessageStartIndex, ctx.getRunId());
 					state.incrementIterations();
-					response = requireModelResponse(next,
-							"after tool batch at iteration " + state.getIterations());
+
+					if (next != null) {
+						response = next;
+					} else {
+						logger.warn(
+								"SemossAgentHarness: no model response after tool batch at iteration={} - treating as terminal",
+								state.getIterations());
+						state.setTerminal(true);
+					}
 
 				} else {
 					if (state.getReflectionsUsed() < ctx.getMaxReflections()) {
@@ -314,8 +274,7 @@ public class SemossAgentHarness implements IAgentHarness {
 								.withText(SemossHarnessPrompts.REFLECTION_PROMPT).withModelType(ctx.getModelEngine().getModelType())
 								.withParamMap(reflectionParams).build();
 						tagAgentRun(reflectionMsg, ctx.getRunId(), RUN_ROLE_REFLECTION_INPUT);
-						response = requireModelResponse(room.ask(reflectionMsg, ctx.getModelEngine(), null),
-								"during reflection " + state.getReflectionsUsed());
+						response = room.ask(reflectionMsg, ctx.getModelEngine(), null);
 						tagAgentRun(response, ctx.getRunId(), roleForAssistant(response));
 
 					} else {
@@ -421,105 +380,6 @@ public class SemossAgentHarness implements IAgentHarness {
 			return;
 		}
 		RoomMessageStore.persist(room, userId);
-	}
-
-	/**
-	 * Persist {@code AGENT_RUN_ACTION} rows for each tool call that was paused.
-	 * Each row captures the tool call id, name, original args, enriched
-	 * {@code _meta} (including {@code SMSS_MCP_UI}), and the resolved UI URL
-	 * (when the tool has an associated portal).
-	 */
-	@SuppressWarnings("unchecked")
-	private static List<Map<String, Object>> persistPendingActions(AgentRunContext ctx, Room room,
-			AgentInputRequiredException pauseEx) {
-		String runId = ctx.getRunId();
-		if (runId == null || runId.trim().isEmpty()) {
-			throw new IllegalStateException("Cannot persist pending actions without a runId");
-		}
-		String roomId = room != null ? room.getId() : null;
-		String userId = ctx.getUserId();
-		if (userId == null || userId.trim().isEmpty()) {
-			userId = room != null ? room.getUserId() : null;
-		}
-		List<Map<String, Object>> pendingToolCalls = pauseEx.getPendingToolCalls();
-		List<Map<String, Object>> actions = new ArrayList<>();
-		for (Map<String, Object> toolCall : pendingToolCalls) {
-			Map<String, Object> action = new HashMap<>();
-			action.put("actionId", GUID.v7().toUUID().toString());
-			action.put("parentMessageId", pauseEx.getParentMessageId());
-			action.put("toolCallId", String.valueOf(toolCall.get("id")));
-			action.put("toolName", String.valueOf(toolCall.get("name")));
-			// Preserve the original args (either "arguments" or "input")
-			Object argsObj = toolCall.get("arguments");
-			if (argsObj == null) {
-				argsObj = toolCall.get("input");
-			}
-			action.put("toolArgs", argsObj);
-			// The enriched _meta (set by Room.updateToolResponseMeta)
-			action.put("toolMeta", toolCall.get("_meta"));
-			// Derive UI info from SMSS_MCP_UI
-			Map<String, Object> meta = null;
-			Object metaObj = toolCall.get("_meta");
-			if (metaObj instanceof Map) {
-				meta = (Map<String, Object>) metaObj;
-			}
-			Map<String, Object> uiMeta = null;
-			if (meta != null) {
-				Object uiObj = meta.get(MCPUtility.SMSS_MCP_UI);
-				if (uiObj instanceof Map) {
-					uiMeta = (Map<String, Object>) uiObj;
-				}
-				Object execVal = meta.get(MCPUtility.SMSS_MCP_EXECUTION);
-				if (execVal != null) {
-					action.put("executionMode", execVal);
-				}
-			}
-			String resourceURI = uiMeta != null ? stringValue(uiMeta.get(MCPUtility.UI_RESOURCE_URI)) : null;
-			boolean hasUi = resourceURI != null && !resourceURI.trim().isEmpty();
-			action.put("hasUi", hasUi);
-			action.put("uiUrl", hasUi ? resolveUiUrl(resourceURI, meta, action) : null);
-			actions.add(action);
-		}
-		try {
-			AgentRunActionStore actionStore = new AgentRunActionStore();
-			actionStore.insertPendingActions(runId, roomId, userId, actions);
-			logger.info("SemossAgentHarness: persisted {} pending action(s) for runId={}", actions.size(), runId);
-			return actions;
-		} catch (Exception e) {
-			throw new IllegalStateException("Failed to persist pending actions for runId=" + runId, e);
-		}
-	}
-
-	/**
-	 * Resolve the {@code resourceURI} (relative to the app's portals folder)
-	 * into an absolute portal URL carrying only the {@code actionId}. The portal
-	 * calls {@code GetAgentRunAction} on load to fetch the rest from the row.
-	 */
-	private static String resolveUiUrl(String resourceURI, Map<String, Object> toolMeta,
-			Map<String, Object> action) {
-		String engineId = toolMeta != null ? stringValue(toolMeta.get(MCPUtility.SMSS_ENGINE_ID)) : null;
-		if (engineId == null) {
-			engineId = toolMeta != null ? stringValue(toolMeta.get("SMSS_PROJECT_ID")) : null;
-		}
-		if (engineId == null) {
-			// Cannot resolve the app context; GetAgentRun.pendingActions still
-			// exposes the action id and tool metadata for UI-driven execution.
-			return null;
-		}
-		// Strip any leading slash from resourceURI so the path never gets a double slash.
-		String normalizedURI = resourceURI.startsWith("/") ? resourceURI.substring(1) : resourceURI;
-		// The URL only carries the actionId. The portal calls GetAgentRunAction on
-		// load to fetch the run context and prefill args from the persisted row.
-		return "/Monolith/public_home/" + engineId + "/portals/" + normalizedURI
-				+ "?actionId=" + action.get("actionId");
-	}
-
-	private static String stringValue(Object value) {
-		if (value == null) {
-			return null;
-		}
-		String s = String.valueOf(value).trim();
-		return s.isEmpty() ? null : s;
 	}
 
 	private static void stripHarnessOnlyParams(Map<String, Object> paramMap) {
@@ -767,25 +627,19 @@ public class SemossAgentHarness implements IAgentHarness {
 		return sb.toString();
 	}
 
-	private static void enforceRunTimeBudget(AgentLoopState state, int enforcedMaxSeconds, String phase) {
-		if (enforcedMaxSeconds <= 0) {
-			return;
+	private static int resolveMaxSeconds(Map<String, Object> paramMap) {
+		Object val = paramMap.get(PARAM_MAX_SECONDS);
+		if (val == null)
+			return 0;
+		if (val instanceof Number)
+			return ((Number) val).intValue();
+		if (val instanceof String) {
+			try {
+				return Integer.parseInt(((String) val).trim());
+			} catch (NumberFormatException ignored) {
+			}
 		}
-
-		long elapsedMs = state.getElapsedMs();
-		long budgetMs = enforcedMaxSeconds * 1000L;
-		if (elapsedMs > budgetMs) {
-			throw new AgentBudgetException(BudgetKind.RUN_TIME,
-					"Run-time budget of " + enforcedMaxSeconds + "s exceeded " + phase
-							+ " (" + elapsedMs + "ms elapsed)");
-		}
-	}
-
-	private static ResponseMessage requireModelResponse(ResponseMessage response, String phase) {
-		if (response == null) {
-			throw new IllegalStateException("Agent model returned no response " + phase);
-		}
-		return response;
+		return 0;
 	}
 
 }

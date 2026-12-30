@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.engine.impl.guardrail;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -39,16 +40,24 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import net.snowflake.client.jdbc.internal.google.gson.Gson;
+import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.GuardrailTypeEnum;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.engine.impl.model.AbstractPythonModelEngine;
+import prerna.om.ClientProcessWrapper;
+import prerna.om.Insight;
+import prerna.om.InsightStore;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.nounmeta.GuardrailNounMetadata;
+import prerna.util.Constants;
+import prerna.util.EngineUtility;
+import prerna.util.Settings;
+import prerna.util.Utility;
 
-public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReactorFunctionEngine {
+public class PromptInjectionGuardrailEngine extends AbstractGuardrailReactorFunctionEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractPythonModelEngine.class);
 
@@ -64,6 +73,11 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 	private static final double DEFAULT_THRESHOLD = 0.7;
 	private static final int DEFAULT_MAX_LENGTH = 512;
 	private static final boolean DEFAULT_DECISION_ALLOW = false; // fail closed by default
+
+	private String engineDirectoryPath = null;
+	private File cacheFolder;
+	private ClientProcessWrapper cpw = null;
+	private PyTranslator pyTranslator = null;
 
 	private String modelName = null;
 	private Map<String, Boolean> labelDecisionMap = Collections.emptyMap();
@@ -97,7 +111,8 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 				this.defaultThreshold = Double.parseDouble(defaultThresholdStr);
 			} catch (NumberFormatException e) {
 				classLogger.warn("Invalid default threshold value " + defaultThresholdStr
-						+ ". Revert to default value of " + this.defaultThreshold, e);
+						+ ". Revert to default value of " + this.defaultThreshold);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 
@@ -107,7 +122,8 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 				this.defaultMaxLength = Integer.parseInt(defaultMaxLengthStr);
 			} catch (NumberFormatException e) {
 				classLogger.warn("Invalid default maxLength value " + defaultMaxLengthStr
-						+ ". Revert to default value of " + this.defaultMaxLength, e);
+						+ ". Revert to default value of " + this.defaultMaxLength);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 
@@ -135,6 +151,11 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 		if (deviceStr != null && !(deviceStr = deviceStr.trim()).isEmpty()) {
 			this.device = deviceStr;
 		}
+		this.engineDirectoryPath = EngineUtility.getSpecificEngineAssetsFolder(this.getCatalogType(),
+				this.getEngineId(), this.getEngineName());
+		this.engineDirectoryPath = this.engineDirectoryPath.replace("\\", "/");
+		this.cacheFolder = new File(this.engineDirectoryPath + "/py");
+
 		this.functionDescription = "Classifies a prompt for prompt-injection attempts using a HuggingFace text-classification model.";
 		this.parameters = new ArrayList<>();
 		this.parameters
@@ -335,18 +356,91 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 		return out;
 	}
 
-	@Override
-	protected String getStartupScript() {
-		String deviceLiteral = PyUtils.determineStringType(this.device);
-		String useCudaLiteral = PyUtils.determineStringType(this.useCuda);
-		// @formatter:off
-		return "from smss_util.PromptInjection import PromptInjectionClassifier\n"
-				+ "classifier = PromptInjectionClassifier(model_id="
-				+ PyUtils.determineStringType(this.modelName)
-				+ ", trust_remote_code="
-				+ PyUtils.determineStringType(this.trustRemoteCode) + ", use_cuda=" + useCudaLiteral
-				+ ", device=" + deviceLiteral + ")";
-		// @formatter:on
+	private void checkSocketStatus() {
+		if (this.cpw == null || this.cpw.getSocketClient() == null || !this.cpw.getSocketClient().isConnected()) {
+			this.startServer(-1);
+		}
+	}
+
+	private synchronized void startServer(int port) {
+		if (this.cpw != null && this.cpw.getSocketClient() != null && this.cpw.getSocketClient().isConnected()) {
+			return;
+		}
+
+		if (!this.cacheFolder.exists()) {
+			this.cacheFolder.mkdirs();
+		}
+
+		ClientProcessWrapper cpwToInit = new ClientProcessWrapper();
+		if (this.cpw != null) {
+			this.cpw.shutdown(false);
+		}
+
+		String timeout = "30";
+		if (this.smssProp.containsKey(Constants.IDLE_TIMEOUT)) {
+			timeout = this.smssProp.getProperty(Constants.IDLE_TIMEOUT);
+		}
+
+		boolean debug = false;
+
+		String forcePort = this.smssProp.getProperty(Settings.FORCE_PORT);
+		String customClassPath = this.smssProp.getProperty("TCP_WORKER_CP");
+		String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "WARNING");
+		String venvEngineId = this.smssProp.getProperty(Constants.VIRTUAL_ENV_ENGINE, null);
+		String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
+
+		if (port < 0) {
+			if (forcePort != null && !(forcePort = forcePort.trim()).isEmpty()) {
+				try {
+					port = Integer.parseInt(forcePort);
+					debug = true;
+				} catch (NumberFormatException e) {
+					classLogger.warn("Function Engine " + this.getEngineName() + " has an invalid FORCE_PORT value");
+				}
+			}
+		}
+
+		String serverDirectory = this.cacheFolder.getAbsolutePath();
+		boolean nativePyServer = true;
+		try {
+			cpwToInit.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, customClassPath,
+					debug, timeout, loggerLevel);
+		} catch (Exception e) {
+			classLogger.error(Constants.STACKTRACE, e);
+			throw new IllegalArgumentException("Unable to connect to server for local python function engine.");
+		}
+
+		Insight processInsight = new Insight();
+		InsightStore.getInstance().put(processInsight);
+		this.pyTranslator = new PyTranslator(cpwToInit.getSocketClient(), processInsight);
+
+		try {
+			String deviceLiteral = PyUtils.determineStringType(this.device);
+			String useCudaLiteral = PyUtils.determineStringType(this.useCuda);
+			// @formatter:off
+			String execCommand = "from smss_util.PromptInjection import PromptInjectionClassifier\n"
+					+ "classifier = PromptInjectionClassifier(model_id=" 
+					+ PyUtils.determineStringType(this.modelName)
+					+ ", trust_remote_code=" 
+					+ PyUtils.determineStringType(this.trustRemoteCode) + ", use_cuda=" + useCudaLiteral 
+					+ ", device=" + deviceLiteral + ")";
+			// @formatter:on 
+			this.pyTranslator.runScriptNoCancelTrace(execCommand);
+
+			classLogger.info("Initializing " + SmssUtilities.getUniqueName(this.engineName, this.engineId)
+					+ " python process with commands >>> " + execCommand);
+
+			this.cpw = cpwToInit;
+		} catch (Exception e) {
+			classLogger.error(Constants.STACKTRACE, e);
+			if (cpwToInit != null) {
+				classLogger.warn("Able to start the python process for prompt injection guardrail engine "
+						+ SmssUtilities.getUniqueName(this.engineName, this.engineId)
+						+ " but the start script failed.");
+				cpwToInit.shutdown(false);
+			}
+			throw e;
+		}
 	}
 
 	@Override

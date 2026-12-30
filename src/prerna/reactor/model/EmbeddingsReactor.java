@@ -65,7 +65,7 @@ public class EmbeddingsReactor extends AbstractReactor {
 		}
 
 		IModelEngine engine = Utility.getModel(engineId);
-		Map<String, Object> output = engine.embeddings(stringsToEmbed, this.insight, paramMap).toMap();
+		Object output = engine.embeddings(stringsToEmbed, this.insight, paramMap);
 		return new NounMetadata(output, PixelDataType.MAP);
 	}
 

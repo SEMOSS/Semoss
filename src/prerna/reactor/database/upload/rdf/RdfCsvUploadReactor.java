@@ -67,30 +67,24 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Uploads a delimited file (CSV, TSV, etc.) to create a new RDF (triplestore) database or append to an existing one. "
-				+ "Triples for nodes, properties, and relationships are generated from a user-defined metamodel.";
-	}
-
-	@Override
 	public void generateNewDatabase(User user, String newDatabaseName, String filePath) throws Exception {
 		final String delimiter = UploadInputUtility.getDelimiter(this.store);
 		String baseUri = UploadInputUtility.getCustomBaseURI(this.store);
 
 		int stepCounter = 1;
-		logger.info("{}. Create metadata for database...", stepCounter);
+		logger.info(stepCounter + ". Create metadata for database...");
 		File owlFile = UploadUtilities.generateOwlFile(IEngine.CATALOG_TYPE.DATABASE, this.databaseId, newDatabaseName);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		// need instance to write to smss
 		this.database = RDFDefaultDatabaseTypeFactory.getDefaultRdfEngine();
 
-		logger.info("{}. Create properties file for database...", stepCounter);
+		logger.info(stepCounter + ". Create properties file for database...");
 		this.tempSmss = UploadUtilities.createTemporaryRdfSmss(this.database, this.databaseId, newDatabaseName, owlFile,
 				baseUri);
 		UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.databaseId, this.tempSmss.getAbsolutePath());
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		// get metamodel
@@ -100,7 +94,7 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		/*
 		 * Load data into rdf database
 		 */
-		logger.info("{}. Create  database store...", stepCounter);
+		logger.info(stepCounter + ". Create  database store...");
 		this.database.setEngineId(this.databaseId);
 		this.database.setEngineName(newDatabaseName);
 		this.database.open(this.tempSmss.getAbsolutePath());
@@ -112,10 +106,10 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		sub = semossURI + "/" + Constants.DEFAULT_RELATION_CLASS;
 		obj = Constants.DEFAULT_PROPERTY_URI;
 		this.database.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[] { sub, typeOf, obj, true });
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Start loading data..", stepCounter);
+		logger.info(stepCounter + ". Start loading data..");
 		Configurator.setLevel(logger.getName(), Level.WARN);
 		this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap,
 				(Map<String, String>) metamodelProps.get(UploadInputUtility.NEW_HEADERS));
@@ -128,10 +122,10 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
 		String[] additionalTypes = (String[]) headerTypesArr[2];
 		processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Commit database metadata...", stepCounter);
+		logger.info(stepCounter + ". Commit database metadata...");
 		RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
 		// add the owl metadata
 		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
@@ -145,16 +139,16 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		((IRDFDatabase) this.database).infer();
 		logger.info("Done with inferencing");
 		((IRDFDatabase) this.database).exportDB();
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		/*
 		 * Back to normal upload database stuff
 		 */
 
-		logger.info("{}. Save csv metamodel prop file", stepCounter);
+		logger.info(stepCounter + ". Save csv metamodel prop file");
 		UploadUtilities.createPropFile(this.databaseId, newDatabaseName, filePath, metamodelProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 	}
 
 	@Override
@@ -165,16 +159,16 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 			throw new IllegalArgumentException("Invalid database type");
 		}
 
-		logger.info("{}. Get database upload input...", stepCounter);
+		logger.info(stepCounter + ". Get database upload input...");
 		Configurator.setLevel(logger.getName(), Level.WARN);
 		final String delimiter = UploadInputUtility.getDelimiter(this.store);
 		Map<String, Object> metamodelProps = UploadInputUtility.getMetamodelProps(this.store, this.insight);
 		Map<String, String> dataTypesMap = (Map<String, String>) metamodelProps.get(Constants.DATA_TYPES);
 
-		logger.info("{}. Done", stepCounter);
+		logger.info(stepCounter + ". Done");
 		stepCounter++;
 
-		logger.info("{}. Parsing file metadata...", stepCounter);
+		logger.info(stepCounter + ". Parsing file metadata...");
 		this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap,
 				(Map<String, String>) metamodelProps.get(UploadInputUtility.NEW_HEADERS));
 		// get the user selected datatypes for each header
@@ -183,17 +177,17 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		String[] headers = (String[]) headerTypesArr[0];
 		SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
 		String[] additionalTypes = (String[]) headerTypesArr[2];
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Start loading data..", stepCounter);
+		logger.info(stepCounter + ". Start loading data..");
 
 		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
 		processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.warn("{}. Committing database metadata....", stepCounter);
+		logger.warn(stepCounter + ". Committing database metadata....");
 		RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
 		// add the owl metadata
 		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
@@ -207,12 +201,12 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		((IRDFDatabase) this.database).infer();
 		logger.info("Done with inferencing");
 		((IRDFDatabase) this.database).exportDB();
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Save csv metamodel prop file	", stepCounter);
+		logger.info(stepCounter + ". Save csv metamodel prop file	");
 		UploadUtilities.createPropFile(this.databaseId, this.database.getEngineName(), filePath, metamodelProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 	}
 
 	@Override
@@ -226,12 +220,14 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 			List<String> relPropList) {
 		// get node properties
 		if (metamodel.get(Constants.NODE_PROP) != null) {
-			Map<String, Object> nodeProps = (Map<String, Object>) metamodel.get(Constants.NODE_PROP);
-			for (String concept : nodeProps.keySet()) {
-				List<String> conceptProps = (List<String>) nodeProps.get(concept);
-				for (String property : conceptProps) {
-					String relation = concept + "%" + property;
-					nodePropList.add(relation);
+			if (metamodel.get(Constants.NODE_PROP) != null) {
+				Map<String, Object> nodeProps = (Map<String, Object>) metamodel.get(Constants.NODE_PROP);
+				for (String concept : nodeProps.keySet()) {
+					List<String> conceptProps = (List<String>) nodeProps.get(concept);
+					for (String property : conceptProps) {
+						String relation = concept + "%" + property;
+						nodePropList.add(relation);
+					}
 				}
 			}
 		}
@@ -428,21 +424,21 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 			}
 
 			if (++count % 1000 == 0) {
-				logger.info("Done processing {} number of rows", count);
+				logger.info("Done processing " + count + " number of rows");
 			}
 
 			if (allInsertStatements.size() > 1000) {
 				((IRDFDatabase) database).bulkInsert(allInsertStatements);
-				logger.info("Bulk inserted {} triples into the database", allInsertStatements.size());
+				logger.info("Bulk inserted " + allInsertStatements.size() + " triples into the database");
 				allInsertStatements.clear();
 			}
 		}
 		if (!allInsertStatements.isEmpty()) {
 			((IRDFDatabase) database).bulkInsert(allInsertStatements);
-			logger.info("Bulk inserted {} triples into the database", allInsertStatements.size());
+			logger.info("Bulk inserted " + allInsertStatements.size() + " triples into the database");
 			allInsertStatements.clear();
 		}
-		logger.info("Completed {} number of rows", count);
+		logger.info("Completed " + count + " number of rows");
 		metamodel.put(Constants.END_ROW, count);
 	}
 

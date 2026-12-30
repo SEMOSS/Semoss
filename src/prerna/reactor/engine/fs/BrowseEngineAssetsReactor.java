@@ -61,12 +61,9 @@ public class BrowseEngineAssetsReactor extends AbstractReactor {
 		}
 
 		String engineId = this.keyValue.get(ReactorKeysEnum.ENGINE.getKey());
-		// editors/owners can browse everything; view-only users are confined to the
-		// public folder
-		boolean canEdit = SecurityEngineUtils.userCanEditEngine(user, engineId);
-		if (!canEdit && !SecurityEngineUtils.userCanViewEngine(user, engineId)) {
+		if (!SecurityEngineUtils.userCanEditEngine(user, engineId)) {
 			throw new IllegalArgumentException(
-					"Engine " + engineId + " does not exist or user does not have access to view assets.");
+					"Engine " + engineId + " does not exist or user does not have access to edit assets.");
 		}
 		IEngine engine = Utility.getEngine(engineId);
 
@@ -81,10 +78,6 @@ public class BrowseEngineAssetsReactor extends AbstractReactor {
 			}
 		}
 
-		// throws if a view-only user browses outside the public folder; true if we
-		// should only expose the public folder node (view-only user at the assets root)
-		boolean publicFolderOnly = FileSystemUtil.restrictBrowseToPublicFolder(canEdit, relativeFilePath);
-
 		String filePath = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());
 		int pathSubstringIndex = filePath.length();
@@ -93,7 +86,7 @@ public class BrowseEngineAssetsReactor extends AbstractReactor {
 		}
 
 		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, filePath, relativeFilePath,
-				pathSubstringIndex, publicFolderOnly);
+				pathSubstringIndex);
 
 		return new NounMetadata(retObj, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}

@@ -56,20 +56,8 @@ public final class SpawnRequest {
     /** User prompt sent into the child agent. Required. */
     public String prompt;
 
-    /**
-     * Optional per-spawn system-prompt override. When absent, anonymous children
-     * inherit {@link #parentAuthoredSystemPrompt}; named children use their own workspace
-     * system prompt.
-     */
+    /** Optional override that becomes the child room's system prompt. {@code null} = inherit. */
     public String additionalContext;
-
-    /**
-     * Parent's clean, user-authored system prompt, captured before the harness
-     * temporarily composes runtime instructions into {@code room.options.instructions}.
-     * Used only as the default for anonymous children; named children load their own
-     * workspace system prompt.
-     */
-    public String parentAuthoredSystemPrompt;
 
     /** Optional engine fallback when neither room nor workspace specifies a model. */
     public String engine;

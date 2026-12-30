@@ -43,6 +43,8 @@ import java.util.stream.Stream;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import com.google.gson.Gson;
+
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.algorithm.api.SemossDataType;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -106,7 +108,7 @@ public class NaturalLanguageSearchReactor extends AbstractRFrameReactor {
 		String panelId = getPanelId();
 
 		// start logger
-		logger.info("{}. Performing Natural Language Search", stepCounter);
+		logger.info(stepCounter + ". Performing Natural Language Search");
 		stepCounter++;
 
 		// Check Packages
@@ -148,7 +150,7 @@ public class NaturalLanguageSearchReactor extends AbstractRFrameReactor {
 		query = buildNamedArray(query);
 		queryString = getQStringFromArray(query);
 
-		logger.info("{}. Generating search results", stepCounter);
+		logger.info(stepCounter + ". Generating search results");
 		stepCounter++;
 		List<Object[]> retData = generateAndRunScript(query, dbFilters, rSessionTable, rSessionJoinTable, global);
 
@@ -159,7 +161,7 @@ public class NaturalLanguageSearchReactor extends AbstractRFrameReactor {
 			return noun;
 		}
 
-		logger.info("{}. Generating pixel return from results", stepCounter);
+		logger.info(stepCounter + ". Generating pixel return from results");
 		stepCounter++;
 		List<Map<String, Object>> returnPixels = generatePixels(retData, query, rSessionTable, global, panelId,
 				queryString);
@@ -188,7 +190,7 @@ public class NaturalLanguageSearchReactor extends AbstractRFrameReactor {
 
 		// read string into list
 		List<Map<String, Object>> optMap = new Vector<Map<String, Object>>();
-		optMap = GSON.fromJson(query, optMap.getClass());
+		optMap = new Gson().fromJson(query, optMap.getClass());
 		StringBuilder arrayRsb = new StringBuilder();
 		StringBuilder namesRsb = new StringBuilder();
 		String request = "request_" + Utility.getRandomString(6);
@@ -1099,18 +1101,18 @@ public class NaturalLanguageSearchReactor extends AbstractRFrameReactor {
 	}
 
 	private String getCleanFrameName(String queryString) {
-		queryString = queryString.replace("<=", "less than or equal to");
-		queryString = queryString.replace("- top", "offset_top");
-		queryString = queryString.replace("- bottom", "offset_bottom");
-		queryString = queryString.replace(">=", "greater than or equal to");
-		queryString = queryString.replace("!=", "not equal to");
-		queryString = queryString.replace("<", "less than");
-		queryString = queryString.replace(">", "greater than");
-		queryString = queryString.replace("=", "equals");
-		queryString = queryString.replace(" ", "_");
-		queryString = queryString.replace("-", "_");
-		queryString = queryString.replace("/", "_");
-		queryString = queryString.replace("\\\\", "_");
+		queryString = queryString.replaceAll("<=", "less than or equal to");
+		queryString = queryString.replaceAll("- top", "offset_top");
+		queryString = queryString.replaceAll("- bottom", "offset_bottom");
+		queryString = queryString.replaceAll(">=", "greater than or equal to");
+		queryString = queryString.replaceAll("!=", "not equal to");
+		queryString = queryString.replaceAll("<", "less than");
+		queryString = queryString.replaceAll(">", "greater than");
+		queryString = queryString.replaceAll("=", "equals");
+		queryString = queryString.replaceAll(" ", "_");
+		queryString = queryString.replaceAll("-", "_");
+		queryString = queryString.replaceAll("/", "_");
+		queryString = queryString.replaceAll("\\\\", "_");
 
 		return queryString;
 	}
@@ -1456,7 +1458,7 @@ public class NaturalLanguageSearchReactor extends AbstractRFrameReactor {
 		// if its from the frame, then remove reference to the frame
 		String retString = psb.toString();
 		if (!global) {
-			retString = retString.replace(this.getFrame().getName() + "__", "");
+			retString = retString.replaceAll(this.getFrame().getName() + "__", "");
 		}
 
 		// return the pixel
@@ -1514,7 +1516,7 @@ public class NaturalLanguageSearchReactor extends AbstractRFrameReactor {
 
 		// if this is being passed to the createviz reactor, need to remove frame name
 		if (replaceFrame) {
-			retString = retString.replace(frameName + "__", "");
+			retString = retString.replaceAll(frameName + "__", "");
 		}
 
 		return retString;

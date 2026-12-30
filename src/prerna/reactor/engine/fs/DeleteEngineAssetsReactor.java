@@ -29,9 +29,7 @@ package prerna.reactor.engine.fs;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -44,7 +42,6 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EngineUtility;
@@ -154,13 +151,4 @@ public class DeleteEngineAssetsReactor extends AbstractReactor {
 		return super.getDescriptionForKey(key);
 	}
 
-	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		Map<String, String> meta = new HashMap<>();
-		// default to auto execution for reactors
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		// sidebar to view default json for reactor input+output
-		meta.put(MCPUtility.UI_DISPLAY_LOCATION, MCPUtility.MCPDisplayOption.SIDEBAR.getValue());
-		return meta;
-	}
 }

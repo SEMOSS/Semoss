@@ -45,6 +45,7 @@ import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.message.AbstractMessage;
+import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.MessageType;
 import prerna.engine.impl.model.message.MessageUtils;
 import prerna.engine.impl.model.message.ResponseMessage;
@@ -68,10 +69,20 @@ public class AddPlaygroundToolExecutionReactor extends AbstractReactor {
 	@Deprecated
 	private final String tool_execution_response = "tool_execution_response";
 
-	// When present, skips the LLM follow-up call and persists a response built from these parts (cancel flow).
+	/**
+	 * When present, the LLM follow-up call is skipped and the reactor persists
+	 * the tool-result input plus a follow-up assembled from the caller-supplied
+	 * response parts. Used by the FE cancel flow when the user stopped a stream
+	 * that fired after a tool completed.
+	 */
 	private static final String RESPONSE_PARTS_KEY = "responseParts";
 
-	// Cancel-flow only: hidden user note appended after the tool follow-up, paired with {@link #RESPONSE_PARTS_KEY}.
+	/**
+	 * Cancel-flow only. When paired with {@link #RESPONSE_PARTS_KEY}, a hidden
+	 * user note carrying this string is appended after the tool follow-up (plus
+	 * an auto-generated assistant ack) so the model sees on the next turn that
+	 * its previous response was cut short. Ignored on live LLM calls.
+	 */
 	private static final String HIDDEN_MESSAGE_KEY = "hiddenMessage";
 
 	public AddPlaygroundToolExecutionReactor() {
@@ -140,13 +151,10 @@ public class AddPlaygroundToolExecutionReactor extends AbstractReactor {
 			throw new IllegalStateException("Room message history is empty. Cannot add tool execution results.");
 		}
 
-		if (room.hasToolCallBeenAnswered(toolId)) {
-			return new NounMetadata("Tool output not added: duplicate response for toolCallId " + toolId,
-					PixelDataType.CONST_STRING);
-		}
-
 		Map<String, Object> pixelReturn = new HashMap<>();
-		// Non-visible messages (currently only the cancel-flow hidden pair) surfaced via `extraMessages`.
+		// Collects any non-visible messages persisted alongside the visible pair
+		// (currently only the cancel-flow hidden pair) so they can be surfaced
+		// back to the FE via `extraMessages`. Always emitted, empty on live turns.
 		List<AbstractMessage> extraMessages = new ArrayList<>();
 		try {
 			ResponseMessage prebuiltResponse = responseParts != null
@@ -155,12 +163,11 @@ public class AddPlaygroundToolExecutionReactor extends AbstractReactor {
 			AskModelEngineResponse response = room.addToolExecutionResult(toolId, toolName, toolResponseRaw,
 					toolParamterValues, paramMap, parentMessageId, modelEngine, insight, toolStatus, prebuiltResponse);
 
-			// A follow-up assistant turn was appended only when the live LLM returned a response, or the
-			// prebuilt response was slotted in as the room tail (cancel path, all tools answered). Identity on
-			// prebuiltResponse can't be fooled by orphan-tool sanitization leaving a stale ResponseMessage tail.
-			AbstractMessage tail = room.getMessages().isEmpty() ? null : room.getMessages().getLast();
-			boolean followUpAppended = prebuiltResponse != null ? tail == prebuiltResponse : response != null;
-			if (!followUpAppended) {
+			// Two null-return cases: live LLM call short-circuits when more tools
+			// are still pending (existing behavior), and the cancel-persistence
+			// path always returns null because there is no llmResponse to hand
+			// back. Route on prebuiltResponse to disambiguate.
+			if (response == null && prebuiltResponse == null) {
 				pixelReturn.put("responseMessage",
 						"Tool output added successfully. Additional tool executions required to continue");
 				return new NounMetadata("Tool output added successfully", PixelDataType.CONST_STRING);
@@ -168,14 +175,15 @@ public class AddPlaygroundToolExecutionReactor extends AbstractReactor {
 
 			// parse the response for code blocks
 			AbstractMessage inputMessage = room.getMessages().get(room.getMessages().size() - 2);
-			ResponseMessage lastMessage = (ResponseMessage) tail;
+			ResponseMessage lastMessage = (ResponseMessage) room.getMessages().getLast();
 
 			if (prebuiltResponse != null) {
-				// Cancel path: append the optional hidden user-note/assistant-ack pair only after a concluding
-				// text response, never between tool calls.
-				if (hiddenMessage != null && !hiddenMessage.isEmpty()
-						&& lastMessage.getMessageType() == MessageType.RESPONSE_TEXT) {
-					appendHiddenPairWithPersist(room, modelEngine, hiddenMessage, lastMessage.getMessageId(),
+				// Cancel path: the FE-supplied response is already persisted by
+				// Room#addToolExecutionResult. Append the optional hidden
+				// user-note / assistant-ack pair after it so the model sees on
+				// the next turn that its response was cut short.
+				if (hiddenMessage != null && !hiddenMessage.isEmpty()) {
+					PlaygroundUtils.appendHiddenPair(room, modelEngine, hiddenMessage, lastMessage.getMessageId(),
 							insight.getUser().getPrimaryLoginToken().getId(), extraMessages);
 				}
 			} else if (lastMessage.getMessageType() == MessageType.RESPONSE_TEXT) {
@@ -189,7 +197,12 @@ public class AddPlaygroundToolExecutionReactor extends AbstractReactor {
 			pixelReturn.put("inputMessage", inputMap);
 			pixelReturn.put("responseMessage", responseMap);
 
-			// Extra (non-visible) input/response pairs, same shape as inputMessage/responseMessage above.
+			// Extra (non-visible) input/response pairs — same shape as
+			// {inputMessage, responseMessage} above, repeated per extra turn.
+			// Currently only populated on the cancel path with the hidden
+			// user-note/assistant-ack pair. Assumes extras arrive strictly as
+			// InputMessage+Response couplets in conversation order (which
+			// appendHiddenPair guarantees).
 			List<Map<String, Object>> extraMessagesList = new ArrayList<>();
 			for (int i = 0; i + 1 < extraMessages.size(); i += 2) {
 				Map<String, Object> pair = new LinkedHashMap<>();
@@ -204,24 +217,6 @@ public class AddPlaygroundToolExecutionReactor extends AbstractReactor {
 			// there might be times when this is unnecessary
 			// but we dont know if a tool output generated a file in the room
 			ClusterUtil.pushRoomAsync(room.getId());
-		}
-	}
-
-	// Wraps {@link PlaygroundUtils#appendHiddenPair} with its own mutation lock + persist.
-	private void appendHiddenPairWithPersist(Room room, IModelEngine modelEngine, String hiddenMessage,
-			String hiddenParentId, String userId, List<AbstractMessage> extrasOut) {
-		synchronized (room) {
-			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(room)) {
-				RoomMessageStore.refreshFromLatestProjection(room, userId);
-				boolean parentExists = room.getMessages().stream()
-						.anyMatch(message -> hiddenParentId.equals(message.getMessageId()));
-				if (!parentExists) {
-					throw new IllegalStateException(
-							"Cannot append hidden cancellation messages because the parent response no longer exists");
-				}
-				PlaygroundUtils.appendHiddenPair(room, modelEngine, hiddenMessage, hiddenParentId, extrasOut);
-				RoomMessageStore.persist(room, userId);
-			}
 		}
 	}
 

@@ -60,10 +60,19 @@ public class AskPlaygroundReactor extends AbstractReactor {
 
 	private static Logger classLogger = LogManager.getLogger(AskPlaygroundReactor.class);
 
-	// When present, skips the LLM call and persists a turn built from these parts (cancel flow).
+	/**
+	 * When present, the LLM call is skipped and the reactor persists a turn
+	 * assembled from the caller-supplied response parts instead. Used by the FE
+	 * cancel flow to commit whatever streamed before the user hit stop.
+	 */
 	private static final String RESPONSE_PARTS_KEY = "responseParts";
 
-	// Cancel-flow only: hidden user note appended after the visible turn, paired with {@link #RESPONSE_PARTS_KEY}.
+	/**
+	 * Cancel-flow only. When paired with {@link #RESPONSE_PARTS_KEY}, a hidden
+	 * user note carrying this string is appended after the visible turn (plus
+	 * an auto-generated assistant ack) so the model sees on the next turn that
+	 * its previous response was cut short. Ignored on live LLM calls.
+	 */
 	private static final String HIDDEN_MESSAGE_KEY = "hiddenMessage";
 
 	public AskPlaygroundReactor() {
@@ -122,15 +131,24 @@ public class AskPlaygroundReactor extends AbstractReactor {
 				// .withTools(tools)
 				.build();
 
-		// Non-visible messages (e.g. cancel-flow hidden pair) surfaced back to the FE via `extraMessages`.
+		// Collects any non-visible messages (e.g. cancel-flow hidden pair) so
+		// they can be surfaced back to the FE via `extraMessages` in the return
+		// map. The FE won't render them, but does need them to stay in sync
+		// with the room's provider history.
 		List<AbstractMessage> extraMessages = new ArrayList<>();
 
 		ResponseMessage response;
 		if (responseParts != null) {
-			// Cancel flow: skip the LLM call, persist a turn built from the caller-supplied parts.
-			response = commitPrebuiltTurn(room, modelEngine, msg, parentMessageId, responseParts, hiddenMessage,
-					extraMessages);
+			// ---- FE-supplied response (cancel flow): skip the LLM call and persist
+			// the input + a response built from the caller-supplied parts.
+			ResponseMessage prebuilt = PlaygroundUtils.buildResponseMessageFromParts(responseParts);
+			response = room.commitPrebuiltTurn(msg, modelEngine, parentMessageId, prebuilt);
+			if (hiddenMessage != null && !hiddenMessage.isEmpty()) {
+				PlaygroundUtils.appendHiddenPair(room, modelEngine, hiddenMessage, response.getMessageId(),
+						insight.getUser().getPrimaryLoginToken().getId(), extraMessages);
+			}
 		} else {
+			// ---- Actually run LLM call
 			response = room.ask(msg, modelEngine, parentMessageId);
 
 			// parse the response for code blocks
@@ -156,7 +174,13 @@ public class AskPlaygroundReactor extends AbstractReactor {
 //		MessageUtils.applyLegacyResponseFields(response, responseMap);
 		pixelReturn.put("responseMessage", responseMap);
 
-		// Extra (non-visible) input/response pairs, same shape as inputMessage/responseMessage above.
+		// Extra (non-visible) input/response pairs persisted alongside the
+		// visible pair — same shape as {inputMessage, responseMessage} above,
+		// just repeated for each extra turn. Currently only populated on the
+		// cancel path with the hidden user-note/assistant-ack pair, but always
+		// emitted (as an empty list on normal turns) so the FE contract stays
+		// consistent. Assumes extras arrive strictly as InputMessage+Response
+		// couplets in conversation order (which appendHiddenPair guarantees).
 		List<Map<String, Object>> extraMessagesList = new ArrayList<>();
 		for (int i = 0; i + 1 < extraMessages.size(); i += 2) {
 			Map<String, Object> pair = new LinkedHashMap<>();
@@ -167,77 +191,6 @@ public class AskPlaygroundReactor extends AbstractReactor {
 		pixelReturn.put("extraMessages", extraMessagesList);
 
 		return new NounMetadata(pixelReturn, PixelDataType.MAP);
-	}
-
-	// Persists a caller-provided input + response as a completed turn, mirroring {@link Room#ask}'s scaffold minus the LLM call.
-	private ResponseMessage commitPrebuiltTurn(Room room, IModelEngine modelEngine, InputMessage msg,
-			String parentMessageId, List<Map<String, Object>> responseParts, String hiddenMessage,
-			List<AbstractMessage> extrasOut) {
-		ResponseMessage response = PlaygroundUtils.buildResponseMessageFromParts(responseParts);
-		response.setModel(modelEngine);
-		response.setRoom(room);
-		response.setParentMessageId(msg.getMessageId());
-
-		if (!Room.shouldPersistTurn(msg, modelEngine)) {
-			return response;
-		}
-
-		String userId = insight.getUser().getPrimaryLoginToken().getId();
-		synchronized (room) {
-			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(room)) {
-				RoomMessageStore.refreshFromLatestProjection(room, userId);
-				if (!modelEngine.keepsConversationHistory()) {
-					room.getMessages().clear();
-				}
-				RoomMessageStore.normalizeForProviderPayload(room);
-
-				msg.setModel(modelEngine);
-
-				// Parent-id resolution mirrors Room.ask: explicit param, else latest message, else null.
-				if (!room.getMessages().isEmpty()) {
-					if (parentMessageId != null && !parentMessageId.isEmpty()) {
-						msg.setParentMessageId(parentMessageId);
-					} else {
-						AbstractMessage lastMsg = room.getMessages().get(room.getMessages().size() - 1);
-						msg.setParentMessageId(lastMsg.getMessageId());
-					}
-				} else {
-					msg.setParentMessageId(null);
-				}
-				response.setParentMessageId(msg.getMessageId());
-
-				room.getMessages().add(msg);
-				room.getMessages().add(response);
-
-				// Append the hidden pair only after a concluding text response, never between tool calls.
-				if (hiddenMessage != null && !hiddenMessage.isEmpty()
-						&& response.getMessageType() == MessageType.RESPONSE_TEXT) {
-					PlaygroundUtils.appendHiddenPair(room, modelEngine, hiddenMessage, response.getMessageId(),
-							extrasOut);
-				}
-
-				// Room-name inference + 4-arg/2-arg persist switch (from Room.ask's tail).
-				String prevRoomName = room.getRoomName();
-				if (prevRoomName == null || prevRoomName.trim().isEmpty()) {
-					for (AbstractMessage m : room.getMessages()) {
-						if (m instanceof InputMessage) {
-							String prompt = ((InputMessage) m).getInputUIPrompt();
-							if (prompt != null && !prompt.trim().isEmpty()) {
-								room.setRoomName(prompt.substring(0, Math.min(prompt.length(), 100)));
-								break;
-							}
-						}
-					}
-				}
-				if ((prevRoomName == null || prevRoomName.trim().isEmpty()) && room.getRoomName() != null
-						&& !room.getRoomName().trim().isEmpty()) {
-					RoomMessageStore.persist(room, userId, room.getRoomName(), modelEngine.getEngineId());
-				} else {
-					RoomMessageStore.persist(room, userId);
-				}
-			}
-		}
-		return response;
 	}
 
 	@Override

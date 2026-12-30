@@ -27,7 +27,9 @@
  *******************************************************************************/
 package prerna.usertracking;
 
+import java.io.IOException;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -51,6 +53,8 @@ import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.ConnectionUtils;
+import prerna.util.Constants;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
@@ -62,13 +66,10 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 	private static String VOTE_PRE = "USER_CATALOG_VOTES__";
 
 	/**
-	 * Fetches the vote each of the given user credentials has cast on a single
-	 * catalog entry (engine).
-	 *
-	 * @param creds     the user's (userId, type) credential pairs to look up
-	 * @param catalogId the engine/catalog id being voted on
-	 * @return a map from each matching credential to its vote value (1 for an
-	 *         upvote, -1 for a downvote); empty if no votes exist
+	 * 
+	 * @param creds
+	 * @param catalogId
+	 * @return
 	 */
 	public static Map<Pair<String, String>, Integer> getVote(List<Pair<String, String>> creds, String catalogId) {
 		SelectQueryStruct qs = new SelectQueryStruct();
@@ -89,7 +90,7 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 		Map<Pair<String, String>, Integer> votes = new HashMap<>();
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance()
 				.getRawWrapper(SystemEngineRegistry.getUserTrackingDb(), qs)) {
-			while (wrapper.hasNext()) {
+			if (wrapper.hasNext()) {
 				IHeadersDataRow headerRow = wrapper.next();
 				Object[] values = headerRow.getValues();
 
@@ -100,20 +101,17 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 				}
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to fetch vote for catalog {}", catalogId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		return votes;
 	}
 
 	/**
-	 * Determines, for each requested engine, whether every one of the user's
-	 * credentials has upvoted it.
-	 *
-	 * @param creds     the user's (userId, type) credential pairs
-	 * @param engineIds the engine ids to check
-	 * @return a map from each engine id to {@code true} when all of the user's
-	 *         credentials have an upvote (vote == 1) on it, otherwise {@code false}
+	 * 
+	 * @param creds
+	 * @param engineId
+	 * @return
 	 */
 	public static Map<String, Boolean> userEngineVotes(List<Pair<String, String>> creds, Set<String> engineIds) {
 		SelectQueryStruct qs = new SelectQueryStruct();
@@ -156,7 +154,7 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 				}
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to fetch user engine votes for engines {}", engineIds, e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		Map<String, Boolean> toReturn = new HashMap<>();
@@ -181,10 +179,9 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 	}
 
 	/**
-	 * Returns the aggregate (summed) vote score for a single engine.
-	 *
-	 * @param databaseId the engine/catalog id
-	 * @return the sum of all votes cast on the engine; 0 if none exist
+	 * 
+	 * @param databaseId
+	 * @return
 	 */
 	public static int getAllVotes(String databaseId) {
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
@@ -198,7 +195,10 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(VOTE_PRE + "ENGINEID", "==", databaseId));
 
 		int val = 0;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(userTrackingDb, qs)) {
+		IRawSelectWrapper wrapper = null;
+		try {
+			wrapper = WrapperManager.getInstance().getRawWrapper(userTrackingDb, qs);
+
 			if (wrapper.hasNext()) {
 				IHeadersDataRow headerRow = wrapper.next();
 				Object[] values = headerRow.getValues();
@@ -207,18 +207,24 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 				}
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to fetch total votes for engine {}", databaseId, e);
+			classLogger.error(Constants.STACKTRACE, e);
+		} finally {
+			if (wrapper != null) {
+				try {
+					wrapper.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
 
 		return val;
 	}
 
 	/**
-	 * Returns the aggregate (summed) vote score for each of the given engines.
-	 *
-	 * @param databaseIds the engine/catalog ids to total
-	 * @return a map from engine id to its summed vote score; engines with no votes
-	 *         are omitted
+	 * 
+	 * @param databaseIds
+	 * @return
 	 */
 	public static Map<String, Integer> getAllVotes(List<String> databaseIds) {
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
@@ -234,26 +240,34 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 		qs.addGroupBy(new QueryColumnSelector(VOTE_PRE + "ENGINEID"));
 
 		Map<String, Integer> votes = new HashMap<>();
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(userTrackingDb, qs)) {
+		IRawSelectWrapper wrapper = null;
+		try {
+			wrapper = WrapperManager.getInstance().getRawWrapper(userTrackingDb, qs);
 			while (wrapper.hasNext()) {
 				IHeadersDataRow headerRow = wrapper.next();
 				Object[] values = headerRow.getValues();
-				votes.put((String) values[0], ((Number) values[1]).intValue());
+				votes.put((String) values[0], ((Number) values[0]).intValue());
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to fetch total votes for engines {}", databaseIds, e);
+			classLogger.error(Constants.STACKTRACE, e);
+		} finally {
+			if (wrapper != null) {
+				try {
+					wrapper.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
 
 		return votes;
 	}
 
 	/**
-	 * Builds and executes the summed-vote-per-engine query and returns the open
-	 * result iterator. The caller is responsible for closing the returned wrapper.
-	 *
-	 * @param databaseIds the engine/catalog ids to total
-	 * @return an open {@link IRawSelectWrapper} over (engineId, totalVotes) rows
-	 * @throws Exception if the query fails to execute
+	 * 
+	 * @param databaseIds
+	 * @return
+	 * @throws Exception
 	 */
 	public static IRawSelectWrapper getAllVotesWrapper(Collection<String> databaseIds) throws Exception {
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
@@ -273,13 +287,10 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 	}
 
 	/**
-	 * Records the given vote for the user on a catalog entry, inserting a row for
-	 * credentials that have not yet voted and updating those whose vote changed.
-	 *
-	 * @param creds     the user's (userId, type) credential pairs
-	 * @param catalogId the engine/catalog id being voted on
-	 * @param vote      the vote value to record (e.g. 1 for an upvote, -1 for a
-	 *                  downvote)
+	 * 
+	 * @param creds
+	 * @param catalogId
+	 * @param vote
 	 */
 	public static void vote(List<Pair<String, String>> creds, String catalogId, int vote) {
 		Map<Pair<String, String>, Integer> votes = getVote(creds, catalogId);
@@ -308,11 +319,10 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 	}
 
 	/**
-	 * Updates the existing vote rows for the given credentials on a catalog entry.
-	 *
-	 * @param creds     the credentials whose vote rows should be updated
-	 * @param catalogId the engine/catalog id being voted on
-	 * @param vote      the new vote value
+	 * 
+	 * @param creds
+	 * @param catalogId
+	 * @param vote
 	 */
 	private static void update(List<Pair<String, String>> creds, String catalogId, int vote) {
 		String query = "UPDATE " + VOTE_TN
@@ -323,8 +333,8 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 			ps = userTrackingDb.getPreparedStatement(query);
 			for (Pair<String, String> cred : creds) {
 				int index = 1;
-				ps.setInt(index++, vote);
-				ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
+				ps.setInt(index, vote);
+				ps.setTimestamp(index, Utility.getCurrentSqlTimestampUTC());
 				ps.setString(index++, cred.getValue0());
 				ps.setString(index++, cred.getValue1());
 				ps.setString(index++, catalogId);
@@ -335,19 +345,22 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to update votes for catalog {}", catalogId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException(
-					"An error occurred while updating the user's vote. See logs for details.");
+					"An error occurred while adding user access request detailed message = " + e.getMessage());
 		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps);
+			try {
+				ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps.getConnection(), ps, null);
+			} catch (SQLException e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
 		}
 	}
 
 	/**
-	 * Removes any votes the given user credentials have cast on a catalog entry.
-	 *
-	 * @param creds     the user's (userId, type) credential pairs
-	 * @param catalogId the engine/catalog id to remove votes for
+	 * 
+	 * @param creds
+	 * @param catalogId
 	 */
 	public static void delete(List<Pair<String, String>> creds, String catalogId) {
 		String query = "DELETE FROM " + VOTE_TN + " WHERE USERID = ? AND TYPE = ? AND ENGINEID = ?";
@@ -362,23 +375,26 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 				ps.setString(parameterIndex++, catalogId);
 				ps.addBatch();
 			}
-			ps.executeBatch();
+			ps.execute();
 			if (!ps.getConnection().getAutoCommit()) {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to delete votes for catalog {}", catalogId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps);
+			try {
+				ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps.getConnection(), ps, null);
+			} catch (SQLException e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
 		}
 	}
 
 	/**
-	 * Inserts new vote rows for the given credentials on a catalog entry.
-	 *
-	 * @param creds the credentials that have not yet voted
-	 * @param cid   the engine/catalog id being voted on
-	 * @param vote  the vote value to record
+	 * 
+	 * @param creds
+	 * @param cid
+	 * @param vote
 	 */
 	private static void insert(List<Pair<String, String>> creds, String cid, int vote) {
 		String query = "INSERT INTO " + VOTE_TN
@@ -401,10 +417,44 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to insert votes for catalog {}", cid, e);
-			throw new IllegalArgumentException("An error occurred while saving the user's vote. See logs for details.");
+			classLogger.error(Constants.STACKTRACE, e);
+			throw new IllegalArgumentException(
+					"An error occurred while adding user access request detailed message = " + e.getMessage());
 		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps);
+			try {
+				ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps.getConnection(), ps, null);
+			} catch (SQLException e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
 		}
 	}
+
+	/**
+	 * 
+	 * @param limit
+	 * @param accessibleDbs
+	 * @return
+	 */
+	public static List<String> getRecommendedDatabases(int limit, List<String> accessibleDbs) {
+		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
+
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector(VOTE_PRE + "ENGINEID"));
+
+		QueryFunctionSelector sum = new QueryFunctionSelector();
+		sum.addInnerSelector(new QueryColumnSelector(VOTE_PRE + "VOTE"));
+		sum.setAlias("total");
+		sum.setFunction(QueryFunctionHelper.SUM);
+		qs.addSelector(sum);
+
+		// filter out any non viewable databases
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(VOTE_PRE + "ENGINEID", "==", accessibleDbs));
+
+		qs.addGroupBy(new QueryColumnSelector(VOTE_PRE + "ENGINEID"));
+
+		qs.addOrderBy("total", "desc");
+		qs.setLimit(limit);
+		return QueryExecutionUtility.flushToListString(userTrackingDb, qs);
+	}
+
 }
