@@ -40,7 +40,6 @@ import java.util.Set;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.AbstractFunctionEngine;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.engine.impl.function.mail.adapter.graph.GraphMailboxClient;
@@ -141,8 +140,8 @@ public abstract class AbstractMailStoreFunctionEngine extends AbstractFunctionEn
 	private MailboxClient mailboxClient;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties sourceProperties) throws Exception {
-		super.openEngine(sourceProperties);
+	public void open(Properties sourceProperties) throws Exception {
+		super.open(sourceProperties);
 		Properties properties = MailProperties.normalize(sourceProperties);
 		this.readPolicy = MailReadPolicy.from(properties);
 		this.attachmentStore = new AttachmentStore(this.readPolicy.maxAttachmentSize());

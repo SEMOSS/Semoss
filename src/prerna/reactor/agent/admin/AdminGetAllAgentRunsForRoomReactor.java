@@ -43,9 +43,11 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  */
 public class AdminGetAllAgentRunsForRoomReactor extends AbstractReactor {
 
+	private static final String USER_ID_KEY = "userId";
+	private static final String USER_TYPE_KEY = "userType";
+
 	public AdminGetAllAgentRunsForRoomReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.ROOM_ID.getKey(), ReactorKeysEnum.USER_ID.getKey(),
-				ReactorKeysEnum.USER_TYPE.getKey() };
+		this.keysToGet = new String[] { ReactorKeysEnum.ROOM_ID.getKey(), USER_ID_KEY, USER_TYPE_KEY };
 		this.keyRequired = new int[] { 1, 1, 0 };
 	}
 
@@ -54,8 +56,8 @@ public class AdminGetAllAgentRunsForRoomReactor extends AbstractReactor {
 		AdminAgentRunReadService readService = AdminAgentRunReadService.getInstance(this.insight.getUser());
 		organizeKeys();
 		String roomId = StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey()));
-		String userId = StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.USER_ID.getKey()));
-		String userType = StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.USER_TYPE.getKey()));
+		String userId = StringUtils.trimToNull(this.keyValue.get(USER_ID_KEY));
+		String userType = StringUtils.trimToNull(this.keyValue.get(USER_TYPE_KEY));
 		return new NounMetadata(readService.getRunsForRoom(roomId, userId, userType), PixelDataType.VECTOR,
 				PixelOperationType.OPERATION);
 	}
@@ -66,8 +68,7 @@ public class AdminGetAllAgentRunsForRoomReactor extends AbstractReactor {
 				.description(
 						"Admin Only: Returns every run a user has in a room, newest first, each with its model's name.")
 				.key(ReactorKeysEnum.ROOM_ID, "The room whose runs are returned.")
-				.key(ReactorKeysEnum.USER_ID, "The user the room belongs to; rooms are kept per user.")
-				.key(ReactorKeysEnum.USER_TYPE,
-						"The login type of the user, such as NATIVE. Left out, the user id is matched under any login type.");
+				.key(USER_ID_KEY, "The user the room belongs to; rooms are kept per user.").key(USER_TYPE_KEY,
+						"The login type of the user, such as NATIVE. Runs that store no login type match the user id alone.");
 	}
 }

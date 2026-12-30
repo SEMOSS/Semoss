@@ -77,7 +77,6 @@ import prerna.util.SocialPropertiesUtil;
 class MicrosoftGraphUserLookupUnitTests {
 
 	private static final String USER_ID = "4f2c0a1e-graph-id";
-	private static final String MICROSOFT = AuthProvider.MICROSOFT.getLabel();
 	private static final String DISPLAY_NAME = "Directory Person";
 	private static final String MAIL = "person@contoso.com";
 	private static final String PRINCIPAL_NAME = "person@contoso.onmicrosoft.com";
@@ -125,8 +124,7 @@ class MicrosoftGraphUserLookupUnitTests {
 
 	@Test
 	void findDirectoryUser_usesTheApplicationCredentialsWhenConfigured() throws Exception {
-		when(properties.getProviderProperty(AuthProvider.MICROSOFT,
-				MicrosoftGraphUserLookup.APPLICATION_CREDENTIALS_PROPERTY)).thenReturn("true");
+		when(properties.getProperty(MicrosoftGraphUserLookup.APPLICATION_CREDENTIALS_PROPERTY)).thenReturn("true");
 		User user = mock(User.class);
 
 		try (MockedConstruction<MicrosoftGraphUserSearchClient> clients = graphReturns(graphUserJson(USER_ID),
@@ -192,9 +190,8 @@ class MicrosoftGraphUserLookupUnitTests {
 
 	@Test
 	void findDirectoryUser_usesTheMappedIdPropertyAndSelectsTheMappedFields() throws Exception {
-		when(properties.getProviderProperty(AuthProvider.MICROSOFT, MicrosoftGraphUserLookup.JSON_PATTERN_PROPERTY))
-				.thenReturn(
-						"{\"id\":\"mail\",\"name\":\"givenName\",\"email\":\"mail\",\"username\":\"userPrincipalName\"}");
+		when(properties.getProperty(MicrosoftGraphUserLookup.JSON_PATTERN_PROPERTY)).thenReturn(
+				"{\"id\":\"mail\",\"name\":\"givenName\",\"email\":\"mail\",\"username\":\"userPrincipalName\"}");
 		User user = userWithMicrosoftLogin(microsoftToken("user-token"));
 		String body = "{\"value\":[{\"id\":\"graph-guid\",\"mail\":\"" + MAIL + "\",\"givenName\":\"Person\","
 				+ "\"userPrincipalName\":\"" + PRINCIPAL_NAME + "\"}]}";
@@ -213,8 +210,7 @@ class MicrosoftGraphUserLookupUnitTests {
 
 	@Test
 	void findDirectoryUser_scopesTheLookupToTheConfiguredGroup() throws Exception {
-		when(properties.getProviderProperty(AuthProvider.MICROSOFT, MicrosoftGraphUserLookup.GROUP_ID_PROPERTY))
-				.thenReturn("  group-guid  ");
+		when(properties.getProperty(MicrosoftGraphUserLookup.GROUP_ID_PROPERTY)).thenReturn("  group-guid  ");
 		AccessToken login = microsoftToken("user-token");
 
 		try (MockedConstruction<MicrosoftGraphUserSearchClient> clients = graphReturns(graphUserJson(USER_ID), null)) {
@@ -262,19 +258,19 @@ class MicrosoftGraphUserLookupUnitTests {
 
 	@Test
 	void addMissingUser_returnsFalseForAUserAlreadyInTheSecurityDatabase() throws Exception {
-		queries.when(() -> SecurityQueryUtils.loginExists(USER_ID, MICROSOFT)).thenReturn(true);
+		queries.when(() -> SecurityQueryUtils.checkUserExist(USER_ID)).thenReturn(true);
 
 		try (MockedConstruction<MicrosoftGraphUserSearchClient> clients = mockConstruction(
 				MicrosoftGraphUserSearchClient.class)) {
 			assertFalse(MicrosoftGraphUserLookup.addMissingUser(mock(User.class), USER_ID));
 			assertTrue(clients.constructed().isEmpty());
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()), never());
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
 	}
 
 	@Test
 	void addMissingUser_storesTheDirectoryDetailsNotTheRequestValues() throws Exception {
-		queries.when(() -> SecurityQueryUtils.loginExists(USER_ID, MICROSOFT)).thenReturn(false, true);
+		queries.when(() -> SecurityQueryUtils.checkUserExist(USER_ID)).thenReturn(false, true);
 		User user = userWithMicrosoftLogin(microsoftToken("user-token"));
 
 		try (MockedConstruction<MicrosoftGraphUserSearchClient> clients = graphReturns(graphUserJson(USER_ID), null)) {
@@ -284,8 +280,7 @@ class MicrosoftGraphUserLookupUnitTests {
 		}
 
 		ArgumentCaptor<AccessToken> added = ArgumentCaptor.forClass(AccessToken.class);
-		// the signed in user is recorded as the account's creator
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(added.capture(), same(user)));
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(added.capture()));
 		assertEquals(USER_ID, added.getValue().getId());
 		assertEquals(DISPLAY_NAME, added.getValue().getName());
 		assertEquals(MAIL, added.getValue().getEmail());
@@ -303,7 +298,7 @@ class MicrosoftGraphUserLookupUnitTests {
 
 			assertEquals("User " + USER_ID + " is not in your organization's directory", e.getMessage());
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()), never());
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
 	}
 
 	@Test
@@ -320,7 +315,7 @@ class MicrosoftGraphUserLookupUnitTests {
 			assertEquals("Could not look up user " + USER_ID + " in your organization's directory. Try again.",
 					e.getMessage());
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()), never());
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
 	}
 
 	@Test
@@ -332,7 +327,7 @@ class MicrosoftGraphUserLookupUnitTests {
 
 			assertEquals(SIGN_IN_REQUIRED, e.getMessage());
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()), never());
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
 	}
 
 	@Test
@@ -345,7 +340,7 @@ class MicrosoftGraphUserLookupUnitTests {
 
 			assertEquals("Could not add user " + USER_ID + " from your organization's directory", e.getMessage());
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()));
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()));
 	}
 
 	///
@@ -354,15 +349,13 @@ class MicrosoftGraphUserLookupUnitTests {
 
 	@Test
 	void addMissingUsers_countsOnlyTheUsersItAdds() throws Exception {
-		queries.when(() -> SecurityQueryUtils.loginExists("existing", MICROSOFT)).thenReturn(true);
-		queries.when(() -> SecurityQueryUtils.loginExists(USER_ID, MICROSOFT)).thenReturn(false, true);
+		queries.when(() -> SecurityQueryUtils.checkUserExist("existing")).thenReturn(true);
+		queries.when(() -> SecurityQueryUtils.checkUserExist(USER_ID)).thenReturn(false, true);
 		User user = userWithMicrosoftLogin(microsoftToken("user-token"));
 		List<Map<String, Object>> request = new ArrayList<>();
 		request.add(Map.of("userid", "existing", "permission", "READ_ONLY"));
 		request.add(Map.of("userid", " " + USER_ID + " ", "permission", "EDIT"));
 		request.add(Map.of("userid", "  ", "permission", "EDIT"));
-		// a person under another login type is not a directory user
-		request.add(Map.of("userid", "native-person", "type", "NATIVE", "permission", "EDIT"));
 		Map<String, Object> noId = new HashMap<>();
 		noId.put("permission", "EDIT");
 		request.add(noId);
@@ -387,7 +380,7 @@ class MicrosoftGraphUserLookupUnitTests {
 		try (MockedConstruction<MicrosoftGraphUserSearchClient> clients = graphReturns("{\"value\":[]}", null)) {
 			assertThrows(IllegalArgumentException.class, () -> MicrosoftGraphUserLookup.addMissingUsers(user, request));
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()), never());
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
 	}
 
 	private static MockedConstruction<MicrosoftGraphUserSearchClient> graphReturns(String body, AccessToken usedToken) {

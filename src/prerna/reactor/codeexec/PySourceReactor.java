@@ -85,8 +85,7 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 		}
 
 		// if we have a chroot, mount the project for that user.
-		boolean chrootEnabled = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE));
-		if (chrootEnabled) {
+		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 			// get the app_root folder for the project
 			this.insight.getUser().getSandbox().grantFolder(assetFolder);
 		}
@@ -98,16 +97,9 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 		}
 
 		String assetOutput = assetFolder + "/" + name + ".output";
-		PyTranslator pyt = this.insight.getPyTranslator();
-		// Resolve after the worker is started so cold-start deposits have been replayed.
-		String pyPath = path;
-		String pyAssetOutput = assetOutput;
-		if (chrootEnabled) {
-			pyPath = this.insight.getUser().getSandbox().resolvePath(path).replace("\\", "/");
-			pyAssetOutput = this.insight.getUser().getSandbox().resolvePath(assetOutput).replace("\\", "/");
-		}
 
-		pyt.runScript("smssutil.runwrapper('" + pyPath + "', '" + pyAssetOutput + "', '" + pyAssetOutput + "', globals())");
+		PyTranslator pyt = this.insight.getPyTranslator();
+		pyt.runScript("smssutil.runwrapper('" + path + "', '" + assetOutput + "', '" + assetOutput + "', globals())");
 
 		List<NounMetadata> outputs = new Vector<NounMetadata>(1);
 		outputs.add(new NounMetadata(true, PixelDataType.BOOLEAN));

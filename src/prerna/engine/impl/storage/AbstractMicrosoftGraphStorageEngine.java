@@ -51,14 +51,12 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.StorageTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ms.MicrosoftGraphAppTokenProvider;
 import prerna.io.connector.ms.MicrosoftGraphDriveClient;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.security.HttpHelperUtility;
-import prerna.util.Utility;
 
 /**
  * Shared behavior for storage engines backed by a Microsoft Graph drive.
@@ -239,8 +237,8 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 	}
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		String configuredConflict = smssProp.getProperty(MS_CONFLICT_BEHAVIOR);
 		if (configuredConflict != null && !configuredConflict.trim().isEmpty()) {
@@ -428,7 +426,7 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 			transfers.add(() -> {
 				try {
 					byte[] bytes = this.driveClient.downloadBytes(item, remotePath);
-					Path target = Utility.resolveWithin(localDirectory, relative);
+					Path target = ConnectorGuards.resolveWithin(localDirectory, relative);
 					if (target.getParent() != null) {
 						Files.createDirectories(target.getParent());
 					}
@@ -514,7 +512,7 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 			String remotePath = MicrosoftGraphDriveClient.joinPath(storageFolder, relative);
 			transfers.add(() -> {
 				try {
-					Path target = Utility.resolveWithin(localRoot, relative);
+					Path target = ConnectorGuards.resolveWithin(localRoot, relative);
 					if (needsDownload(target, item)) {
 						byte[] bytes = this.driveClient.downloadBytes(item, remotePath);
 						if (target.getParent() != null) {
@@ -678,7 +676,7 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 				versionId);
 		Object itemName = item.get(MicrosoftGraphDriveClient.NAME);
 		String fileName = itemName != null ? itemName.toString() : baseName(normalized);
-		Path target = Utility.resolveWithin(localDirectory, fileName);
+		Path target = ConnectorGuards.resolveWithin(localDirectory, fileName);
 		Files.write(target, bytes);
 		classLogger.info("Downloaded version {} of '{}' to {}", versionId, normalized, target);
 	}
@@ -852,8 +850,7 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 	 * @throws Exception if the request fails
 	 */
 	protected Map<String, Object> graphGet(String url) throws Exception {
-		// every url sent here carries the token,
-		// nextLinks included, so none may leave Graph
+		// every url sent here carries the token, nextLinks included, so none may leave Graph
 		String response = HttpHelperUtility.getRequest(
 				ConnectorGuards.requireUnder(url, MicrosoftTokenFiller.MS_GRAPH_BASE_API),
 				MicrosoftLoginUtils.getBearerHeader(this.tokenProvider.getAccessToken()), null, null, null);

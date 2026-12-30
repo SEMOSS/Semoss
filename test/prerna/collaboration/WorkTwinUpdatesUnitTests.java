@@ -35,9 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
@@ -65,7 +63,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.apache.hc.core5.http.ContentType;
 import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -83,11 +80,11 @@ import prerna.collaboration.WorkTwinUpdates.Source;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
 import prerna.io.connector.ms.teams.MicrosoftTeamsMessageHelper;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
-import prerna.security.HttpHelperUtility;
 import prerna.util.EngineUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -130,26 +127,23 @@ class WorkTwinUpdatesUnitTests {
 		}
 
 		@Override
+		@SuppressWarnings("unchecked")
 		public List<Map<String, Object>> chat(String chatId) throws Exception {
 			read.add("chat " + chatId);
-			Object held = chats.get(chatId);
-			if (held instanceof Exception failure) {
+			if (chats.get(chatId) instanceof Exception failure) {
 				throw failure;
 			}
-			if (!(held instanceof List<?> messages)) {
-				return null;
-			}
-			return messages.stream().map(message -> entries((Map<?, ?>) message)).toList();
+			return (List<Map<String, Object>>) chats.get(chatId);
 		}
 
 		@Override
+		@SuppressWarnings("unchecked")
 		public Map<String, Object> file(String driveId, String itemId) throws Exception {
 			read.add("file " + itemId);
-			Object held = drive.get(itemId);
-			if (held instanceof Exception failure) {
+			if (drive.get(itemId) instanceof Exception failure) {
 				throw failure;
 			}
-			return held instanceof Map<?, ?> state ? entries(state) : null;
+			return (Map<String, Object>) drive.get(itemId);
 		}
 	};
 
@@ -605,19 +599,9 @@ class WorkTwinUpdatesUnitTests {
 				MockedStatic<EngineUtility> engines = mockStatic(EngineUtility.class);
 				MockedStatic<MicrosoftLoginUtils> login = mockStatic(MicrosoftLoginUtils.class);
 				MockedStatic<MicrosoftTeamsMessageHelper> teams = mockStatic(MicrosoftTeamsMessageHelper.class);
-				MockedStatic<HttpHelperUtility> http = mockStatic(HttpHelperUtility.class)) {
-			// the copied files are read in one Graph batch with the owner's token, and the drive holds no such file
-			// any more: its original is gone
-			login.when(() -> MicrosoftLoginUtils.getBearerHeader("token"))
-					.thenReturn(Map.of("Authorization", "Bearer token"));
-			http.when(() -> HttpHelperUtility.postRequestStringBody(endsWith("/$batch"),
-					eq(Map.of("Authorization", "Bearer token")), anyString(), eq(ContentType.APPLICATION_JSON),
-					isNull(), isNull(), isNull(), eq(BrainGraphHeaderSource.TIMEOUT))).thenAnswer(call -> {
-						assertEquals(List.of(Map.of("id", "0", "method", "GET", "url", "/drives/b!drive/items/item-1")),
-								CollaborationDbUtils.parseMap(call.getArgument(2)).get("requests"));
-						return CollaborationDbUtils
-								.toJson(Map.of("responses", List.of(Map.of("id", "0", "status", 404))));
-					});
+				MockedStatic<MicrosoftOneDriveHelper> drives = mockStatic(MicrosoftOneDriveHelper.class)) {
+			// the drive holds no such file any more: its original is gone
+			drives.when(() -> MicrosoftOneDriveHelper.fileState("token", "b!drive", "item-1", null)).thenReturn(null);
 			utility.when(Utility::getCurrentSqlTimestampUTC).thenAnswer(call -> utcNow());
 			utility.when(() -> Utility.getProject(TWIN)).thenReturn(twin);
 			utility.when(() -> Utility.getProject("twin-two"))
@@ -688,13 +672,6 @@ class WorkTwinUpdatesUnitTests {
 	}
 
 	// ---- helpers ----
-
-	// a fake's value as Microsoft 365 hands it back, keyed by name
-	private static Map<String, Object> entries(Map<?, ?> value) {
-		Map<String, Object> copy = new LinkedHashMap<>();
-		value.forEach((key, item) -> copy.put(String.valueOf(key), item));
-		return copy;
-	}
 
 	private static List<Map<String, Object>> with(List<Map<String, Object>> messages, Map<String, Object> last) {
 		List<Map<String, Object>> all = new ArrayList<>(messages);

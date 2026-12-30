@@ -49,7 +49,6 @@ public class MicrosoftOutlookMarkMailReadReactor extends AbstractMarkMailReadRea
 
 	@Override
 	protected void markRead(User user, String id, boolean read) throws Exception {
-		MicrosoftOutlookArchive.requireMain(id);
 		new MicrosoftOutlookMailHelper().setRead(MicrosoftLoginUtils.getValidAccessToken(user), null, id, read);
 	}
 }

@@ -29,6 +29,9 @@ package prerna.reactor.database.upload.gremlin.file;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -44,7 +47,6 @@ import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.engine.impl.tinker.TinkerEngine;
 import prerna.poi.main.helper.CSVFileHelper;
@@ -147,12 +149,11 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		logger.info("{}. Complete...", stepCounter);
 		stepCounter++;
 
-		// the smss keeps the maps as JSON, for the engine to read when it opens again
-		TinkerEngine tinkerEngine = (TinkerEngine) this.database;
-		SmssFile.update(this.tempSmss.toPath(), smss -> {
-			smss.set(Constants.TYPE_MAP, GSON.toJson(tinkerEngine.getTypeMap()));
-			smss.set(Constants.NAME_MAP, GSON.toJson(tinkerEngine.getNameMap()));
-		});
+		String json = GSON.toJson(((TinkerEngine) this.database).getTypeMap());
+		String mapProp = "TYPE_MAP" + "\t" + json + "\n";
+		json = GSON.toJson(((TinkerEngine) this.database).getNameMap());
+		mapProp += "NAME_MAP" + "\t" + json + "\n";
+		Files.write(Paths.get(this.tempSmss.getAbsolutePath()), mapProp.getBytes(), StandardOpenOption.APPEND);
 
 //		logger.info(stepCounter + ". Start generating default database insights");
 //		// note, on database creation, we auto create an insights database + add explore an instance

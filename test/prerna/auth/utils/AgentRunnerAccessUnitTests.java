@@ -37,6 +37,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,10 +62,11 @@ import prerna.om.ThreadStore;
 import prerna.reactor.agent.AgentRunner;
 import prerna.reactor.agent.AgentUseAccess;
 import prerna.util.Constants;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
 /** Workspace authorization precedes model access, using the real grants. */
-class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class AgentRunnerAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String ROOM_ID = "access-room";
 	private static final String AGENT = "access-agent";
@@ -121,6 +123,7 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 		utility.close();
 		inferenceLogs.close();
 		rooms.close();
+		UnitTestSecurityAuthUtils.clearSecurityDB(SystemEngineRegistry.getSecurityDb(), new ArrayList<>());
 	}
 
 	@Test
@@ -177,7 +180,7 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 
 	@Test
 	void aSubAgentCanUseItsModelThroughAnAuthorizedParent() throws Exception {
-		SecurityProjectUtils.setProjectDelegatedPermission(owner, PARENT_AGENT, "PROJECT", AGENT, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectGranteePermission(owner, PARENT_AGENT, "PROJECT", AGENT, "READ_ONLY", null);
 		options.put(AgentUseAccess.ROOM_OPTION_AGENT_CHAIN, List.of(PARENT_AGENT));
 		assertDelegatedModelAuthorized();
 	}
@@ -249,7 +252,7 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 	@Test
 	void aRoomWorkspaceStoredAsAnIdAllowsItsDelegatedModel() throws Exception {
 		SecurityProjectUtils.setProjectGlobal(owner, AGENT, true);
-		SecurityEngineUtils.setEngineDelegatedPermission(owner, AGENT, "PROJECT", MODEL, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineGranteePermission(owner, AGENT, "PROJECT", MODEL, "READ_ONLY", null);
 		options.put("workspace", AGENT);
 		assertModelReached(null, MODEL, MODEL);
 	}
@@ -270,7 +273,7 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 	void aCollaborationChatWithoutAnAgentRunsTheCollaborationAgent() throws Exception {
 		createCollaborationAgent(true);
 		when(room.getProjectId()).thenReturn(CollaborationUtils.COLLABORATION_PROJECT_ID);
-		SecurityEngineUtils.setEngineDelegatedPermission(owner, Constants.AGENT_COLLABORATION, "PROJECT", MODEL,
+		SecurityEngineUtils.setEngineGranteePermission(owner, Constants.AGENT_COLLABORATION, "PROJECT", MODEL,
 				"READ_ONLY", null);
 		assertModelReached(null, MODEL, MODEL);
 	}
@@ -286,7 +289,7 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 	void aRoutineRoomWithoutAnAgentRunsTheCollaborationAgent() throws Exception {
 		createCollaborationAgent(true);
 		options.put(CollaborationUtils.ROOM_OPTION_ROUTINE, true);
-		SecurityEngineUtils.setEngineDelegatedPermission(owner, Constants.AGENT_COLLABORATION, "PROJECT", MODEL,
+		SecurityEngineUtils.setEngineGranteePermission(owner, Constants.AGENT_COLLABORATION, "PROJECT", MODEL,
 				"READ_ONLY", null);
 		assertModelReached(null, MODEL, MODEL);
 	}
@@ -314,9 +317,9 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 	@Test
 	void aSubAgentTwoLevelsDownIsAllowedWhenEveryLinkWasGiven() throws Exception {
 		UnitTestSecurityAuthUtils.createProjectOfType(MIDDLE_AGENT, "middle", "WORKSPACE", owner);
-		SecurityProjectUtils.setProjectDelegatedPermission(owner, PARENT_AGENT, "PROJECT", MIDDLE_AGENT, "READ_ONLY",
+		SecurityProjectUtils.setProjectGranteePermission(owner, PARENT_AGENT, "PROJECT", MIDDLE_AGENT, "READ_ONLY",
 				null);
-		SecurityProjectUtils.setProjectDelegatedPermission(owner, MIDDLE_AGENT, "PROJECT", AGENT, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectGranteePermission(owner, MIDDLE_AGENT, "PROJECT", AGENT, "READ_ONLY", null);
 		options.put(AgentUseAccess.ROOM_OPTION_AGENT_CHAIN, List.of(PARENT_AGENT, MIDDLE_AGENT));
 		assertDelegatedModelAuthorized();
 	}
@@ -324,7 +327,7 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 	@Test
 	void aSubAgentTwoLevelsDownIsRefusedWhenTheMiddleLinkWasNotGiven() throws Exception {
 		UnitTestSecurityAuthUtils.createProjectOfType(MIDDLE_AGENT, "middle", "WORKSPACE", owner);
-		SecurityProjectUtils.setProjectDelegatedPermission(owner, PARENT_AGENT, "PROJECT", MIDDLE_AGENT, "READ_ONLY",
+		SecurityProjectUtils.setProjectGranteePermission(owner, PARENT_AGENT, "PROJECT", MIDDLE_AGENT, "READ_ONLY",
 				null);
 		options.put(AgentUseAccess.ROOM_OPTION_AGENT_CHAIN, List.of(PARENT_AGENT, MIDDLE_AGENT));
 		assertWorkspaceDenied(AGENT, MODEL);
@@ -332,8 +335,8 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 
 	@Test
 	void aSubAgentDoesNotUseAModelOnlyItsParentWasGiven() throws Exception {
-		SecurityProjectUtils.setProjectDelegatedPermission(owner, PARENT_AGENT, "PROJECT", AGENT, "READ_ONLY", null);
-		SecurityEngineUtils.setEngineDelegatedPermission(owner, PARENT_AGENT, "PROJECT", MODEL, "READ_ONLY", null);
+		SecurityProjectUtils.setProjectGranteePermission(owner, PARENT_AGENT, "PROJECT", AGENT, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineGranteePermission(owner, PARENT_AGENT, "PROJECT", MODEL, "READ_ONLY", null);
 		options.put(AgentUseAccess.ROOM_OPTION_AGENT_CHAIN, List.of(PARENT_AGENT));
 		assertModelDenied(AGENT, MODEL, MODEL);
 	}
@@ -359,7 +362,7 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 	@Test
 	void theRoomsBoundModelIsAllowedThroughTheWorkspacesGrant() throws Exception {
 		SecurityProjectUtils.setProjectGlobal(owner, AGENT, true);
-		SecurityEngineUtils.setEngineDelegatedPermission(owner, AGENT, "PROJECT", MODEL, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineGranteePermission(owner, AGENT, "PROJECT", MODEL, "READ_ONLY", null);
 		when(room.getModelId()).thenReturn(MODEL);
 		assertModelReached(AGENT, null, MODEL);
 	}
@@ -367,7 +370,7 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 	@Test
 	void theWorkspacesDefaultModelIsAllowedThroughItsGrant() throws Exception {
 		SecurityProjectUtils.setProjectGlobal(owner, AGENT, true);
-		SecurityEngineUtils.setEngineDelegatedPermission(owner, AGENT, "PROJECT", MODEL, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineGranteePermission(owner, AGENT, "PROJECT", MODEL, "READ_ONLY", null);
 		inferenceLogs.when(() -> ModelInferenceLogsUtils.getWorkspaceConfigJson(AGENT))
 				.thenReturn(new JSONObject().put("model_id", MODEL));
 		assertModelReached(AGENT, null, MODEL);
@@ -432,7 +435,7 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 	@Test
 	void aNewRoomIsCreatedWithTheWorkspacesDelegatedModel() throws Exception {
 		SecurityProjectUtils.setProjectGlobal(owner, AGENT, true);
-		SecurityEngineUtils.setEngineDelegatedPermission(owner, AGENT, "PROJECT", MODEL, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineGranteePermission(owner, AGENT, "PROJECT", MODEL, "READ_ONLY", null);
 		inferenceLogs.when(() -> ModelInferenceLogsUtils.doCheckRoomExists(ROOM_ID)).thenReturn(false);
 		IModelEngine model = mock(IModelEngine.class);
 		utility.when(() -> Utility.getModel(MODEL)).thenReturn(model);
@@ -471,7 +474,7 @@ class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup
 	}
 
 	private void assertDelegatedModelAuthorized() throws Exception {
-		SecurityEngineUtils.setEngineDelegatedPermission(owner, AGENT, "PROJECT", MODEL, "READ_ONLY", null);
+		SecurityEngineUtils.setEngineGranteePermission(owner, AGENT, "PROJECT", MODEL, "READ_ONLY", null);
 		// A missing model instance stops the run after both access checks passed.
 		assertModelReached(AGENT, MODEL, MODEL);
 	}

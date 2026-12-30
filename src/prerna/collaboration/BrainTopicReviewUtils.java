@@ -63,17 +63,8 @@ public final class BrainTopicReviewUtils {
 	private BrainTopicReviewUtils() {
 	}
 
-	private static void requireBrainEnabled() {
-		if (!CollaborationUtils.brainEnabled()) {
-			throw new IllegalArgumentException("Topic review is off in live mode.");
-		}
-	}
-
 	/** Read without generating suggestions or changing topic profiles. */
 	public static Map<String, Object> get(User user) {
-		if (!CollaborationUtils.brainEnabled()) {
-			return envelope(user, null);
-		}
 		var owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> review = read(owner.getValue0(), owner.getValue1(), false);
 		if (review != null) {
@@ -86,7 +77,6 @@ public final class BrainTopicReviewUtils {
 
 	/** Optional contextual suggestions. The model runs outside the transaction; no draft or room is changed. */
 	public static Map<String, Object> suggestOrganization(User user, String reviewId, int revision) {
-		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> context = new LinkedHashMap<>();
 		CollaborationDbUtils.batch(conn -> {
@@ -104,7 +94,6 @@ public final class BrainTopicReviewUtils {
 
 	/** The owner's words as drafts of the topics to set up, one per line they wrote. Read-only. */
 	public static Map<String, Object> startBuild(User user, String reviewId, int revision, String text) {
-		requireBrainEnabled();
 		String words = text(text, "What you wrote", 6000).trim();
 		if (words.isEmpty()) throw new IllegalArgumentException("Write the topics you want to set up");
 		var owner = CollaborationDbUtils.ownerOf(user);
@@ -118,7 +107,6 @@ public final class BrainTopicReviewUtils {
 
 	/** The conversations that fit a topic being set up, best first, for the owner to keep or turn down. Read-only. */
 	public static Map<String, Object> findThreads(User user, String reviewId, int revision, Map<String, Object> profile) {
-		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> review = requireReview(owner.getValue0(), owner.getValue1(), reviewId, false);
 		requireRevision(review, revision);
@@ -130,7 +118,6 @@ public final class BrainTopicReviewUtils {
 
 	/** How many of the owner's conversations involve these people, for a live count while shaping a topic. */
 	public static Map<String, Object> reach(User user, Object people) {
-		requireBrainEnabled();
 		List<String> ids = strings(people);
 		if (ids.size() > 60) throw new IllegalArgumentException("Count at most 60 people at a time");
 		Map<String, Object> result = new LinkedHashMap<>();
@@ -165,7 +152,6 @@ public final class BrainTopicReviewUtils {
 
 	/** Preview the exact impact for manually chosen groups or assistant proposals. */
 	public static Map<String, Object> previewOrganization(User user, String reviewId, int revision, Object groups) {
-		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		List<Map<String, Object>> requested = BrainTopicReviewStructure.groups(groups);
 		Map<String, Object> result = new LinkedHashMap<>();
@@ -181,7 +167,6 @@ public final class BrainTopicReviewUtils {
 	/** Read bounded real metadata without applying the suggestion's provisional membership. */
 	public static Map<String, Object> evidence(User user, String reviewId, int revision, String topicKey,
 			String query, int offset, int limit) {
-		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> result = new LinkedHashMap<>();
 		CollaborationDbUtils.batch(conn -> {
@@ -195,7 +180,6 @@ public final class BrainTopicReviewUtils {
 	/** One revision-checked, idempotent draft correction; profiles and real links wait for final apply. */
 	public static Map<String, Object> change(User user, String reviewId, int revision, String operationId,
 			Map<String, Object> operation) {
-		requireBrainEnabled();
 		if (revision < 1) {
 			throw conflict();
 		}
@@ -230,7 +214,6 @@ public final class BrainTopicReviewUtils {
 	/** Initialize once, or resume the same draft. Generation is outside the database transaction. */
 	/** The review draft, or the job building it: the topic map is made once, in the background. */
 	public static Map<String, Object> start(User user) {
-		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
@@ -265,7 +248,6 @@ public final class BrainTopicReviewUtils {
 
 	/** Start (or join) the job that builds the first draft; after a sort it runs on its own. */
 	public static Map<String, Object> startMap(User user) {
-		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		return CollaborationJobUtils.start(owner.getValue0(), owner.getValue1(), MAP_KIND, Map.of(),
 				job -> build(user, job));
@@ -273,9 +255,6 @@ public final class BrainTopicReviewUtils {
 
 	/** After the onboarding sort: build the topic map while the owner looks at the sorted mail. */
 	public static void prepare(User user) {
-		if (!CollaborationUtils.brainEnabled()) {
-			return;
-		}
 		var owner = CollaborationDbUtils.ownerOf(user);
 		if (read(owner.getValue0(), owner.getValue1(), false) == null) {
 			startMap(user);
@@ -422,7 +401,6 @@ public final class BrainTopicReviewUtils {
 	}
 
 	public static Map<String, Object> area(User user, String reviewId, int revision, String areaKey, boolean split) {
-		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
@@ -461,7 +439,6 @@ public final class BrainTopicReviewUtils {
 
 	/** Save editable profile fields only; source evidence and persisted topic IDs remain server-owned. */
 	public static Map<String, Object> save(User user, String reviewId, int revision, Map<String, Object> changes) {
-		requireBrainEnabled();
 		if (revision < 1) {
 			throw conflict();
 		}
@@ -503,7 +480,6 @@ public final class BrainTopicReviewUtils {
 
 	/** Atomically keep/edit/create/remove topics, record their IDs, then start or resume exact filing. */
 	public static Map<String, Object> apply(User user, String reviewId, int revision, boolean retryFiling) {
-		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();

@@ -28,8 +28,8 @@
 package prerna.reactor.export.snowflake;
 
 import java.io.File;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 
@@ -83,12 +83,6 @@ public class SnowflakePutReactor extends AbstractReactor {
 		if (putFile.exists() && !putFile.isFile()) {
 			throw new IllegalArgumentException("Cannot find file '" + fileRelativePath + "'");
 		}
-		// the snowflake driver reads the path from the PUT statement and ends it at the
-		// first single quote, even an escaped one
-		if (filePath.indexOf('\'') >= 0) {
-			throw new IllegalArgumentException(
-					"Cannot upload a file with a single quote in its path. Current value = " + fileRelativePath);
-		}
 
 		String userStage = this.keyValue.get(this.keysToGet[3]);
 		String tableStage = this.keyValue.get(this.keysToGet[4]);
@@ -115,12 +109,11 @@ public class SnowflakePutReactor extends AbstractReactor {
 		}
 
 		String fileUri = "file://" + filePath;
-		// the values are part of the statement text because the snowflake driver does
-		// not send bind parameters for a PUT. Example:
+		Integer parallel = null;
+		// Example statement shape for readability:
 		// PUT 'file:///tmp/orders.csv' @~uploads AUTO_COMPRESS = TRUE OVERWRITE = FALSE
 		// SOURCE_COMPRESSION = GZIP PARALLEL = 4
-		String sql = "PUT '" + fileUri + "' " + stageQualifier + stageDestination + " AUTO_COMPRESS = "
-				+ compress.toString().toUpperCase() + " OVERWRITE = " + overwrite.toString().toUpperCase();
+		String sql = "PUT ? " + stageQualifier + stageDestination + " AUTO_COMPRESS = ? OVERWRITE = ?";
 		if (sourceCompression != null && !(sourceCompression = sourceCompression.trim()).isEmpty()) {
 			sourceCompression = sourceCompression.toUpperCase();
 			boolean validCompression = sourceCompression.equals("AUTO_DETECT") || sourceCompression.equals("GZIP")
@@ -136,7 +129,6 @@ public class SnowflakePutReactor extends AbstractReactor {
 		}
 		if (parallelStr != null && !(parallelStr = parallelStr.trim()).isEmpty()) {
 			// make sure its an integer
-			int parallel;
 			try {
 				parallel = Integer.parseInt(parallelStr);
 			} catch (NumberFormatException e) {
@@ -144,22 +136,28 @@ public class SnowflakePutReactor extends AbstractReactor {
 						"parallel input must be a valid integer. Current value = '" + parallelStr + "'");
 			}
 
-			sql += " PARALLEL = " + parallel;
+			sql += " PARALLEL = ?";
 		}
 
 		IDatabaseEngine snowflake = Utility.getDatabase(databaseId);
 		if (!(snowflake instanceof IRDBMSEngine)) {
-			throw new IllegalArgumentException("Database is not a Snowflake database");
+			throw new IllegalArgumentException("Database is not a snowlfake db");
 		}
 		IRDBMSEngine snowflakeRdbms = (IRDBMSEngine) snowflake;
 		if (snowflakeRdbms.getDbType() != RdbmsTypeEnum.SNOWFLAKE) {
-			throw new IllegalArgumentException("Database is not a Snowflake database");
+			throw new IllegalArgumentException("Database is not a snowlfake db");
 		}
-		Statement stmt = null;
+		PreparedStatement stmt = null;
 		ResultSet rs = null;
 		try {
-			stmt = snowflakeRdbms.getConnection().createStatement();
-			stmt.execute(sql);
+			stmt = snowflakeRdbms.getConnection().prepareStatement(sql);
+			stmt.setString(1, fileUri);
+			stmt.setBoolean(2, compress);
+			stmt.setBoolean(3, overwrite);
+			if (parallel != null) {
+				stmt.setInt(4, parallel);
+			}
+			stmt.execute();
 			rs = stmt.getResultSet();
 
 			RawRDBMSSelectWrapper iterator = RawRDBMSSelectWrapper.flushRsToWrapper(rs);
