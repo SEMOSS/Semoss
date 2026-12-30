@@ -49,10 +49,7 @@ import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-/**
- * An admin reads the properties of the instance, such as its version and host.
- */
-class AdminGetSystemInfoReactorUnitTests {
+public class AdminGetSystemInfoReactorUnitTests {
 
 	private AdminGetSystemInfoReactor reactor;
 	private Insight insight;
@@ -71,7 +68,7 @@ class AdminGetSystemInfoReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testNonAdminThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -81,7 +78,7 @@ class AdminGetSystemInfoReactorUnitTests {
 	}
 
 	@Test
-	void theHostClusterAndBuildPropertiesAreReturned() {
+	void testSuccess() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -105,7 +102,7 @@ class AdminGetSystemInfoReactorUnitTests {
 	}
 
 	@Test
-	void theVersionAndBuildAreUnknownWithoutABuildFile() {
+	void testReportsUnknownWithoutABuildFile() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<VersionReactor> versions = Mockito.mockStatic(VersionReactor.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(mock(SecurityAdminUtils.class));
@@ -121,7 +118,7 @@ class AdminGetSystemInfoReactorUnitTests {
 	}
 
 	@Test
-	void theReactorHasADescription() {
+	void testGetReactorDescription() {
 		assertNotNull(reactor.getReactorDefinition().getDescription());
 	}
 }

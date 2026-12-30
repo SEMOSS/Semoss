@@ -89,10 +89,6 @@ public class Insight implements Serializable {
 
 	public static final String DEFAULT_SHEET_ID = "0";
 	public static final String DEFAULT_SHEET_LABEL = "Sheet1";
-	/** Tells the user why an export cannot take a picture of an insight. */
-	public static final String NO_WEB_ADDRESS = "The insight has no web address, so no picture can be taken of it. "
-			+ "Open the insight in the user interface, or send the address of the user interface in the Referer "
-			+ "header of the request that creates the insight.";
 
 	private static final Logger classLogger = LogManager.getLogger(Insight.class);
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
@@ -1935,7 +1931,7 @@ public class Insight implements Serializable {
 	/**
 	 * Returns the base URL used when constructing shareable links.
 	 *
-	 * @return the base URL, or null when the insight has none
+	 * @return the base URL
 	 */
 	public String getBaseURL() {
 		return this.baseURL;
@@ -1945,13 +1941,8 @@ public class Insight implements Serializable {
 	 * Builds and returns a live URL for this insight using its runtime insight ID.
 	 *
 	 * @return the live insight URL string
-	 * @throws IllegalStateException when the insight has no base URL, as one that
-	 *                               is made by a script or a scheduled job
 	 */
 	public String getLiveURL() {
-		if (this.baseURL == null) {
-			throw new IllegalStateException(NO_WEB_ADDRESS);
-		}
 		StringBuilder retURL = new StringBuilder(this.baseURL);
 		retURL.append("insight?insightId=").append(insightId);
 		return retURL.toString();

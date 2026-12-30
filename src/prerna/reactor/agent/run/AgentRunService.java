@@ -924,31 +924,6 @@ public final class AgentRunService {
 	}
 
 	/**
-	 * Whether one of the caller's runs is working in a room: running, paused for
-	 * input, or resumed and about to continue.
-	 *
-	 * @param roomId  the room
-	 * @param insight the caller's insight
-	 * @return whether a run works there now
-	 */
-	public boolean isRunWorking(String roomId, Insight insight) {
-		return AgentRunStore.getWorkingRunMap(roomId, insight) != null;
-	}
-
-	/**
-	 * Whether one of the caller's subagents still works in a room's folder, which
-	 * it can share with the run that started it and go on using after that run has
-	 * ended.
-	 *
-	 * @param roomId  the room whose folder is shared
-	 * @param insight the caller's insight
-	 * @return whether a subagent is using the folder or is about to
-	 */
-	public boolean isSubagentUsingFolderOf(String roomId, Insight insight) {
-		return AgentRunStore.isSubagentUsingFolderOf(roomId, insight);
-	}
-
-	/**
 	 * Returns the caller's run working in a room, and the messages they sent while
 	 * a run worked there that still wait, oldest first. A room that is not the
 	 * caller's has neither.

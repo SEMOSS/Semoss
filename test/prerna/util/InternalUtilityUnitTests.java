@@ -58,10 +58,13 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -812,6 +815,161 @@ class InternalUtilityUnitTests {
 	}
 
 	@Test
+	void changePropertiesFileValueRewritesTheLineForTheKeyOnly() throws IOException {
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_TYPE\tprerna.Engine", "OWL db/old.owl");
+
+		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl");
+		InternalUtility.changePropertiesFileValue(file.toString(), "ENGINE", "engine-2");
+
+		assertEquals(List.of("ENGINE\tengine-2", "ENGINE_TYPE\tprerna.Engine", "OWL\tSales.owl"),
+				Files.readAllLines(file));
+	}
+
+	@Test
+	void changePropertiesFileValueAddsAKeyNoLineStartsWith() throws IOException {
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "  OWL  db/old.owl");
+
+		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl", false);
+
+		assertEquals(List.of("ENGINE\tengine-1", "  OWL  db/old.owl", "OWL\tSales.owl"), Files.readAllLines(file));
+	}
+
+	@Test
+	void changePropertiesFileValueByContainsRewritesAnyLineWithTheKey() throws IOException {
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "  OWL  db/old.owl");
+
+		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl", true);
+
+		assertEquals(List.of("ENGINE\tengine-1", "OWL\tSales.owl"), Files.readAllLines(file));
+	}
+
+	@Test
+	void changePropertiesFileValueChangesSeveralKeysAtOnce() throws IOException {
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_ALIAS\tSales", "OWL\told.owl");
+		Map<String, String> values = new LinkedHashMap<>();
+		values.put("ENGINE_ALIAS", "Revenue");
+		values.put("OWL", "Revenue.owl");
+
+		InternalUtility.changePropertiesFileValue(file.toString(), values, false);
+
+		assertEquals(List.of("ENGINE\tengine-1", "ENGINE_ALIAS\tRevenue", "OWL\tRevenue.owl"),
+				Files.readAllLines(file));
+	}
+
+	@Test
+	void changePropertiesFileValueWritesAValueThatReadsBackExactlyAndAddsNoKey() throws IOException {
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_DISPLAY_NAME\tSales",
+				"CONNECTION_URL\tjdbc:h2:mem:sales");
+		// A name that tries to end its line and set the connection of its own
+		String displayName = "Caf\u00e9 \\ Sales\nCONNECTION_URL\tjdbc:h2:mem:other";
+
+		InternalUtility.changePropertiesFileValue(file.toString(), "ENGINE_DISPLAY_NAME", displayName);
+
+		Properties read = Utility.loadProperties(file.toFile());
+		assertEquals(displayName, read.getProperty("ENGINE_DISPLAY_NAME"));
+		assertEquals("jdbc:h2:mem:sales", read.getProperty("CONNECTION_URL"));
+		assertEquals(3, read.size());
+		assertEquals(3, Files.readAllLines(file).size());
+	}
+
+	@Test
+	void addKeysAtLocationIntoPropertiesFileWritesAValueThatReadsBackExactly() throws IOException {
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1");
+		String owl = "C:\\semoss\\db\\Sales.owl\nENGINE\tengine-2";
+
+		InternalUtility.addKeysAtLocationIntoPropertiesFile(file.toString(), "ENGINE", Map.of("OWL", owl));
+
+		Properties read = Utility.loadProperties(file.toFile());
+		assertEquals(owl, read.getProperty("OWL"));
+		assertEquals("engine-1", read.getProperty("ENGINE"));
+		assertEquals(2, read.size());
+	}
+
+	@Test
+	void changePropertiesFileValueThrowsForAFileThatIsNotThere() {
+		Path missing = this.directory.resolve("missing.smss");
+
+		assertThrows(IOException.class,
+				() -> InternalUtility.changePropertiesFileValue(missing.toString(), "OWL", "Sales.owl"));
+		assertFalse(Files.exists(missing));
+	}
+
+	@Test
+	void addKeysAtLocationIntoPropertiesFileAddsTheKeysAfterTheLineForAKey() throws IOException {
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_ALIAS\tSales", "ENGINE_TYPE\tprerna.Engine");
+
+		InternalUtility.addKeysAtLocationIntoPropertiesFile(file.toString(), "ENGINE_ALIAS",
+				Map.of("OWL", "Sales.owl"));
+
+		assertEquals(List.of("ENGINE\tengine-1", "ENGINE_ALIAS\tSales", "OWL\tSales.owl", "ENGINE_TYPE\tprerna.Engine"),
+				Files.readAllLines(file));
+	}
+
+	@Test
+	void addKeysAtLocationIntoPropertiesFileAddsTheKeysAtTheEndWhenNoLineHasTheKey() throws IOException {
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_ALIAS\tSales");
+
+		InternalUtility.addKeysAtLocationIntoPropertiesFile(file.toString(), null, Map.of("OWL", "Sales.owl"));
+
+		assertEquals(List.of("ENGINE\tengine-1", "ENGINE_ALIAS\tSales", "", "OWL\tSales.owl"),
+				Files.readAllLines(file));
+	}
+
+	@Test
+	void changePropertiesFileValueLeavesOnlyTheFileInItsFolder() throws IOException {
+		Path file = writeFile("props/engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
+
+		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl");
+
+		try (Stream<Path> files = Files.list(file.getParent())) {
+			assertEquals(List.of(file), files.toList());
+		}
+	}
+
+	@Test
+	void changePropertiesFileValueKeepsTheFilePermissions() throws IOException {
+		assumeTrue(isUnixLike());
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
+		Set<PosixFilePermission> ownerWriteGroupRead = PosixFilePermissions.fromString("rw-r-----");
+		Files.setPosixFilePermissions(file, ownerWriteGroupRead);
+
+		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl");
+
+		assertEquals(ownerWriteGroupRead, Files.getPosixFilePermissions(file));
+	}
+
+	@Test
+	void changePropertiesFileValueThroughASymbolicLinkChangesTheFileItPointsTo() throws IOException {
+		assumeTrue(isUnixLike());
+		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
+		Path link = Files.createSymbolicLink(this.directory.resolve("link.smss"), file);
+
+		InternalUtility.changePropertiesFileValue(link.toString(), "OWL", "Sales.owl");
+
+		assertTrue(Files.isSymbolicLink(link));
+		assertEquals(List.of("ENGINE\tengine-1", "OWL\tSales.owl"), Files.readAllLines(file));
+	}
+
+	@Test
+	void changePropertiesFileValueLeavesTheFileAsItWasWhenItCannotBeReplaced() throws IOException {
+		assumeTrue(isUnixLike());
+		Path file = writeFile("props/engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
+		Path folder = file.getParent();
+		// A folder that takes no new files stops the replacement
+		Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"));
+		try {
+			// A user that ignores permissions, such as root, can still write there
+			assumeTrue(!Files.isWritable(folder));
+
+			assertThrows(IOException.class,
+					() -> InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl"));
+			assertEquals(List.of("ENGINE\tengine-1", "OWL\told.owl"), Files.readAllLines(file));
+		} finally {
+			Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"));
+		}
+	}
+
+	@Test
 	void catalogEngineRegistersAnEngineFromItsSmssFileWithoutLoadingIt() throws IOException {
 		writeFile("storage/Files__engine-1.smss", "ENGINE\t" + ENGINE_ID, "ENGINE_ALIAS\tFiles",
 				"ENGINE_TYPE\t" + STORAGE_ENGINE_CLASS);
@@ -1107,6 +1265,25 @@ class InternalUtilityUnitTests {
 		String errors = Files.readString(this.directory.resolve("project/classes/compileerror.out"));
 		assertTrue(errors.contains("[ERROR]"));
 		assertTrue(errors.contains("Broken.java"));
+	}
+
+	@Test
+	void copyURLtoFileCopiesTheTextAtAUrlLineByLine() throws IOException {
+		Path source = writeFile("source.csv", "name,age", "Ada,36");
+		Path target = this.directory.resolve("copy.csv");
+
+		InternalUtility.copyURLtoFile(source.toUri().toString(), target.toString());
+
+		assertEquals(List.of("name,age", "Ada,36"), Files.readAllLines(target));
+	}
+
+	@Test
+	void copyURLtoFileWritesNothingForATextItCannotRead() throws IOException {
+		Path target = this.directory.resolve("copy.csv");
+
+		InternalUtility.copyURLtoFile("not a url", target.toString());
+
+		assertEquals(0, Files.size(target));
 	}
 
 	@Test

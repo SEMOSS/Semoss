@@ -313,7 +313,10 @@ public class ElasticSearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 		final String DOCUMENT_FOLDER = this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass
 				+ FILE_SEPARATOR + AbstractVectorDatabaseEngine.DOCUMENTS_FOLDER_NAME;
 
@@ -537,7 +540,10 @@ public class ElasticSearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 		JsonArray bucketsArr = responseJson.getAsJsonObject("aggregations").getAsJsonObject(UNIQUE_SOURCES)
 				.getAsJsonArray("buckets");
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR
 				+ DOCUMENTS_FOLDER_NAME);

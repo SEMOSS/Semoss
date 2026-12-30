@@ -218,7 +218,10 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -384,7 +387,10 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		 * 
 		 */
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey(INDEX_CLASS)) {
+			indexClass = (String) parameters.get(INDEX_CLASS);
+		}
 
 		Map<String, String> headersMap = new HashMap<>();
 		headersMap.put(API_KY, this.apiKey);

@@ -47,7 +47,6 @@ import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.ModelTypeEnum;
-import prerna.engine.impl.SmssFile;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
 import prerna.reactor.AbstractReactor;
@@ -227,7 +226,7 @@ public class SetModelIdReactor extends AbstractReactor {
 		if (secretStore == null) {
 			if (!modelId.equals(fileModelId)) {
 				try {
-					SmssFile.update(Path.of(smssPath), Constants.MODEL, modelId);
+					InternalUtility.changePropertiesFileValue(smssPath, Constants.MODEL, modelId);
 				} catch (IOException e) {
 					throw new IllegalStateException("Failed to save the model id in the smss of engine " + engineId,
 							e);

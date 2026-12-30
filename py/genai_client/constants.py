@@ -61,6 +61,7 @@ class AbstractModelEngineResponse:
         key_mapping = {
             "response_tokens": "numberOfTokensInResponse",
             "prompt_tokens": "numberOfTokensInPrompt",
+            "provider_request_id": "providerRequestId",
         }
 
         # Filter out attributes with None values and use the custom keys
@@ -97,6 +98,10 @@ class AskModelEngineResponse2(BaseModel):
     usage_capped: Optional[bool] = Field(
         default=None, serialization_alias="usageCapped"
     )
+    # The id the provider gave the call, for matching it with the provider's log or invoice.
+    provider_request_id: Optional[str] = Field(
+        default=None, serialization_alias="providerRequestId"
+    )
     schemaVersion: Optional[int] = None
     io: Optional[str] = None
     parts: Optional[List[Dict[str, Any]]] = None
@@ -130,6 +135,8 @@ class AskModelEngineResponse(AbstractModelEngineResponse):
     prompt_tokens: int = 0
     messageType: str = "CHAT"
     thinking: Optional[List[str]] = None
+    # The id the provider gave the call, for matching it with the provider's log or invoice.
+    provider_request_id: Optional[str] = None
 
     # Parts-based response payload (preferred by newer Java servers).
     schemaVersion: Optional[int] = None

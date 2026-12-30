@@ -77,7 +77,7 @@ mvn -Dtest=AgentPromptCompositionUnitTests,SemossAgentPromptUnitTests,SystemAgen
 mvn verify
 ```
 
-Maven runs every class in `test/` named `Test*`, `*Test`, `*Tests` (such as `*UnitTests`) or `*TestCase`, whichever profile is active. Tests with different names need explicit selection; integrations can also need services and configuration. Surefire reports are under `target/surefire-reports/`; configured JaCoCo output is under `target/site/jacoco/` when generated.
+The default profile selects `**/*UnitTests.java`. Tests with different names need explicit selection; integrations can also need services and configuration. Surefire reports are under `target/surefire-reports/`; configured JaCoCo output is under `target/site/jacoco/` when generated.
 
 For agent changes, check an ordinary turn, tool execution, approval pause/resume, cancellation, skill loading, and the actual file target. For persistence changes, verify conversation reload and the distinction between durable messages and live stream events. Unit tests do not establish model quality or end-to-end deployment behavior.
 

@@ -72,8 +72,7 @@ class AgentRunStoreUnitTests {
 				+ "FINAL_OUTPUT_MESSAGE_ID VARCHAR, ERROR_MESSAGE CLOB, PROGRESS_JSON CLOB, DATE_CREATED TIMESTAMP, "
 				+ "STARTED_AT TIMESTAMP, COMPLETED_AT TIMESTAMP, USER_ID VARCHAR, USER_TYPE VARCHAR, "
 				+ "QUEUE_STATE VARCHAR)",
-				"CREATE TABLE ROOM (ROOM_ID VARCHAR, USER_ID VARCHAR, ROOM_NAME VARCHAR, IS_ACTIVE BOOLEAN, "
-						+ "OPTIONS CLOB)");
+				"CREATE TABLE ROOM (ROOM_ID VARCHAR, USER_ID VARCHAR, ROOM_NAME VARCHAR, IS_ACTIVE BOOLEAN)");
 	}
 
 	@AfterEach
@@ -133,27 +132,6 @@ class AgentRunStoreUnitTests {
 		assertEquals(List.of("r1"), rooms.stream().map(room -> room.get("roomId")).toList());
 		assertEquals(1L, rooms.get(0).get("runCount"));
 		assertEquals(1L, AgentRunStore.countRoomsForAgent(alice, "agent-a", null, ANY_STATUS));
-	}
-
-	@Test
-	void aRoomsFolderIsInUseWhileASubagentThatSharesItHasNotFinished() throws Exception {
-		db.execute("INSERT INTO ROOM (ROOM_ID, USER_ID, OPTIONS) VALUES "
-				+ "('shares-r1', 'alice', '{\"working_dir_source_room_id\":\"r1\"}'), "
-				+ "('own-folder', 'alice', '{\"subagent_parent_room_id\":\"r1\"}'), ('no-options', 'alice', NULL)");
-		Insight alice = signedInAs("alice", AuthProvider.MICROSOFT);
-		AgentRunStore.insertSubmitted("parent", request("r1"), "alice", "MICROSOFT");
-		AgentRunStore.insertSubmitted("isolated", request("own-folder"), "alice", "MICROSOFT");
-		AgentRunStore.insertSubmitted("other", request("no-options"), "alice", "MICROSOFT");
-		assertEquals(false, AgentRunStore.isSubagentUsingFolderOf("r1", alice));
-
-		AgentRunStore.insertSubmitted("sharing", request("shares-r1"), "alice", "MICROSOFT");
-		assertEquals(true, AgentRunStore.isSubagentUsingFolderOf("r1", alice));
-		assertEquals(false, AgentRunStore.isSubagentUsingFolderOf("r2", alice));
-
-		AgentRunStore.markRunning("sharing", "sharing");
-		assertEquals(true, AgentRunStore.isSubagentUsingFolderOf("r1", alice));
-		AgentRunStore.markCompleted("sharing", "sharing", "Done");
-		assertEquals(false, AgentRunStore.isSubagentUsingFolderOf("r1", alice));
 	}
 
 	@Test

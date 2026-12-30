@@ -40,7 +40,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 public class JiraSearchReactor extends AbstractReactor {
 
@@ -73,7 +72,7 @@ public class JiraSearchReactor extends AbstractReactor {
 			String maxResultsRaw = this.keyValue.get(MAX_RESULTS);
 			if (maxResultsRaw != null && !maxResultsRaw.trim().isEmpty()) {
 				try {
-					maxResults = ValueUtils.parseWholeNumber(maxResultsRaw);
+					maxResults = Integer.parseInt(maxResultsRaw.trim());
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException("maxResults must be a number, got: '" + maxResultsRaw.trim() + "'.");
 				}
@@ -104,7 +103,6 @@ public class JiraSearchReactor extends AbstractReactor {
 				.key(JQL,
 						"Required JQL query string (for example, project = RTJ AND status = Open ORDER BY created DESC).")
 				.key(NEXT_PAGE_TOKEN, "Optional pagination token from a previous response for fetching the next page.")
-				.key(MAX_RESULTS, key -> key.type(Integer.class)
-						.description("Optional maximum issues per page, default 50, server-capped at 100."));
+				.key(MAX_RESULTS, "Optional maximum issues per page, default 50, server-capped at 100.");
 	}
 }

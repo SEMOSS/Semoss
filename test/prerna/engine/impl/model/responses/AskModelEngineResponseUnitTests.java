@@ -28,6 +28,8 @@
 package prerna.engine.impl.model.responses;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -234,5 +236,74 @@ public class AskModelEngineResponseUnitTests {
 
         assertNotNull(ans);
         assertEquals("response", ans.getResponse());
+    }
+
+    @Test
+    void theProvidersRequestIdIsKeptForALogOnly() {
+        Map<String, Object> map = new HashMap();
+        map.put("response", "hello");
+        map.put("numberOfTokensInPrompt", 1);
+        map.put("numberOfTokensInResponse", 1);
+        map.put("providerRequestId", "  3f1c9a52-0b7e-4d51-9a77-5c2d6e8b1f04 ");
+
+        AskModelEngineResponse ans = abs.fromMap(map);
+
+        assertEquals("3f1c9a52-0b7e-4d51-9a77-5c2d6e8b1f04", ans.getProviderRequestId());
+        // it is for the inference log, so it is not sent on to the caller
+        assertFalse(ans.toMap().containsKey("providerRequestId"));
+    }
+
+    @Test
+    void aToolResponseKeepsTheProvidersRequestId() {
+        Map<String, Object> map = new HashMap();
+        map.put("response", new ArrayList(){{
+            add(new HashMap<String, Object>(){{
+                put("key", "value");
+            }});
+        }});
+        map.put("numberOfTokensInPrompt", 1);
+        map.put("numberOfTokensInResponse", 1);
+        map.put("messageType", "TOOL");
+        map.put("providerRequestId", "req-tool");
+
+        assertEquals("req-tool", abs.fromMap(map).getProviderRequestId());
+    }
+
+    @Test
+    void anErrorResponseKeepsTheProvidersRequestId() {
+        Map<String, Object> map = new HashMap();
+        map.put("messageType", "ERROR");
+        map.put("message", "throttled");
+        map.put("providerRequestId", "req-error");
+
+        assertEquals("req-error", abs.fromMap(map).getProviderRequestId());
+    }
+
+    @Test
+    void aMissingOrBlankRequestIdIsKeptAsNone() {
+        Map<String, Object> map = new HashMap();
+        map.put("response", "hello");
+        map.put("numberOfTokensInPrompt", 1);
+        map.put("numberOfTokensInResponse", 1);
+        assertNull(abs.fromMap(map).getProviderRequestId());
+
+        map.put("providerRequestId", "   ");
+        assertNull(abs.fromMap(map).getProviderRequestId());
+
+        map.put("providerRequestId", 12345);
+        assertNull(abs.fromMap(map).getProviderRequestId());
+    }
+
+    @Test
+    void aRequestIdLongerThanTheLogColumnIsCutNotLost() {
+        Map<String, Object> map = new HashMap();
+        map.put("response", "hello");
+        map.put("numberOfTokensInPrompt", 1);
+        map.put("numberOfTokensInResponse", 1);
+        map.put("providerRequestId", "r".repeat(400));
+
+        String kept = abs.fromMap(map).getProviderRequestId();
+
+        assertEquals(AbstractModelEngineResponse.MAX_PROVIDER_REQUEST_ID_LENGTH, kept.length());
     }
 }

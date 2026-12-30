@@ -41,7 +41,6 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Collection;
 import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -91,21 +90,13 @@ import prerna.util.ValueUtils;
  * The code at the end of each tag cannot be guessed, so text in a message, a
  * file or a tool result cannot pass itself off as another message. It stays the
  * same for a room, so the messages of one step are the first messages of the
- * next, and the program can read them from its prompt cache. Two things change
- * that: a call that has to use a tool ends with a message that says so, and an
- * older file is left out once newer files take its space.
+ * next. Nothing that changes from step to step stands among them or after them,
+ * which lets the program read the earlier ones from its prompt cache.
  * </p>
  * <p>
  * The tools run on the server. The program is told about them and names the
  * ones to call in its answer, which {@link #answerSchema} describes and
  * {@link DesktopParsedAnswer} reads.
- * </p>
- * <p>
- * A call can ask for an answer that follows a schema of its own. Without tools
- * the program is given that schema for its whole answer. With tools the answer
- * can be a tool call instead, so the model reads in the prompt what its final
- * answer looks like. A program that takes native messages has the schema in the
- * prompt either way.
  * </p>
  */
 public final class DesktopStepRequestWriter {
@@ -133,7 +124,6 @@ public final class DesktopStepRequestWriter {
 	/** What stands between the type and the content of a data link */
 	private static final String BASE64_MARK = ";base64,";
 
-	/** How to read the conversation, for a program that takes it as text */
 	private static final String RULES = """
 			You are the assistant in a conversation that is held on a SEMOSS server. Each time you are asked, \
 			read the conversation and write only the assistant's next reply.
@@ -165,18 +155,6 @@ public final class DesktopStepRequestWriter {
 			List only tools described below, and never say that a tool ran before you see its result. The user \
 			sees this reply alone, so do not mention how you wrote it or anything that failed while you did.""";
 
-	/** For a call without tools whose answer the program holds to a schema */
-	private static final String SCHEMA_RULES = """
-			Your reply is one JSON object that matches the schema it has to follow, with nothing before or after it.""";
-
-	/** For a schema the model reads: where the answer goes, and its schema */
-	private static final String READ_SCHEMA_RULES = """
-			%s one JSON object that matches this schema, with nothing before or after it:
-			%s""";
-	/** Begins the rules of a call with tools, whose schema is for the last reply */
-	private static final String FINAL_ANSWER = "When you have the final answer and need no more tools, ";
-	private static final String NO_SCHEMA_OBJECT = "The schema of the answer must be a JSON object";
-
 	private final DesktopProgram program;
 	private final String tagCode;
 	/** The files of the message that is being written */
@@ -189,14 +167,6 @@ public final class DesktopStepRequestWriter {
 	 */
 	private final Map<JsonObject, DesktopAttachment> chosen = new IdentityHashMap<>();
 
-	/**
-	 * Makes the writer of one call. It remembers the files of the call, so each
-	 * call has a writer of its own.
-	 *
-	 * @param program the program that answers
-	 * @param roomId  the room the call is made in, which gives the tags their code,
-	 *                or null for none
-	 */
 	private DesktopStepRequestWriter(DesktopProgram program, String roomId) {
 		this.program = program;
 		this.tagCode = tagCodeOf(roomId);
@@ -210,29 +180,15 @@ public final class DesktopStepRequestWriter {
 	 * @param effort     how much it thinks, or null for its default
 	 * @param roomId     the room the call is made in
 	 * @param parameters the call's parameters: the conversation in
-	 *                   {@code message_json}, and the {@code tools}, the
-	 *                   {@code tool_choice} and the {@code schema} of the answer
-	 *                   when there are any
+	 *                   {@code message_json}, and the {@code tools} and
+	 *                   {@code tool_choice} when there are any
 	 * @return what the program is asked
-	 * @throws IllegalArgumentException when there is no conversation, or the schema
-	 *                                  is not a JSON object
 	 */
 	public static DesktopStepRequest write(DesktopProgram program, String model, String effort, String roomId,
 			Map<String, Object> parameters) {
 		return new DesktopStepRequestWriter(program, roomId).write(model, effort, parameters);
 	}
 
-	/**
-	 * Writes the call the way its program takes it: the messages and the tools as
-	 * they are, or a system prompt and text that describe all of it.
-	 *
-	 * @param model      the model it answers with
-	 * @param effort     how much it thinks, or null for its default
-	 * @param parameters the call's parameters, as the public method takes them
-	 * @return what the program is asked
-	 * @throws IllegalArgumentException when there is no conversation, or the schema
-	 *                                  is not a JSON object
-	 */
 	private DesktopStepRequest write(String model, String effort, Map<String, Object> parameters) {
 		JsonArray messages = readMessages(parameters.get("message_json"));
 		// Chosen before anything is written, as the text says for each file whether the
@@ -244,8 +200,6 @@ public final class DesktopStepRequestWriter {
 				: MessageUtils.toMCPToolChoice(parameters.get("tool_choice"));
 		String choice = ValueUtils.trimToEmpty(toolChoice.get("type")).toLowerCase(Locale.ROOT);
 		List<DesktopTool> tools = "none".equals(choice) ? List.of() : readTools(parameters.get("tools"));
-		// What the caller wants the answer to look like, or null for any text
-		Map<String, Object> schema = readSchema(parameters.get("schema"));
 
 		// The last system prompt in the conversation is the one in use now
 		List<DesktopMessage> conversation = new ArrayList<>();
@@ -260,16 +214,7 @@ public final class DesktopStepRequestWriter {
 		// This program takes the messages and the tools as they are, and needs none of
 		// the rules below
 		if (this.program.takesNativeMessages()) {
-			String systemPrompt = clean(instructions);
-			// The model reads the schema in every case. Ollama does not hold the models of
-			// its cloud to one, and a schema for the whole answer would keep any model from
-			// calling a tool, so with tools the prompt is the only place for it
-			if (schema != null) {
-				systemPrompt += (systemPrompt.isEmpty() ? "" : "\n\n")
-						+ writeSchemaRules(tools.isEmpty() ? "Your reply is" : FINAL_ANSWER + "your reply is", schema);
-			}
-			return new DesktopStepRequest(this.program, model, effort, systemPrompt, conversation,
-					tools.isEmpty() ? schema : null, false, schema != null, tools);
+			return new DesktopStepRequest(this.program, model, effort, clean(instructions), conversation, null, tools);
 		}
 
 		// Any other program is told how to read the conversation, then the room's own
@@ -284,93 +229,9 @@ public final class DesktopStepRequestWriter {
 					.append(TOOL_RULES.formatted(
 							this.program.takesObjectArguments() ? "an object" : "a string that holds a JSON object"))
 					.append("\n\n").append(writeTools(tools));
-			if (schema != null) {
-				systemPrompt.append("\n\n").append(writeSchemaRules(FINAL_ANSWER + "message is the text of", schema));
-			}
-			// The answer names the tools to call beside its message, in one JSON object
-			return new DesktopStepRequest(this.program, model, effort, systemPrompt.toString(), conversation,
-					answerSchema(this.program, tools), true, schema != null, List.of());
 		}
-		if (schema != null) {
-			systemPrompt.append("\n\n").append(SCHEMA_RULES);
-			// A program whose schemas have to list every field refuses an object that is
-			// open to others
-			if (!this.program.takesObjectArguments()) {
-				schema = closeObjects(schema);
-			}
-		}
-		return new DesktopStepRequest(this.program, model, effort, systemPrompt.toString(), conversation, schema);
-	}
-
-	/**
-	 * Reads the schema the answer has to follow, given as an object or as the JSON
-	 * text of one.
-	 *
-	 * @param given the call's {@code schema}, or null
-	 * @return the schema, or null when there is none or it has no fields
-	 * @throws IllegalArgumentException when it is anything else
-	 */
-	private static Map<String, Object> readSchema(Object given) {
-		Object read = given;
-		if (given instanceof String text) {
-			try {
-				// Read as an object first, so that a list or a plain text is refused. A blank
-				// text is read as null
-				read = GSON.fromJson(GSON.fromJson(text, JsonObject.class), Map.class);
-			} catch (JsonParseException e) {
-				throw new IllegalArgumentException(NO_SCHEMA_OBJECT, e);
-			}
-		}
-		Map<String, Object> schema = ValueUtils.toStringKeyMap(read);
-		// A list or a number is a mistake of the caller, who would get any text back
-		if (schema == null && read != null) {
-			throw new IllegalArgumentException(NO_SCHEMA_OBJECT);
-		}
-		// An object with no fields asks for nothing
-		return schema == null || schema.isEmpty() ? null : schema;
-	}
-
-	/**
-	 * Tells the model in words what its answer looks like.
-	 *
-	 * @param where  where the answer goes, such as {@code Your reply is}
-	 * @param schema the schema of the answer
-	 * @return the text for the system prompt, with the schema in it as JSON
-	 */
-	private String writeSchemaRules(String where, Map<String, Object> schema) {
-		return READ_SCHEMA_RULES.formatted(where, clean(GSON.toJson(schema)));
-	}
-
-	/**
-	 * Closes the objects a schema describes, at any depth, to fields it does not
-	 * list. An object that says itself whether it takes others stays as it is.
-	 *
-	 * @param schema the schema, which is not changed
-	 * @return a copy with {@code additionalProperties} on each object
-	 */
-	private static Map<String, Object> closeObjects(Map<String, Object> schema) {
-		Map<String, Object> closed = new LinkedHashMap<>();
-		schema.forEach((key, value) -> closed.put(key, closeNested(value)));
-		// The type is one name, or a list such as ["object", "null"]
-		Object type = closed.get("type");
-		if ("object".equals(type) || (type instanceof List<?> types && types.contains("object"))) {
-			closed.putIfAbsent("additionalProperties", false);
-		}
-		return closed;
-	}
-
-	/**
-	 * Closes the objects in one value of a schema, at any depth.
-	 *
-	 * @param value an object, a list, or a plain value such as a name or a number
-	 * @return a copy of the object or the list, or the plain value as it is
-	 */
-	private static Object closeNested(Object value) {
-		if (value instanceof Collection<?> items) {
-			return items.stream().map(DesktopStepRequestWriter::closeNested).toList();
-		}
-		Map<String, Object> nested = ValueUtils.toStringKeyMap(value);
-		return nested == null ? value : closeObjects(nested);
+		return new DesktopStepRequest(this.program, model, effort, systemPrompt.toString(), conversation,
+				tools.isEmpty() ? null : answerSchema(this.program, tools));
 	}
 
 	/**
@@ -381,12 +242,6 @@ public final class DesktopStepRequestWriter {
 	 * "output": "{\"SEMOSSMultimodalToolResponse\": [{\"type\": \"image\", \"filePath\": \"/...\"}]}"
 	 * "output": [{"type": "image", "filePath": "/..."}]
 	 * </pre>
-	 *
-	 * Media whose link holds the file itself is given that content.
-	 *
-	 * @param messageJson the call's {@code message_json}
-	 * @return the messages, oldest first
-	 * @throws IllegalArgumentException when there is no conversation
 	 */
 	private static JsonArray readMessages(Object messageJson) {
 		JsonArray messages = JsonParser.parseString(ValueUtils.requireNonBlank(ValueUtils.toStringOrNull(messageJson),
@@ -415,10 +270,7 @@ public final class DesktopStepRequestWriter {
 
 	/**
 	 * Gives media whose link holds the file itself, such as
-	 * {@code data:image/png;base64,iVBORw0...}, that content and type. Media that
-	 * has its content already stays as it is.
-	 *
-	 * @param media the media, which is changed, or null
+	 * {@code data:image/png;base64,iVBORw0...}, that content and type.
 	 */
 	private static void readDataUri(JsonObject media) {
 		String link = media == null ? null : ValueUtils.trimToNull(textIn(media, "sourceUrl"));
@@ -429,13 +281,7 @@ public final class DesktopStepRequestWriter {
 		}
 	}
 
-	/**
-	 * Lists the parts of the messages, in order.
-	 *
-	 * @param messages the messages
-	 * @return the parts themselves and not copies, so a change to one changes its
-	 *         message
-	 */
+	/** Lists the parts of the messages, in order */
 	private static List<JsonObject> partsOf(JsonArray messages) {
 		List<JsonObject> parts = new ArrayList<>();
 		for (JsonElement message : messages) {
@@ -453,10 +299,7 @@ public final class DesktopStepRequestWriter {
 
 	/**
 	 * Chooses the images and PDF files that go beside the prompt, from the newest
-	 * message back, until the step holds as many as it can. A file that is too
-	 * large is passed over, and an older one can still be chosen.
-	 *
-	 * @param messages the conversation, as {@link #readMessages} returns it
+	 * message back, until the step holds as many as it can.
 	 */
 	private void chooseAttachments(JsonArray messages) {
 		// Every file of the conversation, oldest first: those in the messages, and
@@ -490,17 +333,7 @@ public final class DesktopStepRequestWriter {
 	}
 
 	/**
-	 * Writes the conversation, oldest message first. Each message says in
-	 * {@code io} whether a model wrote it, and holds its parts:
-	 *
-	 * <pre>
-	 * [{"io": "INPUT", "parts": [{"type": "SYSTEM", "prompt": "Answer in French"},
-	 *                            {"type": "TEXT", "text": "How many rows?"}]},
-	 *  {"io": "OUTPUT", "parts": [{"type": "TOOL_CALL", "toolCall":
-	 *                              {"id": "call_1", "name": "ReadTable", "arguments": {"table": "SALES"}}}]},
-	 *  {"io": "INPUT", "parts": [{"type": "TOOL_RESULT", "toolResult":
-	 *                             {"toolCallId": "call_1", "toolName": "ReadTable", "output": "12 rows"}}]}]
-	 * </pre>
+	 * Writes the conversation, oldest message first.
 	 *
 	 * @param messages the messages
 	 * @param out      the list the written messages are added to
@@ -534,14 +367,7 @@ public final class DesktopStepRequestWriter {
 		return instructions;
 	}
 
-	/**
-	 * Adds a message as one text between tags that say who said it. A message with
-	 * nothing to show is left out.
-	 *
-	 * @param role  who said it, {@code user} or {@code assistant}
-	 * @param parts the parts of the message
-	 * @param out   the list the message is added to
-	 */
+	/** Adds a message as one text between tags that say who said it */
 	private void addAsText(String role, List<JsonObject> parts, List<DesktopMessage> out) {
 		StringBuilder content = new StringBuilder();
 		for (JsonObject part : parts) {
@@ -559,10 +385,6 @@ public final class DesktopStepRequestWriter {
 	/**
 	 * Adds a message with its tool calls beside its text. A tool's result becomes a
 	 * message of its own, in its place among the parts.
-	 *
-	 * @param role  who said it, {@code user} or {@code assistant}
-	 * @param parts the parts of the message
-	 * @param out   the list the messages are added to
 	 */
 	private void addAsItIs(String role, List<JsonObject> parts, List<DesktopMessage> out) {
 		StringBuilder content = new StringBuilder();
@@ -589,15 +411,6 @@ public final class DesktopStepRequestWriter {
 		addMessage(role, content, calls, out);
 	}
 
-	/**
-	 * Adds a message with its text, its tool calls and the files its text names.
-	 * One that has neither text nor calls is left out.
-	 *
-	 * @param role    who said it, {@code user} or {@code assistant}
-	 * @param content the text, which can be empty
-	 * @param calls   the tool calls, which can be empty
-	 * @param out     the list the message is added to
-	 */
 	private void addMessage(String role, StringBuilder content, List<ToolCall> calls, List<DesktopMessage> out) {
 		if (!content.isEmpty() || !calls.isEmpty()) {
 			out.add(new DesktopMessage(role, content.toString().stripTrailing(), List.copyOf(calls), null,
@@ -608,9 +421,6 @@ public final class DesktopStepRequestWriter {
 	/**
 	 * Reads an earlier tool call. One whose arguments the model wrote wrong keeps
 	 * its place in the conversation, without them.
-	 *
-	 * @param call the tool call of a part
-	 * @return the tool call, with an empty name when it has none
 	 */
 	private static ToolCall readCall(JsonObject call) {
 		try {
@@ -621,12 +431,7 @@ public final class DesktopStepRequestWriter {
 		}
 	}
 
-	/**
-	 * Takes the files of the message that was just written, so the next message
-	 * starts without any.
-	 *
-	 * @return the files, in the order of their numbers
-	 */
+	/** Takes the files of the message that was just written */
 	private List<DesktopAttachment> takeAttachments() {
 		List<DesktopAttachment> taken = List.copyOf(this.attachments);
 		this.attachments.clear();
@@ -636,9 +441,6 @@ public final class DesktopStepRequestWriter {
 	/**
 	 * Writes one part of a message. A part that holds the model's private thinking,
 	 * or that has nothing to show, is left out.
-	 *
-	 * @param part the part, whose {@code type} says what it holds
-	 * @return the text of the part, or an empty text when it is left out
 	 */
 	private String writePart(JsonObject part) {
 		return switch (ValueUtils.trimToEmpty(textIn(part, "type"))) {
@@ -650,16 +452,6 @@ public final class DesktopStepRequestWriter {
 		};
 	}
 
-	/**
-	 * Writes an earlier tool call between tags:
-	 *
-	 * <pre>
-	 * &lt;tool_call-5f1c name="ReadTable" id="call_1"&gt;{"table":"SALES"}&lt;/tool_call-5f1c&gt;
-	 * </pre>
-	 *
-	 * @param call the tool call, or null
-	 * @return the tool call as text, or an empty text for null
-	 */
 	private String writeToolCall(JsonObject call) {
 		if (call == null) {
 			return "";
@@ -669,17 +461,6 @@ public final class DesktopStepRequestWriter {
 				clean(arguments == null || arguments.isJsonNull() ? "{}" : GSON.toJson(arguments)));
 	}
 
-	/**
-	 * Writes the result of a tool between tags, which also name its status when it
-	 * has one:
-	 *
-	 * <pre>
-	 * &lt;tool_result-5f1c name="ReadTable" id="call_1"&gt;12 rows&lt;/tool_result-5f1c&gt;
-	 * </pre>
-	 *
-	 * @param result the tool's result, or null
-	 * @return the result as text, or an empty text for null
-	 */
 	private String writeToolResult(JsonObject result) {
 		return result == null ? ""
 				: element("tool_result",
@@ -688,13 +469,7 @@ public final class DesktopStepRequestWriter {
 						writeOutput(result));
 	}
 
-	/**
-	 * Writes what a tool gave back, with its files.
-	 *
-	 * @param result the tool's result, whose {@code output} is a text or a list of
-	 *               blocks
-	 * @return the output as text, without tags around it
-	 */
+	/** Writes what a tool gave back, with its files */
 	private String writeOutput(JsonObject result) {
 		StringBuilder content = new StringBuilder();
 		JsonElement output = result.get("output");
@@ -718,14 +493,6 @@ public final class DesktopStepRequestWriter {
 	 * Writes a file: its number when it goes beside the prompt, its text when it is
 	 * a text file, and otherwise why the model does not get it, so that the model
 	 * can say so.
-	 *
-	 * <pre>
-	 * &lt;file-5f1c name="sales.png" type="image/png"&gt;Attached file 1&lt;/file-5f1c&gt;
-	 * &lt;file-5f1c name="call.mp3" type="audio/mpeg"&gt;Not included: this model reads images and text files&lt;/file-5f1c&gt;
-	 * </pre>
-	 *
-	 * @param file the media of a message, or a block of a tool's output
-	 * @return the file as text between tags
 	 */
 	private String writeFile(JsonObject file) {
 		String content;
@@ -750,14 +517,6 @@ public final class DesktopStepRequestWriter {
 		return element("file", attribute("name", nameOf(file)) + attribute("type", typeOf(file)), content);
 	}
 
-	/**
-	 * Reads a text file for the prompt. One with more than
-	 * {@link #MAX_TEXT_FILE_CHARS} characters is cut there, and a last line says
-	 * so.
-	 *
-	 * @param file a file that has content
-	 * @return its text, or why it is not included when it cannot be read as text
-	 */
 	private String readText(JsonObject file) {
 		char[] buffer = new char[MAX_TEXT_FILE_CHARS];
 		int length = 0;
@@ -779,34 +538,13 @@ public final class DesktopStepRequestWriter {
 		return "\n" + clean(new String(buffer, 0, length)) + (cut ? "\n[The rest of the file is left out]" : "") + "\n";
 	}
 
-	/**
-	 * Opens a file, from the room folder or from the content held in memory.
-	 *
-	 * @param file a file that has content
-	 * @return the bytes of the file
-	 * @throws IOException              when the file in the room folder cannot be
-	 *                                  opened
-	 * @throws IllegalArgumentException when the content held in memory is not
-	 *                                  base64
-	 */
 	private static InputStream openFile(JsonObject file) throws IOException {
 		Path path = pathOf(file);
 		return path != null ? Files.newInputStream(path)
 				: new ByteArrayInputStream(Base64.getDecoder().decode(dataOf(file)));
 	}
 
-	/**
-	 * Reads the tools of the call, in the order they are given. A tool without a
-	 * name is left out.
-	 *
-	 * <pre>
-	 * {"type": "function", "function": {"name": "ReadTable", "description": "Reads a table", "parameters": {...}}}
-	 * {"name": "ReadTable", "description": "Reads a table", "inputSchema": {...}}
-	 * </pre>
-	 *
-	 * @param given the call's {@code tools}, each in one of these forms, or null
-	 * @return the tools, or an empty list when none are given
-	 */
+	/** Reads the tools of the call, in the order they are given */
 	private static List<DesktopTool> readTools(Object given) {
 		List<Map<String, Object>> definitions = ValueUtils.toStringKeyMaps(given);
 		if (definitions == null) {
@@ -835,9 +573,6 @@ public final class DesktopStepRequestWriter {
 	 * Arguments: {"type":"object","properties":{"table":{"type":"string"}}}
 	 * &lt;/tool-5f1c&gt;
 	 * </pre>
-	 *
-	 * @param tools the tools the model may call
-	 * @return the tools as text, all between one pair of {@code tools} tags
 	 */
 	private String writeTools(List<DesktopTool> tools) {
 		StringBuilder list = new StringBuilder("\n");
@@ -850,27 +585,11 @@ public final class DesktopStepRequestWriter {
 	}
 
 	/**
-	 * Writes the JSON schema of an answer that can call tools:
+	 * The JSON schema of an answer that can call tools:
 	 *
 	 * <pre>
 	 * {"message": "Looking it up.", "tool_calls": [{"name": "ReadTable", "arguments": {"table": "SALES"}}]}
 	 * </pre>
-	 *
-	 * For this one tool the schema is:
-	 *
-	 * <pre>
-	 * {"type": "object", "properties": {
-	 *   "message": {"type": "string"},
-	 *   "tool_calls": {"type": "array", "items": {"type": "object", "properties": {
-	 *     "name": {"type": "string", "enum": ["ReadTable"]}, "arguments": {"type": "object"}},
-	 *     "required": ["name", "arguments"], "additionalProperties": false}}},
-	 *  "required": ["message", "tool_calls"], "additionalProperties": false}
-	 * </pre>
-	 *
-	 * @param program the program that answers, which writes the arguments as an
-	 *                object or as a text that holds one
-	 * @param tools   the tools the model may call
-	 * @return the schema
 	 */
 	private static Map<String, Object> answerSchema(DesktopProgram program, List<DesktopTool> tools) {
 		List<String> names = tools.stream().map(DesktopTool::name).distinct().toList();
@@ -885,14 +604,7 @@ public final class DesktopStepRequestWriter {
 				List.of("message", "tool_calls"));
 	}
 
-	/**
-	 * Writes the schema of an object with these fields, all required, and no
-	 * others.
-	 *
-	 * @param fields the schema of each field, by the field's name
-	 * @param order  the names of the fields, in the order the schema lists them
-	 * @return the schema
-	 */
+	/** The schema of an object with these fields, all required, and no others */
 	private static Map<String, Object> closedObject(Map<String, Object> fields, List<String> order) {
 		Map<String, Object> properties = new LinkedHashMap<>();
 		order.forEach(field -> properties.put(field, fields.get(field)));
@@ -904,66 +616,30 @@ public final class DesktopStepRequestWriter {
 		return schema;
 	}
 
-	/**
-	 * Writes a text between two tags that end in the code of the room.
-	 *
-	 * @param tag        the name of the tags, without the code
-	 * @param attributes the attributes of the first tag, as {@link #attribute}
-	 *                   writes them, or an empty text
-	 * @param content    what stands between the tags. Text from the conversation
-	 *                   has gone through {@link #clean}
-	 * @return the tags with the content between them
-	 */
 	private String element(String tag, String attributes, String content) {
 		String name = tag + "-" + this.tagCode;
 		return "<" + name + attributes + ">" + content + "</" + name + ">";
 	}
 
-	/**
-	 * Writes an attribute, without the characters that would end it early.
-	 *
-	 * @param name  the attribute's name
-	 * @param value its value, or null
-	 * @return the attribute with a space before it, or an empty text when it has no
-	 *         value
-	 */
+	/** Writes an attribute, without the characters that would end it early */
 	private String attribute(String name, String value) {
 		String text = ValueUtils.trimToNull(value);
 		return text == null ? "" : " " + name + "=\"" + clean(text).replaceAll("[\"<>\\p{Cntrl}]", "_") + "\"";
 	}
 
 	/**
-	 * Takes the tag code out of text, so only this class writes tags that have it.
-	 * An underscore stands in its place, as the text before and after it could make
-	 * the code again when the two are joined.
-	 *
-	 * @param text text from the conversation, its files or its tools, or null
-	 * @return the text without the code, or an empty text for null
+	 * Takes the tag code out of text, so only this class writes tags that have it
 	 */
 	private String clean(String text) {
-		return text == null ? "" : text.replace(this.tagCode, "_");
+		return text == null ? "" : text.replace(this.tagCode, "");
 	}
 
-	/**
-	 * Makes bytes that nobody can guess.
-	 *
-	 * @param count how many
-	 * @return the bytes
-	 */
 	private static byte[] randomBytes(int count) {
 		byte[] bytes = new byte[count];
 		new SecureRandom().nextBytes(bytes);
 		return bytes;
 	}
 
-	/**
-	 * Works out the code at the end of a room's tags. It stays the same until the
-	 * server is started again.
-	 *
-	 * @param roomId the room, or null for none
-	 * @return the code, {@value #TAG_CODE_LENGTH} characters long
-	 * @throws IllegalStateException when Java has no SHA-256
-	 */
 	private static String tagCodeOf(String roomId) {
 		try {
 			// A room gets the same code each time, and nobody who knows its id can work the
@@ -977,73 +653,30 @@ public final class DesktopStepRequestWriter {
 		}
 	}
 
-	/**
-	 * Whether a block of a tool result is a file, rather than text or data:
-	 *
-	 * <pre>
-	 * {"type": "image", "mimeType": "image/png", "filePath": "/..."}
-	 * {"type": "image", "mimeType": "image/png", "data": "iVBORw0..."}
-	 * </pre>
-	 *
-	 * @param block the block
-	 * @return whether it has a path, or a type and content
-	 */
+	/** Whether a block of a tool result is a file, rather than text or data */
 	private static boolean isFile(JsonObject block) {
 		return block.has("filePath") || (block.has("mimeType") && dataOf(block) != null);
 	}
 
-	/**
-	 * Whether SEMOSS has the file itself, and not only its name or a link to it.
-	 *
-	 * @param file the file
-	 * @return whether it has a path in the room folder or content in memory
-	 */
 	private static boolean hasContent(JsonObject file) {
 		return pathOf(file) != null || dataOf(file) != null;
 	}
 
-	/**
-	 * Whether the program takes files of this type beside the prompt: images, and
-	 * PDF files when it reads them. The size does not count here.
-	 *
-	 * @param file the file
-	 * @return whether its type is one of these
-	 */
 	private boolean goesBesidePrompt(JsonObject file) {
 		String type = typeOf(file);
 		return IMAGE_TYPES.contains(type) || (this.program.readsPdf() && PDF_TYPE.equals(type));
 	}
 
-	/**
-	 * Whether the file is a text file, which is written into the prompt.
-	 *
-	 * @param file the file
-	 * @return whether its type is {@code text/*} or one of {@link #TEXT_TYPES}
-	 */
 	private static boolean isText(JsonObject file) {
 		String type = typeOf(file);
 		return type.startsWith("text/") || TEXT_TYPES.contains(type);
 	}
 
-	/**
-	 * Returns how large a file that goes beside the prompt can be.
-	 *
-	 * @param file an image or a PDF file
-	 * @return the limit in bytes: {@link #MAX_PDF_BYTES} for a PDF file, and
-	 *         {@link #MAX_IMAGE_BYTES} for any other
-	 */
 	private static long sizeLimitOf(JsonObject file) {
 		return PDF_TYPE.equals(typeOf(file)) ? MAX_PDF_BYTES : MAX_IMAGE_BYTES;
 	}
 
-	/**
-	 * Finds a file's size in bytes, worked out from the base64 of one held in
-	 * memory.
-	 *
-	 * @param file the file
-	 * @return the size, 0 for a file without content, or the largest long for one
-	 *         whose size cannot be read
-	 */
+	/** A file's size in bytes, worked out from the base64 of one held in memory */
 	private static long sizeOf(JsonObject file) {
 		Path path = pathOf(file);
 		if (path == null) {
@@ -1061,75 +694,33 @@ public final class DesktopStepRequestWriter {
 		}
 	}
 
-	/**
-	 * Returns the type of a file.
-	 *
-	 * @param file the file
-	 * @return its {@code mimeType} in lower case, such as {@code image/png}, or an
-	 *         empty text when it has none
-	 */
 	private static String typeOf(JsonObject file) {
 		return ValueUtils.lowerCaseTrimToEmpty(textIn(file, "mimeType"));
 	}
 
-	/**
-	 * Returns the name the prompt gives a file.
-	 *
-	 * @param file the file
-	 * @return its {@code fileName}, or else the name at the end of its path, or
-	 *         {@code file} when it has neither
-	 */
 	private static String nameOf(JsonObject file) {
 		String name = ValueUtils.trimToNull(textIn(file, "fileName"));
 		Path path = pathOf(file);
 		return name != null ? name : path != null ? path.getFileName().toString() : "file";
 	}
 
-	/**
-	 * Returns the file's checked path in the room folder, which SEMOSS alone
-	 * writes.
-	 *
-	 * @param file the file
-	 * @return its {@code filePath}, or null when it is not in the room folder
-	 */
+	/** The file's checked path in the room folder, which SEMOSS alone writes */
 	private static Path pathOf(JsonObject file) {
 		String path = ValueUtils.trimToNull(textIn(file, "filePath"));
 		return path == null ? null : Path.of(path);
 	}
 
-	/**
-	 * Returns the content of a file held in memory.
-	 *
-	 * @param file the file
-	 * @return the content in base64, which media has in {@code base64Data} and a
-	 *         tool's block in {@code data}, or null when it has none
-	 */
 	private static String dataOf(JsonObject file) {
 		String data = ValueUtils.trimToNull(textIn(file, "base64Data"));
 		return data != null ? data : ValueUtils.trimToNull(textIn(file, "data"));
 	}
 
-	/**
-	 * Reads a field that holds an object.
-	 *
-	 * @param holder the object that has the field
-	 * @param key    the field
-	 * @return the object in the field itself and not a copy, or null when the field
-	 *         is missing or holds none
-	 */
 	private static JsonObject objectIn(JsonObject holder, String key) {
 		JsonElement value = holder.get(key);
 		return value != null && value.isJsonObject() ? value.getAsJsonObject() : null;
 	}
 
-	/**
-	 * Reads the value of a key as text.
-	 *
-	 * @param holder the object that has the key
-	 * @param key    the key
-	 * @return the text, the JSON of an object or a list, or null when the key has
-	 *         no value
-	 */
+	/** The value of a key as text, or null when it has none */
 	private static String textIn(JsonObject holder, String key) {
 		JsonElement value = holder.get(key);
 		if (value == null || value.isJsonNull()) {

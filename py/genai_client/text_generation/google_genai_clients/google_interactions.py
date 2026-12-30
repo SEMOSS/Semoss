@@ -17,6 +17,7 @@ from ...message_builders.google_genai.google_interactions_builder import (
     validate_replay,
 )
 from ...message_builders.semoss_base.semoss_streaming_util import StreamUtil
+from ...request_ids import note_request_id
 from ...usage_ceiling import PromptCount, count_prompt_tokens, note_output_stop
 from ..model_engine_exception import ErrorDetails, ModelEngineException
 
@@ -548,6 +549,7 @@ def ask_interactions(client, messages, inline_citations=True):
                 result.close()
     else:
         interaction = _dict(result)
+    note_request_id(interaction.get("id"))
     try:
         if interaction.get("status") not in {
             "completed",

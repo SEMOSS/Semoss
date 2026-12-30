@@ -72,9 +72,6 @@ abstract class AbstractCommandRunner implements IDesktopRunner {
 	private final String pathSetting;
 
 	/**
-	 * Makes the runner of a command. The command is looked for when a step is run,
-	 * not here.
-	 *
 	 * @param pathSetting the setting that names where the command is, for one that
 	 *                    is not on the PATH or in a usual folder
 	 */
@@ -125,18 +122,6 @@ abstract class AbstractCommandRunner implements IDesktopRunner {
 	 */
 	protected abstract DesktopStepAnswer readAnswer(List<JsonObject> events, Path folder) throws IOException;
 
-	/**
-	 * Finds the command on this computer and runs the step with it.
-	 *
-	 * @param request the step
-	 * @param onText  takes the text of the answer part by part, on the thread that
-	 *                reads the command's output, or null when nobody reads it
-	 * @return the command's answer
-	 * @throws InterruptedException  when the call is stopped, which ends the
-	 *                               command
-	 * @throws IllegalStateException when the command is not found or could not
-	 *                               answer, with a message for the person
-	 */
 	@Override
 	public DesktopStepAnswer run(DesktopStepRequest request, Consumer<String> onText) throws InterruptedException {
 		return run(request, onText, findCommand(request.program().getProgramName()));
@@ -145,18 +130,8 @@ abstract class AbstractCommandRunner implements IDesktopRunner {
 	/**
 	 * Writes the step for a client that starts the command itself: the
 	 * {@code systemPrompt}, the {@code messages} of the conversation, the
-	 * {@code responseSchema} of an answer that is JSON, and the {@code effort}.
-	 *
-	 * <pre>
-	 * {"effort": "high", "systemPrompt": "...", "messages": [
-	 *   {"text": "...", "files": [{"name": "chart.png", "mimeType": "image/png", "data": "iVBORw0..."}]}],
-	 *  "responseSchema": {"type": "object", "properties": {...}}}
-	 * </pre>
-	 *
-	 * @param request the step
-	 * @return the fields for the client. The {@code effort} and the
-	 *         {@code responseSchema} are null when the step has none
-	 * @throws IOException when an attached file cannot be read
+	 * {@code responseSchema} of an answer that can call tools, and the
+	 * {@code effort}.
 	 */
 	@Override
 	public Map<String, Object> describeForClient(DesktopStepRequest request) throws IOException {
@@ -184,17 +159,6 @@ abstract class AbstractCommandRunner implements IDesktopRunner {
 	 * Runs a step with the command at a path. The command reads its input from a
 	 * file and writes its errors to one, in a folder that is deleted afterwards.
 	 * Its output is read while it writes.
-	 *
-	 * @param request the step
-	 * @param onText  takes the text of the answer part by part, or null when nobody
-	 *                reads it
-	 * @param command where the command is
-	 * @return the command's answer
-	 * @throws InterruptedException  when the call is stopped, which ends the
-	 *                               command
-	 * @throws IllegalStateException when the command could not be started, reported
-	 *                               an error, took too long or ended without an
-	 *                               answer, with a message for the person
 	 */
 	DesktopStepAnswer run(DesktopStepRequest request, Consumer<String> onText, Path command)
 			throws InterruptedException {
@@ -245,17 +209,7 @@ abstract class AbstractCommandRunner implements IDesktopRunner {
 		}
 	}
 
-	/**
-	 * Waits for the command, and ends it when the wait is stopped or too long.
-	 * Whatever the command started is ended with it.
-	 *
-	 * @param process the running command
-	 * @param program the program it belongs to, which the log names
-	 * @return the code the command ended with
-	 * @throws InterruptedException  when the call is stopped
-	 * @throws IllegalStateException when the command runs longer than
-	 *                               {@link DesktopStepRegistry#LONGEST_STEP}
-	 */
+	/** Waits for the command, and ends it when the wait is stopped or too long */
 	private static int waitFor(Process process, DesktopProgram program) throws InterruptedException {
 		try {
 			if (!process.waitFor(DesktopStepRegistry.LONGEST_STEP.toMillis(), TimeUnit.MILLISECONDS)) {
@@ -274,15 +228,7 @@ abstract class AbstractCommandRunner implements IDesktopRunner {
 		}
 	}
 
-	/**
-	 * Waits for the last of the output of a command that has ended.
-	 *
-	 * @param reading the task that reads the output
-	 * @return what the task read, as {@link #readEvents} returns it
-	 * @throws IOException          when the output could not be read, or did not
-	 *                              end within {@value #OUTPUT_END_SECONDS} seconds
-	 * @throws InterruptedException when the call is stopped
-	 */
+	/** Waits for the last of the output of a command that has ended */
 	private static List<JsonObject> finish(FutureTask<List<JsonObject>> reading)
 			throws IOException, InterruptedException {
 		try {
@@ -298,11 +244,7 @@ abstract class AbstractCommandRunner implements IDesktopRunner {
 	 * Reads the output while the command writes it, one JSON object on each line,
 	 * and passes over any other line. The text of the answer is given on at once.
 	 *
-	 * @param process the running command, whose output is read to its end
-	 * @param request the step, which {@link #readText} needs to find the text
-	 * @param onText  takes the text part by part, or null when nobody reads it
 	 * @return the objects that brought no text
-	 * @throws IOException when the output cannot be read
 	 */
 	private List<JsonObject> readEvents(Process process, DesktopStepRequest request, Consumer<String> onText)
 			throws IOException {
@@ -325,14 +267,7 @@ abstract class AbstractCommandRunner implements IDesktopRunner {
 		return events;
 	}
 
-	/**
-	 * Reads a file whose text may hold bytes that are not UTF-8. Such bytes are
-	 * replaced, so they do not fail the read.
-	 *
-	 * @param file the file
-	 * @return its text
-	 * @throws IOException when the file cannot be read
-	 */
+	/** Reads a file whose text may hold bytes that are not UTF-8 */
 	private static String readFile(Path file) throws IOException {
 		return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
 	}
@@ -341,12 +276,6 @@ abstract class AbstractCommandRunner implements IDesktopRunner {
 	 * Finds a command: where its setting says, on the PATH, or in the folders its
 	 * installers use. A server started from an editor or as a service often has a
 	 * shorter PATH than the person's terminal.
-	 *
-	 * @param name the command's name, without the {@code .exe} it has on Windows
-	 * @return where the command is. A path from the setting is returned without a
-	 *         check that the command is there
-	 * @throws IllegalStateException when the command is in none of these places,
-	 *                               with what the person can do about it
 	 */
 	private Path findCommand(String name) {
 		String configured = ValueUtils.trimToNull(Utility.getDIHelperProperty(this.pathSetting));
@@ -367,12 +296,7 @@ abstract class AbstractCommandRunner implements IDesktopRunner {
 	}
 
 	/**
-	 * Adds the command's folder, where a command that is a script has its runtime,
-	 * to the end of the PATH the command is started with.
-	 *
-	 * @param environment the variables the command is started with, which are
-	 *                    changed
-	 * @param folder      the command's folder, or null when its path names none
+	 * Adds the command's folder, where a command that is a script has its runtime
 	 */
 	private static void addToPath(Map<String, String> environment, Path folder) {
 		if (folder != null) {

@@ -94,15 +94,6 @@ public record DesktopParsedAnswer(String message, List<ToolCall> calls) {
 	/**
 	 * Reads the text a program answered with. A text that should be a JSON object
 	 * and is not one is what the model says, with no tool called.
-	 *
-	 * @param text   what the program wrote
-	 * @param inJson whether it should be the JSON object that holds the message and
-	 *               the tool calls
-	 * @return the message and the tool calls
-	 * @throws IllegalArgumentException when the text is empty, is broken JSON that
-	 *                                  names tool calls, has neither a message nor
-	 *                                  a tool call, or has a tool call that cannot
-	 *                                  be read, with what is wrong with it
 	 */
 	static DesktopParsedAnswer parse(String text, boolean inJson) {
 		String answer = ValueUtils.requireNonBlank(text, "it is empty");
@@ -128,43 +119,7 @@ public record DesktopParsedAnswer(String message, List<ToolCall> calls) {
 	}
 
 	/**
-	 * Makes sure that a final answer is one JSON object, for a call that has a
-	 * schema. Some models write a sentence or a code fence around the object, which
-	 * is left out:
-	 *
-	 * <pre>
-	 * Here you go: {"rows": 12}
-	 * </pre>
-	 *
-	 * An answer that calls tools is not the final one, so it can say anything.
-	 *
-	 * @return the answer, whose message is the object alone when it is final
-	 * @throws IllegalArgumentException when a final answer holds no JSON object
-	 */
-	public DesktopParsedAnswer requireJsonMessage() {
-		if (!this.calls.isEmpty()) {
-			return this;
-		}
-		// From the first brace to the last, so an object that was cut off is refused
-		// and not taken for one of the objects inside it
-		int start = this.message.indexOf('{');
-		int end = this.message.lastIndexOf('}');
-		String json = start < 0 || end < start ? "" : this.message.substring(start, end + 1);
-		try {
-			JsonParser.parseString(json).getAsJsonObject();
-		} catch (JsonParseException | IllegalStateException e) {
-			throw new IllegalArgumentException("the final answer is not one JSON object that matches its schema", e);
-		}
-		// A message that is only the object stays the text that was streamed
-		return json.equals(this.message.strip()) ? this : new DesktopParsedAnswer(json, this.calls);
-	}
-
-	/**
-	 * Reads the tool calls a program named beside its text:
-	 *
-	 * <pre>
-	 * [{"name": "ReadTable", "arguments": {"table": "SALES"}}]
-	 * </pre>
+	 * Reads the tool calls a program named beside its text.
 	 *
 	 * @param calls the list of calls, each with its {@code name} and its
 	 *              {@code arguments}, or null for none
@@ -184,13 +139,9 @@ public record DesktopParsedAnswer(String message, List<ToolCall> calls) {
 
 	/**
 	 * Reads the JSON object of an answer, with or without a code fence around it.
-	 * It is the one with a {@code message} or {@code tool_calls}.
 	 *
 	 * @param answer the program's answer
-	 * @return the object, or null when the answer is ordinary text or an object
-	 *         with neither of the two fields
-	 * @throws IllegalArgumentException when the answer names the field of the tool
-	 *                                  calls and is not valid JSON
+	 * @return the object, or null when the answer is ordinary text
 	 */
 	private static JsonObject parseObject(String answer) {
 		String json = answer;
@@ -216,17 +167,7 @@ public record DesktopParsedAnswer(String message, List<ToolCall> calls) {
 	}
 
 	/**
-	 * Reads a tool call, whose arguments can be an object or a text that holds one:
-	 *
-	 * <pre>
-	 * {"name": "ReadTable", "arguments": {"table": "SALES"}}
-	 * {"name": "ReadTable", "arguments": "{\"table\": \"SALES\"}"}
-	 * </pre>
-	 *
-	 * @param element the tool call, or null
-	 * @return the tool call. Its arguments are empty when it names none
-	 * @throws IllegalArgumentException when it has no name, or its arguments are
-	 *                                  not a JSON object
+	 * Reads a tool call, whose arguments can be an object or a text that holds one
 	 */
 	static ToolCall parseCall(JsonElement element) {
 		JsonObject call = element != null && element.isJsonObject() ? element.getAsJsonObject() : new JsonObject();

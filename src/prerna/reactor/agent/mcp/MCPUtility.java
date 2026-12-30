@@ -345,10 +345,8 @@ public final class MCPUtility {
 			Object propValue = null;
 			if (paramMap != null && paramMap.containsKey(propName)) {
 				propValue = paramMap.get(propName);
-			} else {
-				// the default is any JSON value, and null when there is none. toMap gives a
-				// list or a map in its Java form, which determineStringType writes as Python
-				propValue = thisProp.toMap().get("default");
+			} else if (thisProp.has("default")) {
+				propValue = thisProp.getString("default");
 			}
 			paramString.append(propName).append("=").append(PyUtils.determineStringType(propValue));
 		}
@@ -501,10 +499,9 @@ public final class MCPUtility {
 			// get the value
 			if (paramMap != null && paramMap.containsKey(propName)) {
 				propValue = paramMap.get(propName);
-			} else if (!thisProp.isNull("default")) {
-				// the default is any JSON value, such as a number or a list, and toPixelJson
-				// writes it as that type
-				propValue = thisProp.get("default");
+			} else if (thisProp.has("default")) {
+				// get the default value
+				propValue = thisProp.getString("default");
 			}
 			// if we have a value, add it
 			if (propValue != null) {

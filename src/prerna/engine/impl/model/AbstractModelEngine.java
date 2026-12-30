@@ -71,7 +71,7 @@ import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.model.usage.ModelUsageReport;
 import prerna.engine.impl.model.usage.ModelUsageRequest;
-import prerna.engine.impl.model.usage.AdmittedModelCall;
+import prerna.engine.impl.model.usage.ModelUsageTicket;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
@@ -238,10 +238,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * Normalize a stored modality list. Unrecognized values are logged and skipped
 	 * rather than thrown - a dirty metadata row must not stop the engine from
 	 * opening (strict validation happens at the write path).
-	 *
-	 * @param value the stored list; anything that is not a collection counts as
-	 *              none
-	 * @return the modalities, or null when the list names none that is recognized
 	 */
 	private Set<ModelModalityEnum> toModalitySet(Object value) {
 		if (!(value instanceof Collection<?>)) {
@@ -271,12 +267,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * instead. Without a reasoning config the caller's effort is passed through
 	 * unchecked.
 	 *
-	 * @param parameters the caller's parameters, which the defaults are added to,
-	 *                   or null
 	 * @return the parameters map, created when metadata defaults need a home
-	 * @throws IllegalArgumentException when the caller asks for thinking on a model
-	 *                                  whose metadata marks reasoning off, or for
-	 *                                  an effort the config does not support
 	 */
 	protected Map<String, Object> applyReasoningParameters(Map<String, Object> parameters) {
 		// What the caller set: thinking, and an effort or a thinking budget
@@ -337,8 +328,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * temperature) should not have to know which model is behind the engine. A null
 	 * or true metadata value leaves the parameters untouched.
 	 *
-	 * @param parameters the caller's parameters, which the temperature is removed
-	 *                   from, or null
 	 * @return the same parameters map, minus the temperature when unsupported
 	 */
 	protected Map<String, Object> applyTemperatureParameter(Map<String, Object> parameters) {
@@ -366,10 +355,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * Whether a caller-supplied thinking param asks for thinking to be on - either
 	 * a truthy flag (mirroring the python string_to_bool values) or an anthropic
 	 * style config map whose type is enabled/adaptive.
-	 *
-	 * @param thinkingParam the caller's thinking parameter: a flag, a number, text
-	 *                      or a config map, or null
-	 * @return whether it asks for thinking to be on; false for null
 	 */
 	private static boolean isThinkingRequested(Object thinkingParam) {
 		if (thinkingParam == null) {
@@ -394,10 +379,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * A caller-named effort must be one of the config's supported_efforts when the
 	 * config defines that list. Numeric token budgets are left for the python side
 	 * to bucket onto the effort ladder.
-	 *
-	 * @param effortParam the caller's effort, by name or as a token budget, or null
-	 * @throws IllegalArgumentException when a named effort is not in the config's
-	 *                                  list
 	 */
 	private void validateEffortAllowed(Object effortParam) {
 		if (effortParam == null || effortParam instanceof Number) {
@@ -424,9 +405,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	/**
 	 * The config's default_effort as a canonical lowercase string, or null when the
 	 * config does not name one.
-	 *
-	 * @return the default effort in lower case, or null when there is no config or
-	 *         it names none
 	 */
 	private String getDefaultEffort() {
 		if (this.reasoningConfig == null) {
@@ -635,19 +613,19 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 			}
 
 			// usage limits: refuse the call, or reserve its ceiling, before it runs
-			AdmittedModelCall admittedCall;
+			ModelUsageTicket usageTicket;
 			try {
-				admittedCall = orNoLimits(
+				usageTicket = orNoLimits(
 						ModelUsageRestrictionUtility.admit(user, this, usageRequestFor(askUsageRequest(parameters))));
 			} catch (RuntimeException e) {
 				// A refusal puts the room's messages back as they were
 				restoreMessages(room, messagesBefore);
 				throw e;
 			}
-			// the admitted call's usage left goes to the Python client as usage_ceiling;
-			// the client fits the call in it with its own count of the prompt
+			// the ticket's usage left goes to the Python client as usage_ceiling; the
+			// client fits the call in it with its own count of the prompt
 			Map<String, Object> callParameters = acceptsUsageCeiling()
-					? ModelUsageRestrictionUtility.withUsageCeiling(parameters, admittedCall, passedOnCeiling)
+					? ModelUsageRestrictionUtility.withUsageCeiling(parameters, usageTicket, passedOnCeiling)
 					: parameters;
 
 			// The call's start and end times go to its bill and its inference log
@@ -660,12 +638,12 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 			} catch (ModelUsageLimitException e) {
 				// the call never reached the provider: give back the reservation, and
 				// turn a client's does-not-fit refusal into one that names the limit
-				admittedCall.release();
+				usageTicket.release();
 				restoreMessages(room, messagesBefore);
-				throw e.callDoesNotFit() ? admittedCall.doesNotFit(e) : e;
+				throw e.callDoesNotFit() ? usageTicket.doesNotFit(e) : e;
 			} catch (RuntimeException e) {
 				// Any other failure gives back the reservation and passes the error on
-				admittedCall.release();
+				usageTicket.release();
 				throw e;
 			}
 			ZonedDateTime outputTime = ZonedDateTime.now();
@@ -676,14 +654,13 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 				// the client found the call does not fit in its ceiling and refused it
 				// before the provider saw it, so nothing was used
 				if (errorDetails.callDoesNotFit()) {
-					admittedCall.release();
+					usageTicket.release();
 					restoreMessages(room, messagesBefore);
-					throw admittedCall
-							.doesNotFit(ModelUsageLimitException.doesNotFit(errorDetails.getStringResponse()));
+					throw usageTicket.doesNotFit(ModelUsageLimitException.doesNotFit(errorDetails.getStringResponse()));
 				}
 				// a failed call is billed what the provider reported, which is usually
 				// nothing
-				admittedCall.bill(ModelUsageReport.of(errorDetails, 0));
+				usageTicket.bill(ModelUsageReport.of(errorDetails, 0));
 				// The error response gets a message id and the room's id, and goes up
 				// inside the exception
 				askModelResponse.setMessageId(GUID.v7().toUUID().toString());
@@ -697,7 +674,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 			askModelResponse.setRoomId(room.getId());
 
 			// bill the call before anything else reads the counters
-			Long costMicros = ModelUsageRestrictionUtility.bill(admittedCall, askModelResponse, inputTime, outputTime);
+			Long costMicros = ModelUsageRestrictionUtility.bill(usageTicket, askModelResponse, inputTime, outputTime);
 
 			// The insight and project the call was made in
 			String insightId = room.getInsight().getInsightId();
@@ -735,7 +712,8 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 						/*cacheReadTokens*/askModelResponse.getNumberOfCacheReadTokens(),
 						/*cacheCreationTokens*/askModelResponse.getNumberOfCacheCreationTokens(),
 						/*thinkingTokens*/askModelResponse.getNumberOfThinkingTokens()
-						).withBilling(admittedCall.billedTo(), costMicros));
+						).withBilling(usageTicket.billedTo(), costMicros)
+						.withProviderRequestId(askModelResponse.getProviderRequestId()));
 				inferenceRecorder.start();
 			}
 			// @formatter:on
@@ -840,12 +818,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * Branch-scoped variant for the incremental ask path: validates the
 	 * root-to-leaf branch ending at {@code inputMessage} (or at the current tail
 	 * when null), matching the payload the provider history builders serialize.
-	 *
-	 * @param messages     the conversation's messages, or null for none
-	 * @param inputMessage the message the branch ends at, or null for the last of
-	 *                     the messages
-	 * @throws IllegalArgumentException when the branch holds media the model does
-	 *                                  not take
 	 */
 	void validateInputModalities(List<AbstractMessage> messages, AbstractMessage inputMessage) {
 		// A model with no configured input modalities takes any media
@@ -867,14 +839,9 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	}
 
 	/**
-	 * Collects a message and its parents, up to the root of the conversation, for
-	 * reading their part types. Unlike the payload builders it makes no
-	 * tool-pruning copies. A parent that is not among the messages ends the walk,
-	 * and so does a message met twice, so a cycle ends.
-	 *
-	 * @param messages the conversation's messages
-	 * @param leaf     the message to start from
-	 * @return the branch, from the leaf up to the root
+	 * Lightweight root-to-leaf parent walk. Unlike the payload builders this only
+	 * needs to read part types, so it skips their tool-pruning deep copies. Broken
+	 * parent links end the walk; cycles are guarded.
 	 */
 	private static List<AbstractMessage> messageBranch(List<AbstractMessage> messages, AbstractMessage leaf) {
 		Map<String, AbstractMessage> messagesById = new HashMap<>();
@@ -898,15 +865,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 		return branch;
 	}
 
-	/**
-	 * Checks the media of one message against the configured input modalities. A
-	 * message the model wrote passes, and so does media whose modality is not
-	 * known.
-	 *
-	 * @param message the message, or null
-	 * @throws IllegalArgumentException when the message holds media the model does
-	 *                                  not take
-	 */
 	private void validateInputModalities(AbstractMessage message) {
 		if (message == null || message.getIo() == MessageIO.OUTPUT) {
 			return;
@@ -931,9 +889,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * so a generic document (pptx, docx, xlsx, json, ...) is also allowed when the
 	 * model accepts attachments or already accepts PDF documents. The provider
 	 * remains the authority on which specific file types it can parse.
-	 *
-	 * @param modality the modality of the media being sent
-	 * @throws IllegalArgumentException when the model does not take the modality
 	 */
 	protected void requireInputModalityAllowed(ModelModalityEnum modality) {
 		if (this.inputModalities == null || this.inputModalities.contains(modality)) {
@@ -951,8 +906,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * Whether generic FILE media may be sent even though FILE is not listed in the
 	 * configured input modalities: true when the metadata row flags attachment
 	 * support or when PDF documents are already accepted.
-	 *
-	 * @return whether a generic file may be sent
 	 */
 	private boolean allowsGenericFileInput() {
 		if (Boolean.TRUE.equals(this.attachmentSupported)) {
@@ -961,14 +914,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 		return this.inputModalities != null && this.inputModalities.contains(ModelModalityEnum.PDF);
 	}
 
-	/**
-	 * The modality a message part is checked under. Only media has one: text,
-	 * system prompts, tool calls, tool results and thinking are not checked.
-	 *
-	 * @param part the message part, or null
-	 * @return the modality, or null when the part is not checked or its media's
-	 *         modality is not known
-	 */
 	private static ModelModalityEnum modalityFor(MessagePart part) {
 		if (part == null) {
 			return null;
@@ -981,13 +926,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 		};
 	}
 
-	/**
-	 * The modality of a media part, from the MIME type of its media.
-	 *
-	 * @param part the media part
-	 * @return the modality, or null when the part has no media or its type is not
-	 *         known
-	 */
 	private static ModelModalityEnum modalityFor(MediaMessagePart part) {
 		MessageInputMedia media = part.getMediaInfo();
 		return media == null ? null : ModelModalityEnum.fromMimeType(media.resolveMimeType());
@@ -998,10 +936,6 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * Delegating engines (e.g. the model router) override this to tag their rows,
 	 * so ask-history queries and usage aggregations can separate the delegating row
 	 * from the actual model call.
-	 *
-	 * @param method the call's own name, such as {@code ask} or {@code embeddings}
-	 * @return the method to record, which is the name as given unless an engine
-	 *         overrides this
 	 */
 	protected String inferenceLogMessageMethod(String method) {
 		return method;
@@ -1019,14 +953,13 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	}
 
 	/**
-	 * Makes the embeddings call to the model, in the way each engine makes it.
-	 * {@link #embeddings} calls it, and does the usage limits, the billing and the
-	 * inference logs around it.
+	 * This is an abstract method for the implementation class such that tracking
+	 * occurs
 	 *
-	 * @param stringsToEmbed the texts to embed
-	 * @param insight        the insight the call is made from
-	 * @param parameters     the parameters to send to the model, or null
-	 * @return the texts' embeddings, with the tokens the call used
+	 * @param stringsToEmbed
+	 * @param insight
+	 * @param parameters
+	 * @return
 	 */
 	protected abstract EmbeddingsModelEngineResponse embeddingsCall(List<String> stringsToEmbed, Insight insight,
 			Map<String, Object> parameters);
@@ -1059,10 +992,10 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 		// the caller's parameters are left as they are, since they are often reused
 		Map<String, Object> callParameters = parameters == null ? null : new HashMap<>(parameters);
 		Object passedOnCeiling = ModelUsageRestrictionUtility.takeUsageCeiling(callParameters);
-		AdmittedModelCall admittedCall = orNoLimits(ModelUsageRestrictionUtility.admit(insight.getUser(), this,
+		ModelUsageTicket usageTicket = orNoLimits(ModelUsageRestrictionUtility.admit(insight.getUser(), this,
 				usageRequestFor(ModelUsageRequest.embeddings(estimate))));
 		if (acceptsUsageCeiling()) {
-			callParameters = ModelUsageRestrictionUtility.withUsageCeiling(callParameters, admittedCall,
+			callParameters = ModelUsageRestrictionUtility.withUsageCeiling(callParameters, usageTicket,
 					passedOnCeiling);
 		}
 
@@ -1073,14 +1006,14 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 		} catch (ModelUsageLimitException e) {
 			// the call never reached the provider: give back the reservation, and
 			// turn a client's does-not-fit refusal into one that names the limit
-			admittedCall.release();
-			throw e.callDoesNotFit() ? admittedCall.doesNotFit(e) : e;
+			usageTicket.release();
+			throw e.callDoesNotFit() ? usageTicket.doesNotFit(e) : e;
 		} catch (RuntimeException e) {
-			admittedCall.release();
+			usageTicket.release();
 			throw e;
 		}
 		ZonedDateTime outputTime = ZonedDateTime.now();
-		Long costMicros = ModelUsageRestrictionUtility.billEmbeddings(admittedCall, response, inputTime, outputTime);
+		Long costMicros = ModelUsageRestrictionUtility.billEmbeddings(usageTicket, response, inputTime, outputTime);
 
 		// @formatter:off
 		if (inferenceLogsEnbaled) {
@@ -1104,7 +1037,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 					/*response*/"",
 					/*responseTokens*/response.getNumberOfTokensInResponse(),
 					/*outputTime*/outputTime
-					).withBilling(admittedCall.billedTo(), costMicros));
+					).withBilling(usageTicket.billedTo(), costMicros));
 			inferenceRecorder.start();
 		}
 		// @formatter:on
@@ -1158,15 +1091,15 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	}
 
 	/**
-	 * Makes sure there is an admitted call, using one no limit applies to in place
-	 * of null.
+	 * Makes sure a call has a ticket, using one for a call no limit applies to in
+	 * place of null.
 	 *
-	 * @param admittedCall the admitted call, or null
-	 * @return the admitted call, or one no limit applies to
+	 * @param ticket a call's ticket, or null
+	 * @return the ticket, or one for a call no limit applies to
 	 */
-	protected static AdmittedModelCall orNoLimits(AdmittedModelCall admittedCall) {
-		// So a caller can release or bill the call without a null check
-		return admittedCall == null ? AdmittedModelCall.none() : admittedCall;
+	protected static ModelUsageTicket orNoLimits(ModelUsageTicket ticket) {
+		// So a caller can release or bill the ticket without a null check
+		return ticket == null ? ModelUsageTicket.none() : ticket;
 	}
 
 	/**
@@ -1213,8 +1146,8 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * @throws SemossModelEngineException when the provider failed the call
 	 */
 	protected static void requireResult(Object output) {
-		if (AdmittedModelCall.callDoesNotFit(output)) {
-			throw ModelUsageLimitException.doesNotFit(AdmittedModelCall.doesNotFitMessage(output));
+		if (ModelUsageTicket.callDoesNotFit(output)) {
+			throw ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output));
 		}
 		AskErrorModelEngineResponse error = AskErrorModelEngineResponse.fromOutput(output);
 		if (error != null) {

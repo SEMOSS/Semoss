@@ -35,14 +35,12 @@ import java.awt.geom.Rectangle2D;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.Hashtable;
 import java.util.List;
-import java.util.Map;
 import java.util.Properties;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,7 +50,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IDatabaseEngine;
-import prerna.query.parsers.PropertiesTextParser;
 import prerna.security.SecretRedactor;
 import prerna.security.SensitiveKeys;
 
@@ -102,10 +99,15 @@ final class DIHelper {
 	private Properties engineProp = null;
 	private Properties projectProp = null;
 
-	// Values kept in memory by name, such as "core" (false in a worker process),
-	// the worker's connection to the server, and the shapes and colors of the
-	// desktop graphs. Many threads read it while others add to it
-	private final Map<String, Object> localProp = new ConcurrentHashMap<>();
+	// Hashtable of local properties
+	// will have the following keys
+	// Perspective -<Hashtable of questions and identifier> - Possibly change this
+	// over to vector
+	// Question-ID Key
+	private Hashtable<String, Object> localProp = new Hashtable<>();
+
+//	// localprop for engine
+//	private Hashtable<String, Object> engineLocalProp = new Hashtable<>();
 
 	/**
 	 * Constructor for DIHelper.
@@ -115,8 +117,8 @@ final class DIHelper {
 	}
 
 	/**
-	 * Set up shapes and colors. Put properties for each in the map of local
-	 * properties.
+	 * Set up shapes, colors, and layouts. Put properties for each in a hashtable of
+	 * local properties.
 	 * 
 	 * @return DIHelper Properties.
 	 */
@@ -155,6 +157,7 @@ final class DIHelper {
 				helper.localProp.put(Constants.PENTAGON, pent);
 
 				Shape squareL = new Rectangle2D.Double(0, 0, 40, 40);
+				// Shape circleL = new Ellipse2D.Double(0, 0, 13, 13);
 				Shape circleL = new Ellipse2D.Double(0, 0, 20, 20);
 				Shape triangleL = helper.createUpTriangleL();
 				Shape starL = helper.createStarL();
@@ -198,6 +201,19 @@ final class DIHelper {
 				helper.localProp.put(Constants.DARK_GRAY, darkGray);
 				helper.localProp.put(Constants.LIGHT_GRAY, lightGray);
 				helper.localProp.put(Constants.CYAN, cyan);
+
+				/*
+				 * MOVED TO GraphPlaySheet
+				 */
+				// put all the layouts as well
+//				helper.localProp.put(Constants.FR, FRLayout.class);
+//				helper.localProp.put(Constants.KK, KKLayout.class);
+//				helper.localProp.put(Constants.ISO, ISOMLayout.class);
+//				helper.localProp.put(Constants.SPRING, SpringLayout.class);
+//				helper.localProp.put(Constants.CIRCLE_LAYOUT, CircleLayout.class);
+//				helper.localProp.put(Constants.RADIAL_TREE_LAYOUT, RadialTreeLayout.class);
+//				helper.localProp.put(Constants.TREE_LAYOUT, TreeLayout.class);
+//				helper.localProp.put(Constants.BALLOON_LAYOUT, BalloonLayout.class);
 			}
 		}
 
@@ -248,7 +264,10 @@ final class DIHelper {
 				Object[] repos = list.getSelectedValues();
 				if (repos != null && repos.length > 0) {
 					IDatabaseEngine engine = (IDatabaseEngine) DIHelper.getInstance().getLocalProp(repos[0] + "");
+					// logger.info("Engine is " + engine.getEngineId() +
+					// Utility.cleanLogString(name));
 					retValue = engine.getProperty(name);
+					// logger.info("RetName " + retName);
 				}
 			}
 			return retValue;
@@ -292,6 +311,8 @@ final class DIHelper {
 	 * @return Star
 	 */
 	public Shape createStarL() {
+		// double points[][] = {{7.5,0} ,{9,5} ,{14.5, 5}, {11, 9}, {12.5, 14}, {7.2,
+		// 10.5}, {2.2, 14}, {3.5, 9}, {0,5}, {5, 5}, {7.5, 0}};
 		double points[][] = { { 10, 0 }, { 13, 6.66 }, { 20, 6.66 }, { 14.66, 12 }, { 16.66, 18.66 }, { 10, 14 },
 				{ 3.33, 18.66 }, { 5.33, 12 }, { 0, 6.66 }, { 7, 6.66 }, { 10, 0 } };
 
@@ -450,20 +471,26 @@ final class DIHelper {
 	}
 
 	/**
-	 * Retrieves local properties from the map.
+	 * Retrieves local properties from the hashtable.
 	 * 
-	 * @param Key to the map
+	 * @param Key to the hashtable
 	 * 
 	 * @return Property mapped to a specific key
 	 */
 	public Object getLocalProp(String key) {
 		return localProp.get(key);
+
+//		if(localProp.containsKey(key)) {
+//			return localProp.get(key);
+//		} else {
+//			return engineLocalProp.get(key);
+//		}
 	}
 
 	/**
-	 * Puts local properties into the map.
+	 * Puts local properties into a hashtable.
 	 * 
-	 * @param Property,  serves as the map key.
+	 * @param Property,  serves as the hashtable key.
 	 * @param Identifier for a given property.
 	 */
 	public void setLocalProperty(String property, Object value) {
@@ -473,6 +500,15 @@ final class DIHelper {
 	public void removeLocalProperty(String property) {
 		localProp.remove(property);
 	}
+
+//	/**
+//	 * Get the ID for a specific question.
+//	 * @param String		Question.
+//
+//	 * @return String		ID. */
+//	public String getIDForQuestion(String question) {
+//		return (String)engineLocalProp.get(question);
+//	}
 
 	/**
 	 * Loads the settings of an RDF_Map file in place of the current ones, and
@@ -484,8 +520,7 @@ final class DIHelper {
 		this.rdfMapFileLocation = fileName;
 		coreProp = new Properties();
 		try (FileInputStream fileIn = new FileInputStream(Utility.normalizePath(fileName))) {
-			// Read the way Utility.loadProperties reads it for a worker process
-			coreProp.load(new StringReader(PropertiesTextParser.decode(fileIn.readAllBytes())));
+			coreProp.load(fileIn);
 			coreProp.put(Constants.DIHELPER_PROP_FILE_LOCATION, fileName);
 		} catch (FileNotFoundException e) {
 			classLogger.error("Failed to load DIHelper core properties file '{}'. File was not found.", fileName, e);

@@ -63,7 +63,7 @@ import prerna.engine.impl.model.serving.ServedModelGuard;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.model.usage.ModelUsageReport;
 import prerna.engine.impl.model.usage.ModelUsageRequest;
-import prerna.engine.impl.model.usage.AdmittedModelCall;
+import prerna.engine.impl.model.usage.ModelUsageTicket;
 import prerna.om.ClientProcessWrapper;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -234,9 +234,6 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	/**
 	 * Whether the caller already named an output token limit under any of the
 	 * aliases the python message builders accept.
-	 *
-	 * @param parameters the caller's parameters
-	 * @return whether one of those names is among them
 	 */
 	private static boolean hasMaxTokensParam(Map<String, Object> parameters) {
 		// The same names ModelUsageRestrictionUtility.requestedMaxTokens reads
@@ -244,12 +241,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 				|| parameters.containsKey("max_output_tokens") || parameters.containsKey("max_new_tokens");
 	}
 
-	/**
-	 * Whether the engine's Python client is one that prepares documents with the
-	 * shared genai_client step, so a document can reach it for text extraction.
-	 *
-	 * @return whether the client prepares documents, by the engine's model type
-	 */
+	/** Clients using the shared genai_client document preparation step. */
 	private boolean supportsDocumentInputProcessing() {
 		return switch (getModelType()) {
 		case OPEN_AI, AZURE_OPEN_AI, ANTHROPIC, BEDROCK, VERTEX, TEXT_GENERATION -> true;
@@ -279,10 +271,6 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	 * conversation history or requiring an init-script argument. The shared message
 	 * builder consumes this internal parameter before building API params.
 	 * Caller-supplied values never override engine metadata (including in routers).
-	 *
-	 * @param parameters the caller's parameters, which are not changed, or null
-	 * @return a copy of the parameters, with the engine's input modalities added
-	 *         when they are known and its client prepares documents
 	 */
 	private Map<String, Object> withInputModalities(Map<String, Object> parameters) {
 		// A copy, so the caller's parameters are not changed
@@ -403,9 +391,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	}
 
 	/**
-	 * Keeps the prefix the Python process was started with, for the calls that pass
-	 * it along, and sends it to the process, which streams the output that starts
-	 * with it.
+	 * 
 	 */
 	private void setPrefix() {
 		this.prefix = this.cpw.getPrefix();
@@ -491,8 +477,8 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		Object output = pyTranslator.runDirectPyNoCancelTrace(insight, callMaker.toString());
 		// the client refused the call before the provider saw it: it does not fit in
 		// what is left of the usage limit
-		if (AdmittedModelCall.callDoesNotFit(output)) {
-			throw ModelUsageLimitException.doesNotFit(AdmittedModelCall.doesNotFitMessage(output));
+		if (ModelUsageTicket.callDoesNotFit(output)) {
+			throw ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output));
 		}
 		// The reply map becomes a response: a reply, or an error response when the
 		// client caught a provider error
@@ -501,7 +487,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			response = AskModelEngineResponse.fromObject(output);
 		} catch (Exception e) {
 			// A reply that cannot be read fails the call
-			classLogger.error("Could not read the reply of model {}", this.engineId, e);
+			classLogger.error("Could not create model response object", e);
 			throw new IllegalArgumentException(e.getMessage());
 		}
 
@@ -572,11 +558,11 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		long mediaCount = image.size() + video.size();
 		Map<String, Object> callParameters = parameters == null ? null : new HashMap<>(parameters);
 		Object passedOnCeiling = ModelUsageRestrictionUtility.takeUsageCeiling(callParameters);
-		AdmittedModelCall admittedCall = orNoLimits(ModelUsageRestrictionUtility
+		ModelUsageTicket usageTicket = orNoLimits(ModelUsageRestrictionUtility
 				.admit(insight == null ? null : insight.getUser(), this, usageRequestFor(ModelUsageRequest.embeddings(
 						() -> ModelUsageRequest.estimateTokens(texts) + mediaCount * ModelUsageRequest.IMAGE_TOKENS))));
 		if (acceptsUsageCeiling()) {
-			callParameters = ModelUsageRestrictionUtility.withUsageCeiling(callParameters, admittedCall,
+			callParameters = ModelUsageRestrictionUtility.withUsageCeiling(callParameters, usageTicket,
 					passedOnCeiling);
 		}
 
@@ -598,10 +584,10 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		} catch (ModelUsageLimitException e) {
 			// the call never reached the provider: give back the reservation, and
 			// turn a client's does-not-fit refusal into one that names the limit
-			admittedCall.release();
-			throw e.callDoesNotFit() ? admittedCall.doesNotFit(e) : e;
+			usageTicket.release();
+			throw e.callDoesNotFit() ? usageTicket.doesNotFit(e) : e;
 		} catch (RuntimeException e) {
-			admittedCall.release();
+			usageTicket.release();
 			throw e;
 		}
 		ZonedDateTime outputTime = ZonedDateTime.now();
@@ -609,7 +595,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		try {
 			response = MultiModalEmbeddingsModelEngineResponse.fromObject(output);
 		} catch (Exception e) {
-			admittedCall.release();
+			usageTicket.release();
 			classLogger.error("Could not create response object from output: {}", output, e);
 			throw new IllegalArgumentException(e.getMessage(), e);
 		}
@@ -617,7 +603,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		// message a user sees in its place
 		response.replaceProviderErrors(AbstractModelEngine::providerErrorMessage);
 		Integer promptTokens = response.getNumberOfTokensInPrompt();
-		admittedCall.bill(new ModelUsageReport(promptTokens == null ? 0 : promptTokens, 0, 0, 0, 0,
+		usageTicket.bill(new ModelUsageReport(promptTokens == null ? 0 : promptTokens, 0, 0, 0, 0,
 				ModelUsageReport.millisBetween(inputTime, outputTime)).asEmbeddings());
 		return response;
 	}
@@ -650,13 +636,6 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 				|| type == ModelTypeEnum.VERTEX;
 	}
 
-	/**
-	 * Refuses a batch call on a model type that has no batches
-	 * ({@link #supportsBatch()}).
-	 *
-	 * @throws UnsupportedOperationException when the model type does not support
-	 *                                       batches
-	 */
 	private void assertBatchSupported() {
 		if (!supportsBatch()) {
 			throw new UnsupportedOperationException(
@@ -718,16 +697,10 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		try {
 			response = BatchSubmissionResponse.fromObject(runClientCall(callMaker.toString()));
 		} catch (RuntimeException e) {
-			batchUsage.admittedCall().release();
+			batchUsage.ticket().release();
 			throw e;
 		}
-		if (response.isInputOnly()) {
-			// no batch exists yet, so there is no id to hold the reservation under: it goes
-			// with the input to the caller, which creates the batch from it
-			response.setHeldUsage(batchUsage);
-		} else {
-			ModelBatchManager.holdBatchUsage(this, response.getProviderBatchId(), batchUsage);
-		}
+		ModelBatchManager.holdBatchUsage(this, response.getProviderBatchId(), batchUsage);
 		return response;
 	}
 
@@ -786,8 +759,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	}
 
 	/**
-	 * Makes the engine's working directory in the insight cache folder, named for
-	 * the engine with a random suffix.
+	 * 
 	 */
 	private void createCacheFolder() {
 		String engineId = this.getEngineId();
@@ -809,10 +781,9 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	/**
 	 * Fills the {@code ${...}} placeholders in a command of the engine's init
 	 * script with the engine's smss properties.
-	 *
-	 * @param input the command
-	 * @return the command with its placeholders filled in; one that names no
-	 *         property stays as it is
+	 * 
+	 * @param input
+	 * @return
 	 */
 	private String fillVars(String input) {
 		StringSubstitutor sub = new StringSubstitutor(vars);

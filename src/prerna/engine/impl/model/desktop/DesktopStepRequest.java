@@ -35,55 +35,46 @@ import java.util.stream.Collectors;
 /**
  * What the program is asked in one step.
  * <p>
- * The messages are kept apart, and an earlier message reads the same in the
- * next step of a room, unless newer files took the space of an older one. A
- * program that is given them one by one can then find the part it has read
- * before in its prompt cache.
+ * The messages are kept apart, and an earlier message reads the same in every
+ * step of a room. A program that is given them one by one can then find the
+ * part it has read before in its prompt cache.
  * </p>
  *
- * @param program         the program that answers
- * @param model           the model it answers with, as the program names it
- * @param effort          how much it thinks, such as {@code high}, or null for
- *                        its default
- * @param systemPrompt    the rules of the step, the room's instructions and its
- *                        tools. A program that takes native messages gets the
- *                        instructions and the rules of the final answer, and an
- *                        empty text when there are none
- * @param messages        the conversation, oldest message first
- * @param responseSchema  the JSON schema the program holds the answer to, or
- *                        null when the answer is plain text
- * @param toolCallsInText whether the text of the answer is the JSON object that
- *                        holds the message and the tool calls. When it is not,
- *                        the whole text is the message, JSON or not
- * @param callHasSchema   whether the call has a schema for its answer, so the
- *                        final answer is one JSON object. The program holds it
- *                        to the schema, or the model reads the schema in the
- *                        prompt
- * @param tools           the tools the model may call, for a program that takes
- *                        them as they are
+ * @param program        the program that answers
+ * @param model          the model it answers with, as the program names it
+ * @param effort         how much it thinks, such as {@code high}, or null for
+ *                       its default
+ * @param systemPrompt   the rules of the step, the room's instructions and its
+ *                       tools. For a program that takes native messages it is
+ *                       the instructions alone, and empty when there are none
+ * @param messages       the conversation, oldest message first
+ * @param responseSchema the JSON schema of an answer that is JSON and can hold
+ *                       tool calls, or null when the answer is plain text
+ * @param tools          the tools the model may call, for a program that takes
+ *                       them as they are
  */
 public record DesktopStepRequest(DesktopProgram program, String model, String effort, String systemPrompt,
-		List<DesktopMessage> messages, Map<String, Object> responseSchema, boolean toolCallsInText,
-		boolean callHasSchema, List<DesktopTool> tools) {
+		List<DesktopMessage> messages, Map<String, Object> responseSchema, List<DesktopTool> tools) {
 
 	/**
-	 * Makes the request of a call without tools.
+	 * Makes the request of a program that reads about its tools in the system
+	 * prompt.
 	 *
 	 * @param program        the program that answers
 	 * @param model          the model it answers with
 	 * @param effort         how much it thinks, or null for its default
-	 * @param systemPrompt   the rules and the instructions
+	 * @param systemPrompt   the rules, the instructions and the tools
 	 * @param messages       the conversation, oldest message first
 	 * @param responseSchema the JSON schema of the answer, or null for plain text
 	 */
 	public DesktopStepRequest(DesktopProgram program, String model, String effort, String systemPrompt,
 			List<DesktopMessage> messages, Map<String, Object> responseSchema) {
-		this(program, model, effort, systemPrompt, messages, responseSchema, false, responseSchema != null, List.of());
+		this(program, model, effort, systemPrompt, messages, responseSchema, List.of());
 	}
 
 	/**
-	 * Whether the answer is JSON that follows a schema: the one the call asks for,
-	 * or the one that holds the message and the tool calls.
+	 * Whether the answer is a JSON object that holds the message and the tool
+	 * calls, rather than the message itself.
 	 *
 	 * @return whether the answer follows a schema
 	 */
@@ -124,6 +115,6 @@ public record DesktopStepRequest(DesktopProgram program, String model, String ef
 				.of("Your previous reply to this step could not be read: " + problem + ". Write the whole reply again"
 						+ (answersInJson() ? ", as one JSON object that matches the schema and nothing else." : ".")));
 		return new DesktopStepRequest(this.program, this.model, this.effort, this.systemPrompt, again,
-				this.responseSchema, this.toolCallsInText, this.callHasSchema, this.tools);
+				this.responseSchema, this.tools);
 	}
 }

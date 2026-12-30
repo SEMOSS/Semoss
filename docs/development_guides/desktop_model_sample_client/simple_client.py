@@ -83,7 +83,7 @@ def ask_claude(step):
     command = ["claude", "-p", "--model", step["model"], "--system-prompt", step["systemPrompt"], "--tools", "",
                "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
-    if step.get("responseSchema"):  # only when the reply has to be JSON
+    if step.get("responseSchema"):  # only when the model may ask for tools
         command += ["--json-schema", json.dumps(step["responseSchema"])]
     # Each message is a block of its own. claude caches whole blocks, so it finds the earlier messages of the room in
     # its cache. Joined into one text, the conversation would be new to it every time
@@ -101,7 +101,7 @@ def ask_claude(step):
     structured, usage = reply.get("structured_output"), reply["usage"]
     # claude counts the cached tokens apart from input_tokens. SEMOSS takes the whole prompt, and the cached parts too
     read, written = usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0)
-    return {"text": json.dumps(structured, ensure_ascii=False) if structured else reply["result"],
+    return {"text": json.dumps(structured) if structured else reply["result"],
             "promptTokens": usage["input_tokens"] + read + written, "responseTokens": usage["output_tokens"],
             "cacheReadTokens": read, "cacheCreationTokens": written}
 

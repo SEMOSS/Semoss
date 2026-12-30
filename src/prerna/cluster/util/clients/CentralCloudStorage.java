@@ -30,7 +30,6 @@ package prerna.cluster.util.clients;
 import java.io.File;
 import java.io.FilenameFilter;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -2047,30 +2046,6 @@ public final class CentralCloudStorage implements ICloudClient {
 
 		if (Utility.folderIsNotEmpty(localFolderPath)) {
 			storageSyncLocalToStorage(localFolderPath, ROOM_CONTAINER_PREFIX + roomId);
-		}
-	}
-
-	/**
-	 * Makes one folder inside a room's folder the same in cloud storage as it is on
-	 * this node. Files this node does not have are deleted from storage in that
-	 * folder only, so the rest of the room is safe when another node wrote to it
-	 * since. Does nothing when this node does not have the folder.
-	 *
-	 * @param roomId         the room
-	 * @param relativeFolder the folder's path inside the room's folder
-	 * @throws IOException          if storage cannot be written
-	 * @throws InterruptedException if the upload is interrupted
-	 */
-	public void pushRoomSubfolderToCloud(String roomId, String relativeFolder)
-			throws IOException, InterruptedException {
-		Path roomFolder = Paths.get(Room.roomFolderPath(roomId)).toAbsolutePath().normalize();
-		Path folder = roomFolder.resolve(relativeFolder).normalize();
-		if (!folder.startsWith(roomFolder) || folder.equals(roomFolder)) {
-			throw new IllegalArgumentException("The folder is not inside the room's folder");
-		}
-		if (Files.isDirectory(folder)) {
-			String storageFolder = roomFolder.relativize(folder).toString().replace("\\", "/");
-			storageSyncLocalToStorage(folder.toString(), ROOM_CONTAINER_PREFIX + roomId + "/" + storageFolder);
 		}
 	}
 

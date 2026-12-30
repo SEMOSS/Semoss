@@ -28,12 +28,14 @@
 package prerna.io.connector.ms.teams;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.io.connector.ms.AbstractMicrosoftReactor;
+import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.ValueUtils;
 
@@ -87,12 +89,11 @@ public abstract class AbstractMicrosoftTeamsMessageReactor extends AbstractMicro
 	protected static final String REPLY_ID_DESCRIPTION = "Optional id of a reply to the message, which is what is acted on when it is given.";
 	protected static final String MESSAGE_DESCRIPTION = "What the message says.";
 	protected static final String HTML_DESCRIPTION = "Optional boolean for whether the message is html rather than plain text. Defaults to false.";
-	protected static final String MENTIONS_DESCRIPTION = "Optional email addresses or user ids to mention, as a list, which is what notifies those people.";
-	protected static final String ATTACHMENT_URLS_DESCRIPTION = "Optional urls of files already in OneDrive or SharePoint to attach, as a list, such as the webUrl a OneDrive or Teams channel upload returns.";
-	protected static final String ATTACHMENT_NAMES_DESCRIPTION = "Optional names to show the attached files under, as a list in the same order as the urls. The name each url ends in is used when omitted.";
-	protected static final String IMAGE_PATHS_DESCRIPTION = "Optional paths, relative to the insight folder, of png, jpeg or gif images to show inside the message after its text, as when a picture is pasted into a message in Teams. A list of at most "
-			+ MicrosoftTeamsMessageHelper.MAX_INLINE_IMAGES + ", each up to 4 MB.";
-	protected static final String FILE_PATHS_DESCRIPTION = "Optional paths, relative to the insight folder, of files to attach, as a list. Each is uploaded to the signed in user's OneDrive and attached as a link, so no separate upload is needed.";
+	protected static final String MENTIONS_DESCRIPTION = "Optional email addresses or user ids to mention, which is what notifies those people. Passed as several values or as one comma separated value.";
+	protected static final String ATTACHMENT_URLS_DESCRIPTION = "Optional urls of files already in OneDrive or SharePoint to attach, such as the webUrl a OneDrive or Teams channel upload returns.";
+	protected static final String ATTACHMENT_NAMES_DESCRIPTION = "Optional names to show the attached files under, in the same order as the urls. The name each url ends in is used when omitted.";
+	protected static final String IMAGE_PATHS_DESCRIPTION = "Optional paths, relative to the insight folder, of png, jpeg or gif images to show inside the message after its text, as when a picture is pasted into a message in Teams. At most 10, each up to 4 MB.";
+	protected static final String FILE_PATHS_DESCRIPTION = "Optional paths, relative to the insight folder, of files to attach. Each is uploaded to the signed in user's OneDrive and attached as a link, so no separate upload is needed.";
 	protected static final String MAX_BODY_CHARS_DESCRIPTION = "Optional longest message body to return before it is truncated. Defaults to "
 			+ DEFAULT_MAX_BODY_CHARS + ".";
 	protected static final String INCLUDE_REPLIES_DESCRIPTION = "Optional boolean for whether the replies underneath a channel message come back as well. Defaults to false.";
@@ -129,17 +130,35 @@ public abstract class AbstractMicrosoftTeamsMessageReactor extends AbstractMicro
 	}
 
 	/**
-	 * Read one set of values, which a caller may pass as a list, as several values,
-	 * as one comma separated value, or as any mixture of them.
+	 * Read one set of values, which a caller may pass as several nouns, as one
+	 * comma separated noun, or as any mixture of the two.
 	 *
 	 * @param key the key to read
 	 * @return the values, or null when none were passed
 	 */
 	protected String[] values(String key) {
-		// a single value can still be a comma separated list, since that is how
-		// somebody writing the pixel by hand tends to pass more than one
-		List<String> values = readValues(key);
-		return values == null ? null : values.toArray(new String[0]);
+		GenRowStruct grs = this.store.getGenRowStruct(key);
+		if (grs == null || grs.isEmpty()) {
+			return null;
+		}
+		List<String> values = new ArrayList<>();
+		for (int i = 0; i < grs.size(); i++) {
+			Object value = grs.getNoun(i).getValue();
+			if (value == null) {
+				continue;
+			}
+			// a single value can still be a comma separated list, since that is how
+			// somebody writing the pixel by hand tends to pass more than one
+			for (String entry : value.toString().split(",")) {
+				if (!entry.trim().isEmpty()) {
+					values.add(entry.trim());
+				}
+			}
+		}
+		if (values.isEmpty()) {
+			return null;
+		}
+		return values.toArray(new String[0]);
 	}
 
 }

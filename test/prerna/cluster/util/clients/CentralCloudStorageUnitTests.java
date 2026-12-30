@@ -1429,25 +1429,6 @@ class CentralCloudStorageUnitTests {
 		// ------- Room methods -------
 
 		@Test
-		void pushRoomSubfolderToCloud_syncsOnlyThatFolder(@TempDir Path testDir) throws Exception {
-			Files.createDirectories(testDir.resolve("room/room1/.claude/skills"));
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
-
-				instance.pushRoomSubfolderToCloud("room1", "./.claude/skills");
-				// a folder this node does not have leaves storage as it is
-				instance.pushRoomSubfolderToCloud("room1", "reports");
-				assertThrows(IllegalArgumentException.class,
-						() -> instance.pushRoomSubfolderToCloud("room1", "../room2"));
-				assertThrows(IllegalArgumentException.class, () -> instance.pushRoomSubfolderToCloud("room1", "."));
-			}
-
-			verify(mockStorageEngine, times(1)).syncLocalToStorage(anyString(), anyString(), any());
-			verify(mockStorageEngine).syncLocalToStorage(argThat(path -> path.endsWith("room/room1/.claude/skills")),
-					argThat(path -> path.endsWith("room1/.claude/skills")), any());
-		}
-
-		@Test
 		void testPullRoomFolderFromCloud() throws Exception {
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 				utilMock.when(Utility::getBaseFolder).thenReturn("/base");

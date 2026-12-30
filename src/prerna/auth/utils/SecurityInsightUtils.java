@@ -192,13 +192,11 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Finds the insight of a project that has a name, compared without case, such
-	 * as before saving another insight under it.
-	 *
-	 * @param projectId   the project to look in
-	 * @param insightName the insight name to look for
-	 * @return the id of the insight with the name, or null when no insight of the
-	 *         project has it or the lookup fails
+	 * See if the insight name exists within the engine
+	 * 
+	 * @param projectId
+	 * @param insightName
+	 * @return
 	 */
 	public static String insightNameExists(String projectId, String insightName) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -225,13 +223,10 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads the schema name saved for an insight, which is unique within its
-	 * project.
-	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return the schema name, or null when the insight has none, does not exist or
-	 *         cannot be read
+	 * 
+	 * @param projectId
+	 * @param insightId
+	 * @return
 	 */
 	public static String getInsightSchemaName(String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -253,15 +248,10 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Makes a schema name for an insight that no other insight of its project has,
-	 * compared without case. Spaces become underscores, any other character that is
-	 * not a letter, digit or underscore is removed, and {@code _1}, {@code _2} and
-	 * so on is added while the name is taken.
-	 *
-	 * @param projectId  the project that holds the insight
-	 * @param schemaName the name to start from, such as the insight's name, or null
-	 * @return the unique schema name, or null when no name is given
-	 * @throws IllegalArgumentException when the names in use cannot be read
+	 * 
+	 * @param projectId
+	 * @param schemaName
+	 * @return
 	 */
 	public static String makeInsightSchemaNameUnique(String projectId, String schemaName) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -299,9 +289,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 					testSchemaName = schemaName + "_" + (counter++);
 				}
 			} catch (Exception e) {
-				// Without the names in use no name is known to be free, so the search ends
 				classLogger.error("Unable to generate a unique insight schema name.", e);
-				throw new IllegalArgumentException("An error occurred making a unique schema name for the insight", e);
 			}
 
 		} while (uniqueSchemaName == null);
@@ -309,38 +297,11 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Whether the security database has an insight with this id in the project.
-	 *
-	 * @param projectId the project to look in
-	 * @param insightId the insight id to look for
-	 * @return whether the project has the insight; false as well when the lookup
-	 *         fails
-	 */
-	public static boolean insightExists(String projectId, String insightId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("INSIGHT__INSIGHTID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT__INSIGHTID", "==", insightId));
-		boolean exists = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			exists = wrapper.hasNext();
-		} catch (Exception e) {
-			classLogger.error("Could not check whether insight {} exists in project {}",
-					Utility.cleanLogString(insightId), Utility.cleanLogString(projectId), e);
-		}
-		return exists;
-	}
-
-	/**
-	 * Whether another insight of the project has the name, compared without case,
-	 * such as before renaming an insight.
-	 *
-	 * @param projectId     the project to look in
-	 * @param insightName   the insight name to look for
-	 * @param currInsightId the insight being named, which is left out of the search
-	 * @return whether another insight has the name; false as well when the lookup
-	 *         fails
+	 * See if the insight name exists within the project
+	 * 
+	 * @param projectId
+	 * @param insightName
+	 * @return
 	 */
 	public static boolean insightNameExistsMinusId(String projectId, String insightName, String currInsightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -366,36 +327,36 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the name of the level the user has on an insight: OWNER when they own its
-	 * project on a grant of their own, else the level of their own grant on the
-	 * insight, else READ_ONLY when the insight is public. Team grants are not
-	 * counted.
-	 *
-	 * @param user      the user; their logins come from the session
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return OWNER, EDIT or READ_ONLY, or null when the user has no grant of their
-	 *         own and the insight is not public
+	 * Get what permission the user has for a given insight
+	 * 
+	 * @param userId
+	 * @param projectId
+	 * @param insightId
+	 * @return
 	 */
 	public static String getActualUserInsightPermission(User user, String projectId, String insightId) {
 		return SecurityUserInsightUtils.getActualUserInsightPermission(user, projectId, insightId);
 	}
 
 	/**
-	 * Get the ids of insights the user has access to: those one of their logins or
-	 * login provider teams holds a grant on, those in a project one of their logins
-	 * holds a grant on, and the public ones when asked for. Without existing access
-	 * each of these grant tests is turned around, and an insight is listed when any
-	 * one of them finds no grant.
-	 *
-	 * @param user                  the user; their logins and login provider teams
-	 *                              come from the session
-	 * @param includeGlobal         whether to list the public insights of the
-	 *                              projects that are public or that one of the
-	 *                              user's logins holds a grant on
-	 * @param includeExistingAccess true to list the insights a grant is found for,
-	 *                              false to list those a grant is missing for
-	 * @return the insight ids
+	 * Get a list of all insight ids
+	 * 
+	 * @return
+	 */
+	public static List<String> getAllInsightIds() {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("INSIGHT__INSIGHTID"));
+		return QueryExecutionUtility.flushToListString(securityDb, qs);
+	}
+
+	/**
+	 * Get the ids of insights the user has access to
+	 * 
+	 * @param user
+	 * @param includeGlobal
+	 * @param includeExistingAccess
+	 * @return
 	 */
 	public static List<String> getUserInsightIdList(User user, boolean includeGlobal, boolean includeExistingAccess) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -543,15 +504,11 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the insights of a project the user has edit access to: every insight for
-	 * an owner of the project, or for an editor of it those they hold OWNER or EDIT
-	 * on themselves.
-	 *
-	 * @param user      the signed in user
-	 * @param projectId the project
-	 * @return one map per insight, sorted by name, with its details, and with the
-	 *         level's name as {@code permission} for an editor of the project;
-	 *         empty when the user cannot edit the project
+	 * Get the insights the user has edit access to
+	 * 
+	 * @param user
+	 * @param appId
+	 * @return
 	 */
 	public static List<Map<String, Object>> getUserEditableInsights(User user, String projectId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -606,7 +563,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Get one login's own grant level on an insight: the grant with its id and its
-	 * login type that has not ended.
+	 * login type.
 	 *
 	 * @param userId    the login's id
 	 * @param userType  the login's type, such as {@code NATIVE}; null matches the
@@ -640,7 +597,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Reads the level each login holds on an insight, from the grant with its id
-	 * and its login type that has not ended.
+	 * and its login type.
 	 *
 	 * @param logins    the logins, each its id and its login type; a null type
 	 *                  matches the id under any type
@@ -683,12 +640,10 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Whether an insight is public, so that anyone can view it.
-	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return whether the insight is public; false as well when it does not exist
-	 *         or the lookup fails
+	 * 
+	 * @param projectId
+	 * @param insightId
+	 * @return
 	 */
 	public static boolean insightIsGlobal(String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -717,13 +672,13 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Whether the user can view the insight: it is public, the user owns its
-	 * project, or one of their logins or teams holds a grant on it.
-	 *
-	 * @param user      the signed in user
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return whether the user can view the insight
+	 * Determine if the user can edit the insight User must be database owner OR be
+	 * given explicit permissions on the insight
+	 * 
+	 * @param userId
+	 * @param projectId
+	 * @param insightId
+	 * @return
 	 */
 	public static boolean userCanViewInsight(User user, String projectId, String insightId) {
 		// insight is global
@@ -738,12 +693,6 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Whether the user can edit the insight, as an editor or an owner. Grants that
-	 * have ended do not count.
-	 *
-	 * @param user      the user
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
 	 * @return whether the user is an editor or an owner of the insight now,
 	 *         directly or through a team; an owner of its project is an owner of
 	 *         the insight. See {@link CurrentPermissionLevel}
@@ -753,12 +702,6 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Whether the user is an owner of the insight, which the UI calls Author.
-	 * Grants that have ended do not count.
-	 *
-	 * @param user      the user
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
 	 * @return whether the user is an owner of the insight now, directly or through
 	 *         a team; an owner of its project is an owner of the insight. See
 	 *         {@link CurrentPermissionLevel}
@@ -768,15 +711,13 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * The highest level the user's own grants give on an insight, across all their
-	 * logins, where an owner of its project counts as its owner. Team grants are
-	 * not counted, and a user with no grant counts as Read-Only.
-	 *
-	 * @param user      the user; their logins come from the session
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return the level's id; Read-Only when the user has no grant or the lookup
-	 *         fails
+	 * Determine if the user can edit the insight User must be database owner OR be
+	 * given explicit permissions on the insight
+	 * 
+	 * @param userId
+	 * @param projectId
+	 * @param insightId
+	 * @return
 	 */
 	static int getMaxUserInsightPermission(User user, String projectId, String insightId) {
 		return SecurityUserInsightUtils.getMaxUserInsightPermission(user, projectId, insightId);
@@ -791,16 +732,12 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Set whether an insight is public, so that anyone can view it. Only an owner
-	 * of the insight can.
-	 *
-	 * @param user      the signed in user, who needs to be an owner of the insight
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @param isPublic  true to make the insight public, false to keep it to those
-	 *                  with access
-	 * @throws IllegalAccessException   when the user is not an owner of the insight
-	 * @throws IllegalArgumentException when the change cannot be saved
+	 * 
+	 * @param user
+	 * @param projectId
+	 * @param insightId
+	 * @param isPublic
+	 * @throws IllegalAccessException
 	 */
 	public static void setInsightGlobalWithinProject(User user, String projectId, String insightId, boolean isPublic)
 			throws IllegalAccessException {
@@ -818,15 +755,10 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 				ps.setString(parameterIndex++, projectId);
 				ps.setString(parameterIndex++, insightId);
 			});
-			// The platform reads a project for anyone who can open one of its insights,
-			// so the cached access is read again
-			AccessChangeVersion.markChanged();
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to set whether insight {} in project {} is public",
-					Utility.cleanLogString(insightId), Utility.cleanLogString(projectId), e);
-			throw new IllegalArgumentException("An error occurred saving whether the insight is public", e);
+			classLogger.error("Unable to retrieve the user's highest insight permission.", e);
 		}
 	}
 
@@ -871,23 +803,17 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Lists the people an insight is shared with directly, owners first, then
-	 * editors, then read-only users. Grants that have ended are listed too.
-	 *
-	 * @param user       the signed in user, who needs to be able to view the
-	 *                   insight
-	 * @param projectId  the project that holds the insight
-	 * @param insightId  the insight
-	 * @param searchTerm keep only the people whose id, name, username or email
-	 *                   contains this text; null or blank for everyone
-	 * @param permission keep only the grants of this level, by name, where an
-	 *                   unknown name counts as Read-Only; null or blank for every
-	 *                   level
-	 * @param limit      the most people to return; 0 or less for no limit
-	 * @param offset     how many people to skip; 0 or less for none
-	 * @return one map per grant, with the login's {@code id}, {@code type}, {@code
-	 *         name} and {@code email}, and the {@code permission} name
-	 * @throws IllegalAccessException when the user cannot view the insight
+	 * Retrieve the list of users for a given insight
+	 * 
+	 * @param user
+	 * @param projectId
+	 * @param insightId
+	 * @param searchTerm
+	 * @param permission
+	 * @param limit
+	 * @param offset
+	 * @return
+	 * @throws IllegalAccessException
 	 */
 	public static List<Map<String, Object>> getInsightUsers(User user, String projectId, String insightId,
 			String searchTerm, String permission, long limit, long offset) throws IllegalAccessException {
@@ -896,25 +822,17 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Counts the people an insight is shared with directly, for paging
-	 * {@link #getInsightUsers}: the same search and level keep the same people.
-	 * Grants that have ended are counted too.
-	 *
-	 * @param user       the signed in user, who needs to be able to view the
-	 *                   insight
-	 * @param projectId  the project that holds the insight
-	 * @param insightId  the insight
-	 * @param searchTerm count only the people whose id, name, username or email
-	 *                   contains this text; null or blank for everyone
-	 * @param permission count only the grants of this level, by name, where an
-	 *                   unknown name counts as Read-Only; null or blank for every
-	 *                   level
-	 * @return the number of grants that match
-	 * @throws IllegalAccessException when the user cannot view the insight
+	 * 
+	 * @param user
+	 * @param projectId
+	 * @param insightId
+	 * @param userId
+	 * @param permission
+	 * @return
 	 */
-	public static long getInsightUsersCount(User user, String projectId, String insightId, String searchTerm,
+	public static long getInsightUsersCount(User user, String projectId, String insightId, String userId,
 			String permission) throws IllegalAccessException {
-		return SecurityUserInsightUtils.getInsightUsersCount(user, projectId, insightId, searchTerm, permission);
+		return SecurityUserInsightUtils.getInsightUsersCount(user, projectId, insightId, userId, permission);
 	}
 
 	///////////////////////////////////////////////////////////////////////////////////
@@ -927,25 +845,19 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Adds an insight's row to the security database. The user needs to be able to
-	 * edit the project that holds it. A save the database refuses is logged.
+	 * edit the project that holds it.
 	 *
 	 * @param user         the signed in user, who needs to be able to edit the
 	 *                     project
-	 * @param projectId    the project that holds the insight
-	 * @param insightId    the new insight's id
-	 * @param insightName  its name
-	 * @param global       whether it is public
-	 * @param layout       the layout it is shown with
-	 * @param cacheable    whether its results may be cached
-	 * @param cacheMinutes how many minutes a cached copy is kept, or -1 for no
-	 *                     expiry
-	 * @param cacheCron    the cron expression for when a cached copy expires, or
-	 *                     null for none
-	 * @param cachedOn     when it was last cached, or null when it is not cached
-	 * @param cacheEncrypt whether a cached copy is encrypted
-	 * @param recipe       its pixel steps, saved as a JSON list
-	 * @param schemaName   its schema name, unique within the project, or null for
-	 *                     none
+	 * @param projectId
+	 * @param insightId
+	 * @param insightName
+	 * @param global
+	 * @param layout
+	 * @param cacheable
+	 * @param cacheMinutes
+	 * @param cacheEncrypt
+	 * @param recipe
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
 	public static void addInsight(User user, String projectId, String insightId, String insightName, boolean global,
@@ -982,14 +894,10 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 				securityDb.getQueryUtil().setNullableLargeText(ps, parameterIndex++, securityGson.toJson(recipe));
 				securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, schemaName);
 			});
-			// The platform reads a project for anyone who can open one of its insights,
-			// so the cached access is read again
-			AccessChangeVersion.markChanged();
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to add insight {} to project {}", Utility.cleanLogString(insightId),
-					Utility.cleanLogString(projectId), e);
+			classLogger.error("Unable to retrieve the user's highest insight permission.", e);
 		}
 	}
 
@@ -1026,9 +934,6 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 				ps.setString(parameterIndex++, userDetails.getValue1());
 				ps.setTimestamp(parameterIndex++, Utility.getCurrentSqlTimestampUTC());
 			});
-			// The platform reads a project for anyone who can open one of its insights,
-			// so the cached access is read again
-			AccessChangeVersion.markChanged();
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
@@ -1044,21 +949,15 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 *
 	 * @param user         the signed in user, who needs to be able to edit the
 	 *                     insight
-	 * @param projectId    the project that holds the insight
-	 * @param insightId    the insight
-	 * @param insightName  its name
-	 * @param global       whether it is public
-	 * @param layout       the layout it is shown with
-	 * @param cacheable    whether its results may be cached
-	 * @param cacheMinutes how many minutes a cached copy is kept, or -1 for no
-	 *                     expiry
-	 * @param cacheCron    the cron expression for when a cached copy expires, or
-	 *                     null or empty for none
-	 * @param cachedOn     when it was last cached, or null when it is not cached
-	 * @param cacheEncrypt whether a cached copy is encrypted
-	 * @param recipe       its pixel steps, saved as a JSON list
-	 * @param schemaName   its schema name, unique within the project, or null for
-	 *                     none
+	 * @param projectId
+	 * @param insightId
+	 * @param insightName
+	 * @param global
+	 * @param layout
+	 * @param cacheable
+	 * @param cacheMinutes
+	 * @param cacheEncrypt
+	 * @param recipe
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
 	public static void updateInsight(User user, String projectId, String insightId, String insightName, boolean global,
@@ -1093,9 +992,6 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 				ps.setString(parameterIndex++, insightId);
 				ps.setString(parameterIndex++, projectId);
 			});
-			// The platform reads a project for anyone who can open one of its insights,
-			// so the cached access is read again
-			AccessChangeVersion.markChanged();
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
@@ -1105,13 +1001,13 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Renames an insight and records that it was last modified now.
-	 *
+	 * Update the insight name
+	 * 
 	 * @param user        the signed in user, who needs to be able to edit the
 	 *                    insight
-	 * @param projectId   the project that holds the insight
-	 * @param insightId   the insight
-	 * @param insightName the insight's name
+	 * @param projectId
+	 * @param insightId
+	 * @param insightName
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
 	public static void updateInsightName(User user, String projectId, String insightId, String insightName) {
@@ -1136,20 +1032,15 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Update if an insight should be cached, and how long and in what form a cached
-	 * copy is kept.
-	 *
+	 * Update if an insight should be cached
+	 * 
 	 * @param user         the signed in user, who needs to be able to edit the
 	 *                     insight
-	 * @param projectId    the project that holds the insight
-	 * @param insightId    the insight
-	 * @param cacheInsight whether its results may be cached
-	 * @param cacheMinutes how many minutes a cached copy is kept, or -1 for no
-	 *                     expiry
-	 * @param cacheCron    the cron expression for when a cached copy expires, or
-	 *                     null for none
-	 * @param cachedOn     when it was last cached, or null when it is not cached
-	 * @param cacheEncrypt whether a cached copy is encrypted
+	 * @param projectId
+	 * @param insightId
+	 * @param cacheInsight
+	 * @param cacheMinutes
+	 * @param cacheEncrypt
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
 	public static void updateInsightCache(User user, String projectId, String insightId, boolean cacheInsight,
@@ -1184,14 +1075,13 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Records when an insight was last cached, as part of writing or deleting its
-	 * cached copy. It checks no one's access, and a failure of the database is
-	 * logged, not thrown.
-	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @param cachedOn  when the insight was cached, or null when it is no longer
-	 *                  cached
+	 * Update if an insight should be cached
+	 * 
+	 * @param projectId
+	 * @param insightId
+	 * @param cacheInsight
+	 * @param cacheMinutes
+	 * @param cacheEncrypt
 	 */
 	public static void updateInsightCachedOn(String projectId, String insightId, ZonedDateTime cachedOn) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1215,15 +1105,13 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Update the insight metadata for the insight. The existing values of each key
-	 * given are deleted and its values inserted in their order; other keys keep
-	 * their values. A failure of the database is logged, not thrown.
-	 *
+	 * Update the insight metadata for the insight Will delete existing values and
+	 * then perform a bulk insert
+	 * 
 	 * @param user      the signed in user, who needs to be able to edit the insight
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @param metadata  the metadata to save by key, each a single value or a
-	 *                  collection of values
+	 * @param projectId
+	 * @param insightId
+	 * @param metadata
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
 	public static void updateInsightMetadata(User user, String projectId, String insightId,
@@ -1280,14 +1168,14 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Update the insight description. Will perform an insert if the description
-	 * doesn't currently exist.
-	 *
+	 * Update the insight description Will perform an insert if the description
+	 * doesn't currently exist
+	 * 
 	 * @param user        the signed in user, who needs to be able to edit the
 	 *                    insight
-	 * @param projectId   the project that holds the insight
-	 * @param insightId   the insight
-	 * @param description the description
+	 * @param projectId
+	 * @param insideId
+	 * @param description
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
 	public static void updateInsightDescription(User user, String projectId, String insightId, String description) {
@@ -1339,14 +1227,13 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Update the insight tags for the insight. Will delete existing values and then
-	 * perform a bulk insert. A failure of the database is logged, not thrown.
-	 *
+	 * Update the insight tags for the insight Will delete existing values and then
+	 * perform a bulk insert
+	 * 
 	 * @param user      the signed in user, who needs to be able to edit the insight
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @param tags      the insight's tags, in the order to keep them; empty to
-	 *                  remove them all
+	 * @param projectId
+	 * @param insightId
+	 * @param tags
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
 	public static void updateInsightTags(User user, String projectId, String insightId, List<String> tags) {
@@ -1389,16 +1276,13 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Update the frame information in the insight frames table: one row per column
-	 * of each frame, in place of the rows saved for the insight. A failure of the
-	 * database is logged, not thrown.
-	 *
+	 * Update the frame information in the insight frames table
+	 * 
 	 * @param user          the signed in user, who needs to be able to edit the
 	 *                      insight
-	 * @param projectId     the project that holds the insight
-	 * @param insightId     the insight
-	 * @param insightFrames the frames the insight makes, whose names, types and
-	 *                      columns are saved
+	 * @param projectId
+	 * @param insightId
+	 * @param insightFrames
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
 	public static void updateInsightFrames(User user, String projectId, String insightId,
@@ -1465,8 +1349,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * the insight.
 	 *
 	 * @param user      the signed in user, who needs to be able to edit the insight
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
+	 * @param projectId
+	 * @param insightId
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
 	public static void deleteInsight(User user, String projectId, String insightId) {
@@ -1476,12 +1360,10 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Adds one to the number of times an insight has been run, on a thread of its
-	 * own so the caller does not wait. A failure of the database is logged, not
-	 * thrown.
-	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight that was run
+	 * Update the total execution count
+	 * 
+	 * @param engineId
+	 * @param insightId
 	 */
 	public static void updateExecutionCountAsync(String projectId, String insightId) {
 		// Runs on a virtual thread, so the caller does not wait for the write
@@ -1557,7 +1439,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		if (SecurityProjectUtils.getUserProjectPermission(newUserId, newUserType, projectId) == null) {
 			batches.add(new PermissionBatch(PermissionTargetResource.project(projectId),
 					List.of(PermissionChange.add(PermissionSubject.ofUser(newUserId, newUserType),
-							new PermissionGrant(AccessPermissionEnum.READ_ONLY.getLevelName(), endDate)))));
+							new PermissionGrant(AccessPermissionEnum.READ_ONLY.getPermission(), endDate)))));
 		}
 		batches.add(new PermissionBatch(PermissionTargetResource.insight(projectId, insightId), List.of(PermissionChange
 				.add(PermissionSubject.ofUser(newUserId, newUserType), new PermissionGrant(permission, endDate)))));
@@ -1592,9 +1474,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a person's level, end date or both on an insight, as a permission
-	 * batch. The insight's editors can; only its owners change an Author's access
-	 * or give Author access.
+	 * Changes a person's access to an insight, as a permission batch. The insight's
+	 * editors can; only its owners change an Author's access or give Author access.
 	 *
 	 * @param user             the user changing the access
 	 * @param existingUserId   the person
@@ -1602,10 +1483,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 *                         takes the type of the id's sole login
 	 * @param projectId        the project the insight belongs to
 	 * @param insightId        the insight
-	 * @param newPermission    the level, by name, or null or blank to keep the one
-	 *                         the person has; anything else is Read-Only
-	 * @param endDate          when the access ends, blank for never, or null to
-	 *                         keep the end date the person has
+	 * @param newPermission    the level, by name; anything else is Read-Only
+	 * @param endDate          when the access ends, or null for never
 	 * @throws IllegalAccessException when the user cannot change the access
 	 */
 	public static void editInsightUserPermission(User user, String existingUserId, String existingUserType,
@@ -1613,7 +1492,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.insight(projectId, insightId),
 				List.of(PermissionChange.change(PermissionSubject.ofUser(existingUserId, existingUserType),
 						new PermissionGrant(newPermission, endDate))),
-				PermissionBatchOptions.userMode().keepingLevels().keepingEndDates(),
+				PermissionBatchOptions.userMode(),
 				new PermissionErrorRules(endDate)
 						.illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, INSUFFICIENT_PRIVILEGES)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS, NO_ACCESS)
@@ -1625,23 +1504,21 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Changes many people's access to an insight together, as a permission batch.
-	 * Each request has {@code userid} and {@code permission}, and one without a
-	 * permission keeps the person's level; every row gets the same end date. Only
-	 * the insight's owners give Author access.
+	 * Each request has {@code userid} and {@code permission}; every row gets the
+	 * same end date. Only the insight's owners give Author access.
 	 *
 	 * @param user      the user changing the access
 	 * @param projectId the project the insight belongs to
 	 * @param insightId the insight
 	 * @param requests  the changes
-	 * @param endDate   when the access ends, blank for never, or null to keep the
-	 *                  end date each person has
+	 * @param endDate   when the access ends, or null for never
 	 * @throws IllegalAccessException when the user cannot change people's access
 	 */
 	public static void editInsightUserPermissions(User user, String projectId, String insightId,
 			List<Map<String, String>> requests, String endDate) throws IllegalAccessException {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.insight(projectId, insightId),
 				PermissionBatchUtils.peopleChanges(PermissionChange.Action.CHANGE, requests, endDate),
-				PermissionBatchOptions.userMode().keepingLevels().keepingEndDates(),
+				PermissionBatchOptions.userMode(),
 				new PermissionErrorRules(endDate)
 						.illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION,
 								"Insufficient privileges to modify insight permissions.")
@@ -1689,40 +1566,20 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Get the insights the user can see, across projects or within some of them. An
-	 * insight is listed when one of the following holds, and neither it nor its
-	 * project is hidden by the user:
-	 * <ul>
-	 * <li>one of the user's logins or login provider teams holds a grant on the
-	 * insight, as owner, editor or read-only user</li>
-	 * <li>the insight is public, in one of the projects asked for or, with no
-	 * project filter, in a project that is public or that one of the user's logins
-	 * holds a grant on</li>
-	 * <li>one of the user's logins or login provider teams owns the project</li>
-	 * </ul>
+	 * User has access to specific insights within a project User can access if: 1)
+	 * Is Owner, Editer, or Reader of insight 2) Insight is global 3) Is Owner of
+	 * project
+	 * 
 	 * TODO >>> Kunal: change app_name and app_name_id to project references
-	 *
-	 * @param user                  the user; their logins and login provider teams
-	 *                              come from the session
-	 * @param projectFilter         keep only the insights of these project ids;
-	 *                              null or empty for every project
-	 * @param searchTerm            keep only the insights whose id or name matches;
-	 *                              null or blank for no search
-	 * @param favoritesOnly         whether to keep only the user's favorites;
-	 *                              cannot be null
-	 * @param sortBy                the returned column to sort by, or null to sort
-	 *                              by name without case
-	 * @param insightMetadataFilter keep only the insights whose metadata holds each
-	 *                              of these key and value pairs; null or empty for
-	 *                              no filter
-	 * @param limit                 the most insights to return, as a whole number;
-	 *                              null or blank for no limit
-	 * @param offset                how many insights to skip, as a whole number;
-	 *                              null or blank for none
-	 * @return one map per insight, with its details and its project's, the user's
-	 *         and their teams' grants on both, {@code insight_favorite}, and the
-	 *         effective level's id as {@code permission}, which is null for a
-	 *         public insight they hold no grant on
+	 * 
+	 * @param projectId
+	 * @param userId
+	 * @param searchTerm
+	 * @param tags
+	 * @param favoritesOnly
+	 * @param limit
+	 * @param offset
+	 * @return
 	 */
 	public static List<Map<String, Object>> searchUserInsights(User user, List<String> projectFilter, String searchTerm,
 			Boolean favoritesOnly, QueryColumnOrderBySelector sortBy, Map<String, Object> insightMetadataFilter,
@@ -2245,21 +2102,15 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Builds the query for the usage of the insights the user can see, with one row
-	 * per insight and metadata value. An insight is included when one of the user's
-	 * logins holds a grant on it, when it is public, or when one of their logins
-	 * owns its project. With no project filter it must also be in a project that is
-	 * public or that one of their logins holds a grant on, and neither it nor its
-	 * project may be hidden by the user.
-	 *
-	 * @param user          the user; their logins come from the session
-	 * @param projectFilter keep only the insights of these project ids; null or
-	 *                      empty for every project the user can see
-	 * @param searchTerm    keep only the insights whose id or name matches; null or
-	 *                      blank for no search
-	 * @param tags          keep only the insights with one of these tags; null or
-	 *                      empty for no filter
-	 * @return the query, ready to run on the security database
+	 * User has access to specific insights within a project User can access if: 1)
+	 * Is Owner, Editer, or Reader of insight 2) Insight is global 3) Is Owner of
+	 * database
+	 * 
+	 * @param projectId
+	 * @param userId
+	 * @param searchTerm
+	 * @param tags
+	 * @return
 	 */
 	public static SelectQueryStruct searchUserInsightsUsage(User user, List<String> projectFilter, String searchTerm,
 			List<String> tags) {
@@ -2419,14 +2270,12 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	// }
 
 	/**
-	 * Queries the metadata of some insights of one project, one row per value,
-	 * sorted by METAORDER.
-	 *
-	 * @param projectId  the project that holds the insights
-	 * @param insightIds the insights to read
-	 * @param metaKeys   the metadata keys to read
-	 * @return an open wrapper with rows of PROJECTID, INSIGHTID, METAKEY, METAVALUE
-	 *         and METAORDER, which the caller closes; null when the query fails
+	 * Get the wrapper for additional insight metadata
+	 * 
+	 * @param projectId
+	 * @param insightIds
+	 * @param metaKeys
+	 * @return
 	 */
 	public static IRawSelectWrapper getInsightMetadataWrapper(String projectId, Collection<String> insightIds,
 			List<String> metaKeys) {
@@ -2443,7 +2292,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHTMETA__INSIGHTID", "==", insightIds));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHTMETA__METAKEY", "==", metaKeys));
 		// order
-		qs.addOrderBy(new QueryColumnOrderBySelector("INSIGHTMETA__METAORDER"));
+		qs.addSelector(new QueryColumnSelector("INSIGHTMETA__METAORDER"));
 
 		IRawSelectWrapper wrapper = null;
 		try {
@@ -2456,14 +2305,12 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Queries the metadata of insights across several projects, one row per value,
-	 * with the values of a key in their saved order.
-	 *
-	 * @param projectToInsightMap the insight ids to read, by the id of the project
-	 *                            that holds them
-	 * @param metaKeys            the metadata keys to read
-	 * @return an open wrapper with rows of PROJECTID, INSIGHTID, METAKEY, METAVALUE
-	 *         and METAORDER, which the caller closes; null when the query fails
+	 * Get the wrapper for additional insight metadata
+	 * 
+	 * @param projectId
+	 * @param insightIds
+	 * @param metaKeys
+	 * @return
 	 */
 	public static IRawSelectWrapper getInsightMetadataWrapper(Map<String, List<String>> projectToInsightMap,
 			List<String> metaKeys) {
@@ -2504,13 +2351,11 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Get the insight metadata for a specific insight
-	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @param metaKeys  the metadata keys to read
-	 * @return the values by key, where the {@code tag} values come together as a
-	 *         list under {@code tags}, in the order they were saved in, and any
-	 *         other key has a single value; empty when the insight has none
+	 * 
+	 * @param projectId
+	 * @param insightId
+	 * @param metaKeys
+	 * @return
 	 */
 	public static Map<String, Object> getSpecificInsightMetadata(String projectId, String insightId,
 			List<String> metaKeys) {
@@ -2527,7 +2372,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHTMETA__INSIGHTID", "==", insightId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHTMETA__METAKEY", "==", metaKeys));
 		// order
-		qs.addOrderBy(new QueryColumnOrderBySelector("INSIGHTMETA__METAORDER"));
+		qs.addSelector(new QueryColumnSelector("INSIGHTMETA__METAORDER"));
 
 		Map<String, Object> retMap = new HashMap<String, Object>();
 
@@ -2563,15 +2408,11 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads how an insight is cached: whether it may be, until when a cached copy
-	 * is kept, when it was last cached and whether the copy is encrypted.
-	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return {@code cacheable}, {@code cacheMinutes} (-1 when none is saved),
-	 *         {@code cacheCron}, {@code cacheOn} (when it was last cached) and
-	 *         {@code cacheEncrypt}. Empty when the insight does not exist or cannot
-	 *         be read
+	 * Get if the insight is cacheable and the number of minutes it is cacheable for
+	 * 
+	 * @param projectId
+	 * @param insightId
+	 * @return
 	 */
 	public static Map<String, Object> getSpecificInsightCacheDetails(String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2616,11 +2457,10 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get all the tags insights have, with how many times each is used.
-	 *
-	 * @param projectFilters count only the insights of these project ids; null or
-	 *                       empty for every project
-	 * @return one map per tag, with its {@code tag} and {@code count}
+	 * Get all the available tags and their count
+	 * 
+	 * @param engineFilters
+	 * @return
 	 */
 	public static List<Map<String, Object>> getAvailableInsightTagsAndCounts(List<String> projectFilters) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2644,27 +2484,23 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get every frame saved for an insight, one row per column of a frame.
-	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return one array per frame column: the insight id, project id, frame name,
-	 *         frame type, column name, column type and additional type
+	 * Get the insight frames - no table name filter
+	 * 
+	 * @param projectId
+	 * @param insightId
+	 * @return
 	 */
 	public static List<Object[]> getInsightFrames(String projectId, String insightId) {
 		return getInsightFrames(projectId, insightId, null);
 	}
 
 	/**
-	 * Get the frames saved for an insight, or those whose name matches, one row per
-	 * column of a frame.
-	 *
-	 * @param projectId        the project that holds the insight
-	 * @param insightId        the insight
-	 * @param frameNamePattern keep only the frames whose name contains this text;
-	 *                         null or blank for every frame
-	 * @return one array per frame column: the insight id, project id, frame name,
-	 *         frame type, column name, column type and additional type
+	 * Get the insight frames
+	 * 
+	 * @param projectId
+	 * @param insightId
+	 * @param frameNamePattern
+	 * @return
 	 */
 	public static List<Object[]> getInsightFrames(String projectId, String insightId, String frameNamePattern) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2689,25 +2525,129 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		return QueryExecutionUtility.flushRsToListOfObjArray(securityDb, qs);
 	}
 
+	//////////////////////////////////////////////////////////////////
+
+	/*
+	 * For autocompletion of user searching
+	 */
+
+	/**
+	 * User will see specific insight predictions for their searches User can see
+	 * records if: 1) Is Owner, Editer, or Reader of insight 2) Insight is global 3)
+	 * Is Owner of database
+	 * 
+	 * @param userId
+	 * @param searchTerm
+	 * @param limit
+	 * @param offset
+	 * @return
+	 */
+	public static List<String> predictUserInsightSearch(User user, String searchTerm, String limit, String offset) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("INSIGHT__INSIGHTNAME", "name"));
+		QueryFunctionSelector fun = new QueryFunctionSelector();
+		fun.setFunction(QueryFunctionHelper.LOWER);
+		fun.addInnerSelector(new QueryColumnSelector("INSIGHT__INSIGHTNAME"));
+		fun.setAlias("low_name");
+		qs.addSelector(fun);
+		OrQueryFilter orFilters = new OrQueryFilter();
+		{
+			// i have access to the insight
+			orFilters.addFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
+			// or, the insight is global
+			orFilters.addFilter(
+					SimpleQueryFilter.makeColToValFilter("INSIGHT__GLOBAL", "==", true, PixelDataType.BOOLEAN));
+			// or, i'm the app owner ( you can't hide your stuff from me O_O )
+			AndQueryFilter andFilter = new AndQueryFilter();
+			{
+				andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "==", 1,
+						PixelDataType.CONST_INT));
+				andFilter.addFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
+			}
+			orFilters.addFilter(andFilter);
+		}
+		qs.addExplicitFilter(orFilters);
+		if (searchTerm != null && !searchTerm.trim().isEmpty()) {
+			OrQueryFilter searchFilter = new OrQueryFilter();
+			searchFilter.addFilter(securityDb.getQueryUtil().getSearchRegexFilter("INSIGHT__INSIGHTID", searchTerm));
+			searchFilter.addFilter(securityDb.getQueryUtil().getSearchRegexFilter("INSIGHT__INSIGHTNAME", searchTerm));
+			qs.addExplicitFilter(searchFilter);
+		}
+		// sort
+		qs.addOrderBy(new QueryColumnOrderBySelector("low_name"));
+		// limit
+		if (limit != null && !limit.trim().isEmpty()) {
+			qs.setLimit(Long.parseLong(limit));
+		}
+		// offset
+		if (offset != null && !offset.trim().isEmpty()) {
+			qs.setOffSet(Long.parseLong(offset));
+		}
+
+		return QueryExecutionUtility.flushToListString(securityDb, qs);
+	}
+
+	public static List<String> predictInsightSearch(String searchTerm, String limit, String offset) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// String query = "SELECT DISTINCT "
+		// + "INSIGHT.INSIGHTNAME as \"name\", "
+		// + "LOWER(INSIGHT.INSIGHTNAME) as \"low_name\" "
+		// + "FROM INSIGHT "
+		// + ( (searchTerm != null && !searchTerm.trim().isEmpty()) ? "WHERE
+		// REGEXP_LIKE(INSIGHT.INSIGHTNAME, '"+
+		// RdbmsQueryBuilder.escapeForSQLStatement(RdbmsQueryBuilder.escapeRegexCharacters(searchTerm))
+		// + "', 'i')" : "")
+		// + "ORDER BY LOWER(INSIGHT.INSIGHTNAME) "
+		// + ( (limit != null && !limit.trim().isEmpty()) ? "LIMIT " + limit + " " : "")
+		// + ( (offset != null && !offset.trim().isEmpty()) ? "OFFSET " + offset + " ":
+		// "")
+		// ;
+		// IRawSelectWrapper wrapper =
+		// WrapperManager.getInstance().getRawWrapper(securityDb, query);
+
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("INSIGHT__INSIGHTNAME", "name"));
+		QueryFunctionSelector fun = new QueryFunctionSelector();
+		fun.setFunction(QueryFunctionHelper.LOWER);
+		fun.addInnerSelector(new QueryColumnSelector("INSIGHT__INSIGHTNAME"));
+		fun.setAlias("low_name");
+		qs.addSelector(fun);
+		if (searchTerm != null && !searchTerm.trim().isEmpty()) {
+			OrQueryFilter searchFilter = new OrQueryFilter();
+			searchFilter.addFilter(securityDb.getQueryUtil().getSearchRegexFilter("INSIGHT__INSIGHTID", searchTerm));
+			searchFilter.addFilter(securityDb.getQueryUtil().getSearchRegexFilter("INSIGHT__INSIGHTNAME", searchTerm));
+			qs.addExplicitFilter(searchFilter);
+		}
+		// sort
+		qs.addOrderBy(new QueryColumnOrderBySelector("low_name"));
+		// limit
+		if (limit != null && !limit.trim().isEmpty()) {
+			qs.setLimit(Long.parseLong(limit));
+		}
+		// offset
+		if (offset != null && !offset.trim().isEmpty()) {
+			qs.setOffSet(Long.parseLong(offset));
+		}
+
+		return QueryExecutionUtility.flushToListString(securityDb, qs);
+	}
+
 	/////////////////////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////////
 
 	/**
-	 * Lists the logins that hold no grant of their own on an insight, such as to
-	 * choose who to share it with. A login whose grant has ended is listed too.
-	 *
-	 * @param user       the signed in user, who needs to be able to view the
-	 *                   insight
-	 * @param projectId  the project that holds the insight
-	 * @param insightId  the insight
-	 * @param searchTerm keep only the logins whose id, name, username or email
-	 *                   contains this text; null or blank for everyone
-	 * @param limit      the most logins to return; 0 or less for no limit
-	 * @param offset     how many logins to skip; 0 or less for none
-	 * @return one map per login, with its {@code id}, {@code type}, {@code
-	 *         username}, {@code name} and {@code email}
-	 * @throws IllegalAccessException when the user cannot view the insight
+	 * Returns List of users that have no access credentials to a given insight
+	 * 
+	 * @param user
+	 * @param projectId
+	 * @param insightId
+	 * @param searchTerm
+	 * @param limit
+	 * @param offset
+	 * @return
+	 * @throws IllegalAccessException
 	 */
 	public static List<Map<String, Object>> getInsightUsersNoCredentials(User user, String projectId, String insightId,
 			String searchTerm, long limit, long offset) throws IllegalAccessException {
@@ -2732,8 +2672,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME", "username"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
-		// Leaves out each login with a level on the insight; a row with no level or
-		// that has ended is no access, so its login stays in the list
+		// Leaves out each login with a level on the insight; a row with no level is no
+		// access, so its login stays in the list
 		qs.addExplicitFilter(getLoginsWithoutGrantFilter(securityDb, "USERINSIGHTPERMISSION", () -> {
 			SelectQueryStruct grants = new SelectQueryStruct();
 			grants.addExplicitFilter(
@@ -2763,9 +2703,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Lists every metadata key defined for insights.
-	 *
-	 * @return the metadata keys
+	 * 
+	 * @return
 	 */
 	public static List<String> getAllMetakeys() {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2776,13 +2715,9 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads the settings of the insight metadata keys: whether each takes one value
-	 * or many, its display order and options, and its default values.
-	 *
-	 * @param metakey the metadata key to read; null or empty for every key
-	 * @return one map per key, with its {@code metakey}, {@code single_multi},
-	 *         {@code display_order} and {@code display_options}, and its default
-	 *         values as {@code display_values}
+	 * 
+	 * @param metakey
+	 * @return
 	 */
 	public static List<Map<String, Object>> getMetakeyOptions(String metakey) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2799,30 +2734,46 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Replaces every insight metadata key definition with the given ones, by
-	 * {@link AbstractSecurityUtils#replaceMetakeyOptions}.
-	 *
-	 * @param metaoptions the definitions, each with {@code metakey},
-	 *                    {@code singlemulti}, {@code order} as a number,
-	 *                    {@code displayoptions} and, optionally,
-	 *                    {@code displayvalues}; a definition without
-	 *                    {@code displayvalues} keeps its key's default values
-	 * @return true once they are saved, or false when the write fails and the
-	 *         definitions stay as they were
+	 * 
+	 * @param metaoptions
+	 * @return
 	 */
 	public static boolean updateMetakeyOptions(List<Map<String, Object>> metaoptions) {
-		return replaceMetakeyOptions(Constants.INSIGHT_METAKEYS, metaoptions);
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		String tableName = "INSIGHTMETAKEYS";
+		try {
+			return QueryExecutionUtility.write(securityDb, connection -> {
+				// first truncate table clean
+				String truncateSql = "DELETE FROM " + tableName + " WHERE 1=1";
+				QueryExecutionUtility.executeUpdate(connection, truncateSql, QueryExecutionUtility.NO_PARAMETERS);
+				try (PreparedStatement insertPs = connection.prepareStatement(securityDb.getQueryUtil()
+						.createInsertPreparedStatementString(tableName, new String[] { Constants.METAKEY,
+								Constants.SINGLE_MULTI, Constants.DISPLAY_ORDER, Constants.DISPLAY_OPTIONS }))) {
+					// then insert latest options
+					for (int i = 0; i < metaoptions.size(); i++) {
+						insertPs.setString(1, (String) metaoptions.get(i).get("metakey"));
+						insertPs.setString(2, (String) metaoptions.get(i).get("singlemulti"));
+						insertPs.setInt(3, ((Number) metaoptions.get(i).get("order")).intValue());
+						insertPs.setString(4, (String) metaoptions.get(i).get("displayoptions"));
+						insertPs.addBatch();
+					}
+					insertPs.executeBatch();
+
+					return true;
+				}
+			});
+		} catch (Exception e) {
+			classLogger.error("Unable to update metakey options.", e);
+		}
+		return false;
 	}
 
 	/**
-	 * Get the metadata values insights have for the given keys, with how many times
-	 * each is used.
-	 *
-	 * @param insightFilter count only the metadata of these insight ids; null or
-	 *                      empty for every insight
-	 * @param metaKeys      the metadata keys to read
-	 * @return one map per key and value, with its {@code METAKEY}, {@code
-	 *         METAVALUE} and {@code count}
+	 * Get all the available engine metadata and their counts for given keys
+	 * 
+	 * @param engineFilters
+	 * @param metaKey
+	 * @return
 	 */
 	public static List<Map<String, Object>> getAvailableMetaValues(List<String> insightFilter, List<String> metaKeys) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -2911,9 +2862,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * @param insightId the insight
 	 * @param requests  the requests, each with {@code requestid}, {@code userid}
 	 *                  and {@code permission}
-	 * @param endDate   when the access ends, blank for never, or null to keep the
-	 *                  end date of the people who have access and give the others
-	 *                  access that never ends
+	 * @param endDate   when the access ends, or null
 	 *
 	 * @throws IllegalAccessException when the user cannot change people's access
 	 */
@@ -2980,16 +2929,11 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Lists the access requests on an insight that wait for a decision, with the
-	 * name, email and username of the person each is for. A request is listed only
-	 * when that person's id and login type have an account.
-	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return one map per request, with its {@code ID}, the person's {@code
-	 *         REQUEST_USERID}, {@code REQUEST_TYPE}, {@code NAME}, {@code EMAIL}
-	 *         and {@code USERNAME}, when it was made, the {@code PERMISSION} asked
-	 *         for as a level id, and the approver columns
+	 * Get the request pending database permission for a specific user
+	 * 
+	 * @param singleUserId
+	 * @param databaseId
+	 * @return
 	 */
 	public static List<Map<String, Object>> getUserAccessRequestsByInsight(String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -3018,14 +2962,13 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Lists the emails of the people who own an insight on a grant of their own,
-	 * such as to write to them about a request for access. Owners through a team or
-	 * through the project are not listed, and neither is an owner with no email.
-	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return the owners' emails, in the order of their user ids, or an empty list
-	 *         when no one with an email owns the insight directly
+	 * Retrieve the insight owner
+	 * 
+	 * @param user
+	 * @param projectId
+	 * @param insightId
+	 * @return
+	 * @throws IllegalAccessException
 	 */
 	public static List<String> getInsightOwners(String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -3038,15 +2981,13 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		qs.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "inner.join");
 		qs.addRelation("USERINSIGHTPERMISSION", "PERMISSION", "inner.join");
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));
-		return readUserEmails(securityDb, qs);
+		return QueryExecutionUtility.flushToListString(securityDb, qs);
 	}
 
 	/**
-	 * Get the name of an insight.
-	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return the insight name, or null when the project has no insight with the id
+	 * Get the insight alias for a id
+	 * 
+	 * @return
 	 */
 	public static String getInsightAliasForId(String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -3062,20 +3003,15 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Saves a person's request for access to an insight, to wait for a decision. An
-	 * earlier request of theirs on the insight that still waits is marked old, in
-	 * the same transaction.
-	 *
-	 * @param userId        the login id of the person the access is for
-	 * @param userType      that person's login type
-	 * @param projectId     the project that holds the insight
-	 * @param requestReason why the access is asked for, or null
-	 * @param insightId     the insight
-	 * @param permission    the level asked for, as an {@link AccessPermissionEnum}
-	 *                      id
-	 * @param user          the signed in user, whose primary login is recorded as
-	 *                      the one who submitted the request
-	 * @throws IllegalArgumentException when the request cannot be saved
+	 * set user access request
+	 * 
+	 * @param userId
+	 * @param userType
+	 * @param projectId
+	 * @param requestReason
+	 * @param insightId
+	 * @param permission
+	 * @param user
 	 */
 	public static void setUserAccessRequest(String userId, String userType, String projectId, String requestReason,
 			String insightId, int permission, User user) {

@@ -60,6 +60,7 @@ import org.eclipse.rdf4j.repository.RepositoryConnection;
 import org.eclipse.rdf4j.repository.RepositoryException;
 import org.eclipse.rdf4j.repository.sail.SailRepository;
 import org.eclipse.rdf4j.rio.RDFFormat;
+import org.eclipse.rdf4j.rio.RDFHandlerException;
 import org.eclipse.rdf4j.rio.RDFParseException;
 import org.eclipse.rdf4j.sail.SailException;
 import org.eclipse.rdf4j.sail.inferencer.fc.SchemaCachingRDFSInferencer;
@@ -67,33 +68,23 @@ import org.eclipse.rdf4j.sail.nativerdf.NativeStore;
 
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDFDatabase;
-import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.AbstractDatabaseEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
-import prerna.rdf.engine.wrappers.RawRDF4JSelectWrapper;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 
 /**
- * Runs SPARQL, the query language of RDF, on a database that RDF4J keeps on
- * disk in the {@code data} folder of the engine.
- * <p>
- * An RDF database holds statements, also called triples. Each one is a subject,
- * a predicate and an object, such as "Avatar", "directed by" and "James
- * Cameron". It also holds inferred statements. Nobody added those, but they
- * follow from the RDF Schema rules: when Movie is a subclass of Title,
- * everything of type Movie is also of type Title. Queries read both kinds.
+ * References the RDF source and uses the Eclipse RDF4J API to query a database
+ * stored in an RDF file
  */
 public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IRDFDatabase {
 
 	private static final Logger classLogger = LogManager.getLogger(EclipseRDF4JFileEngine.class);
 
 	private Repository myRepository = null;
-	/** The one connection that every query and change goes through. */
 	private RepositoryConnection rc = null;
-	/** Builds the URIs and literals that a statement is made of. */
 	private ValueFactory vf = null;
 
 	private String rdfFileType = "RDF/XML";
@@ -102,8 +93,15 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 	private boolean connected = false;
 
 	/**
-	 * Opens the store in the data folder of the engine and connects to it. RDF4J
-	 * creates the folder when it does not exist.
+	 * Opens a database as defined by its properties file. What is included in the
+	 * properties file is dependent on the type of engine that is being initiated.
+	 * This is the function that first initializes an engine with the property file
+	 * at the very least defining the data store.
+	 * 
+	 * @param smssFilePath contains all information regarding the data store and how
+	 *                     the engine should be instantiated. Dependent on what type
+	 *                     of engine is being instantiated.
+	 * @throws Exception
 	 */
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
@@ -112,12 +110,7 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		String dataDir = EngineUtility.getSpecificEngineBaseFolder(this.getCatalogType(), this.getEngineId(),
 				this.getEngineName());
 		dataDir += "/data";
-		// Each name is an order to sort the statements by: subject (s), predicate (p),
-		// object (o) and context (c), which is the named group that a statement can
-		// belong to. A search uses the order that starts with the parts it knows.
 		String indexes = "spoc,psoc,ospc";
-		// the native store keeps the added statements on disk, and the inferencer
-		// around it adds the ones that follow from the RDF Schema rules
 		this.myRepository = new SailRepository(
 				new SchemaCachingRDFSInferencer(new NativeStore(new File(dataDir), indexes)));
 		this.myRepository.init();
@@ -150,23 +143,12 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		this.connected = true;
 	}
 
-	/**
-	 * Reads the RDF file at the file path into the store. Nothing is read when no
-	 * path is set, and a path that is not a file is only logged.
-	 *
-	 * @throws IOException         if the file cannot be read, or its type is not
-	 *                             one that this engine knows
-	 * @throws RDFParseException   if the content of the file does not match its
-	 *                             type
-	 * @throws RepositoryException if the statements cannot be added to the store
-	 */
 	private void loadFile() throws IOException, RDFParseException, RepositoryException {
 		if (this.filePath != null) {
 			File file = new File(Utility.normalizePath(filePath));
 			if (!(file.exists() && file.isFile())) {
-				classLogger.warn("Calling open for EclipseRDF4JFileEngine with file path set but file does not exist");
+				classLogger.warn("Calling open for RDFFileSesameEngine with file path set but file does not exist");
 			} else {
-				// the file type picks the parser that reads the file
 				if (rdfFileType.equalsIgnoreCase("RDF/XML"))
 					rc.add(file, baseURI, RDFFormat.RDFXML);
 				else if (rdfFileType.equalsIgnoreCase("TURTLE"))
@@ -188,8 +170,11 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 	}
 
 	/**
-	 * Closes the connection and shuts the store down, after the OWL database of the
-	 * engine. A store that fails to close is logged and not thrown.
+	 * Closes the data base associated with the engine. This will prevent further
+	 * changes from being made in the data store and safely ends the active
+	 * transactions and closes the engine.
+	 * 
+	 * @throws IOException
 	 */
 	@Override
 	public void close() throws IOException {
@@ -204,42 +189,32 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		}
 	}
 
-	/**
-	 * Closes the engine and opens it again with the same settings. The statements
-	 * are saved on disk, so they are still there.
-	 *
-	 * @throws Exception if the engine cannot be closed or opened
-	 */
 	public void reloadFile() throws Exception {
 		close();
 		open(this.smssProp);
 	}
 
-	/**
-	 * Returns true, because the store keeps files open on disk. Callers close the
-	 * engine before they copy or export its files.
-	 */
 	@Override
 	public boolean holdsFileLocks() {
 		return true;
 	}
 
 	/**
-	 * Runs a SPARQL query on the added and the inferred statements. The type of the
-	 * result depends on the kind of query: a {@link TupleQueryResult} for SELECT, a
-	 * {@link GraphQueryResult} for CONSTRUCT or DESCRIBE, and a Boolean for ASK.
-	 * The caller closes a query result once it is read.
-	 *
-	 * @param query the SPARQL query
-	 * @return the result, or null when the query fails, which is logged
+	 * Runs the passed string query against the engine as a SELECT query. The query
+	 * passed must be in the structure of a SELECT SPARQL query and the result
+	 * format will depend on the engine type.
+	 * 
+	 * @param query the string version of the SELECT query to be run against the
+	 *              engine
+	 * 
+	 * @return triple query results that can be displayed as a grid
 	 */
 	@Override
 	public Object execQuery(String query) {
 		try {
 			Query fullQuery = rc.prepareQuery(QueryLanguage.SPARQL, query);
-			classLogger.debug("Running SPARQL query {}", Utility.cleanLogString(query));
+			classLogger.debug("\nSPARQL: " + Utility.cleanLogString(query));
 			fullQuery.setIncludeInferred(true /* includeInferred */);
-			// the text of the query decides which of the three kinds it is
 			if (fullQuery instanceof TupleQuery) {
 				TupleQueryResult sparqlResults = ((TupleQuery) fullQuery).evaluate();
 				return sparqlResults;
@@ -257,37 +232,25 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		return null;
 	}
 
-	/**
-	 * Returns {@code RDF4J}, the type of a database that RDF4J keeps on disk.
-	 */
 	@Override
 	public DATABASE_TYPE getDatabaseType() {
 		return IDatabaseEngine.DATABASE_TYPE.RDF4J;
 	}
 
 	/**
-	 * Creates the wrapper that reads the rows of a SELECT query from RDF4J.
-	 */
-	@Override
-	public IRawSelectWrapper createRawSelectWrapper() {
-		return new RawRDF4JSelectWrapper();
-	}
-
-	/**
-	 * Runs a SELECT query and collects the values of its {@code entity} variable. A
-	 * URI is returned in full, so that the value can be put into another query as
-	 * it is. A literal, which is a plain value with a datatype, becomes an Integer,
-	 * Double, Float, Boolean or Date by its datatype, and its text for any other
-	 * datatype.
-	 *
-	 * @param sparqlQuery the SELECT query, which has to name its variable
-	 *                    {@code entity}
-	 * @return the value of each row, or null when the query fails, which is logged
+	 * Processes a SELECT query just like {@link #execSelectQuery(String)} but gets
+	 * the results in the exact format that the database stores them. This is
+	 * important for things like param values so that we can take the returned value
+	 * and fill the main query without needing modification
+	 * 
+	 * @param sparqlQuery the SELECT SPARQL query to be run against the engine
+	 * @return the Vector of Strings representing the full uris of all of the query
+	 *         results
 	 */
 	public Vector<Object> getCleanSelect(String sparqlQuery) {
 		try {
 			TupleQuery tq = rc.prepareTupleQuery(QueryLanguage.SPARQL, sparqlQuery);
-			classLogger.debug("Running SPARQL query {}", Utility.cleanLogString(sparqlQuery));
+			classLogger.debug("\nSPARQL: " + sparqlQuery);
 			tq.setIncludeInferred(true /* includeInferred */);
 			TupleQueryResult sparqlResults = tq.evaluate();
 			Vector<Object> retVec = new Vector<>();
@@ -297,8 +260,6 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 				if (val instanceof Literal) {
 					Literal literal = ((Literal) val);
 					IRI dataType = literal.getDatatype();
-					// the datatype is a URI such as http://www.w3.org/2001/XMLSchema#integer, and
-					// its local name is the part after the #
 					if (dataType.getLocalName().equals("integer")) {
 						next = literal.intValue();
 					} else if (dataType.getLocalName().equals("double")) {
@@ -328,12 +289,13 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 	}
 
 	/**
-	 * Finds everything of one type, such as every movie for the URI of Movie. The
-	 * query is the {@code TYPE_QUERY} setting of the engine, or the one in
-	 * RDF_Map.prop when the engine has none.
-	 *
-	 * @param type the full URI of the type
-	 * @return the full URI of each instance, or null when the query fails
+	 * Uses a type URI to get the URIs of all instances of that type. These instance
+	 * URIs are returned as the Vector of Strings.
+	 * 
+	 * @param type The full URI of the node type that we want to get the instances
+	 *             of
+	 * @return the Vector of Strings representing the full uris of all of the
+	 *         instances of the passed in type
 	 */
 	public Vector<Object> getEntityOfType(String type) {
 		// Get query from smss
@@ -344,8 +306,6 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		if (query == null) {
 			query = Utility.getDIHelperProperty(Constants.TYPE_QUERY);
 		}
-		// the query holds @entity@ where the type goes, and fillParam replaces it with
-		// the first value of the list
 		Map<String, List<Object>> paramHash = new Hashtable<>();
 		List<Object> retList = new ArrayList<>();
 		retList.add(type);
@@ -368,16 +328,9 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		return connected;
 	}
 
-	/**
-	 * Adds many statements in one transaction, each given as
-	 * {@code {subject, predicate, object, isUri}}. When one of them fails, the
-	 * error is logged and the transaction is rolled back, so that none of them is
-	 * added.
-	 */
 	@Override
 	public void bulkInsert(List<Object[]> args) {
 		try {
-			// a connection holds one transaction at a time, so an open one is joined
 			if (!rc.isActive()) {
 				rc.begin();
 			}
@@ -392,16 +345,9 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		}
 	}
 
-	/**
-	 * Removes many statements in one transaction, each given as
-	 * {@code {subject, predicate, object, isUri}}. When one of them fails, the
-	 * error is logged and the transaction is rolled back, so that none of them is
-	 * removed.
-	 */
 	@Override
 	public void bulkRemoval(List<Object[]> args) {
 		try {
-			// a connection holds one transaction at a time, so an open one is joined
 			if (!rc.isActive()) {
 				rc.begin();
 			}
@@ -416,37 +362,28 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		}
 	}
 
-	/**
-	 * Adds one statement and commits it, given as
-	 * {@code {subject, predicate, object, isUri}}. A failure is logged and not
-	 * thrown.
-	 */
 	@Override
 	public void addStatement(Object[] args) {
 		processStatement(args, true);
 	}
 
-	/**
-	 * Removes one statement and commits it, given as
-	 * {@code {subject, predicate, object, isUri}}. A failure is logged and not
-	 * thrown.
-	 */
 	@Override
 	public void removeStatement(Object[] args) {
 		processStatement(args, false);
 	}
 
 	/**
-	 * Adds or removes one statement and commits it. A failure is logged and rolled
-	 * back.
-	 *
-	 * @param args the statement as {@code {subject, predicate, object, isUri}}, see
-	 *             {@link #processTriple(Object[], boolean)}
-	 * @param add  true to add the statement, false to remove it
+	 * Handles the transaction for a single triple to be added/removed from the
+	 * dataset
+	 * 
+	 * @param args array contains the following subject String - RDF Subject
+	 *             predicate String - RDF Predicate object Object - RDF Object
+	 *             concept boolean - True if the statement is a concept (URI), False
+	 *             if it is a property (Literal)
+	 * @param add  if we are adding or removing the triple
 	 */
 	private void processStatement(Object[] args, boolean add) {
 		try {
-			// a connection holds one transaction at a time, so an open one is joined
 			if (!rc.isActive()) {
 				rc.begin();
 			}
@@ -460,13 +397,13 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 	}
 
 	/**
-	 * Adds or removes one statement inside the transaction that the caller opened.
-	 *
-	 * @param args the statement as {@code {subject, predicate, object, isUri}}. The
-	 *             subject and the predicate are URIs. The last value is a Boolean:
-	 *             true when the object is also a URI (a concept), false when it is
-	 *             a plain value (a literal)
-	 * @param add  true to add the statement, false to remove it
+	 * Adds or removes a single triple - no transaction management
+	 * 
+	 * @param args array contains the following subject String - RDF Subject
+	 *             predicate String - RDF Predicate object Object - RDF Object
+	 *             concept boolean - True if the statement is a concept (URI), False
+	 *             if it is a property (Literal)
+	 * @param add  if we are adding or removing the triple
 	 */
 	private void processTriple(Object[] args, boolean add) {
 		String subject = args[0] + "";
@@ -481,8 +418,6 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		String sub = subject.trim();
 		String pred = predicate.trim();
 
-		// cleanString replaces what a URI cannot hold, such as spaces and angle
-		// brackets. The false keeps the forward slashes, which are part of a URI.
 		subString = Utility.cleanString(sub, false);
 		newSub = vf.createIRI(subString);
 
@@ -490,27 +425,20 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		newPred = vf.createIRI(predString);
 
 		Value newObj = null;
-		// A literal is a text with a datatype. Removing a statement only works when
-		// both are the same as when it was added, so adding and removing build the
-		// literal here in the same way.
 		if (concept) {
 			newObj = vf.createIRI(Utility.cleanString((object + "").trim(), false));
 		} else {
-			// The exact class is compared, so only a Double and a java.util.Date get a
-			// datatype of their own. Every other value, such as an Integer, is saved as its
-			// text.
 			if (object.getClass() == new Double(1).getClass()) {
-				classLogger.debug("Found Double {}", object);
+				classLogger.debug("Found Double " + object);
 				newObj = vf.createLiteral(((Double) object).doubleValue());
 			} else if (object.getClass() == new Date(1).getClass()) {
-				classLogger.debug("Found Date {}", object);
-				// no zone is written, so this is the local time of the server
+				classLogger.debug("Found Date " + object);
 				DateFormat df = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss");
 				String date = df.format(object);
 				IRI datatype = vf.createIRI("http://www.w3.org/2001/XMLSchema#dateTime");
 				newObj = vf.createLiteral(date, datatype);
 			} else {
-				classLogger.debug("Found String {}", object);
+				classLogger.debug("Found String " + object);
 				String value = object + "";
 				newObj = vf.createLiteral(value);
 			}
@@ -523,15 +451,20 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 	}
 
 	/**
-	 * Runs a SPARQL update, such as INSERT DATA or DELETE DATA, in a transaction of
-	 * its own. A failure is logged and not thrown.
+	 * Runs the passed string query against the engine as an INSERT query. The query
+	 * passed must be in the structure of an INSERT SPARQL query or an INSERT DATA
+	 * SPARQL query and there are no returned results. The query will result in the
+	 * specified triples getting added to the data store.
+	 * 
+	 * @param query the INSERT or INSERT DATA SPARQL query to be run against the
+	 *              engine
 	 */
 	@Override
 	public void insertData(String query) {
 		Update up;
 		try {
 			up = rc.prepareUpdate(QueryLanguage.SPARQL, query);
-			classLogger.debug("Running SPARQL update {}", Utility.cleanLogString(query));
+			classLogger.debug("\nSPARQL: " + query);
 			rc.begin();
 			up.execute();
 			rc.commit();
@@ -541,6 +474,13 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		}
 	}
 
+	/**
+	 * Method exportDB. Exports the repository connection to the RDF database.
+	 * 
+	 * @throws IOException
+	 * @throws RDFHandlerException
+	 * @throws RepositoryException
+	 */
 	// TODO: need to combine this with commit()
 	// public void exportDB() throws Exception {
 	// classLogger.info("Exporting database " +
@@ -554,28 +494,14 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 	// }
 	// }
 
-	/**
-	 * Sets the path of the RDF file. Nothing is read from it here.
-	 *
-	 * @param filePath the path of the file
-	 */
 	public void setFilePath(String filePath) {
 		this.filePath = filePath;
 	}
 
-	/**
-	 * Gets the path of the RDF file.
-	 *
-	 * @return the path, or null when none is set
-	 */
 	public String getFilePath() {
 		return filePath;
 	}
 
-	/**
-	 * Deletes the RDF file, when the path names a file that exists. A path has to
-	 * be set. The statements in the store stay.
-	 */
 	public void deleteFile() {
 		File f = new File(this.filePath);
 		if (f.exists() && f.isFile()) {
@@ -583,24 +509,16 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 		}
 	}
 
-	/**
-	 * Runs a SPARQL update that removes statements. An update can both add and
-	 * remove, so this is the same as {@link #insertData(String)}.
-	 */
 	@Override
 	public void removeData(String query) {
 		insertData(query);
 	}
 
-	/**
-	 * Commits the open transaction, which saves its statements to the store on
-	 * disk. A failure of the store is logged and not thrown.
-	 */
 	@Override
 	public void commit() {
 		try {
 			rc.commit();
-			classLogger.info("Exporting database {}", SmssUtilities.getUniqueName(this.engineName, this.engineId));
+			classLogger.info("Exporting database " + SmssUtilities.getUniqueName(this.engineName, this.engineId));
 			// RDFXMLWriter rdfWriter = null;
 			// try (OutputStreamWriter writer = new OutputStreamWriter(
 			// new FileOutputStream(Utility.normalizePath(filePath)),
@@ -619,18 +537,16 @@ public class EclipseRDF4JFileEngine extends AbstractDatabaseEngine implements IR
 	}
 
 	/**
-	 * Does nothing, because the store adds the inferred statements itself when
-	 * statements are added.
+	 * Method infer.
 	 */
 	public void infer() {
 		// do nothing
 	}
 
-	/**
-	 * Does nothing, because the statements are already saved in the store on disk.
-	 */
 	@Override
 	public void exportDB() throws Exception {
+		// TODO Auto-generated method stub
+
 	}
 
 }

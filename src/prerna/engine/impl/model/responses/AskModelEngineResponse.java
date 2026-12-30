@@ -183,6 +183,9 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 		Integer cacheReadTokens = getTokens(modelResponse.get(NUMBER_OF_CACHE_READ_TOKENS));
 		Integer cacheCreationTokens = getTokens(modelResponse.get(NUMBER_OF_CACHE_CREATION_TOKENS));
 		Integer thinkingTokens = getTokens(modelResponse.get(NUMBER_OF_THINKING_TOKENS));
+		// providers send ids as text; anything else is no id
+		Object providerRequestIdObj = modelResponse.get(PROVIDER_REQUEST_ID);
+		String providerRequestId = providerRequestIdObj instanceof String ? (String) providerRequestIdObj : null;
 
 		// Parse parts payload if present (new format).
 		Integer schemaVersion = getTokens(modelResponse.get(SCHEMA_VERSION));
@@ -238,6 +241,7 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 			errorResponse.setNumberOfCacheReadTokens(cacheReadTokens);
 			errorResponse.setNumberOfCacheCreationTokens(cacheCreationTokens);
 			errorResponse.setNumberOfThinkingTokens(thinkingTokens);
+			errorResponse.setProviderRequestId(providerRequestId);
 			errorResponse.setReason(safeString(modelResponse.get(AskErrorModelEngineResponse.REASON)));
 			errorResponse.setReasonDetail(safeString(modelResponse.get(AskErrorModelEngineResponse.REASON_DETAIL)));
 			if (schemaVersion != null) {
@@ -348,6 +352,7 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 		if (thinkingTokens != null) {
 			askResponse.setNumberOfThinkingTokens(thinkingTokens);
 		}
+		askResponse.setProviderRequestId(providerRequestId);
 		askResponse.setUsageCapped(isTrue(modelResponse.get(USAGE_CAPPED_KEY)));
 
 		return askResponse;

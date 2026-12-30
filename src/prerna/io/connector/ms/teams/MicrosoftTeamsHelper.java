@@ -53,7 +53,6 @@ import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
 import prerna.security.HttpHelperUtility;
-import prerna.util.Utility;
 
 /**
  * Helper utility for Microsoft Teams connector operations.
@@ -99,7 +98,8 @@ public class MicrosoftTeamsHelper {
 	private static final String CONFLICT_FAIL = "fail";
 	private static final String CONFLICT_RENAME = "rename";
 	private static final String CONFLICT_REPLACE = "replace";
-	static final List<String> CONFLICT_BEHAVIORS = Arrays.asList(CONFLICT_FAIL, CONFLICT_RENAME, CONFLICT_REPLACE);
+	private static final List<String> CONFLICT_BEHAVIORS = Arrays.asList(CONFLICT_FAIL, CONFLICT_RENAME,
+			CONFLICT_REPLACE);
 
 	/**
 	 * Graph recommends a resumable upload session for anything larger than 4MB.
@@ -204,8 +204,7 @@ public class MicrosoftTeamsHelper {
 			requireValue(channelId, "Channel ID is required to resolve the Microsoft Teams channel folder.");
 
 			Map<String, String> headers = MicrosoftLoginUtils.getBearerHeader(accessToken);
-			String url = String.format(FILES_FOLDER, ConnectorGuards.segment(teamId),
-					ConnectorGuards.segment(channelId));
+			String url = String.format(FILES_FOLDER, ConnectorGuards.segment(teamId), ConnectorGuards.segment(channelId));
 			String response = HttpHelperUtility.getRequest(url, headers, null, null, null);
 			Map<String, Object> json = GSON.fromJson(response, new TypeToken<Map<String, Object>>() {
 			}.getType());
@@ -265,8 +264,7 @@ public class MicrosoftTeamsHelper {
 
 		try {
 			Map<String, Object> folder = getChannelFilesFolder(accessToken, teamId, channelId);
-			// ids Graph returned go into the url as one safe
-			// segment each; the raw id goes back to the caller
+			// ids Graph returned go into the url as one safe segment each; the raw id goes back to the caller
 			String rawDriveId = folder.get(DRIVE_ID).toString();
 			String driveId = ConnectorGuards.segment(rawDriveId);
 			String folderId = ConnectorGuards.segment(folder.get(FOLDER_ID).toString());
@@ -331,8 +329,7 @@ public class MicrosoftTeamsHelper {
 			}
 
 			Map<String, String> headers = MicrosoftLoginUtils.getBearerHeader(accessToken);
-			String metadataUrl = String.format(ITEM, ConnectorGuards.segment(resolvedDriveId),
-					ConnectorGuards.segment(itemId));
+			String metadataUrl = String.format(ITEM, ConnectorGuards.segment(resolvedDriveId), ConnectorGuards.segment(itemId));
 			String metadataResponse = HttpHelperUtility.getRequest(metadataUrl, headers, null, null, null);
 			Map<String, Object> metadata = GSON.fromJson(metadataResponse, new TypeToken<Map<String, Object>>() {
 			}.getType());
@@ -355,13 +352,10 @@ public class MicrosoftTeamsHelper {
 				targetPath = path;
 				resultPath = "";
 			} else {
-				// the name may be the remote one, so it
-				// stays a single name inside the destination
-				targetPath = Utility
-						.resolveWithin(Paths.get(path), MicrosoftOneDriveHelper.baseName(normalizedFileName))
-						.toString();
-				// a direct child of the destination, whatever
-				// real path the destination resolved to
+				// the name may be the remote one, so it stays a single name inside the destination
+				targetPath = ConnectorGuards
+						.resolveWithin(Paths.get(path), MicrosoftOneDriveHelper.baseName(normalizedFileName)).toString();
+				// a direct child of the destination, whatever real path the destination resolved to
 				resultPath = new File(targetPath).getName();
 			}
 			File file = new File(targetPath);
@@ -505,8 +499,7 @@ public class MicrosoftTeamsHelper {
 		if (sessionJson == null || sessionJson.get(UPLOAD_URL) == null) {
 			throw new IllegalStateException("Microsoft Graph did not return an upload session for file: " + fileName);
 		}
-		// sent the way a OneDrive upload is, which
-		// cancels the session when a piece is refused
+		// sent the way a OneDrive upload is, which cancels the session when a piece is refused
 		return MicrosoftOneDriveHelper.sendToUploadSession(sessionJson.get(UPLOAD_URL).toString(), file, fileName);
 	}
 
