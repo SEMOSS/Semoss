@@ -31,9 +31,9 @@ import java.util.Map;
 
 import org.apache.commons.lang3.StringUtils;
 
-import prerna.auth.User;
+import com.google.gson.Gson;
+
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.run.AgentRunActionStore;
 import prerna.reactor.agent.run.HumanDelegationService;
 import prerna.sablecc2.om.PixelDataType;
@@ -49,6 +49,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class GetAgentRunActionReactor extends AbstractReactor {
 
 	private static final String ACTION_ID_KEY = "actionId";
+	private static final Gson GSON = new Gson();
 
 	public GetAgentRunActionReactor() {
 		this.keysToGet = new String[] { ACTION_ID_KEY };
@@ -62,8 +63,11 @@ public class GetAgentRunActionReactor extends AbstractReactor {
 		if (actionId == null) {
 			throw new IllegalArgumentException("actionId is required");
 		}
-		Map<String, Object> action = AgentRunActionStore.getPendingActionById(actionId,
-				User.getPrimaryUserIdAndTypePair(requireUser()));
+		String userId = this.insight != null ? this.insight.getUserId() : null;
+		if (userId == null || userId.trim().isEmpty() || "-1".equals(userId)) {
+			throw new SecurityException("Must be logged in to look up an agent action");
+		}
+		Map<String, Object> action = AgentRunActionStore.getPendingActionById(actionId, userId);
 		if (action == null || HumanDelegationService.isDelegationAction(action)) {
 			throw new IllegalArgumentException("No pending agent action found for actionId=" + actionId);
 		}
@@ -86,9 +90,15 @@ public class GetAgentRunActionReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Look up a single pending HITL agent action by actionId (scoped to the logged-in user) so a portal can prefill its approve/decline form.")
-				.key(ACTION_ID_KEY, "The AGENT_RUN_ACTION id to look up.");
+	public String getReactorDescription() {
+		return "Look up a single pending HITL agent action by actionId (scoped to the logged-in user) so a portal can prefill its approve/decline form.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ACTION_ID_KEY)) {
+			return "The AGENT_RUN_ACTION id to look up.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

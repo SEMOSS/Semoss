@@ -29,6 +29,9 @@ package prerna.reactor.database.upload.gremlin.file;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -44,11 +47,9 @@ import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.engine.impl.tinker.TinkerEngine;
 import prerna.poi.main.helper.CSVFileHelper;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.database.upload.AbstractDatabaseUploadFileReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.util.Constants;
@@ -64,18 +65,17 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		this.keysToGet = new String[] { UploadInputUtility.DATABASE, UploadInputUtility.FILE_PATH,
 				UploadInputUtility.ADD_TO_EXISTING, UploadInputUtility.DELIMITER, UploadInputUtility.DATA_TYPE_MAP,
 				UploadInputUtility.NEW_HEADERS, UploadInputUtility.METAMODEL, UploadInputUtility.PROP_FILE,
-				UploadInputUtility.START_ROW, UploadInputUtility.END_ROW, UploadInputUtility.ADDITIONAL_DATA_TYPES,
-				TINKER_DRIVER_TYPE };
+				UploadInputUtility.ADD_TO_EXISTING, UploadInputUtility.START_ROW, UploadInputUtility.END_ROW,
+				UploadInputUtility.ADDITIONAL_DATA_TYPES, TINKER_DRIVER_TYPE };
 	}
 
 	private CSVFileHelper helper;
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Uploads a delimited file (CSV, TSV, etc.) to create a new graph database or append to an existing one. "
-						+ "The graph is stored using a TinkerPop-backed engine and is built from a user-defined metamodel "
-						+ "of nodes, properties, and relationships.");
+	public String getReactorDescription() {
+		return "Uploads a delimited file (CSV, TSV, etc.) to create a new graph database or append to an existing one. "
+				+ "The graph is stored using a TinkerPop-backed engine and is built from a user-defined metamodel "
+				+ "of nodes, properties, and relationships.";
 	}
 
 	@Override
@@ -147,12 +147,11 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		logger.info("{}. Complete...", stepCounter);
 		stepCounter++;
 
-		// the smss keeps the maps as JSON, for the engine to read when it opens again
-		TinkerEngine tinkerEngine = (TinkerEngine) this.database;
-		SmssFile.update(this.tempSmss.toPath(), smss -> {
-			smss.set(Constants.TYPE_MAP, GSON.toJson(tinkerEngine.getTypeMap()));
-			smss.set(Constants.NAME_MAP, GSON.toJson(tinkerEngine.getNameMap()));
-		});
+		String json = GSON.toJson(((TinkerEngine) this.database).getTypeMap());
+		String mapProp = "TYPE_MAP" + "\t" + json + "\n";
+		json = GSON.toJson(((TinkerEngine) this.database).getNameMap());
+		mapProp += "NAME_MAP" + "\t" + json + "\n";
+		Files.write(Paths.get(this.tempSmss.getAbsolutePath()), mapProp.getBytes(), StandardOpenOption.APPEND);
 
 //		logger.info(stepCounter + ". Start generating default database insights");
 //		// note, on database creation, we auto create an insights database + add explore an instance

@@ -38,23 +38,15 @@ import java.util.Set;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonDeserializationContext;
-import com.google.gson.JsonDeserializer;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
-import prerna.auth.access.DelegatedPermissionQuery;
-import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitPath;
 import prerna.auth.access.ModelUsageLimitPath.Reason;
 import prerna.auth.access.ModelUsageLimitPath.Step;
 import prerna.auth.access.ModelUsageLimitPath.StepLimitType;
 import prerna.auth.access.PermissionBatch;
-import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.usage.ModelUsagePathView;
@@ -84,9 +76,9 @@ import prerna.util.gson.GsonUtility;
  * <li>Anyone who can use a model reads their own path on it, in full.</li>
  * <li>A model's editors and owners read the path of someone with a grant on it,
  * their own or a team's; the model being public is not enough. The steps that
- * span every model, the User's General Limit and the General Platform Limit,
- * come with {@code rulesHidden} and no rules, and team steps have no team
- * total, since those say what the person may use elsewhere.</li>
+ * span every model, the User's Total Model Limit and the General Platform
+ * Limit, come with {@code rulesHidden} and no rules, and team steps have no
+ * team total, since those say what the person may use elsewhere.</li>
  * <li>Admin mode reads anyone's path on any model, in full.</li>
  * </ul>
  */
@@ -98,12 +90,6 @@ public final class SecurityAccessPermissionBatchUtils {
 			+ "limits apply to someone";
 	private static final String PATH_USERS_ONLY = "You do not have access to this model";
 
-	/** Reads batches, telling a field a grant leaves out from one that is null */
-	private static final Gson BATCH_READER = GsonUtility.getDefaultGson().newBuilder()
-			.registerTypeAdapter(PermissionGrant.class,
-					(JsonDeserializer<PermissionGrant>) (json, type, context) -> readGrant(json, context))
-			.create();
-
 	private SecurityAccessPermissionBatchUtils() {
 
 	}
@@ -113,12 +99,6 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * {@code {"target": {...}, "changes": [{"action", "subject", "to"}]}}, with the
 	 * field names of {@link PermissionBatch} and the classes it holds.
 	 *
-	 * <p>
-	 * A change keeps what its {@code to} leaves out: the level, the end date or, on
-	 * a model, the usage limit. An {@code endDate} of null or blank takes the end
-	 * date away, and a {@code usageLimit} of null takes the limit away.
-	 * </p>
-	 *
 	 * @param json the batches
 	 * @return the batches
 	 * @throws IllegalArgumentException when the text is not a list of batches
@@ -127,43 +107,13 @@ public final class SecurityAccessPermissionBatchUtils {
 		ValueUtils.requireNonBlank(json, "Must define the permission batches");
 		List<PermissionBatch> batches;
 		try {
-			batches = BATCH_READER.fromJson(json, new TypeToken<List<PermissionBatch>>() {
+			batches = GsonUtility.getDefaultGson().fromJson(json, new TypeToken<List<PermissionBatch>>() {
 			}.getType());
 		} catch (JsonParseException e) {
 			throw new IllegalArgumentException("The permission batches are not valid: " + e.getMessage());
 		}
 		PermissionBatchUtils.requireBatches(batches);
 		return batches;
-	}
-
-	/**
-	 * Reads the {@code to} of a change sent as JSON. Whether it has a field, not
-	 * the field's value, says whether the grant gives it: an {@code endDate} of
-	 * null is read as a blank one, which takes the end date away, and a
-	 * {@code usageLimit} of null as no limit defined.
-	 *
-	 * @param json    the grant
-	 * @param context reads the values of its fields
-	 * @return the grant, with only the fields it has given
-	 * @throws JsonParseException when it is not an object, or a value cannot be
-	 *                            read
-	 */
-	private static PermissionGrant readGrant(JsonElement json, JsonDeserializationContext context) {
-		if (!json.isJsonObject()) {
-			throw new JsonParseException("The access a change gives must be an object");
-		}
-		JsonObject sent = json.getAsJsonObject();
-		String level = context.deserialize(sent.get("level"), String.class);
-		String endDate = null;
-		if (sent.has("endDate")) {
-			endDate = ValueUtils.toStringOrEmpty(context.deserialize(sent.get("endDate"), String.class));
-		}
-		PermissionGrant grant = new PermissionGrant(level, endDate);
-		if (sent.has("usageLimit")) {
-			ModelUsageLimit usageLimit = context.deserialize(sent.get("usageLimit"), ModelUsageLimit.class);
-			grant.withUsageLimit(usageLimit);
-		}
-		return grant;
 	}
 
 	/**
@@ -183,10 +133,6 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * allowed that the batch's shape and the current access allow.
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
-	 * @param user       the admin
-	 * @param batches    the batches
-	 * @return for each batch, its target and each change's index, whether it is
-	 *         allowed, and why not when it is not
 	 */
 	public static List<Map<String, Object>> validateBatches(SecurityAdminUtils adminUtils, User user,
 			List<PermissionBatch> batches) {
@@ -216,11 +162,6 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * {@link #saveBatches(User, List)} in admin mode.
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
-	 * @param user       the admin
-	 * @param batches    the batches
-	 * @return how many targets and changes were saved
-	 * @throws Exception when any change cannot be made, or the save fails, which
-	 *                   saves nothing
 	 */
 	public static Map<String, Object> saveBatches(SecurityAdminUtils adminUtils, User user,
 			List<PermissionBatch> batches) throws Exception {
@@ -238,35 +179,23 @@ public final class SecurityAccessPermissionBatchUtils {
 	 *               managers
 	 * @return {@code people}: the people given access directly, or the group's
 	 *         members or managers, each with {@code subject} and {@code access}
-	 *         (for a group's members only the {@code endDate} of their membership,
-	 *         and null for its managers); {@code teams}: the groups that have
-	 *         access, in the same shape, and none for a group;
+	 *         (null for a group); {@code teams}: the groups that have access, in
+	 *         the same shape, and none for a group;
 	 *         {@code allowedPermissionChanges}: whether the user can change
 	 *         people's access or the group's members or managers
 	 *         ({@code canChangePeople}), give or change Author access
 	 *         ({@code canGiveAuthorAccess}), change which groups have access
 	 *         ({@code canChangeTeams}), and whether only admins can give people
 	 *         access ({@code addsAreAdminOnly}). An engine's grants carry their
-	 *         {@code usageLimit}. On a project or an engine the result adds
-	 *         {@code grantees}: the apps, agents and engines it gives a permission
-	 *         to, each with its {@code subject} and {@code access}, for its editors
-	 *         and owners ({@code canViewGrantees}), and whether the user can change
-	 *         them ({@code canChangeGrantees}). On a project or an engine the
-	 *         result adds {@code receivedPermissions}: the engines and projects
-	 *         that give the app, agent or engine a permission, each with its
-	 *         {@code target} (the engine or project giving it, with its type, name
-	 *         and subtype) and {@code access}, for the editors and owners of the
-	 *         app, agent or engine ({@code canViewReceivedPermissions}); the
-	 *         permission is changed on the engine or project that gives it. On a
-	 *         model the result adds {@code publicUse} ({@code isPublic} and
-	 *         {@code usageLimit}), {@code modelTotal} ({@code usageLimit}),
-	 *         {@code costLimitsAvailable}, {@code price} (the price entry its cost
-	 *         is worked out with, or null), and {@code allowedPermissionChanges}
-	 *         adds {@code limitLevels} (the levels whose usage limits the user may
-	 *         change: all three for owners, none for anyone else) and
-	 *         {@code canChangeModelLimits} (whether the user may set any usage
-	 *         limit: people's, team limits, the public use limit and the total, for
-	 *         owners only)
+	 *         {@code usageLimit}. On a model the result adds {@code publicUse}
+	 *         ({@code isPublic} and {@code usageLimit}), {@code modelTotal}
+	 *         ({@code usageLimit}), {@code costLimitsAvailable}, {@code price} (the
+	 *         price entry its cost is worked out with, or null), and
+	 *         {@code allowedPermissionChanges} adds {@code limitLevels} (the levels
+	 *         whose usage limits the user may change: all three for owners, none
+	 *         for anyone else) and {@code canChangeModelLimits} (whether the user
+	 *         may set any usage limit: people's, team limits, the public use limit
+	 *         and the total, for owners only)
 	 * @throws IllegalAccessException when the user cannot view the target, or
 	 *                                cannot manage the group
 	 */
@@ -280,48 +209,11 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * any target
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
-	 * @param user       the admin
-	 * @param target     the project, engine, custom group's members or custom
-	 *                   group's managers
-	 * @return who can use it, in the shape
-	 *         {@link #getPermissions(User, PermissionTargetResource)} describes
-	 * @throws IllegalAccessException never in admin mode, which reads without
-	 *                                checking who asks
 	 */
 	public static Map<String, Object> getPermissions(SecurityAdminUtils adminUtils, User user,
 			PermissionTargetResource target) throws IllegalAccessException {
 		requireAdmin(adminUtils);
 		return PermissionBatchUtils.readPermissions(user, target, true);
-	}
-
-	/**
-	 * Every permission an engine or a project gives an app, an agent or an engine,
-	 * on the engines and projects the user can edit, for the page that lists them
-	 * all: each with its {@code target}, {@code subject}, {@code access} and
-	 * {@code canChange}, true for the target's owners. A grant on a model carries
-	 * its App Limit or Engine Limit.
-	 *
-	 * @param user  the user
-	 * @param query the search, each side's kind and type, and the page
-	 * @return {@code grants} and {@code total}
-	 */
-	public static Map<String, Object> getAllDelegatedPermissions(User user, DelegatedPermissionQuery query) {
-		return PermissionBatchUtils.readAllGrants(user, false, query);
-	}
-
-	/**
-	 * {@link #getAllDelegatedPermissions(User, DelegatedPermissionQuery)} in admin
-	 * mode, on every engine and project, each one changeable.
-	 *
-	 * @param adminUtils the admin utilities, which prove the user is an admin
-	 * @param user       the admin
-	 * @param query      the search, each side's kind and type, and the page
-	 * @return {@code grants} and {@code total}
-	 */
-	public static Map<String, Object> getAllDelegatedPermissions(SecurityAdminUtils adminUtils, User user,
-			DelegatedPermissionQuery query) {
-		requireAdmin(adminUtils);
-		return PermissionBatchUtils.readAllGrants(user, true, query);
 	}
 
 	/**
@@ -339,11 +231,9 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * @param target the project, engine, custom group's members or custom group's
 	 *               managers being changed
 	 * @return one row per person, with {@code subject} (category, id, type, name,
-	 *         email), {@code source} (their access on the source), {@code target}
-	 *         (their access on the target, or null when they are not in it) and
-	 *         {@code inTarget}. The access of a group's member is only the
-	 *         {@code endDate} of their membership, and a group's manager has none,
-	 *         so theirs is null. On an engine, each access carries its
+	 *         email), {@code source} (their access on the source, or null for a
+	 *         group's members), {@code target} (their access on the target, or
+	 *         null) and {@code inTarget}; on an engine, each access carries its
 	 *         {@code usageLimit}, so a copy between models can keep it
 	 * @throws IllegalAccessException when the user cannot see the source's or the
 	 *                                target's people
@@ -358,16 +248,6 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * in admin mode, from and to any project, engine or custom group
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
-	 * @param user       the admin
-	 * @param source     a project, engine, custom group's members or custom group's
-	 *                   managers
-	 * @param target     the project, engine, custom group's members or custom
-	 *                   group's managers being changed
-	 * @return one row for each person, in the shape
-	 *         {@link #getPermissionsToCopy(User, PermissionTargetResource, PermissionTargetResource)}
-	 *         describes
-	 * @throws IllegalAccessException never in admin mode, which reads without
-	 *                                checking who asks
 	 */
 	public static List<Map<String, Object>> getPermissionsToCopy(SecurityAdminUtils adminUtils, User user,
 			PermissionTargetResource source, PermissionTargetResource target) throws IllegalAccessException {
@@ -431,11 +311,6 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * any person on any model, with every step's rules
 	 *
 	 * @param adminUtils the admin utilities, which prove the user is an admin
-	 * @param user       the admin
-	 * @param engineId   the model
-	 * @param userId     the person's user id
-	 * @param userType   the person's login type, in any case
-	 * @return the path, as {@link ModelUsagePathView#toMap} writes it with usage
 	 * @throws IllegalArgumentException when the engine does not exist or is not a
 	 *                                  model, or the login type is missing
 	 */
@@ -464,7 +339,7 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * @throws IllegalAccessException   when the user cannot use the model, the same
 	 *                                  whether or not it exists
 	 * @throws IllegalArgumentException when the engine is not a model, or the user
-	 *                                  has no login
+	 *                                  is anonymous
 	 */
 	public static Map<String, Object> getMyUsageLimitPath(User user, String engineId) throws IllegalAccessException {
 		String id = ValueUtils.requireNonBlank(engineId, "Must define the model").trim();
@@ -488,7 +363,7 @@ public final class SecurityAccessPermissionBatchUtils {
 	 *         {@code subtype} and {@code path}, as {@link ModelUsagePathView#toMap}
 	 *         writes it with usage
 	 * @throws IllegalAccessException   when there is no user
-	 * @throws IllegalArgumentException when the user has no login
+	 * @throws IllegalArgumentException when the user is anonymous
 	 */
 	public static Map<String, Object> getMyUsageLimitPaths(User user) throws IllegalAccessException {
 		if (user == null) {
@@ -503,7 +378,6 @@ public final class SecurityAccessPermissionBatchUtils {
 		List<Map<String, Object>> models = new ArrayList<>();
 		for (Map<String, Object> engine : engines) {
 			String engineId = ValueUtils.trimToNull(engine.get("engine_id"));
-			// Each model is read once, even when the list names it more than once
 			if (engineId == null || !seen.add(engineId)) {
 				continue;
 			}
@@ -520,7 +394,7 @@ public final class SecurityAccessPermissionBatchUtils {
 				models.add(model);
 			} catch (RuntimeException e) {
 				// skip a model whose path cannot be read, so it does not hide the others
-				classLogger.warn("Unable to read how usage limits apply on model {}", engineId, e);
+				classLogger.warn("Unable to read how usage limits apply on model " + engineId, e);
 			}
 		}
 		Map<String, Object> result = new LinkedHashMap<>();
@@ -531,7 +405,6 @@ public final class SecurityAccessPermissionBatchUtils {
 	/**
 	 * Checks that the engine is a model before its usage limit path is read.
 	 *
-	 * @param engineId the engine
 	 * @throws IllegalArgumentException when the engine is not a model
 	 */
 	private static void requireModel(String engineId) {
@@ -545,7 +418,6 @@ public final class SecurityAccessPermissionBatchUtils {
 	 * grant, or any {@code TEAM} step, so an editor reads only the paths of people
 	 * the model was given to.
 	 *
-	 * @param path the person's path on the model
 	 * @return whether the path shows the person has a grant on the model as stored:
 	 *         their own, or a team's they are in; the model being public is not one
 	 */

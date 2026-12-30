@@ -27,8 +27,9 @@
  *******************************************************************************/
 package prerna.usertracking;
 
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -39,13 +40,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
-
-import prerna.security.CloudIdentifiers;
-import prerna.security.SecretRedactor;
-import prerna.security.SecretShapes;
-import prerna.security.SecretValueFinder;
-import prerna.security.SecretValueFinder.SecretValue;
-import prerna.security.SensitiveKeys;
 
 /**
  * Redacts secrets and bounds the size of everything written to the audit trail,
@@ -63,22 +57,52 @@ public final class AuditSanitizer {
 
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().serializeNulls().create();
 
+	/** Normalized (lower case, no separators) key names that are always secret. */
+	private static final Set<String> SENSITIVE_KEYS = Set.of("password", "passwd", "pwd", "pass", "newpassword",
+			"oldpassword", "currentpassword", "confirmpassword", "secret", "token", "salt", "hash", "otp", "pin",
+			"credential", "credentials", "authorization", "cookie", "cookies", "sessionid", "jsessionid", "apikey",
+			"accesskey", "secretkey", "privatekey", "accesstoken", "refreshtoken", "idtoken", "bearertoken",
+			"authtoken", "clientsecret", "connectionurl", "connectionstring", "jdbcurl", "connectionstr",
+			"awssecretaccesskey");
+
+	/** Normalized key suffixes that indicate a secret value. */
+	private static final String[] SENSITIVE_SUFFIXES = { "password", "passwd", "secret", "apikey", "accesskey",
+			"secretkey", "privatekey", "accesstoken", "refreshtoken", "idtoken", "bearertoken", "authtoken",
+			"clientsecret", "connectionstring", "connectionurl", "jdbcurl", "sessionid" };
+
+	private static final Pattern BEARER = Pattern.compile("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+");
+	private static final Pattern KEY_VALUE_SECRET = Pattern.compile("(?i)([\"']?)([a-z][a-z0-9_.-]*)\\1(\\s*[=:]\\s*)"
+			+ "(\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;&\"'}]+)");
+	private static final Pattern ESCAPED_KEY = Pattern.compile("\\\\+[\"']([a-zA-Z][a-zA-Z0-9_.-]*)\\\\+[\"']\\s*:");
 	private static final Pattern JDBC_URL = Pattern.compile("(?i)jdbc:[^\\s\"'<>]+");
-	private static final Pattern STACK_FRAME = Pattern.compile("\\r?\\n[^\\S\\n]*+at\\s");
+	private static final Pattern URL_USER_INFO = Pattern
+			.compile("(?i)\\b([a-z][a-z0-9+.-]*://)[^\\s/@:\"']+:[^\\s/@\"']+@");
+	private static final Pattern PRIVATE_KEY = Pattern
+			.compile("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----");
+	private static final Pattern STACK_FRAME = Pattern.compile("\\r?\\n\\s*at\\s");
 
 	private AuditSanitizer() {
 
 	}
 
 	/**
-	 * Whether values stored under a key must never be written, decided by
-	 * {@link SensitiveKeys#isSensitiveKey(String)}.
-	 *
 	 * @param key a JSON/map key
 	 * @return true if values stored under the key must never be written
 	 */
 	public static boolean isSensitiveKey(String key) {
-		return SensitiveKeys.isSensitiveKey(key);
+		if (key == null) {
+			return false;
+		}
+		String normalized = key.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+		if (SENSITIVE_KEYS.contains(normalized)) {
+			return true;
+		}
+		for (String suffix : SENSITIVE_SUFFIXES) {
+			if (normalized.endsWith(suffix)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -135,50 +159,38 @@ public final class AuditSanitizer {
 	}
 
 	/**
-	 * Remove secrets that appear inside free text: the values
-	 * {@link SecretRedactor} recorded, the secrets {@link SecretShapes} finds, the
-	 * values {@link SecretValueFinder} finds under secret keys, and JDBC URLs. Text
-	 * with a secret in JSON inside a string is left out whole, so the audit trail,
-	 * whose rows are never edited, does not depend on how that JSON was escaped.
+	 * Remove secrets that appear inside free text (bearer tokens, key=value
+	 * secrets, JDBC URLs, URL credentials, PEM private keys).
 	 *
 	 * @param text raw text
 	 * @return text with secrets replaced by {@link #REDACTED}
 	 */
 	public static String scrubText(String text) {
-		return scrub(text, false);
-	}
-
-	/**
-	 * Removes secrets from error text the way {@link #scrubText(String)} does, and
-	 * the cloud identifiers in it, such as AWS ARNs ({@link CloudIdentifiers}),
-	 * which the audit trail and the logs keep. A secret key inside nested escaped
-	 * JSON (such as {@code \"token\":\"abc\"}) has only its value masked, so the
-	 * rest of the error stays readable.
-	 *
-	 * @param text raw error text
-	 * @return text with secrets and cloud identifiers replaced by {@link #REDACTED}
-	 */
-	public static String scrubErrorText(String text) {
-		return scrub(text, true);
-	}
-
-	private static String scrub(String text, boolean errorText) {
 		if (text == null || text.isEmpty()) {
 			return text;
 		}
-		List<SecretValue> values = SecretValueFinder.findInText(text);
-		// the audit trail leaves out text with a secret in nested JSON whole, so
-		// its rows do not depend on how that JSON was escaped
-		if (!errorText && values.stream().anyMatch(SecretValue::isInNestedJson)) {
-			return REDACTED;
+		String scrubbed = PRIVATE_KEY.matcher(text).replaceAll(Matcher.quoteReplacement(REDACTED));
+		scrubbed = BEARER.matcher(scrubbed).replaceAll("$1" + Matcher.quoteReplacement(REDACTED));
+		// Nested encoded JSON has ambiguous quoting: omit it rather than risk partial
+		// redaction.
+		Matcher escaped = ESCAPED_KEY.matcher(scrubbed);
+		while (escaped.find()) {
+			if (isSensitiveKey(escaped.group(1))) {
+				return REDACTED;
+			}
 		}
-		// error text goes to users, who have no use for the cloud accounts, users and
-		// policies behind a call
-		List<SecretValue> cloudIdentifiers = errorText ? CloudIdentifiers.find(text) : List.of();
-		List<SecretValue> secrets = SecretValueFinder.combine(
-				List.of(SecretRedactor.findRecordedSecrets(text), SecretShapes.find(text), values, cloudIdentifiers));
-		String scrubbed = SecretValueFinder.replace(text, secrets, REDACTED);
-		return JDBC_URL.matcher(scrubbed).replaceAll(Matcher.quoteReplacement("jdbc:" + REDACTED));
+		Matcher assignments = KEY_VALUE_SECRET.matcher(scrubbed);
+		StringBuffer safe = new StringBuffer();
+		while (assignments.find()) {
+			String replacement = isSensitiveKey(assignments.group(2)) ? assignments.group(1) + assignments.group(2)
+					+ assignments.group(1) + assignments.group(3) + REDACTED : assignments.group();
+			assignments.appendReplacement(safe, Matcher.quoteReplacement(replacement));
+		}
+		assignments.appendTail(safe);
+		scrubbed = safe.toString();
+		scrubbed = JDBC_URL.matcher(scrubbed).replaceAll(Matcher.quoteReplacement("jdbc:" + REDACTED));
+		scrubbed = URL_USER_INFO.matcher(scrubbed).replaceAll("$1" + Matcher.quoteReplacement(REDACTED) + "@");
+		return scrubbed;
 	}
 
 	static String truncate(String value, int maxLength) {

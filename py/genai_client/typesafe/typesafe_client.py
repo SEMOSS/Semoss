@@ -19,18 +19,12 @@ from typesafe_sdk import (
 )
 from typesafe_sdk.constants import DEFAULT_TIMEOUT
 
-from ..text_generation.model_engine_exception import result_or_provider_error
-
 # Image input is an opt-in API feature, per the SDK docs.
 IMAGES_HEADER = "TypeSafe-Danger-Zone-Images"
 
 # How images reach the server: "assets" is the SDK's multipart upload (TypeSafe's
 # API); "images" is a JSON list of data URLs (vLLM and OpenJev /v1/systemone).
 IMAGE_FORMATS = ("assets", "images")
-
-# Request body compression: off unless the engine opts in with compression="zstd". The SDK
-# defaults to zstd when Python has it (3.14+), and vLLM /v1/systemone rejects zstd bodies.
-COMPRESSIONS = ("zstd", False)
 
 # Data URLs need a type; servers decode by content, so a missed sniff only mislabels.
 _IMAGE_SIGNATURES = {
@@ -63,16 +57,12 @@ class TypeSafeClientWrapper:
         timeout: float | None = None,
         max_retries: int = 2,
         image_format: str = "assets",
-        compression: str | bool = False,
     ):
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be a nonempty string")
         if image_format not in IMAGE_FORMATS:
             raise ValueError(f"image_format must be one of {IMAGE_FORMATS}")
-        if compression not in COMPRESSIONS:
-            raise ValueError(f"compression must be one of {COMPRESSIONS}")
         self.image_format = image_format
-        self.compression = compression
         options = TypeSafeCallOptions(timeout=timeout, max_retries=max_retries)
         self.api_key = api_key
         self.model = model
@@ -93,7 +83,6 @@ class TypeSafeClientWrapper:
                 base_url=self.base_url,
                 retry=RetryPolicy(max_retries=self.max_retries),
                 http_client=http_client,
-                compression=self.compression,
             )
         except Exception:
             http_client.close()
@@ -122,9 +111,6 @@ class TypeSafeClientWrapper:
 
         ``assets`` maps the alias the state or questions use for an image, such
         as ``<image_1>``, to its base64 bytes. They are sent per ``image_format``.
-
-        Invalid input is refused before the call. A call the provider fails gives
-        the provider's error response.
         """
         state = self._state_adapter.validate_python(state, strict=True)
         normalized = self._normalize_questions(questions)
@@ -145,15 +131,12 @@ class TypeSafeClientWrapper:
             send["extra_body"] = {"images": [self._data_url(data) for data in assets.values()]}
         elif images:
             send = {"assets": images, "extra_headers": {IMAGES_HEADER: "true"}}
+        answer = self._client.system_one(
+            state, normalized, timeout=options.timeout, retry=retry, **send
+        )
         # The SDK validates known answer types but drops unknown answer kinds and
         # extra fields from model_dump(). The HTTP JSON body preserves them too.
-        return result_or_provider_error(
-            lambda: self._client.system_one(
-                state, normalized, timeout=options.timeout, retry=retry, **send
-            ).raw_http_response.json(),
-            type(self).__name__,
-            self.model,
-        )
+        return answer.raw_http_response.json()
 
     @staticmethod
     def _without_aliases(state: Any, aliases: Mapping[str, str]) -> Any:

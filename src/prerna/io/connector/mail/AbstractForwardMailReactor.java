@@ -33,7 +33,6 @@ import java.util.List;
 import java.util.Map;
 
 import prerna.auth.User;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
@@ -126,14 +125,6 @@ public abstract class AbstractForwardMailReactor extends AbstractDraftDeliveryRe
 					+ "relative to the insight folder.";
 		default:
 			return super.describeKey(key);
-		}
-	}
-
-	@Override
-	protected final void defineAcceptedValues(ReactorDefinition.Key key) {
-		if (TO.equals(key.getName())) {
-			// a forward has nobody to go to unless somebody is named
-			key.minItems(1);
 		}
 	}
 }

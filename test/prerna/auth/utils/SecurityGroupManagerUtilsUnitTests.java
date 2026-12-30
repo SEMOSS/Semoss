@@ -44,6 +44,7 @@ import static org.mockito.Mockito.times;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,12 +61,9 @@ import org.mockito.MockedStatic;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.access.ModelUsageLimit;
-import prerna.auth.access.ModelUsageLimitKey;
-import prerna.auth.access.ModelUsageLimitRule;
 import prerna.date.SemossDate;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
-import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
 /**
@@ -73,7 +71,7 @@ import prerna.util.SystemEngineRegistry;
  * Microsoft directory is replaced with a static mock so each test decides
  * whether it is available and what adding a directory user does.
  */
-class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class SecurityGroupManagerUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String CUSTOM = SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE;
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
@@ -91,12 +89,11 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	private static final String DIRECTORY_USER_ID = "directory-user";
 	private static final String PROJECT_ID = "pid1";
 	private static final String ENGINE_ID = "eid1";
-	/** An end date far off, and the same moment as the tables store it, in UTC */
-	private static final String END_DATE = "2099-01-01T05:00:00+05:00";
-	private static final Timestamp STORED_END_DATE = Timestamp.valueOf("2099-01-01 00:00:00");
 
 	private static final Set<String> MANAGER_KEYS = Set.of("userid", "type", "dateadded", "name", "username", "email");
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 	private MockedStatic<MicrosoftGraphUserLookup> directory;
 
 	private User admin;
@@ -107,6 +104,8 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	@BeforeEach
 	void setup() throws Exception {
 		directory = mockStatic(MicrosoftGraphUserLookup.class);
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		manager = UnitTestSecurityAuthUtils.createUser("manager", false);
@@ -122,6 +121,8 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	@AfterEach
 	void cleanup() throws Exception {
 		directory.close();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	///
@@ -229,7 +230,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void userCanViewGroupManagers_editorsCannotViewBeforeTheTeamHasAccess() throws Exception {
+	void userCanViewGroupManagers_editorsCannotView() throws Exception {
 		UnitTestSecurityAuthUtils.createProject("pid", "pname", admin);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, "pid", OUTSIDER_ID, "EDIT");
 		UnitTestSecurityAuthUtils.createEngine("eid", "ename", admin);
@@ -284,7 +285,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void userCanViewGroupPeople_managersCanAndProjectReadersCannot() throws Exception {
+	void userCanViewGroupPeople_readersAndOtherTeamsCannot() throws Exception {
 		UnitTestSecurityAuthUtils.createProject("pid", "pname", admin);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, "pid", OUTSIDER_ID, "READ_ONLY");
 		groups.addGroupProjectPermission(admin, GROUP_ID, CUSTOM, "pid", 3, null);
@@ -329,7 +330,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void getGroupMembers_givesTheSameRefusalForAMissingGroupAsForAHiddenOne() {
+	void getGroupMembers_throughAResourceTellsSomeoneWhoCannotSeeTheMembersNothingElse() {
 		// a group that is not a custom group, or that does not exist, gets the same
 		// answer as a custom group the user cannot see
 		for (String groupId : List.of(NON_CUSTOM_GROUP_ID, "missing", GROUP_ID)) {
@@ -502,9 +503,10 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 		assertTrue(SecurityGroupManagerUtils.userIsGroupManager(outsider, GROUP_ID));
 		String grantedBy = "SELECT PERMISSIONGRANTEDBY || ':' || PERMISSIONGRANTEDBYTYPE FROM GROUPMANAGERS "
 				+ "WHERE GROUPID=? AND USERID=?";
-		assertEquals(MANAGER_ID + ":" + NATIVE, queryValue(grantedBy, GROUP_ID, OUTSIDER_ID));
-		assertNotNull(
-				queryValue("SELECT DATEADDED FROM GROUPMANAGERS WHERE GROUPID=? AND USERID=?", GROUP_ID, OUTSIDER_ID));
+		assertEquals(MANAGER_ID + ":" + NATIVE,
+				UnitTestGroupTables.queryValue(securityDb, grantedBy, GROUP_ID, OUTSIDER_ID));
+		assertNotNull(UnitTestGroupTables.queryValue(securityDb,
+				"SELECT DATEADDED FROM GROUPMANAGERS WHERE GROUPID=? AND USERID=?", GROUP_ID, OUTSIDER_ID));
 	}
 
 	@Test
@@ -538,7 +540,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void addGroupManager_requiresAGroupTheUserManagesALoginTypeAndAUserId() {
+	void addGroupManager_validatesTheGroupTypeAndUserId() {
 		assertEquals("Must define the group id", assertThrows(IllegalArgumentException.class,
 				() -> SecurityGroupManagerUtils.addGroupManager(admin, " ", OUTSIDER_ID, NATIVE)).getMessage());
 		// someone who does not manage a group is not told whether it is a custom
@@ -559,7 +561,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void addGroupManager_addsAMissingDirectoryUserThenTheManager() throws Exception {
+	void addGroupManager_addsAMissingDirectoryUserAfterValidation() throws Exception {
 		directory.when(MicrosoftGraphUserLookup::isEnabled).thenReturn(true);
 		directory.when(() -> MicrosoftGraphUserLookup.addMissingUser(any(), eq(DIRECTORY_USER_ID))).thenAnswer(call -> {
 			UnitTestGroupTables.insertUser(securityDb, DIRECTORY_USER_ID, MICROSOFT);
@@ -573,7 +575,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void addGroupManager_checksTheCallerGroupAndDuplicatesBeforeTheDirectory() throws Exception {
+	void addGroupManager_checksRightsAndDuplicatesBeforeTheDirectory() throws Exception {
 		directory.when(MicrosoftGraphUserLookup::isEnabled).thenReturn(true);
 		UnitTestGroupTables.insertManager(securityDb, GROUP_ID, DIRECTORY_USER_ID, MICROSOFT);
 
@@ -581,8 +583,8 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 				() -> SecurityGroupManagerUtils.addGroupManager(outsider, GROUP_ID, "someone-new", MICROSOFT));
 		assertThrows(IllegalArgumentException.class,
 				() -> SecurityGroupManagerUtils.addGroupManager(admin, GROUP_ID, DIRECTORY_USER_ID, MICROSOFT));
-		assertThrows(IllegalArgumentException.class, () -> SecurityGroupManagerUtils.addGroupManager(groups, admin,
-				NON_CUSTOM_GROUP_ID, "someone-new", MICROSOFT));
+		assertThrows(IllegalArgumentException.class,
+				() -> SecurityGroupManagerUtils.addGroupManager(admin, NON_CUSTOM_GROUP_ID, "someone-new", MICROSOFT));
 
 		directory.verify(() -> MicrosoftGraphUserLookup.addMissingUser(any(), any()), never());
 	}
@@ -622,7 +624,9 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 
 		assertEquals("User directory-user already manages group team", e.getMessage());
 		assertEquals(1L,
-				count("SELECT COUNT(*) FROM GROUPMANAGERS WHERE GROUPID=? AND USERID=?", GROUP_ID, DIRECTORY_USER_ID));
+				((Number) UnitTestGroupTables.queryValue(securityDb,
+						"SELECT COUNT(*) FROM GROUPMANAGERS WHERE GROUPID=? AND USERID=?", GROUP_ID, DIRECTORY_USER_ID))
+						.longValue());
 	}
 
 	///
@@ -679,7 +683,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void aManagerReadsTheMembersAndNonMembersOfTheirGroup() throws Exception {
+	void memberReads_managerReadsMembersAndNonMembers() throws Exception {
 		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, null);
 
 		List<Map<String, Object>> members = SecurityGroupManagerUtils.getGroupMembers(manager, GROUP_ID, null, 0, 0);
@@ -694,7 +698,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void aPageOfMembersHasAMaximumSizeButTheFullListDoesNot() throws Exception {
+	void memberReads_pagesAreClampedButTheFullListIsNot() throws Exception {
 		int extra = SecurityGroupManagerUtils.MAX_PAGE_SIZE + 5;
 		UnitTestGroupTables.insertUsers(securityDb, "member", extra, NATIVE, GROUP_ID);
 		UnitTestGroupTables.insertUsers(securityDb, "user", extra, NATIVE, null);
@@ -710,7 +714,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void detailsAndMembersAreRefusedToSomeoneWhoCannotManageTheGroup() {
+	void memberReads_denyUsersWhoCannotManageTheGroup() {
 		assertThrows(IllegalAccessException.class, () -> SecurityGroupManagerUtils.getGroupDetails(outsider, GROUP_ID));
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.getGroupMembers(outsider, GROUP_ID, null, 0, 0));
@@ -725,7 +729,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void getGroupMembers_refusesAGroupThatIsNotCustomWithoutSayingSo() {
+	void memberReads_tellSomeoneWhoDoesNotManageTheGroupNothingElse() {
 		IllegalAccessException e = assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.getGroupMembers(admin, NON_CUSTOM_GROUP_ID, null, 0, 0));
 		assertEquals(MANAGERS_ONLY, e.getMessage());
@@ -736,7 +740,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	///
 
 	@Test
-	void theAdminVersionsDoNotCheckAgainWhetherTheUserIsAnAdmin() throws Exception {
+	void adminVersions_doNotAskTheDatabaseAgainWhetherTheUserIsAnAdmin() throws Exception {
 		try (MockedStatic<SecurityAdminUtils> adminCheck = mockStatic(SecurityAdminUtils.class, CALLS_REAL_METHODS)) {
 			SecurityGroupManagerUtils.addUserToGroup(groups, admin, GROUP_ID, OUTSIDER_ID, NATIVE, null);
 			SecurityGroupManagerUtils.removeUserFromGroup(groups, GROUP_ID, OUTSIDER_ID, NATIVE);
@@ -753,14 +757,12 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void theAdminVersionsRefuseACallWithoutTheAdminGroupUtilities() throws Exception {
+	void adminVersions_requireTheAdminGroupUtilities() throws Exception {
 		AdminSecurityGroupUtils none = null;
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.addUserToGroup(none, admin, GROUP_ID, OUTSIDER_ID, NATIVE, null));
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.removeUserFromGroup(none, GROUP_ID, OUTSIDER_ID, NATIVE));
-		assertThrows(IllegalAccessException.class, () -> SecurityGroupManagerUtils.editGroupMemberEndDate(none, admin,
-				GROUP_ID, OUTSIDER_ID, NATIVE, END_DATE));
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.addGroupManager(none, admin, GROUP_ID, OUTSIDER_ID, NATIVE));
 		assertThrows(IllegalAccessException.class,
@@ -772,7 +774,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void theAdminVersionsRefuseAGroupThatIsNotCustom() {
+	void adminVersions_stillOnlyWorkOnCustomGroups() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> SecurityGroupManagerUtils.getGroupManagers(groups, NON_CUSTOM_GROUP_ID));
 		assertEquals("Group msgroup is not a custom group", e.getMessage());
@@ -785,93 +787,41 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	///
 
 	@Test
-	void aManagerReadsOnlyTheProjectsAndEnginesOfTheirGroup() throws Exception {
+	void resourceReads_showAManagerTheGroupsProjectsAndEngines() throws Exception {
 		UnitTestSecurityAuthUtils.createProject(PROJECT_ID, "Project One", admin);
 		UnitTestSecurityAuthUtils.createEngine(ENGINE_ID, "Engine One", admin);
 		groups.addGroupProjectPermission(admin, GROUP_ID, CUSTOM, PROJECT_ID, 3, null);
 		groups.addGroupEnginePermission(admin, GROUP_ID, CUSTOM, ENGINE_ID, 3, null);
 
 		assertEquals(List.of(PROJECT_ID),
-				SecurityGroupManagerUtils.getProjectsForGroup(manager, GROUP_ID, null, 0, 0, null).stream()
+				SecurityGroupManagerUtils.getProjectsForGroup(manager, GROUP_ID, null, 0, 0, false).stream()
 						.map(row -> row.get("project_id")).toList());
-		assertEquals(1L, SecurityGroupManagerUtils.getNumProjectsForGroup(manager, GROUP_ID, null, null));
+		assertEquals(1L, SecurityGroupManagerUtils.getNumProjectsForGroup(manager, GROUP_ID, null, false));
 		assertEquals(List.of(ENGINE_ID), SecurityGroupManagerUtils.getEnginesForGroup(manager, GROUP_ID, null, 0, 0)
 				.stream().map(row -> row.get("engine_id")).toList());
 		assertEquals(1L, SecurityGroupManagerUtils.getNumEnginesForGroup(manager, GROUP_ID, null));
 
 		// another group's resources are not mixed in
-		assertEquals(0L, SecurityGroupManagerUtils.getNumProjectsForGroup(admin, OTHER_GROUP_ID, null, null));
+		assertEquals(0L, SecurityGroupManagerUtils.getNumProjectsForGroup(admin, OTHER_GROUP_ID, null, false));
 		assertEquals(0L, SecurityGroupManagerUtils.getNumEnginesForGroup(admin, OTHER_GROUP_ID, null));
 	}
 
 	@Test
-	void projectsAndEnginesAreRefusedToSomeoneWhoCannotManageTheGroup() {
+	void resourceReads_denyUsersWhoCannotManageTheGroup() {
 		assertThrows(IllegalAccessException.class,
-				() -> SecurityGroupManagerUtils.getProjectsForGroup(outsider, GROUP_ID, null, 0, 0, null));
+				() -> SecurityGroupManagerUtils.getProjectsForGroup(outsider, GROUP_ID, null, 0, 0, false));
 		assertThrows(IllegalAccessException.class,
-				() -> SecurityGroupManagerUtils.getNumProjectsForGroup(outsider, GROUP_ID, null, null));
+				() -> SecurityGroupManagerUtils.getNumProjectsForGroup(outsider, GROUP_ID, null, false));
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.getEnginesForGroup(outsider, GROUP_ID, null, 0, 0));
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.getNumEnginesForGroup(outsider, GROUP_ID, null));
 		assertThrows(IllegalAccessException.class,
-				() -> SecurityGroupManagerUtils.getProjectsForGroup(manager, OTHER_GROUP_ID, null, 0, 0, null));
+				() -> SecurityGroupManagerUtils.getProjectsForGroup(manager, OTHER_GROUP_ID, null, 0, 0, false));
 
 		IllegalAccessException e = assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupManagerUtils.getEnginesForGroup(admin, NON_CUSTOM_GROUP_ID, null, 0, 0));
 		assertEquals(MANAGERS_ONLY, e.getMessage());
-	}
-
-	///
-	/// getTeamTotal
-	///
-
-	@Test
-	void getTeamTotal_showsAManagerTheTotalOfTheirGroupAlone() throws Exception {
-		assertNull(SecurityGroupManagerUtils.getTeamTotal(manager, GROUP_ID));
-		saveTeamTotal(GROUP_ID, CUSTOM, 1000);
-		saveTeamTotal(OTHER_GROUP_ID, CUSTOM, 2000);
-		// a login provider's group can have the same name as the custom group
-		saveTeamTotal(GROUP_ID, MICROSOFT, 3000);
-
-		ModelUsageLimit total = SecurityGroupManagerUtils.getTeamTotal(manager, GROUP_ID);
-
-		assertFalse(total.isUnlimited());
-		assertEquals(List.of(1000L), total.getRules().stream().map(ModelUsageLimitRule::getAmount).toList());
-	}
-
-	@Test
-	void getTeamTotal_deniesUsersWhoCannotManageTheGroup() throws Exception {
-		saveTeamTotal(GROUP_ID, CUSTOM, 1000);
-		saveTeamTotal(OTHER_GROUP_ID, CUSTOM, 2000);
-		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, null);
-
-		// being a member of the group is not enough
-		IllegalAccessException e = assertThrows(IllegalAccessException.class,
-				() -> SecurityGroupManagerUtils.getTeamTotal(outsider, GROUP_ID));
-		assertEquals(MANAGERS_ONLY, e.getMessage());
-		assertThrows(IllegalAccessException.class,
-				() -> SecurityGroupManagerUtils.getTeamTotal(manager, OTHER_GROUP_ID));
-		assertThrows(IllegalAccessException.class,
-				() -> SecurityGroupManagerUtils.getTeamTotal(admin, NON_CUSTOM_GROUP_ID));
-	}
-
-	@ParameterizedTest
-	@NullAndEmptySource
-	void getTeamTotal_requiresTheGroupId(String groupId) {
-		assertThrows(IllegalArgumentException.class, () -> SecurityGroupManagerUtils.getTeamTotal(manager, groupId));
-	}
-
-	/**
-	 * Saves a team's total of shared tokens a day.
-	 */
-	private static void saveTeamTotal(String groupId, String type, long tokensADay) throws Exception {
-		ModelUsageLimit limit = ModelUsageLimit.of(List.of(new ModelUsageLimitRule(ModelUsageLimitRule.Metric.TOKENS,
-				tokensADay, ModelUsageLimitRule.Window.DAY, ModelUsageLimitRule.Counts.SHARED)));
-		QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), connection -> {
-			SecurityModelUsageLimitUtils.setLimit(connection, ModelUsageLimitKey.teamTotal(groupId, type), limit, null);
-			return null;
-		});
 	}
 
 	///
@@ -941,7 +891,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void addUserToGroup_checksTheCallerAndMembershipBeforeTheDirectory() throws Exception {
+	void addUserToGroup_checksRightsAndMembershipBeforeTheDirectory() throws Exception {
 		directory.when(MicrosoftGraphUserLookup::isEnabled).thenReturn(true);
 		UnitTestGroupTables.insertUser(securityDb, DIRECTORY_USER_ID, MICROSOFT);
 		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, DIRECTORY_USER_ID, MICROSOFT);
@@ -962,76 +912,6 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 				() -> SecurityGroupManagerUtils.addUserToGroup(manager, GROUP_ID, "nobody", NATIVE, null));
 
 		assertEquals("User nobody does not exist", e.getMessage());
-	}
-
-	///
-	/// editGroupMemberEndDate
-	///
-
-	@Test
-	void editGroupMemberEndDate_managerSetsMovesAndRemovesIt() throws Exception {
-		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, null);
-		Object added = memberValue("DATEADDED", OUTSIDER_ID);
-
-		SecurityGroupManagerUtils.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, "native", END_DATE);
-		assertEquals(STORED_END_DATE, memberEndDate(OUTSIDER_ID));
-		assertNotNull(
-				SecurityGroupManagerUtils.getGroupMembers(manager, GROUP_ID, null, 0, 0).getFirst().get("enddate"));
-
-		SecurityGroupManagerUtils.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, NATIVE,
-				"2098-06-30T12:00:00Z");
-		assertEquals(Timestamp.valueOf("2098-06-30 12:00:00"), memberEndDate(OUTSIDER_ID));
-
-		SecurityGroupManagerUtils.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, NATIVE, " ");
-		assertNull(memberEndDate(OUTSIDER_ID));
-		Map<String, Object> member = SecurityGroupManagerUtils.getGroupMembers(manager, GROUP_ID, null, 0, 0)
-				.getFirst();
-		assertTrue(member.containsKey("enddate"));
-		assertNull(member.get("enddate"));
-
-		// the member stays the same one, added when they were
-		assertEquals(added, memberValue("DATEADDED", OUTSIDER_ID));
-		assertEquals(List.of(OUTSIDER_ID + ":" + NATIVE), UnitTestGroupTables.members(securityDb, GROUP_ID));
-	}
-
-	@Test
-	void editGroupMemberEndDate_changesOnlyTheMatchingLogin() throws Exception {
-		UnitTestGroupTables.insertUser(securityDb, OUTSIDER_ID, MICROSOFT);
-		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, null);
-		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, MICROSOFT, null);
-
-		SecurityGroupManagerUtils.editGroupMemberEndDate(groups, admin, GROUP_ID, OUTSIDER_ID, MICROSOFT, END_DATE);
-
-		assertEquals(STORED_END_DATE, memberEndDate(OUTSIDER_ID, MICROSOFT));
-		assertNull(memberEndDate(OUTSIDER_ID, NATIVE));
-	}
-
-	@Test
-	void editGroupMemberEndDate_refusesARequestThatGivesNone() throws Exception {
-		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, END_DATE);
-
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> SecurityGroupManagerUtils.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, NATIVE, null));
-
-		assertEquals("Must define the end date, blank for a membership that never ends", e.getMessage());
-		assertEquals(STORED_END_DATE, memberEndDate(OUTSIDER_ID));
-	}
-
-	@Test
-	void editGroupMemberEndDate_refusesANonMemberAnUnreadableDateAndANonManager() throws Exception {
-		assertEquals("User outsiderid does not have access to group team",
-				assertThrows(IllegalArgumentException.class, () -> SecurityGroupManagerUtils
-						.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, NATIVE, END_DATE)).getMessage());
-
-		groups.addUserToGroup(admin, GROUP_ID, OUTSIDER_ID, NATIVE, END_DATE);
-		assertEquals("The end date not-a-date is not a valid date",
-				assertThrows(IllegalArgumentException.class, () -> SecurityGroupManagerUtils
-						.editGroupMemberEndDate(manager, GROUP_ID, OUTSIDER_ID, NATIVE, "not-a-date")).getMessage());
-		// a member who does not manage the team cannot make their own place last
-		assertThrows(IllegalAccessException.class,
-				() -> SecurityGroupManagerUtils.editGroupMemberEndDate(outsider, GROUP_ID, OUTSIDER_ID, NATIVE, ""));
-
-		assertEquals(STORED_END_DATE, memberEndDate(OUTSIDER_ID));
 	}
 
 	///
@@ -1056,7 +936,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void removeUserFromGroup_refusesAMissingUserIdAndANonManager() throws Exception {
+	void removeUserFromGroup_validatesAndChecksRights() throws Exception {
 		groups.addUserToGroup(admin, GROUP_ID, ADMIN_ID, NATIVE, null);
 
 		assertEquals("Must define the user id",
@@ -1102,16 +982,7 @@ class SecurityGroupManagerUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	private Object memberEndDate(String userId) throws Exception {
-		return memberValue("ENDDATE", userId);
-	}
-
-	private Object memberEndDate(String userId, String userType) throws Exception {
-		return queryValue("SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=? AND TYPE=?", GROUP_ID,
-				userId, userType);
-	}
-
-	private Object memberValue(String column, String userId) throws Exception {
-		return queryValue("SELECT " + column + " FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=?", GROUP_ID,
-				userId);
+		return UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=?", GROUP_ID, userId);
 	}
 }

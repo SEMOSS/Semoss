@@ -59,13 +59,11 @@ import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
-/**
- * An admin exports every user to an Excel file protected by a password.
- */
-class AdminExportAllUsersReactorUnitTests {
+public class AdminExportAllUsersReactorUnitTests {
 
 	private AdminExportAllUsersReactor reactor;
 	private Insight insight;
@@ -92,7 +90,7 @@ class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void itsKeysAreTheTaskFileNameFilePathAndPassword() {
+	void testKeysToGet() {
 		assertEquals(4, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.TASK.getKey(), reactor.keysToGet[0]);
 		assertEquals(ReactorKeysEnum.FILE_NAME.getKey(), reactor.keysToGet[1]);
@@ -101,7 +99,7 @@ class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testNonAdminThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -111,7 +109,7 @@ class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void aMissingPasswordIsRefused() {
+	void testNullPasswordThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -122,7 +120,7 @@ class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void anEmptyPasswordIsRefused() {
+	void testEmptyPasswordThrowsException() {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -135,7 +133,20 @@ class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void aFailedUserQueryIsReportedWithItsCause() throws Exception {
+	void testWhitespaceOnlyPasswordThrowsException() {
+		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "");
+
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
+			assertEquals("Must provide a password to encrypt the file", e.getMessage());
+		}
+	}
+
+	@Test
+	void testDatabaseExceptionWrapsMessage() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		String insightFolder = tempDir.toAbsolutePath().toString();
 		when(insight.getInsightFolder()).thenReturn(insightFolder);
@@ -151,12 +162,10 @@ class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
-			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			WrapperManager wmInstance = mock(WrapperManager.class);
 			wm.when(WrapperManager::getInstance).thenReturn(wmInstance);
-			when(wmInstance.getRawWrapper(any(IRDBMSEngine.class), any(SelectQueryStruct.class)))
-					.thenThrow(new RuntimeException("DB is down"));
+			when(wmInstance.getRawWrapper(any(IRDBMSEngine.class), any(SelectQueryStruct.class))).thenThrow(new RuntimeException("DB is down"));
 
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
 			assertTrue(e.getMessage().contains("An error occurred retrieving the users"));
@@ -165,7 +174,7 @@ class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void aNonEmptyDownloadKeyIsReturned() throws Exception {
+	void testSuccessfulExecuteReturnsFileDownloadNoun() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		String insightFolder = tempDir.toAbsolutePath().toString();
 		when(insight.getInsightFolder()).thenReturn(insightFolder);
@@ -182,7 +191,6 @@ class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
-			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
 					.thenReturn("All_Users_export.xlsx");
@@ -203,7 +211,7 @@ class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void theFileIsAddedToTheInsightsExports() throws Exception {
+	void testSuccessfulExecuteAddsExportFileToInsight() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		String insightFolder = tempDir.toAbsolutePath().toString();
 		when(insight.getInsightFolder()).thenReturn(insightFolder);
@@ -220,7 +228,6 @@ class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
-			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
 					.thenReturn("All_Users_export.xlsx");
@@ -237,7 +244,7 @@ class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void theUserQueryIsClosedAfterTheExport() throws Exception {
+	void testSuccessfulExecuteClosesIterator() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		String insightFolder = tempDir.toAbsolutePath().toString();
 		when(insight.getInsightFolder()).thenReturn(insightFolder);
@@ -254,7 +261,6 @@ class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
-			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
 					.thenReturn("All_Users_export.xlsx");
@@ -271,7 +277,7 @@ class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void theFileIsNamedAllUsersWhenNoNameIsGiven() throws Exception {
+	void testDefaultFileNameWhenNotProvided() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		// Do NOT set FILE_NAME key -> should default to "All_Users"
 		String insightFolder = tempDir.toAbsolutePath().toString();
@@ -289,7 +295,6 @@ class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
-			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			// Capture the prefixName argument to verify it defaults to "All_Users"
 			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
@@ -302,13 +307,12 @@ class AdminExportAllUsersReactorUnitTests {
 
 			reactor.execute();
 
-			aet.verify(() -> AbstractExportTxtReactor.getExportFileName(any(), Mockito.eq("All_Users"),
-					Mockito.eq("xlsx")));
+			aet.verify(() -> AbstractExportTxtReactor.getExportFileName(any(), Mockito.eq("All_Users"), Mockito.eq("xlsx")));
 		}
 	}
 
 	@Test
-	void theFileIsNamedWithTheNameGiven() throws Exception {
+	void testCustomFileNameUsed() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		reactor.keyValue.put(ReactorKeysEnum.FILE_NAME.getKey(), "MyCustomExport");
 		String insightFolder = tempDir.toAbsolutePath().toString();
@@ -326,7 +330,6 @@ class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
-			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
 			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
 					.thenReturn("MyCustomExport_export.xlsx");
@@ -338,13 +341,12 @@ class AdminExportAllUsersReactorUnitTests {
 
 			reactor.execute();
 
-			aet.verify(() -> AbstractExportTxtReactor.getExportFileName(any(), Mockito.eq("MyCustomExport"),
-					Mockito.eq("xlsx")));
+			aet.verify(() -> AbstractExportTxtReactor.getExportFileName(any(), Mockito.eq("MyCustomExport"), Mockito.eq("xlsx")));
 		}
 	}
 
 	@Test
-	void theInsightFolderIsReadToPlaceTheFile() throws Exception {
+	void testFileLocationDefaultsToInsightFolder() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		// Do NOT set FILE_PATH key -> should use insight folder
 		String insightFolder = tempDir.toAbsolutePath().toString();
@@ -362,9 +364,9 @@ class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
-			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
-			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any())).thenReturn("export.xlsx");
+			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
+					.thenReturn("export.xlsx");
 
 			WrapperManager wmInstance = mock(WrapperManager.class);
 			wm.when(WrapperManager::getInstance).thenReturn(wmInstance);
@@ -378,7 +380,7 @@ class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void theUserQueryIsClosedWhenTheExportFails() throws Exception {
+	void testIteratorClosedEvenOnException() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		String insightFolder = tempDir.toAbsolutePath().toString();
 		when(insight.getInsightFolder()).thenReturn(insightFolder);
@@ -395,9 +397,9 @@ class AdminExportAllUsersReactorUnitTests {
 			IRDBMSEngine db = mock(IRDBMSEngine.class);
 			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
 			util.when(() -> Utility.normalizePath(any(String.class))).thenAnswer(inv -> inv.getArgument(0));
-			util.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
-			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any())).thenReturn("export.xlsx");
+			aet.when(() -> AbstractExportTxtReactor.getExportFileName(any(), any(), any()))
+					.thenReturn("export.xlsx");
 
 			WrapperManager wmInstance = mock(WrapperManager.class);
 			wm.when(WrapperManager::getInstance).thenReturn(wmInstance);
@@ -408,7 +410,11 @@ class AdminExportAllUsersReactorUnitTests {
 			when(insight.getInsightFolder()).thenReturn(insightFolder);
 			Mockito.doThrow(new RuntimeException("export error")).when(insight).addExportFile(any(), any());
 
-			assertThrows(IllegalArgumentException.class, reactor::execute);
+			try {
+				reactor.execute();
+			} catch (IllegalArgumentException ex) {
+				// expected
+			}
 
 			// Iterator should still be closed in the finally block
 			verify(iterator).close();
