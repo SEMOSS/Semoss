@@ -46,35 +46,26 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
-import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.github.f4b6a3.uuid.alt.GUID;
 import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.collaboration.BrainPeopleUtils;
-import prerna.collaboration.CollaborationBrand;
 import prerna.collaboration.CollaborationUtils;
 import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.notifications.NotificationDbUtils;
-import prerna.notifications.NotificationService;
 import prerna.om.Insight;
 import prerna.reactor.agent.AgentRunContext;
-import prerna.util.NotificationConstants;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 /**
  * Delegates a question from an agent run to a person. The owner keeps a HUMAN
@@ -136,10 +127,9 @@ public final class HumanDelegationService {
 		if (parent == null) {
 			throw new IllegalArgumentException(TOOL_NAME + " must be called from an agent run");
 		}
-		if (!CollaborationUtils.isCollaborationRoom(
-				ModelInferenceLogsUtils.getRoomById(parent.roomId(), ownerInsight.getUserIdAndType()))) {
-			throw new IllegalStateException(
-					TOOL_NAME + " is only available in " + CollaborationBrand.name() + " rooms");
+		if (!CollaborationUtils
+				.isCollaborationRoom(ModelInferenceLogsUtils.getRoomById(parent.roomId(), ownerInsight.getUserId()))) {
+			throw new IllegalStateException(TOOL_NAME + " is only available in collaboration rooms");
 		}
 		String question = bounded(args, "question", MAX_QUESTION_LENGTH, true);
 		String context = bounded(args, "context", MAX_CONTEXT_LENGTH, false);
@@ -169,7 +159,8 @@ public final class HumanDelegationService {
 		packet.put("responseFormat", responseFormat);
 		packet.put("dueAt", dueAt);
 		if (!sources.isEmpty()) {
-			packet.put("files", copyFiles(sources, assigneeRoomId, REQUEST_FILES_FOLDER));
+			packet.put("files", copyFiles(sources,
+					Paths.get(Room.roomFolderPath(assigneeRoomId)).resolve(REQUEST_FILES_FOLDER), assigneeRoomId));
 		}
 		if (!links.isEmpty()) {
 			packet.put("links", links);
@@ -187,19 +178,18 @@ public final class HumanDelegationService {
 		action.put("toolName", ASSIGNEE_ACTION);
 		action.put("toolArgs", packet);
 		action.put("toolMeta", meta);
-		AgentRunActionStore.insertPendingActions(childRunId, assigneeRoomId, assignee.userIdAndType(), List.of(action));
+		AgentRunActionStore.insertPendingActions(childRunId, assigneeRoomId, assignee.userId(), List.of(action));
 
 		AgentRunRequest childRequest = new AgentRunRequest(null, question, null, null, null,
 				AgentRunContext.DEFAULT_MAX_TURNS, AgentRunContext.DEFAULT_MAX_REFLECTIONS, null, null, ownerInsight)
 				.withParentRunId(parent.runId()).withCompletionMode(mode).withHumanExecutor(assignee.label());
 		try {
-			AgentRunStore.insertInputRequired(childRunId, childRequest, parent.userId(), parent.userType());
+			AgentRunStore.insertInputRequired(childRunId, childRequest, parent.userId());
 		} catch (RuntimeException e) {
 			AgentRunActionStore.cancelPendingForRun(childRunId);
 			throw e;
 		}
 		logger.info("Delegated childRunId={} parentRunId={} actionId={}", childRunId, parent.runId(), actionId);
-		notifyAssignee(actionId, assigneeRoomId, requester, assignee);
 
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("runId", childRunId);
@@ -222,8 +212,8 @@ public final class HumanDelegationService {
 			if (token == null || token.getId() == null) {
 				continue;
 			}
-			for (Map<String, Object> action : AgentRunActionStore.getAssignedActions(
-					Pair.with(token.getId(), provider.getLabel()), ASSIGNEE_ACTION, statusFilter, LIST_LIMIT)) {
+			for (Map<String, Object> action : AgentRunActionStore.getAssignedActions(token.getId(), ASSIGNEE_ACTION,
+					statusFilter, LIST_LIMIT)) {
 				if (assignedTo(action, provider)) {
 					out.add(view(action));
 				}
@@ -249,15 +239,13 @@ public final class HumanDelegationService {
 		Map<String, Object> action = findAssigned(requireUser(insight), actionId);
 		actionId = (String) action.get("actionId");
 		String runId = (String) action.get("runId");
-		Pair<String, String> assigneeIdAndType = Pair.with((String) action.get("userId"),
-				ValueUtils.trimToNull(action.get("userType")));
+		String userId = (String) action.get("userId");
 		if (STATUS_CANCELLED.equals(action.get("status"))) {
-			dismissAssigneeNotification(action);
 			throw new IllegalStateException(
 					requesterLabel(parseJson(action.get("toolMeta"))) + " withdrew this request, so nothing was sent.");
 		}
 		if (STATUS_PENDING.equals(action.get("status"))) {
-			String result = decline ? ValueUtils.trimToNull(reason) : ValueUtils.trimToNull(response);
+			String result = decline ? trimToNull(reason) : trimToNull(response);
 			if (!decline && result == null) {
 				throw new IllegalArgumentException("response is required");
 			}
@@ -270,9 +258,9 @@ public final class HumanDelegationService {
 				copyFilesToOwnerRoom((String) action.get("roomId"), runId, files);
 			}
 			// Only one submission can move the action off PENDING.
-			AgentRunActionStore.markDecided(actionId, runId, assigneeIdAndType, null, result,
+			AgentRunActionStore.markDecided(actionId, runId, userId, null, result,
 					decline ? STATUS_DECLINED : STATUS_RESPONDED, null);
-			action = AgentRunActionStore.getActionById(actionId, assigneeIdAndType);
+			action = AgentRunActionStore.getActionById(actionId, userId);
 		}
 		// Re-applied on duplicates, so a crash between the two writes heals on retry.
 		String status = (String) action.get("status");
@@ -284,124 +272,14 @@ public final class HumanDelegationService {
 					result == null ? DECLINED_PREFIX : DECLINED_PREFIX + ": " + result);
 		}
 		AgentRunService.get().queueChildCompletion(runId);
-		dismissAssigneeNotification(action);
 		return view(action);
-	}
-
-	/**
-	 * Inbox notice for the assignee. The text is fixed and names only the
-	 * requester; the request itself stays in the assignee's room.
-	 */
-	private static void notifyAssignee(String actionId, String roomId, Person requester, Person assignee) {
-		notifyPerson(NotificationConstants.Type.DELEGATION_REQUEST, notificationId(actionId), actionId, roomId,
-				requester, assignee, requester.shortName() + " sent you a request",
-				"Open the request to review it and respond.");
-	}
-
-	/**
-	 * Tells the other person how a delegation ended, once the requester's room has
-	 * the result: the requester hears about an answer or a decline, the assignee
-	 * about a withdrawal. The assignee's request notice is cleared either way.
-	 * Delivery retries call this again; the notification ids keep it to one each.
-	 *
-	 * @param outcome RESPONDED, DECLINED, CANCELLED, or UNANSWERED, as posted to
-	 *                the requester's room
-	 */
-	static void notifySettled(String childRunId, String requesterRoomId, String outcome) {
-		if (!NotificationDbUtils.isInitalized()) {
-			return;
-		}
-		try {
-			Map<String, Object> action = AgentRunActionStore.getActionsForRun(childRunId).stream()
-					.filter(HumanDelegationService::isDelegationAction).findFirst().orElse(null);
-			if (action == null) {
-				return;
-			}
-			dismissAssigneeNotification(action);
-			Map<String, Object> meta = parseJson(action.get("toolMeta"));
-			// Rows from before the Person meta cannot be addressed.
-			if (!(meta.get("requester") instanceof Map<?, ?> from) || !(meta.get("assignee") instanceof Map<?, ?> to)) {
-				return;
-			}
-			Person requester = Person.fromMap(from);
-			Person assignee = Person.fromMap(to);
-			String actionId = (String) action.get("actionId");
-			switch (outcome) {
-			case STATUS_RESPONDED -> notifyPerson(NotificationConstants.Type.DELEGATION_RESPONSE,
-					outcomeNotificationId(actionId, outcome), actionId, requesterRoomId, requester, assignee,
-					assignee.shortName() + " responded to your request",
-					"Open the conversation to read their response.");
-			case STATUS_DECLINED -> notifyPerson(NotificationConstants.Type.DELEGATION_DECLINED,
-					outcomeNotificationId(actionId, outcome), actionId, requesterRoomId, requester, assignee,
-					assignee.shortName() + " declined your request", "Open the conversation for details.");
-			case STATUS_CANCELLED ->
-				notifyPerson(NotificationConstants.Type.DELEGATION_WITHDRAWN, outcomeNotificationId(actionId, outcome),
-						actionId, (String) action.get("roomId"), requester, assignee,
-						requester.shortName() + " withdrew their request", "You no longer need to respond to it.");
-			default -> {
-				// Nothing reached either person, so there is nothing to tell them.
-			}
-			}
-		} catch (RuntimeException e) {
-			logger.warn("Unable to send delegation notifications for childRunId={}", childRunId, e);
-		}
-	}
-
-	/**
-	 * One Collaboration inbox notice about a delegation. It goes to the assignee
-	 * for a request or a withdrawal, and to the requester for an answer or a
-	 * decline. Best effort: the delegation is already committed either way.
-	 */
-	private static void notifyPerson(String type, String notificationId, String actionId, String roomId,
-			Person requester, Person assignee, String title, String message) {
-		if (!NotificationDbUtils.isInitalized()) {
-			return;
-		}
-		boolean toRequester = NotificationConstants.Type.DELEGATION_RESPONSE.equals(type)
-				|| NotificationConstants.Type.DELEGATION_DECLINED.equals(type);
-		Person recipient = toRequester ? requester : assignee;
-		Person sender = toRequester ? assignee : requester;
-		try {
-			Map<String, Object> metadata = new LinkedHashMap<>();
-			metadata.put("actionId", actionId);
-			metadata.put("roomId", roomId);
-			metadata.put("requester", requester.toMap());
-			metadata.put("assignee", assignee.toMap());
-			NotificationService.createCollaborationNotification(notificationId, type, recipient.userId(),
-					recipient.provider(), StringUtils.abbreviate(title, 255), message, sender.userId(),
-					sender.provider(), roomId, GSON.toJson(metadata));
-		} catch (RuntimeException e) {
-			logger.warn("Unable to send the {} notification for actionId={}", type, actionId, e);
-		}
-	}
-
-	private static void dismissAssigneeNotification(Map<String, Object> action) {
-		if (!NotificationDbUtils.isInitalized()
-				|| !(parseJson(action.get("toolMeta")).get("assignee") instanceof Map<?, ?> person)) {
-			return;
-		}
-		try {
-			Person assignee = Person.fromMap(person);
-			NotificationService.dismissUserNotification(notificationId((String) action.get("actionId")),
-					assignee.userId(), assignee.provider());
-		} catch (RuntimeException e) {
-			logger.warn("Unable to clear the delegation notification for actionId={}", action.get("actionId"), e);
-		}
-	}
-
-	private static String notificationId(String actionId) {
-		return deterministicId("semoss:delegation-notification:" + actionId);
-	}
-
-	private static String outcomeNotificationId(String actionId, String outcome) {
-		return deterministicId("semoss:delegation-notification:" + outcome + ":" + actionId);
 	}
 
 	/** The delegation a room was created for, or null for ordinary rooms. */
 	public static String delegationActionId(Room room) {
 		Object value = room == null || room.getOptionsMap() == null ? null
 				: room.getOptionsMap().get(ROOM_OPTION_ACTION_ID);
-		return ValueUtils.trimToNull(value);
+		return trimToNull(value);
 	}
 
 	/**
@@ -444,8 +322,8 @@ public final class HumanDelegationService {
 		try {
 			boolean decline = Boolean.parseBoolean(String.valueOf(params == null ? null : params.get("decline")));
 			Map<String, Object> outcome = respond(insight, actionId,
-					ValueUtils.trimToNull(params == null ? null : params.get("response")), decline,
-					ValueUtils.trimToNull(params == null ? null : params.get("reason")),
+					trimToNull(params == null ? null : params.get("response")), decline,
+					trimToNull(params == null ? null : params.get("reason")),
 					stringList(params == null ? null : params.get("files")));
 			Map<String, Object> summary = new LinkedHashMap<>();
 			summary.put("status", outcome.get("status"));
@@ -477,17 +355,15 @@ public final class HumanDelegationService {
 	 */
 	public static List<Map<String, Object>> returnedFiles(String parentRoomId, String childRunId) {
 		List<Map<String, Object>> out = new ArrayList<>();
-		// the run id is a folder name below the room folder; real paths, so a link
-		// cannot lead out of the room
-		String relative = FILES_FOLDER + "/" + Utility.requireSafePathSegment(childRunId, "run id");
-		Path dir = Utility.resolveWithin(Paths.get(Room.roomFolderPath(parentRoomId)), relative);
+		Path roomRoot = Paths.get(Room.roomFolderPath(parentRoomId));
+		Path dir = roomRoot.resolve(FILES_FOLDER).resolve(childRunId);
 		if (!Files.isDirectory(dir)) {
 			return out;
 		}
 		try (Stream<Path> paths = Files.list(dir)) {
-			paths.filter(path -> isFileDirectlyIn(dir, path)).sorted().forEach(path -> {
+			paths.filter(Files::isRegularFile).sorted().forEach(path -> {
 				Map<String, Object> file = new LinkedHashMap<>();
-				file.put("path", relative + "/" + path.getFileName());
+				file.put("path", roomRoot.relativize(path).toString().replace('\\', '/'));
 				file.put("name", path.getFileName().toString());
 				try {
 					file.put("size", Files.size(path));
@@ -509,19 +385,17 @@ public final class HumanDelegationService {
 		if (assigneeRoomId == null || parentRoomId == null) {
 			throw new IllegalStateException("Unable to find the rooms for this delegation");
 		}
-		Utility.requireSafePathSegment(childRunId, "run id");
 		List<Path> sources = validateFiles(Paths.get(Room.roomFolderPath(assigneeRoomId)), files);
 
 		ClusterUtil.pullRoom(parentRoomId);
-		copyFiles(sources, parentRoomId, FILES_FOLDER + "/" + childRunId);
+		copyFiles(sources, Paths.get(Room.roomFolderPath(parentRoomId)).resolve(FILES_FOLDER).resolve(childRunId),
+				parentRoomId);
 	}
 
-	// Replace the folder at relativeTarget (below the room folder) with copies of
-	// sources, then push the room; returns paths relative to the room folder.
-	private static List<String> copyFiles(List<Path> sources, String roomId, String relativeTarget) {
-		// real paths, so nothing outside the room folder (or the room folder itself) is
-		// ever cleared or written
-		Path target = Utility.resolveWithin(Paths.get(Room.roomFolderPath(roomId)), relativeTarget);
+	// Replace target with copies of sources, then push the room; returns paths
+	// relative to the room folder.
+	private static List<String> copyFiles(List<Path> sources, Path target, String roomId) {
+		Path roomRoot = Paths.get(Room.roomFolderPath(roomId));
 		List<String> copied = new ArrayList<>();
 		try {
 			// A retry after a failed push starts from a clean folder.
@@ -530,7 +404,7 @@ public final class HumanDelegationService {
 			for (Path source : sources) {
 				Path dest = uniqueTarget(target, source.getFileName().toString());
 				Files.copy(source, dest, StandardCopyOption.COPY_ATTRIBUTES);
-				copied.add(relativeTarget + "/" + dest.getFileName());
+				copied.add(roomRoot.relativize(dest).toString().replace('\\', '/'));
 			}
 		} catch (IOException e) {
 			throw new IllegalStateException("Unable to copy files: " + e.getMessage(), e);
@@ -542,15 +416,15 @@ public final class HumanDelegationService {
 
 	// Links stay links: access to Microsoft 365 or other documents is controlled at
 	// their source.
+	@SuppressWarnings("unchecked")
 	private static List<Map<String, String>> links(Object value) {
 		List<Map<String, String>> out = new ArrayList<>();
 		if (!(value instanceof List<?> list)) {
 			return out;
 		}
 		for (Object item : list) {
-			String url = item instanceof Map<?, ?> map ? ValueUtils.trimToNull(map.get("url"))
-					: ValueUtils.trimToNull(item);
-			String title = item instanceof Map<?, ?> map ? ValueUtils.trimToNull(map.get("title")) : null;
+			String url = item instanceof Map<?, ?> map ? trimToNull(map.get("url")) : trimToNull(item);
+			String title = item instanceof Map<?, ?> map ? trimToNull(map.get("title")) : null;
 			if (url == null) {
 				continue;
 			}
@@ -590,12 +464,14 @@ public final class HumanDelegationService {
 		for (String file : files) {
 			Path real;
 			try {
-				real = Utility.resolveContainedFile(root.toString(), file);
+				real = root.resolve(file).normalize().toRealPath();
 			} catch (IOException e) {
 				throw new IllegalArgumentException("File not found in this room: " + file
 						+ ". Use the path relative to the room folder, as a file listing shows it.");
-			} catch (IllegalArgumentException e) {
-				throw new IllegalArgumentException("Not a file in this room: " + file, e);
+			}
+			// Real paths defeat ../ and symlinks that point outside the room.
+			if (!real.startsWith(root) || !Files.isRegularFile(real)) {
+				throw new IllegalArgumentException("Not a file in this room: " + file);
 			}
 			long size;
 			try {
@@ -626,15 +502,6 @@ public final class HumanDelegationService {
 			candidate = dir.resolve(base + "-" + i + ext);
 		}
 		return candidate;
-	}
-
-	// a regular file directly in the folder, also once links are followed
-	private static boolean isFileDirectlyIn(Path dir, Path path) {
-		try {
-			return Files.isRegularFile(path) && dir.toRealPath().equals(path.toRealPath().getParent());
-		} catch (IOException e) {
-			return false;
-		}
 	}
 
 	private static void deleteRecursively(Path path) throws IOException {
@@ -670,7 +537,7 @@ public final class HumanDelegationService {
 		}
 		List<String> out = new ArrayList<>();
 		for (Object item : items) {
-			String text = ValueUtils.trimToNull(item instanceof Map<?, ?> map ? map.get("path") : item);
+			String text = trimToNull(item instanceof Map<?, ?> map ? map.get("path") : item);
 			if (text != null) {
 				// Room file listings return "/a.md"; paths here are always room-relative.
 				out.add(text.replaceFirst("^[/\\\\]+", ""));
@@ -685,14 +552,13 @@ public final class HumanDelegationService {
 				assignee.provider(), null);
 		Map<String, Object> options = new HashMap<>();
 		options.put(ROOM_OPTION_ACTION_ID, actionId);
-		// Appended to the agent's prompt so the task stays system-level, not only in
-		// history.
+		// Appended to the agent's prompt so the task stays system-level, not only in history.
 		options.put("instructions", roomInstructions(assignee, requester, packet));
 		options.put("overrideSystemPrompt", false);
 		RoomUtils.createRoomIfNotExists(roomId, assigneeInsight, null,
 				"Request from " + requester.shortName() + ": " + packet.get("question"), null, options, null,
 				CollaborationUtils.COLLABORATION_PROJECT_ID, null);
-		RoomMessageStore.appendPlatformMessageIfAbsent(roomId, assignee.userIdAndType(),
+		RoomMessageStore.appendPlatformMessageIfAbsent(roomId, assignee.userId(),
 				deterministicId("semoss:delegation-packet:" + actionId), packetText(requester, packet), null,
 				Map.of(REQUEST_ORNAMENT, requestOrnament(roomId, requester, packet)), null);
 	}
@@ -792,8 +658,7 @@ public final class HumanDelegationService {
 				if (token == null || token.getId() == null) {
 					continue;
 				}
-				Map<String, Object> action = AgentRunActionStore.getActionById(actionId.trim(),
-						Pair.with(token.getId(), provider.getLabel()));
+				Map<String, Object> action = AgentRunActionStore.getActionById(actionId.trim(), token.getId());
 				if (isDelegationAction(action) && assignedTo(action, provider)) {
 					return action;
 				}
@@ -802,6 +667,7 @@ public final class HumanDelegationService {
 		throw new IllegalArgumentException("No delegation found for actionId=" + actionId);
 	}
 
+	@SuppressWarnings("unchecked")
 	private static boolean assignedTo(Map<String, Object> action, AuthProvider provider) {
 		Map<String, Object> meta = parseJson(action.get("toolMeta"));
 		Object authType = meta.get("assignee") instanceof Map<?, ?> person ? person.get("provider")
@@ -825,62 +691,28 @@ public final class HumanDelegationService {
 	}
 
 	/**
-	 * FindPerson tool: the owner's contacts, then their Microsoft directory, then
-	 * accounts on this platform. canDelegate marks who can take a DelegateToPerson
-	 * request.
+	 * FindPerson tool: names and emails only, so the model can pass one to
+	 * DelegateToPerson.
 	 */
 	public static ToolExecutionResult findPersonFromTool(Insight insight, Room room, Map<String, Object> params) {
 		try {
 			if (!CollaborationUtils.isCollaborationRoom(room) || delegationActionId(room) != null) {
-				throw new IllegalStateException(
-						FIND_PERSON_TOOL_NAME + " is only available in " + CollaborationBrand.name() + " rooms");
+				throw new IllegalStateException(FIND_PERSON_TOOL_NAME + " is only available in collaboration rooms");
 			}
-			User user = requireUser(insight);
+			requireUser(insight);
 			String query = bounded(params, "query", 200, true);
-			Map<String, Map<String, Object>> byEmail = new LinkedHashMap<>();
-			Map<String, Person> accounts = new LinkedHashMap<>();
+			List<Map<String, Object>> people = new ArrayList<>();
 			for (PersonMatch match : matchPeople(query, FIND_PERSON_LIMIT)) {
-				String email = lowerOrEmpty(match.person().email());
-				accounts.putIfAbsent(email.isEmpty() ? match.person().userId() : email, match.person());
-			}
-			List<Map<String, Object>> found;
-			try {
-				found = BrainPeopleUtils.findPeople(user, query, FIND_PERSON_LIMIT);
-			} catch (RuntimeException e) {
-				// no Brain yet, or the directory is unreachable: platform accounts still answer
-				logger.warn("FindPerson could not search contacts: {}", e.getMessage());
-				found = List.of();
-			}
-			for (Map<String, Object> person : found) {
-				String email = lowerOrEmpty(person.get("email"));
 				Map<String, Object> entry = new LinkedHashMap<>();
-				person.forEach((key, value) -> {
-					if (value != null) {
-						entry.put(key, value);
-					}
-				});
-				entry.put("canDelegate", accounts.containsKey(email));
-				byEmail.putIfAbsent(email, entry);
+				entry.put("name", match.person().name());
+				entry.put("email", match.person().email());
+				people.add(entry);
 			}
-			accounts.forEach((key, person) -> {
-				if (!byEmail.containsKey(key) && byEmail.size() < FIND_PERSON_LIMIT) {
-					Map<String, Object> entry = new LinkedHashMap<>();
-					entry.put("name", person.name());
-					entry.put("email", person.email());
-					entry.put("source", "platform");
-					entry.put("canDelegate", true);
-					byEmail.put(key, entry);
-				}
-			});
-			List<Map<String, Object>> people = new ArrayList<>(byEmail.values());
 			Map<String, Object> out = new LinkedHashMap<>();
 			out.put("query", query);
 			out.put("people", people);
-			out.put("note", people.isEmpty()
-					? "No one matches in the owner's contacts, directory, or this platform. Ask the owner for the address."
-					: "source: contacts = people the owner emails with, most emailed first; directory = their "
-							+ "Microsoft 365 directory. The first contact is usually who the owner means. Only people "
-							+ "with canDelegate can take a " + TOOL_NAME + " request.");
+			out.put("note", people.isEmpty() ? "No active user matches. Ask the user who they mean."
+					: "Pass the name or email to " + TOOL_NAME + "; the user confirms the exact person in the card.");
 			return ToolExecutionResult.success(GSON.toJson(out));
 		} catch (RuntimeException e) {
 			return ToolExecutionResult.error(null, e.getMessage());
@@ -899,7 +731,7 @@ public final class HumanDelegationService {
 			}
 			return Person.fromRow(row);
 		}
-		String hint = ValueUtils.trimToNull(value);
+		String hint = trimToNull(value);
 		if (hint == null) {
 			throw new IllegalArgumentException("assignee is required for " + TOOL_NAME);
 		}
@@ -919,7 +751,7 @@ public final class HumanDelegationService {
 	// Every word must appear in the name, email, or username; rank 0 is an exact
 	// match.
 	private static List<PersonMatch> matchPeople(String query, int limit) {
-		String q = ValueUtils.trimToNull(query);
+		String q = trimToNull(query);
 		if (q == null) {
 			return List.of();
 		}
@@ -945,7 +777,7 @@ public final class HumanDelegationService {
 	}
 
 	private static String lowerOrEmpty(Object value) {
-		String text = ValueUtils.trimToNull(value);
+		String text = trimToNull(value);
 		return text == null ? "" : text.toLowerCase(Locale.ROOT);
 	}
 
@@ -953,7 +785,7 @@ public final class HumanDelegationService {
 	}
 
 	private static SubAgentRunCompletionMode completionMode(Map<String, Object> args) {
-		String value = ValueUtils.trimToNull(args == null ? null : args.get("completionMode"));
+		String value = trimToNull(args == null ? null : args.get("completionMode"));
 		if (value == null) {
 			return SubAgentRunCompletionMode.POST_AND_CONTINUE;
 		}
@@ -990,7 +822,7 @@ public final class HumanDelegationService {
 	}
 
 	private static String bounded(Map<String, Object> args, String key, int maxLength, boolean required) {
-		String value = ValueUtils.trimToNull(args == null ? null : args.get(key));
+		String value = trimToNull(args == null ? null : args.get(key));
 		if (value == null && required) {
 			throw new IllegalArgumentException(key + " is required for " + TOOL_NAME);
 		}
@@ -1013,20 +845,28 @@ public final class HumanDelegationService {
 		if (meta.get("requester") instanceof Map<?, ?> person) {
 			return Person.fromMap(person).label();
 		}
-		return ValueUtils.trimToNull(meta.get("requesterName"));
+		return trimToNull(meta.get("requesterName"));
 	}
 
+	@SuppressWarnings("unchecked")
 	private static Map<String, Object> parseJson(Object value) {
 		if (!(value instanceof String json) || json.isBlank()) {
 			return new HashMap<>();
 		}
-		Map<String, Object> map = GSON.fromJson(json, new TypeToken<Map<String, Object>>() {
-		}.getType());
+		Map<String, Object> map = GSON.fromJson(json, Map.class);
 		return map == null ? new HashMap<>() : map;
 	}
 
 	private static String deterministicId(String seed) {
 		return UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString();
+	}
+
+	private static String trimToNull(Object value) {
+		if (value == null) {
+			return null;
+		}
+		String text = String.valueOf(value).trim();
+		return text.isEmpty() ? null : text;
 	}
 
 	/**
@@ -1039,22 +879,17 @@ public final class HumanDelegationService {
 				throw new SecurityException("Must be logged in to work with delegations");
 			}
 			return new Person(token.getId(), token.getProvider() == null ? null : token.getProvider().name(),
-					ValueUtils.trimToNull(token.getName()), ValueUtils.trimToNull(token.getEmail()));
+					trimToNull(token.getName()), trimToNull(token.getEmail()));
 		}
 
 		static Person fromRow(Map<String, Object> row) {
-			return new Person(ValueUtils.trimToNull(row.get("id")), ValueUtils.trimToNull(row.get("type")),
-					ValueUtils.trimToNull(row.get("name")), ValueUtils.trimToNull(row.get("email")));
+			return new Person(trimToNull(row.get("id")), trimToNull(row.get("type")), trimToNull(row.get("name")),
+					trimToNull(row.get("email")));
 		}
 
 		static Person fromMap(Map<?, ?> map) {
-			return new Person(ValueUtils.trimToNull(map.get("userId")), ValueUtils.trimToNull(map.get("provider")),
-					ValueUtils.trimToNull(map.get("name")), ValueUtils.trimToNull(map.get("email")));
-		}
-
-		/** The person's user id and login type, as the stores take them. */
-		Pair<String, String> userIdAndType() {
-			return Pair.with(userId, provider);
+			return new Person(trimToNull(map.get("userId")), trimToNull(map.get("provider")),
+					trimToNull(map.get("name")), trimToNull(map.get("email")));
 		}
 
 		String shortName() {

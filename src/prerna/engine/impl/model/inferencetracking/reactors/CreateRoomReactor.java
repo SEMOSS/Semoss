@@ -54,19 +54,21 @@ public class CreateRoomReactor extends AbstractReactor {
 	public CreateRoomReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.NAME.getKey(), ReactorKeysEnum.CONTEXT.getKey(),
 				ReactorKeysEnum.VECTORDB.getKey(), ReactorKeysEnum.FUNCTION.getKey(),
-				ReactorKeysEnum.WORKSPACE_ID.getKey(), ReactorKeysEnum.PROJECT.getKey() };
-		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0 };
+				ReactorKeysEnum.WORKSPACE_ID.getKey(), ReactorKeysEnum.PROJECT.getKey(),
+				ReactorKeysEnum.MEMORY_ENABLED.getKey() };
+		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		User user = requireUser();
+		User user = insight.getUser();
 
 		String roomName = this.keyValue.get(ReactorKeysEnum.NAME.getKey());
 		String context = this.keyValue.get(ReactorKeysEnum.CONTEXT.getKey());
 		String workspaceId = this.keyValue.get(ReactorKeysEnum.WORKSPACE_ID.getKey());
 		String projectId = this.keyValue.get(ReactorKeysEnum.PROJECT.getKey());
+		boolean memoryEnabled = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.MEMORY_ENABLED.getKey()));
 
 		Map<String, Object> options = null;
 		if (workspaceId != null) {
@@ -89,6 +91,16 @@ public class CreateRoomReactor extends AbstractReactor {
 			}
 		}
 
+		if (memoryEnabled) {
+			if (options == null) {
+				options = new HashMap<>();
+			}
+			Map<String, Object> memoryMcp = new HashMap<>();
+			memoryMcp.put("id", Constants.MCP_MEMORY);
+			memoryMcp.put("type", "PROJECT");
+			options.put("mcp", new java.util.ArrayList<>(List.of(memoryMcp)));
+		}
+
 		Room room = RoomUtils.createRoomIfNotExists(UUID.randomUUID().toString(), insight, null, roomName, workspaceId,
 				options, context, projectId, null);
 
@@ -96,7 +108,7 @@ public class CreateRoomReactor extends AbstractReactor {
 			Path folderPath = Paths.get(room.getRoomFolderPath());
 			try {
 				Files.createDirectories(folderPath);
-				this.insight.getUser().getSandbox().grantFolder(folderPath.toString());
+				this.insight.getUser().getUserSymlinkHelper().symlinkFolder(folderPath.toString());
 			} catch (IOException e) {
 				throw new UncheckedIOException("Failed to create and symlink room folder: " + folderPath, e);
 			}

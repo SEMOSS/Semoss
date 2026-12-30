@@ -34,14 +34,12 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.io.connector.ms.AbstractMicrosoftReactor;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
+import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Lists the teams the user has joined.
@@ -57,7 +55,7 @@ import prerna.util.ValueUtils;
  * Graph always returns every joined team and the limit is applied locally.
  * </p>
  */
-public class MicrosoftTeamsListTeamsReactor extends AbstractMicrosoftReactor {
+public class MicrosoftTeamsListTeamsReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(MicrosoftTeamsListTeamsReactor.class);
 
@@ -67,13 +65,13 @@ public class MicrosoftTeamsListTeamsReactor extends AbstractMicrosoftReactor {
 	}
 
 	@Override
-	protected NounMetadata executeAuthenticated() {
+	public NounMetadata execute() {
 		this.organizeKeys();
 		String limitStr = this.keyValue.get(this.keysToGet[0]);
 		int limit = 0;
 		if (limitStr != null && !limitStr.trim().isEmpty()) {
 			try {
-				limit = ValueUtils.parseWholeNumber(limitStr);
+				limit = Integer.parseInt(limitStr);
 			} catch (NumberFormatException e) {
 				classLogger.error("Invalid Microsoft Teams list limit '{}'", limitStr, e);
 				throw new SemossPixelException("Limit must be a positive integer.");
@@ -99,9 +97,15 @@ public class MicrosoftTeamsListTeamsReactor extends AbstractMicrosoftReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("List the Microsoft Teams that the user has joined.")
-				.key(ReactorKeysEnum.LIMIT, key -> key.minimum(1).description(
-						"Optional maximum number of teams to return. All teams are returned when omitted."));
+	public String getReactorDescription() {
+		return "List the Microsoft Teams that the user has joined.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "Optional maximum number of teams to return. All teams are returned when omitted.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

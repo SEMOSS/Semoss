@@ -28,63 +28,85 @@
 package prerna.io.connector.ms.outlook;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.io.connector.ConnectorPage;
-import prerna.io.connector.mail.AbstractListMailFoldersReactor;
-import prerna.io.connector.mail.MailApp;
-import prerna.io.connector.mail.MailFolder;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
- * Lists the mail folders of the signed in user's own Microsoft 365 mailbox, the
- * ones nested inside others included, each followed by the folders inside it,
- * and after them the folders of their Online Archive when they have one. With a
- * parent id, pages only that folder's immediate children.
+ * Lists the mail folders of the signed in user's mailbox.
  *
  * <p>
- * Required delegated Microsoft Graph scope: {@code Mail.Read}, and
- * {@code User.Read.All} for the Online Archive to be listed.
+ * Required delegated Microsoft Graph scope:
+ * </p>
+ * <ul>
+ * <li>{@code Mail.Read} for {@code GET /me/mailFolders}. {@code Mail.ReadWrite}
+ * also satisfies it.</li>
+ * </ul>
+ *
+ * <p>
+ * This is how a caller finds out what a mailbox is actually organized into,
+ * rather than guessing at folder names. The id of a folder here is what
+ * {@code MicrosoftOutlookListMail} takes as its {@code folder} and what
+ * {@code MicrosoftOutlookMoveMail} moves into.
+ * </p>
+ *
+ * <p>
+ * Only the top level of the mailbox comes back. A folder somebody nested inside
+ * another is reachable by its id but is not listed here.
  * </p>
  */
-public class MicrosoftOutlookListMailFoldersReactor extends AbstractListMailFoldersReactor {
+public class MicrosoftOutlookListMailFoldersReactor extends AbstractMicrosoftOutlookMessageReactor {
 
-	@Override
-	protected MailApp getMailApp() {
-		return MailApp.OUTLOOK;
+	private static final Logger classLogger = LogManager.getLogger(MicrosoftOutlookListMailFoldersReactor.class);
+
+	public MicrosoftOutlookListMailFoldersReactor() {
+		this.keysToGet = new String[] {};
+		this.keyRequired = new int[] {};
 	}
 
 	@Override
-	protected ConnectorPage<MailFolder> listFolders(User user, int offset, int limit) throws Exception {
-		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
-		String parentId = readString(PARENT_ID);
-		if (parentId != null) {
-			MicrosoftOutlookArchive.Read read = MicrosoftOutlookArchive.read(accessToken, parentId);
-			var children = read.helper().listFolderChildren(accessToken, read.mailbox(), read.id(), offset, limit);
-			List<MailFolder> folders = children.items().stream().map(child -> {
-				var folder = read.mailbox() == null ? child : MicrosoftOutlookArchive.markId(child);
-				var node = new MicrosoftOutlookMailHelper.FolderNode(folder, parentId, null, 1);
-				return MicrosoftOutlookMessageMapper.toMailFolder(node, null);
-			}).toList();
-			return new ConnectorPage<>(folders, children.hasMore());
+	public NounMetadata execute() {
+		this.organizeKeys();
+
+		try {
+			User user = this.insight.getUser();
+			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
+			List<Map<String, Object>> found = new MicrosoftOutlookMailHelper().listFolders(accessToken, null);
+
+			List<Map<String, Object>> folders = new ArrayList<>();
+			for (Map<String, Object> folder : found) {
+				Map<String, Object> described = new LinkedHashMap<>();
+				described.put("id", folder.get("id"));
+				MicrosoftOutlookMessageMapper.putIfPresent(described, "name", folder.get("displayName"));
+				MicrosoftOutlookMessageMapper.putIfPresent(described, "totalItemCount", folder.get("totalItemCount"));
+				folders.add(described);
+			}
+
+			Map<String, Object> output = new LinkedHashMap<>();
+			output.put("count", folders.size());
+			output.put("folders", folders);
+			return new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE);
+		} catch (SemossPixelException e) {
+			classLogger.error("Error while listing the signed in user's mail folders", e);
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Failed to list the signed in user's mail folders", e);
+			throw new SemossPixelException(
+					"An error occurred retrieving the list of folders. Error message: " + e.getMessage());
 		}
-		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
-		// the inbox is named in the user's language, so it is told apart by its id
-		String inboxId = helper.wellKnownFolderId(accessToken, null, MailFolder.INBOX);
-		// graph lists one level at a time and has no way to skip into a tree, so the
-		// tree is read from its top as far as one folder past the page, which says
-		// whether more follow
-		int wanted = offset + limit + 1;
-		List<MicrosoftOutlookMailHelper.FolderNode> tree = new ArrayList<>(
-				helper.listFolderTree(accessToken, null, wanted));
-		// the Online Archive is a mailbox of its own, listed after the main one's
-		// folders the way Outlook lists it
-		if (tree.size() < wanted) {
-			tree.addAll(MicrosoftOutlookArchive.folders(accessToken, wanted - tree.size()));
-		}
-		return ConnectorPage.of(
-				tree.stream().map(node -> MicrosoftOutlookMessageMapper.toMailFolder(node, inboxId)).toList(), offset,
-				limit);
+	}
+
+	@Override
+	public String getReactorDescription() {
+		return "List the mail folders of the signed in user's own Microsoft 365 mailbox.";
 	}
 }

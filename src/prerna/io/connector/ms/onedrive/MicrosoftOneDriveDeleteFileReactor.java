@@ -35,12 +35,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Deletes a OneDrive file or folder.
@@ -71,11 +68,11 @@ public class MicrosoftOneDriveDeleteFileReactor extends AbstractMicrosoftOneDriv
 	}
 
 	@Override
-	protected NounMetadata executeAuthenticated() {
+	public NounMetadata execute() {
 		this.organizeKeys();
-		String driveId = ValueUtils.trimToNull(this.keyValue.get(DRIVE_ID));
-		String itemId = ValueUtils.trimToNull(this.keyValue.get(ITEM_ID));
-		String path = ValueUtils.trimToNull(this.keyValue.get(PATH));
+		String driveId = trimToNull(this.keyValue.get(DRIVE_ID));
+		String itemId = trimToNull(this.keyValue.get(ITEM_ID));
+		String path = trimToNull(this.keyValue.get(PATH));
 
 		if (itemId == null && path == null) {
 			throw new SemossPixelException("An item id or a path is required to delete a OneDrive item.");
@@ -111,21 +108,17 @@ public class MicrosoftOneDriveDeleteFileReactor extends AbstractMicrosoftOneDriv
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Delete a OneDrive file or folder, which sends it to the drive's recycle bin.")
-				.key(DRIVE_ID, DRIVE_ID_DESCRIPTION)
-				.key(ITEM_ID,
-						"Id of the item to delete, as returned by the OneDrive listings. Not needed when a path is given.")
-				.key(PATH,
-						"Path of the item to delete, relative to the drive root. Not needed when an item id is given.");
+	public String getReactorDescription() {
+		return "Delete a OneDrive file or folder, which sends it to the drive's recycle bin.";
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// deletes from the user's OneDrive, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ITEM_ID)) {
+			return "Id of the item to delete, as returned by the OneDrive listings. Not needed when a path is given.";
+		} else if (key.equals(PATH)) {
+			return "Path of the item to delete, relative to the drive root. Not needed when an item id is given.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

@@ -28,8 +28,6 @@
 package prerna.engine.impl.model.inferencetracking.reactors.workspaces;
 
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,26 +36,22 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
 
-import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.collaboration.WorkTwinFiles;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
 import prerna.prompt.PromptUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.hooks.AgentHookRegistry;
 import prerna.reactor.agent.runtime.PlatformAgentTools;
 import prerna.reactor.agent.skill.SkillProjects;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
@@ -66,11 +60,10 @@ public class GetWorkspaceReactor extends AbstractReactor {
 	private static final Logger classLogger = LogManager.getLogger(GetWorkspaceReactor.class);
 
 	private static final String CLASS_NAME = GetWorkspaceReactor.class.getName();
-	private static final String INCLUDE_TWIN_FILE_ACCESS = "includeDigitalTwinFileAccess";
 
 	// To get workspaces without resources, call MyProjects w/ type as workspace
 	public GetWorkspaceReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.WORKSPACE_ID.getKey(), INCLUDE_TWIN_FILE_ACCESS };
+		this.keysToGet = new String[] { ReactorKeysEnum.WORKSPACE_ID.getKey() };
 		this.keyRequired = new int[] { 1, 0 };
 	}
 
@@ -110,23 +103,8 @@ public class GetWorkspaceReactor extends AbstractReactor {
 			throw new IllegalArgumentException("User unauthorized to perform this operation");
 		}
 
-		if (Boolean.parseBoolean(this.keyValue.get(INCLUDE_TWIN_FILE_ACCESS))) {
-			String access = "read";
-			try {
-				if (WorkTwinFiles.canManage(user, workspaceId)) {
-					access = "manage";
-				}
-			} catch (RuntimeException e) {
-				classLogger.warn("Unable to resolve Digital Twin file access for workspace '{}'", workspaceId, e);
-			}
-			current.put("digital_twin_file_access", access);
-		}
-
-		current.put("display_name", SecurityProjectUtils.getProjectDisplayNameForId(workspaceId));
-
 		try {
-			AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, workspaceId);
-			permission = level == null ? null : level.getLevelName();
+			permission = SecurityProjectUtils.getActualUserProjectPermission(user, workspaceId);
 			userCount = SecurityProjectUtils.getProjectUsersCount(user, workspaceId, null, null);
 		} catch (IllegalAccessException e) {
 			classLogger.error("Failed to fetch workspace permission/collaborator info for workspace '{}'.", workspaceId,
@@ -170,34 +148,17 @@ public class GetWorkspaceReactor extends AbstractReactor {
 				CATALOG_TYPE resourceType = CATALOG_TYPE.valueOf(rType.toUpperCase());
 				Map<String, String> mcpMap = new HashMap<>();
 				mcpMap.put("id", resourceId);
-				// "name" is the canonical catalog name (e.g. "platform" for every
-				// platform__<id> project); "display_name" is what UIs should render
-				// and falls back to the canonical name when none is set
-				Map<String, Object> meta;
 				if (resourceType == CATALOG_TYPE.PROJECT) {
-					mcpMap.put("name", SecurityProjectUtils.getProjectAliasForId(resourceId));
-					mcpMap.put("display_name", SecurityProjectUtils.getProjectDisplayNameForId(resourceId));
-					meta = SecurityProjectUtils.getAggregateProjectMetadata(resourceId,
-							Arrays.asList(Constants.DESCRIPTION), true);
+					String rName = SecurityProjectUtils.getProjectAliasForId(resourceId);
+					mcpMap.put("name", rName);
 				} else {
-					mcpMap.put("name", SecurityEngineUtils.getEngineAliasForId(resourceId));
-					mcpMap.put("display_name", SecurityEngineUtils.getEngineDisplayNameForId(resourceId));
-					meta = SecurityEngineUtils.getAggregateEngineMetadata(resourceId,
-							Arrays.asList(Constants.DESCRIPTION), true);
-				}
-				Object description = meta.get(Constants.DESCRIPTION);
-				if (description instanceof String && !((String) description).isEmpty()) {
-					mcpMap.put("description", (String) description);
+					String rName = SecurityEngineUtils.getEngineAliasForId(resourceId);
+					mcpMap.put("name", rName);
 				}
 				mcpMap.put("type", rType);
 				mcps.add(mcpMap);
 			}
 		}
-
-		// Names are resolved per resource above, so ordering happens here rather
-		// than in the resources query
-		mcps.sort(byLowercasedName("display_name"));
-		skills.sort(byLowercasedName("display_name"));
 
 		current.put("mcp", mcps);
 		current.put("prompts", prompts);
@@ -230,48 +191,28 @@ public class GetWorkspaceReactor extends AbstractReactor {
 		return new NounMetadata(current, PixelDataType.MAP);
 	}
 
-	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Get an accessible agent workspace and its configuration")
-				.key(INCLUDE_TWIN_FILE_ACCESS, key -> key.type(Boolean.class).description(
-						"Include digital_twin_file_access for the caller. A persona's creator with edit access can manage "
-								+ "its file copies in chat. Other callers receive read access."))
-				.output(Map.class, "The workspace, its agent configuration, and any requested capabilities");
-	}
-
 	/**
 	 * 
 	 * @param workspaceName
 	 * @return
 	 */
-	public String cleanWorkspaceName(String workspaceName) {
+	public static String cleanWorkspaceName(String workspaceName) {
 		if (workspaceName == null || workspaceName.isEmpty()) {
 			return "Unnamed Workspace";
 		}
+
+		// Remove all invalid characters
 		String cleaned = workspaceName.replaceAll("[^a-zA-Z0-9 _-]", "");
+
 		// Remove leading non-letters
 		cleaned = cleaned.replaceAll("^[^a-zA-Z]*", "");
+
+		// If string is empty after cleaning, provide a default
 		if (cleaned.isEmpty()) {
 			return "Unnamed Workspace";
 		}
-		return cleaned;
-	}
 
-	/**
-	 * Orders resource maps by the lowercased value of {@code nameKey}, falling back
-	 * to the canonical "name" and then the id so the order is stable.
-	 * 
-	 * @param nameKey
-	 * @return
-	 */
-	private static Comparator<Map<String, String>> byLowercasedName(String nameKey) {
-		return Comparator.comparing((Map<String, String> m) -> {
-			String n = m.get(nameKey);
-			if (n == null || n.isEmpty()) {
-				n = m.get("name");
-			}
-			return n == null ? "" : n.toLowerCase();
-		}).thenComparing(m -> m.get("id") == null ? "" : m.get("id"));
+		return cleaned;
 	}
 
 }

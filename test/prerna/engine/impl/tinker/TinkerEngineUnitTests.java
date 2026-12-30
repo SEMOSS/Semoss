@@ -30,6 +30,7 @@ package prerna.engine.impl.tinker;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -43,13 +44,15 @@ import org.apache.tinkerpop.gremlin.structure.Graph;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import prerna.SemossUnitTest;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.impl.tinker.TinkerEngine.TINKER_DRIVER;
 import prerna.query.interpreters.GremlinNoEdgeBindInterpreter;
 import prerna.util.Constants;
-import prerna.util.MockedDIHelper;
+import prerna.util.DIHelper;
 
 public class TinkerEngineUnitTests extends SemossUnitTest {
 
@@ -86,7 +89,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -95,8 +98,10 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
 
 			// testing open
 			TinkerEngine te = new TinkerEngine();
@@ -141,7 +146,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -150,8 +155,11 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
+
 
 			// testing open
 			TinkerEngine te = new TinkerEngine();
@@ -197,7 +205,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -206,8 +214,10 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
 
 			// testing open
 			TinkerEngine te = new TinkerEngine();
@@ -252,7 +262,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -261,8 +271,10 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
 
 			TinkerEngine te = new TinkerEngine();
 			te.open(smssProp);
@@ -321,7 +333,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -330,8 +342,10 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
 
 			TinkerEngine te = new TinkerEngine();
 			te.open(smssProp);
@@ -409,7 +423,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -418,8 +432,10 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
 
 			TinkerEngine te = new TinkerEngine();
 			te.open(smssProp);
@@ -464,7 +480,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -473,8 +489,10 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
 
 			TinkerEngine te = new TinkerEngine();
 			te.open(smssProp);
@@ -530,7 +548,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -539,8 +557,10 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
 
 			// testing open
 			TinkerEngine te = new TinkerEngine();
@@ -571,6 +591,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		File baseDBFolder = new File(tempDir.toFile(), baseFolderPath + fileSeparator + "db");
 		baseDBFolder.mkdir();
 
+		
 		// testing setup
 		String engineId = "engineId";
 		String engineName = "tinkerTest";
@@ -578,7 +599,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		File dbSMSS = new File(baseDBFolder, smssFilePath);
 		File tinkerDBFolder = new File(baseDBFolder, engineName + "__" + engineId);
 		tinkerDBFolder.mkdir();
-
+		
 		// make empty tinker file for commit to work
 		String tinkerFilePath = "tinkerTest.json";
 
@@ -592,7 +613,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -601,9 +622,11 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
-
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
+			
 			TinkerEngine te = new TinkerEngine();
 			te.open(smssProp);
 			Graph graph = te.getGraph();
@@ -641,7 +664,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
-	// @Test
+	//@Test
 	public void testCommitTG() throws Exception {
 		// make base folders for the db
 		String fileSeparator = java.nio.file.FileSystems.getDefault().getSeparator();
@@ -656,7 +679,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		String engineName = "tinkerTest";
 		String smssFilePath = engineName + "__" + engineId + ".smss";
 		File dbSMSS = new File(baseDBFolder, smssFilePath);
-
+		
 		// make empty tinker file for commit to work
 		String tinkerFilePath = "tinkerTest.tg";
 		File tinkerDBFolder = new File(baseDBFolder, engineName + "__" + engineId);
@@ -672,7 +695,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -681,9 +704,12 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
 
+			
 			TinkerEngine te = new TinkerEngine();
 			te.open(smssProp);
 			Graph graph = te.getGraph();
@@ -741,7 +767,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		String tinkerFilePath = "tinkerTest.xml";
 		File tinkerDBFolder = new File(baseDBFolder, engineName + "__" + engineId);
 		tinkerDBFolder.mkdir();
-
+		
 		// creating tinker smss prop file
 		Properties smssProp = new Properties();
 		String typeMapStr = "";
@@ -752,7 +778,7 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 		smssProp.setProperty("TYPE_MAP", typeMapStr);
 		smssProp.setProperty("NAME_MAP", nameMapStr);
 		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
-		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/" + tinkerFilePath);
+		smssProp.setProperty(Constants.TINKER_FILE, "@BaseFolder@/db/@ENGINE@/"+tinkerFilePath);
 
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(dbSMSS)) {
@@ -761,9 +787,11 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			e.printStackTrace();
 		}
 
-		try (MockedDIHelper mockedSingleton = MockedDIHelper.start()) {
-			mockedSingleton.withProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath());
-
+		try (MockedStatic<DIHelper> mockedSingleton = Mockito.mockStatic(DIHelper.class)) {
+			DIHelper instance = Mockito.mock(DIHelper.class);
+			when(DIHelper.getInstance()).thenReturn(instance);
+			when(instance.getProperty(Constants.BASE_FOLDER)).thenReturn(baseFolder.getAbsolutePath());
+			
 			TinkerEngine te = new TinkerEngine();
 			te.open(smssProp);
 			Graph graph = te.getGraph();
@@ -800,4 +828,69 @@ public class TinkerEngineUnitTests extends SemossUnitTest {
 			te.close();
 		}
 	}
+
+//	@Test
+//	public void testCommitNeo4j() throws Exception {
+//		// creating tinker smss prop file
+//		Properties smssProp = new Properties();
+//		String engineId = "engineId";
+//		String engineName = "tinkerTest";
+//		String owlFileStr = "tinkerTest.owl";
+//		String typeMapStr = "";
+//		String nameMapStr = "";
+//		String tinkerDriver = TINKER_DRIVER.NEO4J.toString();
+//		String tinkerFilePath = "tinkerTestNeo4j";
+//		smssProp.setProperty(Constants.ENGINE, engineId);
+//		smssProp.setProperty(Constants.ENGINE_ALIAS, engineName);
+//		smssProp.setProperty(Constants.OWL, owlFileStr);
+//		smssProp.setProperty("TYPE_MAP", typeMapStr);
+//		smssProp.setProperty("NAME_MAP", nameMapStr);
+//		smssProp.setProperty(Constants.TINKER_DRIVER, tinkerDriver);
+//
+//		try (MockedStatic<SmssUtilities> smssUtils = Mockito.mockStatic(SmssUtilities.class);
+//				MockedStatic<UploadUtilities> uploadUtils = Mockito.mockStatic(UploadUtilities.class)) {
+//			// static test setup
+//			File owlFile = new File(tempDir.toFile(), engineName + ".OWL");
+//			File tinkerFile = new File(tempDir.toFile(), tinkerFilePath);
+//			smssProp.setProperty(Constants.TINKER_FILE, tinkerFile.getAbsolutePath());
+//			uploadUtils.when(() -> UploadUtilities.generateOwlFile(IEngine.CATALOG_TYPE.DATABASE, engineId, engineName)
+//					.getAbsolutePath()).thenReturn(owlFile);
+//			smssUtils.when(() -> SmssUtilities.getOwlFile(smssProp)).thenReturn(owlFile);
+//			smssUtils.when(() -> SmssUtilities.getTinkerFile(Mockito.any())).thenReturn(tinkerFile);
+//			TinkerEngine te = new TinkerEngine();
+//			te.open(smssProp);
+//			Graph graph = te.getGraph();
+//			Long count = graph.traversal().V().count().next();
+//			assertEquals(0, count);
+//
+//			// add data
+//			String nodeType = "person";
+//			String instanceName = "alice";
+//			Vertex vert = (Vertex) te.doAction(IDatabaseEngine.ACTION_TYPE.VERTEX_UPSERT,
+//					new Object[] { nodeType, instanceName });
+//			vert.property("age", 22);
+//			vert.property("last-name", "wonder");
+//			count = graph.traversal().V().count().next();
+//			assertEquals(1, count);
+//
+//			// check type maps
+//			Map<String, String> typeMap = te.getTypeMap();
+//			assertEquals(1, typeMap.keySet().size());
+//			assertTrue(typeMap.keySet().contains("person"));
+//			Map<String, String> nameMap = te.getNameMap();
+//			assertEquals(1, nameMap.keySet().size());
+//			assertTrue(nameMap.keySet().contains("person"));
+//
+//			te.commit();
+//			te.close();
+//
+//			// open graph
+//			te = new TinkerEngine();
+//			te.open(smssProp);
+//			graph = te.getGraph();
+//			count = graph.traversal().V().count().next();
+//			assertEquals(1, count);
+//			te.close();
+//		}
+//	}
 }

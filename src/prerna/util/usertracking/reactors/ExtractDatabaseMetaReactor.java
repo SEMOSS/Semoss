@@ -35,12 +35,12 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IDatabaseEngine.DATABASE_TYPE;
-import prerna.engine.api.IRDFDatabase;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.reactor.frame.r.AbstractRFrameReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
@@ -79,12 +79,12 @@ public class ExtractDatabaseMetaReactor extends AbstractRFrameReactor {
 
 		// only executes for rdbms, tinker, and rdf
 		DATABASE_TYPE engineType = engine.getDatabaseType();
-		if (engineType == DATABASE_TYPE.RDBMS || engineType == DATABASE_TYPE.TINKER
-				|| IRDFDatabase.isRDFDbType(engineType)) {
+		if (engineType == DATABASE_TYPE.RDBMS || engineType == DATABASE_TYPE.SESAME
+				|| engineType == DATABASE_TYPE.TINKER) {
 			try (WriteOWLEngine owlEngine = engine.getOWLEngineFactory().getWriteOWL()) {
 				owlEngine.addUniqueCounts(engine);
 			} catch (IOException | InterruptedException e) {
-				classLogger.error("Failed to add the unique counts to the OWL of database {}", engineId, e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 

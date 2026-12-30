@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.HashMap;
@@ -37,12 +39,12 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
-import prerna.auth.AuthProvider;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -53,18 +55,6 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 
 	private static final String GITHUB_APP_TABLE = "GITHUB_APP";
 	private static final String GITHUB_PROJECT_LINK_TABLE = "GITHUB_PROJECT_LINK";
-	private static final String MS_GRAPH_CREDENTIAL_TABLE = "MS_GRAPH_CREDENTIAL";
-	/**
-	 * The login type of every MS_GRAPH_CREDENTIAL row.
-	 * MicrosoftGraphCredentialStore saves Microsoft logins only, so each row is
-	 * one.
-	 */
-	private static final String MS_GRAPH_CREDENTIAL_LOGIN_TYPE = AuthProvider.MICROSOFT.getLabel();
-	/**
-	 * The condition that an MS_GRAPH_CREDENTIAL row is one Microsoft login's: its
-	 * id, then its login type, bound in that order.
-	 */
-	private static final String MS_GRAPH_CREDENTIAL_LOGIN = " WHERE USER_ID = ? AND USER_TYPE = ?";
 	private static final String MS_GRAPH_SUBSCRIPTION_TABLE = "MS_GRAPH_SUBSCRIPTION";
 
 	/**
@@ -145,54 +135,61 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		boolean exists = getGitHubApp(appId) != null;
 
+		Connection conn = null;
 		try {
-			// The lambda below needs an effectively final copy of the trimmed slug
-			String boundSlug = slug;
-			QueryExecutionUtility.write(securityDb, conn -> {
-				Timestamp now = Utility.getCurrentSqlTimestampUTC();
-				if (exists) {
-					String sql = "UPDATE " + GITHUB_APP_TABLE + " SET SLUG = ?, APP_NAME = ?, OWNER_LOGIN = ?, "
-							+ "HTML_URL = ?, WEBHOOK_URL = ?, CLIENT_ID = ?, CLIENT_SECRET = ?, WEBHOOK_SECRET = ?, "
-							+ "PRIVATE_KEY = ?, UPDATED_ON = ? WHERE APP_ID = ?";
-					QueryExecutionUtility.executeUpdate(conn, sql, ps -> {
-						int i = 1;
-						ps.setString(i++, boundSlug);
-						ps.setString(i++, appName);
-						ps.setString(i++, ownerLogin);
-						ps.setString(i++, htmlUrl);
-						ps.setString(i++, webhookUrl);
-						ps.setString(i++, clientId);
-						securityDb.getQueryUtil().setNullableLargeText(ps, i++, clientSecret);
-						securityDb.getQueryUtil().setNullableLargeText(ps, i++, webhookSecret);
-						securityDb.getQueryUtil().setNullableLargeText(ps, i++, privateKey);
-						ps.setTimestamp(i++, now);
-						ps.setLong(i++, appId);
-					});
-				} else {
-					String sql = "INSERT INTO " + GITHUB_APP_TABLE + " (APP_ID, SLUG, APP_NAME, OWNER_LOGIN, HTML_URL, "
-							+ "WEBHOOK_URL, CLIENT_ID, CLIENT_SECRET, WEBHOOK_SECRET, PRIVATE_KEY, CREATED_ON, UPDATED_ON) "
-							+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-					QueryExecutionUtility.executeUpdate(conn, sql, ps -> {
-						int i = 1;
-						ps.setLong(i++, appId);
-						ps.setString(i++, boundSlug);
-						ps.setString(i++, appName);
-						ps.setString(i++, ownerLogin);
-						ps.setString(i++, htmlUrl);
-						ps.setString(i++, webhookUrl);
-						ps.setString(i++, clientId);
-						securityDb.getQueryUtil().setNullableLargeText(ps, i++, clientSecret);
-						securityDb.getQueryUtil().setNullableLargeText(ps, i++, webhookSecret);
-						securityDb.getQueryUtil().setNullableLargeText(ps, i++, privateKey);
-						ps.setTimestamp(i++, now);
-						ps.setTimestamp(i++, now);
-					});
+			conn = securityDb.getConnection();
+			Timestamp now = Utility.getCurrentSqlTimestampUTC();
+			if (exists) {
+				String sql = "UPDATE " + GITHUB_APP_TABLE + " SET SLUG = ?, APP_NAME = ?, OWNER_LOGIN = ?, "
+						+ "HTML_URL = ?, WEBHOOK_URL = ?, CLIENT_ID = ?, CLIENT_SECRET = ?, WEBHOOK_SECRET = ?, "
+						+ "PRIVATE_KEY = ?, UPDATED_ON = ? WHERE APP_ID = ?";
+				try (PreparedStatement ps = conn.prepareStatement(sql)) {
+					int i = 1;
+					ps.setString(i++, slug);
+					ps.setString(i++, appName);
+					ps.setString(i++, ownerLogin);
+					ps.setString(i++, htmlUrl);
+					ps.setString(i++, webhookUrl);
+					ps.setString(i++, clientId);
+					securityDb.getQueryUtil().handleInsertionOfClob(conn, ps, clientSecret, i++, securityGson);
+					securityDb.getQueryUtil().handleInsertionOfClob(conn, ps, webhookSecret, i++, securityGson);
+					securityDb.getQueryUtil().handleInsertionOfClob(conn, ps, privateKey, i++, securityGson);
+					ps.setTimestamp(i++, now);
+					ps.setLong(i++, appId);
+					ps.executeUpdate();
+					if (!conn.getAutoCommit()) {
+						conn.commit();
+					}
 				}
-				return null;
-			});
+			} else {
+				String sql = "INSERT INTO " + GITHUB_APP_TABLE + " (APP_ID, SLUG, APP_NAME, OWNER_LOGIN, HTML_URL, "
+						+ "WEBHOOK_URL, CLIENT_ID, CLIENT_SECRET, WEBHOOK_SECRET, PRIVATE_KEY, CREATED_ON, UPDATED_ON) "
+						+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+				try (PreparedStatement ps = conn.prepareStatement(sql)) {
+					int i = 1;
+					ps.setLong(i++, appId);
+					ps.setString(i++, slug);
+					ps.setString(i++, appName);
+					ps.setString(i++, ownerLogin);
+					ps.setString(i++, htmlUrl);
+					ps.setString(i++, webhookUrl);
+					ps.setString(i++, clientId);
+					securityDb.getQueryUtil().handleInsertionOfClob(conn, ps, clientSecret, i++, securityGson);
+					securityDb.getQueryUtil().handleInsertionOfClob(conn, ps, webhookSecret, i++, securityGson);
+					securityDb.getQueryUtil().handleInsertionOfClob(conn, ps, privateKey, i++, securityGson);
+					ps.setTimestamp(i++, now);
+					ps.setTimestamp(i++, now);
+					ps.execute();
+					if (!conn.getAutoCommit()) {
+						conn.commit();
+					}
+				}
+			}
 		} catch (Exception e) {
 			classLogger.error("Failed to save GitHub app.", e);
 			throw new SemossPixelException("Unable to save GitHub app: " + e.getMessage(), e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn);
 		}
 	}
 
@@ -280,48 +277,61 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		boolean exists = getGitHubProjectLink(projectId) != null;
 
+		Connection conn = null;
 		try {
-			// The lambda below needs effectively final copies of the trimmed values
-			String boundBranch = branch;
-			String boundNormalizedSubdir = normalizedSubdir;
-			String boundProjectId = projectId;
-			QueryExecutionUtility.write(securityDb, conn -> {
-				Timestamp now = Utility.getCurrentSqlTimestampUTC();
-				if (exists) {
-					String sql = "UPDATE " + GITHUB_PROJECT_LINK_TABLE + " SET APP_ID = ?, INSTALLATION_ID = ?, "
-							+ "REPO_ID = ?, REPO_FULL_NAME = ?, BRANCH = ?, SUBDIR = ?, UPDATED_ON = ? WHERE PROJECT_ID = ?";
-					QueryExecutionUtility.executeUpdate(conn, sql, ps -> {
-						int i = 1;
-						ps.setLong(i++, appId);
-						ps.setLong(i++, installationId);
-						ps.setLong(i++, repoId);
-						ps.setString(i++, repoFullName);
-						ps.setString(i++, boundBranch);
-						securityDb.getQueryUtil().setStringEmptyAsNullable(ps, i++, boundNormalizedSubdir);
-						ps.setTimestamp(i++, now);
-						ps.setString(i++, boundProjectId);
-					});
-				} else {
-					String sql = "INSERT INTO " + GITHUB_PROJECT_LINK_TABLE + " (PROJECT_ID, APP_ID, INSTALLATION_ID, "
-							+ "REPO_ID, REPO_FULL_NAME, BRANCH, SUBDIR, CREATED_ON, UPDATED_ON) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
-					QueryExecutionUtility.executeUpdate(conn, sql, ps -> {
-						int i = 1;
-						ps.setString(i++, boundProjectId);
-						ps.setLong(i++, appId);
-						ps.setLong(i++, installationId);
-						ps.setLong(i++, repoId);
-						ps.setString(i++, repoFullName);
-						ps.setString(i++, boundBranch);
-						securityDb.getQueryUtil().setStringEmptyAsNullable(ps, i++, boundNormalizedSubdir);
-						ps.setTimestamp(i++, now);
-						ps.setTimestamp(i++, now);
-					});
+			conn = securityDb.getConnection();
+			Timestamp now = Utility.getCurrentSqlTimestampUTC();
+			if (exists) {
+				String sql = "UPDATE " + GITHUB_PROJECT_LINK_TABLE + " SET APP_ID = ?, INSTALLATION_ID = ?, "
+						+ "REPO_ID = ?, REPO_FULL_NAME = ?, BRANCH = ?, SUBDIR = ?, UPDATED_ON = ? WHERE PROJECT_ID = ?";
+				try (PreparedStatement ps = conn.prepareStatement(sql)) {
+					int i = 1;
+					ps.setLong(i++, appId);
+					ps.setLong(i++, installationId);
+					ps.setLong(i++, repoId);
+					ps.setString(i++, repoFullName);
+					ps.setString(i++, branch);
+					if (normalizedSubdir == null || normalizedSubdir.isEmpty()) {
+						ps.setNull(i++, java.sql.Types.VARCHAR);
+					} else {
+						ps.setString(i++, normalizedSubdir);
+					}
+					ps.setTimestamp(i++, now);
+					ps.setString(i++, projectId);
+					ps.executeUpdate();
+					if (!conn.getAutoCommit()) {
+						conn.commit();
+					}
 				}
-				return null;
-			});
+			} else {
+				String sql = "INSERT INTO " + GITHUB_PROJECT_LINK_TABLE + " (PROJECT_ID, APP_ID, INSTALLATION_ID, "
+						+ "REPO_ID, REPO_FULL_NAME, BRANCH, SUBDIR, CREATED_ON, UPDATED_ON) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+				try (PreparedStatement ps = conn.prepareStatement(sql)) {
+					int i = 1;
+					ps.setString(i++, projectId);
+					ps.setLong(i++, appId);
+					ps.setLong(i++, installationId);
+					ps.setLong(i++, repoId);
+					ps.setString(i++, repoFullName);
+					ps.setString(i++, branch);
+					if (normalizedSubdir == null || normalizedSubdir.isEmpty()) {
+						ps.setNull(i++, java.sql.Types.VARCHAR);
+					} else {
+						ps.setString(i++, normalizedSubdir);
+					}
+					ps.setTimestamp(i++, now);
+					ps.setTimestamp(i++, now);
+					ps.execute();
+					if (!conn.getAutoCommit()) {
+						conn.commit();
+					}
+				}
+			}
 		} catch (Exception e) {
 			classLogger.error("Failed to save GitHub project link.", e);
 			throw new SemossPixelException("Unable to save GitHub project link: " + e.getMessage(), e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn);
 		}
 	}
 
@@ -341,22 +351,24 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		}
 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		Connection conn = null;
 		try {
-			String boundBranch = branch;
-			String boundProjectId = projectId;
-			QueryExecutionUtility.write(securityDb, conn -> {
-				String sql = "UPDATE " + GITHUB_PROJECT_LINK_TABLE
-						+ " SET BRANCH = ?, UPDATED_ON = ? WHERE PROJECT_ID = ?";
-				QueryExecutionUtility.executeUpdate(conn, sql, ps -> {
-					ps.setString(1, boundBranch);
-					ps.setTimestamp(2, Utility.getCurrentSqlTimestampUTC());
-					ps.setString(3, boundProjectId);
-				});
-				return null;
-			});
+			conn = securityDb.getConnection();
+			String sql = "UPDATE " + GITHUB_PROJECT_LINK_TABLE + " SET BRANCH = ?, UPDATED_ON = ? WHERE PROJECT_ID = ?";
+			try (PreparedStatement ps = conn.prepareStatement(sql)) {
+				ps.setString(1, branch);
+				ps.setTimestamp(2, Utility.getCurrentSqlTimestampUTC());
+				ps.setString(3, projectId);
+				ps.executeUpdate();
+				if (!conn.getAutoCommit()) {
+					conn.commit();
+				}
+			}
 		} catch (Exception e) {
 			classLogger.error("Failed to update GitHub project link branch.", e);
 			throw new SemossPixelException("Unable to update GitHub project link branch: " + e.getMessage(), e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn);
 		}
 	}
 
@@ -438,21 +450,24 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 
 	public static void deleteGitHubApp(long appId) throws SQLException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		Connection conn = null;
 		try {
-			QueryExecutionUtility.write(securityDb, conn -> {
-
-				// The project links made through the app go first, then the app row, in
-				// one transaction, so no link is left naming an app that is gone
-				QueryExecutionUtility.executeUpdate(conn,
-						"DELETE FROM " + GITHUB_PROJECT_LINK_TABLE + " WHERE APP_ID = ?", ps -> ps.setLong(1, appId));
-				QueryExecutionUtility.executeUpdate(conn, "DELETE FROM " + GITHUB_APP_TABLE + " WHERE APP_ID = ?",
-						ps -> ps.setLong(1, appId));
-				return null;
-			});
-		} catch (SQLException | RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			throw new SQLException(e);
+			conn = securityDb.getConnection();
+			try (PreparedStatement ps = conn
+					.prepareStatement("DELETE FROM " + GITHUB_PROJECT_LINK_TABLE + " WHERE APP_ID = ?")) {
+				ps.setLong(1, appId);
+				ps.executeUpdate();
+			}
+			try (PreparedStatement ps = conn
+					.prepareStatement("DELETE FROM " + GITHUB_APP_TABLE + " WHERE APP_ID = ?")) {
+				ps.setLong(1, appId);
+				ps.executeUpdate();
+			}
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn);
 		}
 
 	}
@@ -468,16 +483,22 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		}
 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		Connection conn = null;
 		try {
-			String boundProjectId = projectId;
-			QueryExecutionUtility.write(securityDb, conn -> {
-				String sql = "DELETE FROM " + GITHUB_PROJECT_LINK_TABLE + " WHERE PROJECT_ID = ?";
-				QueryExecutionUtility.executeUpdate(conn, sql, ps -> ps.setString(1, boundProjectId));
-				return null;
-			});
+			conn = securityDb.getConnection();
+			String sql = "DELETE FROM " + GITHUB_PROJECT_LINK_TABLE + " WHERE PROJECT_ID = ?";
+			try (PreparedStatement ps = conn.prepareStatement(sql)) {
+				ps.setString(1, projectId);
+				ps.executeUpdate();
+				if (!conn.getAutoCommit()) {
+					conn.commit();
+				}
+			}
 		} catch (Exception e) {
 			classLogger.error("Failed to delete GitHub project link.", e);
 			throw new SemossPixelException("Unable to delete GitHub project link: " + e.getMessage(), e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn);
 		}
 	}
 
@@ -614,166 +635,6 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Returns server-only credentials for one Microsoft account, or null. The row
-	 * gives its {@code userId}, {@code userType} (MICROSOFT), {@code userEmail},
-	 * {@code accessToken}, {@code refreshToken} and {@code tokenExpiration}.
-	 */
-	public static Map<String, Object> getMicrosoftGraphCredential(String userId) {
-		if (userId == null || userId.isBlank()) {
-			return null;
-		}
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		try {
-			return QueryExecutionUtility.queryOne(securityDb,
-					"SELECT USER_ID, USER_EMAIL, ACCESS_TOKEN, REFRESH_TOKEN, TOKEN_EXPIRATION FROM "
-							+ MS_GRAPH_CREDENTIAL_TABLE + MS_GRAPH_CREDENTIAL_LOGIN,
-					ps -> {
-						ps.setString(1, userId);
-						ps.setString(2, MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
-					}, rs -> {
-						Map<String, Object> row = new HashMap<>();
-						row.put("userId", rs.getString(1));
-						row.put("userType", MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
-						row.put("userEmail", rs.getString(2));
-						row.put("accessToken", rs.getString(3));
-						row.put("refreshToken", rs.getString(4));
-						row.put("tokenExpiration", rs.getTimestamp(5));
-						return row;
-					});
-		} catch (Exception e) {
-			// JDBC exceptions may include bound credential values.
-			throw new IllegalStateException("Unable to load Microsoft background credentials.");
-		}
-	}
-
-	/**
-	 * Forgets one Microsoft account's background credentials; true when a row was
-	 * removed.
-	 */
-	public static boolean deleteMicrosoftGraphCredential(String userId) {
-		if (userId == null || userId.isBlank()) {
-			return false;
-		}
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		try {
-			return QueryExecutionUtility.executeUpdate(securityDb,
-					"DELETE FROM " + MS_GRAPH_CREDENTIAL_TABLE + MS_GRAPH_CREDENTIAL_LOGIN, ps -> {
-						ps.setString(1, userId);
-						ps.setString(2, MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
-					}) > 0;
-		} catch (Exception e) {
-			throw new IllegalStateException("Unable to remove Microsoft background credentials.");
-		}
-	}
-
-	/**
-	 * Keeps a renewed pair for one Microsoft account, only while its credential is
-	 * still stored. It never inserts one, so a background run still going when the
-	 * owner turns background access off cannot turn it back on, and it is one
-	 * statement, so it cannot interleave with the delete that turns it off.
-	 *
-	 * @return true when a stored credential was updated
-	 */
-	public static boolean updateMicrosoftGraphCredential(String userId, String userEmail, String accessToken,
-			String refreshToken, Timestamp tokenExpiration) {
-		if (userId == null || userId.isBlank() || accessToken == null || accessToken.isBlank() || refreshToken == null
-				|| refreshToken.isBlank()) {
-			throw new IllegalArgumentException("Renewable Microsoft credentials are required.");
-		}
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		try {
-			return QueryExecutionUtility.executeUpdate(securityDb, "UPDATE " + MS_GRAPH_CREDENTIAL_TABLE
-					+ " SET USER_EMAIL = ?, ACCESS_TOKEN = ?, REFRESH_TOKEN = ?, TOKEN_EXPIRATION = ?, UPDATED_ON = ?"
-					+ MS_GRAPH_CREDENTIAL_LOGIN, ps -> {
-						ps.setString(1, userEmail);
-						securityDb.getQueryUtil().setNullableLargeText(ps, 2, accessToken);
-						securityDb.getQueryUtil().setNullableLargeText(ps, 3, refreshToken);
-						ps.setTimestamp(4, tokenExpiration);
-						ps.setTimestamp(5, Utility.getCurrentSqlTimestampUTC());
-						ps.setString(6, userId);
-						ps.setString(7, MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
-					}) > 0;
-		} catch (Exception e) {
-			// JDBC exceptions may include bound credential values.
-			throw new IllegalStateException("Unable to save Microsoft background credentials.");
-		}
-	}
-
-	/**
-	 * Replaces delegated credentials after explicit opt-in or token refresh, while
-	 * preserving creation time. Secrets remain in the security database. When
-	 * another save inserts the login's row between this save's update and its
-	 * insert, IX_MSGC_USER_UNIQUE refuses the insert and the save runs again,
-	 * updating that row
-	 * ({@link QueryExecutionUtility#writeRetryingOnDuplicateKey}).
-	 */
-	public static void upsertMicrosoftGraphCredential(String userId, String userEmail, String accessToken,
-			String refreshToken, Timestamp tokenExpiration) {
-		if (userId == null || userId.isBlank() || accessToken == null || accessToken.isBlank() || refreshToken == null
-				|| refreshToken.isBlank()) {
-			throw new IllegalArgumentException("Renewable Microsoft credentials are required.");
-		}
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		try {
-			QueryExecutionUtility.writeRetryingOnDuplicateKey(securityDb, conn -> {
-				Timestamp now = Utility.getCurrentSqlTimestampUTC();
-				String sql = "UPDATE " + MS_GRAPH_CREDENTIAL_TABLE
-						+ " SET USER_EMAIL = ?, ACCESS_TOKEN = ?, REFRESH_TOKEN = ?, TOKEN_EXPIRATION = ?, UPDATED_ON = ?"
-						+ MS_GRAPH_CREDENTIAL_LOGIN;
-				int updated = QueryExecutionUtility.executeUpdate(conn, sql, ps -> {
-					ps.setString(1, userEmail);
-					securityDb.getQueryUtil().setNullableLargeText(ps, 2, accessToken);
-					securityDb.getQueryUtil().setNullableLargeText(ps, 3, refreshToken);
-					ps.setTimestamp(4, tokenExpiration);
-					ps.setTimestamp(5, now);
-					ps.setString(6, userId);
-					ps.setString(7, MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
-				});
-				// No credential is stored for the user yet, so one is inserted in the same
-				// transaction as the update
-				if (updated == 0) {
-					QueryExecutionUtility.executeUpdate(conn, "INSERT INTO " + MS_GRAPH_CREDENTIAL_TABLE
-							+ " (USER_ID, USER_TYPE, USER_EMAIL, ACCESS_TOKEN, REFRESH_TOKEN, TOKEN_EXPIRATION, CREATED_ON, UPDATED_ON)"
-							+ " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ps -> {
-								ps.setString(1, userId);
-								ps.setString(2, MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
-								ps.setString(3, userEmail);
-								securityDb.getQueryUtil().setNullableLargeText(ps, 4, accessToken);
-								securityDb.getQueryUtil().setNullableLargeText(ps, 5, refreshToken);
-								ps.setTimestamp(6, tokenExpiration);
-								ps.setTimestamp(7, now);
-								ps.setTimestamp(8, now);
-							});
-				}
-				return null;
-			});
-		} catch (Exception e) {
-			throw new IllegalStateException("Unable to save Microsoft background credentials.");
-		}
-	}
-
-	/**
-	 * Gives each Microsoft background credential saved with no login type the type
-	 * MICROSOFT. The table holds Microsoft logins only, so the type is known
-	 * exactly. Only rows with no type change, so it can run on every startup. A
-	 * failure is logged, and the rows keep no type and match their id.
-	 */
-	static void fillMicrosoftGraphCredentialLoginTypes() {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		try {
-			int filled = QueryExecutionUtility.executeUpdate(securityDb,
-					"UPDATE " + MS_GRAPH_CREDENTIAL_TABLE + " SET USER_TYPE = ? WHERE USER_TYPE IS NULL",
-					ps -> ps.setString(1, MS_GRAPH_CREDENTIAL_LOGIN_TYPE));
-			if (filled > 0) {
-				classLogger.info("Gave {} {} rows the login type {}", filled, MS_GRAPH_CREDENTIAL_TABLE,
-						MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
-			}
-		} catch (Exception e) {
-			classLogger.warn("Unable to give the Microsoft background credentials their login type", e);
-		}
-	}
-
-	/**
 	 * Records a Microsoft Graph change notification subscription, replacing
 	 * whatever was held for the same subscription id.
 	 *
@@ -811,44 +672,48 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		}
 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		Connection conn = null;
 		try {
-			// The lambda below needs an effectively final copy of the trimmed id
-			String boundSubscriptionId = subscriptionId;
-			QueryExecutionUtility.write(securityDb, conn -> {
-				Timestamp now = Utility.getCurrentSqlTimestampUTC();
-				// replacing rather than updating in place: a subscription id is Graph's to
-				// issue, so the same id arriving twice is the same subscription being
-				// recreated and the old row has nothing worth keeping
-				QueryExecutionUtility.executeUpdate(conn,
-						"DELETE FROM " + MS_GRAPH_SUBSCRIPTION_TABLE + " WHERE SUBSCRIPTION_ID = ?",
-						ps -> ps.setString(1, boundSubscriptionId));
-				String sql = "INSERT INTO " + MS_GRAPH_SUBSCRIPTION_TABLE
-						+ " (SUBSCRIPTION_ID, USER_ID, USER_PROVIDER, "
-						+ "USER_EMAIL, CLIENT_STATE, RESOURCE, CHANGE_TYPE, NOTIFICATION_URL, EXPIRATION, ACCESS_TOKEN, "
-						+ "REFRESH_TOKEN, TOKEN_EXPIRATION, CREATED_ON, UPDATED_ON) "
-						+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-				QueryExecutionUtility.executeUpdate(conn, sql, ps -> {
-					int i = 1;
-					ps.setString(i++, boundSubscriptionId);
-					ps.setString(i++, userId);
-					ps.setString(i++, userProvider);
-					ps.setString(i++, userEmail);
-					ps.setString(i++, clientState);
-					ps.setString(i++, resource);
-					ps.setString(i++, changeType);
-					ps.setString(i++, notificationUrl);
-					ps.setTimestamp(i++, expiration);
-					securityDb.getQueryUtil().setNullableLargeText(ps, i++, accessToken);
-					securityDb.getQueryUtil().setNullableLargeText(ps, i++, refreshToken);
-					ps.setTimestamp(i++, tokenExpiration);
-					ps.setTimestamp(i++, now);
-					ps.setTimestamp(i++, now);
-				});
-				return null;
-			});
+			conn = securityDb.getConnection();
+			Timestamp now = Utility.getCurrentSqlTimestampUTC();
+			// replacing rather than updating in place: a subscription id is Graph's to
+			// issue, so the same id arriving twice is the same subscription being
+			// recreated and the old row has nothing worth keeping
+			try (PreparedStatement ps = conn
+					.prepareStatement("DELETE FROM " + MS_GRAPH_SUBSCRIPTION_TABLE + " WHERE SUBSCRIPTION_ID = ?")) {
+				ps.setString(1, subscriptionId);
+				ps.executeUpdate();
+			}
+			String sql = "INSERT INTO " + MS_GRAPH_SUBSCRIPTION_TABLE + " (SUBSCRIPTION_ID, USER_ID, USER_PROVIDER, "
+					+ "USER_EMAIL, CLIENT_STATE, RESOURCE, CHANGE_TYPE, NOTIFICATION_URL, EXPIRATION, ACCESS_TOKEN, "
+					+ "REFRESH_TOKEN, TOKEN_EXPIRATION, CREATED_ON, UPDATED_ON) "
+					+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+			try (PreparedStatement ps = conn.prepareStatement(sql)) {
+				int i = 1;
+				ps.setString(i++, subscriptionId);
+				ps.setString(i++, userId);
+				ps.setString(i++, userProvider);
+				ps.setString(i++, userEmail);
+				ps.setString(i++, clientState);
+				ps.setString(i++, resource);
+				ps.setString(i++, changeType);
+				ps.setString(i++, notificationUrl);
+				ps.setTimestamp(i++, expiration);
+				securityDb.getQueryUtil().handleInsertionOfClob(conn, ps, accessToken, i++, securityGson);
+				securityDb.getQueryUtil().handleInsertionOfClob(conn, ps, refreshToken, i++, securityGson);
+				ps.setTimestamp(i++, tokenExpiration);
+				ps.setTimestamp(i++, now);
+				ps.setTimestamp(i++, now);
+				ps.execute();
+			}
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
 		} catch (Exception e) {
 			classLogger.error("Failed to save the Microsoft Graph subscription.", e);
 			throw new SemossPixelException("Unable to save the Microsoft Graph subscription: " + e.getMessage(), e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn);
 		}
 	}
 
@@ -869,18 +734,15 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Retrieves the Microsoft Graph subscriptions held for one login.
+	 * Retrieves the Microsoft Graph subscriptions held for one user.
 	 *
-	 * @param userId       the login's user id
-	 * @param userProvider the login type, such as {@code MICROSOFT}
-	 * @return its subscriptions, empty when it has none
+	 * @param userId the user to look for
+	 * @return their subscriptions, empty when they have none
 	 */
-	public static List<Map<String, Object>> getMicrosoftGraphSubscriptionsByUser(String userId, String userProvider) {
+	public static List<Map<String, Object>> getMicrosoftGraphSubscriptionsByUser(String userId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = buildMicrosoftGraphSubscriptionSelect();
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MS_GRAPH_SUBSCRIPTION__USER_ID", "==", userId));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("MS_GRAPH_SUBSCRIPTION__USER_PROVIDER", "==", userProvider));
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
 
@@ -918,20 +780,24 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	 */
 	public static void updateMicrosoftGraphSubscriptionExpiration(String subscriptionId, Timestamp expiration) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		Connection conn = null;
 		try {
-			String boundSubscriptionId = subscriptionId;
-			QueryExecutionUtility.write(securityDb, conn -> {
-				String sql = "UPDATE " + MS_GRAPH_SUBSCRIPTION_TABLE
-						+ " SET EXPIRATION = ?, UPDATED_ON = ? WHERE SUBSCRIPTION_ID = ?";
-				QueryExecutionUtility.executeUpdate(conn, sql, ps -> {
-					ps.setTimestamp(1, expiration);
-					ps.setTimestamp(2, Utility.getCurrentSqlTimestampUTC());
-					ps.setString(3, boundSubscriptionId);
-				});
-				return null;
-			});
+			conn = securityDb.getConnection();
+			String sql = "UPDATE " + MS_GRAPH_SUBSCRIPTION_TABLE
+					+ " SET EXPIRATION = ?, UPDATED_ON = ? WHERE SUBSCRIPTION_ID = ?";
+			try (PreparedStatement ps = conn.prepareStatement(sql)) {
+				ps.setTimestamp(1, expiration);
+				ps.setTimestamp(2, Utility.getCurrentSqlTimestampUTC());
+				ps.setString(3, subscriptionId);
+				ps.executeUpdate();
+			}
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
 		} catch (Exception e) {
 			classLogger.error("Failed to record the renewal of Microsoft Graph subscription {}.", subscriptionId, e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn);
 		}
 	}
 
@@ -954,24 +820,28 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	public static void updateMicrosoftGraphSubscriptionToken(String subscriptionId, String accessToken,
 			String refreshToken, Timestamp tokenExpiration) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		Connection conn = null;
 		try {
-			String boundSubscriptionId = subscriptionId;
-			QueryExecutionUtility.write(securityDb, conn -> {
-				String sql = "UPDATE " + MS_GRAPH_SUBSCRIPTION_TABLE + " SET ACCESS_TOKEN = ?, REFRESH_TOKEN = ?, "
-						+ "TOKEN_EXPIRATION = ?, UPDATED_ON = ? WHERE SUBSCRIPTION_ID = ?";
-				QueryExecutionUtility.executeUpdate(conn, sql, ps -> {
-					int i = 1;
-					securityDb.getQueryUtil().setNullableLargeText(ps, i++, accessToken);
-					securityDb.getQueryUtil().setNullableLargeText(ps, i++, refreshToken);
-					ps.setTimestamp(i++, tokenExpiration);
-					ps.setTimestamp(i++, Utility.getCurrentSqlTimestampUTC());
-					ps.setString(i++, boundSubscriptionId);
-				});
-				return null;
-			});
+			conn = securityDb.getConnection();
+			String sql = "UPDATE " + MS_GRAPH_SUBSCRIPTION_TABLE + " SET ACCESS_TOKEN = ?, REFRESH_TOKEN = ?, "
+					+ "TOKEN_EXPIRATION = ?, UPDATED_ON = ? WHERE SUBSCRIPTION_ID = ?";
+			try (PreparedStatement ps = conn.prepareStatement(sql)) {
+				int i = 1;
+				securityDb.getQueryUtil().handleInsertionOfClob(conn, ps, accessToken, i++, securityGson);
+				securityDb.getQueryUtil().handleInsertionOfClob(conn, ps, refreshToken, i++, securityGson);
+				ps.setTimestamp(i++, tokenExpiration);
+				ps.setTimestamp(i++, Utility.getCurrentSqlTimestampUTC());
+				ps.setString(i++, subscriptionId);
+				ps.executeUpdate();
+			}
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
 		} catch (Exception e) {
 			classLogger.error("Failed to write back the refreshed token for Microsoft Graph subscription {}.",
 					subscriptionId, e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn);
 		}
 	}
 
@@ -984,14 +854,19 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	 */
 	public static void deleteMicrosoftGraphSubscription(String subscriptionId) throws SQLException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		Connection conn = null;
 		try {
-			QueryExecutionUtility.executeUpdate(securityDb,
-					"DELETE FROM " + MS_GRAPH_SUBSCRIPTION_TABLE + " WHERE SUBSCRIPTION_ID = ?",
-					ps -> ps.setString(1, subscriptionId));
-		} catch (SQLException | RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			throw new SQLException(e);
+			conn = securityDb.getConnection();
+			try (PreparedStatement ps = conn
+					.prepareStatement("DELETE FROM " + MS_GRAPH_SUBSCRIPTION_TABLE + " WHERE SUBSCRIPTION_ID = ?")) {
+				ps.setString(1, subscriptionId);
+				ps.executeUpdate();
+			}
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn);
 		}
 	}
 }
