@@ -107,6 +107,7 @@ class EngineViewsUtilsUnitTests {
 	}
 
 	@Test
+	@SuppressWarnings("deprecation")
 	void startingDeletesTheKeylessRowsAndMergesTheViewsOfOneEngineAndDaySoTheUniqueKeyCanBeCreated() throws Exception {
 		try (var db = new JdbcTestDatabase()) {
 			db.execute("CREATE TABLE ENGINE_VIEWS (ENGINEID VARCHAR, DATE DATE, VIEWS INT)",

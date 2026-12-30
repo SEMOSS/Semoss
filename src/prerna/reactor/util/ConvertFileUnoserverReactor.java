@@ -90,7 +90,7 @@ public class ConvertFileUnoserverReactor extends AbstractReactor {
 		}
 
 		Unoserver unoserver = new Unoserver();
-		File convertedFile = unoserver.convertToFile(sourceFile, targetFormat, targetFile);
+		File convertedFile = unoserver.convertToFile(sourceFile, targetFormat, targetFile.getAbsolutePath());
 
 		if (ClusterUtil.IS_CLUSTER) {
 			if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {

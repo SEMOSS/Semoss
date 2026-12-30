@@ -36,6 +36,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
@@ -62,10 +63,8 @@ import io.weaviate.client6.v1.api.collections.query.QueryMetadata;
 import io.weaviate.client6.v1.api.collections.query.QueryResponse;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
 import prerna.query.querystruct.filters.IQueryFilter;
 import prerna.util.Constants;
@@ -117,8 +116,8 @@ public class WeaviateVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 	private float hybridAlpha = DEFAULT_HYBRID_ALPHA;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.host = smssProp.getProperty(Constants.HOSTNAME);
 		if (this.host == null || (this.host = this.host.trim()).isEmpty()) {
@@ -352,7 +351,10 @@ public class WeaviateVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -414,7 +416,7 @@ public class WeaviateVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 		List<Map<String, Object>> retOut = new ArrayList<>();
 
-		float[] vector = toFloatArray(getEmbeddingsFloat(searchStatement, insight, EmbeddingPurposeEnum.QUERY));
+		float[] vector = toFloatArray(getEmbeddingsFloat(searchStatement, insight));
 		int resultLimit = limit.intValue();
 
 		// optional content + metadata filters translated into a single weaviate filter
@@ -490,7 +492,10 @@ public class WeaviateVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public List<Map<String, Object>> listDocuments(Map<String, Object> parameters) {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		// pull the distinct Source values from weaviate by grouping on the source
 		// property, then enrich each with size/last modified from the filesystem

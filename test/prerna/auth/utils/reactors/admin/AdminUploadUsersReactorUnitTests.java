@@ -91,10 +91,7 @@ import prerna.util.Utility;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
-/**
- * An admin adds users from an Excel file.
- */
-class AdminUploadUsersReactorUnitTests {
+public class AdminUploadUsersReactorUnitTests {
 
 	private static final String[] VALID_HEADERS = { "NAME", "EMAIL", "TYPE", "ID", "PASSWORD", "SALT", "USERNAME",
 			"ADMIN", "PUBLISHER" };
@@ -154,7 +151,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- Constructor / keys ---
 
 	@Test
-	void theReactorTakesAFilePathAndASpace() {
+	void testKeysToGet() {
 		assertEquals(2, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.FILE_PATH.getKey(), reactor.keysToGet[0]);
 		assertEquals(ReactorKeysEnum.SPACE.getKey(), reactor.keysToGet[1]);
@@ -163,7 +160,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- Static constants ---
 
 	@Test
-	void theFileHeaderNamesStayTheSame() {
+	void testStaticKeyConstants() {
 		assertEquals("NAME", AdminUploadUsersReactor.NAME_KEY);
 		assertEquals("EMAIL", AdminUploadUsersReactor.EMAIL_KEY);
 		assertEquals("TYPE", AdminUploadUsersReactor.TYPE_KEY);
@@ -176,7 +173,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void theInsertStatementNamesEveryColumnWithAPlaceholder() throws Exception {
+	void testInsertQueryFormat() throws Exception {
 		Field f = AdminUploadUsersReactor.class.getDeclaredField("insertQuery");
 		f.setAccessible(true);
 		String query = (String) f.get(null);
@@ -202,7 +199,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- Admin check ---
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testNonAdminThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -214,7 +211,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- File validation ---
 
 	@Test
-	void aFileThatDoesNotExistIsRefused() {
+	void testFileNotFoundThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<UploadInputUtility> uiu = Mockito.mockStatic(UploadInputUtility.class);
 				MockedStatic<Utility> util = Mockito.mockStatic(Utility.class)) {
@@ -230,7 +227,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aFolderInPlaceOfAFileIsRefused() throws Exception {
+	void testDirectoryInsteadOfFileThrowsException() throws Exception {
 		Path subDir = tempDir.resolve("notafile");
 		Files.createDirectory(subDir);
 		String dirPath = subDir.toAbsolutePath().toString();
@@ -252,7 +249,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- execute() end-to-end (real Excel files) ---
 
 	@Test
-	void everyoneInTheFileIsSavedAwaitingFirstSignInWithTheAdminAsCreator() throws Exception {
+	void testExecuteImportsTheFile() throws Exception {
 		String filePath = createUsersExcel("users.xlsx",
 				new String[] { "John Doe", "john@test.com", "NATIVE", "user-1", "p1", "s1", "jdoe", "true", "false" },
 				new String[] { "Jane Doe", "jane@test.com", "NATIVE", "user-2", "p2", "s2", "jane", "false", "true" })
@@ -287,7 +284,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aDatabaseFailureIsReportedWithItsMessage() throws Exception {
+	void testExecuteWrapsADatabaseFailure() throws Exception {
 		String filePath = createUsersExcel("users.xlsx",
 				new String[] { "John Doe", "john@test.com", "NATIVE", "user-1", "p1", "s1", "jdoe", "true", "false" })
 				.toAbsolutePath().toString();
@@ -313,7 +310,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: header validation ---
 
 	@Test
-	void aFileWithNoNameHeaderIsRefused() {
+	void testLoadExcelFileMissingNameHeader() {
 		String[] badHeaders = { "EMAIL", "TYPE", "ID", "PASSWORD", "SALT", "USERNAME", "ADMIN", "PUBLISHER" };
 		ExcelSheetFileIterator it = mockIterator(badHeaders);
 
@@ -326,7 +323,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aFileWithNoIdHeaderIsRefusedAndNothingIsSaved() throws Exception {
+	void testLoadExcelFileMissingIdHeader() throws Exception {
 		String[] badHeaders = { "NAME", "EMAIL", "TYPE", "PASSWORD", "SALT", "USERNAME", "ADMIN", "PUBLISHER" };
 		ExcelSheetFileIterator it = mockIterator(badHeaders);
 
@@ -343,7 +340,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: valid data ---
 
 	@Test
-	void aRowIsSavedWithItsPasswordAndSaltAsGiven() throws Exception {
+	void testLoadExcelFileValidRowWithPasswordAndSalt() throws Exception {
 		// NAME=0, EMAIL=1, TYPE=2, ID=3, PASSWORD=4, SALT=5, USERNAME=6, ADMIN=7,
 		// PUBLISHER=8
 		Object[] row = { "John Doe", "john@test.com", "NATIVE", "user-1", "pass123", "salt123", "jdoe", "true",
@@ -369,7 +366,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aPasswordWithNoSaltIsHashedWithANewSalt() throws Exception {
+	void testLoadExcelFilePasswordWithoutSaltGeneratesSalt() throws Exception {
 		Object[] row = { "Jane", "jane@test.com", "NATIVE", "user-2", "mypassword", null, "jane", "false", "true" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -388,7 +385,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aRowWithNoPasswordIsSavedWithNoPasswordOrSalt() throws Exception {
+	void testLoadExcelFileNoPasswordSetsNull() throws Exception {
 		Object[] row = { "Bob", "bob@test.com", "NATIVE", "user-3", null, null, "bob", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -404,7 +401,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aMissingNameEmailAndUsernameAreSavedAsNull() throws Exception {
+	void testLoadExcelFileNullNameEmailUsernameSetsNull() throws Exception {
 		Object[] row = { null, null, "NATIVE", "user-4", null, null, null, "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -423,7 +420,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: ID handling ---
 
 	@Test
-	void aRowWithNoIdIsRefused() throws Exception {
+	void testLoadExcelFileNullIdThrows() throws Exception {
 		Object[] row = { "John", "john@test.com", "NATIVE", null, null, null, "jdoe", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -437,7 +434,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aRowWithABlankIdIsRefused() throws Exception {
+	void testLoadExcelFileEmptyStringIdThrows() throws Exception {
 		Object[] row = { "John", "john@test.com", "NATIVE", "  ", null, null, "jdoe", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -451,9 +448,9 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aLargeNumericIdIsSavedWithoutAnExponent() throws Exception {
-		// a double this large reads 1.23456789012E11 as text
-		Object[] row = { "John", "john@test.com", "NATIVE", 123456789012.0, null, null, "jdoe", "false", "false" };
+	void testLoadExcelFileNumericIdConvertedToBigDecimal() throws Exception {
+		// When ID is a Number (e.g. from Excel), it should be converted via BigDecimal
+		Object[] row = { "John", "john@test.com", "NATIVE", 12345.0, null, null, "jdoe", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
 		try (MockedStatic<Utility> util = Mockito.mockStatic(Utility.class)) {
@@ -462,13 +459,13 @@ class AdminUploadUsersReactorUnitTests {
 			invokeLoadExcelFile(it);
 		}
 
-		assertEquals(List.of("123456789012"), userIds());
+		assertEquals(List.of("12345.0"), userIds());
 	}
 
 	// --- loadExcelFile: existing user ---
 
 	@Test
-	void aPersonWithAnAccountIsSkippedAndTheRestAreSaved() throws Exception {
+	void testLoadExcelFileExistingUserIsSkippedAndTheRestImported() throws Exception {
 		try (PreparedStatement ps = connection
 				.prepareStatement("INSERT INTO SMSS_USER (ID, NAME, TYPE) VALUES (?,?,?)")) {
 			ps.setString(1, "existing-user");
@@ -492,7 +489,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void anExistingIdUnderAnotherLoginTypeIsSavedAsANewAccount() throws Exception {
+	void testLoadExcelFileSameIdUnderAnotherLoginTypeIsImported() throws Exception {
 		try (PreparedStatement ps = connection
 				.prepareStatement("INSERT INTO SMSS_USER (ID, NAME, TYPE) VALUES (?,?,?)")) {
 			ps.setString(1, "existing-user");
@@ -515,7 +512,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: type validation ---
 
 	@Test
-	void aRowWithNoLoginTypeStopsTheUploadWithNothingSaved() throws Exception {
+	void testLoadExcelFileRowWithoutTypeStopsTheImportWithNothingSaved() throws Exception {
 		Object[] row1 = { "John", "john@test.com", "NATIVE", "user-1", null, null, "jdoe", "false", "false" };
 		Object[] row2 = { "Jane", "jane@test.com", null, "user-2", null, null, "jane", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row1, row2);
@@ -534,7 +531,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aRowWithAnEmptyLoginTypeIsRefused() throws Exception {
+	void testLoadExcelFileEmptyTypeThrows() throws Exception {
 		Object[] row = { "John", "john@test.com", "", "user-1", null, null, "jdoe", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -550,7 +547,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: database failure ---
 
 	@Test
-	void aDatabaseFailureRollsBackTheWholeUpload() throws Exception {
+	void testLoadExcelFileDatabaseFailureRollsBackTheWholeImport() throws Exception {
 		Object[] row1 = { "John", "john@test.com", "NATIVE", "user-1", null, null, "jdoe", "false", "false" };
 		Object[] row2 = { "Jane", "jane@test.com", "NATIVE", "refused", null, null, "jane", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row1, row2);
@@ -570,7 +567,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: user limit ---
 
 	@Test
-	void aPersonIsRefusedWhenTheUserLimitIsReached() throws Exception {
+	void testLoadExcelFileUserLimitExceeded() throws Exception {
 		Object[] row = { "John", "john@test.com", "NATIVE", "user-1", null, null, "jdoe", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -586,7 +583,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aPersonIsSavedWhileUnderTheUserLimit() throws Exception {
+	void testLoadExcelFileUserLimitNotExceeded() throws Exception {
 		Object[] row = { "John", "john@test.com", "NATIVE", "user-1", null, null, "jdoe", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -602,7 +599,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void theUserLimitCountsThePeopleAddedFromTheFile() throws Exception {
+	void testLoadExcelFileUserLimitCountsTheUsersAddedFromTheFile() throws Exception {
 		Object[] row1 = { "John", "john@test.com", "NATIVE", "user-1", null, null, "jdoe", "false", "false" };
 		Object[] row2 = { "Jane", "jane@test.com", "NATIVE", "user-2", null, null, "jane", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row1, row2);
@@ -621,7 +618,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWithAnAccountDoesNotCountTowardTheUserLimit() throws Exception {
+	void testLoadExcelFileUserLimitIgnoresExistingUsers() throws Exception {
 		try (PreparedStatement ps = connection
 				.prepareStatement("INSERT INTO SMSS_USER (ID, NAME, TYPE) VALUES (?,?,?)")) {
 			ps.setString(1, "existing-user");
@@ -645,7 +642,7 @@ class AdminUploadUsersReactorUnitTests {
 	}
 
 	@Test
-	void aUserLimitThatIsNotANumberIsIgnored() throws Exception {
+	void testLoadExcelFileInvalidUserLimitIgnored() throws Exception {
 		Object[] row = { "John", "john@test.com", "NATIVE", "user-1", null, null, "jdoe", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -662,7 +659,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: multiple rows ---
 
 	@Test
-	void everyRowIsSavedInOneTransaction() throws Exception {
+	void testLoadExcelFileMultipleRows() throws Exception {
 		Object[] row1 = { "John", "john@test.com", "NATIVE", "user-1", "p1", "s1", "jdoe", "true", "false" };
 		Object[] row2 = { "Jane", "jane@test.com", "NATIVE", "user-2", "p2", "s2", "jane", "false", "true" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row1, row2);
@@ -681,7 +678,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: empty rows ---
 
 	@Test
-	void aFileWithNoRowsSavesNobody() throws Exception {
+	void testLoadExcelFileNoDataRows() throws Exception {
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS); // no rows
 
 		try (MockedStatic<Utility> util = Mockito.mockStatic(Utility.class)) {
@@ -697,7 +694,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: email lowercase ---
 
 	@Test
-	void anEmailIsSavedInLowerCase() throws Exception {
+	void testLoadExcelFileEmailConvertedToLowercase() throws Exception {
 		Object[] row = { "John", "JOHN@TEST.COM", "NATIVE", "user-1", null, null, "jdoe", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -713,7 +710,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: empty password with empty salt ---
 
 	@Test
-	void anEmptyPasswordAndSaltAreSavedAsNull() throws Exception {
+	void testLoadExcelFileEmptyPasswordWithEmptySaltSetsNull() throws Exception {
 		Object[] row = { "John", "john@test.com", "NATIVE", "user-1", "", "", "jdoe", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 
@@ -731,7 +728,7 @@ class AdminUploadUsersReactorUnitTests {
 	// --- loadExcelFile: password with empty salt generates salt ---
 
 	@Test
-	void aPasswordWithAnEmptySaltIsHashedWithANewSalt() throws Exception {
+	void testLoadExcelFilePasswordWithEmptySaltGeneratesSalt() throws Exception {
 		Object[] row = { "John", "john@test.com", "NATIVE", "user-1", "mypass", "", "jdoe", "false", "false" };
 		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
 

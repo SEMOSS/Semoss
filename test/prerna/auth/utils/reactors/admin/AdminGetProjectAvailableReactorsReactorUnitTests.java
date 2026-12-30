@@ -30,9 +30,7 @@ package prerna.auth.utils.reactors.admin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
 import java.util.Map;
 import java.util.TreeSet;
@@ -51,114 +49,114 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
-/**
- * An admin lists the reactors a project adds.
- */
-class AdminGetProjectAvailableReactorsReactorUnitTests {
+public class AdminGetProjectAvailableReactorsReactorUnitTests {
 
-	private AdminGetProjectAvailableReactorsReactor reactor;
-	private Insight insight;
-	private User user;
+    private AdminGetProjectAvailableReactorsReactor reactor;
+    private Insight insight;
+    private User user;
 
-	private Map<String, String> keyValues;
+    private Map<String, String> keyValues;
 
-	@BeforeEach
-	void setup() {
-		reactor = new AdminGetProjectAvailableReactorsReactor();
-		insight = mock(Insight.class);
-		user = mock(User.class);
-		reactor.setInsight(insight);
-		when(insight.getUser()).thenReturn(user);
+    @BeforeEach
+    void setup() {
+        reactor = new AdminGetProjectAvailableReactorsReactor();
+        insight = mock(Insight.class);
+        user = mock(User.class);
+        reactor.setInsight(insight);
+        when(insight.getUser()).thenReturn(user);
 
-		keyValues = reactor.keyValue;
-	}
+        keyValues = reactor.keyValue;
+    }
 
-	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
+    @Test
+    void testAdminUtilsNull() {
+        try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+            sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
-			assertEquals("User must be an admin to perform this function", e.getMessage());
-		}
-	}
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
+            assertEquals("User must be an admin to perform this function", e.getMessage());
+        }
+        //when(sau.apply(user)).thenReturn(null);
+    }
 
-	@Test
-	void aMissingProjectIdIsRefused() throws Exception {
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+    @Test
+    void testProjectIdNull() throws Exception {
+        try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 
-			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+            SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+            sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
-			assertEquals("Must input an project id", e.getMessage());
-		}
-	}
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
+            assertEquals("Must input an project id", e.getMessage());
+        }
+    }
 
-	@Test
-	void anEmptyProjectIdIsRefused() {
-		keyValues.put(ReactorKeysEnum.PROJECT.getKey(), "");
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 
-			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+    @Test
+    void testProjectIdEmpty() {
+        keyValues.put(ReactorKeysEnum.PROJECT.getKey(), "");
+        try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
-			assertEquals("Must input an project id", e.getMessage());
-		}
-	}
+            SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+            sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 
-	@Test
-	void aProjectWithNoReactorsGivesAnEmptyList() {
-		String projectId = "testy";
-		keyValues.put(ReactorKeysEnum.PROJECT.getKey(), projectId);
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
-				MockedStatic<Utility> util = Mockito.mockStatic(Utility.class);) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
+            assertEquals("Must input an project id", e.getMessage());
+        }
+    }
 
-			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+    @Test
+    void testExecuteNoReactorsReturned() {
+        String projectId = "testy";
+        keyValues.put(ReactorKeysEnum.PROJECT.getKey(), projectId);
+        try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+             MockedStatic<Utility> util = Mockito.mockStatic(Utility.class);
+             ) {
 
-			IProject project = mock(IProject.class);
-			util.when(() -> Utility.getProject(projectId)).thenReturn(project);
+            SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+            sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 
-			TreeSet<String> emptyTreeSet = new TreeSet<>();
+            IProject project = mock(IProject.class);
+            util.when(() -> Utility.getProject(projectId)).thenReturn(project);
 
-			when(project.getAvailableReactors()).thenReturn(emptyTreeSet);
-			NounMetadata nm = reactor.execute();
-			assertNotNull(nm.getValue());
-			TreeSet<String> retValue = (TreeSet<String>) nm.getValue();
-			assertEquals(emptyTreeSet.size(), retValue.size());
-			assertEquals(PixelDataType.CONST_STRING, nm.getNounType());
+            TreeSet<String> emptyTreeSet = new TreeSet<>();
 
-			util.verify(() -> Utility.getProject(projectId), times(1));
-		}
-	}
+            when(project.getAvailableReactors()).thenReturn(emptyTreeSet);
+            NounMetadata nm = reactor.execute();
+            assertNotNull(nm.getValue());
+            TreeSet<String> retValue = (TreeSet<String>) nm.getValue();
+            assertEquals(emptyTreeSet.size(), retValue.size());
+            assertEquals(PixelDataType.CONST_STRING, nm.getNounType());
 
-	@Test
-	void theReactorAProjectAddsIsListed() throws Exception {
-		String projectId = "testy";
-		keyValues.put(ReactorKeysEnum.PROJECT.getKey(), projectId);
-		try (MockedStatic<Utility> util = Mockito.mockStatic(Utility.class);
-				MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+            util.verify(() -> Utility.getProject(projectId), times(1));
+        }
+    }
 
-			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+    @Test
+    void testExecuteOneReactorReturned() throws Exception {
+        String projectId = "testy";
+        keyValues.put(ReactorKeysEnum.PROJECT.getKey(), projectId);
+        try (MockedStatic<Utility> util = Mockito.mockStatic(Utility.class);
+             MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 
-			IProject project = mock(IProject.class);
-			util.when(() -> Utility.getProject(projectId)).thenReturn(project);
+            SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+            sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 
-			TreeSet<String> emptyTreeSet = new TreeSet<>();
-			emptyTreeSet.add("reactor 1");
+            IProject project = mock(IProject.class);
+            util.when(() -> Utility.getProject(projectId)).thenReturn(project);
 
-			when(project.getAvailableReactors()).thenReturn(emptyTreeSet);
-			NounMetadata nm = reactor.execute();
-			assertNotNull(nm.getValue());
-			TreeSet<String> retValue = (TreeSet<String>) nm.getValue();
-			assertEquals(emptyTreeSet.size(), retValue.size());
-			assertEquals("reactor 1", retValue.first());
-			assertEquals(PixelDataType.CONST_STRING, nm.getNounType());
+            TreeSet<String> emptyTreeSet = new TreeSet<>();
+            emptyTreeSet.add("reactor 1");
 
-			util.verify(() -> Utility.getProject(projectId), times(1));
-		}
-	}
+            when(project.getAvailableReactors()).thenReturn(emptyTreeSet);
+            NounMetadata nm = reactor.execute();
+            assertNotNull(nm.getValue());
+            TreeSet<String> retValue = (TreeSet<String>) nm.getValue();
+            assertEquals(emptyTreeSet.size(), retValue.size());
+            assertEquals("reactor 1", retValue.first());
+            assertEquals(PixelDataType.CONST_STRING, nm.getNounType());
+
+            util.verify(() -> Utility.getProject(projectId), times(1));
+        }
+    }
 }

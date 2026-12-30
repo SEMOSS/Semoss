@@ -116,6 +116,7 @@ class UserCatalogVoteUtilsUnitTests {
 	}
 
 	@Test
+	@SuppressWarnings("deprecation")
 	void startingDeletesTheKeylessVotesAndKeepsTheLastModifiedVoteSoTheUniqueKeyCanBeCreated() throws Exception {
 		try (var db = new JdbcTestDatabase()) {
 			db.execute(

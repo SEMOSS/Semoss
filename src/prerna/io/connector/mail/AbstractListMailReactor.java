@@ -183,8 +183,7 @@ public abstract class AbstractListMailReactor extends AbstractMailReactor {
 		case UNREAD_ONLY:
 			return "Optional boolean to return only messages nobody has opened. Defaults to false.";
 		case SINCE_DAYS:
-			return "Optional number of whole days back to read, at least 1. Leave it out to read the folder with no "
-					+ "date cutoff.";
+			return "Optional number of days back to read. Every message in the folder is considered when omitted.";
 		case INCLUDE_BODY:
 			return "Optional boolean for whether each message's body comes back. Defaults to true.";
 		case CONVERSATION_ID:

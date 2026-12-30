@@ -30,6 +30,7 @@ package prerna.engine.impl.function;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
@@ -45,7 +46,6 @@ import com.google.gson.reflect.TypeToken;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.impl.AbstractEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 
 public abstract class AbstractFunctionEngine extends AbstractEngine implements IFunctionEngine {
 
@@ -59,8 +59,8 @@ public abstract class AbstractFunctionEngine extends AbstractEngine implements I
 	protected List<String> requiredParameters;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		if (!smssProp.containsKey(IFunctionEngine.NAME_KEY)) {
 			throw new IllegalArgumentException("Must have key " + IFunctionEngine.NAME_KEY + " in SMSS");
@@ -72,6 +72,10 @@ public abstract class AbstractFunctionEngine extends AbstractEngine implements I
 		this.functionName = smssProp.getProperty(IFunctionEngine.NAME_KEY);
 		this.functionDescription = smssProp.getProperty(IFunctionEngine.DESCRIPTION_KEY);
 
+		// A reopened engine must not keep parameters from its previous settings.
+		this.parameters = null;
+		this.requiredParameters = null;
+
 		if (smssProp.containsKey(IFunctionEngine.PARAMETER_KEY)) {
 			try {
 				this.parameters = gson.fromJson(smssProp.getProperty(IFunctionEngine.PARAMETER_KEY),
@@ -79,7 +83,7 @@ public abstract class AbstractFunctionEngine extends AbstractEngine implements I
 						}.getType());
 			} catch (Exception e) {
 				classLogger.error("Invalid json format for {} key, value used {}", IFunctionEngine.PARAMETER_KEY,
-						smssProp.getProperty(IFunctionEngine.PARAMETER_KEY), e);
+						smssProp.getProperty(IFunctionEngine.PARAMETER_KEY));
 			}
 		}
 
@@ -91,7 +95,7 @@ public abstract class AbstractFunctionEngine extends AbstractEngine implements I
 			} catch (Exception e) {
 				classLogger.error("Invalid json format for {} key, value used {}",
 						IFunctionEngine.REQUIRED_PARAMETER_KEY,
-						smssProp.getProperty(IFunctionEngine.REQUIRED_PARAMETER_KEY), e);
+						smssProp.getProperty(IFunctionEngine.REQUIRED_PARAMETER_KEY));
 			}
 		}
 	}
@@ -247,7 +251,7 @@ public abstract class AbstractFunctionEngine extends AbstractEngine implements I
 
 		JSONArray requiredJSON = new JSONArray();
 		if (this.requiredParameters != null && !this.requiredParameters.isEmpty()) {
-			requiredJSON.put(this.requiredParameters);
+			this.requiredParameters.forEach(requiredJSON::put);
 		}
 		json.put("required", requiredJSON);
 

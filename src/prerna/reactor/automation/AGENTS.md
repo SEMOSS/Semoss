@@ -126,6 +126,13 @@ metadata, and successful upstream outputs.
 
 - Generated configuration uses exact `${name.path}` references in supported
   fields. Resolution preserves maps, lists, table rows, scalars, and nulls.
+- `api.request` is configured with `engineId` (an **REST function engine**, subtype `REST`) and
+  `arguments` (a value for each of the engine's `{{placeholder}}` parameters). The engine defines the
+  whole request: base URL, method, path, query, headers, body, timeout and credentials. The node never
+  sets them. Save and run reject unknown argument names and missing required ones; a `${...}`
+  reference counts as provided. Internal addresses stay blocked on every call.
+- Values in `arguments` accept `${...}` references embedded in text, such as `by ${repo.owner}`; an exact
+  reference keeps its type. This is the only node with embedded references.
 - Developer Python uses `scope["name"]` or `scope.get("name")`; `${...}` is not
   rewritten inside Python source.
 - Java scope is authoritative. Python receives only the values required for

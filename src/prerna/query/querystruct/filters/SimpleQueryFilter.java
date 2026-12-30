@@ -179,8 +179,8 @@ public class SimpleQueryFilter implements IQueryFilter {
 			} else {
 				rVal = (Number) filter2;
 			}
-			Number newFilterVal = determineNewVal(comparator, lVal, rVal);
-			return new NounMetadata(newFilterVal, type);
+			Number newFitlerVal = determineNewVal(comparator, lVal, rVal);
+			return new NounMetadata(newFitlerVal, type);
 		}
 	}
 

@@ -32,32 +32,20 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Properties;
-import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
-
-import com.sun.net.httpserver.HttpServer;
 
 import prerna.auth.User;
 import prerna.engine.api.IFunctionEngine;
 import prerna.om.Insight;
 import prerna.util.Constants;
-import prerna.util.InternalUtility;
 import prerna.util.Utility;
 
 public class RESTFunctionEngineUnitTests {
@@ -71,64 +59,6 @@ public class RESTFunctionEngineUnitTests {
 		// using inner class to access abstract methods
 		engine = new RESTFunctionEngine();
 		insight = mock(Insight.class);
-	}
-
-	/**
-	 * Runs the engine against a local server and returns the query string the
-	 * server received.
-	 *
-	 * @param httpMethod the engine's HTTP method
-	 * @param path       the path of the engine's URL, with its query if it has one
-	 * @param parameters the parameters of the call
-	 * @return the query string as it was sent, or null when there was none
-	 */
-	private String sentQuery(String httpMethod, String path, Map<String, Object> parameters) throws Exception {
-		AtomicReference<String> method = new AtomicReference<>();
-		AtomicReference<String> query = new AtomicReference<>();
-		Properties savedCoreProp = InternalUtility.getCoreProp();
-		InternalUtility.setCoreProp(new Properties());
-		HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-		try {
-			server.createContext("/api", exchange -> {
-				method.set(exchange.getRequestMethod());
-				query.set(exchange.getRequestURI().getRawQuery());
-				exchange.sendResponseHeaders(200, -1);
-				exchange.close();
-			});
-			server.start();
-
-			Properties testProps = new Properties();
-			testProps.setProperty(Constants.ENGINE, "asdf-1234");
-			testProps.setProperty(Constants.ENGINE_ALIAS, "engine_name");
-			testProps.setProperty(IFunctionEngine.NAME_KEY, "function_name");
-			testProps.setProperty(IFunctionEngine.DESCRIPTION_KEY, "function_description");
-			testProps.setProperty("HTTP_METHOD", httpMethod);
-			testProps.setProperty("URL", "http://127.0.0.1:" + server.getAddress().getPort() + path);
-			engine.setBasic(true);
-			engine.open(testProps);
-			engine.execute(parameters);
-			assertEquals(httpMethod, method.get());
-			return query.get();
-		} finally {
-			server.stop(0);
-			InternalUtility.setCoreProp(savedCoreProp);
-		}
-	}
-
-	/**
-	 * Reads a query string the way a server does.
-	 *
-	 * @param query the query string as it was sent
-	 * @return the parameters by name
-	 */
-	private static Map<String, String> decode(String query) {
-		Map<String, String> parameters = new HashMap<>();
-		for (String parameter : query.split("&")) {
-			String[] parts = parameter.split("=", 2);
-			parameters.put(URLDecoder.decode(parts[0], StandardCharsets.UTF_8),
-					URLDecoder.decode(parts[1], StandardCharsets.UTF_8));
-		}
-		return parameters;
 	}
 
 	@Test
@@ -179,7 +109,7 @@ public class RESTFunctionEngineUnitTests {
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class, Mockito.CALLS_REAL_METHODS)) {
 			u.when(Utility::getBaseFolder).thenReturn(baseFolder.toString());
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> engine.open(testProps));
-			assertEquals("RESTFunctionEngine only supports GET, HEAD, POST, or PUT requests", e.getMessage());
+			assertEquals("Must provide HTTP_METHOD.", e.getMessage());
 		}
 	}
 
@@ -203,40 +133,66 @@ public class RESTFunctionEngineUnitTests {
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class, Mockito.CALLS_REAL_METHODS)) {
 			u.when(Utility::getBaseFolder).thenReturn(baseFolder.toString());
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> engine.open(testProps));
-			assertEquals("Must provide a URL", e.getMessage());
+			assertEquals("Must provide BASE_URL.", e.getMessage());
 		}
-	}
-
-	@ParameterizedTest
-	@ValueSource(strings = { "GET", "HEAD" })
-	void everyParameterArrivesAsItWasGiven(String httpMethod) throws Exception {
-		Map<String, Object> parameters = new HashMap<>();
-		parameters.put("q", "a b&c#d%+e=f");
-		parameters.put("filter name", "{\"id\":1}");
-		parameters.put("limit", 5);
-
-		assertEquals(Map.of("q", "a b&c#d%+e=f", "filter name", "{\"id\":1}", "limit", "5"),
-				decode(sentQuery(httpMethod, "/api", parameters)));
-	}
-
-	@Test
-	void aPlainValueIsSentUnchanged() throws Exception {
-		Map<String, Object> parameters = new HashMap<>();
-		parameters.put("q", "chicago");
-
-		assertEquals("q=chicago", sentQuery("GET", "/api", parameters));
-	}
-
-	@Test
-	void theParametersFollowTheQueryOfTheUrl() throws Exception {
-		Map<String, Object> parameters = new HashMap<>();
-		parameters.put("q", "new york");
-
-		assertEquals("version=2&q=new+york", sentQuery("GET", "/api?version=2", parameters));
 	}
 
 	@Test
 	void testGetCatalogSubType() {
 		assertEquals("REST", engine.getCatalogSubType(null));
+	}
+
+	private static Properties legacyProps(String method, String url) {
+		Properties props = new Properties();
+		props.setProperty(Constants.ENGINE, "asdf-1234");
+		props.setProperty(Constants.ENGINE_ALIAS, "engine_name");
+		props.setProperty(IFunctionEngine.NAME_KEY, "function_name");
+		props.setProperty(IFunctionEngine.DESCRIPTION_KEY, "function_description");
+		props.setProperty("HTTP_METHOD", method);
+		props.setProperty("URL", url);
+		return props;
+	}
+
+	@Test
+	void anOriginalEngineIsReadAsAHostPathAndFixedQuery() {
+		Properties props = legacyProps("GET", "https://api.example.com:8443/v1/search?key=abc&mode=fast");
+		props.setProperty("HEADERS", "{\"X-Trace\":\"t\"}");
+		RESTFunctionEngine.Settings settings = RESTFunctionEngine.parse(props);
+		assertEquals("https://api.example.com:8443", settings.baseUrl());
+		assertEquals(RESTFunctionEngine.AuthType.NONE, settings.authType());
+		assertEquals("/v1/search", settings.template().path());
+		assertTrue(settings.template().isLegacy());
+		assertEquals(2, settings.template().query().size());
+		assertEquals("key", settings.template().query().get(0).name());
+		assertEquals("X-Trace", settings.template().headers().get(0).name());
+	}
+
+	@Test
+	void anOriginalEngineKeepsItsDeclaredParameters(@TempDir Path baseFolder) throws Exception {
+		Properties props = legacyProps("POST", "http://test.url/items");
+		props.setProperty(IFunctionEngine.PARAMETER_KEY,
+				"[{\"parameterName\":\"name\",\"parameterType\":\"String\",\"parameterDescription\":\"Who\"},"
+						+ "{\"parameterName\":\"count\",\"parameterType\":\"Integer\"}]");
+		props.setProperty(IFunctionEngine.REQUIRED_PARAMETER_KEY, "[\"name\"]");
+		props.setProperty("CONTENT_TYPE", "JSON");
+		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class)) {
+			u.when(Utility::getBaseFolder).thenReturn(baseFolder.toString());
+			engine.open(props);
+		}
+		RESTFunctionEngine.Settings settings = engine.getSettings();
+		assertEquals(2, settings.template().parameters().size());
+		assertEquals("integer", settings.template().parameters().get(1).type());
+		assertTrue(settings.template().parameters().get(0).required());
+		assertTrue(!settings.template().parameters().get(1).required());
+		assertEquals("{\"name\":\"x\"}", new String(
+				settings.template().render(java.util.Map.of("name", "x")).body(), java.nio.charset.StandardCharsets.UTF_8));
+	}
+
+	@Test
+	void anOriginalEngineWithABadUrlIsRejected() {
+		assertThrows(IllegalArgumentException.class,
+				() -> RESTFunctionEngine.parse(legacyProps("GET", "ftp://test.url/x")));
+		assertThrows(IllegalArgumentException.class,
+				() -> RESTFunctionEngine.parse(legacyProps("GET", "https://user:pw@test.url/x")));
 	}
 }

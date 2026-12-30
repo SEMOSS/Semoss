@@ -86,7 +86,6 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.StorageTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.util.Constants;
@@ -124,11 +123,11 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 	protected ImageAnnotatorSettings settings = null;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+	public void open(Properties smssProp) throws Exception {
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY, "Google OCR");
 		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute Google OCR");
-		super.openEngine(smssProp);
+		super.open(smssProp);
 
 		this.projectId = smssProp.getProperty(PROJECT_ID);
 		this.processorId = smssProp.getProperty(PROCESSOR_ID);

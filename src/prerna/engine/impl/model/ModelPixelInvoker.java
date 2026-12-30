@@ -91,9 +91,7 @@ public class ModelPixelInvoker {
 	/**
 	 * Build the {@code LLM(...)} pixel string. This is the single source of truth
 	 * for how callers invoke the model; {@code command} is {@code 'ignore'} because
-	 * the full prompt and all parameters are carried in {@code paramValues}. The
-	 * engine and room ids are written as quoted pixel strings, so an id from a
-	 * request header is read as one value whatever characters it holds.
+	 * the full prompt and all parameters are carried in {@code paramValues}.
 	 *
 	 * @param engine  the model engine being invoked
 	 * @param room    the room the message belongs to
@@ -101,9 +99,8 @@ public class ModelPixelInvoker {
 	 * @return the pixel expression to execute
 	 */
 	public static String buildModelPixel(IModelEngine engine, Room room, Map<String, Object> dataMap) {
-		return "LLM(engine=" + PixelUtility.toPixelJson(engine.getEngineId()) + ",roomId="
-				+ PixelUtility.toPixelJson(room.getId()) + ",command='ignore'" + ",paramValues=["
-				+ PixelUtility.toPixelJson(dataMap) + "]);";
+		return "LLM(engine='" + engine.getEngineId() + "',roomId='" + room.getId() + "',command='ignore'"
+				+ ",paramValues=[" + PixelUtility.toPixelJson(dataMap) + "]);";
 	}
 
 	/**

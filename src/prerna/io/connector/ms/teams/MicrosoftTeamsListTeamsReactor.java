@@ -41,7 +41,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Lists the teams the user has joined.
@@ -73,7 +72,7 @@ public class MicrosoftTeamsListTeamsReactor extends AbstractMicrosoftReactor {
 		int limit = 0;
 		if (limitStr != null && !limitStr.trim().isEmpty()) {
 			try {
-				limit = ValueUtils.parseWholeNumber(limitStr);
+				limit = Integer.parseInt(limitStr);
 			} catch (NumberFormatException e) {
 				classLogger.error("Invalid Microsoft Teams list limit '{}'", limitStr, e);
 				throw new SemossPixelException("Limit must be a positive integer.");
@@ -100,8 +99,8 @@ public class MicrosoftTeamsListTeamsReactor extends AbstractMicrosoftReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("List the Microsoft Teams that the user has joined.")
-				.key(ReactorKeysEnum.LIMIT, key -> key.minimum(1).description(
-						"Optional maximum number of teams to return. All teams are returned when omitted."));
+		return super.getReactorDefinition().description("List the Microsoft Teams that the user has joined.").key(
+				ReactorKeysEnum.LIMIT,
+				"Optional maximum number of teams to return. All teams are returned when omitted.");
 	}
 }

@@ -46,7 +46,6 @@ import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Utility;
 
 public class MicrosoftSqlServerQueryUtil extends AnsiSqlQueryUtil {
 
@@ -629,8 +628,7 @@ public class MicrosoftSqlServerQueryUtil extends AnsiSqlQueryUtil {
 				} else if (value instanceof java.sql.Timestamp) {
 					template.append("'").append(value.toString()).append("'");
 				} else {
-					SemossDate dateValue = SemossDate.genDateOrTimeStampObj(value + "",
-							Utility.getApplicationZoneIdObj());
+					SemossDate dateValue = SemossDate.genTimeStampDateObj(value + "");
 					if (dateValue == null) {
 						template.append(null + "");
 					} else {

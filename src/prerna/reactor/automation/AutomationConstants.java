@@ -225,6 +225,12 @@ public final class AutomationConstants {
 	public static final String NODE_CONTROL_JEV = "control.jev";
 	public static final String NODE_CONTROL_LOOP = "control.loop";
 	public static final String NODE_DEVELOPER_PYTHON = "developer.python";
+	public static final String NODE_API_REQUEST = "api.request";
+
+	// -- API Request node ---------------------------------------------------------
+
+	/** The parameter values the node passes to its REST engine. */
+	public static final String CONFIG_API_ARGUMENTS = "arguments";
 
 	// -- Node config keys (node.config map fields, shared across executors)
 	// --------

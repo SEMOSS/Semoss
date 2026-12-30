@@ -103,20 +103,6 @@ public final class AgentRunRequest {
 	private final Insight insight;
 	/** Whether the run continues its own paused turn instead of starting one. */
 	private final boolean resumeMode;
-	/**
-	 * How a message sent while another run works in the room is delivered:
-	 * {@link #DELIVERY_STEER}, {@link #DELIVERY_AFTER}, or null for a run that was
-	 * not sent that way.
-	 */
-	private final String delivery;
-
-	/**
-	 * Delivery of a message the working run may read once its tools have finished;
-	 * left unread, it runs as the next turn.
-	 */
-	public static final String DELIVERY_STEER = "steer";
-	/** Delivery of a message that waits and runs as the next turn. */
-	public static final String DELIVERY_AFTER = "after";
 
 	/**
 	 * Creates the request for a root run: no parent, completion mode WAIT and not a
@@ -127,7 +113,7 @@ public final class AgentRunRequest {
 			List<String> mediaInputPaths, List<String> mediaUrls, Insight insight) {
 		this(roomId, input, engineIdFallback, harnessType, workspaceId, maxTurns, maxReflections, paramMap,
 				agentParamMap, mediaInputPaths, mediaUrls, insight, false, null, SubAgentRunCompletionMode.WAIT, null,
-				null, 0, null, null);
+				null, 0, null);
 	}
 
 	/**
@@ -138,7 +124,7 @@ public final class AgentRunRequest {
 			List<String> mediaInputPaths, List<String> mediaUrls, Insight insight, boolean resumeMode) {
 		this(roomId, input, engineIdFallback, harnessType, workspaceId, maxTurns, maxReflections, paramMap,
 				agentParamMap, mediaInputPaths, mediaUrls, insight, resumeMode, null, SubAgentRunCompletionMode.WAIT,
-				null, null, 0, null, null);
+				null, null, 0, null);
 	}
 
 	/**
@@ -149,7 +135,7 @@ public final class AgentRunRequest {
 			String workspaceId, int maxTurns, int maxReflections, Map<String, Object> paramMap,
 			Map<String, Object> agentParamMap, List<String> mediaInputPaths, List<String> mediaUrls, Insight insight,
 			boolean resumeMode, String parentRunId, SubAgentRunCompletionMode completionMode, String ownerAuthType,
-			String continuationChildRunId, int continuationDepth, String humanExecutorLabel, String delivery) {
+			String continuationChildRunId, int continuationDepth, String humanExecutorLabel) {
 		this.roomId = roomId;
 		// Ids are trimmed, and blank ones are null. With no login type given, the
 		// owner's is that of the insight user's first login
@@ -180,7 +166,6 @@ public final class AgentRunRequest {
 		}
 		this.insight = insight;
 		this.resumeMode = resumeMode;
-		this.delivery = delivery;
 	}
 
 	/** Creates the request for a root run with no media. */
@@ -229,7 +214,7 @@ public final class AgentRunRequest {
 	public AgentRunRequest withParentRunId(String parentRunId) {
 		return new AgentRunRequest(roomId, input, engineIdFallback, harnessType, workspaceId, maxTurns, maxReflections,
 				paramMap, agentParamMap, mediaInputPaths, mediaUrls, insight, resumeMode, parentRunId, completionMode,
-				ownerAuthType, continuationChildRunId, continuationDepth, humanExecutorLabel, delivery);
+				ownerAuthType, continuationChildRunId, continuationDepth, humanExecutorLabel);
 	}
 
 	/**
@@ -238,33 +223,7 @@ public final class AgentRunRequest {
 	public AgentRunRequest withCompletionMode(SubAgentRunCompletionMode completionMode) {
 		return new AgentRunRequest(roomId, input, engineIdFallback, harnessType, workspaceId, maxTurns, maxReflections,
 				paramMap, agentParamMap, mediaInputPaths, mediaUrls, insight, resumeMode, parentRunId, completionMode,
-				ownerAuthType, continuationChildRunId, continuationDepth, humanExecutorLabel, delivery);
-	}
-
-	/**
-	 * Returns a copy sent while another run works in its room.
-	 *
-	 * @param delivery {@link #DELIVERY_STEER} or {@link #DELIVERY_AFTER}; null for
-	 *                 none
-	 * @return the copy
-	 */
-	public AgentRunRequest withDelivery(String delivery) {
-		return new AgentRunRequest(roomId, input, engineIdFallback, harnessType, workspaceId, maxTurns, maxReflections,
-				paramMap, agentParamMap, mediaInputPaths, mediaUrls, insight, resumeMode, parentRunId, completionMode,
-				ownerAuthType, continuationChildRunId, continuationDepth, humanExecutorLabel, delivery);
-	}
-
-	/**
-	 * How the message is delivered when a run already works in its room:
-	 * {@link #DELIVERY_STEER}, {@link #DELIVERY_AFTER}, or null.
-	 */
-	public String getDelivery() {
-		return delivery;
-	}
-
-	/** Whether the request carries media: files in the room's folder, or URLs. */
-	public boolean hasMedia() {
-		return !mediaInputPaths.isEmpty() || !mediaUrls.isEmpty();
+				ownerAuthType, continuationChildRunId, continuationDepth, humanExecutorLabel);
 	}
 
 	/** Normalize explicit rich input before persisting the durable request. */
@@ -278,7 +237,7 @@ public final class AgentRunRequest {
 		AgentUserContent.Normalized content = AgentUserContent.normalize(input, agentParamMap);
 		return new AgentRunRequest(roomId, content.command(), engineIdFallback, harnessType, workspaceId, maxTurns,
 				maxReflections, paramMap, content.params(), mediaInputPaths, mediaUrls, insight, resumeMode, parentRunId,
-				completionMode, ownerAuthType, continuationChildRunId, continuationDepth, humanExecutorLabel, delivery);
+				completionMode, ownerAuthType, continuationChildRunId, continuationDepth, humanExecutorLabel);
 	}
 
 	/** Builds a fresh same-room run that follows one detached child result. */
@@ -290,11 +249,10 @@ public final class AgentRunRequest {
 		continuationAgentParams.remove(AgentUserContent.CONTENT_KEY);
 		continuationAgentParams.remove(AgentUserContent.FORMAT_KEY);
 		// The follow-up runs in the parent's room as a root run with no media,
-		// completion mode WAIT and the same owner, one continuation deeper. It is
-		// the platform's own run, so it carries no delivery
+		// completion mode WAIT and the same owner, one continuation deeper
 		return new AgentRunRequest(parentRoomId, continuationInput, engineIdFallback, harnessType, workspaceId,
 				maxTurns, maxReflections, paramMap, continuationAgentParams, null, null, continuationInsight, false, null,
-				SubAgentRunCompletionMode.WAIT, ownerAuthType, childRunId, continuationDepth + 1, null, null);
+				SubAgentRunCompletionMode.WAIT, ownerAuthType, childRunId, continuationDepth + 1, null);
 	}
 
 	/**
@@ -305,8 +263,7 @@ public final class AgentRunRequest {
 		// A null name is stored as blank, so the run still counts as a person's
 		return new AgentRunRequest(roomId, input, engineIdFallback, harnessType, workspaceId, maxTurns, maxReflections,
 				paramMap, agentParamMap, mediaInputPaths, mediaUrls, insight, resumeMode, parentRunId, completionMode,
-				ownerAuthType, continuationChildRunId, continuationDepth, executorLabel == null ? "" : executorLabel,
-				delivery);
+				ownerAuthType, continuationChildRunId, continuationDepth, executorLabel == null ? "" : executorLabel);
 	}
 
 	/** Whether a person, not a model, answers the run. */
@@ -406,7 +363,6 @@ public final class AgentRunRequest {
 		map.put("mediaInputPaths", getMediaInputPaths());
 		map.put("mediaUrls", getMediaUrls());
 		map.put("resumeMode", resumeMode);
-		map.put("delivery", delivery);
 		return map;
 	}
 
@@ -436,24 +392,7 @@ public final class AgentRunRequest {
 				ValueUtils.toNonBlankString(map.get("ownerAuthType")),
 				ValueUtils.toNonBlankString(map.get("continuationChildRunId")),
 				intValue(map.get("continuationDepth"), 0),
-				"HUMAN".equals(map.get("executorType")) ? String.valueOf(map.getOrDefault("executorLabel", "")) : null,
-				deliveryValue(map.get("delivery")));
-	}
-
-	/**
-	 * A delivery as stored or sent: {@link #DELIVERY_STEER} or
-	 * {@link #DELIVERY_AFTER} in any case, or null for anything else.
-	 *
-	 * @param value the stored or sent value
-	 * @return the delivery, or null
-	 */
-	public static String deliveryValue(Object value) {
-		String text = ValueUtils.toNonBlankString(value);
-		if (text == null) {
-			return null;
-		}
-		text = text.trim().toLowerCase(java.util.Locale.ROOT);
-		return DELIVERY_STEER.equals(text) || DELIVERY_AFTER.equals(text) ? text : null;
+				"HUMAN".equals(map.get("executorType")) ? String.valueOf(map.getOrDefault("executorLabel", "")) : null);
 	}
 
 	/**

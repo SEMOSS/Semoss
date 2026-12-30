@@ -47,7 +47,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import prerna.engine.api.FunctionTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
 
@@ -136,8 +135,8 @@ public class BraveSearchFunctionEngine extends AbstractFunctionEngine {
 	private int snippetLength = 0;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.apiKey = smssProp.getProperty(API_KEY_KEY);
 		if (StringUtils.isEmpty(this.apiKey)) {

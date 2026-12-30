@@ -34,8 +34,8 @@ package prerna.auth.access;
  * <li>{@link #direct}: a person's grant on a model, the Direct Limit</li>
  * <li>{@link #team}: a team's grant on a model, the Team Limit</li>
  * <li>{@link #publicUse}: a model's public use, the Public Use Limit</li>
- * <li>{@link #allModels}: a person's limit across all models, the User's
- * General Limit</li>
+ * <li>{@link #allModels}: a person's limit across all models, the User's Total
+ * Model Limit</li>
  * <li>{@link #platform}: the General Platform Limit, for everyone with no other
  * limit</li>
  * <li>{@link #modelTotal}: a model's total, for everyone together, a
@@ -61,19 +61,13 @@ public record ModelUsageLimitKey(Type type, String engineId, String subjectId, S
 
 	/** What type of limit a key names */
 	public enum Type {
-		/**
-		 * A person's grant on a model, or their all-models default, which people see as
-		 * the User's General Limit
-		 */
+		/** A person's grant on a model, or their all-models default */
 		USER,
 		/** A team's grant on a model, or the team's total across all models */
 		TEAM,
 		/** A model's public use */
 		PUBLIC,
-		/**
-		 * The platform default, which people see as the General Platform Limit, for
-		 * everyone with no other limit
-		 */
+		/** The platform default, for everyone with no other limit */
 		PLATFORM,
 		/** A model's total, for everyone together */
 		MODEL,
@@ -97,7 +91,8 @@ public record ModelUsageLimitKey(Type type, String engineId, String subjectId, S
 	}
 
 	/**
-	 * The key of the User's General Limit, a person's default across all models.
+	 * The key of the User's Total Model Limit, a person's default across all
+	 * models.
 	 *
 	 * @param userId   the user id
 	 * @param userType the login type
@@ -173,7 +168,7 @@ public record ModelUsageLimitKey(Type type, String engineId, String subjectId, S
 	 *
 	 * @return whether the grantee is a project
 	 */
-	public boolean isProjectGrantee() {
+	public boolean isAppGrantee() {
 		return type == Type.ENGINE && PermissionSubject.PROJECT_TYPE.equals(subjectType);
 	}
 
