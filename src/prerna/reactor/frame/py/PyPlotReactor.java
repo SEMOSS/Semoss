@@ -63,7 +63,6 @@ import prerna.sablecc2.om.task.options.TaskOptions;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
-import prerna.util.sandbox.SandboxPaths;
 
 public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecution {
 
@@ -75,8 +74,11 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 
 	@Override
 	public NounMetadata execute() {
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.DISABLE_TERMINAL))) {
-			throw new IllegalArgumentException("Terminal and user code execution has been disabled.");
+		String disable_terminal = Utility.getDIHelperProperty(Constants.DISABLE_TERMINAL);
+		if (disable_terminal != null && !disable_terminal.isEmpty()) {
+			if (Boolean.parseBoolean(disable_terminal)) {
+				throw new IllegalArgumentException("Terminal and user code execution has been disabled.");
+			}
 		}
 
 		if (!PyUtils.pyEnabled()) {
@@ -84,8 +86,11 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		}
 
 		// check if py terminal is disabled
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.DISABLE_PY_TERMINAL))) {
-			throw new IllegalArgumentException("Python terminal has been disabled.");
+		String disable_py_terminal = Utility.getDIHelperProperty(Constants.DISABLE_PY_TERMINAL);
+		if (disable_py_terminal != null && !disable_py_terminal.isEmpty()) {
+			if (Boolean.parseBoolean(disable_py_terminal)) {
+				throw new IllegalArgumentException("Python terminal has been disabled.");
+			}
 		}
 
 		this.code = this.curRow.get(0).toString();
@@ -109,7 +114,7 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		// there is a third scenario that needs to be addressed i..e when the frame type
 		// is R
 
-		ITableDataFrame thisFrame = insight.getCurrentFrame();
+		ITableDataFrame thisFrame = insight.getCurFrame();
 
 		NounMetadata newFrameVar = null;
 		if (thisFrame == null) {
@@ -129,7 +134,7 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 			gfrv.In();
 			newFrameVar = gfrv.execute();
 
-			thisFrame = insight.getCurrentFrame();
+			thisFrame = insight.getCurFrame();
 		} else if (thisFrame != null && thisFrame.getFrameType() == DataFrameTypeEnum.R) {
 			// need to do the synchronization routine
 
@@ -171,8 +176,7 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		String runPlot = command;
 		String seabornFile = Utility.getRandomString(6);
 		String printFile = "print(saveFile)";
-		String workerRoot = SandboxPaths.toWorkerPath(insight.getUser(), ROOT, true);
-		String saveFileName = "saveFile = '" + workerRoot + "/" + seabornFile + "." + format + "'";
+		String saveFileName = "saveFile = '" + ROOT + "/" + seabornFile + "." + format + "'";
 		String savePlot = "plt.savefig(saveFile)";
 		String removeSeaborn = "del(sns)";
 		String removeSaveFile = "del(saveFile)";
@@ -183,8 +187,6 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		// get the insight folder
 		String IF = insight.getInsightFolder();
 		seabornFile = Utility.normalizePath(seabornFile.replace("$IF", IF));
-		// a sandboxed worker leaves the plot in its own copy of the folder
-		SandboxPaths.pullFromWorker(insight.getUser(), seabornFile);
 
 		StringWriter sw = new StringWriter();
 		String bin = null;

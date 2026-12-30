@@ -40,9 +40,6 @@ import org.apache.logging.log4j.Logger;
 import jakarta.mail.Session;
 import jakarta.mail.Store;
 import prerna.auth.AuthProvider;
-import prerna.engine.impl.function.mail.engine.IMAPFunctionEngine;
-import prerna.engine.impl.function.mail.engine.POP3FunctionEngine;
-import prerna.engine.impl.function.mail.engine.SMTPFunctionEngine;
 import prerna.util.ldap.ILdapAuthenticator;
 import prerna.util.ldap.LdapAuthenticationFactory;
 
@@ -183,64 +180,6 @@ public final class SocialPropertiesUtil {
 	}
 
 	/**
-	 * Returns one of a provider's settings, read under each key the provider's
-	 * settings may use until one has a value, such as {@code microsoft_} then
-	 * {@code ms_}.
-	 *
-	 * @param providerKey the provider's name or alias, such as {@code microsoft} or
-	 *                    {@code ms}, or a configured provider's own key
-	 * @param key         the setting's name after the provider key, such as
-	 *                    {@code userinfo_url}
-	 * @return the value, or {@code null} when no key has one
-	 * @see SocialPropertiesProcessor#getProviderProperty(String, String)
-	 */
-	public String getProviderProperty(String providerKey, String key) {
-		return SocialPropertiesUtil.processor.getProviderProperty(providerKey, key);
-	}
-
-	/**
-	 * Returns one of a provider's settings, read under each key the provider's
-	 * settings may use, or a default when no key has a value.
-	 *
-	 * @param providerKey  the provider's name or alias, or a configured provider's
-	 *                     own key
-	 * @param key          the setting's name after the provider key
-	 * @param defaultValue the value when no key has one
-	 * @return the configured value or {@code defaultValue}
-	 */
-	public String getProviderProperty(String providerKey, String key, String defaultValue) {
-		return SocialPropertiesUtil.processor.getProviderProperty(providerKey, key, defaultValue);
-	}
-
-	/**
-	 * Returns one of a known provider's settings, read under each key the
-	 * provider's settings may use until one has a value, such as {@code microsoft_}
-	 * then {@code ms_}.
-	 *
-	 * @param provider the provider the setting belongs to
-	 * @param key      the setting's name after the provider key, such as
-	 *                 {@code userinfo_url}
-	 * @return the value, or {@code null} when no key has one
-	 * @see SocialPropertiesProcessor#getProviderProperty(String, String)
-	 */
-	public String getProviderProperty(AuthProvider provider, String key) {
-		return SocialPropertiesUtil.processor.getProviderProperty(provider, key);
-	}
-
-	/**
-	 * Returns one of a known provider's settings, read under each key the
-	 * provider's settings may use, or a default when no key has a value.
-	 *
-	 * @param provider     the provider the setting belongs to
-	 * @param key          the setting's name after the provider key
-	 * @param defaultValue the value when no key has one
-	 * @return the configured value or {@code defaultValue}
-	 */
-	public String getProviderProperty(AuthProvider provider, String key, String defaultValue) {
-		return SocialPropertiesUtil.processor.getProviderProperty(provider, key, defaultValue);
-	}
-
-	/**
 	 * Handles the get operation.
 	 */
 	public Object get(Object key) {
@@ -313,13 +252,17 @@ public final class SocialPropertiesUtil {
 	}
 
 	/**
-	 * The connection to the instance wide mail server, for a caller that sends
-	 * through it rather than holding onto its {@link Session}.
-	 *
-	 * @return the smtp connection, or null when smtp is not enabled
+	 * Handles the getEmailSession operation.
 	 */
-	public SMTPFunctionEngine getSmtpEngine() {
-		return SocialPropertiesUtil.processor.getSmtpEngine();
+	public Session getEmailSession() {
+		return SocialPropertiesUtil.processor.getSmtpEmailSession();
+	}
+
+	/**
+	 * Handles the isEmailSessionActive operation.
+	 */
+	public boolean isEmailSessionActive() {
+		return SocialPropertiesUtil.processor.getSmtpEmailSession() != null;
 	}
 
 	/**
@@ -358,13 +301,10 @@ public final class SocialPropertiesUtil {
 	}
 
 	/**
-	 * The connection to the instance wide POP3 mailbox, for a caller that reads
-	 * through it rather than working the {@link Store} itself.
-	 *
-	 * @return the pop3 connection, or null when pop3 is not enabled
+	 * Handles the getPop3EmailStore operation.
 	 */
-	public POP3FunctionEngine getPop3Engine() {
-		return SocialPropertiesUtil.processor.getPop3Engine();
+	public Store getPop3EmailStore() {
+		return SocialPropertiesUtil.processor.getPop3EmailStore();
 	}
 
 	/**
@@ -396,13 +336,10 @@ public final class SocialPropertiesUtil {
 	}
 
 	/**
-	 * The connection to the instance wide IMAP mailbox, for a caller that reads
-	 * through it rather than working the {@link Store} itself.
-	 *
-	 * @return the imap connection, or null when imap is not enabled
+	 * Handles the getImapStore operation.
 	 */
-	public IMAPFunctionEngine getImapEngine() {
-		return SocialPropertiesUtil.processor.getImapEngine();
+	public Store getImapStore() {
+		return SocialPropertiesUtil.processor.getImapEmailStore();
 	}
 
 	/**

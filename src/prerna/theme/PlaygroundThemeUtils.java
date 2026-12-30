@@ -27,23 +27,19 @@
  *******************************************************************************/
 package prerna.theme;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.json.JSONObject;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import prerna.engine.api.IRDBMSEngine;
-import prerna.reactor.agent.runtime.PreChatContext;
 import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 
@@ -57,14 +53,13 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 	private static volatile String cachedGlobalSystemPrompt = null;
 	private static volatile Map<String, String> cachedSystemPromptVars = null;
 	private static volatile boolean cachedHideSystemMessages = false;
-	private static volatile PreChatContext.Spec cachedPreChatTool = null;
 	private static volatile boolean cacheInitialized = false;
 
 	private PlaygroundThemeUtils() {
 	}
 
 	/**
-	 * Returns {@code playground.chat.globalSystemPrompt} from the currently active
+	 * Returns {@code playground.globalSystemPrompt} from the currently active
 	 * theme, or {@code null} if not defined.
 	 */
 	public static String getPlaygroundGlobalSystemPrompt() {
@@ -73,7 +68,7 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 	}
 
 	/**
-	 * Returns {@code playground.chat.systemPromptVars} from the currently active theme,
+	 * Returns {@code playground.systemPromptVars} from the currently active theme,
 	 * or an empty map if not defined.
 	 * <p>
 	 * Expected JSON shape:
@@ -81,11 +76,9 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 	 * <pre>
 	 * {
 	 *   "playground": {
-	 *     "chat": {
-	 *       "systemPromptVars": {
-	 *         "DATE": "Date();",
-	 *         "USER_INFO": "GetUserInfo();"
-	 *       }
+	 *     "systemPromptVars": {
+	 *       "DATE": "Date();",
+	 *       "USER_INFO": "GetUserInfo();"
 	 *     }
 	 *   }
 	 * }
@@ -97,41 +90,13 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 	}
 
 	/**
-	 * Returns {@code playground.chat.hideSystemMessages} from the currently active
+	 * Returns {@code playground.hide_system_messages} from the currently active
 	 * theme. When enabled, playground message APIs should omit system prompt parts
 	 * from their response payloads.
 	 */
 	public static boolean hidePlaygroundSystemMessages() {
 		ensureCacheLoaded();
 		return cachedHideSystemMessages;
-	}
-
-	/**
-	 * Returns {@code playground.chat.preChatTool} from the currently active theme, or
-	 * {@code null} when it is not set or names no toolbox or tool. Playground runs
-	 * this tool once, before a room's first message, and gives its result to the
-	 * model as a hidden note.
-	 * <p>
-	 * Expected JSON shape ({@code args} and {@code maxChars} are optional):
-	 *
-	 * <pre>
-	 * {
-	 *   "playground": {
-	 *     "chat": {
-	 *       "preChatTool": {
-	 *         "toolboxId": "&lt;engine or project id; defaults to defaultTools&gt;",
-	 *         "tool": "GetRoomResources",
-	 *         "args": {},
-	 *         "maxChars": 60000
-	 *       }
-	 *     }
-	 *   }
-	 * }
-	 * </pre>
-	 */
-	public static PreChatContext.Spec getPlaygroundPreChatTool() {
-		ensureCacheLoaded();
-		return cachedPreChatTool;
 	}
 
 	/**
@@ -149,7 +114,6 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 			cachedGlobalSystemPrompt = null;
 			cachedSystemPromptVars = null;
 			cachedHideSystemMessages = false;
-			cachedPreChatTool = null;
 			cacheInitialized = false;
 		}
 	}
@@ -161,16 +125,10 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 		refreshCacheFromActiveTheme();
 	}
 
-	/**
-	 * Reads the server's playground settings from a version 3 theme's
-	 * {@code playground.chat} group into the cache. {@link ThemeMigrator} rewrites
-	 * older themes at startup, so no other shape is read.
-	 */
-	static void parseThemeMap(String themeMapJson) {
+	private static void parseThemeMap(String themeMapJson) {
 		cachedGlobalSystemPrompt = null;
 		cachedSystemPromptVars = new LinkedHashMap<>();
 		cachedHideSystemMessages = false;
-		cachedPreChatTool = null;
 		if (themeMapJson == null) {
 			return;
 		}
@@ -180,22 +138,17 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 			if (playgroundElem == null || !playgroundElem.isJsonObject()) {
 				return;
 			}
-			JsonElement chatElem = playgroundElem.getAsJsonObject().get("chat");
-			if (chatElem == null || !chatElem.isJsonObject()) {
-				return;
-			}
-			JsonObject chat = chatElem.getAsJsonObject();
+			JsonObject playground = playgroundElem.getAsJsonObject();
 
-			cachedHideSystemMessages = getBooleanValue(chat, "hideSystemMessages", false);
+			cachedHideSystemMessages = getBooleanValue(playground, "hide_system_messages",
+					getBooleanValue(playground, "hideSystemMessages", false));
 
-			cachedPreChatTool = parsePreChatTool(chat.get("preChatTool"), chat.get("defaultTools"));
-
-			JsonElement globalSystemPromptElem = chat.get("globalSystemPrompt");
+			JsonElement globalSystemPromptElem = playground.get("globalSystemPrompt");
 			if (globalSystemPromptElem != null && globalSystemPromptElem.isJsonPrimitive()) {
 				cachedGlobalSystemPrompt = StringUtils.trimToNull(globalSystemPromptElem.getAsString());
 			}
 
-			JsonElement varsElem = chat.get("systemPromptVars");
+			JsonElement varsElem = playground.get("systemPromptVars");
 			if (varsElem == null || !varsElem.isJsonObject()) {
 				return;
 			}
@@ -214,56 +167,6 @@ public class PlaygroundThemeUtils extends AbstractThemeUtils {
 		} catch (Exception e) {
 			classLogger.debug(Constants.STACKTRACE, e);
 		}
-	}
-
-	/**
-	 * Reads a {@code preChatTool} object. Without its own {@code toolboxId}, the
-	 * tool is looked up in the theme's {@code defaultTools} (the toolboxes the UI
-	 * attaches to every new room), in order. Anything with no tool name or no
-	 * toolbox to look in yields {@code null}.
-	 */
-	static PreChatContext.Spec parsePreChatTool(JsonElement elem, JsonElement defaultTools) {
-		if (elem == null || !elem.isJsonObject()) {
-			return null;
-		}
-		JsonObject obj = elem.getAsJsonObject();
-		List<String> toolboxIds = new ArrayList<>();
-		String toolboxId = getStringValue(obj, "toolboxId");
-		if (toolboxId != null) {
-			toolboxIds.add(toolboxId);
-		} else if (defaultTools != null && defaultTools.isJsonArray()) {
-			for (JsonElement tool : defaultTools.getAsJsonArray()) {
-				if (tool != null && tool.isJsonObject()) {
-					String id = getStringValue(tool.getAsJsonObject(), "id");
-					if (id != null) {
-						toolboxIds.add(id);
-					}
-				}
-			}
-		}
-		Map<String, Object> args = null;
-		JsonElement argsElem = obj.get("args");
-		if (argsElem != null && argsElem.isJsonObject()) {
-			args = new JSONObject(argsElem.toString()).toMap();
-		}
-		Integer maxChars = null;
-		JsonElement maxElem = obj.get("maxChars");
-		try {
-			if (maxElem != null && maxElem.isJsonPrimitive() && maxElem.getAsJsonPrimitive().isNumber()) {
-				maxChars = maxElem.getAsInt();
-			}
-		} catch (NumberFormatException e) {
-			// out of range: use the default
-		}
-		return PreChatContext.Spec.anyOf(toolboxIds, getStringValue(obj, "tool"), args, maxChars);
-	}
-
-	private static String getStringValue(JsonObject obj, String key) {
-		JsonElement elem = obj.get(key);
-		if (elem == null || !elem.isJsonPrimitive()) {
-			return null;
-		}
-		return StringUtils.trimToNull(elem.getAsString());
 	}
 
 	private static boolean getBooleanValue(JsonObject obj, String key, boolean defaultValue) {

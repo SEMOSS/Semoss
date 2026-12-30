@@ -35,8 +35,6 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -96,19 +94,18 @@ public class SalesforceCreateRecordReactor extends AbstractReactor {
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// writes to Salesforce, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	public String getReactorDescription() {
+		return "Creates a Salesforce record using an object API name and a map of field/value pairs.";
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Creates a Salesforce record using an object API name and a map of field/value pairs.")
-				.key(SOBJECT_NAME, "Required Salesforce object API name to create a record in (for example, Lead).")
-				.key(ReactorKeysEnum.MAP, "Required map of Salesforce field API names to values for the new record.");
+	protected String getDescriptionForKey(String key) {
+		if (SOBJECT_NAME.equals(key)) {
+			return "Required Salesforce object API name to create a record in (for example, Lead).";
+		} else if (ReactorKeysEnum.MAP.getKey().equals(key)) {
+			return "Required map of Salesforce field API names to values for the new record.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

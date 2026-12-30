@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -50,7 +51,6 @@ import org.apache.logging.log4j.Logger;
 
 import com.google.gson.Gson;
 
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.model.responses.IModelEngineResponseHandler;
 import prerna.engine.impl.model.responses.IModelEngineResponseStreamHandler;
 import prerna.om.ThreadStore;
@@ -71,8 +71,8 @@ public abstract class AbstractRESTModelEngine extends AbstractModelEngine {
 	private long timeoutDelay; // Delay after which the timeoutMethod is called
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		String timeout = this.smssProp.getProperty(Constants.IDLE_TIMEOUT, "30");
 		this.timeoutDelay = Long.parseLong(timeout);
@@ -145,8 +145,7 @@ public abstract class AbstractRESTModelEngine extends AbstractModelEngine {
 				} else {
 					// Handle streaming response
 					if (entity != null) {
-						// Closing the response on cancel unblocks reader.readLine() with an IOException
-						// below.
+						// Closing the response on cancel unblocks reader.readLine() with an IOException below.
 						final CloseableHttpResponse responseRef = response;
 						String threadJobId = ThreadStore.getJobId();
 						PixelJobRunner jobRunner = threadJobId != null
@@ -177,10 +176,10 @@ public abstract class AbstractRESTModelEngine extends AbstractModelEngine {
 							IModelEngineResponseHandler responseObject = responseType.newInstance();
 
 							while ((line = reader.readLine()) != null) {
-								// System.out.println(line);
+//	                        	System.out.println(line);
 								// fast-exit if cancellation was requested between lines
 								if (Thread.currentThread().isInterrupted()) {
-									throw new IllegalStateException("LLM stream cancelled by user");
+									break;
 								}
 								if (line.contains("data: [DONE]") || line.contains("data:[DONE]")) {
 									break;
@@ -205,13 +204,12 @@ public abstract class AbstractRESTModelEngine extends AbstractModelEngine {
 							responseObject.setResponse(responseAssimilator.toString());
 							return responseObject;
 						} catch (Exception e) {
-							// Cancel-triggered close surfaces as IOException here; convert to a clean
-							// cancellation.
+							// Cancel-triggered close surfaces as IOException here; convert to a clean cancellation.
 							if (Thread.currentThread().isInterrupted()
 									|| (jobRunner != null && jobRunner.isCancelRequested())) {
 								throw new IllegalStateException("LLM stream cancelled by user");
 							}
-							classLogger.error("Failed to read the response of model engine {}", this.engineId, e);
+							classLogger.error(Constants.STACKTRACE, e);
 							throw new IllegalArgumentException(
 									"There was an error processing the response from " + url);
 						} finally {
@@ -228,7 +226,7 @@ public abstract class AbstractRESTModelEngine extends AbstractModelEngine {
 				throw new IllegalArgumentException("Connected to " + url + " but received error = " + errorResponse);
 			}
 		} catch (IOException | ParseException e) {
-			classLogger.error("Failed to get a response from model engine {}", this.engineId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException("Could not connect to URL at " + url);
 		} finally {
 			try {

@@ -29,7 +29,6 @@ package prerna.auth.utils.reactors.admin;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -38,10 +37,10 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import jakarta.mail.Session;
 import prerna.auth.PasswordRequirements;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.engine.impl.function.mail.engine.SMTPFunctionEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -76,17 +75,9 @@ public class AdminLockAccountWarningReactor extends AbstractReactor {
 
 		List<String> emailsSentTo = new ArrayList<>();
 
-		// Each row is the email and the days since the last login of an unlocked
-		// user close enough to the lock period to be warned
+		Session emailSession = SocialPropertiesUtil.getInstance().getEmailSession();
 		List<Object[]> listToEmail = adminUtils.getUserEmailsGettingLocked();
 		if (!listToEmail.isEmpty()) {
-			// looked up only once there is somebody to warn, so a mail server is not
-			// required to find out that nobody is about to be locked out
-			SMTPFunctionEngine mailEngine = SocialPropertiesUtil.getInstance().getSmtpEngine();
-			if (mailEngine == null) {
-				throw new IllegalArgumentException("Need to define an smtp server to send the account lock warnings");
-			}
-
 			final String DAYS_SINCE_LAST_LOGIN_REPLACEMENT = "$daysSinceLastLogin$";
 			final String DAYS_TO_LOCK_REPLACEMENT = "$daysToLock$";
 
@@ -97,12 +88,10 @@ public class AdminLockAccountWarningReactor extends AbstractReactor {
 			} else {
 				templatePath += "/" + ACCOUNT_LOCK_WARNING_TEMPLATE;
 			}
-			// The template file from the email templates folder is used when it can
-			// be read, and the built-in text otherwise
 			File templateFile = new File(templatePath);
 			if (templateFile.exists() && templateFile.isFile()) {
 				try {
-					template = FileUtils.readFileToString(templateFile, StandardCharsets.UTF_8);
+					template = FileUtils.readFileToString(templateFile);
 				} catch (IOException e) {
 					classLogger.error("Unable to send account-lock warning notifications.", e);
 					classLogger.info("Using default account lock warning text");
@@ -123,14 +112,12 @@ public class AdminLockAccountWarningReactor extends AbstractReactor {
 				String email = (String) emailInfo[0];
 				long daysSinceLastLogin = ((Number) emailInfo[1]).longValue();
 
-				// Each email starts from a copy of the configured smtpprop_ values, with
-				// this user's two day counts added
 				Map<String, String> emailReplacements = SocialPropertiesUtil.getInstance().getEmailStaticProps();
 				emailReplacements.put(DAYS_TO_LOCK_REPLACEMENT, daysToLock + "");
 				emailReplacements.put(DAYS_SINCE_LAST_LOGIN_REPLACEMENT, daysSinceLastLogin + "");
 				String message = EmailUtility.fillEmailComponents(template, emailReplacements);
 
-				mailEngine.sendEmail(new String[] { email }, null, null,
+				EmailUtility.sendEmail(emailSession, new String[] { email }, null, null,
 						SocialPropertiesUtil.getInstance().getSmtpSender(), "WARNING! Account Locking Soon", message,
 						true, null);
 
