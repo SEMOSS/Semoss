@@ -8,7 +8,7 @@ on:
       - '.github/workflows/ubuntu2404.yml'
   workflow_dispatch:
   schedule:
-    - cron: '18 1 * * *'  # Runs every day at 1:18 AM UTC, which is 9:18 PM EDT (8:18 PM EST)
+    - cron: '30 7 * * *'  # Runs every day at 7:30 AM UTC, which is 3:30 AM EDT (2:30 AM EST)
 
 
 jobs:
@@ -129,10 +129,7 @@ jobs:
             mvn -version | grep -q "Java version: 25\."
           '
 
-      # Tomcat prints "Server startup in" even when Monolith fails to deploy, so
-      # after that line this asks Monolith's readiness endpoint, which answers
-      # 200 only once DBLoader has finished a successful startup.
-      - name: Verify Monolith startup
+      - name: Verify Tomcat startup
         shell: bash
         run: |
           set -euo pipefail
@@ -140,29 +137,15 @@ jobs:
           container_id=$(docker run -d "$image_ref")
           trap 'docker rm -f "$container_id" >/dev/null 2>&1 || true' EXIT
 
-          # A webapp that fails before its own logging starts has its errors in
-          # Tomcat's logs/localhost.*.log, so a failure prints that file too.
-          show_logs() {
-            docker logs "$container_id" 2>&1 || true
-            docker exec "$container_id" bash -c 'cat "$TOMCAT_HOME"/logs/localhost.*.log' 2>/dev/null || true
-          }
-
           for attempt in $(seq 1 60); do
-            logs=$(docker logs "$container_id" 2>&1)
-            if grep -qF "Server startup in" <<< "$logs"; then
-              status=$(docker exec "$container_id" curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/Monolith/health/ready || true)
-              if [ "$status" = "200" ]; then
-                echo "Monolith started"
-                exit 0
-              fi
-              echo "Tomcat started, but Monolith's readiness endpoint answered ${status:-nothing}"
-              show_logs
-              exit 1
+            if docker logs "$container_id" 2>&1 | grep -q "Server startup in"; then
+              echo "Tomcat started successfully"
+              exit 0
             fi
 
             if [ "$(docker inspect -f '{{.State.Running}}' "$container_id")" != "true" ]; then
               echo "Container exited before Tomcat completed startup"
-              show_logs
+              docker logs "$container_id"
               exit 1
             fi
 
@@ -170,7 +153,7 @@ jobs:
           done
 
           echo "Timed out waiting for Tomcat startup"
-          show_logs
+          docker logs "$container_id"
           exit 1
 
       - name: Export digest

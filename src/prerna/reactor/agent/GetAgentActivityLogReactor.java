@@ -35,7 +35,6 @@ import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.run.AgentRunStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -52,8 +51,8 @@ public class GetAgentActivityLogReactor extends AbstractReactor {
 	private static final long DEFAULT_LIMIT = 20L;
 
 	public GetAgentActivityLogReactor() {
-		this.keysToGet = new String[] { AGENT_ID_KEY, ReactorKeysEnum.LIMIT.getKey(), ReactorKeysEnum.OFFSET.getKey(),
-				SORT_BY_ROOM_KEY };
+		this.keysToGet = new String[] { AGENT_ID_KEY, ReactorKeysEnum.LIMIT.getKey(),
+				ReactorKeysEnum.OFFSET.getKey(), SORT_BY_ROOM_KEY };
 		this.keyRequired = new int[] { 1, 0, 0, 0 };
 	}
 
@@ -73,14 +72,17 @@ public class GetAgentActivityLogReactor extends AbstractReactor {
 			throw new IllegalArgumentException("offset must be greater than or equal to 0");
 		}
 
-		List<Map<String, Object>> runs = AgentRunStore.getActivityLog(this.insight, agentId, limit, offset);
+		AgentRunStore runStore = new AgentRunStore();
+		List<Map<String, Object>> runs = runStore.getActivityLog(this.insight, agentId, limit, offset);
 		if (Boolean.parseBoolean(this.keyValue.get(SORT_BY_ROOM_KEY))) {
-			return new NounMetadata(loadAndGroupRunsByRoom(runs), PixelDataType.MAP, PixelOperationType.OPERATION);
+			return new NounMetadata(loadAndGroupRunsByRoom(runStore, runs), PixelDataType.MAP,
+					PixelOperationType.OPERATION);
 		}
 		return new NounMetadata(runs, PixelDataType.VECTOR, PixelOperationType.OPERATION);
 	}
 
-	private Map<String, List<Map<String, Object>>> loadAndGroupRunsByRoom(List<Map<String, Object>> seedRuns) {
+	private Map<String, List<Map<String, Object>>> loadAndGroupRunsByRoom(AgentRunStore runStore,
+			List<Map<String, Object>> seedRuns) {
 		Map<String, List<Map<String, Object>>> runsByRoom = new LinkedHashMap<>();
 		for (Map<String, Object> run : seedRuns) {
 			Object roomIdValue = run.get("roomId");
@@ -88,7 +90,7 @@ public class GetAgentActivityLogReactor extends AbstractReactor {
 			if (roomId == null) {
 				runsByRoom.computeIfAbsent(null, key -> new ArrayList<>()).add(run);
 			} else if (!runsByRoom.containsKey(roomId)) {
-				runsByRoom.put(roomId, AgentRunStore.getRunsForRoom(this.insight, roomId));
+				runsByRoom.put(roomId, runStore.getRunsForRoom(this.insight, roomId));
 			}
 		}
 		return runsByRoom;
@@ -100,14 +102,29 @@ public class GetAgentActivityLogReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Retrieves a page of runs for the specified agent and current user, ordered newest first. When grouped by room, the page identifies rooms and all runs for each identified room are returned.")
-				.key(AGENT_ID_KEY, "The agent ID to filter by. This corresponds to AGENT_RUN.WORKSPACE_ID.")
-				.key(ReactorKeysEnum.LIMIT,
-						"Maximum number of agent runs to return. Defaults to 20 and must be greater than 0.")
-				.key(ReactorKeysEnum.OFFSET, "Number of agent runs to skip. Defaults to 0 and must not be negative.")
-				.key(SORT_BY_ROOM_KEY, key -> key.type(Boolean.class).description(
-						"When true, uses the paginated results to identify rooms, then returns a map keyed by room ID containing all current-user runs for each room."));
+	public String getReactorDescription() {
+		return "Retrieves a page of runs for the specified agent and current user, ordered newest first. When grouped by room, the page identifies rooms and all runs for each identified room are returned.";
+	}
+
+	@Override
+	protected MCP_KEY_TYPE getKeyTypeForMCP(String key) {
+		if (SORT_BY_ROOM_KEY.equals(key)) {
+			return MCP_KEY_TYPE.BOOLEAN;
+		}
+		return super.getKeyTypeForMCP(key);
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (AGENT_ID_KEY.equals(key)) {
+			return "The agent ID to filter by. This corresponds to AGENT_RUN.WORKSPACE_ID.";
+		} else if (ReactorKeysEnum.LIMIT.getKey().equals(key)) {
+			return "Maximum number of agent runs to return. Defaults to 20 and must be greater than 0.";
+		} else if (ReactorKeysEnum.OFFSET.getKey().equals(key)) {
+			return "Number of agent runs to skip. Defaults to 0 and must not be negative.";
+		} else if (SORT_BY_ROOM_KEY.equals(key)) {
+			return "When true, uses the paginated results to identify rooms, then returns a map keyed by room ID containing all current-user runs for each room.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }
