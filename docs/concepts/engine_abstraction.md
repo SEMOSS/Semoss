@@ -21,11 +21,11 @@ An engine is a configured resource with identity, lifecycle, and an implementati
 
 A resource's `.smss` file identifies its implementation and connection/configuration properties. Do not assume every catalog type uses the same property names. Use the relevant creation reactor and a matching example rather than manually copying unrelated connection fields.
 
-`Utility` and runtime registries resolve engines and projects as needed. `DIHelper` holds shared configuration and runtime lookup state; code outside `prerna.util` reads a setting with `Utility.getDIHelperProperty` and reaches the rest through `InternalUtility`. Loading an engine is separate from authorizing its use: reactors and service methods must perform the access checks required by their operation.
+`Utility` and runtime registries resolve engines and projects as needed. `DIHelper` holds shared configuration and runtime lookup state. Loading an engine is separate from authorizing its use: reactors and service methods must perform the access checks required by their operation.
 
 ## Security and metadata
 
-[SecurityEngineUtils](../../src/prerna/auth/utils/SecurityEngineUtils.java) and related utilities manage engine catalog metadata and user/group permissions. Projects have their own [SecurityProjectUtils](../../src/prerna/auth/utils/SecurityProjectUtils.java) path. [Access and permissions](access_and_permissions.md) explains who can use an engine and how a call to one is checked.
+[SecurityEngineUtils](../../src/prerna/auth/utils/SecurityEngineUtils.java) and related utilities manage engine catalog metadata and user/group permissions. Projects have their own [SecurityProjectUtils](../../src/prerna/auth/utils/SecurityProjectUtils.java) path.
 
 Internal system engines use [SystemEngineRegistry](../../src/prerna/util/SystemEngineRegistry.java); they should not be treated as ordinary user-created database engines. See [internal databases](../platform_services/internal_databases.md).
 

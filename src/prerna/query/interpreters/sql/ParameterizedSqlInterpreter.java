@@ -37,6 +37,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -786,9 +787,8 @@ public final class ParameterizedSqlInterpreter {
 				if (operator.equals("/")) {
 					right = Fragment.text("NULLIF(").then(right).then(", 0)");
 				}
-				String castType = queryUtil.getArithmeticDataTypeName();
-				return Fragment.text("(CAST(").then(left).then(" AS " + castType + ") " + operator + " CAST(")
-						.then(right).then(" AS " + castType + "))");
+				return Fragment.text("(CAST(").then(left).then(" AS DECIMAL) " + operator + " CAST(").then(right)
+						.then(" AS DECIMAL))");
 			}
 			if (selector instanceof QueryIfSelector conditional) {
 				Fragment result = Fragment.text("CASE WHEN ").then(filter(conditional.getCondition())).then(" THEN ")
@@ -1348,7 +1348,7 @@ public final class ParameterizedSqlInterpreter {
 		 */
 		private String searchCastType() {
 			return switch (queryUtil.getDbType()) {
-			case BIG_QUERY, HIVE, IMPALA, SPARK, DATABRICKS, OPEN_SEARCH, ELASTIC_SEARCH -> "STRING";
+			case BIG_QUERY, HIVE, IMPALA, SPARK, DATABRICKS -> "STRING";
 			case MYSQL, MARIADB -> "CHAR";
 			case SQL_SERVER, SYNAPSE -> "NVARCHAR(4000)";
 			default -> queryUtil.getVarcharDataTypeName();
@@ -1400,11 +1400,11 @@ public final class ParameterizedSqlInterpreter {
 	 * scalar objects.
 	 *
 	 * <p>
-	 * ZonedDateTime and SemossDate conversions retain local date/time fields, and a
-	 * SemossDate whose pattern has no time is the start of its day; OffsetDateTime
-	 * retains its offset, and Instant is converted with Timestamp.from. Copies of
-	 * supported mutable JDBC date/timestamp inputs are made during this
-	 * normalization, independently of the later parameter-list snapshot.
+	 * ZonedDateTime and SemossDate conversions retain local date/time fields;
+	 * OffsetDateTime retains its offset, and Instant is converted with
+	 * Timestamp.from. Copies of supported mutable JDBC date/timestamp inputs are
+	 * made during this normalization, independently of the later parameter-list
+	 * snapshot.
 	 *
 	 * @param input scalar to normalize; null remains null
 	 * @param type  optional comparison type used for textual and SEMOSS date
@@ -1436,10 +1436,11 @@ public final class ParameterizedSqlInterpreter {
 			};
 		}
 		if (input instanceof SemossDate date) {
-			LocalDateTime local = Objects.requireNonNull(date.getQueryDateTime(), "date");
-			return type == SemossDataType.DATE || type == null && !date.patternHasTime()
-					? java.sql.Date.valueOf(local.toLocalDate())
-					: Timestamp.valueOf(local);
+			LocalDateTime local = Objects.requireNonNull(date.getZonedDateTime(), "date").toLocalDateTime();
+			return type == SemossDataType.DATE
+					|| type == null && !date.patternHasTime() && local.toLocalTime().equals(LocalTime.MIDNIGHT)
+							? java.sql.Date.valueOf(local.toLocalDate())
+							: Timestamp.valueOf(local);
 		}
 		if (input instanceof Timestamp timestamp) {
 			return Timestamp.valueOf(timestamp.toLocalDateTime());

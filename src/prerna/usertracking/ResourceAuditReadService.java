@@ -67,24 +67,16 @@ public final class ResourceAuditReadService {
 			"CATEGORY", "SEVERITY", "ACTOR_USER_ID", "ACTOR_USER_TYPE", "ACTOR_USER_NAME", "SUBJECT_USER_ID",
 			"SUBJECT_USER_TYPE", "SUBJECT_USER_NAME", "TARGET_TYPE", "TARGET_ID", "TARGET_NAME", "OLD_VALUE",
 			"NEW_VALUE", "DETAILS");
-
 	private static final Map<String, String> FILTERS = Map.of("eventType", "EVENT_TYPE", "category", "CATEGORY",
 			"status", "STATUS", "severity", "SEVERITY", "actorId", "ACTOR_USER_ID", "subjectId", "SUBJECT_USER_ID");
-
 	private static final Set<String> SORTS = Set.of("EVENT_TIME", "EVENT_TYPE", "STATUS", "SEVERITY",
 			"ACTOR_USER_NAME");
-
 	/** The access changes on a project or an engine its owners see */
 	private static final Set<AuditEventType> COMMON_EVENTS = EnumSet.of(AuditEventType.PERMISSION_ADD,
 			AuditEventType.PERMISSION_UPDATE, AuditEventType.PERMISSION_DELETE, AuditEventType.PERMISSION_BULK_GRANT,
 			AuditEventType.ACCESS_REQUEST_APPROVE, AuditEventType.ACCESS_REQUEST_REJECT);
-
 	private static final Set<AuditEventType> PROJECT_EVENTS = EnumSet.of(AuditEventType.PROJECT_CREATE,
-			AuditEventType.PROJECT_UPDATE, AuditEventType.PROJECT_RENAME, AuditEventType.PROJECT_DISPLAY_NAME_UPDATE,
-			AuditEventType.PROJECT_GLOBAL_UPDATE, AuditEventType.PROJECT_DISCOVERABLE_UPDATE,
-			AuditEventType.PROJECT_TEMPLATE_UPDATE, AuditEventType.PROJECT_CUSTOM_LOGIN_UPDATE,
-			AuditEventType.PROJECT_METADATA_UPDATE, AuditEventType.PROJECT_BLOCKS_UPDATE, AuditEventType.PROJECT_DELETE,
-			AuditEventType.PROJECT_UPLOAD, AuditEventType.PROJECT_REPLACE, AuditEventType.PROJECT_EXPORT,
+			AuditEventType.PROJECT_UPDATE, AuditEventType.PROJECT_DELETE, AuditEventType.PROJECT_UPLOAD,
 			AuditEventType.WORKSPACE_CREATE, AuditEventType.WORKSPACE_UPDATE, AuditEventType.WORKSPACE_DELETE,
 			AuditEventType.SKILL_CREATE, AuditEventType.SKILL_UPDATE, AuditEventType.SKILL_DELETE,
 			AuditEventType.AUTOMATION_CREATE, AuditEventType.AUTOMATION_UPDATE);
@@ -93,76 +85,10 @@ public final class ResourceAuditReadService {
 	 * they see the limits
 	 */
 	private static final AuditEventType USAGE_LIMIT_EVENT = AuditEventType.USAGE_LIMIT_UPDATE;
-
 	private static final Set<AuditEventType> ENGINE_EVENTS = EnumSet.of(AuditEventType.ENGINE_CREATE,
-			AuditEventType.ENGINE_UPDATE, AuditEventType.ENGINE_RENAME, AuditEventType.ENGINE_DISPLAY_NAME_UPDATE,
-			AuditEventType.ENGINE_GLOBAL_UPDATE, AuditEventType.ENGINE_DISCOVERABLE_UPDATE,
-			AuditEventType.ENGINE_METADATA_UPDATE, AuditEventType.ENGINE_VISIBILITY_UPDATE,
-			AuditEventType.ENGINE_DELETE, AuditEventType.ENGINE_EXPORT, AuditEventType.MODEL_CREATE,
+			AuditEventType.ENGINE_UPDATE, AuditEventType.ENGINE_DELETE, AuditEventType.MODEL_CREATE,
 			AuditEventType.VECTOR_CREATE, AuditEventType.STORAGE_CREATE, AuditEventType.FUNCTION_CREATE,
-			AuditEventType.GUARDRAIL_CREATE, USAGE_LIMIT_EVENT, AuditEventType.DATABASE_WRITE,
-			AuditEventType.GUARDRAIL_BLOCK, AuditEventType.GUARDRAIL_MASK, AuditEventType.GUARDRAIL_RESPOND,
-			AuditEventType.GUARDRAIL_ROOM_CLOSE, AuditEventType.GUARDRAIL_USER_LOCK,
-			AuditEventType.GUARDRAIL_LOCKED_REQUEST, AuditEventType.GUARDRAIL_LOCK_CLEAR);
-
-	/** What guardrails did to the engine's calls */
-	private static final Set<AuditEventType> GUARDRAIL_EVENTS = EnumSet.of(AuditEventType.GUARDRAIL_BLOCK,
-			AuditEventType.GUARDRAIL_MASK, AuditEventType.GUARDRAIL_RESPOND, AuditEventType.GUARDRAIL_ROOM_CLOSE,
-			AuditEventType.GUARDRAIL_USER_LOCK, AuditEventType.GUARDRAIL_LOCKED_REQUEST,
-			AuditEventType.GUARDRAIL_LOCK_CLEAR);
-
-	/**
-	 * The project and engine changes whose details owners see: which setting
-	 * changed and its new value, or which metadata keys and parts of an app
-	 */
-	private static final Set<AuditEventType> SETTING_DETAIL_EVENTS = EnumSet.of(AuditEventType.PROJECT_UPDATE,
-			AuditEventType.PROJECT_RENAME, AuditEventType.PROJECT_DISPLAY_NAME_UPDATE,
-			AuditEventType.PROJECT_GLOBAL_UPDATE, AuditEventType.PROJECT_DISCOVERABLE_UPDATE,
-			AuditEventType.PROJECT_TEMPLATE_UPDATE, AuditEventType.PROJECT_CUSTOM_LOGIN_UPDATE,
-			AuditEventType.PROJECT_METADATA_UPDATE, AuditEventType.PROJECT_BLOCKS_UPDATE,
-			AuditEventType.PROJECT_REPLACE, AuditEventType.ENGINE_UPDATE, AuditEventType.ENGINE_RENAME,
-			AuditEventType.ENGINE_DISPLAY_NAME_UPDATE, AuditEventType.ENGINE_GLOBAL_UPDATE,
-			AuditEventType.ENGINE_DISCOVERABLE_UPDATE, AuditEventType.ENGINE_METADATA_UPDATE,
-			AuditEventType.ENGINE_VISIBILITY_UPDATE);
-
-	private static final List<String> SETTING_TEXT_FIELDS = List.of("field", "name", "displayName", "source", "mode");
-	private static final List<String> SETTING_FLAG_FIELDS = List.of("global", "discoverable", "template", "customLogin",
-			"visibility");
-
-	/**
-	 * Lists of names only: metadata keys, or the parts of an app that were saved
-	 */
-	private static final List<String> SETTING_NAME_LIST_FIELDS = List.of("changedFields", "metadataKeys");
-
-	private static final int MAX_LISTED_NAMES = 100;
-
-	/**
-	 * The details of a database write its owners see; none of them hold SQL text
-	 */
-	private static final List<String> DATABASE_WRITE_TEXT_FIELDS = List.of("reactor", "transaction", "outcome",
-			"sqlSha256");
-	private static final List<String> DATABASE_WRITE_NUMBER_FIELDS = List.of("statements", "succeeded",
-			"failedStatement", "timeoutSeconds");
-
-	/**
-	 * The details of a guardrail event its owners see: which check and limit acted
-	 * and how, never the values a check screened
-	 */
-	private static final List<String> GUARDRAIL_TEXT_FIELDS = List.of("checkId", "guardrailEngineId",
-			"guardrailEngineName", "methodName", "phase", "action", "limitId", "scope", "lockedUntil");
-	private static final List<String> GUARDRAIL_NUMBER_FIELDS = List.of("hits", "threshold", "windowMinutes",
-			"lockMinutes");
-
-	/**
-	 * The exports of a project or an engine, and the details of one its owners see:
-	 * the reactor that ran it, the project's type and whether it kept the version
-	 * history
-	 */
-	private static final Set<AuditEventType> EXPORT_EVENTS = EnumSet.of(AuditEventType.PROJECT_EXPORT,
-			AuditEventType.ENGINE_EXPORT);
-	private static final List<String> EXPORT_TEXT_FIELDS = List.of("reactor", "projectType");
-	private static final List<String> EXPORT_FLAG_FIELDS = List.of("keepGit");
-
+			AuditEventType.GUARDRAIL_CREATE, USAGE_LIMIT_EVENT);
 	/**
 	 * The targets that are the project itself, or the engine itself, rather than
 	 * something in it
@@ -172,14 +98,12 @@ public final class ResourceAuditReadService {
 	private static final Set<AuditTargetType> ENGINE_TARGETS = EnumSet.of(AuditTargetType.ENGINE,
 			AuditTargetType.DATABASE, AuditTargetType.MODEL, AuditTargetType.VECTOR, AuditTargetType.STORAGE,
 			AuditTargetType.FUNCTION, AuditTargetType.GUARDRAIL, AuditTargetType.VENV);
-
 	/** The fields of a usage limit rule an owner sees */
 	private static final List<String> RULE_FIELDS = List.of("metric", "amount", "window", "windowLength", "counts");
 	/** The alias of the severity's rank, which a sort by severity orders by */
 	private static final String SEVERITY_RANK = "SEVERITY_RANK";
 
 	private ResourceAuditReadService() {
-
 	}
 
 	public static Map<String, Object> read(User user, String scope, String id, Map<String, String> options)
@@ -259,7 +183,7 @@ public final class ResourceAuditReadService {
 	 * audit trail is for admins only, whatever grants remain.
 	 */
 	static boolean isOwner(User user, String scope, String id) throws Exception {
-		if (user == null) {
+		if (user == null || user.isAnonymous()) {
 			return false;
 		}
 		if (SecurityAdminUtils.userIsAdmin(user)) {
@@ -388,175 +312,26 @@ public final class ResourceAuditReadService {
 		}
 	}
 
-	/**
-	 * Reduces the details an event recorded to what an owner of the resource may
-	 * see. Each kind of event keeps its own short list of fields, and everything
-	 * else it recorded is dropped, since details can hold private metadata.
-	 *
-	 * @param value     the DETAILS the event recorded, as JSON, or null
-	 * @param eventType the kind of event
-	 * @return the details to show, as JSON, or null to show none
-	 */
 	private static String permissionDetails(String value, AuditEventType eventType) {
-		// A usage limit set, changed or removed on a model: which limit (a person's, a
-		// team's, an app's, public use or the model's total) and whose it is
 		if (value != null && eventType == USAGE_LIMIT_EVENT) {
 			return usageLimitDetails(value);
 		}
-		// A write to a database: what kind of statement ran and how many rows it
-		// touched, never the statement or its values
-		if (value != null && eventType == AuditEventType.DATABASE_WRITE) {
-			return databaseWriteDetails(value);
-		}
-		// A guardrail blocked, masked or answered a call, or locked a user or closed a
-		// room: the guardrail's short fields and counts
-		if (value != null && GUARDRAIL_EVENTS.contains(eventType)) {
-			return keptFields(value, GUARDRAIL_TEXT_FIELDS, GUARDRAIL_NUMBER_FIELDS);
-		}
-		// An export of a project or an engine: what was exported
-		if (value != null && EXPORT_EVENTS.contains(eventType)) {
-			return exportDetails(value);
-		}
-		// A project or engine setting changed: which setting and its new value
-		if (value != null && SETTING_DETAIL_EVENTS.contains(eventType)) {
-			return settingDetails(value);
-		}
-		// Any other event shows no details, and neither does one that recorded none
 		if (value == null || !COMMON_EVENTS.contains(eventType)) {
 			return null;
 		}
-		// From here on the event is an access change: a permission added, changed or
-		// removed, a bulk grant, or an access request approved or rejected
 		try {
 			var object = JsonParser.parseString(value).getAsJsonObject();
 			var safe = new JsonObject();
-			// Who the access was given to or taken from: a team (groupId, groupType), a
-			// person (granteeId, granteeType), or an app or engine given a permission on
-			// an engine (granteeEngineId, granteeEngineType, and granteeProjectId on
-			// events that name an app by its project id)
-			for (String key : List.of("groupId", "groupType", "granteeId", "granteeType", "granteeEngineId",
-					"granteeEngineType", "granteeProjectId")) {
+			for (String key : List.of("groupId", "groupType", "granteeId", "granteeType")) {
 				var item = object.get(key);
-				// Kept only when it is a short piece of text, as an id or a type is
 				if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()
 						&& item.getAsString().length() <= 255) {
 					safe.addProperty(key, item.getAsString());
 				}
 			}
-			// The platform removed the access because its end date passed
 			if (object.has("reason") && object.get("reason").isJsonPrimitive()
 					&& "EXPIRED".equals(object.get("reason").getAsString())) {
 				safe.addProperty("reason", "EXPIRED");
-			}
-			return safe.size() == 0 ? null : safe.toString();
-		} catch (RuntimeException ignored) {
-			return null;
-		}
-	}
-
-	/**
-	 * Keeps which project or engine setting changed and its new value, and the
-	 * names of the metadata keys or app parts a change touched. Metadata values are
-	 * never kept.
-	 */
-	private static String settingDetails(String value) {
-		try {
-			var object = JsonParser.parseString(value).getAsJsonObject();
-			var safe = new JsonObject();
-			for (String key : SETTING_TEXT_FIELDS) {
-				var item = object.get(key);
-				if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()
-						&& item.getAsString().length() <= 255) {
-					safe.addProperty(key, item.getAsString());
-				}
-			}
-			for (String key : SETTING_FLAG_FIELDS) {
-				var item = object.get(key);
-				if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isBoolean()) {
-					safe.addProperty(key, item.getAsBoolean());
-				}
-			}
-			for (String key : SETTING_NAME_LIST_FIELDS) {
-				var item = object.get(key);
-				if (item == null || !item.isJsonArray()) {
-					continue;
-				}
-				var names = new JsonArray();
-				for (var name : item.getAsJsonArray()) {
-					if (names.size() < MAX_LISTED_NAMES && name.isJsonPrimitive()
-							&& name.getAsJsonPrimitive().isString() && name.getAsString().length() <= 255) {
-						names.add(name.getAsString());
-					}
-				}
-				safe.add(key, names);
-			}
-			return safe.size() == 0 ? null : safe.toString();
-		} catch (RuntimeException ignored) {
-			return null;
-		}
-	}
-
-	/**
-	 * Keeps how a database write ran and ended: the reactor, whether it ran in one
-	 * transaction, the statement counts, the outcome, its time limit and the SQL's
-	 * hash.
-	 */
-	private static String databaseWriteDetails(String value) {
-		return keptFields(value, DATABASE_WRITE_TEXT_FIELDS, DATABASE_WRITE_NUMBER_FIELDS);
-	}
-
-	/**
-	 * Keeps the listed text fields of an event's details, each at most 255
-	 * characters, and the listed number fields.
-	 *
-	 * @param value        the stored details, as JSON
-	 * @param textFields   the text fields to keep
-	 * @param numberFields the number fields to keep
-	 * @return the kept fields as JSON, or null when none are there
-	 */
-	private static String keptFields(String value, List<String> textFields, List<String> numberFields) {
-		try {
-			var object = JsonParser.parseString(value).getAsJsonObject();
-			var safe = new JsonObject();
-			for (String key : textFields) {
-				var item = object.get(key);
-				if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()
-						&& item.getAsString().length() <= 255) {
-					safe.addProperty(key, item.getAsString());
-				}
-			}
-			for (String key : numberFields) {
-				var item = object.get(key);
-				if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isNumber()) {
-					safe.addProperty(key, item.getAsLong());
-				}
-			}
-			return safe.size() == 0 ? null : safe.toString();
-		} catch (RuntimeException ignored) {
-			return null;
-		}
-	}
-
-	/**
-	 * Keeps how a project or an engine was exported: the reactor that ran it, the
-	 * project's type and whether the archive kept the version history.
-	 */
-	private static String exportDetails(String value) {
-		try {
-			var object = JsonParser.parseString(value).getAsJsonObject();
-			var safe = new JsonObject();
-			for (String key : EXPORT_TEXT_FIELDS) {
-				var item = object.get(key);
-				if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()
-						&& item.getAsString().length() <= 255) {
-					safe.addProperty(key, item.getAsString());
-				}
-			}
-			for (String key : EXPORT_FLAG_FIELDS) {
-				var item = object.get(key);
-				if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isBoolean()) {
-					safe.addProperty(key, item.getAsBoolean());
-				}
 			}
 			return safe.size() == 0 ? null : safe.toString();
 		} catch (RuntimeException ignored) {
@@ -572,8 +347,7 @@ public final class ResourceAuditReadService {
 		try {
 			var object = JsonParser.parseString(value).getAsJsonObject();
 			var safe = new JsonObject();
-			for (String key : List.of("limitType", "groupId", "groupType", "granteeEngineId", "granteeEngineType",
-					"projectId")) {
+			for (String key : List.of("limitType", "groupId", "groupType")) {
 				var item = object.get(key);
 				if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()
 						&& item.getAsString().length() <= 255) {

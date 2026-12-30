@@ -29,19 +29,15 @@ package prerna.io.connector.github;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Manages GitHub issue listing, retrieval, mutation, comments, and search.
@@ -63,10 +59,6 @@ public class GitHubIssueReactor extends AbstractReactor {
 	private static final String QUERY = "query";
 	private static final String PAGE = "page";
 	private static final String PER_PAGE = "perPage";
-
-	/** Every action the reactor takes. */
-	private static final List<String> ACTIONS = List.of("list", "get", "get_comments", "create", "update",
-			"add_comment", "edit_comment", "delete_comment", "search", "list_labels", "list_collaborators");
 
 	/**
 	 * Configures supported keys for issue actions.
@@ -99,7 +91,7 @@ public class GitHubIssueReactor extends AbstractReactor {
 			String pageValue = this.keyValue.get(PAGE);
 			if (pageValue != null && !pageValue.trim().isEmpty()) {
 				try {
-					page = ValueUtils.parseWholeNumber(pageValue);
+					page = Integer.parseInt(pageValue.trim());
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException("Invalid number for pagination: '" + pageValue.trim() + "'.", e);
 				}
@@ -109,7 +101,7 @@ public class GitHubIssueReactor extends AbstractReactor {
 			String perPageValue = this.keyValue.get(PER_PAGE);
 			if (perPageValue != null && !perPageValue.trim().isEmpty()) {
 				try {
-					perPage = ValueUtils.parseWholeNumber(perPageValue);
+					perPage = Integer.parseInt(perPageValue.trim());
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException("Invalid number for pagination: '" + perPageValue.trim() + "'.", e);
 				}
@@ -191,7 +183,7 @@ public class GitHubIssueReactor extends AbstractReactor {
 				}
 				int issueNumber;
 				try {
-					issueNumber = ValueUtils.parseWholeNumber(issueNumberValue);
+					issueNumber = Integer.parseInt(issueNumberValue.trim());
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException(
 							ISSUE_NUMBER + " must be a number, got: '" + issueNumberValue.trim() + "'.", e);
@@ -215,7 +207,7 @@ public class GitHubIssueReactor extends AbstractReactor {
 				}
 				int issueNumber;
 				try {
-					issueNumber = ValueUtils.parseWholeNumber(issueNumberValue);
+					issueNumber = Integer.parseInt(issueNumberValue.trim());
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException(
 							ISSUE_NUMBER + " must be a number, got: '" + issueNumberValue.trim() + "'.", e);
@@ -260,7 +252,7 @@ public class GitHubIssueReactor extends AbstractReactor {
 				}
 				int issueNumber;
 				try {
-					issueNumber = ValueUtils.parseWholeNumber(issueNumberValue);
+					issueNumber = Integer.parseInt(issueNumberValue.trim());
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException(
 							ISSUE_NUMBER + " must be a number, got: '" + issueNumberValue.trim() + "'.", e);
@@ -306,7 +298,7 @@ public class GitHubIssueReactor extends AbstractReactor {
 				}
 				int issueNumber;
 				try {
-					issueNumber = ValueUtils.parseWholeNumber(issueNumberValue);
+					issueNumber = Integer.parseInt(issueNumberValue.trim());
 				} catch (NumberFormatException e) {
 					throw new SemossPixelException(
 							ISSUE_NUMBER + " must be a number, got: '" + issueNumberValue.trim() + "'.", e);
@@ -402,8 +394,8 @@ public class GitHubIssueReactor extends AbstractReactor {
 				break;
 			}
 			default:
-				throw new SemossPixelException(
-						"Invalid action '" + action + "'. Valid values are: " + String.join(", ", ACTIONS) + ".");
+				throw new SemossPixelException("Invalid action '" + action
+						+ "'. Valid values are: list, get, get_comments, create, update, add_comment, edit_comment, delete_comment, search, list_labels, list_collaborators.");
 			}
 
 			return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
@@ -417,36 +409,46 @@ public class GitHubIssueReactor extends AbstractReactor {
 		}
 	}
 
+	/**
+	 * {@inheritDoc}
+	 */
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// some actions write to GitHub and the setting covers the whole
-		// tool, so an agent asks before running it, also to read
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	public String getReactorDescription() {
+		return "Lists, retrieves, creates, updates, comments on, and searches GitHub issues, and can list labels and collaborators.";
 	}
 
+	/**
+	 * {@inheritDoc}
+	 */
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Lists, retrieves, creates, updates, comments on, and searches GitHub issues, and can list labels and collaborators.")
-				.key(ACTION, key -> key.allowedValues(ACTIONS).description(
-						"Required action: list, get, get_comments, create, update, add_comment, edit_comment, delete_comment, search, list_labels, or list_collaborators."))
-				.key(OWNER, "Repository owner. Required for all actions except search.")
-				.key(REPO, "Repository name. Required for all actions except search.")
-				.key(ISSUE_NUMBER,
-						key -> key.type(Integer.class).minimum(1)
-								.description("Issue number. Required for get, get_comments, update, and add_comment."))
-				.key(TITLE, "Issue title. Required for create. Optional for update.")
-				.key(BODY,
-						"Issue body or comment text. Required for add_comment and edit_comment. Optional for create and update.")
-				.key(STATE, "Issue state filter (list) or update value (update). Valid values: open, closed.")
-				.key(ASSIGNEES, "Comma-separated GitHub usernames. Used by create and update.")
-				.key(LABELS, "Comma-separated labels. Used by create and update.")
-				.key(COMMENT_ID, "Numeric comment ID. Required for edit_comment and delete_comment.")
-				.key(QUERY, "GitHub issue search query. Required for search.")
-				.key(PAGE, key -> key.type(Integer.class).description("Pagination page number. Defaults to 1."))
-				.key(PER_PAGE, key -> key.type(Integer.class)
-						.description("Pagination size per page. Defaults to 30 and is capped at 100."));
+	protected String getDescriptionForKey(String key) {
+		if (ACTION.equals(key)) {
+			return "Required action: list, get, get_comments, create, update, add_comment, edit_comment, delete_comment, search, list_labels, or list_collaborators.";
+		} else if (OWNER.equals(key)) {
+			return "Repository owner. Required for all actions except search.";
+		} else if (REPO.equals(key)) {
+			return "Repository name. Required for all actions except search.";
+		} else if (ISSUE_NUMBER.equals(key)) {
+			return "Issue number. Required for get, get_comments, update, and add_comment.";
+		} else if (TITLE.equals(key)) {
+			return "Issue title. Required for create. Optional for update.";
+		} else if (BODY.equals(key)) {
+			return "Issue body or comment text. Required for add_comment and edit_comment. Optional for create and update.";
+		} else if (STATE.equals(key)) {
+			return "Issue state filter (list) or update value (update). Valid values: open, closed.";
+		} else if (ASSIGNEES.equals(key)) {
+			return "Comma-separated GitHub usernames. Used by create and update.";
+		} else if (LABELS.equals(key)) {
+			return "Comma-separated labels. Used by create and update.";
+		} else if (COMMENT_ID.equals(key)) {
+			return "Comment ID. Required for edit_comment and delete_comment.";
+		} else if (QUERY.equals(key)) {
+			return "GitHub issue search query. Required for search.";
+		} else if (PAGE.equals(key)) {
+			return "Pagination page number. Defaults to 1.";
+		} else if (PER_PAGE.equals(key)) {
+			return "Pagination size per page. Defaults to 30 and is capped at 100.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

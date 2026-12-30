@@ -41,6 +41,7 @@ from ...usage_ceiling import (
     note_output_stop,
 )
 
+
 class ToolCall(BaseModel):
     name: str
     description: Optional[str] = None
@@ -59,9 +60,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
 
     # providers whose client supports messages.count_tokens
     _COUNT_TOKENS_PROVIDERS = ("anthropic", "google", "azure")
-
-    # rejected on every model by API version 2026-10-21, which anthropic 2.x uses
-    _SAMPLING_PARAMS = ("temperature", "top_p", "top_k")
 
     def __init__(
         self,
@@ -402,15 +400,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             streaming = msg_builder_response.streaming
             self.has_schema = msg_builder_response.has_structured_input
 
-            if self.provider == "bedrock":
-                # shortcut: keeps every Bedrock call on the old API version, since
-                # Bedrock serves 2026-10-21 (anthropic 2.x's default) only for Claude
-                # 4.7 and later; drop it once all Bedrock engines run Claude 4.7+
-                request_config.extra_body = {
-                    **(request_config.extra_body or {}),
-                    "anthropic_version": "bedrock-2023-05-31",
-                }
-
             if self.prompt_caching:
                 if self.provider in ("anthropic", "azure"):
                     request_config.cache_control = self._cache_control()
@@ -457,13 +446,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
                 _cache_creation = (
                     getattr(response.usage, "cache_creation_input_tokens", None) or 0
                 )
-                _thinking_tokens = (
-                    getattr(
-                        getattr(response.usage, "output_tokens_details", None),
-                        "thinking_tokens",
-                        None,
-                    ) or None
-                )
                 return self._parse_tools_call_response(
                     response,
                     prompt_tokens=response.usage.input_tokens
@@ -472,7 +454,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
                     response_tokens=response.usage.output_tokens,
                     cache_read_tokens=_cache_read,
                     cache_creation_tokens=_cache_creation,
-                    thinking_tokens=_thinking_tokens,
                 )
 
             thinking_text = ""
@@ -482,6 +463,9 @@ class AnthropicTextClient(AbstractTextGenerationClient):
                     thinking_text += content.thinking
                 elif hasattr(content, "type") and content.type == "text":
                     response_text += content.text
+
+            if web_search_enabled and inline_citations_enabled:
+                response_text = self._add_inline_citations(response) or response_text
 
             usage = Usage(
                 input_tokens=response.usage.input_tokens,
@@ -493,22 +477,12 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             cache_creation_tokens = (
                 getattr(response.usage, "cache_creation_input_tokens", None) or None
             )
-            thinking_tokens = (
-                getattr(
-                    getattr(response.usage, "output_tokens_details", None),
-                    "thinking_tokens",
-                    None,
-                ) or None
-            )
             # Normalize Anthropic input_tokens (new-only) to total billed, matching OpenAI/Gemini
             total_input_tokens = (
                 usage.input_tokens
                 + (cache_read_tokens or 0)
                 + (cache_creation_tokens or 0)
             )
-
-            if web_search_enabled and inline_citations_enabled:
-                response_text = self._add_inline_citations(response) or response_text
 
             if self.prompt_caching and (cache_read_tokens or cache_creation_tokens):
                 print(
@@ -536,7 +510,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
                 prompt_tokens=total_input_tokens,
                 cache_read_tokens=cache_read_tokens,
                 cache_creation_tokens=cache_creation_tokens,
-                thinking_tokens=thinking_tokens,
                 schemaVersion=2,
                 io="OUTPUT",
                 parts=parts,
@@ -565,7 +538,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             return
         request_config.max_tokens = fit.max_tokens
 
-
         thinking = request_config.thinking
         if not thinking or thinking.get("type") != "enabled":
             return
@@ -581,19 +553,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             request_config.thinking = None
         else:
             request_config.thinking = {**thinking, "budget_tokens": budget}
-
-    def count_request_tokens(self, semoss_messages) -> Optional[PromptCount]:
-        """Count the request these messages build, with the same counter as the usage ceiling."""
-        copies = [message.model_copy(deep=True) for message in semoss_messages]
-        built = AnthropicMessageBuilder().build_messages(
-            copies,
-            self.model_settings,
-            self.model_name,
-            self.use_beta_header,
-            self.beta_feature_name,
-            self.thinking_signature,
-        )
-        return self._count_prompt_tokens(built.request_config)
 
     def _count_prompt_tokens(
         self, request_config: AnthropicRequestConfig
@@ -659,7 +618,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
         response_tokens: int = 0,
         cache_read_tokens: Optional[int] = None,
         cache_creation_tokens: Optional[int] = None,
-        thinking_tokens: Optional[int] = None,
     ) -> AskModelEngineResponse2:
         tools_result = []
         # preamble text blocks the model emitted alongside the tool_use blocks
@@ -686,7 +644,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
                     prompt_tokens=prompt_tokens,
                     cache_read_tokens=cache_read_tokens,
                     cache_creation_tokens=cache_creation_tokens,
-                    thinking_tokens=thinking_tokens,
                     schemaVersion=2,
                     io="OUTPUT",
                     parts=parts,
@@ -701,7 +658,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             prompt_tokens=prompt_tokens,
             cache_read_tokens=cache_read_tokens,
             cache_creation_tokens=cache_creation_tokens,
-            thinking_tokens=thinking_tokens,
             schemaVersion=2,
             io="OUTPUT",
             parts=text_parts
@@ -722,7 +678,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
         output_tokens = 0
         cache_read_tokens: Optional[int] = None
         cache_creation_tokens: Optional[int] = None
-        thinking_tokens: Optional[int] = None
         stop_reason: Optional[str] = None
 
         content_array = []
@@ -950,13 +905,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
 
                 elif event.type == "message_delta":
                     output_tokens = event.usage.output_tokens
-                    thinking_tokens = (
-                        getattr(
-                            getattr(event.usage, "output_tokens_details", None),
-                            "thinking_tokens",
-                            None,
-                        ) or None
-                    )
                     if getattr(event, "delta", None) and getattr(
                         event.delta, "stop_reason", None
                     ):
@@ -1104,7 +1052,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
                         prompt_tokens=total_input_tokens,
                         cache_read_tokens=cache_read_tokens,
                         cache_creation_tokens=cache_creation_tokens,
-                        thinking_tokens=thinking_tokens,
                         schemaVersion=2,
                         io="OUTPUT",
                         parts=parts,
@@ -1118,7 +1065,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
                 prompt_tokens=total_input_tokens,
                 cache_read_tokens=cache_read_tokens,
                 cache_creation_tokens=cache_creation_tokens,
-                thinking_tokens=thinking_tokens,
                 schemaVersion=2,
                 io="OUTPUT",
                 parts=parts,
@@ -1132,7 +1078,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             response_tokens=output_tokens,
             cache_read_tokens=cache_read_tokens,
             cache_creation_tokens=cache_creation_tokens,
-            thinking_tokens=thinking_tokens,
             schemaVersion=2,
             io="OUTPUT",
             parts=parts,
@@ -1380,8 +1325,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
         lines = []
         for req in requests or []:
             params = dict(req.get("body") or req.get("params") or {})
-            for key in self._SAMPLING_PARAMS:
-                params.pop(key, None)
             # model is set at the job level, not per line
             params.pop("model", None)
             params.setdefault("max_tokens", default_max_tokens)
@@ -1522,7 +1465,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             params.update(extra_body)
         return {"custom_id": custom_id, "params": params}
 
-    def submit_batch_call(self, requests, **kwargs) -> Dict[str, Any]:
+    def submit_batch(self, requests, **kwargs) -> Dict[str, Any]:
         """Submit a batch of requests to the Anthropic API."""
         from anthropic.types.message_create_params import (
             MessageCreateParamsNonStreaming,
@@ -1543,8 +1486,6 @@ class AnthropicTextClient(AbstractTextGenerationClient):
         batch_requests = []
         for req in requests or []:
             params = dict(req.get("body") or req.get("params") or {})
-            for key in self._SAMPLING_PARAMS:
-                params.pop(key, None)
             model = params.pop("model", None) or self.model_settings.model_name
             params.setdefault("max_tokens", default_max_tokens)
             request = Request(
@@ -1570,7 +1511,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             "raw": batch.model_dump(),
         }
 
-    def get_batch_status_call(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
+    def get_batch_status(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
         """Get the status of a previously submitted batch."""
         self._ensure_native_batch_supported()
         if self.provider == "google":
@@ -1597,9 +1538,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             "raw": batch.model_dump(),
         }
 
-    def get_batch_results_call(
-        self, provider_batch_id: str, **kwargs
-    ) -> Dict[str, Any]:
+    def get_batch_results(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
         """Get the results of a previously submitted batch"""
         self._ensure_native_batch_supported()
         if self.provider == "google":
@@ -1649,7 +1588,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             "raw_jsonl": "\n".join(raw_lines),
         }
 
-    def list_batches_call(self, limit: int = 20, **kwargs) -> Dict[str, Any]:
+    def list_batches(self, limit: int = 20, **kwargs) -> Dict[str, Any]:
         """List previously submitted batches."""
         self._ensure_native_batch_supported()
         if self.provider == "google":
@@ -1685,7 +1624,7 @@ class AnthropicTextClient(AbstractTextGenerationClient):
             )
         return {"batches": batches}
 
-    def cancel_batch_call(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
+    def cancel_batch(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
         """Cancel a previously submitted batch."""
         self._ensure_native_batch_supported()
         if self.provider == "google":

@@ -268,7 +268,8 @@ public final class SubAgentToolSynthesizer {
         // The user confirms who, what, and which files before anything is shared.
         meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
         meta.put(MCPUtility.SMSS_MCP_UI, new LinkedHashMap<>(
-                Map.of(MCPUtility.UI_DISPLAY_LOCATION, MCPUtility.MCPDisplayOption.INLINE.getValue())));
+                Map.of(MCPUtility.UI_DISPLAY_LOCATION, MCPUtility.MCPDisplayOption.INLINE.getValue(),
+                        MCPUtility.UI_RESOURCE_URI, MCPUtility.UI_COMPONENT_SCHEME + MCPUtility.COMPONENT_DELEGATION_REQUEST)));
         tool.put("_meta", meta);
         return tool;
     }
@@ -291,7 +292,8 @@ public final class SubAgentToolSynthesizer {
                         + "(people they have emailed with), their Microsoft 365 directory, and accounts on this "
                         + "platform; returns up to 10 matches with name, email, title, and where each came from. "
                         + "Use it before writing an email to someone named but not in the context, or when the "
-                        + "user asks who someone is.");
+                        + "user asks who someone is. Before " + TOOL_DELEGATE_TO_PERSON + " it is optional: that "
+                        + "tool accepts a name and the user picks the exact person in its card.");
         tool.put("inputSchema", inputSchema);
 
         Map<String, Object> meta = new LinkedHashMap<>();
@@ -341,7 +343,8 @@ public final class SubAgentToolSynthesizer {
         meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
         // Confirm the send in the chat rather than the side dock.
         meta.put(MCPUtility.SMSS_MCP_UI, new LinkedHashMap<>(
-                Map.of(MCPUtility.UI_DISPLAY_LOCATION, MCPUtility.MCPDisplayOption.INLINE.getValue())));
+                Map.of(MCPUtility.UI_DISPLAY_LOCATION, MCPUtility.MCPDisplayOption.INLINE.getValue(),
+                        MCPUtility.UI_RESOURCE_URI, MCPUtility.UI_COMPONENT_SCHEME + MCPUtility.COMPONENT_DELEGATION_SUBMIT)));
         tool.put("_meta", meta);
         return tool;
     }

@@ -36,7 +36,6 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -56,9 +55,8 @@ import prerna.util.ValueUtils;
  * </ul>
  *
  * <p>
- * The messages come back newest first by when each was sent, so a limit takes
- * the latest part of the conversation rather than the oldest, and an old
- * message that was edited or reacted to stays where it was sent.
+ * Graph answers most recent first, and that is the order this keeps, so a limit
+ * takes the latest part of the conversation rather than the oldest.
  * </p>
  */
 public class MicrosoftTeamsListChatMessagesReactor extends AbstractMicrosoftTeamsMessageReactor {
@@ -71,11 +69,9 @@ public class MicrosoftTeamsListChatMessagesReactor extends AbstractMicrosoftTeam
 	/** The most a caller can ask for, so a pixel cannot pull a whole history. */
 	private static final int MAX_LIMIT = 200;
 
-	private static final String BEFORE = "before";
-
 	public MicrosoftTeamsListChatMessagesReactor() {
-		this.keysToGet = new String[] { CHAT_ID, ReactorKeysEnum.LIMIT.getKey(), MAX_BODY_CHARS, "includeDisplayBody", BEFORE };
-		this.keyRequired = new int[] { 1, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { CHAT_ID, ReactorKeysEnum.LIMIT.getKey(), MAX_BODY_CHARS, "includeDisplayBody" };
+		this.keyRequired = new int[] { 1, 0, 0, 0 };
 	}
 
 	@Override
@@ -93,20 +89,12 @@ public class MicrosoftTeamsListChatMessagesReactor extends AbstractMicrosoftTeam
 			User user = this.insight.getUser();
 			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 			List<Map<String, Object>> messages = MicrosoftTeamsMessageHelper.listChatMessages(accessToken, chatId,
-					maxBodyChars, limit, Boolean.parseBoolean(this.keyValue.get("includeDisplayBody")), null,
-					ValueUtils.trimToNull(this.keyValue.get(BEFORE)));
+					maxBodyChars, limit, Boolean.parseBoolean(this.keyValue.get("includeDisplayBody")));
 
 			Map<String, Object> output = new LinkedHashMap<>();
 			output.put(CHAT_ID, chatId);
 			output.put("count", messages.size());
 			output.put("messages", messages);
-			// a full page means older messages may exist; pass this back as before to read them
-			if (!messages.isEmpty() && messages.size() >= limit) {
-				Object oldest = messages.get(messages.size() - 1).get("createdDateTime");
-				if (oldest != null) {
-					output.put("nextBefore", oldest);
-				}
-			}
 			return new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE);
 		} catch (SemossPixelException e) {
 			classLogger.error("Error while reading the messages of Microsoft Teams chat '{}'", chatId, e);
@@ -122,17 +110,19 @@ public class MicrosoftTeamsListChatMessagesReactor extends AbstractMicrosoftTeam
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Read the messages of a Microsoft Teams chat, newest first by when each was sent. When the result has nextBefore, older messages exist: call again with before set to it to read the next older page.")
-				.key(CHAT_ID, CHAT_ID_DESCRIPTION)
-				.key(MAX_BODY_CHARS, key -> key.type(Integer.class).minimum(1).description(MAX_BODY_CHARS_DESCRIPTION))
-				.key(ReactorKeysEnum.LIMIT,
-						key -> key.minimum(1).description("Optional maximum number of messages to return. Defaults to "
-								+ DEFAULT_LIMIT + " and is capped at " + MAX_LIMIT + "."))
-				.key(BEFORE,
-						"Optional ISO-8601 UTC time such as 2026-12-07T14:03:22Z. Only messages sent before it are returned. Use the nextBefore of a previous result to page back through a long chat.")
-				.key("includeDisplayBody", key -> key.type(Boolean.class).description(
-						"Optional boolean for whether each message also carries displayBody, its formatted original for showing in a UI, with media labels. Defaults to false."));
+	public String getReactorDescription() {
+		return "Read the messages of a Microsoft Teams chat, most recent first.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if ("includeDisplayBody".equals(key)) {
+			return "Optional boolean for whether each message also carries displayBody, its formatted original for showing in a UI, with media labels. Defaults to false.";
+		}
+		if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "Optional maximum number of messages to return. Defaults to " + DEFAULT_LIMIT + " and is capped at "
+					+ MAX_LIMIT + ".";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

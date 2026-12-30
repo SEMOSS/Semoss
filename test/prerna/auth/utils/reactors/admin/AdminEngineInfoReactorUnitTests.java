@@ -28,7 +28,6 @@
 package prerna.auth.utils.reactors.admin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -52,18 +51,16 @@ import org.mockito.Mockito;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityQueryUtils;
 import prerna.om.Insight;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-/**
- * An admin reads the details of an engine and its metadata.
- */
-class AdminEngineInfoReactorUnitTests {
+public class AdminEngineInfoReactorUnitTests {
 
 	private AdminEngineInfoReactor reactor;
 	private Insight insight;
@@ -88,7 +85,7 @@ class AdminEngineInfoReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testAdminUtilsNull() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -98,7 +95,7 @@ class AdminEngineInfoReactorUnitTests {
 	}
 
 	@Test
-	void aMissingEngineIdIsRefused() {
+	void testEngineIdNull() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -109,7 +106,7 @@ class AdminEngineInfoReactorUnitTests {
 	}
 
 	@Test
-	void anEmptyEngineIdIsRefused() {
+	void testEngineEmpty() {
 		Map<String, String> keyvalues = reactor.keyValue;
 		keyvalues.put("engine", "");
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -122,13 +119,16 @@ class AdminEngineInfoReactorUnitTests {
 	}
 
 	@Test
-	void anEngineWhoseSettingsAreNullIsReportedAsNotFound() {
+	void testBaseInfoNull() {
 		Map<String, String> keyvalues = reactor.keyValue;
 		keyvalues.put("engine", "test");
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+				MockedStatic<SecurityQueryUtils> squ = Mockito.mockStatic(SecurityQueryUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+			squ.when(() -> SecurityQueryUtils.testUserEngineIdForAlias(user, "test")).thenReturn("testid");
 
+			List<Map<String, Object>> baseInfo = new ArrayList<>();
 			when(s.getAllEngineSettings(any(List.class), eq(null), eq(null), eq(null), eq(null), eq(null)))
 					.thenReturn(null);
 
@@ -139,18 +139,21 @@ class AdminEngineInfoReactorUnitTests {
 			verify(s, times(1)).getAllEngineSettings(listCaptor.capture(), eq(null), eq(null), eq(null), eq(null),
 					eq(null));
 			assertEquals(1, listCaptor.getValue().size());
-			assertTrue(listCaptor.getValue().contains("test"));
+			assertTrue(listCaptor.getValue().contains("testid"));
 
+			squ.verify(() -> SecurityQueryUtils.testUserEngineIdForAlias(user, "test"), times(1));
 		}
 	}
 
 	@Test
-	void anEngineWithNoSettingsIsReportedAsNotFound() {
+	void testBaseInfoEmpty() {
 		Map<String, String> keyvalues = reactor.keyValue;
 		keyvalues.put("engine", "test");
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+				MockedStatic<SecurityQueryUtils> squ = Mockito.mockStatic(SecurityQueryUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+			squ.when(() -> SecurityQueryUtils.testUserEngineIdForAlias(user, "test")).thenReturn("testid");
 
 			List<Map<String, Object>> baseInfo = new ArrayList<>();
 			when(s.getAllEngineSettings(any(List.class), eq(null), eq(null), eq(null), eq(null), eq(null)))
@@ -163,62 +166,77 @@ class AdminEngineInfoReactorUnitTests {
 			verify(s, times(1)).getAllEngineSettings(listCaptor.capture(), eq(null), eq(null), eq(null), eq(null),
 					eq(null));
 			assertEquals(1, listCaptor.getValue().size());
-			assertTrue(listCaptor.getValue().contains("test"));
+			assertTrue(listCaptor.getValue().contains("testid"));
 
+			squ.verify(() -> SecurityQueryUtils.testUserEngineIdForAlias(user, "test"), times(1));
 		}
 	}
 
 	@Test
-	void onlyTheMetadataKeysAskedForAreAdded() {
-		reactor.keyValue.put("engine", "test");
-		GenRowStruct metaKeys = new GenRowStruct();
-		metaKeys.add(new NounMetadata("description", PixelDataType.CONST_STRING));
-		when(ns.getGenRowStruct(ReactorKeysEnum.META_KEYS.getKey())).thenReturn(metaKeys);
-
-		try (MockedStatic<SecurityAdminUtils> admins = Mockito.mockStatic(SecurityAdminUtils.class);
-				MockedStatic<SecurityEngineUtils> engines = Mockito.mockStatic(SecurityEngineUtils.class)) {
-			SecurityAdminUtils adminUtils = mock(SecurityAdminUtils.class);
-			admins.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(adminUtils);
-			when(adminUtils.getAllEngineSettings(List.of("test"), null, null, null, null, null))
-					.thenReturn(List.of(new HashMap<>(Map.of("engine_id", "test"))));
-			engines.when(() -> SecurityEngineUtils.getAggregateEngineMetadata("test", List.of("description"), true))
-					.thenReturn(Map.of("description", "About it"));
-
-			Map<?, ?> info = assertInstanceOf(Map.class, reactor.execute().getValue());
-
-			assertEquals("test", info.get("engine_id"));
-			assertEquals("About it", info.get("description"));
-		}
-	}
-
-	@Test
-	void allTheMetadataIsAddedWhenTheListOfKeysIsEmpty() {
-		reactor.keyValue.put("engine", "test");
-		when(ns.getGenRowStruct(ReactorKeysEnum.META_KEYS.getKey())).thenReturn(new GenRowStruct());
-
-		try (MockedStatic<SecurityAdminUtils> admins = Mockito.mockStatic(SecurityAdminUtils.class);
-				MockedStatic<SecurityEngineUtils> engines = Mockito.mockStatic(SecurityEngineUtils.class)) {
-			SecurityAdminUtils adminUtils = mock(SecurityAdminUtils.class);
-			admins.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(adminUtils);
-			when(adminUtils.getAllEngineSettings(List.of("test"), null, null, null, null, null))
-					.thenReturn(List.of(new HashMap<>(Map.of("engine_id", "test"))));
-			engines.when(() -> SecurityEngineUtils.getAggregateEngineMetadata("test", null, true))
-					.thenReturn(Map.of("description", "About it", "domain", "Sales"));
-
-			Map<?, ?> info = assertInstanceOf(Map.class, reactor.execute().getValue());
-
-			assertEquals("About it", info.get("description"));
-			assertEquals("Sales", info.get("domain"));
-		}
-	}
-
-	@Test
-	void theEnginesSettingsAreReturnedWhenNoMetaKeysAreGiven() {
+	void testMetaKeysNull() {
 		Map<String, String> keyvalues = reactor.keyValue;
 		keyvalues.put("engine", "test");
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+				MockedStatic<SecurityQueryUtils> squ = Mockito.mockStatic(SecurityQueryUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+			squ.when(() -> SecurityQueryUtils.testUserEngineIdForAlias(user, "test")).thenReturn("testid");
+
+			List<Map<String, Object>> baseInfo = new ArrayList<>();
+			Map<String, Object> temp = new HashMap<>();
+			temp.put("test", "test");
+			baseInfo.add(temp);
+			when(s.getAllEngineSettings(any(List.class), eq(null), eq(null), eq(null), eq(null), eq(null)))
+					.thenReturn(baseInfo);
+
+			GenRowStruct grss = new GenRowStruct();
+			NounMetadata n = new NounMetadata(keyvalues, PixelDataType.CUSTOM_DATA_STRUCTURE,
+					PixelOperationType.ENGINE_INFO);
+			grss.add(n);
+			when(ns.getGenRowStruct(ReactorKeysEnum.META_KEYS.getKey())).thenReturn(grss);
+
+			NounMetadata result = reactor.execute();
+			assertNotNull(result.getValue());
+			assertTrue(result.getValue().equals(temp));
+
+		}
+	}
+
+	@Test
+	void testMetaKeysEmpty() {
+		Map<String, String> keyvalues = reactor.keyValue;
+		keyvalues.put("engine", "test");
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+				MockedStatic<SecurityQueryUtils> squ = Mockito.mockStatic(SecurityQueryUtils.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+			squ.when(() -> SecurityQueryUtils.testUserEngineIdForAlias(user, "test")).thenReturn("testid");
+
+			List<Map<String, Object>> baseInfo = new ArrayList<>();
+			Map<String, Object> temp = new HashMap<>();
+			temp.put("test", "test");
+			baseInfo.add(temp);
+			when(s.getAllEngineSettings(any(List.class), eq(null), eq(null), eq(null), eq(null), eq(null)))
+					.thenReturn(baseInfo);
+
+			GenRowStruct grss = new GenRowStruct();
+			when(ns.getGenRowStruct(ReactorKeysEnum.META_KEYS.getKey())).thenReturn(grss);
+
+			NounMetadata result = reactor.execute();
+			assertNotNull(result.getValue());
+			assertTrue(result.getValue().equals(temp));
+		}
+	}
+
+	@Test
+	void testEngineInfo() {
+		Map<String, String> keyvalues = reactor.keyValue;
+		keyvalues.put("engine", "test");
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+				MockedStatic<SecurityQueryUtils> squ = Mockito.mockStatic(SecurityQueryUtils.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+			squ.when(() -> SecurityQueryUtils.testUserEngineIdForAlias(user, "test")).thenReturn("testid");
 
 			List<Map<String, Object>> baseInfo = new ArrayList<>();
 			Map<String, Object> temp = new HashMap<>();

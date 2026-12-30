@@ -36,7 +36,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.FunctionTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.mail.adapter.graph.GraphMailSender;
 import prerna.engine.impl.function.mail.adapter.jakarta.JakartaSmtpMailSender;
 import prerna.engine.impl.function.mail.config.MailProperties;
@@ -139,9 +138,9 @@ public class SMTPFunctionEngine extends AbstractSendMailFunctionEngine {
 	}
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+	public void open(Properties smssProp) throws Exception {
 		// the shared send settings first, then whichever way this one sends
-		super.openEngine(smssProp);
+		super.open(smssProp);
 
 		this.transportName = MailProperties
 				.backend(smssProp, GRAPH_TRANSPORT.equals(getDefaultTransport()) ? MailProperties.Backend.GRAPH

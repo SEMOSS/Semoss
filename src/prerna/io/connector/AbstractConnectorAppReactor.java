@@ -28,9 +28,7 @@
 package prerna.io.connector;
 
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.Callable;
 
 import org.apache.logging.log4j.LogManager;
@@ -40,7 +38,6 @@ import org.json.JSONObject;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.MCPUtility.MCPDisplayOption;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
@@ -57,9 +54,8 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  * reactor under this one, and each provider supplies only the call to its own
  * API. What a caller sees is settled here and in those abstracts, and cannot be
  * overridden by a provider: the description, the MCP metadata and the view the
- * tool renders with, the types, lowest values and accepted values of the keys,
- * and how a bad value is reported. That is what keeps an Outlook tool and its
- * Gmail twin interchangeable.
+ * tool renders with, the types of the keys, and how a bad value is reported.
+ * That is what keeps an Outlook tool and its Gmail twin interchangeable.
  * </p>
  */
 public abstract class AbstractConnectorAppReactor extends AbstractConnectorReactor {
@@ -74,33 +70,24 @@ public abstract class AbstractConnectorAppReactor extends AbstractConnectorReact
 			+ "The result shows what was actually done; treat it as the outcome, not as an error.";
 
 	/**
-	 * The type of every key a mail or calendar reactor takes, for its MCP schema. A
-	 * key that is not here takes text.
+	 * The type of every key a mail or calendar reactor takes, for its MCP schema.
 	 */
-	private static final Map<String, Class<?>> KEY_TYPES = Map.ofEntries(Map.entry("unreadOnly", Boolean.class),
-			Map.entry("includeBody", Boolean.class), Map.entry("includeAttachments", Boolean.class),
-			Map.entry("includeDisplayBody", Boolean.class), Map.entry("includeReplyRecipients", Boolean.class),
-			Map.entry("includeInlineImages", Boolean.class), Map.entry("includeText", Boolean.class),
-			Map.entry("includeCancelled", Boolean.class), Map.entry("includeAllAttendees", Boolean.class),
-			Map.entry("html", Boolean.class), Map.entry("replyAll", Boolean.class), Map.entry("asDraft", Boolean.class),
-			Map.entry("overrideRecipients", Boolean.class), Map.entry("read", Boolean.class),
-			Map.entry("saveToSentItems", Boolean.class), Map.entry("isAllDay", Boolean.class),
-			Map.entry("isOnlineMeeting", Boolean.class), Map.entry("sendResponse", Boolean.class),
-			Map.entry("limit", Integer.class), Map.entry("offset", Integer.class),
-			Map.entry("sinceDays", Integer.class), Map.entry("maxBodyChars", Integer.class),
-			Map.entry("days", Integer.class), Map.entry("reminderMinutesBeforeStart", Integer.class),
-			Map.entry("to", List.class), Map.entry("cc", List.class), Map.entry("bcc", List.class),
-			Map.entry("attachments", List.class), Map.entry("attendees", List.class),
-			Map.entry("optionalAttendees", List.class), Map.entry("categories", List.class),
-			Map.entry("schedules", List.class));
-
-	/**
-	 * The lowest value of every numeric key a mail or calendar reactor takes, for
-	 * its MCP schema. Each is the lowest value the reactors accept when they read
-	 * the key, so a caller sees the limit before it sends a value.
-	 */
-	private static final Map<String, Integer> KEY_MINIMUMS = Map.of("limit", 1, "offset", 0, "sinceDays", 1,
-			"maxBodyChars", 1, "days", 1, "reminderMinutesBeforeStart", 0);
+	private static final Map<String, MCP_KEY_TYPE> KEY_TYPES = Map.ofEntries(
+			Map.entry("unreadOnly", MCP_KEY_TYPE.BOOLEAN), Map.entry("includeBody", MCP_KEY_TYPE.BOOLEAN),
+			Map.entry("includeAttachments", MCP_KEY_TYPE.BOOLEAN),
+			Map.entry("includeDisplayBody", MCP_KEY_TYPE.BOOLEAN),
+			Map.entry("includeReplyRecipients", MCP_KEY_TYPE.BOOLEAN), Map.entry("html", MCP_KEY_TYPE.BOOLEAN),
+			Map.entry("replyAll", MCP_KEY_TYPE.BOOLEAN), Map.entry("asDraft", MCP_KEY_TYPE.BOOLEAN),
+			Map.entry("overrideRecipients", MCP_KEY_TYPE.BOOLEAN), Map.entry("read", MCP_KEY_TYPE.BOOLEAN),
+			Map.entry("saveToSentItems", MCP_KEY_TYPE.BOOLEAN), Map.entry("isAllDay", MCP_KEY_TYPE.BOOLEAN),
+			Map.entry("isOnlineMeeting", MCP_KEY_TYPE.BOOLEAN), Map.entry("sendResponse", MCP_KEY_TYPE.BOOLEAN),
+			Map.entry("limit", MCP_KEY_TYPE.INTEGER), Map.entry("offset", MCP_KEY_TYPE.INTEGER),
+			Map.entry("sinceDays", MCP_KEY_TYPE.INTEGER), Map.entry("maxBodyChars", MCP_KEY_TYPE.INTEGER),
+			Map.entry("days", MCP_KEY_TYPE.INTEGER), Map.entry("reminderMinutesBeforeStart", MCP_KEY_TYPE.INTEGER),
+			Map.entry("to", MCP_KEY_TYPE.ARRAY), Map.entry("cc", MCP_KEY_TYPE.ARRAY),
+			Map.entry("bcc", MCP_KEY_TYPE.ARRAY), Map.entry("attachments", MCP_KEY_TYPE.ARRAY),
+			Map.entry("attendees", MCP_KEY_TYPE.ARRAY), Map.entry("optionalAttendees", MCP_KEY_TYPE.ARRAY),
+			Map.entry("categories", MCP_KEY_TYPE.ARRAY), Map.entry("schedules", MCP_KEY_TYPE.ARRAY));
 
 	/**
 	 * @return the app this reactor works against
@@ -135,66 +122,24 @@ public abstract class AbstractConnectorAppReactor extends AbstractConnectorReact
 		return null;
 	}
 
-	/**
-	 * Say in the schema which values of one key this operation accepts, beyond the
-	 * type and the lowest value every reactor shares: the fixed words it takes, or
-	 * how many entries its list holds. An operation abstract overrides this and
-	 * makes it final, so every provider accepts the same values.
-	 *
-	 * <p>
-	 * Only a value the reactor refuses belongs here. One it corrects, such as a
-	 * limit it caps, is said in the description instead, since a caller that checks
-	 * the schema would hold back a call that works.
-	 * </p>
-	 *
-	 * @param key the key to add the accepted values to
-	 */
-	protected void defineAcceptedValues(ReactorDefinition.Key key) {
-		// most keys take any value of their type
-	}
-
-	/**
-	 * The keys only a viewer sends, which the tool an agent sees leaves out. A
-	 * viewer still passes them in its pixel; an agent never learns of them, since
-	 * what they bring back, such as an email's pictures, is for showing to a person
-	 * and would only fill a model's context.
-	 *
-	 * @return the keys, empty when an agent may send every key
-	 */
-	protected Set<String> getViewerKeys() {
-		return Set.of();
-	}
-
 	@Override
 	protected final AuthProvider getAuthProvider() {
 		return getApp().getAuthProvider();
 	}
 
 	@Override
-	public final ReactorDefinition getReactorDefinition() {
-		ReactorDefinition definition = super.getReactorDefinition();
+	public final String getReactorDescription() {
 		String description = describe();
 		if (getExecution() == MCPExecution.ASK) {
 			description = description + " " + ASK_NOTE;
 		}
-		definition.description(description);
-		for (ReactorDefinition.Key key : definition.getKeys()) {
-			String keyDescription = describeKey(key.getName());
-			if (keyDescription != null) {
-				key.description(keyDescription);
-			}
-			Class<?> type = KEY_TYPES.get(key.getName());
-			if (type == List.class) {
-				// a schema that says array without saying of what is refused by some
-				// model APIs, and every list these reactors take is a list of text
-				key.list(String.class);
-			} else if (type != null) {
-				key.type(type);
-			}
-			key.minimum(KEY_MINIMUMS.get(key.getName()));
-			defineAcceptedValues(key);
-		}
-		return definition;
+		return description;
+	}
+
+	@Override
+	protected final String getDescriptionForKey(String key) {
+		String description = describeKey(key);
+		return description == null ? super.getDescriptionForKey(key) : description;
 	}
 
 	@Override
@@ -215,10 +160,10 @@ public abstract class AbstractConnectorAppReactor extends AbstractConnectorReact
 	/**
 	 * The URI a tool names its component view with.
 	 *
-	 * @param view the library and view, with any parameters
+	 * @param view the flat component name, with any parameters
 	 * @param app  the app the view reads from
 	 * @return the URI, such as
-	 *         {@code component://mail/compose?intent=send&provider=google}
+	 *         {@code component://mail-compose?intent=send&provider=google}
 	 */
 	public static String viewUri(String view, IConnectorApp app) {
 		return MCPUtility.UI_COMPONENT_SCHEME + view + (view.contains("?") ? "&" : "?") + PROVIDER_PARAM + "="
@@ -226,10 +171,20 @@ public abstract class AbstractConnectorAppReactor extends AbstractConnectorReact
 	}
 
 	@Override
+	protected final MCP_KEY_TYPE getKeyTypeForMCP(String key) {
+		MCP_KEY_TYPE type = KEY_TYPES.get(key);
+		return type == null ? super.getKeyTypeForMCP(key) : type;
+	}
+
+	@Override
 	public final JSONObject getMcpProperties() {
 		JSONObject properties = super.getMcpProperties();
-		for (String key : getViewerKeys()) {
-			properties.remove(key);
+		for (String key : properties.keySet()) {
+			if (getKeyTypeForMCP(key) == MCP_KEY_TYPE.ARRAY) {
+				// a schema that says array without saying of what is refused by some
+				// model APIs, and every list these reactors take is a list of text
+				properties.getJSONObject(key).put("items", new JSONObject().put("type", "string"));
+			}
 		}
 		return properties;
 	}

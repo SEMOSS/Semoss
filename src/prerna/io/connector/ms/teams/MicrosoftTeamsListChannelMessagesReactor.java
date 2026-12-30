@@ -36,7 +36,6 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -123,14 +122,16 @@ public class MicrosoftTeamsListChannelMessagesReactor extends AbstractMicrosoftT
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Read the messages posted in a Microsoft Teams channel, most recent first.")
-				.key(TEAM_ID, TEAM_ID_DESCRIPTION).key(CHANNEL_ID, CHANNEL_ID_DESCRIPTION)
-				.key(INCLUDE_REPLIES, key -> key.type(Boolean.class).description(INCLUDE_REPLIES_DESCRIPTION))
-				.key(MAX_BODY_CHARS, key -> key.type(Integer.class).minimum(1).description(MAX_BODY_CHARS_DESCRIPTION))
-				.key(ReactorKeysEnum.LIMIT,
-						key -> key.minimum(1).description("Optional maximum number of messages to return. Defaults to "
-								+ DEFAULT_LIMIT + " and is capped at " + MAX_LIMIT + "."));
+	public String getReactorDescription() {
+		return "Read the messages posted in a Microsoft Teams channel, most recent first.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "Optional maximum number of messages to return. Defaults to " + DEFAULT_LIMIT + " and is capped at "
+					+ MAX_LIMIT + ".";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }
