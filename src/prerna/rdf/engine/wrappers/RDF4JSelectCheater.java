@@ -29,67 +29,53 @@ package prerna.rdf.engine.wrappers;
 
 import java.io.IOException;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-import org.openrdf.model.Statement;
-import org.openrdf.query.GraphQueryResult;
-import org.openrdf.query.QueryEvaluationException;
+import org.eclipse.rdf4j.query.BindingSet;
+import org.eclipse.rdf4j.query.TupleQueryResult;
 
-import prerna.engine.api.IConstructStatement;
-import prerna.engine.api.IConstructWrapper;
-import prerna.util.Constants;
+/**
+ * Reads a SPARQL select query that an RDF4J engine runs as if it was a
+ * construct query.
+ */
+public class RDF4JSelectCheater extends AbstractSelectCheater {
 
+	/** The rows that are left to read. */
+	private transient TupleQueryResult tqr = null;
 
-public class SesameConstructWrapper extends AbstractWrapper implements IConstructWrapper {
-
-	private static final Logger LOGGER = LogManager.getLogger(SesameConstructWrapper.class.getName());
-	
-	public transient GraphQueryResult gqr = null;
-	
-	@Override
-	public IConstructStatement next() {
-		IConstructStatement thisSt = new ConstructStatement();
-		try {
-			LOGGER.debug("Adding a sesame statement ");
-			Statement stmt = gqr.next();
-			thisSt.setSubject(stmt.getSubject()+"");
-			thisSt.setObject(stmt.getObject());
-			thisSt.setPredicate(stmt.getPredicate() + "");
-		} catch (QueryEvaluationException e) {
-			// TODO Auto-generated catch block
-			LOGGER.error(Constants.STACKTRACE, e);
-		}
-		return thisSt;
-	}
-
+	/**
+	 * Runs the select query and reads the names of its variables.
+	 */
 	@Override
 	public void execute() throws Exception {
-		gqr = (GraphQueryResult)engine.execQuery(this.query);
+		this.tqr = runQuery(TupleQueryResult.class);
+		setVariables(this.tqr.getBindingNames());
 	}
 
+	/**
+	 * Reads the next row, and closes the result after the last one. The values are
+	 * RDF4J values.
+	 */
 	@Override
-	public boolean hasNext() {
-		boolean retBool = false;
-		
-		try {
-			retBool = gqr.hasNext();
-			if(!retBool)
-				gqr.close();
-		} catch (QueryEvaluationException e) {
-			// TODO Auto-generated catch block
-			LOGGER.error(Constants.STACKTRACE, e);
+	protected Object[] readRow() {
+		if (!this.tqr.hasNext()) {
+			this.tqr.close();
+			return null;
 		}
-		
-		return retBool;
+		BindingSet bindings = this.tqr.next();
+		Object[] row = new Object[this.numColumns];
+		for (int i = 0; i < this.numColumns; i++) {
+			row[i] = bindings.getValue(this.rawHeaders[i]);
+		}
+		return row;
 	}
 
+	/**
+	 * Closes the result. A wrapper that never ran has nothing to close.
+	 */
 	@Override
 	public void close() throws IOException {
-		try {
-			gqr.close();
-		} catch (QueryEvaluationException e) {
-			LOGGER.error(Constants.STACKTRACE, e);
-			throw new IOException(e);
+		if (this.tqr != null) {
+			this.tqr.close();
 		}
 	}
+
 }

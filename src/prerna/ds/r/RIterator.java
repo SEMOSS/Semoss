@@ -42,6 +42,13 @@ import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.util.Utility;
 
+/**
+ * Iterates over the rows of an R query.
+ * <p>
+ * The query runs once, when the iterator is created, and R keeps the result in
+ * a temporary variable. The rows are then read from that variable in batches.
+ * {@link #cleanUp()} removes the variable from R.
+ */
 public class RIterator implements Iterator<IHeadersDataRow> {
 
 	private static final Logger classLogger = LogManager.getLogger(RIterator.class);
@@ -51,15 +58,21 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 	private String rQuery;
 
 	private String tempVarName;
+	/** The number of rows that the query found, before the limit and offset. */
 	private int totalNumRows;
+	/** The number of rows that can be read, after the limit and offset. */
 	private int numRows;
 
 	private String[] headers = null;
 	private String[] colTypes = null;
 
+	/** The batch of rows that is being read. */
 	private List<Object[]> data;
+	/** The position of the next row in the batch, starting at 0. */
 	private int dataPos = 0;
+	/** The number of the next row in R, which counts rows from 1. */
 	private int rowIndex = 1;
+	/** The most rows that one batch reads from R. */
 	private int bulkRowSize = 10_000;
 
 	// since dates are turned to strings to send to FE
@@ -68,9 +81,18 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 
 	private List<String> varsToCleanup = new ArrayList<>();
 
-	// main query instead of the whole thing for lookup
+	/** The text that a frame uses as the key of this query in its cache. */
 	private String query = null;
 
+	/**
+	 * Runs an R query and applies the limit, offset and column names of a query
+	 * structure to its result.
+	 *
+	 * @param builder the builder that runs R scripts
+	 * @param rQuery  the R query
+	 * @param qs      the query structure that the R query comes from, or null to
+	 *                read every row and column
+	 */
 	public RIterator(RFrameBuilder builder, String rQuery, SelectQueryStruct qs) {
 		this.builder = builder;
 		this.qs = qs;
@@ -78,23 +100,56 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 		init();
 	}
 
+	/**
+	 * Runs an R query and reads every row and column of its result.
+	 *
+	 * @param builder the builder that runs R scripts
+	 * @param rQuery  the R query
+	 */
 	public RIterator(RFrameBuilder builder, String rQuery) {
 		this.builder = builder;
 		this.rQuery = rQuery;
 		init();
 	}
 
+	/**
+	 * Runs the query, keeps its result in a temporary R variable and counts the
+	 * rows.
+	 */
 	private void init() {
 		long start = System.currentTimeMillis();
 
 		this.tempVarName = "temp" + Utility.getRandomString(6);
+		// the braces let the query hold several statements: R runs all of them and
+		// assigns the value of the last one
 		String tempVarQuery = this.tempVarName + " <- {" + rQuery + "}";
 		this.builder.evalR(tempVarQuery);
 		this.totalNumRows = builder.getNumRows(this.tempVarName);
 		this.numRows = this.totalNumRows;
 
 		varsToCleanup.add(this.tempVarName);
+		readLimitAndColumns();
 
+		long end = System.currentTimeMillis();
+		classLogger.info("TIME TO EXECUTE MAIN R SCRIPT = {}ms", end - start);
+	}
+
+	/**
+	 * Applies the limit, offset and column names of a query structure to the rows
+	 * that the query found. The query does not run again.
+	 *
+	 * @param qs the query structure that the query comes from
+	 */
+	public void applyQueryStruct(SelectQueryStruct qs) {
+		this.qs = qs;
+		readLimitAndColumns();
+	}
+
+	/**
+	 * Keeps the rows within the limit and offset of the query structure, and reads
+	 * the names and types of the columns.
+	 */
+	private void readLimitAndColumns() {
 		// need to account for limit and offset
 		if (this.qs != null && this.numRows > 0) {
 			long limit = qs.getLimit();
@@ -125,9 +180,6 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 			}
 		}
 
-		long end = System.currentTimeMillis();
-		classLogger.info("TIME TO EXECUTE MAIN R SCRIPT = {}ms", end - start);
-
 		// obtain headers from the qs
 		if (this.qs != null && !(this.qs instanceof HardSelectQueryStruct)) {
 			List<Map<String, Object>> headerInfo = qs.getHeaderInfo();
@@ -142,6 +194,10 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 		this.colTypes = builder.getColumnTypes(tempVarName + "[," + RSyntaxHelper.createStringRColVec(headers) + "]");
 	}
 
+	/**
+	 * Checks whether another row is left. When none is left, this also removes the
+	 * temporary variables from R.
+	 */
 	@Override
 	public boolean hasNext() {
 		if (rowIndex <= this.numRows) {
@@ -152,6 +208,10 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 		}
 	}
 
+	/**
+	 * Reads the next row. The rows come from R in batches, and a new batch is read
+	 * when the current one is used up.
+	 */
 	@Override
 	public IHeadersDataRow next() {
 		// store the values in a list of objects
@@ -177,6 +237,7 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 
 			// execute the rScript based on the headers
 			long startT = System.currentTimeMillis();
+			// a range of numbers in brackets selects those rows of an R data table
 			String query = this.tempVarName + "[" + this.rowIndex + ":" + end + "]";
 			this.data = this.builder.getBulkDataRow(query, headers);
 			long endT = System.currentTimeMillis();
@@ -195,22 +256,51 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 		return row;
 	}
 
+	/**
+	 * Gets the names of the columns.
+	 *
+	 * @return the names, in the order of the values in a row
+	 */
 	public String[] getHeaders() {
 		return headers;
 	}
 
+	/**
+	 * Sets the names of the columns to read from R.
+	 *
+	 * @param headers the names, in the order that a row has them
+	 */
 	public void setHeaders(String[] headers) {
 		this.headers = headers;
 	}
 
+	/**
+	 * Gets the types of the columns. They are the names that R has for its types,
+	 * except for the date columns that {@link #setConvertedDates(Map)} sets.
+	 *
+	 * @return the types, in the order of the columns
+	 */
 	public String[] getColTypes() {
 		return colTypes;
 	}
 
+	/**
+	 * Sets the types of the columns.
+	 *
+	 * @param colTypes the types, in the order of the columns
+	 */
 	public void setColTypes(String[] colTypes) {
 		this.colTypes = colTypes;
 	}
 
+	/**
+	 * Sets the date columns that the query turned into text, and gives each of them
+	 * its date type back.
+	 *
+	 * @param convertedDates the date type of each converted column, by the name of
+	 *                       the column. Null or an empty map leaves the types as
+	 *                       they are.
+	 */
 	public void setConvertedDates(Map<String, SemossDataType> convertedDates) {
 		this.convertedDates = convertedDates;
 		if (this.convertedDates != null && !this.convertedDates.isEmpty()) {
@@ -218,6 +308,7 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 			String[] types = getColTypes();
 			int size = headers.length;
 			for (int i = 0; i < size; i++) {
+				// R reports these columns as text, so the type comes from the query
 				if (convertedDates.containsKey(headers[i])) {
 					types[i] = convertedDates.get(headers[i]).toString();
 				}
@@ -225,26 +316,58 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 		}
 	}
 
+	/**
+	 * Gets the number of rows that the query found, before the limit and offset.
+	 *
+	 * @return the number of rows
+	 */
 	public int getTotalNumRows() {
 		return this.totalNumRows;
 	}
 
+	/**
+	 * Gets the query structure whose limit, offset and column names apply to the
+	 * rows.
+	 *
+	 * @return the query structure, or null when every row and column is read
+	 */
 	public SelectQueryStruct getQs() {
 		return this.qs;
 	}
 
+	/**
+	 * Gets the text that identifies this query in the cache of a frame. It is not
+	 * the R script that ran.
+	 *
+	 * @return the text, or null when none was set
+	 */
 	public String getQuery() {
 		return this.query;
 	}
 
+	/**
+	 * Sets the text that identifies this query in the cache of a frame.
+	 *
+	 * @param query the main query with its limit and offset
+	 */
 	public void setQuery(String query) {
 		this.query = query;
 	}
 
+	/**
+	 * Adds an R variable that {@link #cleanUp()} removes.
+	 *
+	 * @param var the name of the variable
+	 */
 	public void addVarForCleanup(String var) {
 		this.varsToCleanup.add(var);
 	}
 
+	/**
+	 * Removes the temporary variables of this query from R, then runs the garbage
+	 * collector of R to free their memory. No other batch of rows can be read after
+	 * this.
+	 */
 	public void cleanUp() {
 		StringBuilder builder = new StringBuilder();
 		for (String var : this.varsToCleanup) {
@@ -254,10 +377,20 @@ public class RIterator implements Iterator<IHeadersDataRow> {
 		this.builder.evalR(builder.toString());
 	}
 
+	/**
+	 * Gets the name of the R variable that holds the rows.
+	 *
+	 * @return the name of the variable
+	 */
 	public String getTempVarName() {
 		return this.tempVarName;
 	}
 
+	/**
+	 * Reads all the rows from R as JSON, with an array of values for each row.
+	 *
+	 * @return the JSON text
+	 */
 	public String getJsonOfResults() {
 		// TODO: writing to file?
 		// write(toJSON(dt, dataframe=c("values"), pretty=TRUE),

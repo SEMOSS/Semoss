@@ -85,7 +85,6 @@
 		<tika.version>4.3.0</tika.version>
 		<httpcore5.version>5.4.4</httpcore5.version>
 		<docx4j.version>17.3.8</docx4j.version>
-		<sesame.version>2.7.12</sesame.version>
 		<rdf4j.version>5.3.3</rdf4j.version>
 		<jena.version>6.3.0</jena.version>
 		<tinkerpop.version>3.8.3</tinkerpop.version>
@@ -940,67 +939,6 @@
 		    <artifactId>jakarta.servlet-api</artifactId>
 		    <version>6.1.0</version>
 		    <scope>provided</scope>
-		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.openrdf.sesame/sesame-runtime -->
-		<dependency>
-			<groupId>org.openrdf.sesame</groupId>
-			<artifactId>sesame-runtime</artifactId>
-			<version>${sesame.version}</version>
-			<exclusions>
-				<!-- commons-httpclient 3.1 (no fix upstream) is only used by sesame's remote HTTP/SPARQL repositories, which we do not use -->
-				<exclusion>
-					<groupId>commons-httpclient</groupId>
-					<artifactId>commons-httpclient</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>com.fasterxml.jackson.core</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>commons-codec</groupId>
-					<artifactId>commons-codec</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>commons-io</groupId>
-					<artifactId>commons-io</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>commons-pool</groupId>
-					<artifactId>commons-pool</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.slf4j</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
-			</exclusions>
-		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.openrdf.sesame/sesame-rio-rdfxml -->
-		<dependency>
-			<groupId>org.openrdf.sesame</groupId>
-			<artifactId>sesame-rio-rdfxml</artifactId>
-			<version>${sesame.version}</version>
-			<exclusions>
-				<exclusion>
-					<groupId>org.slf4j</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>commons-io</groupId>
-					<artifactId>commons-io</artifactId>
-				</exclusion>
-			</exclusions>
-		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.openrdf.sesame/sesame-queryresultio-sparqljson -->
-		<dependency>
-			<groupId>org.openrdf.sesame</groupId>
-			<artifactId>sesame-queryresultio-sparqljson</artifactId>
-			<version>${sesame.version}</version>
-			<exclusions>
-				<exclusion>
-					<groupId>com.fasterxml.jackson.core</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
-			</exclusions>
 		</dependency>
 		<!-- Docx4J Deps --> 
 		<!-- Source: https://mvnrepository.com/artifact/org.docx4j/docx4j-core -->
@@ -1927,6 +1865,54 @@
 				</exclusion>
 			</exclusions>
 		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/org.eclipse.rdf4j/rdf4j-rio-n3 -->
+		<dependency>
+			<groupId>org.eclipse.rdf4j</groupId>
+			<artifactId>rdf4j-rio-n3</artifactId>
+			<version>${rdf4j.version}</version>
+			<exclusions>
+				<exclusion>
+					<groupId>commons-io</groupId>
+					<artifactId>commons-io</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>org.slf4j</groupId>
+					<artifactId>*</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/org.eclipse.rdf4j/rdf4j-rio-trix -->
+		<dependency>
+			<groupId>org.eclipse.rdf4j</groupId>
+			<artifactId>rdf4j-rio-trix</artifactId>
+			<version>${rdf4j.version}</version>
+			<exclusions>
+				<exclusion>
+					<groupId>commons-io</groupId>
+					<artifactId>commons-io</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>org.slf4j</groupId>
+					<artifactId>*</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/org.eclipse.rdf4j/rdf4j-rio-binary -->
+		<dependency>
+			<groupId>org.eclipse.rdf4j</groupId>
+			<artifactId>rdf4j-rio-binary</artifactId>
+			<version>${rdf4j.version}</version>
+			<exclusions>
+				<exclusion>
+					<groupId>commons-io</groupId>
+					<artifactId>commons-io</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>org.slf4j</groupId>
+					<artifactId>*</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.eclipse.rdf4j/rdf4j-sail-inferencer -->
 		<dependency>
 			<groupId>org.eclipse.rdf4j</groupId>
@@ -2183,24 +2169,6 @@
 			<exclusions>
 				<exclusion>
 					<groupId>com.fasterxml.jackson.core</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
-			</exclusions>
-		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.semarglproject/semargl-rdf -->
-		<dependency>
-			<groupId>org.semarglproject</groupId>
-			<artifactId>semargl-rdf</artifactId>
-			<version>0.6.1</version>
-		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.semarglproject/semargl-sesame -->
-		<dependency>
-			<groupId>org.semarglproject</groupId>
-			<artifactId>semargl-sesame</artifactId>
-			<version>0.6</version>
-			<exclusions>
-				<exclusion>
-					<groupId>*</groupId>
 					<artifactId>*</artifactId>
 				</exclusion>
 			</exclusions>
@@ -3381,7 +3349,13 @@
 		<dependency>
 			<groupId>org.apache.commons</groupId>
 			<artifactId>commons-imaging</artifactId>
-			<version>1.0-alpha2</version>
+			<version>1.0.0-alpha6</version>
+			<exclusions>
+				<exclusion>
+					<groupId>commons-io</groupId>
+					<artifactId>commons-io</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 		<!-- Keep this version the same as playwright-pom.xml in semoss-artifacts
 		     (artifacts/dockerBuilder_scripts). The Ubuntu Docker images run Playwright's

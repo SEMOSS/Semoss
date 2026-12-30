@@ -57,6 +57,7 @@ import prerna.date.SemossDate;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IDatabaseEngine.DATABASE_TYPE;
 import prerna.engine.api.IHeadersDataRow;
+import prerna.engine.api.IRDFDatabase;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.SmssUtilities;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
@@ -206,7 +207,7 @@ public class ToLoaderSheetReactor extends AbstractReactor {
 
 		// now i need all the relationships
 		List<String[]> rels = engine.getPhysicalRelationships();
-		if (engine.getDatabaseType() == DATABASE_TYPE.SESAME) {
+		if (IRDFDatabase.isRDFDbType(engine.getDatabaseType())) {
 			for (String[] rel : rels) {
 				logger.info("Start rel sheet for {}", Utility.cleanLogString(Arrays.toString(rel)));
 				List<String> edgeProps = getEdgeProperties(engine, rel[0], rel[1], rel[2]);

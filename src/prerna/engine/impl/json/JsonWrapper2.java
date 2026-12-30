@@ -27,69 +27,63 @@
  *******************************************************************************/
 package prerna.engine.impl.json;
 
-import java.util.Hashtable;
+import java.util.Map;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import prerna.algorithm.api.SemossDataType;
-import prerna.engine.api.IHeadersDataRow;
-import prerna.om.HeadersDataRow;
 
+/**
+ * Reads the rows of a JSON engine, which returns an array of values for each
+ * row.
+ */
 public class JsonWrapper2 extends JsonWrapper {
-	
-	private ArrayNode data = null;
-	
+
+	/** The rows, each an array with a value for each column. */
+	private ArrayNode rows = null;
+
+	/**
+	 * Keeps the rows of the result and their number.
+	 */
 	@Override
-	public void execute() throws Exception {
-		// sorry for the bad way to transport data
-		Hashtable output = (Hashtable)engine.execQuery(query);
-		this.data = (ArrayNode) output.get("DATA");
-
-		this.headers = (String[]) output.get("HEADERS");
-		this.numColumns = this.headers.length;
-		this.numRows = (Integer) output.get("COUNT");
-
-		String[] strTypes = (String[]) output.get("TYPES");
-		this.types = new SemossDataType[this.numColumns];
-		for(int i = 0; i < this.numColumns; i++) {
-			this.types[i] = SemossDataType.convertStringToDataType(strTypes[i]);
-		}
+	protected void readData(Map<?, ?> result) {
+		this.rows = (ArrayNode) result.get("DATA");
+		this.numRows = ((Number) result.get("COUNT")).longValue();
 	}
 
+	/**
+	 * Reads the values of a row and converts each one to the type of its column.
+	 */
 	@Override
-	public IHeadersDataRow next() {
-		ArrayNode thisRow = (ArrayNode) data.get(curRow);
-
+	protected Object[] readRow(int row) {
+		JsonNode cells = this.rows.get(row);
 		Object[] values = new Object[this.numColumns];
-		for(int colIndex = 0; colIndex < this.numColumns; colIndex++) {
-			Object retValue = null;
-			JsonNode value = thisRow.get(colIndex);
-			if(types[colIndex] == SemossDataType.STRING) {
-				// check if value is an object if so stringify
-				if(value.isArray()) {
-					ArrayNode arrayValue = (ArrayNode)value;
-					retValue = arrayValue.toString();
-				}
-				else if (value.isObject()) {
-					ObjectNode objectValue = (ObjectNode) value;
-					retValue = objectValue.toString();
-				} else {
-					retValue = value.asText("");
-				}
-			} else if(types[colIndex] == SemossDataType.DOUBLE) {
-				retValue = value.asDouble();
-			} else if(types[colIndex] == SemossDataType.INT) {
-				retValue = value.asInt();
-			}
-			
-			values[colIndex] = retValue;
+		for (int i = 0; i < this.numColumns; i++) {
+			values[i] = convertValue(cells.get(i), this.types[i]);
 		}
-		this.curRow++;
+		return values;
+	}
 
-		IHeadersDataRow retRow = new HeadersDataRow(this.headers, values);
-		return retRow;
+	/**
+	 * Converts a value to the type of its column.
+	 *
+	 * @param value the value
+	 * @param type  the type of the column
+	 * @return the text, with an array or object as its JSON, or the number, or null
+	 *         for any other type
+	 */
+	private static Object convertValue(JsonNode value, SemossDataType type) {
+		if (type == SemossDataType.STRING) {
+			return value.isContainerNode() ? value.toString() : value.asText("");
+		}
+		if (type == SemossDataType.DOUBLE) {
+			return value.asDouble();
+		}
+		if (type == SemossDataType.INT) {
+			return value.asInt();
+		}
+		return null;
 	}
 
 }
