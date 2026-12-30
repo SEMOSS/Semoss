@@ -21,6 +21,7 @@ class TextEmbeddingsInference(LocalEmbedder):
         self.tokenizer = HuggingfaceTokenizer(
             encoder_name=model_name,
             max_tokens=kwargs.pop(MAX_TOKENS, None),
+            max_input_tokens=kwargs.pop(MAX_INPUT_TOKENS, None),
         )
 
     def get_embedder(self, endpoint: str):
@@ -49,11 +50,8 @@ class TextEmbeddingsInference(LocalEmbedder):
                         self.endpoint, json={"inputs": sublist, "truncate": True}
                     )
                     if response.status_code != 200:
-                        # the response goes with the error, so its status says what
-                        # went wrong
-                        raise requests.HTTPError(
-                            f"Error {response.status_code}: {response.text}",
-                            response=response,
+                        raise RuntimeError(
+                            f"Error {response.status_code}: {response.text}"
                         )
 
                     result = response.json()

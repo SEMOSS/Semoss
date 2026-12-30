@@ -42,13 +42,11 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.usertracking.AuditEventType;
-import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Utility;
 
 public class PauseJobTriggerReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(PauseJobTriggerReactor.class);
+	private static final Logger logger = LogManager.getLogger(PauseJobTriggerReactor.class);
 
 	public PauseJobTriggerReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.JOB_ID.getKey(), ReactorKeysEnum.JOB_GROUP.getKey() };
@@ -94,11 +92,10 @@ public class PauseJobTriggerReactor extends AbstractReactor {
 
 			if (scheduler.checkExists(jobKey)) {
 				scheduler.pauseTrigger(triggerKey);
-				UserAuditTrailUtils.recordJobEvent(user, AuditEventType.JOB_PAUSE, jobId, null, jobGroup, null);
 				return new NounMetadata(false, PixelDataType.BOOLEAN, PixelOperationType.UNSCHEDULE_JOB);
 			}
 		} catch (SchedulerException se) {
-			classLogger.error("Failed to pause job trigger for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
+			logger.error("Failed to pause job trigger for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
 					se.getMessage(), se);
 		}
 

@@ -28,8 +28,6 @@
 package prerna.reactor.security;
 
 import java.io.IOException;
-import java.nio.file.Path;
-import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -37,14 +35,11 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.SmssFile;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
-import prerna.util.EngineSyncUtility;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
@@ -72,23 +67,17 @@ public class SetEngineDisplayNameReactor extends AbstractReactor {
 			throw new IllegalArgumentException(e.getMessage());
 		}
 
-		// update smss file, in-memory engine object, and push to cloud, under the lock
-		// every save of this smss holds, so two saves at once keep both changes
-		ReentrantLock lock = EngineSyncUtility.getEngineLock(engineId);
-		lock.lock();
-		try {
-			IEngine engine = Utility.getEngine(engineId);
-			if (engine != null) {
-				try {
-					SmssFile.update(Path.of(engine.getSmssFilePath()), Constants.ENGINE_DISPLAY_NAME, displayName);
-				} catch (IOException e) {
-					classLogger.error("Failed to write the display name to the smss file of engine {}", engineId, e);
-				}
-				engine.setDisplayName(displayName);
-				ClusterUtil.pushEngineSmss(engineId);
+		// update smss file, in-memory engine object, and push to cloud
+		IEngine engine = Utility.getEngine(engineId);
+		if (engine != null) {
+			String smssFilePath = engine.getSmssFilePath();
+			try {
+				Utility.changePropertiesFileValue(smssFilePath, Constants.ENGINE_DISPLAY_NAME, displayName);
+			} catch (IOException e) {
+				classLogger.error("Error occurred updating the engine smss file for display name", e);
 			}
-		} finally {
-			lock.unlock();
+			engine.setDisplayName(displayName);
+			ClusterUtil.pushEngineSmss(engineId);
 		}
 
 		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
@@ -98,8 +87,8 @@ public class SetEngineDisplayNameReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Set the display name for an engine");
+	public String getReactorDescription() {
+		return "Set the display name for an engine";
 	}
 
 }

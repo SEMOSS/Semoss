@@ -52,7 +52,6 @@ import prerna.om.MosfetFile;
 import prerna.om.PixelList;
 import prerna.project.api.IProject;
 import prerna.query.parsers.ParamStruct;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.insights.AbstractInsightReactor;
 import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.om.PixelDataType;
@@ -61,6 +60,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.UserTrackingUtils;
 import prerna.util.AssetUtility;
+import prerna.util.Constants;
 import prerna.util.MosfetSyncHelper;
 import prerna.util.Utility;
 import prerna.util.git.GitPushUtils;
@@ -70,7 +70,7 @@ import prerna.util.insight.InsightUtility;
 
 public class UpdateInsightReactor extends AbstractInsightReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(UpdateInsightReactor.class);
+	private static final Logger logger = LogManager.getLogger(UpdateInsightReactor.class);
 	private static final String CLASS_NAME = UpdateInsightReactor.class.getName();
 
 	public UpdateInsightReactor() {
@@ -90,6 +90,11 @@ public class UpdateInsightReactor extends AbstractInsightReactor {
 		String existingId = getRdbmsId();
 
 		User user = this.insight.getUser();
+		// security
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
+
 		if (!SecurityInsightUtils.userCanEditInsight(user, projectId, existingId)) {
 			throw new IllegalArgumentException("User does not have permission to edit this insight");
 		}
@@ -153,10 +158,6 @@ public class UpdateInsightReactor extends AbstractInsightReactor {
 		}
 
 		IProject project = Utility.getProject(projectId);
-		if (!project.getProjectType().holdsInsights()) {
-			throw new IllegalArgumentException("Project " + projectId + " is a " + project.getProjectType()
-					+ " project, which does not hold insights");
-		}
 
 		// WE DO NOT NEED TO SAVE THE FILES
 		// THEY SHOULD ALREADY BE LOADED INTO THE INSIGHT SPACE
@@ -256,7 +257,7 @@ public class UpdateInsightReactor extends AbstractInsightReactor {
 					recipeToSave, global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, description, tags,
 					schemaName, true);
 		} catch (IOException e) {
-			classLogger.error("Failed to write the mosfet file of insight {} in project {}", existingId, projectId, e);
+			UpdateInsightReactor.logger.error(Constants.STACKTRACE, e);
 			logger.info(stepCounter + ") Unable to save recipe file...");
 		}
 		logger.info(stepCounter + ") Done...");
@@ -350,30 +351,20 @@ public class UpdateInsightReactor extends AbstractInsightReactor {
 			ZonedDateTime cachedOn, boolean cacheEncrypt, List<String> recipe, String description, List<String> tags,
 			Set<ITableDataFrame> insightFrames, Set<String> queriedDatabaseIds, String schemaName) {
 		String projectId = project.getProjectId();
-		SecurityInsightUtils.updateInsight(this.insight.getUser(), projectId, existingRdbmsId, insightName, global, layout, cacheable,
+		SecurityInsightUtils.updateInsight(projectId, existingRdbmsId, insightName, global, layout, cacheable,
 				cacheableMinutes, cacheCron, cachedOn, cacheEncrypt, recipe, schemaName);
 		InsightAdministrator admin = new InsightAdministrator(project.getInsightDatabase());
 		if (description != null) {
 			admin.updateInsightDescription(existingRdbmsId, description);
-			SecurityInsightUtils.updateInsightDescription(this.insight.getUser(), projectId, existingRdbmsId, description);
+			SecurityInsightUtils.updateInsightDescription(projectId, existingRdbmsId, description);
 		}
 		if (tags != null) {
 			admin.updateInsightTags(existingRdbmsId, tags);
-			SecurityInsightUtils.updateInsightTags(this.insight.getUser(), projectId, existingRdbmsId, tags);
+			SecurityInsightUtils.updateInsightTags(projectId, existingRdbmsId, tags);
 		}
 		if (insightFrames != null && !insightFrames.isEmpty()) {
-			SecurityInsightUtils.updateInsightFrames(this.insight.getUser(), projectId, existingRdbmsId, insightFrames);
+			SecurityInsightUtils.updateInsightFrames(projectId, existingRdbmsId, insightFrames);
 		}
 		UserTrackingUtils.updateEngineUsage(queriedDatabaseIds, existingRdbmsId, projectId);
-	}
-
-	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		Map<String, String> meta = new HashMap<>();
-		// default to auto execution for reactors
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		// sidebar to view default json for reactor input+output
-		meta.put(MCPUtility.UI_DISPLAY_LOCATION, MCPUtility.MCPDisplayOption.SIDEBAR.getValue());
-		return meta;
 	}
 }

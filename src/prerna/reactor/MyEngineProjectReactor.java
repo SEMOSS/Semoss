@@ -48,7 +48,7 @@ public class MyEngineProjectReactor extends AbstractReactor {
 				ReactorKeysEnum.OFFSET.getKey(), ReactorKeysEnum.ONLY_FAVORITES.getKey(), ReactorKeysEnum.TYPE.getKey(),
 				ReactorKeysEnum.SUB_TYPE.getKey(), ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.META_KEYS.getKey(),
 				ReactorKeysEnum.META_FILTERS.getKey(), ReactorKeysEnum.PERMISSION_FILTERS.getKey(),
-				ReactorKeysEnum.NO_META.getKey(), ReactorKeysEnum.PROJECT_TYPE.getKey() };
+				ReactorKeysEnum.NO_META.getKey(), ReactorKeysEnum.ONLY_PORTALS.getKey() };
 	}
 
 	@Override
@@ -67,9 +67,10 @@ public class MyEngineProjectReactor extends AbstractReactor {
 
 		// Common filters
 		Boolean noMeta = Boolean.parseBoolean(String.valueOf(this.keyValue.get(ReactorKeysEnum.NO_META.getKey())));
+		Boolean portalsOnly = Boolean
+				.parseBoolean(String.valueOf(this.keyValue.get(ReactorKeysEnum.ONLY_PORTALS.getKey())));
 		Boolean favoritesOnly = Boolean
 				.parseBoolean(String.valueOf(this.keyValue.get(ReactorKeysEnum.ONLY_FAVORITES.getKey())));
-		List<String> projectTypeFilters = getProjectTypeFilters();
 		List<Integer> permissionFilters = getPermissionFilters();
 		Map<String, Object> engineProjectMetadataFilter = getMetaMap();
 
@@ -86,11 +87,27 @@ public class MyEngineProjectReactor extends AbstractReactor {
 
 			List<Map<String, Object>> result;
 			if ("PROJECT".equalsIgnoreCase(currentType)) {
-				result = getProjects(projectTypeFilters, favoritesOnly, engineProjectMetadataFilter, permissionFilters,
-						searchTerm, String.valueOf(limitForType), offset);
+				result = getProjects(
+						// List.of("CODE", "BLOCKS"),
+						// for right now, do not apply filter on project type since it is not properly
+						// in some smss files
+						null,
+						favoritesOnly,
+						portalsOnly,
+						engineProjectMetadataFilter,
+						permissionFilters,
+						searchTerm,
+						String.valueOf(limitForType),
+						offset);
 			} else {
-				result = getEngines(Collections.singletonList(currentType), noMeta, engineProjectMetadataFilter,
-						permissionFilters, searchTerm, String.valueOf(limitForType), offset);
+				result = getEngines(
+						Collections.singletonList(currentType),
+						noMeta,
+						engineProjectMetadataFilter,
+						permissionFilters,
+						searchTerm,
+						String.valueOf(limitForType),
+						offset);
 
 			}
 			combinedInfo.addAll(result);
@@ -105,6 +122,7 @@ public class MyEngineProjectReactor extends AbstractReactor {
 	 * 
 	 * @param projectTypes
 	 * @param favoritesOnly
+	 * @param portalsOnly
 	 * @param engineProjectMetadataFilter
 	 * @param permissionFilters
 	 * @param searchTerm
@@ -112,12 +130,13 @@ public class MyEngineProjectReactor extends AbstractReactor {
 	 * @param offSet
 	 * @return
 	 */
-	private List<Map<String, Object>> getProjects(List<String> projectTypes, boolean favoritesOnly,
+	private List<Map<String, Object>> getProjects(List<String> projectTypes, boolean favoritesOnly, boolean portalsOnly,
 			Map<String, Object> engineProjectMetadataFilter, List<Integer> permissionFilters, String searchTerm,
 			String limit, String offSet) {
 		List<String> projectIdFilters = getProjectIdFilters();
 		List<Map<String, Object>> projectInfo = SecurityProjectUtils.getUserProjectList(this.insight.getUser(),
-				projectTypes, projectIdFilters, favoritesOnly, engineProjectMetadataFilter, permissionFilters,
+				projectTypes,
+				projectIdFilters, favoritesOnly, portalsOnly, engineProjectMetadataFilter, permissionFilters,
 				searchTerm, limit, offSet);
 		return projectInfo;
 	}
@@ -138,8 +157,8 @@ public class MyEngineProjectReactor extends AbstractReactor {
 			String limit, String offSet) {
 		List<String> engineIdFilters = getEngineIdFilters();
 		List<Map<String, Object>> engineInfo = SecurityEngineUtils.getUserEngineList(this.insight.getUser(),
-				engineTypes, engineIdFilters, noMeta, engineProjectMetadataFilter, permissionFilters, searchTerm, limit,
-				offSet);
+				engineTypes, engineIdFilters, noMeta, engineProjectMetadataFilter, permissionFilters, searchTerm,
+				limit, offSet);
 		return engineInfo;
 	}
 
@@ -179,14 +198,6 @@ public class MyEngineProjectReactor extends AbstractReactor {
 		return null;
 	}
 
-	private List<String> getProjectTypeFilters() {
-		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.PROJECT_TYPE.getKey());
-		if (grs != null && !grs.isEmpty()) {
-			return grs.getAllStrValues();
-		}
-		return null;
-	}
-
 	/**
 	 *
 	 * @return
@@ -219,25 +230,12 @@ public class MyEngineProjectReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Returns up to 20 of the projects and engines the user can see, across the requested types (by default projects, databases, storage, functions, models and vector databases), with the limit split evenly across the types.")
-				.key(ReactorKeysEnum.LIMIT, key -> key.type(Integer.class).description(
-						"The most results to return in all, at most 20 and 20 by default, split evenly across the requested types."))
-				.key(ReactorKeysEnum.META_FILTERS, key -> key.type(Map.class))
-				.key(ReactorKeysEnum.NO_META, key -> key.type(Boolean.class))
-				.key(ReactorKeysEnum.OFFSET,
-						key -> key.type(Integer.class)
-								.description("How many results to skip within each requested type."))
-				.key(ReactorKeysEnum.ONLY_FAVORITES,
-						key -> key.type(Boolean.class).description(
-								"When true, the project results keep only the projects the user marked as favorites."))
-				.key(ReactorKeysEnum.PERMISSION_FILTERS, key -> key.list(Integer.class))
-				.key(ReactorKeysEnum.PROJECT_TYPE,
-						key -> key.list(String.class).description("Keeps only the projects of these types."))
-				.key(ReactorKeysEnum.TYPE, key -> key.list(String.class).description(
-						"The kinds of results to include: PROJECT, DATABASE, STORAGE, FUNCTION, MODEL or VECTOR. All of them when not given."))
-				.key(ReactorKeysEnum.ENGINE,
-						key -> key.list(String.class).description("This is an optional engine filter"));
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.SORT.getKey())) {
+			return "The sort is a string value containing either 'name' or 'date' for how to sort";
+		} else if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
+			return "This is an optional engine filter";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

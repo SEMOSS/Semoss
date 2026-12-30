@@ -39,24 +39,15 @@ public class SemossLogUtils {
 
 	public static final String USER_ID = "userId";
 	public static final String USER_TYPE = "userType";
-	public static final String USER_NAME = "userName";
 	public static final String SESSION_ID = "sessionId";
 	public static final String CLIENT_IP = "clientIP";
-	/**
-	 * The id of the scheduled job a line belongs to: set on the scheduler's own
-	 * lines for a run of the job and on the request that runs the job's pixel, and
-	 * absent from every other line
-	 */
-	public static final String SCHEDULED_JOB_ID = "scheduledJobId";
 
 	public static final String SERVICE_NAME = "serviceName";
 	public static final String METHOD = "method";
 	public static final String ENDPOINT = "endpoint";
 	public static final String HOST = "host";
-	public static final String USER_AGENT = "userAgent";
 
 	public static final String IS_SUCCESS = "isSuccess";
-	public static final String FILTER_NAME = "filterName";
 	public static final String ENGINE_ID = "engineId";
 	public static final String ENGINE_NAME = "engineName";
 	public static final String ENGINE_TYPE = "engineType";
@@ -71,9 +62,6 @@ public class SemossLogUtils {
 	public static final String MESSAGE_TYPE = "messageType";
 	public static final String NUMBER_OF_TOKENS_IN_PROMPT = "numberOfTokensInPrompt";
 	public static final String NUMBER_OF_TOKENS_IN_RESPONSE = "numberOfTokensInResponse";
-	// cached-token breakdown (subsets of prompt tokens) for cost tracking
-	public static final String NUMBER_OF_CACHE_READ_TOKENS = "numberOfCacheReadTokens";
-	public static final String NUMBER_OF_CACHE_CREATION_TOKENS = "numberOfCacheCreationTokens";
 	public static final String REQUEST = "request";
 	public static final String RESPONSE = "response";
 	public static final String METHOD_NAME = "methodName";
@@ -85,25 +73,6 @@ public class SemossLogUtils {
 	public static final String SPAN_ID = "spanId";
 	public static final String INPUT_REACTOR_NAME = "inputReactorName";
 	public static final String OUTPUT_REACTOR_NAME = "outputReactorName";
-	// notable action a guardrail took on a row: MASK / BLOCK
-	// (null when it ran clean)
-	public static final String GUARDRAIL_ACTION = "guardrailAction";
-	// the usage limit source a model call was billed to, as the inference logs
-	// record it: USER, TEAM, PUBLIC, ALL_MODELS or PLATFORM, with the person's
-	// login or the team billed; null when no limit was billed
-	public static final String BILLED_SOURCE_TYPE = "billedSourceType";
-	public static final String BILLED_SUBJECT_ID = "billedSubjectId";
-	public static final String BILLED_SUBJECT_TYPE = "billedSubjectType";
-	/**
-	 * Why the access check let the call through, or REFUSED for a call it refused,
-	 * such as DIRECT, TEAM or DELEGATED; null on rows written before it was kept
-	 */
-	public static final String ACCESS_REASON = "accessReason";
-	/**
-	 * The specifics behind the access reason, as JSON: the level, the team, or the
-	 * app, agent or engine whose permission let the call through
-	 */
-	public static final String ACCESS_DETAILS = "accessDetails";
 	public static final String REQUEST_START_TIME = "requestStartTime";
 	public static final String RESPONSE_END_TIME = "responseEndTime";
 
@@ -113,7 +82,6 @@ public class SemossLogUtils {
 	public static final String END_DATE = "endDate";
 	public static final String DATE_RANGE_VALUE = "dateRangeValue";
 	public static final String FILTER_USER_ID = "filterUserId";
-	public static final String FILTER_USER_TYPE = "filterUserType";
 
 	/**
 	 * Get the engine level logger

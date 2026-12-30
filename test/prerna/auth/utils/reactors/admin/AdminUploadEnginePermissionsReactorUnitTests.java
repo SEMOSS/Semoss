@@ -31,12 +31,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -44,10 +43,12 @@ import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.util.Arrays;
-import java.util.List;
-import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.poi.ss.usermodel.Row;
@@ -63,19 +64,20 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IHeadersDataRow;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.om.Insight;
 import prerna.poi.main.helper.excel.ExcelSheetFileIterator;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
+import prerna.util.sql.AbstractSqlQueryUtil;
 
-/**
- * An admin gives people access to engines from an Excel file.
- */
-class AdminUploadEnginePermissionsReactorUnitTests {
+public class AdminUploadEnginePermissionsReactorUnitTests {
 
 	private AdminUploadEnginePermissionsReactor reactor;
 	private Insight insight;
@@ -96,7 +98,7 @@ class AdminUploadEnginePermissionsReactorUnitTests {
 		reactor.setNounStore(ns);
 		when(insight.getUser()).thenReturn(user);
 
-		// readExcelFile and getExcelIterator use an instance logger that is
+		// loadExcelFile and getExcelIterator use an instance logger that is
 		// normally set inside execute(). Set it via reflection so direct calls work.
 		Field loggerField = AdminUploadEnginePermissionsReactor.class.getDeclaredField("logger");
 		loggerField.setAccessible(true);
@@ -107,13 +109,12 @@ class AdminUploadEnginePermissionsReactorUnitTests {
 	// Reflection helpers
 	// ===================================================================
 
-	@SuppressWarnings("unchecked")
-	private Map<String, List<Map<String, Object>>> invokeReadExcelFile(ExcelSheetFileIterator it) throws Exception {
-		Method m = AdminUploadEnginePermissionsReactor.class.getDeclaredMethod("readExcelFile",
-				ExcelSheetFileIterator.class);
+	private void invokeLoadExcelFile(Connection conn, ExcelSheetFileIterator it) throws Exception {
+		Method m = AdminUploadEnginePermissionsReactor.class.getDeclaredMethod(
+				"loadExcelFile", Connection.class, AbstractSqlQueryUtil.class, ExcelSheetFileIterator.class);
 		m.setAccessible(true);
 		try {
-			return (Map<String, List<Map<String, Object>>>) m.invoke(reactor, it);
+			m.invoke(reactor, conn, null, it);
 		} catch (InvocationTargetException e) {
 			if (e.getCause() instanceof Exception) {
 				throw (Exception) e.getCause();
@@ -123,7 +124,8 @@ class AdminUploadEnginePermissionsReactorUnitTests {
 	}
 
 	private ExcelSheetFileIterator invokeGetExcelIterator(String fileLocation) throws Exception {
-		Method m = AdminUploadEnginePermissionsReactor.class.getDeclaredMethod("getExcelIterator", String.class);
+		Method m = AdminUploadEnginePermissionsReactor.class.getDeclaredMethod(
+				"getExcelIterator", String.class);
 		m.setAccessible(true);
 		try {
 			return (ExcelSheetFileIterator) m.invoke(reactor, fileLocation);
@@ -140,14 +142,14 @@ class AdminUploadEnginePermissionsReactorUnitTests {
 	// ===================================================================
 
 	@Test
-	void theKeysAreTheFilePathAndTheSpace() {
+	void testKeysToGet() {
 		assertEquals(2, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.FILE_PATH.getKey(), reactor.keysToGet[0]);
 		assertEquals(ReactorKeysEnum.SPACE.getKey(), reactor.keysToGet[1]);
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testNonAdminThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -157,7 +159,7 @@ class AdminUploadEnginePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void aFileThatDoesNotExistIsRefused() {
+	void testFileNotFoundThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<UploadInputUtility> uiu = Mockito.mockStatic(UploadInputUtility.class);
 				MockedStatic<Utility> util = Mockito.mockStatic(Utility.class)) {
@@ -172,66 +174,151 @@ class AdminUploadEnginePermissionsReactorUnitTests {
 		}
 	}
 
+	@Test
+	void testDbConnectionFailureThrowsException() throws Exception {
+		Path dummyFile = tempDir.resolve("dummy.xlsx");
+		Files.createFile(dummyFile);
+		String filePath = dummyFile.toAbsolutePath().toString();
+
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+				MockedStatic<UploadInputUtility> uiu = Mockito.mockStatic(UploadInputUtility.class);
+				MockedStatic<Utility> util = Mockito.mockStatic(Utility.class);
+				MockedStatic<SystemEngineRegistry> ser = Mockito.mockStatic(SystemEngineRegistry.class)) {
+
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+			uiu.when(() -> UploadInputUtility.getFilePath(ns, insight)).thenReturn(filePath);
+			util.when(() -> Utility.normalizePath(filePath)).thenReturn(filePath);
+
+			IRDBMSEngine db = mock(IRDBMSEngine.class);
+			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
+			when(db.getConnection()).thenThrow(new SQLException("connection refused"));
+
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
+			assertEquals("Could not connect to database.", e.getMessage());
+		}
+	}
+
 	// ===================================================================
 	// execute() end-to-end tests (real Excel files)
 	// ===================================================================
 
 	@Test
-	void theRowsOfTheFileAreSavedThroughTheAdminUtilities() throws Exception {
-		Path excelFile = createPermissionsExcel("perms.xlsx", new Object[][] { { "eng1", "user1", "READ_ONLY" } });
+	void testExecuteFullSuccess() throws Exception {
+		Path excelFile = createPermissionsExcel("perms.xlsx",
+				new Object[][] { { "eng1", "user1", "READ_ONLY" } });
 		String filePath = excelFile.toAbsolutePath().toString();
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<UploadInputUtility> uiu = Mockito.mockStatic(UploadInputUtility.class);
 				MockedStatic<Utility> util = Mockito.mockStatic(Utility.class);
-				MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class)) {
+				MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class);
+				MockedStatic<SystemEngineRegistry> ser = Mockito.mockStatic(SystemEngineRegistry.class)) {
 
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 			uiu.when(() -> UploadInputUtility.getFilePath(ns, insight)).thenReturn(filePath);
 			util.when(() -> Utility.normalizePath(filePath)).thenReturn(filePath);
-			seu.when(() -> SecurityEngineUtils.getUserEnginePermission(anyString(), isNull(), anyString()))
-					.thenReturn(null);
+
+			IRDBMSEngine db = mock(IRDBMSEngine.class);
+			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
+
+			Connection conn = mock(Connection.class);
+			PreparedStatement ps = mock(PreparedStatement.class);
+			when(db.getConnection()).thenReturn(conn);
+			when(db.getQueryUtil()).thenReturn(null);
+			when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+			seu.when(() -> SecurityEngineUtils.checkUserHasAccessToDatabase(anyString(), anyString()))
+					.thenReturn(false);
 
 			NounMetadata result = reactor.execute();
 
 			assertEquals(PixelDataType.CONST_STRING, result.getNounType());
 			assertTrue(((String) result.getValue()).startsWith("Time to finish = "));
-			verify(s).addUsersToEngines(
-					eq(Map.of("eng1", List.of(Map.of("userid", "user1", "permission", "READ_ONLY")))), eq(user));
+			verify(conn).setAutoCommit(false);
+			verify(conn).commit();
+			verify(ps).addBatch();
+			verify(ps).executeBatch();
 		}
 	}
 
 	@Test
-	void aSaveFailureIsReportedWithItsMessage() throws Exception {
-		Path excelFile = createPermissionsExcel("err_wrap.xlsx", new Object[][] { { "eng1", "user1", "READ_ONLY" } });
+	void testExecuteExceptionWrapping() throws Exception {
+		// Use a valid Excel file so getExcelIterator succeeds and the iterator
+		// can be properly closed (avoids Windows file-lock issues with corrupt files).
+		// Force an error by making getQueryUtil() throw before loadExcelFile runs.
+		Path excelFile = createPermissionsExcel("err_wrap.xlsx",
+				new Object[][] { { "eng1", "user1", "READ_ONLY" } });
 		String filePath = excelFile.toAbsolutePath().toString();
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<UploadInputUtility> uiu = Mockito.mockStatic(UploadInputUtility.class);
 				MockedStatic<Utility> util = Mockito.mockStatic(Utility.class);
-				MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class)) {
+				MockedStatic<SystemEngineRegistry> ser = Mockito.mockStatic(SystemEngineRegistry.class)) {
 
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 			uiu.when(() -> UploadInputUtility.getFilePath(ns, insight)).thenReturn(filePath);
 			util.when(() -> Utility.normalizePath(filePath)).thenReturn(filePath);
-			seu.when(() -> SecurityEngineUtils.getUserEnginePermission(anyString(), isNull(), anyString()))
-					.thenReturn(null);
-			doThrow(new IllegalArgumentException("User user1 does not exist")).when(s).addUsersToEngines(any(), any());
+
+			IRDBMSEngine db = mock(IRDBMSEngine.class);
+			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
+			Connection conn = mock(Connection.class);
+			when(db.getConnection()).thenReturn(conn);
+			when(db.getQueryUtil()).thenThrow(new RuntimeException("query util unavailable"));
 
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
-			assertEquals("Error loading admin users : User user1 does not exist", e.getMessage());
+			assertTrue(e.getMessage().startsWith("Error loading admin users"));
+		}
+	}
+
+	@Test
+	void testExecuteCommitFailure() throws Exception {
+		Path excelFile = createPermissionsExcel("perms_commit.xlsx",
+				new Object[][] { { "eng1", "user1", "READ_ONLY" } });
+		String filePath = excelFile.toAbsolutePath().toString();
+
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+				MockedStatic<UploadInputUtility> uiu = Mockito.mockStatic(UploadInputUtility.class);
+				MockedStatic<Utility> util = Mockito.mockStatic(Utility.class);
+				MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class);
+				MockedStatic<SystemEngineRegistry> ser = Mockito.mockStatic(SystemEngineRegistry.class)) {
+
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+			uiu.when(() -> UploadInputUtility.getFilePath(ns, insight)).thenReturn(filePath);
+			util.when(() -> Utility.normalizePath(filePath)).thenReturn(filePath);
+
+			IRDBMSEngine db = mock(IRDBMSEngine.class);
+			ser.when(() -> SystemEngineRegistry.getSecurityDb()).thenReturn(db);
+
+			Connection conn = mock(Connection.class);
+			PreparedStatement ps = mock(PreparedStatement.class);
+			when(db.getConnection()).thenReturn(conn);
+			when(db.getQueryUtil()).thenReturn(null);
+			when(conn.prepareStatement(anyString())).thenReturn(ps);
+			doThrow(new SQLException("commit failed")).when(conn).commit();
+
+			seu.when(() -> SecurityEngineUtils.checkUserHasAccessToDatabase(anyString(), anyString()))
+					.thenReturn(false);
+
+			NounMetadata result = reactor.execute();
+
+			// Commit failure is logged but not rethrown — result is still returned
+			assertTrue(((String) result.getValue()).startsWith("Time to finish = "));
+			verify(conn).commit();
 		}
 	}
 
 	// ===================================================================
-	// getExcelIterator() test - real Excel file via reflection
+	// getExcelIterator() test — real Excel file via reflection
 	// ===================================================================
 
 	@Test
-	void anExcelFileIsReadWithItsHeadersAndARow() throws Exception {
-		Path excelFile = createPermissionsExcel("iter_test.xlsx", new Object[][] { { "eng1", "user1", "READ_ONLY" } });
+	void testGetExcelIterator() throws Exception {
+		Path excelFile = createPermissionsExcel("iter_test.xlsx",
+				new Object[][] { { "eng1", "user1", "READ_ONLY" } });
 
 		ExcelSheetFileIterator it = invokeGetExcelIterator(excelFile.toAbsolutePath().toString());
 		try {
@@ -246,93 +333,226 @@ class AdminUploadEnginePermissionsReactorUnitTests {
 	}
 
 	// ===================================================================
-	// readExcelFile() logic tests - no real files, minimal static mocking
+	// loadExcelFile() logic tests — no real files, minimal static mocking
 	// ===================================================================
 
 	@Test
-	void rowsAreGroupedByEngine() throws Exception {
-		ExcelSheetFileIterator it = mockIterator(new String[] { "ENGINEID", "USERID", "PERMISSION" }, new Object[][] {
-				{ "eng1", "user1", "READ_ONLY" }, { "eng2", "user2", "EDIT" }, { "eng1", "user3", "OWNER" } });
+	void testValidRowInsertsPermission() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
+				new Object[][] { { "eng1", "user1", "READ_ONLY" } });
 
 		try (MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class)) {
-			seu.when(() -> SecurityEngineUtils.getUserEnginePermission(anyString(), isNull(), anyString()))
-					.thenReturn(null);
+			seu.when(() -> SecurityEngineUtils.checkUserHasAccessToDatabase("eng1", "user1")).thenReturn(false);
 
-			Map<String, List<Map<String, Object>>> rows = invokeReadExcelFile(it);
+			invokeLoadExcelFile(conn, it);
 
-			assertEquals(List.of("eng1", "eng2"), List.copyOf(rows.keySet()));
-			assertEquals(List.of(Map.of("userid", "user1", "permission", "READ_ONLY"),
-					Map.of("userid", "user3", "permission", "OWNER")), rows.get("eng1"));
-			assertEquals(List.of(Map.of("userid", "user2", "permission", "EDIT")), rows.get("eng2"));
+			verify(ps).setString(1, "eng1");
+			verify(ps).setString(2, "user1");
+			verify(ps).setInt(3, 3); // READ_ONLY id = 3
+			verify(ps).addBatch();
+			verify(ps).executeBatch();
 		}
 	}
 
 	@Test
-	void peopleWithAccessAlreadyAreSkipped() throws Exception {
-		ExcelSheetFileIterator it = mockIterator(new String[] { "ENGINEID", "USERID", "PERMISSION" },
-				new Object[][] { { "eng1", "existingUser", "READ_ONLY" }, { "eng1", "newUser", "EDIT" } });
+	void testMultipleRowsBatchInserted() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
+				new Object[][] {
+					{ "eng1", "user1", "READ_ONLY" },
+					{ "eng2", "user2", "EDIT" },
+					{ "eng3", "user3", "OWNER" }
+				});
 
 		try (MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class)) {
-			seu.when(() -> SecurityEngineUtils.getUserEnginePermission("existingUser", null, "eng1")).thenReturn(3);
-			seu.when(() -> SecurityEngineUtils.getUserEnginePermission("newUser", null, "eng1")).thenReturn(null);
+			seu.when(() -> SecurityEngineUtils.checkUserHasAccessToDatabase(anyString(), anyString()))
+					.thenReturn(false);
 
-			Map<String, List<Map<String, Object>>> rows = invokeReadExcelFile(it);
+			invokeLoadExcelFile(conn, it);
 
-			assertEquals(List.of(Map.of("userid", "newUser", "permission", "EDIT")), rows.get("eng1"));
+			verify(ps, times(3)).addBatch();
+			verify(ps).executeBatch();
 		}
 	}
 
 	@Test
-	void aFileWithMissingHeadersIsRefused() {
-		ExcelSheetFileIterator it = mockIterator(new String[] { "WRONG", "COLUMNS", "HERE" }, new Object[][] {});
+	void testDuplicatePermissionSkipped() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
 
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> invokeReadExcelFile(it));
-		assertEquals("One or more headers are missing from the excel", e.getMessage());
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
+				new Object[][] {
+					{ "eng1", "existingUser", "READ_ONLY" },
+					{ "eng1", "newUser", "EDIT" }
+				});
+
+		try (MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class)) {
+			seu.when(() -> SecurityEngineUtils.checkUserHasAccessToDatabase("eng1", "existingUser")).thenReturn(true);
+			seu.when(() -> SecurityEngineUtils.checkUserHasAccessToDatabase("eng1", "newUser")).thenReturn(false);
+
+			invokeLoadExcelFile(conn, it);
+
+			verify(ps, times(1)).addBatch();
+			verify(ps).executeBatch();
+		}
 	}
 
 	@Test
-	void aFileWithNoRowsGivesNobodyAccess() throws Exception {
-		ExcelSheetFileIterator it = mockIterator(new String[] { "ENGINEID", "USERID", "PERMISSION" },
+	void testMissingHeadersNoInsert() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "WRONG", "COLUMNS", "HERE" },
 				new Object[][] {});
 
-		assertTrue(invokeReadExcelFile(it).isEmpty());
+		invokeLoadExcelFile(conn, it);
+
+		verify(ps, never()).addBatch();
+		verify(ps, never()).executeBatch();
+		verify(ps).close();
 	}
 
 	@Test
-	void aRowMissingAValueIsRefused() {
-		String[] headers = { "ENGINEID", "USERID", "PERMISSION" };
-		assertEquals("Must have the engine id for the user defined - check row 0",
-				assertThrows(IllegalArgumentException.class,
-						() -> invokeReadExcelFile(mockIterator(headers, new Object[][] { { "", "user1", "EDIT" } })))
-						.getMessage());
-		assertEquals("Must have the engine id for the user defined - check row 0",
-				assertThrows(IllegalArgumentException.class,
-						() -> invokeReadExcelFile(mockIterator(headers, new Object[][] { { null, "user1", "EDIT" } })))
-						.getMessage());
-		assertEquals("Must have the user id for the user defined - check row 0",
-				assertThrows(IllegalArgumentException.class,
-						() -> invokeReadExcelFile(mockIterator(headers, new Object[][] { { "eng1", "", "EDIT" } })))
-						.getMessage());
-		assertEquals("Must have the user id for the user defined - check row 0",
-				assertThrows(IllegalArgumentException.class,
-						() -> invokeReadExcelFile(mockIterator(headers, new Object[][] { { "eng1", null, "EDIT" } })))
-						.getMessage());
-		assertEquals("Must have the role for the user defined - check row 0",
-				assertThrows(IllegalArgumentException.class,
-						() -> invokeReadExcelFile(mockIterator(headers, new Object[][] { { "eng1", "user1", "" } })))
-						.getMessage());
-		assertEquals("Must have the role for the user defined - check row 0",
-				assertThrows(IllegalArgumentException.class,
-						() -> invokeReadExcelFile(mockIterator(headers, new Object[][] { { "eng1", "user1", null } })))
-						.getMessage());
+	void testEmptyEngineIdNoInsert() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
+				new Object[][] { { "", "user1", "READ_ONLY" } });
+
+		invokeLoadExcelFile(conn, it);
+
+		verify(ps, never()).addBatch();
+		verify(ps, never()).executeBatch();
 	}
 
 	@Test
-	void anUnknownLevelIsRefused() {
-		ExcelSheetFileIterator it = mockIterator(new String[] { "ENGINEID", "USERID", "PERMISSION" },
+	void testEmptyUserIdNoInsert() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
+				new Object[][] { { "eng1", "", "READ_ONLY" } });
+
+		invokeLoadExcelFile(conn, it);
+
+		verify(ps, never()).addBatch();
+		verify(ps, never()).executeBatch();
+	}
+
+	@Test
+	void testEmptyPermissionNoInsert() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
+				new Object[][] { { "eng1", "user1", "" } });
+
+		invokeLoadExcelFile(conn, it);
+
+		verify(ps, never()).addBatch();
+		verify(ps, never()).executeBatch();
+	}
+
+	@Test
+	void testNoRowsNoInsert() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
+				new Object[][] {});
+
+		invokeLoadExcelFile(conn, it);
+
+		verify(ps, never()).addBatch();
+		verify(ps, never()).executeBatch();
+		verify(ps).close();
+	}
+
+	@Test
+	void testNullEngineIdNoInsert() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
+				new Object[][] { { null, "user1", "READ_ONLY" } });
+
+		invokeLoadExcelFile(conn, it);
+
+		verify(ps, never()).addBatch();
+		verify(ps, never()).executeBatch();
+	}
+
+	@Test
+	void testNullUserIdNoInsert() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
+				new Object[][] { { "eng1", null, "READ_ONLY" } });
+
+		invokeLoadExcelFile(conn, it);
+
+		verify(ps, never()).addBatch();
+		verify(ps, never()).executeBatch();
+	}
+
+	@Test
+	void testNullPermissionNoInsert() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
+				new Object[][] { { "eng1", "user1", null } });
+
+		invokeLoadExcelFile(conn, it);
+
+		verify(ps, never()).addBatch();
+		verify(ps, never()).executeBatch();
+	}
+
+	@Test
+	void testInvalidPermissionRoleNoInsert() throws Exception {
+		Connection conn = mock(Connection.class);
+		PreparedStatement ps = mock(PreparedStatement.class);
+		when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+		ExcelSheetFileIterator it = mockIterator(
+				new String[] { "ENGINEID", "USERID", "PERMISSION" },
 				new Object[][] { { "eng1", "user1", "INVALID_ROLE" } });
 
-		assertThrows(IllegalArgumentException.class, () -> invokeReadExcelFile(it));
+		// Enum.valueOf throws IllegalArgumentException, caught internally
+		invokeLoadExcelFile(conn, it);
+
+		verify(ps, never()).addBatch();
+		verify(ps, never()).executeBatch();
 	}
 
 	// ===================================================================
@@ -340,7 +560,15 @@ class AdminUploadEnginePermissionsReactorUnitTests {
 	// ===================================================================
 
 	@Test
-	void theColumnsAreNamedEngineIdUserIdAndPermission() {
+	void testStaticInsertQuery() throws Exception {
+		Field f = AdminUploadEnginePermissionsReactor.class.getDeclaredField("insertQuery");
+		f.setAccessible(true);
+		String query = (String) f.get(null);
+		assertEquals("INSERT INTO ENGINEPERMISSION (ENGINEID, USERID, PERMISSION) VALUES (?, ?, ?)", query);
+	}
+
+	@Test
+	void testStaticKeyConstants() {
 		assertEquals("ENGINEID", AdminUploadEnginePermissionsReactor.ENGINE_ID_KEY);
 		assertEquals("USERID", AdminUploadEnginePermissionsReactor.USER_ID_KEY);
 		assertEquals("PERMISSION", AdminUploadEnginePermissionsReactor.PERMISSION_KEY);
@@ -383,14 +611,16 @@ class AdminUploadEnginePermissionsReactorUnitTests {
 		Boolean[] hasNextSeq = new Boolean[rows.length + 1];
 		Arrays.fill(hasNextSeq, 0, rows.length, true);
 		hasNextSeq[rows.length] = false;
-		when(it.hasNext()).thenReturn(hasNextSeq[0], Arrays.copyOfRange(hasNextSeq, 1, hasNextSeq.length));
+		when(it.hasNext()).thenReturn(hasNextSeq[0],
+				Arrays.copyOfRange(hasNextSeq, 1, hasNextSeq.length));
 
 		IHeadersDataRow[] dataRows = new IHeadersDataRow[rows.length];
 		for (int i = 0; i < rows.length; i++) {
 			dataRows[i] = mock(IHeadersDataRow.class);
 			when(dataRows[i].getRawValues()).thenReturn(rows[i]);
 		}
-		when(it.next()).thenReturn(dataRows[0], Arrays.copyOfRange(dataRows, 1, dataRows.length));
+		when(it.next()).thenReturn(dataRows[0],
+				Arrays.copyOfRange(dataRows, 1, dataRows.length));
 
 		return it;
 	}

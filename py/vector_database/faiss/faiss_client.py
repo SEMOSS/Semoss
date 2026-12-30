@@ -13,7 +13,6 @@ import re
 
 # CFG/SEMOSS packages
 from gaas_gpt_model import ModelEngine
-from genai_client.constants import EMBEDDING_PURPOSE, EmbeddingPurpose
 from ..constants import ENCODING_OPTIONS
 from ..utils.bm25_client import BM25Searcher
 from ._legacy_pickle_migration import migrate_pickle_to_safe
@@ -95,7 +94,7 @@ class FAISSSearcher:
         # BM25 components are kicked off in a background warmup thread when hybrid
         # search is enabled: the JSON corpus + bm25s file load is I/O-heavy and
         # would otherwise dominate cold-start. Callers retrieve the searcher via
-        # the `bm25_searcher` property, which awaits the same Future - so a
+        # the `bm25_searcher` property, which awaits the same Future — so a
         # request that lands before the warmup finishes just blocks on it
         # instead of starting a duplicate load. If hybrid is disabled or the
         # background load fails we fall back to building inline on first access.
@@ -353,9 +352,7 @@ class FAISSSearcher:
             columns_to_return = list(self.ds.columns)
 
         search_vector = self.embeddings_engine.embeddings(
-            strings_to_embed=[question],
-            param_dict={EMBEDDING_PURPOSE: EmbeddingPurpose.QUERY.value},
-            insight_id=insight_id,
+            strings_to_embed=[question], insight_id=insight_id
         )
 
         if isinstance(search_vector, List):
@@ -949,7 +946,6 @@ class FAISSSearcher:
                     # get the embeddings for the document
                     vectors = self.embeddings_engine.embeddings(
                         strings_to_embed=list(source_dataset[target_column]),
-                        param_dict={EMBEDDING_PURPOSE: EmbeddingPurpose.DOCUMENT.value},
                         insight_id=insight_id,
                     )
                     vectors = np.array(vectors[0]["response"], dtype=np.float32)

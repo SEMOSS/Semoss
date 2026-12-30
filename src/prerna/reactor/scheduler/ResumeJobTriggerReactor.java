@@ -45,13 +45,11 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.usertracking.AuditEventType;
-import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Utility;
 
 public class ResumeJobTriggerReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(ResumeJobTriggerReactor.class);
+	private static final Logger logger = LogManager.getLogger(ResumeJobTriggerReactor.class);
 
 	public ResumeJobTriggerReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.JOB_ID.getKey(), ReactorKeysEnum.JOB_GROUP.getKey() };
@@ -99,12 +97,10 @@ public class ResumeJobTriggerReactor extends AbstractReactor {
 
 			// reschedule job
 			if (scheduler.checkExists(jobKey)) {
-				// the run times a job set to skip passed while paused are recorded as skipped
-				SkippedJobRunListener.resumeTrigger(scheduler, triggerKey);
-				UserAuditTrailUtils.recordJobEvent(user, AuditEventType.JOB_RESUME, jobId, null, jobGroup, null);
+				scheduler.resumeTrigger(triggerKey);
 			}
 		} catch (SchedulerException se) {
-			classLogger.error("Failed to resume job trigger for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
+			logger.error("Failed to resume job trigger for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
 					se.getMessage(), se);
 		}
 

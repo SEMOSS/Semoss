@@ -28,130 +28,81 @@
 package prerna.util.git;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
+import java.io.File;
+import java.io.OutputStream;
 import java.util.List;
 
+import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.diff.DiffEntry;
 import org.eclipse.jgit.diff.DiffFormatter;
-import org.eclipse.jgit.diff.RenameDetector;
-import org.eclipse.jgit.dircache.DirCacheIterator;
-import org.eclipse.jgit.lib.ObjectId;
-import org.eclipse.jgit.lib.ObjectReader;
-import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevTree;
-import org.eclipse.jgit.revwalk.RevWalk;
-import org.eclipse.jgit.treewalk.AbstractTreeIterator;
-import org.eclipse.jgit.treewalk.CanonicalTreeParser;
-import org.eclipse.jgit.treewalk.EmptyTreeIterator;
-import org.eclipse.jgit.treewalk.FileTreeIterator;
 
-import prerna.util.git.GitCommonUtils.TruncatedText;
+public class GitDiffUtils {
 
-/**
- * Computes STAGED (HEAD vs index) and UNSTAGED (index vs working tree)
- * single-file diffs for the {@code *GitDiffReactor} project and engine
- * reactors, reusing the same {@link DiffFormatter} + {@link RenameDetector} +
- * truncation/binary convention already established by
- * {@code ProjectCommitDiffReactor}.
- */
-public final class GitDiffUtils {
 
-	private GitDiffUtils() {
+	public static String printDiff(String gitFolder, String comm1, String comm2, String fileName) throws Exception
+	{
+		StringBuilder differ = new StringBuilder();
 
-	}
+		try(Git thisGit = Git.open(new File(gitFolder))) {
+		//Git thisGit = Git.open(new File(gitFolder));
+				
+		RevTree t1 = GitRepoUtils.findCommit(gitFolder, comm1).getTree();
+		RevTree t2 = GitRepoUtils.findCommit(gitFolder, comm2).getTree();
+		
+		OutputStream outputStream = new ByteArrayOutputStream();
+		DiffFormatter df = new DiffFormatter( outputStream); // use NullOutputStream.INSTANCE if you don't need the diff output
+		df.setRepository( thisGit.getRepository() );
+		
+		List<DiffEntry> entries = df.scan( t1, t2);	
+		//df.format(entries);
+		
 
-	public enum DiffSide {
-		STAGED, UNSTAGED
-	}
+		/*CanonicalTreeParser ctp1 = null;
+		try( ObjectReader reader = thisGit.getRepository().newObjectReader() ) {
+		    ctp1 =  new CanonicalTreeParser( null, reader, comm1.getId() );
+		  }
 
-	public static final class GitDiffResult {
-		public final String path;
-		public final String diff;
-		public final boolean isBinary;
-		public final boolean isTruncated;
-
-		public GitDiffResult(String path, String diff, boolean isBinary, boolean isTruncated) {
-			this.path = path;
-			this.diff = diff;
-			this.isBinary = isBinary;
-			this.isTruncated = isTruncated;
-		}
-	}
-
-	public static GitDiffResult computeFileDiff(Repository repo, String path, DiffSide side) throws IOException {
-		AbstractTreeIterator oldTree;
-		AbstractTreeIterator newTree;
-
-		if (side == DiffSide.STAGED) {
-			oldTree = headTreeIterator(repo);
-			newTree = new DirCacheIterator(repo.readDirCache());
-		} else {
-			oldTree = new DirCacheIterator(repo.readDirCache());
-			newTree = new FileTreeIterator(repo);
-		}
-
-		try (ByteArrayOutputStream out = new ByteArrayOutputStream();
-				DiffFormatter diffFormatter = new DiffFormatter(out)) {
-			diffFormatter.setRepository(repo);
-			diffFormatter.setDetectRenames(true);
-
-			List<DiffEntry> diffs = diffFormatter.scan(oldTree, newTree);
-			RenameDetector renameDetector = new RenameDetector(repo);
-			renameDetector.addAll(diffs);
-			diffs = renameDetector.compute();
-
-			for (DiffEntry entry : diffs) {
-				String entryNewPath = entry.getNewPath();
-				String entryOldPath = entry.getOldPath();
-				String displayPath = DiffEntry.DEV_NULL.equals(entryNewPath) ? entryOldPath : entryNewPath;
-				if (!displayPath.equals(path)) {
-					continue;
-				}
-				return formatEntry(diffFormatter, out, entry, path);
+		CanonicalTreeParser ctp2 = null;
+		try( ObjectReader reader = thisGit.getRepository().newObjectReader() ) {
+		    ctp2 =  new CanonicalTreeParser( null, reader, comm2.getId() );
+		  }
+		*/
+		
+		//entries = thisGit.diff().setOldTree(ctp1).setNewTree(ctp2).call();
+		
+		//System.out.println(outputStream.toString());
+		
+		/*ObjectId treeId = thisGit.getRepository().resolve(comm1.getId());
+		try( ObjectReader reader = repository.newObjectReader() ) {
+		  treeParser.reset( reader, treeId );
+		}		*/
+		
+		for(int entryIndex = 0;entryIndex < entries.size();entryIndex++)
+		{
+			DiffEntry thisEntry = entries.get(entryIndex);
+			if(fileName != null && thisEntry.getNewPath().equalsIgnoreCase(fileName))
+			{
+				System.out.println(thisEntry.getChangeType());
+				df.format(thisEntry);
+				differ.append((outputStream.toString()));
+				differ.append("\n");
+				//System.out.println(thisEntry.get)
 			}
 		}
-
-		// no changes for this file on the requested side - a legitimate no-op, not an
-		// error
-		return new GitDiffResult(path, "", false, false);
+		
+		/*
+		String output = outputStream.toString();
+		BufferedReader sr = new BufferedReader(new StringReader(output));
+		String data = null;
+		while((data = sr.readLine())!= null)
+		{
+			System.out.println(">>>" + data);
+		}
+		*/
+		}
+		
+		return differ.toString();
 	}
 
-	private static GitDiffResult formatEntry(DiffFormatter diffFormatter, ByteArrayOutputStream out, DiffEntry entry,
-			String path) {
-		boolean isBinary = false;
-		String diffText = "";
-		try {
-			out.reset();
-			diffFormatter.format(entry);
-			diffText = out.toString("UTF-8");
-			if (diffText.contains("Binary files differ")) {
-				isBinary = true;
-				diffText = "";
-			}
-		} catch (Exception e) {
-			isBinary = true;
-			diffText = "";
-		}
-
-		boolean isTruncated = false;
-		if (!isBinary) {
-			TruncatedText truncated = GitCommonUtils.truncate(diffText);
-			diffText = truncated.text;
-			isTruncated = truncated.truncated;
-		}
-		return new GitDiffResult(path, diffText, isBinary, isTruncated);
-	}
-
-	private static AbstractTreeIterator headTreeIterator(Repository repo) throws IOException {
-		ObjectId headTreeId = repo.resolve("HEAD^{tree}");
-		if (headTreeId == null) {
-			return new EmptyTreeIterator();
-		}
-		try (RevWalk revWalk = new RevWalk(repo); ObjectReader reader = repo.newObjectReader()) {
-			RevTree tree = revWalk.parseTree(headTreeId);
-			CanonicalTreeParser treeParser = new CanonicalTreeParser();
-			treeParser.reset(reader, tree.getId());
-			return treeParser;
-		}
-	}
 }
