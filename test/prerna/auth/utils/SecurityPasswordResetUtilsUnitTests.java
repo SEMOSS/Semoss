@@ -29,103 +29,78 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import java.util.Map;
 
-import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-public class SecurityPasswordResetUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
-	static String id = "test123";
-	static String email = "test123@test.com";
-	static String type = "NATIVE";
+import prerna.auth.AuthProvider;
 
-	@BeforeAll
-	static void setUp() {
-		// add user to security DB
-		String name = "Test User";
-		String password = "password123";
-		String phone = "5551234567";
-		String phoneextension = "001";
-		String countrycode = "US";
-		boolean admin = true;
-		boolean publisher = false;
-		boolean exporter = false;
+/**
+ * A person with a native account asks for a new password by email and sets it
+ * with the token they are sent.
+ */
+class SecurityPasswordResetUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
-		boolean success = SecurityUpdateUtils.registerUser(null, id, name, email, password, type, phone, phoneextension,
-				countrycode, admin, publisher, exporter, null);
+	private static final String ID = "test123";
+	private static final String EMAIL = "test123@test.com";
+	private static final String NATIVE = "NATIVE";
+	private static final String NEW_PASSWORD = "newPass123456!";
 
-		assertTrue(success, "Insertion of new user should be successful");
+	@BeforeEach
+	void registerTheUser() {
+		assertTrue(SecurityUpdateUtils.registerUser(null, ID, "Test User", EMAIL, "password123", NATIVE, "5551234567",
+				"001", "US", true, false, false, null));
 	}
 
 	@Test
-	void testUserEmailExists() throws Exception {
-		boolean exists = SecurityPasswordResetUtils.userEmailExists(email, type);
-		assertTrue(exists);
-
-		exists = SecurityPasswordResetUtils.userEmailExists("test234", type);
-		assertFalse(exists);
+	void userEmailExists_isTrueOnlyForAnEmailWithAnAccount() throws Exception {
+		assertTrue(SecurityPasswordResetUtils.userEmailExists(EMAIL, NATIVE));
+		assertFalse(SecurityPasswordResetUtils.userEmailExists("test234", NATIVE));
 	}
 
 	@Test
-	void testGetUserIdFromEmail() throws Exception {
-		String userId = SecurityPasswordResetUtils.getUserIdFromEmail(email, type);
-		assertEquals(id, userId);
-
-		userId = SecurityPasswordResetUtils.getUserIdFromEmail("invalid", type);
-		assertEquals(null, userId);
+	void getUserIdFromEmail_returnsTheIdOrNullForAnUnknownEmail() throws Exception {
+		assertEquals(ID, SecurityPasswordResetUtils.getUserIdFromEmail(EMAIL, NATIVE));
+		assertNull(SecurityPasswordResetUtils.getUserIdFromEmail("invalid", NATIVE));
 	}
 
 	@Test
-	void testAllowUserResetPassword() throws Exception {
-		String token = SecurityPasswordResetUtils.allowUserResetPassword(email, type);
-		assertTrue(token != null && !token.isEmpty());
+	void allowUserResetPassword_givesATokenOnlyForAKnownNativeEmail() throws Exception {
+		assertFalse(SecurityPasswordResetUtils.allowUserResetPassword(EMAIL, NATIVE).isEmpty());
 
-		try {
-			SecurityPasswordResetUtils.allowUserResetPassword("test2343", type);
-			fail("invalid email");
-		} catch (IllegalArgumentException e) {
-			assertEquals("The email 'test2343' does not exist for provider NATIVE", e.getMessage());
-		}
+		IllegalArgumentException unknownEmail = assertThrows(IllegalArgumentException.class,
+				() -> SecurityPasswordResetUtils.allowUserResetPassword("test2343", NATIVE));
+		assertEquals("The email 'test2343' does not exist for provider NATIVE", unknownEmail.getMessage());
 
-		try {
-			SecurityPasswordResetUtils.allowUserResetPassword("test2343", "GOOGLE");
-			fail("invalid auth type");
-		} catch (IllegalArgumentException e) {
-			assertEquals("Cannot reset password for type = 'GOOGLE'", e.getMessage());
-		}
+		IllegalArgumentException notNative = assertThrows(IllegalArgumentException.class,
+				() -> SecurityPasswordResetUtils.allowUserResetPassword("test2343", "GOOGLE"));
+		assertEquals("Cannot reset password for type = 'GOOGLE'", notNative.getMessage());
 	}
 
 	@Test
-	void testUserResetPassword() throws Exception {
-		String token = SecurityPasswordResetUtils.allowUserResetPassword(email, type);
-		String newPassword = "newPass123456!";
-		Map<String, Object> retMap = SecurityPasswordResetUtils.userResetPassword(token, newPassword);
-		assertFalse(retMap.isEmpty());
-		assertEquals(id, retMap.get("userId"));
-		assertEquals(email, retMap.get("email"));
+	void userResetPassword_changesThePasswordOfThePersonTheTokenWasMadeFor() throws Exception {
+		String token = SecurityPasswordResetUtils.allowUserResetPassword(EMAIL, NATIVE);
+
+		Map<String, Object> user = SecurityPasswordResetUtils.userResetPassword(token, NEW_PASSWORD);
+
+		assertEquals(ID, user.get("userId"));
+		assertEquals(EMAIL, user.get("email"));
+		assertTrue(SecurityNativeUserUtils.isCurrentPassword(ID, AuthProvider.NATIVE, NEW_PASSWORD));
 	}
 
 	@Test
-	void testDeleteToken() throws Exception {
-		String token = SecurityPasswordResetUtils.allowUserResetPassword(email, type);
-		String newPassword = "newPass123!";
-		Map<String, Object> retMap = SecurityPasswordResetUtils.userResetPassword(token, newPassword);
-		assertFalse(retMap.isEmpty());
-		assertEquals(id, retMap.get("userId"));
-		assertEquals(email, retMap.get("email"));
+	void deleteToken_aDeletedTokenSetsNoPassword() throws Exception {
+		String token = SecurityPasswordResetUtils.allowUserResetPassword(EMAIL, NATIVE);
 
 		SecurityPasswordResetUtils.deleteToken(token);
 
-		// make sure this is empty
-		try {
-			retMap = SecurityPasswordResetUtils.userResetPassword(token, newPassword);
-			fail("invalid");
-		} catch (Exception e) {
-			assertEquals("Invalid attempt trying to update password", e.getMessage());
-		}
+		Exception refusal = assertThrows(Exception.class,
+				() -> SecurityPasswordResetUtils.userResetPassword(token, NEW_PASSWORD));
+		assertEquals("Invalid attempt trying to update password", refusal.getMessage());
 	}
-
 }

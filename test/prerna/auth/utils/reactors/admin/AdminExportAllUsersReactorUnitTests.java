@@ -59,11 +59,13 @@ import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
-public class AdminExportAllUsersReactorUnitTests {
+/**
+ * An admin exports every user to an Excel file protected by a password.
+ */
+class AdminExportAllUsersReactorUnitTests {
 
 	private AdminExportAllUsersReactor reactor;
 	private Insight insight;
@@ -90,7 +92,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testKeysToGet() {
+	void itsKeysAreTheTaskFileNameFilePathAndPassword() {
 		assertEquals(4, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.TASK.getKey(), reactor.keysToGet[0]);
 		assertEquals(ReactorKeysEnum.FILE_NAME.getKey(), reactor.keysToGet[1]);
@@ -99,7 +101,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testNonAdminThrowsException() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -109,7 +111,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testNullPasswordThrowsException() {
+	void aMissingPasswordIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -120,7 +122,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testEmptyPasswordThrowsException() {
+	void anEmptyPasswordIsRefused() {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -133,20 +135,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testWhitespaceOnlyPasswordThrowsException() {
-		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "");
-
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
-			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
-
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
-			assertEquals("Must provide a password to encrypt the file", e.getMessage());
-		}
-	}
-
-	@Test
-	void testDatabaseExceptionWrapsMessage() throws Exception {
+	void aFailedUserQueryIsReportedWithItsCause() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		String insightFolder = tempDir.toAbsolutePath().toString();
 		when(insight.getInsightFolder()).thenReturn(insightFolder);
@@ -176,7 +165,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testSuccessfulExecuteReturnsFileDownloadNoun() throws Exception {
+	void aNonEmptyDownloadKeyIsReturned() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		String insightFolder = tempDir.toAbsolutePath().toString();
 		when(insight.getInsightFolder()).thenReturn(insightFolder);
@@ -214,7 +203,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testSuccessfulExecuteAddsExportFileToInsight() throws Exception {
+	void theFileIsAddedToTheInsightsExports() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		String insightFolder = tempDir.toAbsolutePath().toString();
 		when(insight.getInsightFolder()).thenReturn(insightFolder);
@@ -248,7 +237,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testSuccessfulExecuteClosesIterator() throws Exception {
+	void theUserQueryIsClosedAfterTheExport() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		String insightFolder = tempDir.toAbsolutePath().toString();
 		when(insight.getInsightFolder()).thenReturn(insightFolder);
@@ -282,7 +271,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testDefaultFileNameWhenNotProvided() throws Exception {
+	void theFileIsNamedAllUsersWhenNoNameIsGiven() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		// Do NOT set FILE_NAME key -> should default to "All_Users"
 		String insightFolder = tempDir.toAbsolutePath().toString();
@@ -319,7 +308,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testCustomFileNameUsed() throws Exception {
+	void theFileIsNamedWithTheNameGiven() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		reactor.keyValue.put(ReactorKeysEnum.FILE_NAME.getKey(), "MyCustomExport");
 		String insightFolder = tempDir.toAbsolutePath().toString();
@@ -355,7 +344,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testFileLocationDefaultsToInsightFolder() throws Exception {
+	void theInsightFolderIsReadToPlaceTheFile() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		// Do NOT set FILE_PATH key -> should use insight folder
 		String insightFolder = tempDir.toAbsolutePath().toString();
@@ -389,7 +378,7 @@ public class AdminExportAllUsersReactorUnitTests {
 	}
 
 	@Test
-	void testIteratorClosedEvenOnException() throws Exception {
+	void theUserQueryIsClosedWhenTheExportFails() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.PASSWORD.getKey(), "secret123");
 		String insightFolder = tempDir.toAbsolutePath().toString();
 		when(insight.getInsightFolder()).thenReturn(insightFolder);
@@ -419,11 +408,7 @@ public class AdminExportAllUsersReactorUnitTests {
 			when(insight.getInsightFolder()).thenReturn(insightFolder);
 			Mockito.doThrow(new RuntimeException("export error")).when(insight).addExportFile(any(), any());
 
-			try {
-				reactor.execute();
-			} catch (IllegalArgumentException ex) {
-				// expected
-			}
+			assertThrows(IllegalArgumentException.class, reactor::execute);
 
 			// Iterator should still be closed in the finally block
 			verify(iterator).close();

@@ -32,19 +32,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static prerna.auth.utils.UnitTestUsageLimits.saveLimit;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.javatuples.Pair;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AuthProvider;
@@ -55,35 +55,19 @@ import prerna.auth.access.ModelUsageLimitRule;
 import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 
-public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
-
-	private IRDBMSEngine securityDb;
-
-	private List<String> tables = new ArrayList<>();
-
-	@BeforeEach
-	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		assertNotNull(this.securityDb);
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
-	}
+/**
+ * A person's own access to an engine, and what each level lets them do.
+ */
+class SecurityUserEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	///
 	/// getUserEnginePermission
 	///
 
 	@Test
-	void testGetUserEnginePermission_ByUserId() {
+	void getUserEnginePermission_findsTheOwnerByIdAlone() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -94,7 +78,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetUserEnginePermission_ByUserId_NoPermission() {
+	void getUserEnginePermission_isNullForAnUnknownUserId() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -103,7 +87,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetUserEnginePermission_ByUser() {
+	void getUserEnginePermission_isOwnerForTheSignedInOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -113,7 +97,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetUserEnginePermission_ByUser_NoPermission() {
+	void getUserEnginePermission_isNullForASignedInUserWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -127,7 +111,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testUserIsOwner_True() {
+	void userIsOwner_isTrueForTheOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -135,7 +119,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testUserIsOwner_False_NoPermission() {
+	void userIsOwner_isFalseForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -144,7 +128,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testUserIsOwner_False_EditPermission() {
+	void userIsOwner_isFalseForAnEditor() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -160,7 +144,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testUserCanViewEngine_Owner() {
+	void userCanViewEngine_isTrueForTheOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -168,7 +152,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testUserCanViewEngine_Edit() {
+	void userCanViewEngine_isTrueForAnEditor() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -180,7 +164,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testUserCanViewEngine_ReadOnly() {
+	void userCanViewEngine_isTrueWithReadOnlyAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -192,7 +176,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testUserCanViewEngine_NoPermission() {
+	void userCanViewEngine_isFalseForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -202,7 +186,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testUserCanViewEngine_GlobalEngine() {
+	void userCanViewEngine_isTrueForAnyoneOnAPublicEngine() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngineGlobal("eid1", "ename1", user);
 
@@ -216,7 +200,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testUserCanEditEngine_Owner() {
+	void userCanEditEngine_isTrueForTheOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -224,7 +208,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testUserCanEditEngine_Edit() {
+	void userCanEditEngine_isTrueForAnEditor() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -236,7 +220,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testUserCanEditEngine_ReadOnly() {
+	void userCanEditEngine_isFalseWithReadOnlyAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -248,7 +232,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testUserCanEditEngine_NoPermission() {
+	void userCanEditEngine_isFalseForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -315,7 +299,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetUserEnginePermissions_MultipleUsers() {
+	void getUserEnginePermissions_returnsTheLevelOfEachPerson() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -340,7 +324,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetUserEnginePermissions_EmptyList() {
+	void getUserEnginePermissions_isEmptyWhenNoOneIsAskedFor() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -354,7 +338,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetDisplayEngineOwnersAndEditors_PrivateEngine() {
+	void getDisplayEngineOwnersAndEditors_hasARowForEachPersonOnAPrivateEngine() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -363,21 +347,17 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, user2Id, "eid1", "EDIT");
 
 		List<Map<String, Object>> users = SecurityUserEngineUtils.getDisplayEngineOwnersAndEditors("eid1");
-		assertNotNull(users);
-		// Should include owner and editor
-		assertTrue(users.size() >= 2);
+		assertEquals(Set.of("adminname", "editorname"),
+				users.stream().map(row -> row.get("name")).collect(Collectors.toSet()));
 	}
 
 	@Test
-	void testGetDisplayEngineOwnersAndEditors_GlobalEngine() {
+	void getDisplayEngineOwnersAndEditors_addsAPublicRowOnAPublicEngine() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngineGlobal("eid1", "ename1", user);
 
 		List<Map<String, Object>> users = SecurityUserEngineUtils.getDisplayEngineOwnersAndEditors("eid1");
-		assertNotNull(users);
-		// Should include owner and PUBLIC DATABASE entry
-		boolean hasPublicEntry = users.stream().anyMatch(m -> "PUBLIC DATABASE".equals(m.get("name")));
-		assertTrue(hasPublicEntry);
+		assertEquals(List.of("adminname", "PUBLIC DATABASE"), users.stream().map(row -> row.get("name")).toList());
 	}
 
 	///
@@ -385,7 +365,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetEngineUsers_NoFilters() {
+	void getEngineUsers_returnsEveryoneWithAccessWhenThereIsNoFilter() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -399,7 +379,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetEngineUsers_WithSearchParam() {
+	void getEngineUsers_aSearchKeepsOnlyThePeopleItMatches() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -413,7 +393,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetEngineUsers_WithPermissionFilter() {
+	void getEngineUsers_aLevelFilterKeepsOnlyThePeopleWithThatLevel() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -427,7 +407,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetEngineUsers_WithLimit() {
+	void getEngineUsers_returnsNoMoreThanTheLimit() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -445,7 +425,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetEngineUsers_WithOffset() {
+	void getEngineUsers_skipsAsManyPeopleAsTheOffset() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -463,7 +443,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetEngineUsers_UsageLimits() throws Exception {
+	void getEngineUsers_givesEachPersonsUsageLimitOrNull() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -514,10 +494,4 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		assertNull(owner.get("usage_limit"));
 	}
 
-	private static void saveLimit(ModelUsageLimitKey key, ModelUsageLimit limit) throws Exception {
-		QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), connection -> {
-			SecurityModelUsageLimitUtils.setLimit(connection, key, limit, null);
-			return null;
-		});
-	}
 }

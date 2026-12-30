@@ -32,14 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,25 +43,24 @@ import org.junit.jupiter.params.provider.ValueSource;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.engine.api.IRDBMSEngine;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SocialPropertiesProcessor;
-import prerna.util.SystemEngineRegistry;
 
-class MicrosoftGroupProviderUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+/**
+ * The type stored with a Microsoft group matches the type a Microsoft login
+ * carries, so the access of the group reaches its members.
+ */
+class MicrosoftGroupProviderUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final List<String> GROUP_TABLES = List.of("SMSS_GROUP", "GROUPENGINEPERMISSION",
 			"GROUPPROJECTPERMISSION", "GROUPINSIGHTPERMISSION");
 
-	private IRDBMSEngine securityDb;
 	private User admin;
 	private User member;
 	private AdminSecurityGroupUtils groups;
-	private List<String> tables = new ArrayList<>();
 
 	@BeforeEach
 	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		groups = AdminSecurityGroupUtils.getInstance(admin);
 		AccessToken token = new AccessToken();
@@ -77,11 +71,6 @@ class MicrosoftGroupProviderUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 		member = new User();
 		member.setAccessToken(token);
 		member.setPrimaryLogin(AuthProvider.MICROSOFT);
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -140,18 +129,10 @@ class MicrosoftGroupProviderUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 	}
 
 	private void assertStoredType(String groupId, String expectedType) throws Exception {
-		try (Connection connection = securityDb.getConnection()) {
-			for (String table : GROUP_TABLES) {
-				try (PreparedStatement statement = connection
-						.prepareStatement("SELECT TYPE FROM " + table + " WHERE ID=?")) {
-					statement.setString(1, groupId);
-					try (ResultSet rows = statement.executeQuery()) {
-						assertTrue(rows.next(), table);
-						assertEquals(expectedType, rows.getString(1), table);
-						assertFalse(rows.next(), table);
-					}
-				}
-			}
+		for (String table : GROUP_TABLES) {
+			assertEquals(List.of(expectedType), QueryExecutionUtility.queryList(securityDb,
+					"SELECT TYPE FROM " + table + " WHERE ID=?", ps -> ps.setString(1, groupId), rs -> rs.getString(1)),
+					table);
 		}
 	}
 }

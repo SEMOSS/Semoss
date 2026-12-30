@@ -75,11 +75,14 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
-public class AdminExportUserDatabasePermissionsReactorUnitTests {
+/**
+ * An admin exports people's access to databases to an Excel file protected by a
+ * password.
+ */
+class AdminExportUserDatabasePermissionsReactorUnitTests {
 
 	private AdminExportUserDatabasePermissionsReactor reactor;
 	private Insight insight;
@@ -115,18 +118,17 @@ public class AdminExportUserDatabasePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testAdminUtilsNull() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
 			assertEquals("User must be an admin to perform this function", e.getMessage());
 		}
-		// when(sau.apply(user)).thenReturn(null);
 	}
 
 	@Test
-	void testPasswordIsNull() {
+	void aMissingPasswordIsRefused() {
 		when(ns.getGenRowStruct(ReactorKeysEnum.FILE_NAME.getKey())).thenReturn(null);
 		when(ns.getGenRowStruct(ReactorKeysEnum.FILE_PATH.getKey())).thenReturn(null);
 		when(ns.getGenRowStruct(ReactorKeysEnum.PASSWORD.getKey())).thenReturn(null);
@@ -142,7 +144,7 @@ public class AdminExportUserDatabasePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testPasswordIsEmpty() {
+	void anEmptyPasswordIsRefused() {
 		when(ns.size()).thenReturn(2);
 
 		when(ns.getGenRowStruct(ReactorKeysEnum.PASSWORD.getKey())).thenReturn(pwGrs);
@@ -160,7 +162,7 @@ public class AdminExportUserDatabasePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testFileEmpty() throws Exception {
+	void anExportWithNoRowsIsStillEncryptedAndOfferedForDownload() throws Exception {
 		when(ns.size()).thenReturn(2);
 
 		when(ns.getGenRowStruct(ReactorKeysEnum.PASSWORD.getKey())).thenReturn(pwGrs);

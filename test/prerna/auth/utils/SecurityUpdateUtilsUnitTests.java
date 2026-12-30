@@ -35,8 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mockStatic;
+import static prerna.auth.utils.UnitTestUsageLimits.tokensADay;
 
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,8 +45,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -61,38 +59,22 @@ import prerna.auth.access.ModelUsageLimitRule;
 import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
-public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
-
-	private IRDBMSEngine securityDb;
-
-	private List<String> tables = new ArrayList<>();
-
-	@BeforeEach
-	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		assertNotNull(this.securityDb);
-	}
-
-	@AfterEach
-	void cleanup() throws SQLException {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		// clear test database inside of temp directory
-		// quicker than deleting and recreating
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
-	}
+/**
+ * What a sign in saves about a person: their account, their metadata, and an
+ * account an admin added before their first sign in.
+ */
+class SecurityUpdateUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	///
 	/// addOAuthUser
 	///
 
 	@Test
-	void testAddOAuthUser_newUserIdNull() {
+	void addOAuthUser_refusesALoginWithANullId() {
 		AccessToken at = new AccessToken();
 
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -101,7 +83,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	@Test
-	void addOAuthUser_newUserEmpty() {
+	void addOAuthUser_refusesALoginWithAnEmptyId() {
 		AccessToken at = new AccessToken();
 		at.setId("");
 
@@ -111,7 +93,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	@Test
-	void addOAuthUser_UserAlreadyExists() {
+	void addOAuthUser_movesTheAccessOfAnAdminAddedPersonToTheirLoginId() {
 		String userId = "admin1";
 		String projectId = "project1";
 		String projectName = "pname1";
@@ -138,7 +120,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	@Test
-	void addOAuthUser_UserNotAddedByAdmin() {
+	void addOAuthUser_addsANewPersonWhoIsNotAnAdmin() {
 		String userId = "admin1";
 		AccessToken at = UnitTestSecurityAuthUtils.createAccessToken(userId);
 		assertTrue(SecurityUpdateUtils.addOAuthUser(at));
@@ -156,7 +138,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	/// VALIDATE USER LOGIN
 	///
 	@Test
-	void validateUserLogin_UsersNeverLoggedIn() throws Exception {
+	void validateUserLogin_loadsTheMetadataAndSavesTheLastLogin() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin1", true);
 		AccessToken at = AccessToken.copyToken(user.getAccessToken(AuthProvider.NATIVE));
 
@@ -177,7 +159,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	@Test
-	void validateUserLogin_SavesOnlyTheMetakeysTheLoginBrings() throws Exception {
+	void validateUserLogin_savesOnlyMetadataWithAListedMetakey() throws Exception {
 		Map<String, Object> option = new HashMap<>();
 		option.put("metakey", "department");
 		option.put("single_multi", "single");
@@ -238,7 +220,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	/// UpdateOAuthUser
 	///
 	@Test
-	void updateOAuthUser_successful() {
+	void updateOAuthUser_savesANewEmail() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		AccessToken at = AccessToken.copyToken(user.getAccessToken(AuthProvider.NATIVE));
 		at.setEmail("newemail@test.com");
@@ -275,7 +257,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	/// LockUserAccount
 	///
 	@Test
-	void lockUserAccount_SuccessfulLock() {
+	void lockUserAccount_locksTheAccount() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		AccessToken at = user.getAccessToken(AuthProvider.NATIVE);
 		SecurityUpdateUtils.lockUserAccount(true, at.getId(), at.getProvider());
@@ -289,7 +271,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	/// UpdateUserLastLogin
 	///
 	@Test
-	void updateUserLastLogin_successful() {
+	void updateUserLastLogin_savesALastLogin() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		AccessToken at = user.getAccessToken(AuthProvider.NATIVE);
 		SecurityUpdateUtils.updateUserLastLogin(at.getId(), at.getProvider());
@@ -302,16 +284,13 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	/// RegisterUser
 	///
 	@Test
-	void registerUser_successful() {
+	void registerUser_addsAnAccountWithTheEmail() {
 		String prefix = "admin";
 
-		AccessToken at = UnitTestSecurityAuthUtils.createAccessToken(prefix);
+		assertTrue(SecurityUpdateUtils.registerUser(null, prefix + "id", prefix + "name", prefix + "@test.com",
+				"Test123!", AuthProvider.NATIVE.getLabel(), "5555555555", "001", "US", true, false, false, null));
 
-		SecurityUpdateUtils.registerUser(null, prefix + "id", prefix + "name", prefix + "@test.com", "Test123!",
-				AuthProvider.NATIVE.getLabel(), "5555555555", "001", "US", true, false, false, null);
-
-		// verify new user
-		SecurityNativeUserUtils.userEmailExists("admin@test.com");
+		assertTrue(SecurityNativeUserUtils.userEmailExists("admin@test.com"));
 	}
 
 	@Test
@@ -375,7 +354,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	@Test
-	void registerUser_limitNotValid() {
+	void registerUser_refusesASharedRuleInAPersonsModelUsageLimit() {
 		// a person's own limit has no shared rules
 		ModelUsageLimit shared = ModelUsageLimit
 				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, 100L, Window.DAY, Counts.SHARED)));
@@ -776,11 +755,6 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		at.setName("Jane Doe");
 		at.setEmail(email);
 		return at;
-	}
-
-	private static ModelUsageLimit tokensADay(long amount) {
-		return ModelUsageLimit
-				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.EACH_PERSON)));
 	}
 
 }

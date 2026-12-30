@@ -44,7 +44,6 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -53,15 +52,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.engine.api.IRDBMSEngine;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * Checks how custom groups keep their members and managers when a group is
  * created, renamed or deleted, the group id rules, and the trimmed member
  * projections and member counts.
  */
-class AdminSecurityGroupUtilsCustomGroupUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class AdminSecurityGroupUtilsCustomGroupUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String CUSTOM = SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE;
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
@@ -82,26 +79,15 @@ class AdminSecurityGroupUtilsCustomGroupUnitTests extends AbstractSecurityUtilsU
 	private static final List<String> REMOVED_KEYS = List.of("phone", "phoneextension", "countrycode", "admin",
 			"publisher", "exporter", "groupid", "permissiongrantedby", "permissiongrantedbytype");
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
-
 	private User admin;
 	private User member;
 	private AdminSecurityGroupUtils groups;
 
 	@BeforeEach
 	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		member = UnitTestSecurityAuthUtils.createUser("member", false);
 		groups = AdminSecurityGroupUtils.getInstance(admin);
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	///
@@ -180,11 +166,10 @@ class AdminSecurityGroupUtilsCustomGroupUnitTests extends AbstractSecurityUtilsU
 
 		assertEquals(List.of(ADMIN_MANAGER), UnitTestGroupTables.managers(securityDb, "team"));
 		assertTrue(SecurityGroupManagerUtils.userIsGroupManager(admin, "team"));
-		assertEquals(ADMIN_ID + ":" + NATIVE, UnitTestGroupTables.queryValue(securityDb,
+		assertEquals(ADMIN_ID + ":" + NATIVE, queryValue(
 				"SELECT PERMISSIONGRANTEDBY || ':' || PERMISSIONGRANTEDBYTYPE FROM GROUPMANAGERS WHERE GROUPID=?",
 				"team"));
-		assertNotNull(UnitTestGroupTables.queryValue(securityDb, "SELECT DATEADDED FROM GROUPMANAGERS WHERE GROUPID=?",
-				"team"));
+		assertNotNull(queryValue("SELECT DATEADDED FROM GROUPMANAGERS WHERE GROUPID=?", "team"));
 	}
 
 	@Test

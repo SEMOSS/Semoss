@@ -29,49 +29,27 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.ZonedDateTime;
-import java.util.ArrayList;
-import java.util.List;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.engine.api.IRDBMSEngine;
-import prerna.util.SystemEngineRegistry;
 
-public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
-
-	private IRDBMSEngine securityDb;
-
-	private List<String> tables = new ArrayList<>();
-
-	@BeforeEach
-	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		assertNotNull(this.securityDb);
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		// clear test database inside of temp directory
-		// quicker than deleting and recreating
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
-	}
+/**
+ * The access a team has to a project, and what it gives the members of the
+ * team.
+ */
+class SecurityGroupProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	@Test
-	void testUserGroupCanViewProjectWhileUserNotInGroup() {
+	void userGroupCanViewProject_isFalseForSomeoneInNoTeam() {
 		// create test user
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
@@ -83,7 +61,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	public void testUserGroupCanViewProjectUserGroupNoPermission() {
+	void userGroupCanViewProject_isFalseWhenTheTeamHasNoAccess() {
 		// create test user
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
@@ -102,7 +80,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 
 	@ParameterizedTest
 	@ValueSource(strings = { "OWNER", "EDIT", "READ_ONLY" })
-	public void testUserGroupCanViewProjectUserGroupHasPermission(String permissionType) throws IllegalAccessException {
+	void userGroupCanViewProject_isTrueForATeamWithAnyLevel(String permissionType) throws IllegalAccessException {
 		// create test user
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
@@ -127,7 +105,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	public void testUserGroupCanViewProjectUserGroupHasPermissionButExpired() throws Exception {
+	void userGroupCanViewProject_isFalseOnceEndedTeamAccessIsRemoved() throws Exception {
 		// create test user
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
@@ -156,7 +134,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	 * {@link ExpiredAccessRemoval} runs.
 	 */
 	@Test
-	public void testUserGroupCanViewProject_anEndedGrantStillInTheTableDoesNotCount() throws Exception {
+	void userGroupCanViewProject_ignoresEndedTeamAccessStillInTheTable() throws Exception {
 		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User member = UnitTestSecurityAuthUtils.createUser("member", false);
 		UnitTestSecurityAuthUtils.createGroup(owner, "groupId1", "CUSTOM");
@@ -172,7 +150,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testAddProjectGroupPermission_UserCannotEditProject() throws Exception {
+	void addProjectGroupPermission_refusesSomeoneWhoDoesNotOwnTheProject() throws Exception {
 		// create user, group, and project
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
@@ -187,14 +165,14 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.addUserToGroup(user, "groupId1", user2Id, user2Type);
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		// try to giver user2 permissions as user2. Not allowed
+		// try to give user2 permissions as user2. Not allowed
 		IllegalAccessException e = assertThrows(IllegalAccessException.class, () -> SecurityGroupProjectUtils
 				.addProjectGroupPermission(user2, "groupId1", "CUSTOM", "pid1", "READ_ONLY", endDate));
 		assertEquals("Only this project's owners can change which teams have access to it.", e.getMessage());
 	}
 
 	@Test
-	void testAddProjectGroupPermission_GroupHasNoPermission() throws Exception {
+	void addProjectGroupPermission_refusesATeamThatAlreadyHasAccess() throws Exception {
 		// create user, group, and project
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
@@ -203,7 +181,6 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 
 		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "OWNER", null);
 
-		// try to giver user2 permissions as user2. Not allowed
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> SecurityGroupProjectUtils
 				.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "OWNER", null));
 		assertEquals("This group already has access to this project. Please edit the existing permission level.",
@@ -211,7 +188,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGetGroupProjectPermission() throws IllegalAccessException {
+	void getGroupProjectPermission_returnsTheTeamsLevel() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -223,7 +200,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGetGroupProjectPermission_DoesNotExist() {
+	void getGroupProjectPermission_isNullForATeamWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -233,7 +210,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testEditProjectGroupPermission_UserCannotEditProject() throws Exception {
+	void editProjectGroupPermission_refusesSomeoneWithNoAccessOfTheirOwn() throws Exception {
 		// create user, group, and project
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
@@ -248,14 +225,14 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.addUserToGroup(user, "groupId1", user2Id, user2Type);
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		// try to giver user2 permissions as user2. Not allowed
+		// try to give user2 permissions as user2. Not allowed
 		IllegalAccessException e = assertThrows(IllegalAccessException.class, () -> SecurityGroupProjectUtils
 				.editProjectGroupPermission(user2, "groupId1", "CUSTOM", "pid1", "READ_ONLY", endDate));
 		assertEquals("Only this project's owners can change which teams have access to it.", e.getMessage());
 	}
 
 	@Test
-	void testEditProjectGroupPermission_GroupHasNoPermission() {
+	void editProjectGroupPermission_refusesATeamWithNoAccess() {
 		// create user, group, and project
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
@@ -263,7 +240,6 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		// try to giver user2 permissions as user2. Not allowed
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> SecurityGroupProjectUtils
 				.editProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "OWNER", endDate));
 		assertEquals(
@@ -272,7 +248,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testEditProjectGroupPermission_EditorCannotChangeTeamAccess() throws Exception {
+	void editProjectGroupPermission_refusesAnEditor() throws Exception {
 		// create user, group, and project
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
@@ -298,7 +274,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testEditProjectGroupPermission() throws Exception {
+	void editProjectGroupPermission_letsAnOwnerChangeTheTeamsLevel() throws Exception {
 		// create user, group, and project
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
@@ -327,7 +303,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testRemoveProjectGroupPermission_UserCannotEditProject() throws Exception {
+	void removeProjectGroupPermission_refusesSomeoneWhoDoesNotOwnTheProject() throws Exception {
 		// create user, group, and project
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
@@ -341,23 +317,20 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		String user2Type = user2.getPrimaryLogin().getLabel();
 		UnitTestSecurityAuthUtils.addUserToGroup(user, "groupId1", user2Id, user2Type);
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		// try to giver user2 permissions as user2. Not allowed
+		// try to give user2 permissions as user2. Not allowed
 		IllegalAccessException e = assertThrows(IllegalAccessException.class,
 				() -> SecurityGroupProjectUtils.removeProjectGroupPermission(user2, "groupId1", "CUSTOM", "pid1"));
 		assertEquals("Only this project's owners can change which teams have access to it.", e.getMessage());
 	}
 
 	@Test
-	void testRemoveProjectGroupPermission_GroupHasNoPermission() {
+	void removeProjectGroupPermission_refusesATeamWithNoAccess() {
 		// create user, group, and project
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		// try to giver user2 permissions as user2. Not allowed
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> SecurityGroupProjectUtils.removeProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1"));
 		assertEquals(
@@ -366,7 +339,7 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testRemoveProjectGroupPermission() throws Exception {
+	void removeProjectGroupPermission_letsAnOwnerRemoveTheTeamsAccess() throws Exception {
 		// create user, group, and project
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
@@ -386,7 +359,6 @@ public class SecurityGroupProjectUtilsUnitTests extends AbstractSecurityUtilsUni
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
 		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "EDIT", endDate);
 
-		// set to read only
 		SecurityGroupProjectUtils.removeProjectGroupPermission(user2, "groupId1", "CUSTOM", "pid1");
 
 		// verify permissions removed

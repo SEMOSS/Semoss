@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
+import static prerna.auth.utils.UnitTestUsageLimits.tokensADay;
 
 import java.sql.Timestamp;
 import java.util.ArrayList;
@@ -41,23 +42,15 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.google.gson.JsonObject;
 
 import prerna.auth.AuthProvider;
-import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
-import prerna.auth.access.ModelUsageLimitRule;
-import prerna.auth.access.ModelUsageLimitRule.Counts;
-import prerna.auth.access.ModelUsageLimitRule.Metric;
-import prerna.auth.access.ModelUsageLimitRule.Window;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
 /**
@@ -68,31 +61,20 @@ import prerna.util.Utility;
  * limit on a person's grant kept with no login type takes the type of the id's
  * only login the same way.
  */
-class PermissionTablesLoginTypeMigrationUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class PermissionTablesLoginTypeMigrationUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
 	private static final String MICROSOFT = AuthProvider.MICROSOFT.getLabel();
 	private static final List<String> GRANT_TABLES = List.of("ENGINEPERMISSION", "PROJECTPERMISSION",
 			"USERINSIGHTPERMISSION");
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
-
 	@BeforeEach
 	void setup() throws Exception {
-		this.securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(this.securityDb.getOwlFilePath().contains("junit"));
 		// one login, two logins of different types, the first admin, and no account
 		addAccount("solo", NATIVE);
 		addAccount("twin", NATIVE);
 		addAccount("twin", MICROSOFT);
 		assertTrue(SecurityUpdateUtils.registerInitialAdmin("firstadmin"));
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(this.securityDb.getOwlFilePath().contains("junit"));
-		this.tables = UnitTestSecurityAuthUtils.clearSecurityDB(this.securityDb, this.tables);
 	}
 
 	/**
@@ -295,8 +277,4 @@ class PermissionTablesLoginTypeMigrationUnitTests extends AbstractSecurityUtilsU
 		}
 	}
 
-	private static ModelUsageLimit tokensADay(long amount) {
-		return ModelUsageLimit
-				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.EACH_PERSON)));
-	}
 }

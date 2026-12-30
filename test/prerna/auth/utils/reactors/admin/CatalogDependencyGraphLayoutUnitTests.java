@@ -48,7 +48,7 @@ import prerna.util.layout.PackedGraphLayout.Position;
 /**
  * The admin dependency map's layout and cycle detection, without a database.
  */
-public class CatalogDependencyGraphLayoutUnitTests {
+class CatalogDependencyGraphLayoutUnitTests {
 
 	private static final double W = CatalogDependencyGraphLayout.NODE_WIDTH;
 	private static final double H = CatalogDependencyGraphLayout.NODE_HEIGHT;
