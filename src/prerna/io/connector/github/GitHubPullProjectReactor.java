@@ -40,7 +40,6 @@ import prerna.auth.utils.SecurityExternalConnectorsUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -77,6 +76,7 @@ public class GitHubPullProjectReactor extends AbstractReactor {
 			throw new SemossPixelException("Project is required.");
 		}
 		projectId = projectId.trim();
+		projectId = SecurityProjectUtils.testUserProjectIdForAlias(this.insight.getUser(), projectId);
 		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
 			throw new SemossPixelException("Project does not exist or user does not have access to edit the project.");
 		}
@@ -119,14 +119,6 @@ public class GitHubPullProjectReactor extends AbstractReactor {
 			throw new SemossPixelException(
 					"Failed to pull GitHub changes for project " + projectId + ": " + e.getMessage(), e);
 		}
-	}
-
-	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// changes the files of the project, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
 	}
 
 	@Override

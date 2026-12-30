@@ -35,7 +35,6 @@ import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
-import prerna.util.sandbox.SandboxPaths;
 
 public class AddRPYProjectPathReactor extends AbstractReactor {
 
@@ -55,6 +54,7 @@ public class AddRPYProjectPathReactor extends AbstractReactor {
 		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must input a project id");
 		}
+		projectId = SecurityProjectUtils.testUserProjectIdForAlias(this.insight.getUser(), projectId);
 		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
 			throw new IllegalArgumentException(
 					"Project does not exist or user does not have access to view the project");
@@ -65,8 +65,7 @@ public class AddRPYProjectPathReactor extends AbstractReactor {
 		folderName = folderName.replace("\\", "/");
 
 		if (pyt != null) {
-			String workerFolder = SandboxPaths.toWorkerPath(this.insight.getUser(), folderName, true);
-			pyt.runScript("import sys", "sys.path.append('" + workerFolder + "')");
+			pyt.runScript("import sys", "sys.path.append('" + folderName + "')");
 		}
 		if (rt != null) {
 			rt.runR("setwd('" + folderName + "')");

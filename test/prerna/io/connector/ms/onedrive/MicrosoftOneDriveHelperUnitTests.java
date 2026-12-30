@@ -46,7 +46,6 @@ import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,7 +60,6 @@ import org.mockito.MockedStatic;
 
 import com.google.gson.Gson;
 
-import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.security.HttpHelperUtility;
 
 /**
@@ -69,9 +67,7 @@ import prerna.security.HttpHelperUtility;
  * with, and to the size cap however large it is. It remembers the file it was
  * copied from, so a later download brings the same copy up to date, a copy
  * changed here is never written over, and a copy goes back over its original
- * only while the original is unchanged. The recently changed files are the
- * files whose contents changed since a moment, and nothing else the change feed
- * reports.
+ * only while the original is unchanged.
  */
 class MicrosoftOneDriveHelperUnitTests {
 
@@ -191,11 +187,12 @@ class MicrosoftOneDriveHelperUnitTests {
 		http.when(() -> HttpHelperUtility.putRequestBytesBody(anyString(), anyMap(), any(), any(), isNull(), isNull(),
 				isNull())).thenAnswer(call -> item());
 
-		assertEquals("i1",
-				MicrosoftOneDriveHelper.createFile("token", null, null, "Reports/Q3 2026", " notes.txt ").get("id"));
+		assertEquals("i1", MicrosoftOneDriveHelper.createFile("token", null, null, "Reports/Q3 2026", " notes.txt ")
+				.get("id"));
 		http.verify(() -> HttpHelperUtility.putRequestBytesBody(eq(
 				"https://graph.microsoft.com/v1.0/me/drive/root:/Reports/Q3%202026/notes.txt:/content?@microsoft.graph.conflictBehavior=fail"),
-				eq(Map.of("Authorization", "Bearer token")), aryEq(new byte[0]), any(), isNull(), isNull(), isNull()));
+				eq(Map.of("Authorization", "Bearer token")), aryEq(new byte[0]), any(), isNull(), isNull(),
+				isNull()));
 	}
 
 	@Test
@@ -207,8 +204,7 @@ class MicrosoftOneDriveHelperUnitTests {
 				never());
 
 		http.when(() -> HttpHelperUtility.putRequestBytesBody(anyString(), anyMap(), any(), any(), isNull(), isNull(),
-				isNull()))
-				.thenThrow(new IllegalArgumentException(
+				isNull())).thenThrow(new IllegalArgumentException(
 						"PUT request to https://graph.microsoft.com/v1.0/me/drive returned HTTP 409. Response body: {}"));
 		IllegalArgumentException taken = assertThrows(IllegalArgumentException.class,
 				() -> MicrosoftOneDriveHelper.createFile("token", null, null, null, "notes.txt"));
@@ -282,8 +278,8 @@ class MicrosoftOneDriveHelperUnitTests {
 		// the file itself, by its id, with no name that could rename it
 		http.verify(() -> HttpHelperUtility.putRequestBytesBody(
 				eq("https://graph.microsoft.com/v1.0/drives/d1/items/i1/content"),
-				eq(Map.of("Authorization", "Bearer token")), aryEq("edited here".getBytes(StandardCharsets.UTF_8)),
-				any(), isNull(), isNull(), isNull()));
+				eq(Map.of("Authorization", "Bearer token")),
+				aryEq("edited here".getBytes(StandardCharsets.UTF_8)), any(), isNull(), isNull(), isNull()));
 		// the copy is the original again, so the next change on either side shows
 		MicrosoftOneDriveSources.Source source = MicrosoftOneDriveSources.read(copy());
 		assertEquals("c2", source.version());
@@ -294,8 +290,7 @@ class MicrosoftOneDriveHelperUnitTests {
 	void aLargeCopyGoesBackInPiecesToTheFileItselfAndKeepsItsName() throws Exception {
 		version = "c1";
 		download();
-		// a deck past the 4 MB a single request takes;
-		// sparse, so nothing that size is written
+		// a deck past the 4 MB a single request takes; sparse, so nothing that size is written
 		try (RandomAccessFile deck = new RandomAccessFile(copy(), "rw")) {
 			deck.setLength(5L * 1024L * 1024L);
 		}
@@ -331,48 +326,23 @@ class MicrosoftOneDriveHelperUnitTests {
 				isNull(), isNull())).thenReturn("{\"uploadUrl\":\"https://upload.example/session\"}");
 		// the deck is open in PowerPoint
 		http.when(() -> HttpHelperUtility.putRequestBytesBody(eq("https://upload.example/session"), anyMap(), any(),
-				any(), isNull(), isNull(), isNull()))
-				.thenThrow(new IllegalArgumentException(
-						"PUT request to https://upload.example/session returned HTTP 423."));
+				any(), isNull(), isNull(), isNull())).thenThrow(
+						new IllegalArgumentException("PUT request to https://upload.example/session returned HTTP 423."));
 		// and a cancel that fails too does not hide why the upload did
 		http.when(() -> HttpHelperUtility.deleteRequestStringBody(anyString(), isNull(), isNull(), isNull(), isNull()))
 				.thenThrow(new IllegalArgumentException("DELETE request returned HTTP 500."));
 
 		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
 				() -> MicrosoftOneDriveHelper.saveBack("token", copy(), false));
-		// the status is still there to be read, and
-		// the url, which signs the request, is not
+		// the status is still there to be read, and the url, which signs the request, is not
 		assertEquals("PUT request to the upload session returned HTTP 423.", refused.getMessage());
-		// left open, the session has OneDrive refuse
-		// every later save of the deck with a 409
+		// left open, the session has OneDrive refuse every later save of the deck with a 409
 		http.verify(() -> HttpHelperUtility.deleteRequestStringBody(eq("https://upload.example/session"), isNull(),
 				isNull(), isNull(), isNull()));
 		// the copy still waits to go back
 		assertEquals("c1", MicrosoftOneDriveSources.read(copy()).version());
 	}
 
-	/**
-	 * HttpHelperUtility quotes the link with its secrets already redacted, and the
-	 * failure still names the link by what it is.
-	 */
-	@Test
-	void aFailureThatQuotesTheLinkRedactedStillNamesItByWhatItIs() {
-		String link = "https://files.example/download?tempauth=secret";
-		http.when(() -> HttpHelperUtility.getRequestFileDownload(eq(link), any(), isNull(), isNull(), isNull(),
-				anyString(), anyString()))
-				.thenThrow(new IllegalArgumentException(
-						"GET request to https://files.example/download?tempauth=[REDACTED] returned HTTP 503"));
-		File deck = folder.resolve("Deck.pptx").toFile();
-
-		assertEquals("GET request to the download link returned HTTP 503", assertThrows(IllegalArgumentException.class,
-				() -> MicrosoftOneDriveHelper.download(link, null, deck, "Deck.pptx")).getMessage());
-	}
-
-	/**
-	 * Fetched with no headers, the link is all it takes to read the file, so a
-	 * failure does not quote it. The owner's token is only ever sent to a Graph
-	 * address, where a failure names the address like any other.
-	 */
 	@Test
 	void aFailedFetchOfALinkThatSignsItselfDoesNotQuoteTheLink() {
 		String link = "https://files.example/download?tempauth=secret";
@@ -381,20 +351,14 @@ class MicrosoftOneDriveHelperUnitTests {
 				.thenThrow(new IllegalArgumentException("GET request to " + link + " returned HTTP 503"));
 		File deck = folder.resolve("Deck.pptx").toFile();
 
-		assertEquals("GET request to the download link returned HTTP 503", assertThrows(IllegalArgumentException.class,
-				() -> MicrosoftOneDriveHelper.download(link, null, deck, "Deck.pptx")).getMessage());
-		String graphLink = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/me/drive/items/1/content";
-		http.when(() -> HttpHelperUtility.getRequestFileDownload(eq(graphLink), any(), isNull(), isNull(), isNull(),
-				anyString(), anyString()))
-				.thenThrow(new IllegalArgumentException("GET request to " + graphLink + " returned HTTP 503"));
-		Map<String, String> ownersToken = Map.of("Authorization", "Bearer token");
-		assertEquals("GET request to " + graphLink + " returned HTTP 503",
+		// fetched with no headers, the link is all it takes to read the file
+		assertEquals("GET request to the download link returned HTTP 503",
 				assertThrows(IllegalArgumentException.class,
-						() -> MicrosoftOneDriveHelper.download(graphLink, ownersToken, deck, "Deck.pptx"))
-						.getMessage());
-		assertEquals("Refused to follow a link that does not belong to " + MicrosoftTokenFiller.MS_GRAPH_BASE_API,
-				assertThrows(IllegalArgumentException.class,
-						() -> MicrosoftOneDriveHelper.download(link, ownersToken, deck, "Deck.pptx")).getMessage());
+						() -> MicrosoftOneDriveHelper.download(link, null, deck, "Deck.pptx")).getMessage());
+		// fetched with the owner's token, it is an address like any other
+		assertEquals("GET request to " + link + " returned HTTP 503",
+				assertThrows(IllegalArgumentException.class, () -> MicrosoftOneDriveHelper.download(link,
+						Map.of("Authorization", "Bearer token"), deck, "Deck.pptx")).getMessage());
 	}
 
 	@Test
@@ -407,7 +371,8 @@ class MicrosoftOneDriveHelperUnitTests {
 
 		// the first time it is found changed it is refused, whoever asks
 		version = "c2";
-		MicrosoftOneDriveHelper.SaveBackRefused changed = assertThrows(MicrosoftOneDriveHelper.SaveBackRefused.class,
+		MicrosoftOneDriveHelper.SaveBackRefused changed = assertThrows(
+				MicrosoftOneDriveHelper.SaveBackRefused.class,
 				() -> MicrosoftOneDriveHelper.saveBack("token", copy(), true));
 		assertEquals("Recording.mp4 was changed in OneDrive after this copy was taken (last changed "
 				+ "2026-11-10T14:02:00Z by Jane Doe), so it was not saved over.", changed.getMessage());
@@ -440,8 +405,7 @@ class MicrosoftOneDriveHelperUnitTests {
 		download();
 		Files.writeString(copy().toPath(), "edited here");
 		http.when(() -> HttpHelperUtility.getRequest(anyString(), anyMap(), isNull(), isNull(), isNull(),
-				any(Timeout.class)))
-				.thenThrow(new IllegalArgumentException(
+				any(Timeout.class))).thenThrow(new IllegalArgumentException(
 						"GET request to https://graph.microsoft.com/v1.0/drives/d1/items/i1 returned HTTP 404. Response body: {}"));
 
 		MicrosoftOneDriveHelper.SaveBackRefused gone = assertThrows(MicrosoftOneDriveHelper.SaveBackRefused.class,
@@ -500,8 +464,7 @@ class MicrosoftOneDriveHelperUnitTests {
 				eq("https://graph.microsoft.com/v1.0/drives/d1/items/i1/content"), anyMap(), any(), any(), isNull(),
 				isNull(), isNull()), times(2));
 
-		// and refused the same way once the original
-		// has changed, with what to do about it
+		// and refused the same way once the original has changed, with what to do about it
 		Files.writeString(copy().toPath(), "edited again");
 		version = "c2";
 		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
@@ -550,45 +513,6 @@ class MicrosoftOneDriveHelperUnitTests {
 		assertEquals(Map.of(), MicrosoftOneDriveSources.list(folder.toFile()));
 		Files.writeString(copy().toPath(), "made here");
 		assertNull(MicrosoftOneDriveSources.read(copy()));
-	}
-
-	@Test
-	void recentFilesAreTheFilesChangedSinceTheMomentNewestFirstAndNothingElseTheFeedReports() throws Exception {
-		String delta = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/me/drive/root/delta?";
-		// the moment goes in as the token, cut to the second and url encoded
-		String first = delta + "token=2026-11-05T12%3A00%3A00Z&$top=200";
-		String second = delta + "token=next";
-		http.when(() -> HttpHelperUtility.getRequest(eq(first), anyMap(), isNull(), isNull(), isNull()))
-				.thenReturn(new Gson().toJson(Map.of("value",
-						List.of(changed("f1", "Deck.pptx", "2026-11-06T09:00:00Z"),
-								Map.of("id", "folder", "name", "Reports", "folder", Map.of("childCount", 2),
-										"lastModifiedDateTime", "2026-11-11T09:00:00Z"),
-								changed("f2", "Plan.docx", "2026-11-10T09:00:00Z"),
-								// reported for a new share, with contents last changed before the moment
-								changed("f3", "Shared again.xlsx", "2026-10-01T09:00:00Z"),
-								changed("f4", "Gone.txt", "2026-11-09T09:00:00Z"),
-								changed("f5", "Notes.one", "2026-11-11T10:00:00Z")),
-						"@odata.nextLink", second)));
-		http.when(() -> HttpHelperUtility.getRequest(eq(second), anyMap(), isNull(), isNull(), isNull()))
-				.thenReturn(new Gson().toJson(Map.of("value",
-						List.of(changed("f1", "Deck v2.pptx", "2026-11-11T08:00:00Z"),
-								Map.of("id", "f4", "deleted", Map.of("state", "deleted"))),
-						"@odata.deltaLink", delta + "token=later")));
-		Instant since = Instant.parse("2026-11-05T12:00:00.500Z");
-
-		List<Map<String, Object>> files = MicrosoftOneDriveHelper.listRecentFiles("token", since, 0);
-
-		// the file reported twice is listed once, as it was last reported
-		assertEquals(List.of("Deck v2.pptx", "Plan.docx"), files.stream().map(file -> file.get("name")).toList());
-		assertEquals("2026-11-11T08:00:00Z", files.get(0).get("lastModifiedDateTime"));
-		assertEquals("d1", files.get(0).get("driveId"));
-		assertEquals(List.of("f1"), MicrosoftOneDriveHelper.listRecentFiles("token", since, 1).stream()
-				.map(file -> file.get("id")).toList());
-	}
-
-	private static Map<String, Object> changed(String id, String name, String modified) {
-		return Map.of("id", id, "name", name, "file", Map.of("mimeType", "application/octet-stream"), "parentReference",
-				Map.of("driveId", "d1"), "lastModifiedDateTime", modified);
 	}
 
 	private Map<String, Object> download() throws Exception {

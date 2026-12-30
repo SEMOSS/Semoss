@@ -49,9 +49,10 @@ public final class BrainTopicUtils {
 
 	public static final String SUGGESTED = "suggested";
 	public static final String ACTIVE = "active";
-	public static final String DORMANT = "dormant";
+	public static final String DORMANT = "dormant"; // Legacy idle state, treated as active.
+	public static final String HIBERNATED = "hibernated";
 	public static final String ARCHIVED = "archived";
-	public static final Set<String> STATUSES = Set.of(SUGGESTED, ACTIVE, DORMANT, ARCHIVED);
+	public static final Set<String> STATUSES = Set.of(SUGGESTED, ACTIVE, DORMANT, HIBERNATED, ARCHIVED);
 
 	// BRAIN_TOPIC_PERSON.STATE
 	public static final String MEMBER = "member";
@@ -60,13 +61,20 @@ public final class BrainTopicUtils {
 
 	public static final Set<String> KINDS = Set.of("client", "internal", "event", "personal");
 
-	// an active topic with no activity and no owner edit for this long goes dormant
-	static final int DORMANT_AFTER_DAYS = 30;
+	// Inactivity is a hint only; it never changes the owner-selected lifecycle.
+	static final int IDLE_AFTER_DAYS = 30;
 
 	public static final int DEFAULT_LIMIT = 30;
+	// open action items listed on one topic in full
+	private static final int OPEN_ITEMS_SHOWN = 20;
 
 	private static final String SUMMARY_COLUMNS = "TOPIC_ID, NAME, SHORT_NAME, ACCOUNT_ID, KIND, COLOR, STATUS, "
-			+ "LAST_ACTIVITY_AT";
+			+ "LAST_ACTIVITY_AT, CREATED_AT, (SELECT MAX(activity_thread.LAST_MESSAGE_AT) "
+			+ "FROM BRAIN_THREAD_TOPIC activity_link JOIN BRAIN_THREAD activity_thread ON "
+			+ "activity_thread.OWNER_ID = activity_link.OWNER_ID AND activity_thread.OWNER_TYPE = activity_link.OWNER_TYPE "
+			+ "AND activity_thread.THREAD_ID = activity_link.THREAD_ID WHERE activity_link.OWNER_ID = BRAIN_TOPIC.OWNER_ID "
+			+ "AND activity_link.OWNER_TYPE = BRAIN_TOPIC.OWNER_TYPE AND activity_link.TOPIC_ID = BRAIN_TOPIC.TOPIC_ID "
+			+ "AND (activity_link.SOURCE IS NULL OR activity_link.SOURCE <> 'suggested')) AS THREAD_ACTIVITY_AT";
 	// a memory's link to one topic: owner, REF_TYPE topic, REF_ID
 	private static final String MEMORY_TOPIC_LINK = " WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND REF_TYPE = ? "
 			+ "AND REF_ID = ?";
@@ -85,7 +93,6 @@ public final class BrainTopicUtils {
 		for (String status : statuses) {
 			checkStatus(status);
 		}
-		markDormant(ownerId, ownerType);
 
 		StringBuilder where = new StringBuilder(" WHERE OWNER_ID = ? AND OWNER_TYPE = ?");
 		List<Object> params = new ArrayList<>(List.of(ownerId, ownerType));
@@ -99,9 +106,10 @@ public final class BrainTopicUtils {
 		}
 
 		Map<String, Integer> threads = countThreadsByTopic(ownerId, ownerType);
+		Map<String, Integer> openItems = countOpenItemsByTopic(ownerId, ownerType);
 		List<Map<String, Object>> items = CollaborationDbUtils.query(CollaborationDbUtils.page(
 				"SELECT " + SUMMARY_COLUMNS + " FROM BRAIN_TOPIC" + where + " ORDER BY NAME, TOPIC_ID", limit, offset),
-				rs -> mapSummary(rs, threads), params.toArray());
+				rs -> mapSummary(rs, threads, openItems), params.toArray());
 
 		Map<String, Object> page = new LinkedHashMap<>();
 		page.put("items", items);
@@ -111,7 +119,6 @@ public final class BrainTopicUtils {
 
 	public static Map<String, Object> getTopic(User user, String topicId) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
-		markDormant(owner.getValue0(), owner.getValue1());
 		return getTopic(owner.getValue0(), owner.getValue1(), topicId);
 	}
 
@@ -130,11 +137,12 @@ public final class BrainTopicUtils {
 
 	public static Map<String, Object> getTopic(String ownerId, String ownerType, String topicId) {
 		Map<String, Integer> threads = Map.of(topicId, countThreads(ownerId, ownerType, topicId));
+		Map<String, Integer> openItems = Map.of(topicId, countOpenItems(ownerId, ownerType, topicId));
 		Map<String, Object> topic = CollaborationDbUtils.queryOne(
 				"SELECT " + SUMMARY_COLUMNS + ", DESCRIPTION, KEYWORDS_JSON, CALENDAR_SERIES_JSON FROM BRAIN_TOPIC "
 						+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?",
 				rs -> {
-					Map<String, Object> row = mapSummary(rs, threads);
+					Map<String, Object> row = mapSummary(rs, threads, openItems);
 					row.put("description", CollaborationDbUtils.getString(rs, "DESCRIPTION"));
 					row.put("keywords",
 							CollaborationDbUtils.parseList(CollaborationDbUtils.getString(rs, "KEYWORDS_JSON")));
@@ -147,6 +155,7 @@ public final class BrainTopicUtils {
 		}
 
 		// the topic's notes are memories linked to it (BrainListMemories)
+		topic.put("openActionItems", BrainTopicBrief.openItems(ownerId, ownerType, topicId, OPEN_ITEMS_SHOWN));
 		topic.put("people", getPeople(ownerId, ownerType, topicId));
 		topic.put("folders", BrainMailFolders.ofTopic(ownerId, ownerType, topicId));
 		topic.put("files", BrainTopicFiles.ofTopic(ownerId, ownerType, topicId));
@@ -194,6 +203,8 @@ public final class BrainTopicUtils {
 		}
 		if (changes.containsKey("status")) {
 			checkStatus(CollaborationDbUtils.asString(changes.get("status")));
+			changes = new LinkedHashMap<>(changes);
+			if (DORMANT.equals(changes.get("status"))) changes.put("status", HIBERNATED);
 		}
 		BrainPeopleUtils.requireAccount(ownerId, ownerType, CollaborationDbUtils.asString(changes.get("accountId")));
 
@@ -241,6 +252,9 @@ public final class BrainTopicUtils {
 		}
 
 		String current = requireTopic(ownerId, ownerType, topicId);
+		if (!SUGGESTED.equals(current) && SUGGESTED.equals(changes.get("status"))) {
+			throw new IllegalArgumentException("A topic cannot be set back to suggested");
+		}
 		if (SUGGESTED.equals(current) && !changes.containsKey("status")) {
 			CollaborationDbUtils.addSet(sets, params, "STATUS", ACTIVE);
 		}
@@ -248,12 +262,13 @@ public final class BrainTopicUtils {
 		params.addAll(List.of(ownerId, ownerType, topicId));
 		String savedId = topicId;
 		boolean archive = ARCHIVED.equals(CollaborationDbUtils.asString(changes.get("status")));
+		if (archive) BrainThreadRoomUtils.seedOlderChats(user, ownerId, ownerType);
 		CollaborationDbUtils.inTransaction(conn -> {
 			CollaborationDbUtils.update(conn, "UPDATE BRAIN_TOPIC SET " + String.join(", ", sets)
 					+ " WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?", params.toArray());
 			// an archived topic leaves its chats
 			if (archive) {
-				BrainTopicRoomUtils.removeRooms(conn, ownerId, ownerType, savedId);
+				BrainTopicRoomUtils.detachRooms(conn, ownerId, ownerType, savedId);
 			}
 		});
 		return getTopic(ownerId, ownerType, topicId);
@@ -262,7 +277,7 @@ public final class BrainTopicUtils {
 	public static Map<String, Object> setTopicStatus(User user, String topicId, String status) {
 		var owner = CollaborationDbUtils.ownerOf(user);
 		return BrainTopicReviewProfiles.serialized(owner.getValue0(), owner.getValue1(),
-				() -> setTopicStatusInReview(user, topicId, status));
+				() -> setTopicStatusInReview(user, topicId, DORMANT.equals(status) ? HIBERNATED : status));
 	}
 
 	private static Map<String, Object> setTopicStatusInReview(User user, String topicId, String status) {
@@ -274,6 +289,7 @@ public final class BrainTopicUtils {
 			throw new IllegalArgumentException("A topic cannot be set back to suggested");
 		}
 		requireTopic(ownerId, ownerType, topicId);
+		if (ARCHIVED.equals(status)) BrainThreadRoomUtils.seedOlderChats(user, ownerId, ownerType);
 		CollaborationDbUtils.inTransaction(conn -> {
 			CollaborationDbUtils.update(conn,
 					"UPDATE BRAIN_TOPIC SET STATUS = ?, UPDATED_AT = ? "
@@ -281,7 +297,7 @@ public final class BrainTopicUtils {
 					status, CollaborationDbUtils.now(), ownerId, ownerType, topicId);
 			// an archived topic leaves its chats
 			if (ARCHIVED.equals(status)) {
-				BrainTopicRoomUtils.removeRooms(conn, ownerId, ownerType, topicId);
+				BrainTopicRoomUtils.detachRooms(conn, ownerId, ownerType, topicId);
 			}
 		});
 		return getTopic(ownerId, ownerType, topicId);
@@ -354,31 +370,6 @@ public final class BrainTopicUtils {
 			touchTopic(conn, ownerId, ownerType, topicId, now);
 		});
 		return getTopicPerson(ownerId, ownerType, topicId, personId);
-	}
-
-	// ORIGIN of a person Brain added to a topic from a filing the owner made by hand
-	static final String FROM_CORRECTION = "correction";
-
-	// The owner filed a conversation under a topic: the people who wrote on it become that topic's suggested people,
-	// the prior the classifier reads. The owner, automated senders, people the thread excluded, and anyone already
-	// on the topic (a removed person included) are left. Joins the caller's transaction.
-	static void learnPeople(Connection conn, String ownerId, String ownerType, String threadId, String topicId)
-			throws SQLException {
-		List<String> people = CollaborationDbUtils.query("SELECT tp.PERSON_ID FROM BRAIN_THREAD_PARTICIPANT tp "
-				+ "JOIN BRAIN_PERSON p ON p.OWNER_ID = tp.OWNER_ID AND p.OWNER_TYPE = tp.OWNER_TYPE "
-				+ "AND p.PERSON_ID = tp.PERSON_ID WHERE tp.OWNER_ID = ? AND tp.OWNER_TYPE = ? AND tp.THREAD_ID = ? "
-				+ "AND (tp.INCLUDED IS NULL OR tp.INCLUDED = ?) AND (p.RELATIONSHIP IS NULL OR p.RELATIONSHIP NOT IN (?, ?)) "
-				+ "AND NOT EXISTS (SELECT 1 FROM BRAIN_TOPIC_PERSON t WHERE t.OWNER_ID = tp.OWNER_ID "
-				+ "AND t.OWNER_TYPE = tp.OWNER_TYPE AND t.TOPIC_ID = ? AND t.PERSON_ID = tp.PERSON_ID) "
-				+ "ORDER BY tp.PERSON_ID", rs -> rs.getString(1), ownerId, ownerType, threadId, true, "self",
-				BrainSenderTyping.AUTOMATED, topicId);
-		Timestamp now = CollaborationDbUtils.now();
-		for (String personId : people) {
-			CollaborationDbUtils.update(conn, "INSERT INTO BRAIN_TOPIC_PERSON (OWNER_ID, OWNER_TYPE, TOPIC_ID, "
-					+ "PERSON_ID, STATE, ORIGIN, REASON, CHANGED_BY, CHANGED_AT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-					ownerId, ownerType, topicId, personId, SUGGESTED, FROM_CORRECTION,
-					"Wrote on a conversation you filed here", "brain", now);
-		}
 	}
 
 	private static Map<String, Object> getTopicPerson(String ownerId, String ownerType, String topicId,
@@ -471,6 +462,15 @@ public final class BrainTopicUtils {
 					ownerId, ownerType, sourceTopicId, ownerId, ownerType, targetTopicId);
 			CollaborationDbUtils.update(conn, "UPDATE BRAIN_TOPIC_FILE SET TOPIC_ID = ?" + owned, targetTopicId,
 					ownerId, ownerType, sourceTopicId);
+			// the source's work items are the target's now; one on both keeps the target's link
+			CollaborationDbUtils.update(conn, "DELETE FROM WORK_TASK_TOPIC" + owned + " AND TASK_ID IN (SELECT "
+					+ "TASK_ID FROM WORK_TASK_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?)",
+					ownerId, ownerType, sourceTopicId, ownerId, ownerType, targetTopicId);
+			CollaborationDbUtils.update(conn, "UPDATE WORK_TASK_TOPIC SET TOPIC_ID = ?" + owned, targetTopicId,
+					ownerId, ownerType, sourceTopicId);
+			// under the source's id, Work's pending candidates would fail their save on every run
+			CollaborationDbUtils.update(conn, "UPDATE WORK_CANDIDATE SET TOPIC_ID = ?" + owned, targetTopicId,
+					ownerId, ownerType, sourceTopicId);
 			retargetChoices(conn, ownerId, ownerType, sourceTopicId, targetTopicId, now);
 			for (String table : new String[] { "BRAIN_TOPIC_PERSON", "BRAIN_TOPIC_NOTE", "BRAIN_RULE" }) {
 				CollaborationDbUtils.update(conn, "UPDATE " + table + " SET TOPIC_ID = ?" + owned, targetTopicId,
@@ -545,10 +545,7 @@ public final class BrainTopicUtils {
 		Timestamp now = CollaborationDbUtils.now();
 		String owned = " WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?";
 
-		String[] changeId = new String[1];
 		CollaborationDbUtils.inTransaction(conn -> {
-			BrainTopicChangeUtils.Snapshot snapshot = BrainTopicChangeUtils.capture(conn, ownerId, ownerType, topicId,
-					null);
 			for (Pair<String, String> thread : newPrimaries) {
 				if (thread.getValue1() != null) {
 					CollaborationDbUtils.update(conn,
@@ -559,7 +556,7 @@ public final class BrainTopicUtils {
 				}
 			}
 			for (String table : new String[] { "BRAIN_THREAD_TOPIC", "BRAIN_THREAD_TOPIC_REJECTION", "BRAIN_TOPIC_PERSON", "BRAIN_TOPIC_NOTE",
-					"BRAIN_RULE", "BRAIN_TOPIC_FOLDER", "BRAIN_TOPIC_FILE", "BRAIN_TOPIC" }) {
+					"BRAIN_RULE", "BRAIN_TOPIC_FOLDER", "BRAIN_TOPIC_FILE", "WORK_TASK_TOPIC", "BRAIN_TOPIC" }) {
 				CollaborationDbUtils.update(conn, "DELETE FROM " + table + owned, ownerId, ownerType, topicId);
 			}
 			// memories only about this topic go with it, as its notes did; the others just lose the link
@@ -577,6 +574,9 @@ public final class BrainTopicUtils {
 								+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND LINK_TOPIC_ID = ?",
 						ownerId, ownerType, topicId);
 			}
+			// under its id, Work's pending candidates would fail their save on every run
+			CollaborationDbUtils.update(conn, "UPDATE WORK_CANDIDATE SET TOPIC_ID = NULL" + owned, ownerId, ownerType,
+					topicId);
 			retargetChoices(conn, ownerId, ownerType, topicId, null, now);
 			CollaborationDbUtils.update(conn,
 					"UPDATE BRAIN_TOPIC SET MERGE_CANDIDATE_ID = NULL "
@@ -588,21 +588,19 @@ public final class BrainTopicUtils {
 					"UPDATE BRAIN_REVIEW SET STATUS = ?, RESOLVED_AT = ? "
 							+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND REF_ID = ? AND STATUS = ?",
 					"dismissed", now, ownerId, ownerType, topicId, "open");
-			changeId[0] = BrainTopicChangeUtils.record(conn, snapshot, BrainTopicChangeUtils.DELETE, topicId, null,
-					now);
 		});
 
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("topicId", topicId);
 		result.put("threadsUnlinked", threadsUnlinked);
-		// pass to BrainUndoTopicChange
-		result.put("changeId", changeId[0]);
+		result.put("deleted", true);
+		result.put("canUndo", false);
 		return result;
 	}
 
 	// open "which topic?" questions offer the merge target instead of the topic, or drop a deleted one and go when
 	// none is left, so they never offer a topic that is gone
-	// shortcut: undoing the merge or delete leaves the questions rewritten; snapshot them once that undo has a UI (F4)
+	// shortcut: undoing a merge leaves the questions rewritten; snapshot them once that undo has a UI (F4)
 	private static void retargetChoices(Connection conn, String ownerId, String ownerType, String topicId,
 			String targetTopicId, Timestamp now) throws SQLException {
 		for (String[] review : CollaborationDbUtils.query(conn, "SELECT REVIEW_ID, DETAIL_JSON FROM BRAIN_REVIEW "
@@ -629,7 +627,7 @@ public final class BrainTopicUtils {
 		}
 	}
 
-	// an owner edit counts as activity for the dormant rule
+	// Record an owner edit without changing lifecycle.
 	private static void touchTopic(Connection conn, String ownerId, String ownerType, String topicId, Timestamp now)
 			throws SQLException {
 		CollaborationDbUtils.update(conn,
@@ -648,20 +646,6 @@ public final class BrainTopicUtils {
 		return status;
 	}
 
-	// ---- dormant ----
-
-	// flips stale active topics to dormant; an owner edit (UPDATED_AT) counts as
-	// activity
-	static void markDormant(String ownerId, String ownerType) {
-		Timestamp now = CollaborationDbUtils.now();
-		Timestamp cutoff = Timestamp.valueOf(now.toLocalDateTime().minusDays(DORMANT_AFTER_DAYS));
-		CollaborationDbUtils.update(
-				"UPDATE BRAIN_TOPIC SET STATUS = ?, UPDATED_AT = ? "
-						+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND STATUS = ? "
-						+ "AND COALESCE(LAST_ACTIVITY_AT, CREATED_AT) < ? AND (UPDATED_AT IS NULL OR UPDATED_AT < ?)",
-				DORMANT, now, ownerId, ownerType, ACTIVE, cutoff, cutoff);
-	}
-
 	// ---- stats ----
 
 	private static int countThreads(String ownerId, String ownerType, String topicId) {
@@ -675,6 +659,21 @@ public final class BrainTopicUtils {
 				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? GROUP BY TOPIC_ID", ownerId, ownerType);
 	}
 
+	// open work items on threads linked to the topic
+	private static final String OPEN_ITEMS_FROM = " FROM WORK_ITEM w JOIN BRAIN_THREAD_TOPIC tt "
+			+ "ON tt.OWNER_ID = w.OWNER_ID AND tt.OWNER_TYPE = w.OWNER_TYPE AND tt.THREAD_ID = w.THREAD_ID "
+			+ "WHERE w.OWNER_ID = ? AND w.OWNER_TYPE = ? AND w.STATUS = ?";
+
+	private static int countOpenItems(String ownerId, String ownerType, String topicId) {
+		return CollaborationDbUtils.count("SELECT COUNT(DISTINCT w.ITEM_ID)" + OPEN_ITEMS_FROM + " AND tt.TOPIC_ID = ?",
+				ownerId, ownerType, "open", topicId);
+	}
+
+	private static Map<String, Integer> countOpenItemsByTopic(String ownerId, String ownerType) {
+		return countByTopic("SELECT tt.TOPIC_ID, COUNT(DISTINCT w.ITEM_ID)" + OPEN_ITEMS_FROM + " GROUP BY tt.TOPIC_ID",
+				ownerId, ownerType, "open");
+	}
+
 	private static Map<String, Integer> countByTopic(String sql, Object... params) {
 		Map<String, Integer> counts = new HashMap<>();
 		for (Pair<String, Integer> row : CollaborationDbUtils.query(sql, rs -> Pair.with(rs.getString(1), rs.getInt(2)),
@@ -686,11 +685,21 @@ public final class BrainTopicUtils {
 
 	// ---- mapping ----
 
-	private static Map<String, Object> mapSummary(ResultSet rs, Map<String, Integer> threads) throws SQLException {
+	private static Map<String, Object> mapSummary(ResultSet rs, Map<String, Integer> threads,
+			Map<String, Integer> openItems) throws SQLException {
 		String topicId = CollaborationDbUtils.getString(rs, "TOPIC_ID");
 		Map<String, Object> stats = new LinkedHashMap<>();
 		stats.put("threads", threads.getOrDefault(topicId, 0));
-		stats.put("lastActivity", CollaborationDbUtils.getTimestamp(rs, "LAST_ACTIVITY_AT"));
+		stats.put("openItems", openItems.getOrDefault(topicId, 0));
+		Timestamp activity = rs.getTimestamp("LAST_ACTIVITY_AT");
+		Timestamp threadActivity = rs.getTimestamp("THREAD_ACTIVITY_AT");
+		if (threadActivity != null && (activity == null || threadActivity.after(activity))) activity = threadActivity;
+		stats.put("lastActivity", CollaborationDbUtils.toIso(activity));
+		if (activity == null) activity = rs.getTimestamp("CREATED_AT");
+		long idleDays = activity == null ? 0 : Math.max(0, java.time.Duration.between(
+				activity.toLocalDateTime(), CollaborationDbUtils.now().toLocalDateTime()).toDays());
+		stats.put("idleDays", idleDays);
+		stats.put("idle", idleDays >= IDLE_AFTER_DAYS);
 
 		Map<String, Object> row = new LinkedHashMap<>();
 		row.put("id", topicId);

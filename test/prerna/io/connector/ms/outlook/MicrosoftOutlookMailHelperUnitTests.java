@@ -406,27 +406,6 @@ class MicrosoftOutlookMailHelperUnitTests {
 	}
 
 	@Test
-	void aWalkGivenALimitStopsThereAndAsksGraphForNothingMore() {
-		stubFolderTree();
-		List<MicrosoftOutlookMailHelper.FolderNode> tree = helper.listFolderTree("test-token", null, 2);
-		assertEquals(List.of("Inbox", "Inbox/Projects"),
-				tree.stream().map(MicrosoftOutlookMailHelper.FolderNode::path).toList());
-		// Projects holds a folder, which is past the limit and so is never asked for
-		assertTrue(request.contains("/mailFolders/inbox-id/childFolders"), request);
-	}
-
-	@Test
-	void aWalkWithoutALimitOfItsOwnStopsAfterAThousandFolders() {
-		List<Map<String, Object>> many = new ArrayList<>();
-		for (int i = 0; i < 1100; i++) {
-			many.add(Map.of("id", "f-" + i, "displayName", "F" + i, "childFolderCount", 0));
-		}
-		response = new Gson().toJson(Map.of("value", many));
-		assertEquals(1000, helper.listFolderTree("test-token", null).size());
-		assertEquals(1100, helper.listFolderTree("test-token", null, 5000).size());
-	}
-
-	@Test
 	void theWalkStopsTenLevelsDown() {
 		http.when(() -> HttpHelperUtility.getRequest(anyString(), anyMap(), isNull(), isNull(), isNull()))
 				.thenAnswer(call -> {
@@ -497,7 +476,6 @@ class MicrosoftOutlookMailHelperUnitTests {
 		http.when(() -> HttpHelperUtility.getRequest(anyString(), anyMap(), isNull(), isNull(), isNull()))
 				.thenAnswer(call -> {
 					String url = URLDecoder.decode(call.getArgument(0), StandardCharsets.UTF_8);
-					request = url;
 					if (url.contains("/mailFolders/inbox-id/childFolders")) {
 						return folders(Map.of("id", "projects-id", "displayName", "Projects", "childFolderCount", 1));
 					}

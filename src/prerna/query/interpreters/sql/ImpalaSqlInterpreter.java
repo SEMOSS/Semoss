@@ -34,8 +34,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.eclipse.rdf4j.query.QueryEvaluationException;
-import org.eclipse.rdf4j.query.TupleQueryResult;
+import org.openrdf.query.QueryEvaluationException;
+import org.openrdf.query.TupleQueryResult;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.algorithm.api.SemossDataType;
@@ -67,24 +67,6 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
-/**
- * Turns a {@link SelectQueryStruct} into a SQL SELECT query for an Impala
- * database.
- * <p>
- * A query struct names tables and columns by their conceptual names. The
- * metadata of the database (the OWL) gives the physical name of each one.
- * Without an engine, or with a basic one that has no OWL, the names are used as
- * they are.
- * <p>
- * Three things are specific to this class. Every alias is in lower case. The
- * query always groups by its selectors, see
- * {@link #appendGroupBy(StringBuilder)}. A query with more than one unique
- * count is written as a join of subqueries, see
- * {@link #createUniqueCountQuery()}.
- * <p>
- * The clauses are collected in fields while a query is composed, and they are
- * not cleared afterwards, so every query needs an interpreter of its own.
- */
 public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 
 	// this keeps the table aliases
@@ -107,67 +89,42 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	private IDatabaseEngine engine;
 	private ITableDataFrame frame;
 
-	// the text of each condition, which the WHERE clause joins with AND
+	// where the wheres are all kept
+	// key is always a combination of concept and comparator
+	// and the values are values
 	private List<String> filterStatements = new ArrayList<String>();
 
-	// the columns that join two tables. The key is the two names of the join with a
-	// double underscore between them
 	private transient Map<String, String[]> relationshipConceptPropertiesMap = new HashMap<String, String[]>();
 
-	// the text between SELECT and FROM, and each selector in it
 	private String selectors = "";
 	private Set<String> selectorList = new HashSet<String>();
 	// keep selector alias
 	private List<String> selectorAliases = new ArrayList<String>();
-	// the columns that the query returns, by the table name of the selector. A sort
-	// on a column is only added when the column is in here
+	// keep list of columns for tables
 	private Map<String, List<String>> retTableToCols = new HashMap<String, List<String>>();
-	// how many of the selectors are a unique count
 	private int uniqueSelectorCount;
-	// each entry is the physical name of a table and its alias
 	private List<String[]> froms = new ArrayList<String[]>();
 	// store the joins in the object for easy use
 	private SqlJoinStructList joinStructList = new SqlJoinStructList();
 
 	private AbstractSqlQueryUtil queryUtil = SqlQueryUtilFactory.initialize(RdbmsTypeEnum.IMPALA);
 
-	/**
-	 * Creates an interpreter without an engine or a frame, for a query struct that
-	 * already uses the physical names. The interpreter of a subquery is also
-	 * created with this constructor, by reflection.
-	 */
 	public ImpalaSqlInterpreter() {
 
 	}
 
-	/**
-	 * Creates an interpreter for a database.
-	 *
-	 * @param engine the database, whose OWL gives the physical names and the data
-	 *               types
-	 */
 	public ImpalaSqlInterpreter(IDatabaseEngine engine) {
 		this.engine = engine;
 		this.queryUtil = SqlQueryUtilFactory.initialize(RdbmsTypeEnum.IMPALA);
 	}
 
-	/**
-	 * Creates an interpreter for a frame.
-	 *
-	 * @param frame the frame to query, which also gives the data types of its
-	 *              columns
-	 */
 	public ImpalaSqlInterpreter(ITableDataFrame frame) {
 		this.frame = frame;
 	}
 
 	/**
-	 * Composes the SQL query of the query struct. A {@link HardSelectQueryStruct}
-	 * returns the query text it holds.
-	 * <p>
-	 * The joins are collected before the selectors, since a table is only added to
-	 * the FROM tables when there are no joins. A query with more than one unique
-	 * count is composed by {@link #createUniqueCountQuery()}.
+	 * Main method to invoke to take the QueryStruct to compose the appropriate SQL
+	 * query
 	 */
 	@Override
 	public String composeQuery() {
@@ -189,16 +146,14 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		addJoins();
 		addSelectors();
 		addFilters();
-		// more than one unique count needs a subquery for each of them, so the query
-		// has another form
+		// If there is more than 1 unique count needed, a seperate query is needed to be
+		// generated
 		if (uniqueSelectorCount > 1) {
 			String query = createUniqueCountQuery();
 			return query;
 		}
 
 		StringBuilder query = new StringBuilder("SELECT ");
-		// distinct stays empty. The GROUP BY on every selector already returns each row
-		// once
 		String distinct = "";
 		if (((SelectQueryStruct) this.qs).isDistinct()) {
 			// distinct = "DISTINCT ";
@@ -219,9 +174,11 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 					query.append(distinct).append(selectors);
 				}
 			} else {
+				// need a distinct
 				query.append(distinct).append(selectors).append(" FROM ");
 			}
 		} else {
+			// default is to use a distinct
 			query.append(distinct).append(selectors);
 		}
 
@@ -233,8 +190,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		boolean appendStartingFrom = true;
 		if (this.joinStructList.isEmpty()) {
 			appendStartingFrom = false;
-			// without a join the query reads from one table, or from the frame when no
-			// selector named a table
 			query.append(" FROM ");
 			if (this.froms.isEmpty() && this.frame != null) {
 				query.append(frame.getName());
@@ -243,7 +198,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 				query.append(startPoint[0]).append(" ").append(startPoint[1]).append(" ");
 			}
 		} else {
-			// the join syntax starts with the FROM and its first table
 			query.append(" ").append(joinStructList.getJoinSyntax(appendStartingFrom));
 		}
 
@@ -276,6 +230,8 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		// }
 		// }
 
+		// grab the order by and get the corresponding display name for that order by
+		// column
 		query = appendGroupBy(query);
 		query = appendOrderBy(query);
 
@@ -294,24 +250,8 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	////////////////////// MULTIPLE UNIQUE COUNTS////////////////////
-	/**
-	 * Composes the query for more than one unique count. The columns and the other
-	 * functions go in a subquery {@code t0}. Each unique count goes in a subquery
-	 * of its own with the same columns, {@code t1}, {@code t2} and so on. The
-	 * subqueries are matched on the first column:
-	 * <p>
-	 * {@code SELECT t0.genre, t1.titles, t2.studios FROM (...) t0 inner join (...) t1 inner join (...) t2 WHERE t0.genre = t1.genre AND t0.genre = t2.genre}
-	 * <p>
-	 * Each subquery reads from the first FROM table, which {@link #addSelectors()}
-	 * must have collected before this is called. The query has the limit and the
-	 * offset of the query struct. The filters, the joins and the sorts are not part
-	 * of it.
-	 *
-	 * @return the query
-	 */
 	public String createUniqueCountQuery() {
-		// the selectors are split over the subqueries, so their text is built again
-		// from the start
+		// clear all lists and alisas as they will be repopulated
 		selectors = "";
 		selectorList.clear();
 		selectorAliases.clear();
@@ -345,8 +285,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		// add unique selectors to the query
 		for (int j = 0; j < unSelectors.size(); j++) {
 			IQuerySelector selector = unSelectors.get(j);
-			// unique count number j is in the subquery t(j + 1). The last one has no comma
-			// after it
 			if (j < unSelectors.size() - 1) {
 				query1.append("t" + (j + 1) + "." + selector.getAlias() + ", ");
 			} else {
@@ -373,15 +311,15 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		query1.append(") t0 inner join ");
 		logger.info("{}", query1);
 
-		// the conditions that match each subquery to t0
 		StringBuilder queryWhere = new StringBuilder();
+		// for each unique selector, create a select statement that will inner join'ed
+		// for each selector add to the Where query
 		for (int k = 0; k < unSelectors.size(); k++) {
-			// a subquery for one unique count, with the same columns as t0 in front of it
 			selectors = "";
 			for (IQuerySelector selector : columnSelectors) {
 				addSelector(selector);
 			}
-			// query2 is the subquery and query3 is its condition in the WHERE clause
+			// query 2 adds to select statement, query3 adds to where statement
 			StringBuilder query2 = new StringBuilder();
 			StringBuilder query3 = new StringBuilder();
 
@@ -420,16 +358,16 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	//////////////////////////// //////////////////////////////////////////
 
 	/**
-	 * Adds every selector of the query struct to the SELECT clause, and their
-	 * tables to the FROM tables when the query has no joins. It also counts the
-	 * selectors that are a unique count.
+	 * Loops through the selectors defined in the QS to add them to the selector
+	 * string and considers if the table should be added to the from string
 	 */
 	public void addSelectors() {
 		uniqueSelectorCount = 0;
 		List<IQuerySelector> selectorData = qs.getSelectors();
 		for (IQuerySelector selector : selectorData) {
 			if (selector.getSelectorType() == IQuerySelector.SELECTOR_TYPE.FUNCTION) {
-				// composeQuery writes another query when there is more than one unique count
+				// count the number of unique selectors. if over 2 a different query will have
+				// to be built
 				if (((QueryFunctionSelector) selector).getFunction().equalsIgnoreCase("uniquecount")) {
 					uniqueSelectorCount++;
 				}
@@ -439,13 +377,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 
 	}
 
-	/**
-	 * Adds a selector to the SELECT clause under its alias in lower case, such as
-	 * {@code Title.Budget AS "budget"}. The selector itself also gets that alias.
-	 * The alias is stored, since a sort can use it.
-	 *
-	 * @param selector the selector to add, whose alias is changed
-	 */
 	private void addSelector(IQuerySelector selector) {
 		String alias = selector.getAlias();
 		alias = alias.toLowerCase();
@@ -461,16 +392,12 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Builds the SQL text of a selector, without its alias. It hands the selector
-	 * to the method for its type: constant, column, function, arithmetic or opaque.
-	 * The function and arithmetic methods call this one again for the selectors
-	 * inside them, so expressions can be nested.
-	 *
-	 * @param selector           the selector
-	 * @param addProcessedColumn whether a column selector is stored as a column
-	 *                           that the query returns, which a sort needs. It is
-	 *                           false for a column inside an expression or a filter
-	 * @return its text, or null when the type of the selector is not supported
+	 * Method is used to generate the appropriate syntax for each type of selector
+	 * Note, this returns everything without the alias since this is called again
+	 * from the base methods it calls to allow for complex math expressions
+	 * 
+	 * @param selector
+	 * @return
 	 */
 	/*
 	 * private String processSelector(IQuerySelector selector, boolean
@@ -513,13 +440,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		return null;
 	}
 
-	/**
-	 * Builds the text of a constant selector. A number is written as it is, such as
-	 * {@code 5}, and any other constant in double quotes, such as {@code "abc"}.
-	 *
-	 * @param selector the constant selector
-	 * @return the text of the constant
-	 */
 	private String processConstantSelector(QueryConstantSelector selector) {
 		Object constant = selector.getConstant();
 		if (constant instanceof Number) {
@@ -530,16 +450,11 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Builds the text of a column selector, such as {@code Title.Budget}, from the
-	 * physical names of its table and column. When the query has no joins, the
-	 * table is added to the FROM tables.
-	 *
-	 * @param selector          the column selector
-	 * @param notEmbeddedColumn whether the query returns the column itself, so that
-	 *                          it is stored for a sort. It is false for a column
-	 *                          inside an expression or a filter
-	 * @return the alias of the table and the name of the column, with a period
-	 *         between them
+	 * The second
+	 * 
+	 * @param selector
+	 * @param isTrueColumn
+	 * @return
 	 */
 	private String processColumnSelector(QueryColumnSelector selector, boolean notEmbeddedColumn) {
 		String table = selector.getTable();
@@ -578,14 +493,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		return tableAlias + "." + physicalColName;
 	}
 
-	/**
-	 * Builds the text of a function selector, such as
-	 * {@code COUNT(DISTINCT Title.Genre)}. The query util gives the name of the
-	 * function. Several inner selectors are separated by commas.
-	 *
-	 * @param selector the function selector
-	 * @return the text of the function call
-	 */
 	private String processFunctionSelector(QueryFunctionSelector selector) {
 		List<IQuerySelector> innerSelectors = selector.getInnerSelector();
 		String function = selector.getFunction();
@@ -606,15 +513,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		return expression.toString();
 	}
 
-	/**
-	 * Builds the text of an arithmetic selector, such as
-	 * {@code (Title.Revenue - Title.Budget)}. A divisor goes in {@code NULLIF},
-	 * such as {@code (Title.Revenue / NULLIF(Title.Budget,0))}, so that dividing by
-	 * 0 gives null.
-	 *
-	 * @param selector the arithmetic selector
-	 * @return the text of the calculation
-	 */
 	private String processArithmeticSelector(QueryArithmeticSelector selector) {
 		IQuerySelector leftSelector = selector.getLeftSelector();
 		IQuerySelector rightSelector = selector.getRightSelector();
@@ -629,14 +527,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
-	/**
-	 * Returns the SQL that an opaque selector holds, as it is. When the selector
-	 * names a table and the query has no joins, the table is added to the FROM
-	 * tables.
-	 *
-	 * @param selector the opaque selector
-	 * @return its SQL
-	 */
 	private String processOpaqueSelector(QueryOpaqueSelector selector) {
 		if (this.joinStructList.isEmpty() && selector.getTable() != null) {
 			addFrom(selector.getTable(), selector.getTable());
@@ -650,11 +540,9 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	/////////////////////////////////// ////////////////////////////////////////////////
 
 	/**
-	 * Adds a table to the FROM tables under its physical name, unless it is already
-	 * there.
-	 *
-	 * @param conceptualTableName the name of the table in the query struct
-	 * @param alias               the alias of the table in the query
+	 * Adds the form statement for each table
+	 * 
+	 * @param conceptualTableName The name of the table
 	 */
 	private void addFrom(String conceptualTableName, String alias) {
 		// need to determine if we can have multiple froms or not
@@ -676,9 +564,7 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	////////////////////////////////////// /////////////////////////////////////////////
 
 	/**
-	 * Adds every relationship of the query struct that joins two tables to the
-	 * joins. Any other type is logged and skipped. The tables are always joined on
-	 * equal columns, and the comparator of the relationship is not read.
+	 * Adds the joins for the query
 	 */
 	public void addJoins() {
 		for (IRelation relationship : qs.getRelations()) {
@@ -714,21 +600,16 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Adds a join of two tables to the list of joins. The table of {@code toCol} is
-	 * the source of the join and the table of {@code fromCol} its target. A join
-	 * from {@code Title} to {@code Studio} is then in the query as
-	 * {@code FROM Studio Studio inner join Title Title on Studio.Studio=Title.Studio}.
-	 *
-	 * @param fromCol  the left side of the relationship, a table or
-	 *                 {@code table__column}
-	 * @param joinType the type of the join, such as {@code left.outer.join}, whose
-	 *                 periods become spaces
-	 * @param toCol    the right side of the relationship, a table or
-	 *                 {@code table__column}
+	 * Adds the join to the relationHash which gets added to the query in
+	 * composeQuery
+	 * 
+	 * @param fromCol  The starting column, this can be just a table or
+	 *                 table__column
+	 * @param joinType The type of join
+	 * @param toCol    The ending column, this can be just a table or table__column
 	 */
 	private void addJoin(String fromCol, String joinType, String toCol) {
-		// the first two names are the table and column of fromCol, and the last two
-		// those of toCol
+		// get the parts of the join
 		String[] relConProp = getRelationshipConceptProperties(fromCol, toCol);
 		String targetTable = relConProp[0];
 		String targetColumn = relConProp[1];
@@ -756,9 +637,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	////////////////////////////////////////// adding filters
 	////////////////////////////////////////// ////////////////////////////////////////////
 
-	/**
-	 * Adds the filters of the query struct to the conditions of the WHERE clause.
-	 */
 	public void addFilters() {
 		List<IQueryFilter> filters = qs.getCombinedFilters().getFilters();
 		for (IQueryFilter filter : filters) {
@@ -769,14 +647,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
-	/**
-	 * Builds the SQL text of a filter. It hands the filter to the method for its
-	 * type: simple, AND or OR.
-	 *
-	 * @param filter the filter
-	 * @return the condition, or null when the type of the filter is not supported
-	 *         or it has nothing to add
-	 */
 	private StringBuilder processFilter(IQueryFilter filter) {
 		IQueryFilter.QUERY_FILTER_TYPE filterType = filter.getQueryFilterType();
 		if (filterType == IQueryFilter.QUERY_FILTER_TYPE.SIMPLE) {
@@ -789,13 +659,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		return null;
 	}
 
-	/**
-	 * Builds the text of an OR filter, which joins the filters inside it with
-	 * {@code OR}, such as {@code (Title.Budget > 5 OR Title.Budget < 1)}.
-	 *
-	 * @param filter the OR filter
-	 * @return the condition in parentheses
-	 */
 	private StringBuilder processOrQueryFilter(OrQueryFilter filter) {
 		StringBuilder filterBuilder = new StringBuilder();
 		List<IQueryFilter> filterList = filter.getFilterList();
@@ -812,13 +675,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		return filterBuilder;
 	}
 
-	/**
-	 * Builds the text of an AND filter, which joins the filters inside it with
-	 * {@code AND}, such as {@code (Title.Budget > 1 AND Title.Budget < 5)}.
-	 *
-	 * @param filter the AND filter
-	 * @return the condition in parentheses
-	 */
 	private StringBuilder processAndQueryFilter(AndQueryFilter filter) {
 		StringBuilder filterBuilder = new StringBuilder();
 		List<IQueryFilter> filterList = filter.getFilterList();
@@ -835,16 +691,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		return filterBuilder;
 	}
 
-	/**
-	 * Builds the text of a filter with a single comparison. What stands on each
-	 * side of the comparison decides the method that builds it: a column, values or
-	 * a subquery. A filter with values on the left of a column is turned around
-	 * first, so {@code 5 < Title.Budget} is built as {@code Title.Budget > 5}.
-	 *
-	 * @param filter the comparison
-	 * @return the condition, or null when its two sides are not supported, such as
-	 *         a column against a reactor
-	 */
 	private StringBuilder processSimpleQueryFilter(SimpleQueryFilter filter) {
 		NounMetadata leftComp = filter.getLComparison();
 		NounMetadata rightComp = filter.getRComparison();
@@ -866,27 +712,12 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 			return addSelectorToQueryFilter(leftComp, rightComp,
 					IQueryFilter.getReverseNumericalComparator(thisComparator));
 		} else if (fType == FILTER_TYPE.VALUE_TO_VALUE) {
-			// two constants, where the right one is written first
+			// WHY WOULD YOU DO THIS!!!
 			return addValueToValueFilter(rightComp, leftComp, thisComparator);
 		}
 		return null;
 	}
 
-	/**
-	 * Builds the filter that compares a selector with the result of a subquery. The
-	 * comparator {@code ==} gives {@code Title.Title IN ( SELECT ... )}, and
-	 * {@code !=} or {@code <>} gives {@code NOT IN}. Any other comparator is
-	 * written as it is, such as {@code Title.Budget > (SELECT ...)}.
-	 * <p>
-	 * A new interpreter composes the subquery. It has no engine, so the names in
-	 * the subquery are used as they are.
-	 *
-	 * @param leftComp       the noun that holds the selector
-	 * @param rightComp      the noun that holds the query struct of the subquery
-	 * @param thisComparator the comparator between the two
-	 * @return the condition, or null when the interpreter of the subquery cannot be
-	 *         created
-	 */
 	private StringBuilder addSelectorToQueryFilter(NounMetadata leftComp, NounMetadata rightComp,
 			String thisComparator) {
 		// get the left side
@@ -894,8 +725,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		String leftSelectorExpression = processSelector(leftSelector, false);
 
 		SelectQueryStruct subQs = (SelectQueryStruct) rightComp.getValue();
-		// the subquery needs an interpreter of its own, since this one holds the
-		// clauses of the outer query
 		ImpalaSqlInterpreter innerInterpreter;
 		try {
 			innerInterpreter = this.getClass().newInstance();
@@ -907,8 +736,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 			String innerQuery = innerInterpreter.composeQuery();
 
 			StringBuilder filterBuilder = new StringBuilder(leftSelectorExpression);
-			// a subquery can return several rows, so equals becomes IN and not equals
-			// becomes NOT IN
 			if (thisComparator.trim().equals("==")) {
 				filterBuilder.append(" IN ( ").append(innerQuery).append(" ) ");
 			} else if (thisComparator.trim().equals("!=") || thisComparator.equals("<>")) {
@@ -925,16 +752,12 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Builds the filter that compares a selector with one or more values. The
-	 * comparator {@code ==} gives {@code (Title.Genre) IN ( 'Drama' , 'Action' )},
-	 * and {@code !=} or {@code <>} gives {@code NOT IN}. The search {@code ?like}
-	 * gives a {@code LIKE} for each value, joined with {@code OR}. Any other
-	 * comparator is written as it is, such as {@code (Title.Budget) > 5}.
-	 *
-	 * @param leftComp       the noun that holds the selector
-	 * @param rightComp      the noun that holds the value or the list of values
-	 * @param thisComparator the comparator between the two
-	 * @return the condition
+	 * Add filter for a column to values
+	 * 
+	 * @param filter
+	 * @param leftComp
+	 * @param rightComp
+	 * @param thisComparator
 	 */
 	private StringBuilder addSelectorToValuesFilter(NounMetadata leftComp, NounMetadata rightComp,
 			String thisComparator) {
@@ -951,11 +774,10 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 			String leftConcept = leftConProp[0];
 			String leftProperty = leftConProp[1];
 
-			// the OWL stores the type of a key column on its Concept URI, and the type of
-			// any other column on its property URI
 			if (engine != null && !engine.isBasic()) {
 				leftDataType = this.engine
 						.getDataTypes("http://semoss.org/ontologies/Concept/" + leftProperty + "/" + leftConcept);
+				// ugh, need to try if it is a property
 				if (leftDataType == null) {
 					leftDataType = this.engine.getDataTypes(
 							"http://semoss.org/ontologies/Relation/Contains/" + leftProperty + "/" + leftConcept);
@@ -969,7 +791,7 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		}
 
 		List<Object> objects = new ArrayList<Object>();
-		// the noun holds a single value or a list of values
+		// ugh... this is gross
 		if (rightComp.getValue() instanceof List) {
 			objects.addAll((List) rightComp.getValue());
 		} else {
@@ -978,9 +800,8 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 
 		StringBuilder filterBuilder = new StringBuilder();
 		if (thisComparator.trim().equals("?like")) {
-			// LIKE takes one pattern, so each value needs its own LIKE. The first value is
-			// written here and the loop adds the others. Both sides are in lower case, so
-			// the search ignores case
+			// like requires OR statements for multiple
+			// cannot use same logic as IN :(
 			int i = 0;
 			int size = objects.size();
 			List<Object> newObjects = new ArrayList<Object>();
@@ -998,7 +819,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 			}
 			filterBuilder.append(")");
 		} else {
-			// one comparison covers all the values
 			filterBuilder.append("(").append(leftSelectorExpression).append(")");
 			String myFilterFormatted = getFormatedObject(leftDataType, objects, thisComparator);
 
@@ -1015,14 +835,11 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Builds the filter that compares two selectors, such as
-	 * {@code Title.Revenue > Title.Budget}. The comparator {@code ==} is written as
-	 * {@code =}, and {@code <>} as {@code !=}.
-	 *
-	 * @param leftComp       the noun that holds the selector on the left
-	 * @param rightComp      the noun that holds the selector on the right
-	 * @param thisComparator the comparator between the two
-	 * @return the condition
+	 * Add filter for column to column
+	 * 
+	 * @param leftComp
+	 * @param rightComp
+	 * @param thisComparator
 	 */
 	private StringBuilder addSelectorToSelectorFilter(NounMetadata leftComp, NounMetadata rightComp,
 			String thisComparator) {
@@ -1046,24 +863,13 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 		return filterBuilder;
 	}
 
-	/**
-	 * Builds the filter that compares constants with constants, such as
-	 * {@code 'a' = 'b'}. A side whose type is a decimal is written as numbers, and
-	 * any other side as text in single quotes. The comparator {@code ==} is written
-	 * as {@code =}, and {@code <>} as {@code !=}.
-	 *
-	 * @param leftComp   the noun that is written on the left
-	 * @param rightComp  the noun that is written on the right
-	 * @param comparator the comparator between the two
-	 * @return the condition
-	 */
 	private StringBuilder addValueToValueFilter(NounMetadata leftComp, NounMetadata rightComp, String comparator) {
-		// no side is a column, so there is no column type to follow. The type of the
-		// noun decides how its value is written
+		// WE ARE COMPARING A CONSTANT TO ANOTHER CONSTANT
+		// ... what is the point of this... this is a dumb thing... you are dumb
 
 		PixelDataType lCompType = leftComp.getNounType();
 		List<Object> leftObjects = new ArrayList<Object>();
-		// the noun holds a single value or a list of values
+		// ugh... this is gross
 		if (leftComp.getValue() instanceof List) {
 			leftObjects.addAll((List) leftComp.getValue());
 		} else {
@@ -1080,7 +886,7 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 
 		PixelDataType rCompType = rightComp.getNounType();
 		List<Object> rightObjects = new ArrayList<Object>();
-		// the noun holds a single value or a list of values
+		// ugh... this is gross
 		if (rightComp.getValue() instanceof List) {
 			rightObjects.addAll((List) rightComp.getValue());
 		} else {
@@ -1113,18 +919,13 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Builds the SQL text of values, separated by commas, such as
-	 * {@code 'Drama' , 'Action'}. A number is written as it is, a date as
-	 * {@code 'yyyy-MM-dd'}, and any other value as text in single quotes. In text,
-	 * each single quote is doubled, and double quotes and outer spaces are left
-	 * out. The search {@code ?like} puts a wildcard on both sides, such as
-	 * {@code '%abc%'}.
-	 *
-	 * @param dataType   the data type of the values, or null to go by the Java type
-	 *                   of the first value
-	 * @param objects    the values
-	 * @param comparator the comparator that the values are used with
-	 * @return the text, which is empty when there are no values
+	 * This is an optimized version when we know we can get all the objects into the
+	 * proper sql query string in one go
+	 * 
+	 * @param dataType
+	 * @param objects
+	 * @param comparator
+	 * @return
 	 */
 	private String getFormatedObject(String dataType, List<Object> objects, String comparator) {
 		// this will hold the sql acceptable format of the object
@@ -1150,7 +951,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 					myObj.append(" , ").append(objects.get(i));
 				}
 			} else if (SemossDataType.DATE == type) {
-				// a search matches any part of the date, so it gets a wildcard on both sides
 				String leftWrapper = null;
 				String rightWrapper = null;
 				if (!comparator.equalsIgnoreCase(SEARCH_COMPARATOR)) {
@@ -1164,15 +964,16 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 				// get the first value
 				String val = objects.get(0).toString();
 				String d = Utility.getDate(val);
+				// get the first value
 				myObj.append(leftWrapper).append(d).append(rightWrapper);
 				i++;
 				for (; i < size; i++) {
 					val = objects.get(i).toString();
 					d = Utility.getDate(val);
+					// get the first value
 					myObj.append(" , ").append(leftWrapper).append(d).append(rightWrapper);
 				}
 			} else {
-				// a search matches any part of the text, so it gets a wildcard on both sides
 				String leftWrapper = null;
 				String rightWrapper = null;
 				if (!comparator.equalsIgnoreCase(SEARCH_COMPARATOR)) {
@@ -1183,12 +984,14 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 					rightWrapper = "%'";
 				}
 
-				// two single quotes inside a SQL text stand for one
+				// get the first value
 				String val = objects.get(0).toString().replace("\"", "").replace("'", "''").trim();
+				// get the first value
 				myObj.append(leftWrapper).append(val).append(rightWrapper);
 				i++;
 				for (; i < size; i++) {
 					val = objects.get(i).toString().replace("\"", "").replace("'", "''").trim();
+					// get the first value
 					myObj.append(" , ").append(leftWrapper).append(val).append(rightWrapper);
 				}
 			}
@@ -1206,7 +1009,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 					myObj.append(" , ").append(objects.get(i));
 				}
 			} else if (object instanceof java.util.Date || object instanceof java.sql.Date) {
-				// a search matches any part of the date, so it gets a wildcard on both sides
 				String leftWrapper = null;
 				String rightWrapper = null;
 				if (!comparator.equalsIgnoreCase(SEARCH_COMPARATOR)) {
@@ -1220,15 +1022,16 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 				// get the first value
 				String val = objects.get(0).toString();
 				String d = Utility.getDate(val);
+				// get the first value
 				myObj.append(leftWrapper).append(d).append(rightWrapper);
 				i++;
 				for (; i < size; i++) {
 					val = objects.get(i).toString();
 					d = Utility.getDate(val);
+					// get the first value
 					myObj.append(" , ").append(leftWrapper).append(d).append(rightWrapper);
 				}
 			} else {
-				// a search matches any part of the text, so it gets a wildcard on both sides
 				String leftWrapper = null;
 				String rightWrapper = null;
 				if (!comparator.equalsIgnoreCase(SEARCH_COMPARATOR)) {
@@ -1239,12 +1042,14 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 					rightWrapper = "%'";
 				}
 
-				// two single quotes inside a SQL text stand for one
+				// get the first value
 				String val = objects.get(0).toString().replace("\"", "").replace("'", "''").trim();
+				// get the first value
 				myObj.append(leftWrapper).append(val).append(rightWrapper);
 				i++;
 				for (; i < size; i++) {
 					val = objects.get(i).toString().replace("\"", "").replace("'", "''").trim();
+					// get the first value
 					myObj.append(" , ").append(leftWrapper).append(val).append(rightWrapper);
 				}
 			}
@@ -1259,17 +1064,9 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	////////////////////////////////////// append order by
 	////////////////////////////////////// ////////////////////////////////////////////
 
-	/**
-	 * Adds the ORDER BY clause to the query, such as
-	 * {@code ORDER BY Title.Title ASC , Title.Budget DESC}. A sort is only added
-	 * when the query returns its alias or column. Any other sort, and a custom
-	 * sort, is skipped. The query stays as it is when there is no sort to add.
-	 *
-	 * @param query the query so far, which is changed
-	 * @return the same query
-	 */
 	public StringBuilder appendOrderBy(StringBuilder query) {
-		// the sorts of the query struct, and then those of its panels
+		// grab the order by and get the corresponding display name for that order by
+		// column
 		List<IQuerySort> orderByList = ((SelectQueryStruct) this.qs).getCombinedOrderBy();
 		List<StringBuilder> validOrderBys = new ArrayList<>();
 		for (IQuerySort orderBy : orderByList) {
@@ -1279,7 +1076,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 				String columnConceptualName = orderBySelector.getColumn();
 				ORDER_BY_DIRECTION orderByDir = orderBySelector.getSortDir();
 
-				// a sort without a column names a table, or the alias of a calculated selector
 				boolean origPrim = false;
 				if (columnConceptualName.equals(SelectQueryStruct.PRIM_KEY_PLACEHOLDER)) {
 					origPrim = true;
@@ -1293,7 +1089,7 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 
 				// might want to order by a derived column being returned
 				if (origPrim && this.selectorAliases.contains((tableConceptualName.toLowerCase()))) {
-					// an alias stands alone, without a table in front of it
+					// either instantiate the string builder or add a comma for multi sort
 					// thisOrderBy.append("\"").append(tableConceptualName).append("\"");
 					thisOrderBy.append(tableConceptualName);
 				}
@@ -1339,18 +1135,9 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	////////////////////////////////////// append group by
 	////////////////////////////////////// ////////////////////////////////////////////
 
-	/**
-	 * Adds the GROUP BY clause to the query, such as
-	 * {@code GROUP BY Title.Genre, Title.Studio}. It holds every selector of the
-	 * query, where a function is written as its call. The group by of the query
-	 * struct is not read.
-	 *
-	 * @param query the query so far, which is changed
-	 * @return the same query
-	 * @throws IllegalArgumentException when a selector is not a column or a
-	 *                                  function
-	 */
 	public StringBuilder appendGroupBy(StringBuilder query) {
+		// grab the order by and get the corresponding display name for that order by
+		// column
 
 		List<IQuerySelector> selectorTest = qs.getSelectors();
 		String groupByName = null;
@@ -1382,7 +1169,7 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 				groupByName += ", " + processFunctionSelector(queryFunctionSelector);
 			} else {
 				String errorMessage = "Cannot group by non QueryColumnSelector and QueryFunctionSelector types yet...";
-				logger.error("Cannot group by a selector of type {}", type);
+				logger.error(errorMessage);
 				throw new IllegalArgumentException(errorMessage);
 			}
 		}
@@ -1400,12 +1187,10 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	//////////////////////////////////// /////////////////////////////////////////
 
 	/**
-	 * Gets the physical name of a table. It is looked up in the OWL once and then
-	 * kept. Without an engine, or with a basic one that has no OWL, the given name
-	 * is already the physical name.
-	 *
-	 * @param tablePixelName the name of the table in the query struct
-	 * @return the physical name of the table
+	 * Get the physical name of the table
+	 * 
+	 * @param tablePixelName The pixel name of the table
+	 * @return
 	 */
 	protected String getPhysicalTableNameFromConceptualName(String tablePixelName) {
 		// if engine present
@@ -1430,13 +1215,11 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Gets the physical name of a column. It is looked up in the OWL once and then
-	 * kept. Without an engine, or with a basic one that has no OWL, the given name
-	 * is already the physical name.
-	 *
-	 * @param tablePixelName  the name of the table in the query struct
-	 * @param columnPixelName the name of the column in the query struct
-	 * @return the physical name of the column
+	 * Get the physical name for a property
+	 * 
+	 * @param tablePixelName  The pixel name of the table
+	 * @param columnPixelName The pixel name of the property
+	 * @return The physical name of the property
 	 */
 	protected String getPhysicalPropertyNameFromConceptualName(String tablePixelName, String columnPixelName) {
 		String pixelName = tablePixelName + "__" + columnPixelName;
@@ -1458,12 +1241,10 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Gets the key column of a table, for a selector or a join that names a table
-	 * without a column. It is looked up in the OWL once and then kept.
-	 *
-	 * @param conceptualTableName the name of the table in the query struct
-	 * @return the key column, which is null when the OWL has none for the table.
-	 *         Without an engine it is the given name
+	 * Get the primary key from the conceptual table name
+	 * 
+	 * @param table The conceptual table name
+	 * @return The physical table name
 	 */
 	@Deprecated
 	protected String getPrimKey4Table(String conceptualTableName) {
@@ -1480,11 +1261,10 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Gets the alias that the query uses for a table, which is the name of the
-	 * table itself.
-	 *
-	 * @param curTableName the name of the table
-	 * @return the alias
+	 * Get the alias for each table name
+	 * 
+	 * @param tableName The table name
+	 * @return The alias for the table name
 	 */
 	public String getAlias(String curTableName) {
 		return curTableName;
@@ -1513,21 +1293,21 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	/////////////////////////////// /////////////////////////////////////////
 
 	/**
-	 * Gets the columns that join two tables, by their physical names. Each side is
-	 * a table or {@code table__column}:
-	 * <p>
-	 * When both sides name a column, those two columns are the join. When only one
-	 * side does, it is joined to the key column of the other table. When neither
-	 * side does, the OWL has a relationship between the two tables that names the
-	 * columns.
-	 * <p>
-	 * The result is kept, so a pair of tables is looked up once.
-	 *
-	 * @param fromString the left side of the join
-	 * @param toString   the right side of the join
-	 * @return an array of the left table, left column, right table and right
-	 *         column. All four are null when neither side names a column and the
-	 *         OWL has no relationship to use
+	 * Gets the 4 parts needed to define a relationship 1) the start table 2) the
+	 * start tables column 3) the end table 4) the end tables column
+	 * 
+	 * We have 3 situations 1) If all 4 parts are defined within the fromString and
+	 * toString parameters by utilizing a "__", then it just converts to the
+	 * physical names and is done 2) If startTable and start column is defined but
+	 * endTable/endColumn is not, it assumes the input for endString is a concept
+	 * and should bind on its primary key. This is analogous for when endTable and
+	 * end column are defined but the startString is not. 3) Neither are defined, so
+	 * we must use the OWL to define the relationship between the 2 tables
+	 * 
+	 * @param fromString The start string defining the table/column
+	 * @param toString   The end string defining the table/column
+	 * @return String[] of length 4 where the indices are [startTable, startCol,
+	 *         endTable, endCol]
 	 */
 	private String[] getRelationshipConceptProperties(String fromString, String toString) {
 		if (relationshipConceptPropertiesMap.containsKey(fromString + "__" + toString)) {
@@ -1609,8 +1389,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 			// need to figure out what the predicate is from the owl
 			// also need to determine the direction of the relationship -- if it is forward
 			// or backward
-			// the sort puts the general Relation predicate after the ones that name the
-			// columns of a join
 			String query = "SELECT ?relationship WHERE {<" + fromURI + "> ?relationship <" + toURI
 					+ "> } ORDER BY DESC(?relationship)";
 			logger.info("{}", query);
@@ -1620,7 +1398,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 				if (res.hasNext()) {
 					predURI = res.next().getBinding(res.getBindingNames().get(0)).getValue().toString();
 				} else {
-					// the relationship can also be stored from the second table to the first
 					query = "SELECT ?relationship WHERE {<" + toURI + "> ?relationship <" + fromURI
 							+ "> } ORDER BY DESC(?relationship)";
 					logger.info("{}", query);
@@ -1632,9 +1409,6 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 			} catch (QueryEvaluationException e) {
 				logger.info("{}", predURI);
 			}
-			// the last part of the predicate names the columns as
-			// table.column.table.column. A table can have its schema in front, which makes
-			// six parts
 			String[] predPieces = Utility.getInstanceName(predURI).split("[.]");
 			if (predPieces.length == 4) {
 				fromTable = predPieces[0];
@@ -1660,12 +1434,14 @@ public class ImpalaSqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Gets the physical table and column of a name. A name such as
-	 * {@code Title__Budget} gives that table and column. A name such as
-	 * {@code Title} gives the table and its key column.
-	 *
-	 * @param concept_property the name of a table, or {@code table__column}
-	 * @return an array of the physical table and the physical column
+	 * Returns the physical concept name and property name for a given input If the
+	 * input contains a "__" it returns the physical from both the the concept and
+	 * the property If the input doesn't contain a "__", get the concept and the
+	 * primary key
+	 * 
+	 * @param concept_property The input string
+	 * @return String[] containing the concept physical at index 0 and property
+	 *         physical at index 1
 	 */
 	private String[] getConceptProperty(String concept_property) {
 		String conceptPhysical = null;

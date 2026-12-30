@@ -40,9 +40,6 @@ import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -66,7 +63,7 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.util.Constants;
-import prerna.util.InternalUtility;
+import prerna.util.DIHelper;
 import prerna.util.Utility;
 
 public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
@@ -97,8 +94,9 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 
 		// validate
 		String expectedPath = Utility
-				.normalizePath(projectDir + fileSeparator + projectName + "__" + projectId + fileSeparator) + "app_root"
-				+ "/" + "version" + fileSeparator + rdbmsId + fileSeparator + ".cache";
+				.normalizePath(projectDir + fileSeparator
+						+ projectName + "__" + projectId + fileSeparator)
+				+ "app_root" + "/" + "version" + fileSeparator + rdbmsId + fileSeparator + ".cache";
 		assertEquals(expectedPath, insightFolderPath);
 	}
 
@@ -115,8 +113,9 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 		// validate
 		String fileSeparator = java.nio.file.FileSystems.getDefault().getSeparator();
 		String expectedPath = Utility
-				.normalizePath(projectDir + fileSeparator + projectName + "__" + projectId + fileSeparator) + "app_root"
-				+ "/" + "version" + fileSeparator + rdbmsId + fileSeparator + ".cache";
+				.normalizePath(projectDir + fileSeparator
+						+ projectName + "__" + projectId + fileSeparator)
+				+ "app_root" + "/" + "version" + fileSeparator + rdbmsId + fileSeparator + ".cache";
 		assertEquals(expectedPath, insightFolderPath);
 	}
 
@@ -141,8 +140,9 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 
 		// validate base path
 		String expectedPath = Utility
-				.normalizePath(projectDir + fileSeparator + projectName + "__" + projectId + fileSeparator) + "app_root"
-				+ "/" + "version" + fileSeparator + rdbmsId + fileSeparator + ".cache" + fileSeparator;
+				.normalizePath(projectDir + fileSeparator
+						+ projectName + "__" + projectId + fileSeparator)
+				+ "app_root" + "/" + "version" + fileSeparator + rdbmsId + fileSeparator + ".cache" + fileSeparator;
 		assertTrue(insightFolderPath.startsWith(expectedPath));
 
 		// validate params to hex value
@@ -210,7 +210,7 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 		File viewData = new File(tempDir + "/test" + "/ViewData.json");
 		assertTrue(viewData.exists());
 	}
-
+	
 	@Test
 	public void testCacheInvalidInsight() throws Exception {
 		// insight folder test vars
@@ -221,11 +221,12 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 		in.setRdbmsId(rdbmsId);
 		in.setProjectId(projectId);
 		in.setProjectName(projectName);
-
+		
 		try {
 			InsightCacheUtility.cacheInsight(in, null, null);
 			fail();
-		} catch (IOException e) {
+		}
+		catch (IOException e) {
 			assertEquals("Cannot jsonify an insight that is not saved", e.getMessage());
 		}
 	}
@@ -282,7 +283,7 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 		return fileCount;
 	}
 
-	// @Test
+	//@Test
 	public void testReadInsightCache() throws IOException {
 
 		// insight folder test vars
@@ -307,19 +308,24 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 		projProps.setProperty(Constants.USERNAME, "sa");
 		projProps.setProperty(Constants.PASSWORD, "");
 		projProps.setProperty(Constants.CONNECTION_URL, "jdbc:h2:nio:@BaseFolder@/project/" + projectName + "__"
-				+ projectId + "/insights_database;query_timeout=180000;cache_size=32768");
+				+ projectId
+				+ "/insights_database;query_timeout=180000;cache_size=32768");
 
 		Files.createDirectories(projectDir);
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(projSmss)) {
 			projProps.store(out, "Project Properties");
+		} catch (IOException e) {
+			e.printStackTrace();
 		}
 
 		Insight in = new Insight();
 		in.setRdbmsId(rdbmsId);
 		in.setProjectId(projectId);
 		in.setProjectName(projectName);
-		InternalUtility.setProjectSmssPath(projectId, projSmss.getAbsolutePath());
+		DIHelper.getInstance().setProjectProperty(projectId + "_" + Constants.STORE,
+				projSmss.getAbsolutePath());
+
 
 		try (MockedStatic<SecurityInsightUtils> ignored = Mockito.mockStatic(SecurityInsightUtils.class)) {
 			in.runPixel("Date();");
@@ -354,7 +360,7 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 		in.setProjectId(projectId);
 		in.setProjectName(projectName);
 		in.runPixel("Date();");
-
+		
 		// cache the insight
 		InsightCacheUtility.cacheInsight(in, new HashSet<>(), new HashMap<>());
 
@@ -365,8 +371,8 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 		assertFalse(viewData.get("insightID").toString().isEmpty());
 	}
 
-	// this needs fixed
-	// @Test
+    // this needs fixed
+	//@Test
 	public void testDeleteCache() throws Exception {
 		String fileSeparator = java.nio.file.FileSystems.getDefault().getSeparator();
 
@@ -388,21 +394,26 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 		projProps.setProperty(Constants.USERNAME, "sa");
 		projProps.setProperty(Constants.PASSWORD, "");
 		projProps.setProperty(Constants.CONNECTION_URL, "jdbc:h2:nio:@BaseFolder@/project/" + projectName + "__"
-				+ projectId + "/insights_database;query_timeout=180000;cache_size=32768");
+				+ projectId
+				+ "/insights_database;query_timeout=180000;cache_size=32768");
 
 		Files.createDirectories(projectDir);
 		// save prop file
 		try (FileOutputStream out = new FileOutputStream(projSmss)) {
 			projProps.store(out, "Project Properties");
+		} catch (IOException e) {
+			e.printStackTrace();
 		}
 
-		String myProjectFolderPath = Utility.normalizePath(projectDir + fileSeparator + projectName + "__" + projectId);
+		String myProjectFolderPath = Utility.normalizePath(projectDir + fileSeparator + projectName + "__"
+				+ projectId);
 
 		Insight in = new Insight();
 		in.setRdbmsId(rdbmsId);
 		in.setProjectId(projectId);
 		in.setProjectName(projectName);
-		InternalUtility.setProjectSmssPath(projectId, projSmss.getAbsolutePath());
+		DIHelper.getInstance().setProjectProperty(projectId + "_" + Constants.STORE,
+				projSmss.getAbsolutePath());
 
 		// set up base folder
 		try (MockedStatic<SecurityInsightUtils> ignored = Mockito.mockStatic(SecurityInsightUtils.class)) {
@@ -446,29 +457,6 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 			IProject proj = Utility.getProject(projectId);
 			proj.close();
 		}
-	}
-
-	@Test
-	public void testIsRefreshDue_onceAScheduledTimeHasPassed() throws Exception {
-		// every day at 6 AM in the application's time zone
-		String daily = "0 0 6 * * ?";
-		ZoneId zone = Utility.getApplicationZoneIdObj();
-		Instant cachedAt = ZonedDateTime.of(2026, 3, 2, 9, 0, 0, 0, zone).toInstant();
-
-		// the next refresh is on March 3 at 6 AM
-		assertFalse(InsightCacheUtility.isRefreshDue(daily, cachedAt,
-				ZonedDateTime.of(2026, 3, 3, 5, 59, 59, 0, zone).toInstant()));
-		assertTrue(InsightCacheUtility.isRefreshDue(daily, cachedAt,
-				ZonedDateTime.of(2026, 3, 3, 6, 0, 0, 0, zone).toInstant()));
-		assertTrue(InsightCacheUtility.isRefreshDue(daily, cachedAt,
-				ZonedDateTime.of(2026, 3, 9, 1, 0, 0, 0, zone).toInstant()));
-	}
-
-	@Test
-	public void testIsRefreshDue_neverForAScheduleWithNoTimeLeft() throws Exception {
-		Instant cachedAt = Instant.parse("2026-03-02T09:00:00Z");
-		assertFalse(
-				InsightCacheUtility.isRefreshDue("0 0 6 1 1 ? 2020", cachedAt, Instant.parse("2027-01-01T00:00:00Z")));
 	}
 
 	@Test

@@ -94,7 +94,7 @@ public class MicrosoftOneDriveListDrivesReactor extends AbstractMicrosoftOneDriv
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"List the OneDrive drives the signed in user can reach: their own, and the drives holding the files shared with them.")
-				.key(ReactorKeysEnum.LIMIT, key -> key.minimum(1).description(
-						"Optional maximum number of drives to return. All drives are returned when omitted."));
+				.key(ReactorKeysEnum.LIMIT,
+						"Optional maximum number of drives to return. All drives are returned when omitted.");
 	}
 }

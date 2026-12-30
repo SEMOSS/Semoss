@@ -59,35 +59,30 @@ import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.gson.GsonUtility;
 
-/**
- * Creates a blocks app project from the given blocks json and commits the json
- * to the project's portals folder.
- *
- * @deprecated the blocks app is being phased out
- */
-@Deprecated
 public class CreateAppFromBlocksReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateAppFromBlocksReactor.class);
 
 	private static final String CLASS_NAME = CreateAppFromBlocksReactor.class.getName();
 
-	@Deprecated
+	/*
+	 * This class is used to construct a new project using an existing project as a
+	 * template. It can be considered a deep copy in that all insights from the
+	 * template are also copied to the new project
+	 */
 	public CreateAppFromBlocksReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.PROJECT.getKey(),
-				ReactorKeysEnum.GLOBAL.getKey(), ReactorKeysEnum.PROVIDER.getKey(), ReactorKeysEnum.URL.getKey(),
-				ReactorKeysEnum.JSON.getKey() };
+		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.GLOBAL.getKey(),
+				ReactorKeysEnum.PROVIDER.getKey(), ReactorKeysEnum.URL.getKey(), ReactorKeysEnum.JSON.getKey() };
 	}
 
-	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		Logger logger = getLogger(CLASS_NAME);
 
 		organizeKeys();
-		int index = 1;
+		int index = 0;
 
-		String newProjectName = this.keyValue.get(ReactorKeysEnum.CATALOG_NAME.getKey());
+		String newProjectName = this.keyValue.get(this.keysToGet[index++]);
 		// if project name is not valid, throw error
 		if (!Utility.validateName(newProjectName)) {
 			// error and redirect to try again
@@ -171,7 +166,7 @@ public class CreateAppFromBlocksReactor extends AbstractReactor {
 		return super.getReactorDefinition().description(
 				"Creates a new BLOCKS app with the given name from a blocks JSON, commits the JSON as the app's first version, and returns the new app's details.")
 				.key(ReactorKeysEnum.GLOBAL, key -> key.type(Boolean.class))
-				.key(ReactorKeysEnum.CATALOG_NAME,
+				.key(ReactorKeysEnum.PROJECT,
 						"The name for this project. Note: the project ID is randomly generated and is not passed into this method")
 				.key(ReactorKeysEnum.PROVIDER,
 						"The GIT provider - user must be logged in with this provider for credentials")

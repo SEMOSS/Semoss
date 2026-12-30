@@ -44,7 +44,6 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
@@ -62,7 +61,6 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
-@ExtendWith(BrainOnExtension.class)
 class BrainOutgoingEmailDbUnitTests {
 
 	private Connection connection;
@@ -84,19 +82,16 @@ class BrainOutgoingEmailDbUnitTests {
 		IRDBMSEngine engine = mock(IRDBMSEngine.class);
 		when(engine.getConnection()).thenReturn(connection);
 		when(engine.getQueryUtil()).thenReturn(queryUtil);
-		when(engine.getPreparedStatement(anyString()))
-				.thenAnswer(call -> connection.prepareStatement(call.getArgument(0)));
+		when(engine.getPreparedStatement(anyString())).thenAnswer(call -> connection.prepareStatement(call.getArgument(0)));
 		registry = mockStatic(SystemEngineRegistry.class);
 		registry.when(SystemEngineRegistry::getCollaborationDb).thenReturn(engine);
 		try (Statement statement = connection.createStatement()) {
-			for (Pair<String, List<Pair<String, String>>> table : new CollaborationOwlCreator(queryUtil)
-					.getDBSchema()) {
+			for (Pair<String, List<Pair<String, String>>> table : new CollaborationOwlCreator(queryUtil).getDBSchema()) {
 				List<String> columns = new ArrayList<>();
 				for (Pair<String, String> column : table.getValue1()) {
 					// quoted as the server quotes them: H2 2.x reserves words such as VALUE
 					String name = column.getValue0();
-					columns.add((queryUtil.isSelectorKeyword(name) ? queryUtil.getEscapeKeyword(name) : name) + " "
-							+ column.getValue1());
+					columns.add((queryUtil.isSelectorKeyword(name) ? queryUtil.getEscapeKeyword(name) : name) + " " + column.getValue1());
 				}
 				statement.execute("CREATE TABLE " + table.getValue0() + " (" + String.join(", ", columns) + ")");
 			}
@@ -120,8 +115,8 @@ class BrainOutgoingEmailDbUnitTests {
 		rooms = mockStatic(RoomUtils.class);
 		rooms.when(() -> RoomUtils.getOrLoadRoom("room-1", insight)).thenReturn(room);
 		logs = mockStatic(ModelInferenceLogsUtils.class);
-		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(owner, List.of("room-1"))).thenReturn(
-				List.of(Map.of("ROOM_ID", "room-1", "PROJECT_ID", CollaborationUtils.COLLABORATION_PROJECT_ID)));
+		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(token.getId(), List.of("room-1")))
+				.thenReturn(List.of(Map.of("ROOM_ID", "room-1", "PROJECT_ID", CollaborationUtils.COLLABORATION_PROJECT_ID)));
 		login = mockStatic(MicrosoftLoginUtils.class);
 		login.when(() -> MicrosoftLoginUtils.getValidAccessToken(user)).thenReturn("token");
 		http = mockStatic(HttpHelperUtility.class);
@@ -154,9 +149,7 @@ class BrainOutgoingEmailDbUnitTests {
 		assertEquals("you", value("SELECT SOURCE FROM BRAIN_THREAD_TOPIC"));
 		assertEquals(Boolean.TRUE, value("SELECT IS_PRIMARY FROM BRAIN_THREAD_TOPIC"));
 		assertEquals("linked", value("SELECT STATE FROM BRAIN_THREAD_ROOM"));
-		assertEquals(
-				"message:email:"
-						+ CollaborationDbUtils.deterministicId(ownerId, ownerType, "email", "<Original@Example.com>"),
+		assertEquals("message:email:" + CollaborationDbUtils.deterministicId(ownerId, ownerType, "email", "<Original@Example.com>"),
 				value("SELECT THREAD_KEY FROM BRAIN_THREAD_ALIAS"));
 		assertEquals(expected, value("SELECT THREAD_ID FROM BRAIN_THREAD_ALIAS"));
 	}
@@ -220,7 +213,7 @@ class BrainOutgoingEmailDbUnitTests {
 
 	@Test
 	void anotherUsersCachedRoomCannotLinkOrReadADraft() {
-		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(any(), anyList())).thenReturn(List.of());
+		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(anyString(), anyList())).thenReturn(List.of());
 		assertThrows(IllegalArgumentException.class, () -> BrainOutgoingEmail.trackDraft(insight, "draft-1"));
 		assertEquals(0, count("BRAIN_THREAD"));
 		http.verifyNoInteractions();
@@ -252,8 +245,8 @@ class BrainOutgoingEmailDbUnitTests {
 	@Test
 	void longInternetMessageIdsFitTheExistingAliasKey() throws Exception {
 		String messageId = "<" + "A".repeat(260) + "@Example.com>";
-		http.when(() -> HttpHelperUtility.getRequest(anyString(), anyMap(), isNull(), isNull(), isNull())).thenReturn(
-				"{\"id\":\"draft-1\",\"conversationId\":\"conv-1\",\"internetMessageId\":\"" + messageId + "\"}");
+		http.when(() -> HttpHelperUtility.getRequest(anyString(), anyMap(), isNull(), isNull(), isNull()))
+				.thenReturn("{\"id\":\"draft-1\",\"conversationId\":\"conv-1\",\"internetMessageId\":\"" + messageId + "\"}");
 		BrainOutgoingEmail.trackDraft(insight, "draft-1");
 		assertEquals("message:email:" + CollaborationDbUtils.deterministicId(ownerId, ownerType, "email", messageId),
 				value("SELECT THREAD_KEY FROM BRAIN_THREAD_ALIAS"));
@@ -274,98 +267,6 @@ class BrainOutgoingEmailDbUnitTests {
 		assertEquals("linked", value("SELECT STATE FROM BRAIN_THREAD_ROOM"));
 		assertEquals(0, count("BRAIN_THREAD_ALIAS"));
 		assertEquals(0, count("BRAIN_MESSAGE"));
-	}
-
-	// ---- whose topics a sent email takes ----
-
-	@Test
-	void aTopicBrainTaggedTheChatWithIsNotFiledAsTheOwnersOnSend() throws Exception {
-		chatTopic("topic-guessed", "brain");
-		chatTopic("topic-asked", "agent");
-		// the owner already said this conversation is not about the topic Brain then
-		// guessed for the chat
-		String threadId = sentThread();
-		CollaborationDbUtils.update("INSERT INTO BRAIN_THREAD (OWNER_ID, OWNER_TYPE, THREAD_ID, THREAD_KEY, SOURCE) "
-				+ "VALUES (?, ?, ?, 'email:conv-1', 'email')", ownerId, ownerType, threadId);
-		CollaborationDbUtils.update("INSERT INTO BRAIN_THREAD_TOPIC_REJECTION (OWNER_ID, OWNER_TYPE, THREAD_ID, "
-				+ "TOPIC_ID) VALUES (?, ?, ?, 'topic-guessed')", ownerId, ownerType, threadId);
-
-		BrainOutgoingEmail.trackDraft(insight, "draft-1");
-
-		// the owner's own chat topic and the one they
-		// asked the assistant to tag, never Brain's guess
-		assertEquals(List.of("topic-1:you", "topic-asked:you"), links(threadId));
-		assertEquals("topic-guessed", value("SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC_REJECTION"));
-	}
-
-	@Test
-	void aTopicTheChatTookFromItsThreadIsFiledOnlyWhenTheOwnerFiledThatThread() throws Exception {
-		chatTopic("topic-thread", "thread");
-		threadChat("th-origin");
-		CollaborationDbUtils.update("INSERT INTO BRAIN_THREAD (OWNER_ID, OWNER_TYPE, THREAD_ID, THREAD_KEY, SOURCE) "
-				+ "VALUES (?, ?, 'th-origin', 'email:origin', 'email')", ownerId, ownerType);
-		CollaborationDbUtils
-				.update("INSERT INTO BRAIN_THREAD_TOPIC (OWNER_ID, OWNER_TYPE, THREAD_ID, TOPIC_ID, SOURCE, "
-						+ "CONFIDENCE, IS_PRIMARY, CLASSIFIER_VERSION, CHANGED_BY) VALUES (?, ?, 'th-origin', 'topic-thread', "
-						+ "'confirmed', 90, TRUE, 'jev-v2:engine', 'brain')", ownerId, ownerType);
-
-		// Brain filed the chat's thread there: new mail
-		// from the chat is left for the next sync to file
-		BrainOutgoingEmail.trackDraft(insight, "draft-1");
-		assertEquals(List.of("topic-1:you"), links(sentThread()));
-
-		// the owner files that thread there themselves: mail sent from its chat follows
-		CollaborationDbUtils.update("UPDATE BRAIN_THREAD_TOPIC SET SOURCE = 'you' WHERE THREAD_ID = 'th-origin'");
-		BrainOutgoingEmail.trackDraft(insight, "draft-1");
-		assertEquals(List.of("topic-1:you", "topic-thread:you"), links(sentThread()));
-	}
-
-	@Test
-	void aReplySentFromAThreadsChatLeavesBrainsFilingOfThatThreadAGuess() throws Exception {
-		String threadId = sentThread();
-		chatTopic("topic-thread", "thread");
-		threadChat(threadId);
-		CollaborationDbUtils.update("INSERT INTO BRAIN_THREAD (OWNER_ID, OWNER_TYPE, THREAD_ID, THREAD_KEY, SOURCE) "
-				+ "VALUES (?, ?, ?, 'email:conv-1', 'email')", ownerId, ownerType, threadId);
-		CollaborationDbUtils
-				.update("INSERT INTO BRAIN_THREAD_TOPIC (OWNER_ID, OWNER_TYPE, THREAD_ID, TOPIC_ID, SOURCE, "
-						+ "CONFIDENCE, IS_PRIMARY, CLASSIFIER_VERSION, CHANGED_BY) VALUES (?, ?, ?, 'topic-thread', 'confirmed', "
-						+ "90, TRUE, 'jev-v2:engine', 'brain')", ownerId, ownerType, threadId);
-
-		BrainOutgoingEmail.trackDraft(insight, "draft-1");
-
-		// replying is not filing: the classifier may
-		// still change its mind about this thread
-		assertEquals(List.of("topic-1:you", "topic-thread:confirmed"), links(threadId));
-	}
-
-	// a topic linked to the chat by the owner (you), the assistant on request
-	// (agent), Brain (brain) or its thread
-	private void chatTopic(String topicId, String origin) {
-		CollaborationDbUtils.update("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
-				+ "VALUES (?, ?, ?, ?, 'active')", ownerId, ownerType, topicId, topicId);
-		CollaborationDbUtils.update("INSERT INTO BRAIN_TOPIC_ROOM (OWNER_ID, OWNER_TYPE, ROOM_ID, TOPIC_ID, STATE, "
-				+ "ORIGIN) VALUES (?, ?, 'room-1', ?, 'linked', ?)", ownerId, ownerType, topicId, origin);
-	}
-
-	// the chat was opened from this thread
-	private void threadChat(String threadId) {
-		logs.when(
-				() -> ModelInferenceLogsUtils.getActiveRoomSummaries(Pair.with(ownerId, ownerType), List.of("room-1")))
-				.thenReturn(
-						List.of(Map.of("ROOM_ID", "room-1", "PROJECT_ID", CollaborationUtils.COLLABORATION_PROJECT_ID,
-								"OPTIONS", "{\"source\":{\"threadId\":\"" + threadId + "\"}}")));
-	}
-
-	// the thread the draft's conversation is tracked as
-	private String sentThread() {
-		return "th-" + CollaborationDbUtils.deterministicId(ownerId, ownerType, "thread", "email:conv-1");
-	}
-
-	private List<String> links(String threadId) {
-		return CollaborationDbUtils.query(
-				"SELECT TOPIC_ID, SOURCE FROM BRAIN_THREAD_TOPIC WHERE THREAD_ID = ? " + "ORDER BY TOPIC_ID",
-				rs -> rs.getString(1) + ":" + rs.getString(2), threadId);
 	}
 
 	private void draft(String conversationId) {

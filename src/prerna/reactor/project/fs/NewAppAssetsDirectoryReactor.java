@@ -30,8 +30,6 @@ package prerna.reactor.project.fs;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.json.JSONObject;
-
 import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -45,7 +43,6 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
-import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
@@ -53,8 +50,8 @@ public class NewAppAssetsDirectoryReactor extends AbstractReactor {
 
 	public NewAppAssetsDirectoryReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
-				ReactorKeysEnum.COMMENT_KEY.getKey(), ReactorKeysEnum.OVERRIDE.getKey() };
-		this.keyRequired = new int[] { 1, 1, 0, 0 };
+				ReactorKeysEnum.COMMENT_KEY.getKey() };
+		this.keyRequired = new int[] { 1, 1, 0 };
 	}
 
 	@Override
@@ -81,15 +78,15 @@ public class NewAppAssetsDirectoryReactor extends AbstractReactor {
 		while (filePath.startsWith("/")) {
 			filePath = filePath.substring(1);
 		}
-		SavedAsset savedAsset = FileSystemUtil.createNewAssetDirectory(assetFolder, filePath,
-				getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false));
 		String comment = this.keyValue.get(this.keysToGet[2]);
 		if (comment == null) {
-			comment = "add: created directory " + savedAsset.savedPath();
+			comment = "add: created directory " + filePath;
 		}
 
+		FileSystemUtil.createNewAssetDirectory(assetFolder, filePath);
+
 		List<String> gitRelativeFilePaths = new ArrayList<>();
-		gitRelativeFilePaths.add(Constants.ASSETS_FOLDER + "/" + savedAsset.savedPath());
+		gitRelativeFilePaths.add(Constants.ASSETS_FOLDER + "/" + filePath);
 
 		// Get the user's email
 		AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
@@ -102,14 +99,8 @@ public class NewAppAssetsDirectoryReactor extends AbstractReactor {
 		// handle synchronization to the cloud
 		ClusterUtil.pushProjectFolder(project, assetFolder);
 
-		return FileSystemUtil.savedAssetsAsNounMetadata(List.of(savedAsset));
-	}
-
-	@Override
-	public JSONObject getMcpProperties() {
-		JSONObject properties = super.getMcpProperties();
-		properties.getJSONObject(ReactorKeysEnum.OVERRIDE.getKey()).put("default", false);
-		return properties;
+		NounMetadata retNoun = NounMetadata.getSuccessNounMessage("Success!");
+		return retNoun;
 	}
 
 	@Override
@@ -119,10 +110,7 @@ public class NewAppAssetsDirectoryReactor extends AbstractReactor {
 				.key(ReactorKeysEnum.FILE_PATH,
 						"Names of the file to create. This relative path should assume the prefix of '/version/assets/' and not include the prefix in the string value.")
 				.key(ReactorKeysEnum.COMMENT_KEY,
-						"Comment to add while creating and saving the new file within the git repository for the project")
-				.key(ReactorKeysEnum.OVERRIDE,
-						key -> key.type(Boolean.class).description(FileSystemUtil.OVERRIDE_DIRECTORY_DESCRIPTION))
-				.outputList(SavedAsset.class, FileSystemUtil.SAVED_ASSETS_OUTPUT_DESCRIPTION);
+						"Comment to add while creating and saving the new file within the git repository for the project");
 	}
 
 }

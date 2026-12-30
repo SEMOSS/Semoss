@@ -31,11 +31,10 @@ import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.util.Collection;
 
-import org.javatuples.Pair;
-
 import com.google.gson.GsonBuilder;
 
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.AbstractModelEngine;
@@ -43,7 +42,6 @@ import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.usage.ModelUsageBilledTo;
 import prerna.engine.impl.vector.AbstractVectorDatabaseEngine;
 import prerna.engine.impl.vector.PGVectorDatabaseEngine;
-import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.util.Utility;
 
@@ -184,21 +182,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 
 	@Override
 	public void run() {
-		User userOnThread = ThreadStore.getUser();
-		ThreadStore.setUser(this.user);
-		try {
-			recordMessages();
-		} finally {
-			ThreadStore.setUser(userOnThread);
-		}
-	}
-
-	/**
-	 * Writes the call's rows to the inference logs, on a thread that carries the
-	 * user the call was made for.
-	 */
-	private void recordMessages() {
-		String agentType = engine.getCatalogSubType();
+		String agentType = engine.getCatalogSubType(engine.getSmssProp());
 
 		// assumption, if project level, then they will be inferencing through a saved
 		// insight or SetContext
@@ -216,7 +200,9 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 
 		// usage belongs to the primary login, by its id and type
 		AccessToken userToken = user.getPrimaryLoginToken();
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
+		String userId = userToken.getId();
+		AuthProvider primaryLogin = user.getPrimaryLogin();
+		String userType = primaryLogin == null ? null : primaryLogin.getLabel();
 		String userName = userToken.getName();
 		String userUsername = userToken.getUsername();
 		String userEmail = userToken.getEmail();
@@ -250,7 +236,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 		// TODO this needs to be moved to wherever we "publish" a new LLM/agent
 		if (!ModelInferenceLogsUtils.doModelIsRegistered(engine.getEngineId())) {
 			ModelInferenceLogsUtils.doCreateNewAgent(engine.getEngineId(), engine.getEngineName(), null, agentType,
-					userIdAndType);
+					user.getPrimaryLoginToken().getId());
 		}
 
 		// @formatter:off
@@ -261,7 +247,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 				roomId,
 				roomName, 
 				null, 
-				userIdAndType,
+				userId,
 				userName,
 				userEmail,
 				agentType,
@@ -276,7 +262,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 
 		if (this.context != null) {
 			// set the context for the room / insight
-			ModelInferenceLogsUtils.setRoomContext(roomId, userIdAndType, context);
+			ModelInferenceLogsUtils.setRoomContext(roomId, userId, context);
 		}
 
 		boolean keepInputOutput = false;
@@ -315,7 +301,8 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 			insightId,
 			this.sessionId,
 			this.roomId,
-			userIdAndType,
+			userId,
+			userType,
 			userName,
 			userEmail,
 			this.billedSourceType,
@@ -341,7 +328,8 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 			insightId,
 			this.sessionId,
 			this.roomId,
-			userIdAndType,
+			userId,
+			userType,
 			userName,
 			userEmail,
 			this.billedSourceType,

@@ -120,8 +120,8 @@ class MicrosoftOutlookDownloadAttachmentReactorUnitTests {
 					return new Gson().toJson(Map.of("value", List.of(summary)));
 				});
 		// the raw bytes ($value), onto disk
-		http.when(() -> HttpHelperUtility.getRequestFileDownload(anyString(), anyMap(), isNull(), isNull(), isNull(),
-				anyString(), anyString())).thenAnswer(call -> {
+		http.when(() -> HttpHelperUtility.getRequestFileDownload(anyString(), anyMap(), isNull(), isNull(),
+				isNull(), anyString(), anyString())).thenAnswer(call -> {
 					served = new File(call.<String>getArgument(5), call.<String>getArgument(6));
 					try (RandomAccessFile out = new RandomAccessFile(served, "rw")) {
 						out.write(bytes);
@@ -147,10 +147,10 @@ class MicrosoftOutlookDownloadAttachmentReactorUnitTests {
 		MicrosoftOutlookDownloadAttachmentReactor reactor = new MicrosoftOutlookDownloadAttachmentReactor();
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("all");
-		store.makeGenRowStruct("id").addLiteral("m1");
-		store.makeGenRowStruct("attachmentId").addLiteral("a1");
-		store.makeGenRowStruct("fileName").addLiteral("k1-" + name);
-		store.makeGenRowStruct("includeText").addBoolean(includeText);
+		store.makeNoun("id").addLiteral("m1");
+		store.makeNoun("attachmentId").addLiteral("a1");
+		store.makeNoun("fileName").addLiteral("k1-" + name);
+		store.makeNoun("includeText").addBoolean(includeText);
 		reactor.setNounStore(store);
 		return (Map<?, ?>) reactor.execute().getValue();
 	}
@@ -172,34 +172,6 @@ class MicrosoftOutlookDownloadAttachmentReactorUnitTests {
 		assertFalse(served.exists());
 		http.verify(() -> HttpHelperUtility.getRequestFileDownload(endsWith("/messages/m1/attachments/a1/$value"),
 				anyMap(), isNull(), isNull(), isNull(), anyString(), anyString()));
-	}
-
-	@Test
-	void anAttachmentIsNotSavedThroughALinkOutOfTheInsightFolder(@TempDir Path outside) throws Exception {
-		name = "Notes.txt";
-		bytes = "from the email".getBytes(StandardCharsets.UTF_8);
-		listedSize = (long) bytes.length;
-		Path kept = Files.writeString(outside.resolve("kept.txt"), "kept");
-		Files.createSymbolicLink(folder.resolve("k1-Notes.txt"), kept);
-
-		assertThrows(SemossPixelException.class, () -> download(false));
-		assertEquals("kept", Files.readString(kept));
-	}
-
-	@Test
-	void theTextOfAnAttachmentIsNotSavedThroughALinkOutOfTheInsightFolder(@TempDir Path outside) throws Exception {
-		name = "Notes.eml";
-		bytes = "Subject: Notes\r\n\r\nfrom the email".getBytes(StandardCharsets.UTF_8);
-		listedSize = (long) bytes.length;
-		Path kept = Files.writeString(outside.resolve("kept.txt"), "kept");
-		Files.createSymbolicLink(folder.resolve("k1-Notes.eml.txt"), kept);
-
-		Map<?, ?> output = download(true);
-
-		assertEquals("kept", Files.readString(kept));
-		assertEquals("k1-Notes.eml", output.get("filePath"));
-		assertEquals("The text of this file could not be read.", output.get("textError"));
-		assertFalse(output.containsKey("textPath"));
 	}
 
 	@Test

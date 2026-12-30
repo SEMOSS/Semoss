@@ -389,7 +389,7 @@ public final class BrainMemoryUtils {
 				}
 				case UNCONFIRM -> {
 					require(ACTIVE.equals(state) && !BrainProfileUtils.YOU.equals(memory.origin()),
-							"Only a memory your Digital Twin saved can be unconfirmed");
+							"Only a memory the assistant saved can be unconfirmed");
 					CollaborationDbUtils.update(conn, "UPDATE BRAIN_MEMORY SET CONFIRMED = ?, CONFIRMED_AT = ?, "
 							+ "UPDATED_AT = ?" + OWNED + " AND MEMORY_ID = ?", false, null, now, ownerId, ownerType,
 							memory.id());
@@ -402,28 +402,6 @@ public final class BrainMemoryUtils {
 		result.put("memory", toMap(find(ownerId, ownerType, memoryId), null));
 		result.put("restored", restored[0] == null ? null : toMap(find(ownerId, ownerType, restored[0]), null));
 		return result;
-	}
-
-	/** Keeps a memory in every prompt. What wrote it, and whether the owner confirmed it, stay as they are. */
-	static void pin(String ownerId, String ownerType, String memoryId) {
-		CollaborationDbUtils.update(
-				"UPDATE BRAIN_MEMORY SET PINNED = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND MEMORY_ID = ?", true, ownerId,
-				ownerType, memoryId);
-	}
-
-	/** Takes a memory out of use because a skill or note says it now. */
-	static void moveAway(String ownerId, String ownerType, String memoryId) {
-		changeState(ownerId, ownerType, memoryId, ACTIVE, SUPERSEDED);
-	}
-
-	/** Back in use after moveAway. */
-	static void moveBack(String ownerId, String ownerType, String memoryId) {
-		changeState(ownerId, ownerType, memoryId, SUPERSEDED, ACTIVE);
-	}
-
-	private static void changeState(String ownerId, String ownerType, String memoryId, String from, String to) {
-		CollaborationDbUtils.update("UPDATE BRAIN_MEMORY SET STATE = ?, UPDATED_AT = ?" + OWNED
-				+ " AND MEMORY_ID = ? AND STATE = ?", to, CollaborationDbUtils.now(), ownerId, ownerType, memoryId, from);
 	}
 
 	// ---- assistant: Remember, Forget, SearchMemories ----
@@ -547,13 +525,6 @@ public final class BrainMemoryUtils {
 		List<Memory> ranked = query == null || query.isBlank() ? memories : rank(memories, query, names);
 		if (query == null || query.isBlank()) {
 			ranked.sort(Comparator.comparing(Memory::updatedAt, Comparator.nullsLast(Comparator.reverseOrder())));
-		} else {
-			// a job asked for by its name comes first, whatever the memory's own words
-			Map<String, String> jobs = CollaborationLearning.jobs(ownerId, ownerType);
-			Set<Memory> found = new LinkedHashSet<>(memories.stream()
-					.filter(memory -> CollaborationLearning.sameName(jobs.get(memory.id()), query)).toList());
-			found.addAll(ranked);
-			ranked = new ArrayList<>(found);
 		}
 		int max = Math.min(Math.max(limit == null ? SEARCH_LIMIT : limit, 1), MAX_SEARCH_LIMIT);
 		List<Map<String, Object>> items = new ArrayList<>();

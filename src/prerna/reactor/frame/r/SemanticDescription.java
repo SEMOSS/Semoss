@@ -92,7 +92,7 @@ public class SemanticDescription extends AbstractRFrameReactor {
 		}
 
 		RDataTable returnTable = createNewFrameFromVariable(rFrame);
-		this.insight.setCurrentFrame(returnTable);
+		this.insight.setDataMaker(returnTable);
 		return new NounMetadata(returnTable, PixelDataType.FRAME);
 	}
 

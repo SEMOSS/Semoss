@@ -46,7 +46,6 @@ import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
 
 import prerna.auth.User;
-import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
@@ -81,9 +80,8 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 	 */
 
 	public CreateAppFromTemplateReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.PROJECT.getKey(),
-				ReactorKeysEnum.PROJECT_TEMPLATE.getKey(), ReactorKeysEnum.GLOBAL.getKey(),
-				ReactorKeysEnum.PROVIDER.getKey(), ReactorKeysEnum.URL.getKey() };
+		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.PROJECT_TEMPLATE.getKey(),
+				ReactorKeysEnum.GLOBAL.getKey(), ReactorKeysEnum.PROVIDER.getKey(), ReactorKeysEnum.URL.getKey() };
 	}
 
 	@Override
@@ -91,17 +89,12 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		Logger logger = getLogger(CLASS_NAME);
 
 		organizeKeys();
-		int index = 1;
-		String newProjectName = this.keyValue.get(ReactorKeysEnum.CATALOG_NAME.getKey());
+		int index = 0;
+		String newProjectName = this.keyValue.get(this.keysToGet[index++]);
 		String projectTemplateId = this.keyValue.get(this.keysToGet[index++]);
 		boolean global = Boolean.parseBoolean(this.keyValue.get(this.keysToGet[index++]) + "");
 		String gitProvider = this.keyValue.get(this.keysToGet[index++]);
 		String gitCloneUrl = this.keyValue.get(this.keysToGet[index++]);
-		// the same name rules as creating a project
-		if (newProjectName == null || !Utility.validateName(newProjectName)) {
-			throw new IllegalArgumentException(
-					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
-		}
 
 		// make sure valid id for user
 		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectTemplateId)) {
@@ -116,10 +109,6 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		IProject.PROJECT_TYPE projectEnumType = templateProject.getProjectType();
 		if (!SecurityProjectUtils.userCanCloneProject(this.insight.getUser(), projectTemplateId)) {
 			throw new IllegalArgumentException("This project is not a template, so only its owners can clone it.");
-		}
-		if (SecurityProjectUtils.isDigitalTwin(projectTemplateId)) {
-			// the clone would be an ordinary project holding every file of the twin
-			throw new IllegalArgumentException("A persona cannot be cloned.");
 		}
 
 		// Create new project
@@ -184,6 +173,7 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 						.getWorkspaceResourcesByType(projectTemplateId, null);
 
 				List<Map<String, String>> clonedResources = new ArrayList<>();
+				List<Map<String, Object>> dependencyList = new ArrayList<>();
 				if (sourceResources != null) {
 					for (Map<String, Object> r : sourceResources) {
 						String resourceId = (String) r.get("resource_id");
@@ -196,18 +186,19 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 						entry.put("resource_type", resourceType);
 						entry.put("resource_subtype", resourceSubtype);
 						clonedResources.add(entry);
+						Map<String, Object> dep = new HashMap<>();
+						dep.put("ENGINEID", resourceId);
+						dep.put("ENGINETYPE", resourceType);
+						dependencyList.add(dep);
 					}
 				}
 
-				SecurityCatalogDependencyUtils.recordAfterSave(newProjectId,
-						() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, newProjectId,
-								SecurityCatalogDependencyUtils.resolveCatalogType(newProjectId),
-								SecurityCatalogDependencyUtils.fromExported(
-										SecurityCatalogDependencyUtils.getDependencyDetails(projectTemplateId))));
-				// the workspace row, its CONFIG_JSON and its resources are saved in one write
-				ModelInferenceLogsUtils.importWorkspaceEntry(newProjectId, User.getPrimaryUserIdAndTypePair(user),
-						newProjectName, sourceDescription, sourceSystemPrompt, true,
-						sourceConfigJson != null ? sourceConfigJson.toString() : null, clonedResources, false);
+				SecurityProjectUtils.updateProjectDependencies(user, newProjectId, dependencyList);
+				ModelInferenceLogsUtils.createNewWorkspaceEntry(newProjectId, user.getPrimaryLoginToken().getId(),
+						newProjectName, sourceDescription, sourceSystemPrompt, clonedResources);
+				if (sourceConfigJson != null) {
+					ModelInferenceLogsUtils.updateWorkspaceConfigJson(newProjectId, sourceConfigJson);
+				}
 
 				Map<String, Object> sourceTagMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectTemplateId,
 						Arrays.asList("tag"), false);
@@ -227,7 +218,7 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 				if (!clonedTags.isEmpty()) {
 					Map<String, Object> tagUpdate = new HashMap<>();
 					tagUpdate.put("tag", clonedTags);
-					SecurityProjectUtils.updateProjectMetadata(user, newProjectId, tagUpdate);
+					SecurityProjectUtils.updateProjectMetadata(newProjectId, tagUpdate);
 				}
 			} catch (Exception e) {
 				classLogger.error(
@@ -257,7 +248,7 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		return super.getReactorDefinition().description(
 				"Creates a new project with the given name as a copy of a template project the user can clone, copying its asset files and image and, for a workspace, its configuration, resources and tags. Returns the new project's details.")
 				.key(ReactorKeysEnum.GLOBAL, key -> key.type(Boolean.class))
-				.key(ReactorKeysEnum.CATALOG_NAME,
+				.key(ReactorKeysEnum.PROJECT,
 						"The name for this project. Note: the project ID is randomly generated and is not passed into this method")
 				.key("projectTemplate", "The id of the existing project that is serving as the template for the copy")
 				.key(ReactorKeysEnum.PROVIDER,

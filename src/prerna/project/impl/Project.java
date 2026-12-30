@@ -91,14 +91,18 @@ import prerna.io.connector.secrets.SecretsFactory;
 import prerna.om.ClientProcessWrapper;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
+import prerna.om.OldInsight;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
+import prerna.project.impl.notebook.INotebookBuilder;
 import prerna.project.impl.notebook.INotebookHelper;
 import prerna.project.impl.notebook.NotebookHelperFactory;
+import prerna.project.impl.notebook.NotebookWriterFactory;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.reactor.IReactor;
 import prerna.reactor.ProjectCustomReactorCompilator;
 import prerna.reactor.frame.r.util.TCPRTranslator;
+import prerna.reactor.legacy.playsheets.LegacyInsightDatabaseUtility;
 import prerna.sablecc2.NotebookExecution;
 import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.lexer.LexerException;
@@ -106,12 +110,10 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.parser.ParserException;
-import prerna.security.SecretRedactor;
 import prerna.tcp.client.CustomReactorWrapper;
 import prerna.tcp.client.SocketClient;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
-import prerna.util.InternalUtility;
 import prerna.util.Settings;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -146,6 +148,7 @@ public class Project implements IProject {
 	private String projectVersionFolder = null;
 	private String projectAssetFolder = null;
 	private String projectPortalFolder = null;
+	private String projectNotebookFolder = null;
 
 	private boolean isAsset = false;
 	private ProjectProperties projectProperties = null;
@@ -178,8 +181,7 @@ public class Project implements IProject {
 	protected String workingDirectoryBasePath = null;
 	protected File cacheFolder;
 	// project specific analytics thread
-	private final transient ClientProcessWrapper cpw = new ClientProcessWrapper();
-	private final transient ClientProcessWrapper javaCPW = new ClientProcessWrapper();
+	private transient ClientProcessWrapper cpw = new ClientProcessWrapper();
 	protected PyTranslator pyTranslator = null;
 
 	protected IMCP projectMCP = null;
@@ -197,9 +199,6 @@ public class Project implements IProject {
 		setSmssProp(smssProp);
 		this.projectId = this.smssProp.getProperty(Constants.PROJECT);
 		this.projectName = this.smssProp.getProperty(Constants.PROJECT_ALIAS);
-		this.projectType = IProject.PROJECT_TYPE.fromSmss(this.smssProp);
-
-		SecretRedactor.recordSecrets(this.projectId, this.smssProp);
 		String smssDisplayName = this.smssProp.getProperty(Constants.PROJECT_DISPLAY_NAME);
 		this.displayName = (smssDisplayName != null && !smssDisplayName.trim().isEmpty()) ? smssDisplayName
 				: this.projectName;
@@ -214,6 +213,7 @@ public class Project implements IProject {
 			this.projectVersionFolder = AssetUtility.getProjectVersionFolder(this.projectName, this.projectId);
 			this.projectAssetFolder = AssetUtility.getProjectAssetsFolder(this.projectName, this.projectId);
 			this.projectPortalFolder = AssetUtility.getProjectPortalsFolder(this.projectName, this.projectId);
+			this.projectNotebookFolder = AssetUtility.getProjectNotebookFolder(this.projectName, this.projectId);
 		}
 
 		if (this.smssProp.containsKey(Constants.PROJECT_GIT_PROVIDER)
@@ -239,6 +239,8 @@ public class Project implements IProject {
 		else if (!AssetUtility.isGit(this.projectVersionFolder)) {
 			GitRepoUtils.init(this.projectVersionFolder);
 		}
+
+		this.projectType = IProject.PROJECT_TYPE.fromSmss(this.smssProp);
 
 		if (!this.isAsset && this.projectType.holdsInsights()) {
 			loadInsightsRdbms();
@@ -428,17 +430,13 @@ public class Project implements IProject {
 
 		// shut down the project's python process when it is running; a project opened
 		// again is a new instance that starts its own
-		try {
-			this.cpw.shutdown(false);
-		} catch (Exception e) {
-			classLogger.error("Failed to shut down the python process of project '{}'",
-					SmssUtilities.getUniqueName(this.projectName, this.projectId), e);
-		}
-		try {
-			this.javaCPW.shutdown(false);
-		} catch (Exception e) {
-			classLogger.error("Failed to shut down the Java worker of project '{}'",
-					SmssUtilities.getUniqueName(this.projectName, this.projectId), e);
+		if (this.cpw != null) {
+			try {
+				this.cpw.shutdown(false);
+			} catch (Exception e) {
+				classLogger.error("Failed to shut down the python process of project '{}'",
+						SmssUtilities.getUniqueName(this.projectName, this.projectId), e);
+			}
 		}
 	}
 
@@ -507,11 +505,15 @@ public class Project implements IProject {
 		List<Integer> counts = new Vector<Integer>(numIDs);
 		for (int i = 0; i < numIDs; i++) {
 			String id = questionIDs[i];
-			idString = idString + "'" + id + "'";
-			if (i != numIDs - 1) {
-				idString = idString + ", ";
+			try {
+				idString = idString + "'" + id + "'";
+				if (i != numIDs - 1) {
+					idString = idString + ", ";
+				}
+				counts.add(i);
+			} catch (NumberFormatException e) {
+				System.err.println(">>>>>>>> FAILED TO GET ANY INSIGHT FOR ARRAY :::::: " + questionIDs[i]);
 			}
-			counts.add(i);
 		}
 
 		if (!idString.isEmpty()) {
@@ -522,10 +524,15 @@ public class Project implements IProject {
 				while (wrap.hasNext()) {
 					IHeadersDataRow dataRow = wrap.next();
 					Object[] values = dataRow.getValues();
-					// Object[] rawValues = dataRow.getRawValues();
+//					Object[] rawValues = dataRow.getRawValues();
 
 					String rdbmsId = values[0] + "";
 					String insightName = values[1] + "";
+
+					String insightMakeup = (String) values[2];
+					String layout = values[4] + "";
+					String dataTableAlign = values[6] + "";
+					String dataMakerName = values[7] + "";
 					boolean cacheable = (boolean) values[8];
 					Integer cacheMinutes = (Integer) values[9];
 					if (cacheMinutes == null) {
@@ -550,27 +557,42 @@ public class Project implements IProject {
 						pixel = gson.fromJson(reader, String[].class);
 					}
 
+					String perspective = values[3] + "";
+					String order = values[5] + "";
+
+					Insight in = null;
 					if (pixel == null || pixel.length == 0) {
-						throw new IllegalArgumentException("Insight '" + insightName
-								+ "' was saved in the retired playsheet format and can no longer be opened");
-					}
-					Insight in = new Insight(this.projectId, this.projectName, rdbmsId, cacheable, cacheMinutes,
-							cacheCron, cacheEncrypt, pixel.length);
-					in.setInsightName(insightName);
-					List<String> pixelList = new Vector<String>(pixel.length);
-					for (int i = 0; i < pixel.length; i++) {
-						String pixelString = pixel[i].toString();
-						List<String> breakdown;
-						try {
-							breakdown = PixelUtility.parsePixel(pixelString);
-							pixelList.addAll(breakdown);
-						} catch (ParserException | LexerException | IOException e) {
-							classLogger.error("Error parsing pixel expression '{}' for insight id '{}'", pixelString,
-									rdbmsId, e);
-							throw new IllegalArgumentException("Error occurred parsing the pixel expression");
+						in = new OldInsight(this, dataMakerName, layout);
+						in.setRdbmsId(rdbmsId);
+						in.setInsightName(insightName);
+						((OldInsight) in).setOutput(layout);
+						((OldInsight) in).setMakeup(insightMakeup);
+//						in.setPerspective(perspective);
+//						in.setOrder(order);
+						((OldInsight) in).setDataTableAlign(dataTableAlign);
+						// adding semoss parameters to insight
+						((OldInsight) in).setInsightParameters(
+								LegacyInsightDatabaseUtility.getParamsFromInsightId(this.insightRdbms, rdbmsId));
+						in.setIsOldInsight(true);
+					} else {
+						in = new Insight(this.projectId, this.projectName, rdbmsId, cacheable, cacheMinutes, cacheCron,
+								cacheEncrypt, pixel.length);
+						in.setInsightName(insightName);
+						List<String> pixelList = new Vector<String>(pixel.length);
+						for (int i = 0; i < pixel.length; i++) {
+							String pixelString = pixel[i].toString();
+							List<String> breakdown;
+							try {
+								breakdown = PixelUtility.parsePixel(pixelString);
+								pixelList.addAll(breakdown);
+							} catch (ParserException | LexerException | IOException e) {
+								classLogger.error("Error parsing pixel expression '{}' for insight id '{}'",
+										pixelString, rdbmsId, e);
+								throw new IllegalArgumentException("Error occurred parsing the pixel expression");
+							}
 						}
+						in.setPixelRecipe(pixelList);
 					}
-					in.setPixelRecipe(pixelList);
 					insightV.insertElementAt(in, counts.remove(0));
 				}
 			} catch (IllegalArgumentException e) {
@@ -665,7 +687,7 @@ public class Project implements IProject {
 	private void compileReactorsFromJavaFiles() {
 		// have the classes been loaded already?
 		if (ProjectCustomReactorCompilator.needsCompilation(this.projectId)) {
-			int status = InternalUtility.compileJava(this.projectAssetFolder, getCP());
+			int status = Utility.compileJava(this.projectAssetFolder, getCP());
 			if (status == 0) {
 				ProjectCustomReactorCompilator.setCompiled(this.projectId);
 			} else {
@@ -947,8 +969,8 @@ public class Project implements IProject {
 				} else {
 					compileReactorsFromJavaFiles();
 					if (projectSpecificHash != null && projectSpecificHash.containsKey(className.toUpperCase())) {
-						Class<IReactor> thisReactorClass = projectSpecificHash.get(className.toUpperCase());
-						retReac = thisReactorClass.getDeclaredConstructor().newInstance();
+						Class thisReactorClass = projectSpecificHash.get(className.toUpperCase());
+						retReac = (IReactor) thisReactorClass.getDeclaredConstructor().newInstance();
 					}
 				}
 			} catch (Exception | LinkageError e) {
@@ -961,18 +983,24 @@ public class Project implements IProject {
 					this.lastReactorCompilationDate);
 		}
 
+		boolean useNettyPy = Utility.getDIHelperProperty(Constants.NETTY_PYTHON) != null
+				&& Utility.getDIHelperProperty(Constants.NETTY_PYTHON).equalsIgnoreCase("true");
+		if (!useNettyPy) {
+			return retReac;
+		}
+
 		// secondary check to execute reactor here
-		if (executeReactorOnSocket() && ((InternalUtility.getLocalProperty("core") == null
-				|| InternalUtility.getLocalProperty("core").toString().equalsIgnoreCase("true")) && retReac != null)) {
+		if (executeReactorOnSocket() && ((Utility.getDIHelperLocalProperty("core") == null
+				|| Utility.getDIHelperLocalProperty("core").toString().equalsIgnoreCase("true")) && retReac != null)) {
 
 			// need to convert this to reactor wrapper before I give it to be executed
 			CustomReactorWrapper wrapper = new CustomReactorWrapper();
 			wrapper.realReactor = retReac;
 			wrapper.reactorCallName = className;
 			return wrapper;
+		} else {
+			return retReac;
 		}
-
-		return retReac;
 	}
 
 	@Override
@@ -1067,8 +1095,7 @@ public class Project implements IProject {
 	}
 
 	@Override
-	@Deprecated
-	public INotebookHelper getBlocksNotebookHelper() {
+	public INotebookHelper getNotebookHelper() {
 		// if not blocks json
 		// then ignore for now
 		File blocksF = getBlocksF();
@@ -1086,8 +1113,32 @@ public class Project implements IProject {
 	}
 
 	@Override
-	@Deprecated
-	public NotebookExecution executeBlocksNotebooks(Insight insight, Map<String, String> inputReplacements) {
+	public synchronized List<File> writeNotebooks() {
+		File blocksF = getBlocksF();
+		if (!blocksF.exists() || !blocksF.isFile()) {
+			return null;
+		}
+
+		File projectNotebookF = new File(this.projectNotebookFolder);
+		if (!projectNotebookF.exists() || !projectNotebookF.isDirectory()) {
+			projectNotebookF.mkdirs();
+		}
+
+		try {
+			INotebookBuilder builder = NotebookWriterFactory.getNotebookBuilder(blocksF);
+			return builder.createNotebooks(projectNotebookF);
+		} catch (IOException e) {
+			classLogger.error("Failed to write notebooks from {} into {}", blocksF.getAbsolutePath(),
+					projectNotebookF.getAbsolutePath(), e);
+		} finally {
+			ClusterUtil.pushProjectFolder(this, this.projectNotebookFolder);
+		}
+
+		return null;
+	}
+
+	@Override
+	public NotebookExecution executeNotebooks(Insight insight, Map<String, String> inputReplacements) {
 		// if not blocks json
 		// then ignore for now
 		File blocksF = getBlocksF();
@@ -1106,8 +1157,7 @@ public class Project implements IProject {
 	}
 
 	@Override
-	@Deprecated
-	public Map<String, String> getBlocksEngineDependencies() {
+	public Map<String, String> getEngineDependencies() {
 		File blocksF = getBlocksF();
 		if (!blocksF.exists() || !blocksF.isFile()) {
 			return null;
@@ -1183,81 +1233,55 @@ public class Project implements IProject {
 		if (!create) {
 			return this.cpw.getSocketClient();
 		}
-		return this.cpw.getOrStartSocketClient(() -> createProjectTcpServer(port));
+
+		if (this.cpw.getSocketClient() != null && this.cpw.getSocketClient().isConnected()) {
+			return this.cpw.getSocketClient();
+		}
+
+		createProjectTcpServer(port);
+		return this.cpw.getSocketClient();
 	}
 
 	/**
-	 * Returns an R translator that runs R in this project's Java worker process,
-	 * starting the worker, or reconnecting to it, when it is not connected.
-	 *
-	 * @return the R translator for this project
+	 * 
+	 * @return
 	 */
 	@Override
 	public TCPRTranslator getProjectRTranslator() {
-		SocketClient client = this.javaCPW.getOrStartSocketClient(() -> createProjectJavaServer(-1));
+		if (this.cpw.getSocketClient() == null) {
+			createProjectTcpServer(-1);
+		} else if (!this.cpw.getSocketClient().isConnected()) {
+			this.cpw.shutdown(false);
+			try {
+				this.cpw.reconnect();
+			} catch (Exception e) {
+				classLogger.error("Failed to reconnect TCP client for project '{}'",
+						SmssUtilities.getUniqueName(this.projectName, this.projectId), e);
+				throw new IllegalArgumentException("Failed to start TCP Server for Project = "
+						+ SmssUtilities.getUniqueName(this.projectName, this.projectId));
+			}
+		}
 		TCPRTranslator rJavaTranslator = new TCPRTranslator();
-		rJavaTranslator.setClient(client);
+		rJavaTranslator.setClient(this.cpw.getSocketClient());
 		return rJavaTranslator;
 	}
 
 	/**
-	 * Starts this project's Java worker process, which runs the project's R, and
-	 * connects its socket client. Called through
-	 * {@link ClientProcessWrapper#getOrStartSocketClient(Runnable)}, which holds
-	 * the wrapper's create lock.
-	 *
-	 * @param port the port to connect on; negative to auto-allocate, or to attach
-	 *             to the smss JAVA_FORCE_PORT when it is set
-	 */
-	private void createProjectJavaServer(int port) {
-		if (this.workingDirectoryBasePath == null) {
-			this.createCacheFolder();
-		}
-
-		boolean debug = false;
-		String forcePort = this.smssProp.getProperty(Settings.JAVA_FORCE_PORT);
-		if (port < 0 && forcePort != null && !(forcePort = forcePort.trim()).isEmpty()) {
-			try {
-				port = Integer.parseInt(forcePort);
-				debug = true;
-			} catch (NumberFormatException e) {
-				classLogger.warn("Project {} has an invalid JAVA_FORCE_PORT value '{}'", this.getEngineName(),
-						forcePort);
-			}
-		}
-
-		String timeout = this.smssProp.getProperty(Constants.IDLE_TIMEOUT, "30");
-		String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "INFO");
-		File serverDirectory = new File(this.cacheFolder, "java");
-		serverDirectory.mkdirs();
-
-		try {
-			this.javaCPW.createProcessAndClient(false, null, port, null, serverDirectory.getAbsolutePath(), debug,
-					timeout, loggerLevel);
-		} catch (Exception e) {
-			classLogger.error("Unable to start the Java worker for project '{}'",
-					SmssUtilities.getUniqueName(this.projectName, this.projectId), e);
-			throw new IllegalArgumentException("Unable to connect to the Java worker for project = "
-					+ SmssUtilities.getUniqueName(this.projectName, this.projectId));
-		}
-	}
-
-	/**
-	 * Returns the translator that runs python in this project's python process,
-	 * starting the process when it is not running.
-	 *
-	 * @return the python translator for this project
+	 * 
+	 * @return
 	 */
 	@Override
 	public PyTranslator getProjectPyTranslator() {
-		SocketClient client = this.cpw.getOrStartSocketClient(() -> createProjectTcpServer(-1));
-		this.pyTranslator.setSocketClient(client);
+		if (this.cpw == null || this.cpw.getSocketClient() == null || !this.cpw.getSocketClient().isConnected()) {
+			this.createProjectTcpServer(-1);
+		}
+		this.pyTranslator.setSocketClient(this.cpw.getSocketClient());
 		return this.pyTranslator;
 	}
 
 	@Override
 	public Object clearPythonImports() {
-		if (this.cpw.getSocketClient() == null || !this.cpw.getSocketClient().isConnected()) {
+		if (this.cpw == null || this.cpw.getSocketClient() == null || !this.cpw.getSocketClient().isConnected()) {
 			return null;
 		}
 		// the translator's insight carries this project as its context, so the
@@ -1267,56 +1291,71 @@ public class Project implements IProject {
 	}
 
 	/**
-	 * Starts this project's python process, connects its socket client, and creates
-	 * the python translator that runs scripts with this project as their context.
-	 * Called through {@link ClientProcessWrapper#getOrStartSocketClient(Runnable)},
-	 * which holds the wrapper's create lock.
-	 *
-	 * @param port the port to connect on; negative to auto-allocate, or to attach
-	 *             to the smss FORCE_PORT when it is set
+	 * 
 	 */
-	private void createProjectTcpServer(int port) {
+	private synchronized void createProjectTcpServer(int port) {
+		if (this.cpw != null && this.cpw.getSocketClient() != null && this.cpw.getSocketClient().isConnected()) {
+			return;
+		}
 		if (this.workingDirectoryBasePath == null) {
 			this.createCacheFolder();
+		}
+
+		// check if we have already created a process wrapper
+		ClientProcessWrapper cpwToInit = new ClientProcessWrapper();
+		if (this.cpw != null) {
+			this.cpw.shutdown(false);
 		}
 
 		String timeout = "30";
 		if (this.smssProp.containsKey(Constants.IDLE_TIMEOUT)) {
 			timeout = this.smssProp.getProperty(Constants.IDLE_TIMEOUT);
 		}
-		boolean debug = false;
+		if (cpwToInit.getSocketClient() == null) {
+			boolean debug = false;
 
-		// pull the relevant values from the smss
-		String forcePort = this.smssProp.getProperty(Settings.FORCE_PORT);
-		String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "INFO");
-		String venvEngineId = this.smssProp.getProperty(Constants.VIRTUAL_ENV_ENGINE, null);
-		String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
+			// pull the relevant values from the smss
+			String forcePort = this.smssProp.getProperty(Settings.FORCE_PORT);
+			String customClassPath = this.smssProp.getProperty("TCP_WORKER_CP");
+			String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "INFO");
+			String venvEngineId = this.smssProp.getProperty(Constants.VIRTUAL_ENV_ENGINE, null);
+			String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
 
-		if (port < 0) {
-			// port has not been forced
-			if (forcePort != null && !(forcePort = forcePort.trim()).isEmpty()) {
-				try {
-					port = Integer.parseInt(forcePort);
-					debug = true;
-				} catch (NumberFormatException e) {
-					// ignore
-					classLogger.warn("Project {} has an invalid FORCE_PORT value '{}'", this.getEngineName(),
-							forcePort);
+			if (port < 0) {
+				// port has not been forced
+				if (forcePort != null && !(forcePort = forcePort.trim()).isEmpty()) {
+					try {
+						port = Integer.parseInt(forcePort);
+						debug = true;
+					} catch (NumberFormatException e) {
+						// ignore
+						classLogger.warn("Project {} has an invalid FORCE_PORT value '{}'", this.getEngineName(),
+								forcePort);
+					}
 				}
 			}
-		}
 
-		String serverDirectory = this.cacheFolder.getAbsolutePath();
-		// it has to be -- don't change this unless you can send engine calls from
-		// python
-		boolean nativePyServer = true;
-		try {
-			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
-					loggerLevel);
-		} catch (Exception e) {
-			classLogger.error("Unable to create project TCP process/client for project '{}'",
-					SmssUtilities.getUniqueName(this.projectName, this.projectId), e);
-			throw new IllegalArgumentException("Unable to connect to server for python model engine.");
+			String serverDirectory = this.cacheFolder.getAbsolutePath();
+			boolean nativePyServer = true; // it has to be -- don't change this unless you can send engine calls from
+											// python
+			try {
+				cpwToInit.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, customClassPath,
+						debug, timeout, loggerLevel);
+			} catch (Exception e) {
+				classLogger.error("Unable to create project TCP process/client for project '{}'",
+						SmssUtilities.getUniqueName(this.projectName, this.projectId), e);
+				throw new IllegalArgumentException("Unable to connect to server for python model engine.");
+			}
+		} else if (!cpwToInit.getSocketClient().isConnected()) {
+			cpwToInit.shutdown(false);
+			try {
+				cpwToInit.reconnect();
+			} catch (Exception e) {
+				classLogger.error("Unable to reconnect project TCP process/client for project '{}'",
+						SmssUtilities.getUniqueName(this.projectName, this.projectId), e);
+				throw new IllegalArgumentException(
+						"Failed to start TCP Server for Python Model Engine = " + this.getEngineName());
+			}
 		}
 
 		// create the py translator
@@ -1324,7 +1363,9 @@ public class Project implements IProject {
 		processInsight.setContextProjectId(this.projectId);
 		processInsight.setContextProjectName(this.projectName);
 		InsightStore.getInstance().put(processInsight);
-		this.pyTranslator = new PyTranslator(this.cpw.getSocketClient(), processInsight);
+		this.pyTranslator = new PyTranslator(cpwToInit.getSocketClient(), processInsight);
+		// finally set the cpw in the class
+		this.cpw = cpwToInit;
 	}
 
 	/**
@@ -1454,7 +1495,7 @@ public class Project implements IProject {
 	}
 
 	@Override
-	public synchronized void resetMCP() {
+	public void resetMCP() {
 		this.projectMCP = null;
 	}
 
@@ -1476,19 +1517,14 @@ public class Project implements IProject {
 		return authScheme.trim();
 	}
 
-	private synchronized IMCP getProjectMCP() {
+	private IMCP getProjectMCP() {
 		if (this.projectMCP == null) {
 			IMCP mcp;
 			String endpoint = this.smssProp.getProperty(MCP_ENDPOINT);
 			if (endpoint != null && !endpoint.isBlank()) {
 				String authToken = this.smssProp.getProperty(MCP_AUTH_TOKEN);
 				String authScheme = this.smssProp.getProperty(MCP_AUTH_SCHEME);
-				RemoteMCP.RemoteMCPConfig config = new RemoteMCP.RemoteMCPConfig(
-						parseMcpIntProp(MCP_CLIENT_REQUEST_TIMEOUT_SECONDS),
-						parseMcpIntProp(MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS),
-						parseMcpIntProp(MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS),
-						parseMcpIntProp(MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB));
-				mcp = ProjectRemoteMCP.connect(this, endpoint, authScheme, authToken, config);
+				mcp = new RemoteMCP(this, endpoint, authScheme, authToken);
 			} else {
 				mcp = InternalMCP.genFromEngine(this);
 			}
@@ -1500,33 +1536,6 @@ public class Project implements IProject {
 			}
 		}
 		return this.projectMCP;
-	}
-
-	/**
-	 * Reads a positive integer from the project smss for the given MCP config key.
-	 * Returns {@code null} when the property is absent, blank, non-numeric, or
-	 * non-positive, in which case {@link RemoteMCP} falls back to the system-wide
-	 * RDF_Map.prop value or the SDK built-in default.
-	 *
-	 * @param key a {@link prerna.project.api.IProject} {@code MCP_CLIENT_*} or
-	 *            {@code MCP_TRANSPORT_*} constant
-	 * @return positive integer, or {@code null} when unset / invalid
-	 */
-	private Integer parseMcpIntProp(String key) {
-		String rawValue = this.smssProp.getProperty(key);
-		if (rawValue == null || rawValue.isBlank()) {
-			return null;
-		}
-		try {
-			int parsed = Integer.parseInt(rawValue.trim());
-			if (parsed > 0) {
-				return parsed;
-			}
-			classLogger.warn("Ignoring non-positive value '{}' for smss property {}", rawValue, key);
-		} catch (NumberFormatException e) {
-			classLogger.warn("Ignoring non-integer value '{}' for smss property {}", rawValue, key);
-		}
-		return null;
 	}
 
 	/**

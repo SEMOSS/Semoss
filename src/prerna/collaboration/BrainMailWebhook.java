@@ -53,7 +53,6 @@ import prerna.io.connector.ms.MicrosoftGraphSubscriptionClient;
 import prerna.io.connector.ms.MicrosoftGraphSubscriptionRegistry;
 import prerna.io.connector.ms.MicrosoftGraphSubscriptionRegistry.Subscription;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.om.ThreadStore;
 
 /**
  * New mail by Microsoft Graph webhook. Each owner's mail (every folder) is subscribed to with their Microsoft
@@ -99,12 +98,10 @@ public final class BrainMailWebhook {
 
 	/**
 	 * A notification for one of Collaboration's subscriptions: a created message goes into its owner's Brain. Called
-	 * off the request thread; never throws. Each owner's mail is imported as that owner: they are the thread's signed
-	 * in user while it runs, so the engines it calls check their access and their usage limits apply.
+	 * off the request thread; never throws.
 	 */
 	public static void onMail(Subscription subscription, String changeType, String messageId) {
-		if (!CollaborationUtils.brainEnabled() || !CREATED.equalsIgnoreCase(changeType) || messageId == null
-				|| !CollaborationDbUtils.isInitalized()) {
+		if (!CREATED.equalsIgnoreCase(changeType) || messageId == null || !CollaborationDbUtils.isInitalized()) {
 			return;
 		}
 		try {
@@ -118,18 +115,11 @@ public final class BrainMailWebhook {
 			BrainMailHeaderSource source = BrainMailHeaderSource.current();
 			for (String[] owner : owners) {
 				User user = ownerUser(owner[0], owner[1], microsoft);
-				User onThread = ThreadStore.getUser();
-				ThreadStore.setUser(user);
-				try {
-					Map<String, Object> header = source.message(user, messageId);
-					if (header != null) {
-						Set<String> threads = BrainSync.importHeaders(user, owner[0], owner[1], source,
-								List.of(header));
-						classLogger.info("New mail from Microsoft Graph subscription {} reached {} thread(s)",
-								subscription.getId(), threads.size());
-					}
-				} finally {
-					ThreadStore.setUser(onThread);
+				Map<String, Object> header = source.message(user, messageId);
+				if (header != null) {
+					Set<String> threads = BrainSync.importHeaders(user, owner[0], owner[1], source, List.of(header));
+					classLogger.info("New mail from Microsoft Graph subscription {} reached {} thread(s)",
+							subscription.getId(), threads.size());
 				}
 			}
 		} catch (Exception e) {
@@ -209,9 +199,6 @@ public final class BrainMailWebhook {
 	 * Graph cannot reach this server, and for an hour after a failed attempt.
 	 */
 	public static void ensureSubscribed(User user) {
-		if (!CollaborationUtils.brainEnabled()) {
-			return;
-		}
 		AccessToken microsoft = user == null ? null : user.getAccessToken(AuthProvider.MICROSOFT);
 		if (microsoft == null || microsoft.getId() == null || !MicrosoftGraphSubscriptionClient.isPubliclyReachable()
 				|| !MicrosoftGraphSubscriptionClient.hasScopeFor(RESOURCES.get(0))) {
@@ -315,9 +302,6 @@ public final class BrainMailWebhook {
 
 	/** Renews Collaboration's subscriptions every hour with their stored tokens; once per server. */
 	public static void startRenewals() {
-		if (!CollaborationUtils.brainEnabled()) {
-			return;
-		}
 		if (RENEWING.compareAndSet(false, true)) {
 			RENEWALS.scheduleWithFixedDelay(BrainMailWebhook::renewAll, 10, 60, TimeUnit.MINUTES);
 		}

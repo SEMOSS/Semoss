@@ -40,13 +40,13 @@ import prerna.engine.api.IDatabaseEngine;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.masterdatabase.util.GenerateMetamodelUtility;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EngineSyncUtility;
-import prerna.util.InternalUtility;
 import prerna.util.Utility;
 
 public class GetDatabaseMetamodelReactor extends AbstractReactor {
@@ -123,7 +123,7 @@ public class GetDatabaseMetamodelReactor extends AbstractReactor {
 		// this is for the OWL positions for the new layout
 		if (options.contains("positions")) {
 			Map<String, Object> positions = GenerateMetamodelUtility.getMetamodelPositions(databaseId,
-					database.getEngineName(), InternalUtility.getEngineSmssPath(databaseId));
+					database.getEngineName(), database.getSmssFilePath());
 			metamodelObject.put("positions", positions);
 			logger.info("Done pulling database positions for database " + databaseId);
 		}

@@ -121,7 +121,7 @@ public class MakePixelMCPReactor extends AbstractReactor {
 		}
 
 		// add tags
-		MCPUtility.addMCPTag(user, project);
+		MCPUtility.addMCPTag(project);
 
 		String versionGitFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(),
 				project.getProjectId());

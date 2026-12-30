@@ -68,7 +68,7 @@ public class SetEngineMetadataReactor extends AbstractSetMetadataReactor {
 			throw new IllegalArgumentException("Unallowed metakeys. Can only use: " + String.join(", ", validMetakeys));
 		}
 
-		SecurityEngineUtils.updateEngineMetadata(this.insight.getUser(), engineId, metadata);
+		SecurityEngineUtils.updateEngineMetadata(engineId, metadata);
 		if (capabilityUpdates != null && !capabilityUpdates.isEmpty()) {
 			SecurityModelMetadataUtils.updateModelMetadata(engineId, capabilityUpdates);
 		}

@@ -95,8 +95,8 @@ public class GetEngineGuardrailConfigReactor extends AbstractEngineGuardrailConf
 	 * user content. Everything else follows alphabetically.
 	 */
 	private static final List<String> METHOD_DISPLAY_ORDER = Arrays.asList("askRoom", "embeddings",
-			"multiModalEmbeddings", "rerank", "execQuery", "insertData", "executeInTransaction", "nearestNeighbor",
-			"addDocument", "execute");
+			"multiModalEmbeddings", "execQuery", "insertData", "executeInTransaction", "nearestNeighbor", "addDocument",
+			"execute");
 
 	/**
 	 * The interceptable methods of each set of interfaces an engine proxy
@@ -115,7 +115,7 @@ public class GetEngineGuardrailConfigReactor extends AbstractEngineGuardrailConf
 		User user = this.insight.getUser();
 		IEngine engine = loadEditableEngine(engineId);
 
-		String pipelineValue = engine.getPipelineFile();
+		String pipelineValue = engine.getSmssProp().getProperty(IEngine.PIPELINE);
 		boolean configured = pipelineValue != null && !pipelineValue.trim().isEmpty();
 
 		Map<String, Object> response = new HashMap<>();

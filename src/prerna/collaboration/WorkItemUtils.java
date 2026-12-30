@@ -62,11 +62,6 @@ public final class WorkItemUtils {
 	public static final Set<String> CLOSED_REASONS = Set.of("replied", "responded", "deleted", "by_owner", "by_agent",
 			"expired", "kept_out", "automated", NO_RESPONSE_NEEDED);
 
-	// DEDUPE_KEY prefix of an item raised by a machine notice that needs the owner (a ticket assigned to them, an
-	// approval waiting on them). Its thread is automated like any machine mail, so the item is kept where
-	// automated threads' items are hidden or dismissed
-	public static final String NOTICE_KEY = "notice:";
-
 	public static final String YOU = BrainProfileUtils.YOU;
 	public static final String BRAIN = "brain";
 	public static final String ASSISTANT = "assistant";
@@ -108,7 +103,7 @@ public final class WorkItemUtils {
 			"dueAt", "assignee", "linkTopicId", "roomId", "suggested");
 
 	public static final Set<String> FILTER_KEYS = Set.of("statuses", "askTypes", "notAskTypes", "channel", "topicId",
-			"threadId", "suggested", "assigned", "closedSince", "sort", "waitingOnOthers", "hideMuted");
+			"threadId", "suggested", "assigned", "closedSince", "sort", "waitingOnOthers", "hideMuted", "attentionOnly");
 
 	public static final Set<String> VIEWS = Set.of("needs_me", "waiting", "suggested", "done_today", "all");
 
@@ -150,8 +145,13 @@ public final class WorkItemUtils {
 		}
 
 		List<Map<String, Object>> items = CollaborationDbUtils.query(CollaborationDbUtils
-				.page("SELECT " + ITEM_COLUMNS + " FROM WORK_ITEM w" + where + order, limit, offset),
-				WorkItemUtils::mapItem, params.toArray());
+				.page("SELECT " + ITEM_COLUMNS + ", CASE WHEN " + BrainTopicLifecycle.itemAttention("w")
+				+ " THEN true ELSE false END AS ATTENTION_ELIGIBLE FROM WORK_ITEM w" + where + order, limit, offset),
+				rs -> {
+					Map<String, Object> item = mapItem(rs);
+					item.put("attentionEligible", CollaborationDbUtils.getBoolean(rs, "ATTENTION_ELIGIBLE"));
+					return item;
+				}, params.toArray());
 		addTopicIds(ownerId, ownerType, items);
 
 		Map<String, Object> page = new LinkedHashMap<>();
@@ -192,6 +192,8 @@ public final class WorkItemUtils {
 		}
 		if (topicId != null) {
 			filter.put("topicId", topicId);
+		} else if (!"all".equals(v) && !"done_today".equals(v)) {
+			filter.put("attentionOnly", true);
 		}
 		if (channel != null) {
 			filter.put("channel", channel);
@@ -205,6 +207,8 @@ public final class WorkItemUtils {
 		fyi.put("statuses", List.of(OPEN));
 		fyi.put("askTypes", List.of("fyi"));
 		fyi.put("hideMuted", true);
+		if (topicId == null) fyi.put("attentionOnly", true);
+		else fyi.put("topicId", topicId);
 		page.put("fyiCount", countItems(user, fyi));
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		page.put("automatedSkippedCount",
@@ -320,9 +324,6 @@ public final class WorkItemUtils {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
-		if (!CollaborationUtils.brainEnabled() && threadId != null && !threadId.isBlank()) {
-			threadId = BrainAdmit.ensureThread(user, threadId);
-		}
 		BrainThreadUtils.requireThread(ownerId, ownerType, threadId);
 		BrainPeopleUtils.requirePerson(ownerId, ownerType, assignee);
 		check(ASK_TYPES, askType, "askType");
@@ -600,18 +601,9 @@ public final class WorkItemUtils {
 		if (threadIds.isEmpty()) {
 			return List.of();
 		}
-		List<Object> params = new ArrayList<>(threadIds);
-		params.add(NOTICE_KEY + "%");
 		return closeWhere(ownerId, ownerType,
-				" AND THREAD_ID IN (" + String.join(", ", Collections.nCopies(threadIds.size(), "?")) + ")"
-						+ " AND (DEDUPE_KEY IS NULL OR DEDUPE_KEY NOT LIKE ?)",
-				params, DISMISSED, "automated", "sender is automated");
-	}
-
-	// a later notice says the ticket is closed, approved or cancelled: the item it raised is done
-	public static List<String> closeNotice(String ownerId, String ownerType, String ticket) {
-		return closeWhere(ownerId, ownerType, " AND DEDUPE_KEY = ?", new ArrayList<>(List.of(NOTICE_KEY + ticket)), DONE,
-				"responded", "the system says it is closed");
+				" AND THREAD_ID IN (" + String.join(", ", Collections.nCopies(threadIds.size(), "?")) + ")",
+				new ArrayList<>(threadIds), DISMISSED, "automated", "sender is automated");
 	}
 
 	// snoozed items whose time has come go back to open
@@ -845,6 +837,9 @@ public final class WorkItemUtils {
 			}
 		}
 		StringBuilder where = new StringBuilder(" WHERE w.OWNER_ID = ? AND w.OWNER_TYPE = ?");
+		if (Boolean.TRUE.equals(filter.get("attentionOnly"))) {
+			where.append(" AND ").append(BrainTopicLifecycle.itemAttention("w"));
+		}
 		params.add(ownerId);
 		params.add(ownerType);
 		inList(where, params, "w.STATUS", false, filter.get("statuses"), STATUSES, "status");
@@ -886,13 +881,11 @@ public final class WorkItemUtils {
 		}
 		if (Boolean.parseBoolean(String.valueOf(filter.get("hideMuted")))) {
 			// muted, or automated (by the classifier or by sender typing after the item was
-			// made); an item a machine notice raised stays, it is the reason that notice is shown at all
+			// made)
 			where.append(" AND NOT EXISTS (SELECT 1 FROM BRAIN_THREAD mt WHERE mt.OWNER_ID = w.OWNER_ID "
-					+ "AND mt.OWNER_TYPE = w.OWNER_TYPE AND mt.THREAD_ID = w.THREAD_ID AND (mt.MUTED = ? OR "
-					+ "(mt.AUTOMATED = ? AND (w.DEDUPE_KEY IS NULL OR w.DEDUPE_KEY NOT LIKE ?))))");
+					+ "AND mt.OWNER_TYPE = w.OWNER_TYPE AND mt.THREAD_ID = w.THREAD_ID AND (mt.MUTED = ? OR mt.AUTOMATED = ?))");
 			params.add(true);
 			params.add(true);
-			params.add(NOTICE_KEY + "%");
 		}
 		Timestamp closedSince = CollaborationDbUtils.toTimestamp(filter.get("closedSince"), "closedSince");
 		if (closedSince != null) {

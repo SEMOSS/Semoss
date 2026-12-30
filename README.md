@@ -112,10 +112,6 @@ The [Compose guide](docker-compose-examples/README.md) documents supporting serv
 
 The [engine examples](docker-compose-examples/engines/README.md) provide optional services and connection instructions for vector databases, ClickHouse, object storage, SFTP, and mail functions. Start only the services you need, then configure the corresponding engine in SEMOSS. These examples share the `semoss-net` Docker network with the platform examples.
 
-### Test SAML login
-
-The [Keycloak example](docker-compose-examples/keycloak/README.md) runs a login server next to a single-node example, so you can sign in to SEMOSS with SAML on your own machine.
-
 ## Complete deployments
 
 For Kubernetes and infrastructure deployment, or semoss-artifacts property configuration, see [SEMOSS-deployment](https://github.com/SEMOSS/SEMOSS-deployment).
@@ -163,7 +159,7 @@ workspace/
 └── Monolith/
 ```
 
-Build Semoss before Monolith. Their `ci.version` values must match because Monolith depends on the `org.semoss:semoss` jar. A successful `mvn install` here makes that artifact available to the local Monolith build.
+Build Semoss before Monolith. Their `ci.version` values must match because Monolith depends on `org.semoss:semoss` with the `shaded-dependencies` classifier. A successful `mvn install` here makes that artifact available to the local Monolith build.
 
 Follow [Monolith's Docker quick start](https://github.com/SEMOSS/Monolith#quick-start-with-docker) to build both repositories and run the resulting `local-monolith` image. The published-image examples in this repository do not include unbuilt local source changes. Frontend development is documented in [semoss-ui](https://github.com/SEMOSS/semoss-ui#readme).
 
@@ -182,7 +178,7 @@ mvn -Dtest=YearReactorUnitTests test
 mvn verify
 ```
 
-Maven runs every class in [test/](test/) named `Test*`, `*Test`, `*Tests` (such as `*UnitTests`) or `*TestCase`, whichever profile is active. Surefire results are written to `target/surefire-reports/`, and JaCoCo reports to `target/site/jacoco/` when generated.
+The default Maven profile selects `**/*UnitTests.java` from [test/](test/). This is not a promise that every integration test or external service is exercised. Tests for specific integrations may require additional services and configuration. Surefire results are written to `target/surefire-reports/`, and JaCoCo reports to `target/site/jacoco/` when generated.
 
 ## Configuration
 
@@ -198,7 +194,7 @@ The running application uses a SEMOSS home directory for configuration, engine d
 | Container startup and semoss-artifacts property configuration | [SEMOSS-deployment](https://github.com/SEMOSS/SEMOSS-deployment) |
 | Shared storage and cluster operation | [Cloud and cluster documentation](docs/cloud_and_cluster/README.md) and [deployment examples](https://github.com/SEMOSS/SEMOSS-deployment) |
 
-In the examples, `CUSTOM_*` variables configure the system databases; `SETSOCIAL`, `ENABLE_NATIVE`, and `REDIRECT` configure local login behavior; `SMSS_PYTHONHOME` points the Python integration, which is on by default, at the image's virtual environment. MinIO variants add shared storage configuration, and the two-node variants add a coordination backend. Preserve the database names and connection settings consistently with the initialization SQL.
+In the examples, `CUSTOM_*` variables configure the system databases; `SETSOCIAL`, `ENABLE_NATIVE`, and `REDIRECT` configure local login behavior; `NETTY_PYTHON` and `NATIVE_PY_SERVER` enable Python integration. MinIO variants add shared storage configuration, and the two-node variants add a coordination backend. Preserve the database names and connection settings consistently with the initialization SQL.
 
 ## Repository layout
 

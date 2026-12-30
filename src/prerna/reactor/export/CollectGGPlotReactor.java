@@ -119,6 +119,7 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 		// need to do a check to see if the frame is in R if not convert to R
 		SelectQueryStruct qs = ((BasicIteratorTask) task).getQueryStruct();
 		ITableDataFrame thisFrame = qs.getFrame();
+//		ITableDataFrame thisFrame = insight.getCurFrame();
 		String type = thisFrame.getFrameType().getTypeAsString();
 
 		// need to also check if it is already there
@@ -142,11 +143,9 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 
 			// we shouldn't be auto doing this
 			// use case is i have a python frame and i want to paint a ggplot
-			// insight.getVarStore().put("R_SYNCHRONIZED", new NounMetadata(true,
-			// PixelDataType.BOOLEAN));
-			// // need replace to the frame back
-			// insight.getVarStore().put(Insight.CUR_FRAME_KEY, new NounMetadata(thisFrame,
-			// PixelDataType.FRAME));
+//			insight.getVarStore().put("R_SYNCHRONIZED", new NounMetadata(true, PixelDataType.BOOLEAN));
+//			// need replace to the frame back
+//			insight.getVarStore().put(Insight.CUR_FRAME_KEY, new NounMetadata(thisFrame, PixelDataType.FRAME));
 		}
 
 		// I can avoid all this to make a selector
@@ -204,6 +203,14 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 		// get file name
 		String retFile = rJavaTranslator.runRAndReturnOutput(ggsaveFile);
 
+		// also try to encode it
+		/*
+		 * String encode = "base64Encode(readBin(" + ggsaveFile +
+		 * " , \"raw\", file.info(" + ggsaveFile + ")[1, \"size\"]), \"txt\")";
+		 * 
+		 * String dataURI = rJavaTranslator.runRAndReturnOutput(encode);
+		 * System.out.println(dataURI);
+		 */
 		String ggremove = "rm(" + ggsaveFile + ", txt);detach(\"package:ggplot2\", unload=FALSE);";
 		if (animate) {
 			ggremove = ggremove + "detach(\"package:gganimate\", unload=FALSE);";

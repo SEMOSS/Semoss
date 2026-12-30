@@ -49,21 +49,21 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.f4b6a3.uuid.alt.GUID;
 
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityQueryUtils;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.ModelUsageRestrictionUtility;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.engine.impl.model.message.MessageUtils;
 import prerna.engine.impl.model.responses.BatchListResponse;
 import prerna.engine.impl.model.responses.BatchResultItem;
 import prerna.engine.impl.model.responses.BatchResultsResponse;
@@ -76,7 +76,7 @@ import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.model.usage.ModelUsageReport;
 import prerna.engine.impl.model.usage.ModelUsageRequest;
 import prerna.engine.impl.model.usage.ModelUsageStoreException;
-import prerna.engine.impl.model.usage.AdmittedModelCall;
+import prerna.engine.impl.model.usage.ModelUsageTicket;
 import prerna.om.ThreadStore;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
@@ -142,16 +142,16 @@ public class ModelBatchManager {
 	/**
 	 * A batch admitted under usage limits.
 	 *
-	 * @param admittedCall what the batch holds and is billed to
-	 * @param requests     the requests to submit, each output maximum capped to fit
+	 * @param ticket   what the batch holds and is billed to
+	 * @param requests the requests to submit, each output maximum capped to fit
 	 */
-	public record BatchUsage(AdmittedModelCall admittedCall, List<Map<String, Object>> requests) {
+	public record BatchUsage(ModelUsageTicket ticket, List<Map<String, Object>> requests) {
 	}
 
 	/**
 	 * A batch's reservation, with how many of its results this server has billed
 	 */
-	private record HeldBatch(AdmittedModelCall admittedCall, int requestCount, AtomicInteger billed) {
+	private record HeldBatch(ModelUsageTicket ticket, int requestCount, AtomicInteger billed) {
 	}
 
 	/**
@@ -162,23 +162,13 @@ public class ModelBatchManager {
 	private static final class ItemMarks {
 		private boolean shared = true;
 
-		/**
-		 * Marks a batch result, so the caller does its work on the result once. The
-		 * mark is kept for {@link #ITEM_MARK_TIME}.
-		 *
-		 * @param key the mark's key, which names the work and the result's transaction
-		 *            id
-		 * @return true for the first call with the key, false when the result is marked
-		 *         already
-		 */
 		boolean markOnce(String key) {
 			if (shared) {
 				try {
 					return ModelUsageGuard.markOnce(key, ITEM_MARK_TIME);
 				} catch (ModelUsageStoreException e) {
-					classLogger.warn(
-							"Batch results are marked on this server only, since the counters cannot be reached: {}",
-							e.getMessage());
+					classLogger.warn("Batch results are marked on this server only, since the counters cannot be "
+							+ "reached: " + e.getMessage());
 					shared = false;
 				}
 			}
@@ -213,21 +203,13 @@ public class ModelBatchManager {
 	private static final String VERTEX_BATCH_ROOT = "semoss-batches/";
 
 	/**
-	 * Decoded pieces of a VERTEX providerBatchId; see
-	 * {@link #VERTEX_STORAGE_DELIM}.
+	 * Decoded pieces of a VERTEX providerBatchId; see {@link #VERTEX_STORAGE_DELIM}.
 	 */
 	private static final class VertexBatchId {
 		final String storageEngineId;
 		final String folderToken;
 		final String bareJobId;
 
-		/**
-		 * Holds the three pieces of a decoded id.
-		 *
-		 * @param storageEngineId the storage engine the batch was staged through
-		 * @param folderToken     the token that names the batch's folder in the bucket
-		 * @param bareJobId       the number of the Vertex job
-		 */
 		VertexBatchId(String storageEngineId, String folderToken, String bareJobId) {
 			this.storageEngineId = storageEngineId;
 			this.folderToken = folderToken;
@@ -235,14 +217,6 @@ public class ModelBatchManager {
 		}
 	}
 
-	/**
-	 * Packs a storage engine's id into the 22 characters a VERTEX batch id carries
-	 * it in.
-	 *
-	 * @param storageEngineId the storage engine's id, a UUID
-	 * @return the id's bytes as unpadded, URL safe base64
-	 * @throws IllegalArgumentException when the id is not a UUID
-	 */
 	private static String encodeStorageToken(String storageEngineId) {
 		UUID uuid = UUID.fromString(storageEngineId);
 		ByteBuffer bb = ByteBuffer.allocate(16);
@@ -251,47 +225,19 @@ public class ModelBatchManager {
 		return Base64.getUrlEncoder().withoutPadding().encodeToString(bb.array());
 	}
 
-	/**
-	 * Reads back the storage engine's id that {@link #encodeStorageToken} packed.
-	 *
-	 * @param token the storage token of a VERTEX batch id
-	 * @return the storage engine's id
-	 */
 	private static String decodeStorageToken(String token) {
 		ByteBuffer bb = ByteBuffer.wrap(Base64.getUrlDecoder().decode(token));
 		return new UUID(bb.getLong(), bb.getLong()).toString();
 	}
 
-	/**
-	 * Shortens a Vertex job's number by writing it in base 36.
-	 *
-	 * @param bareDecimalJobId the job's number, in decimal
-	 * @return the number in base 36
-	 */
 	private static String encodeJobIdToken(String bareDecimalJobId) {
 		return new BigInteger(bareDecimalJobId, 10).toString(36);
 	}
 
-	/**
-	 * Reads back the Vertex job number that {@link #encodeJobIdToken} shortened.
-	 *
-	 * @param token the job id token of a VERTEX batch id
-	 * @return the job's number, in decimal
-	 */
 	private static String decodeJobIdToken(String token) {
 		return new BigInteger(token, 36).toString(10);
 	}
 
-	/**
-	 * Splits the batch id a caller holds for a VERTEX batch into the storage
-	 * engine, the folder and the Vertex job it names, as {@link #submitVertexBatch}
-	 * put them together.
-	 *
-	 * @param providerBatchId the batch id, as {@link #submitVertexBatch} makes it
-	 * @return the decoded pieces
-	 * @throws IllegalArgumentException when the id is null or does not have that
-	 *                                  shape
-	 */
 	private static VertexBatchId decodeVertexBatchId(String providerBatchId) {
 		int colonIdx = providerBatchId == null ? -1 : providerBatchId.indexOf(VERTEX_STORAGE_DELIM);
 		int dotIdx = providerBatchId == null ? -1 : providerBatchId.indexOf(COMPOSITE_DELIM);
@@ -309,14 +255,6 @@ public class ModelBatchManager {
 
 	/**
 	 * Resolve a model engine by id, enforcing access and batch support.
-	 *
-	 * @param user     the signed in user, or null to skip the access check
-	 * @param engineId the model
-	 * @return the model's engine, which supports batches
-	 * @throws IllegalArgumentException      when no id is given, the user cannot
-	 *                                       view the model, or it cannot be
-	 *                                       resolved
-	 * @throws UnsupportedOperationException when the model does not support batches
 	 */
 	public static IModelEngine resolveEngine(User user, String engineId) {
 		if (engineId == null || engineId.isEmpty()) {
@@ -336,21 +274,6 @@ public class ModelBatchManager {
 		return engine;
 	}
 
-	/**
-	 * Submits a batch of requests to a model as the given user, whose usage limits
-	 * it is admitted under. File references a caller put in the requests are
-	 * removed first ({@link #withoutFileReferences}). A VERTEX model is refused
-	 * here, since its requests are staged through Cloud Storage by
-	 * {@link #submitVertexBatch}.
-	 *
-	 * @param user       the user submitting the batch
-	 * @param engineId   the model
-	 * @param requests   the batch's requests
-	 * @param parameters the submission parameters for the model's client, or null
-	 * @return the provider's batch id and first status
-	 * @throws IllegalArgumentException when the user cannot use the model, or it is
-	 *                                  a VERTEX model
-	 */
 	public static BatchSubmissionResponse submit(User user, String engineId, List<Map<String, Object>> requests,
 			Map<String, Object> parameters) {
 		IModelEngine engine = resolveEngine(user, engineId);
@@ -366,36 +289,10 @@ public class ModelBatchManager {
 		User previous = ThreadStore.getUser();
 		ThreadStore.setUser(user);
 		try {
-			return engine.submitBatch(withoutFileReferences(requests), parameters);
+			return engine.submitBatch(requests, parameters);
 		} finally {
 			ThreadStore.setUser(previous);
 		}
-	}
-
-	/**
-	 * Returns batch requests a caller built with every filePath and fileSize
-	 * removed from their message_json, so Python reads only files Java resolved
-	 * itself and the usage limit estimate counts only sizes Java wrote. A request
-	 * is copied when its message_json changes, and the caller's maps stay as they
-	 * are.
-	 *
-	 * @param requests the caller's requests
-	 * @return the requests as they go to the engine
-	 * @throws IllegalArgumentException when a request's message_json is not a JSON
-	 *                                  array
-	 */
-	public static List<Map<String, Object>> withoutFileReferences(List<Map<String, Object>> requests) {
-		List<Map<String, Object>> cleaned = new ArrayList<>(requests.size());
-		for (Map<String, Object> request : requests) {
-			if (request != null && request.get("message_json") instanceof String messageJson) {
-				Map<String, Object> copy = new LinkedHashMap<>(request);
-				copy.put("message_json", MessageUtils.removeFileReferences(messageJson));
-				cleaned.add(copy);
-			} else {
-				cleaned.add(request);
-			}
-		}
-		return cleaned;
 	}
 
 	/**
@@ -410,13 +307,13 @@ public class ModelBatchManager {
 	 * @param user     the person submitting, or null for SEMOSS itself
 	 * @param engine   the model
 	 * @param requests the batch's requests
-	 * @return the admitted call, and the requests to submit
+	 * @return the ticket, and the requests to submit
 	 * @throws ModelUsageLimitException when a limit refuses the batch, or the batch
 	 *                                  does not fit
 	 */
 	public static BatchUsage admitBatch(User user, IModelEngine engine, List<Map<String, Object>> requests) {
 		if (user == null || requests == null || requests.isEmpty()) {
-			return new BatchUsage(AdmittedModelCall.none(), requests);
+			return new BatchUsage(ModelUsageTicket.none(), requests);
 		}
 		long engineMaxTokens = engine.getMaxTokens();
 		// each request counts at its own output maximum, else the model's, else the
@@ -433,38 +330,35 @@ public class ModelBatchManager {
 			}
 			return estimate;
 		}, requestedOutput).reservingFor(ModelUsageRequest.BATCH_RESERVATION);
-		AdmittedModelCall admittedCall = ModelUsageRestrictionUtility.admit(user, engine, usageRequest);
+		ModelUsageTicket ticket = ModelUsageRestrictionUtility.admit(user, engine, usageRequest);
 		// no token or cost rule applies, so there is nothing to fit the requests in
-		if (admittedCall.getTokensReserved() == null && admittedCall.getCostReserved() == null) {
-			return new BatchUsage(admittedCall, requests);
+		if (ticket.getTokensReserved() == null && ticket.getCostReserved() == null) {
+			return new BatchUsage(ticket, requests);
 		}
 
 		long promptEstimate = usageRequest.getPromptEstimateTokens();
 		// the requests fit as asked: only those with no maximum get the default
 		// they were reserved for, so none can go past the reservation
-		if (fits(admittedCall, promptEstimate, requestedOutput)) {
-			return new BatchUsage(admittedCall, withDefaultMaxOutput(requests, engineMaxTokens, engine.getModelType()));
+		if (fits(ticket, promptEstimate, requestedOutput)) {
+			return new BatchUsage(ticket, withDefaultMaxOutput(requests, engineMaxTokens, engine.getModelType()));
 		}
 		// otherwise every request is capped at an equal share of the output left
 		// after the prompts, and a share too small to answer in refuses the batch
-		long share = outputShare(admittedCall, promptEstimate, requests.size());
-		if (share < AdmittedModelCall.MIN_OUTPUT_TOKENS) {
-			admittedCall.release();
-			throw admittedCall
-					.doesNotFit(ModelUsageLimitException.doesNotFit("This batch does not fit in what is left"));
+		long share = outputShare(ticket, promptEstimate, requests.size());
+		if (share < ModelUsageTicket.MIN_OUTPUT_TOKENS) {
+			ticket.release();
+			throw ticket.doesNotFit(ModelUsageLimitException.doesNotFit("This batch does not fit in what is left"));
 		}
 		List<Map<String, Object>> capped = new ArrayList<>();
 		for (Map<String, Object> request : requests) {
 			capped.add(request == null ? null : withMaxOutput(request, share, engine.getModelType()));
 		}
-		return new BatchUsage(admittedCall, capped);
+		return new BatchUsage(ticket, capped);
 	}
 
 	/**
 	 * Keeps a submitted batch's reservation until its results are billed, or gives
-	 * it back when the batch was not submitted. A submission with no requests, such
-	 * as the one that creates a VERTEX job from its uploaded input, has nothing to
-	 * hold.
+	 * it back when the batch was not submitted.
 	 *
 	 * @param engine          the model
 	 * @param providerBatchId the provider's batch id, or null when the batch was
@@ -472,18 +366,18 @@ public class ModelBatchManager {
 	 * @param usage           the batch's usage
 	 */
 	public static void holdBatchUsage(IModelEngine engine, String providerBatchId, BatchUsage usage) {
-		if (usage == null || usage.admittedCall() == null) {
+		if (usage == null || usage.ticket() == null) {
 			return;
 		}
-		int count = usage.requests() == null ? 0 : usage.requests().size();
-		if (providerBatchId == null || providerBatchId.isEmpty() || count == 0) {
-			usage.admittedCall().release();
+		if (providerBatchId == null || providerBatchId.isEmpty()) {
+			usage.ticket().release();
 			return;
 		}
 		// held in this server's memory for the provider's batch window, the same as
 		// the reservation's own expiry in the counters
+		int count = usage.requests() == null ? 0 : usage.requests().size();
 		HELD_BATCHES.put(batchKey(engine.getEngineId(), providerBatchId),
-				new HeldBatch(usage.admittedCall(), count, new AtomicInteger()));
+				new HeldBatch(usage.ticket(), count, new AtomicInteger()));
 	}
 
 	/**
@@ -509,10 +403,10 @@ public class ModelBatchManager {
 		if (!items.isEmpty()) {
 			// a batch submitted from another server, or held here past its window,
 			// has no reservation on this server, so its results are billed without one
-			AdmittedModelCall admittedCall = held != null ? held.admittedCall() : null;
-			if (admittedCall == null) {
+			ModelUsageTicket ticket = held != null ? held.ticket() : null;
+			if (ticket == null) {
 				try {
-					admittedCall = ModelUsageGuard.forBilling(user, engine);
+					ticket = ModelUsageGuard.forBilling(user, engine);
 				} catch (RuntimeException e) {
 					classLogger.warn("Unable to bill the results of batch '{}' to their usage limits", providerBatchId,
 							e);
@@ -533,12 +427,12 @@ public class ModelBatchManager {
 				ModelUsageReport report = new ModelUsageReport(tokens(item.getInputTokens()),
 						tokens(item.getOutputTokens()), 0, 0, 0, 0);
 				// bills the result and gives back as much of the reservation
-				Long cost = admittedCall.billPart(report);
-				// an admitted call with no prices, such as one for no user, still logs the cost
+				Long cost = ticket.billPart(report);
+				// a ticket with no prices, such as one for no user, still logs the cost
 				if (cost == null && ModelUsageCost.hasKnownPrices(engine.getEngineId())) {
 					cost = ModelUsageCost.costMicros(ModelUsageCost.priceEntry(engine.getEngineId()), report);
 				}
-				ITEM_BILLINGS.put(transactionId, new ItemBilling(admittedCall.billedTo(), cost));
+				ITEM_BILLINGS.put(transactionId, new ItemBilling(ticket.billedTo(), cost));
 				if (held != null) {
 					held.billed().incrementAndGet();
 				}
@@ -548,7 +442,7 @@ public class ModelBatchManager {
 		// reservation, such as the output the requests did not use, goes back
 		if (held != null && (hasEnded(results.getStatus())
 				|| (held.requestCount() > 0 && held.billed().get() >= held.requestCount()))) {
-			held.admittedCall().release();
+			held.ticket().release();
 			HELD_BATCHES.invalidate(key);
 		}
 	}
@@ -568,7 +462,7 @@ public class ModelBatchManager {
 		String key = batchKey(engine.getEngineId(), providerBatchId);
 		HeldBatch held = HELD_BATCHES.getIfPresent(key);
 		if (held != null) {
-			held.admittedCall().release();
+			held.ticket().release();
 			HELD_BATCHES.invalidate(key);
 		}
 	}
@@ -585,22 +479,14 @@ public class ModelBatchManager {
 		return status != null && ENDED_STATUSES.contains(status.trim().toUpperCase(Locale.ROOT));
 	}
 
-	/**
-	 * The key a batch's reservation is held under in {@link #HELD_BATCHES}.
-	 *
-	 * @param engineId        the model
-	 * @param providerBatchId the provider's batch id
-	 * @return the key
-	 */
 	private static String batchKey(String engineId, String providerBatchId) {
 		return engineId + COMPOSITE_DELIM + providerBatchId;
 	}
 
 	/**
 	 * The TRANSACTION_ID of one batch request's log rows: "batchId.customId", or a
-	 * UUID named after it when that is longer than the column holds, so a long
-	 * batch or custom id still logs. Submit, billing and results all key a request
-	 * by it.
+	 * UUID named after it when that is longer than the column holds, so a long batch
+	 * or custom id still logs. Submit, billing and results all key a request by it.
 	 *
 	 * @param providerBatchId the batch id the caller holds
 	 * @param customId        the request's custom id
@@ -612,12 +498,6 @@ public class ModelBatchManager {
 				: UUID.nameUUIDFromBytes(id.getBytes(StandardCharsets.UTF_8)).toString();
 	}
 
-	/**
-	 * Reads a token count that a batch result may come without.
-	 *
-	 * @param tokens the count, or null when the provider gave none
-	 * @return the count, or 0 for null
-	 */
 	private static long tokens(Integer tokens) {
 		return tokens == null ? 0 : tokens.longValue();
 	}
@@ -626,21 +506,17 @@ public class ModelBatchManager {
 	 * A batch is not fitted by the Python client, so it must fit in what is
 	 * reserved, not only in what is left.
 	 *
-	 * @param admittedCall    what the batch reserved, and the model's prices
-	 * @param promptEstimate  the estimated tokens of every prompt together
-	 * @param requestedOutput the output maximums of every request together
 	 * @return whether the batch fits in what is reserved with the output maximums
 	 *         asked for
 	 */
-	private static boolean fits(AdmittedModelCall admittedCall, long promptEstimate, long requestedOutput) {
-		Long tokensReserved = admittedCall.getTokensReserved();
+	private static boolean fits(ModelUsageTicket ticket, long promptEstimate, long requestedOutput) {
+		Long tokensReserved = ticket.getTokensReserved();
 		if (tokensReserved != null && promptEstimate + requestedOutput > tokensReserved) {
 			return false;
 		}
-		Long costReserved = admittedCall.getCostReserved();
-		if (costReserved != null && admittedCall.getPriceEntry() != null) {
-			Long cost = ModelUsageCost.estimateMicros(admittedCall.getPriceEntry(), promptEstimate, requestedOutput,
-					false);
+		Long costReserved = ticket.getCostReserved();
+		if (costReserved != null && ticket.getPriceEntry() != null) {
+			Long cost = ModelUsageCost.estimateMicros(ticket.getPriceEntry(), promptEstimate, requestedOutput, false);
 			return cost == null || cost <= costReserved;
 		}
 		return true;
@@ -651,21 +527,18 @@ public class ModelBatchManager {
 	 * not fit as asked: an equal share of what the token and cost reservations
 	 * leave after the prompts.
 	 *
-	 * @param admittedCall   what the batch reserved, and the model's prices
-	 * @param promptEstimate the estimated tokens of every prompt together
-	 * @param requestCount   how many requests the batch has
 	 * @return each request's equal share of the output what is reserved leaves
 	 *         after the prompts, with the prompts priced at the higher of the input
 	 *         and cache write rates
 	 */
-	private static long outputShare(AdmittedModelCall admittedCall, long promptEstimate, int requestCount) {
-		Long tokensReserved = admittedCall.getTokensReserved();
-		Long costReserved = admittedCall.getCostReserved();
+	private static long outputShare(ModelUsageTicket ticket, long promptEstimate, int requestCount) {
+		Long tokensReserved = ticket.getTokensReserved();
+		Long costReserved = ticket.getCostReserved();
 		long share = Long.MAX_VALUE;
 		if (tokensReserved != null) {
 			share = Math.min(share, (tokensReserved - promptEstimate) / requestCount);
 		}
-		Map<String, Object> priceEntry = admittedCall.getPriceEntry();
+		Map<String, Object> priceEntry = ticket.getPriceEntry();
 		if (costReserved != null && priceEntry != null) {
 			Map<String, Object> rates = ModelUsageCost.pythonRates(priceEntry, promptEstimate / requestCount);
 			double input = Math.max(rate(rates.get(ModelUsageCost.INPUT)), rate(rates.get(ModelUsageCost.CACHE_WRITE)));
@@ -683,11 +556,6 @@ public class ModelBatchManager {
 	 * {@link ModelUsageRequest#DEFAULT_MAX_OUTPUT_TOKENS}, for a batch that fits in
 	 * its reservation as asked.
 	 *
-	 * @param requests        the batch's requests
-	 * @param engineMaxTokens the model's maximum output tokens, or 0 when it is not
-	 *                        known
-	 * @param modelType       the model's type, which decides the name a maximum is
-	 *                        added under
 	 * @return the requests, each with no output maximum of its own or of its model
 	 *         capped at the default it was reserved for
 	 */
@@ -702,12 +570,6 @@ public class ModelBatchManager {
 		return bounded;
 	}
 
-	/**
-	 * Reads one rate of a model's price entry as a number.
-	 *
-	 * @param rate the rate, or null when the entry has none
-	 * @return the rate, or 0 when it is not a number
-	 */
 	private static double rate(Object rate) {
 		return rate instanceof Number ? ((Number) rate).doubleValue() : 0;
 	}
@@ -716,9 +578,6 @@ public class ModelBatchManager {
 	 * Reads the most output a batch request can ask for, which the batch is
 	 * reserved for.
 	 *
-	 * @param request         the request, or null
-	 * @param engineMaxTokens the model's maximum output tokens, or 0 when it is not
-	 *                        known
 	 * @return a request's output maximum: its own, under any name the clients
 	 *         accept and in a provider-native body too, or else the model's; null
 	 *         when neither is known
@@ -730,8 +589,10 @@ public class ModelBatchManager {
 				return own;
 			}
 			for (String bodyKey : NATIVE_BODY_KEYS) {
-				if (request.get(bodyKey) instanceof Map<?, ?> nativeBody) {
-					own = ModelUsageRestrictionUtility.requestedMaxTokens(namedCopyOf(nativeBody), 0);
+				if (request.get(bodyKey) instanceof Map) {
+					@SuppressWarnings("unchecked")
+					Map<String, Object> body = (Map<String, Object>) request.get(bodyKey);
+					own = ModelUsageRestrictionUtility.requestedMaxTokens(body, 0);
 					if (own != null) {
 						return own;
 					}
@@ -745,21 +606,17 @@ public class ModelBatchManager {
 	 * Caps a batch request's output maximum, in its provider-native body when it
 	 * has one, and adds a maximum when the request has none.
 	 *
-	 * @param request   the request, which is not changed
-	 * @param cap       the most output tokens it can ask for
-	 * @param modelType the model's type, which decides the name a maximum is added
-	 *                  under
 	 * @return a copy of the request whose output maximum is at most the cap, set
 	 *         under the name the request's shape uses
 	 */
+	@SuppressWarnings("unchecked")
 	static Map<String, Object> withMaxOutput(Map<String, Object> request, long cap, ModelTypeEnum modelType) {
 		Map<String, Object> copy = new LinkedHashMap<>(request);
-		// both Vertex clients take max_tokens; Claude on Vertex refuses
-		// max_completion_tokens
+		// both Vertex clients take max_tokens; Claude on Vertex refuses max_completion_tokens
 		boolean usesMaxTokens = modelType == ModelTypeEnum.ANTHROPIC || modelType == ModelTypeEnum.VERTEX;
 		for (String bodyKey : NATIVE_BODY_KEYS) {
-			if (copy.get(bodyKey) instanceof Map<?, ?> nativeBody) {
-				Map<String, Object> body = namedCopyOf(nativeBody);
+			if (copy.get(bodyKey) instanceof Map) {
+				Map<String, Object> body = new LinkedHashMap<>((Map<String, Object>) copy.get(bodyKey));
 				String added = usesMaxTokens ? "max_tokens"
 						: body.containsKey("input") ? "max_output_tokens" : "max_completion_tokens";
 				capMaxOutput(body, cap, added);
@@ -772,27 +629,6 @@ public class ModelBatchManager {
 		return copy;
 	}
 
-	/**
-	 * Copies the provider-native body of a batch request into a map keyed by name.
-	 *
-	 * @param body the body, as the request holds it
-	 * @return a copy with the same entries in the same order
-	 */
-	private static Map<String, Object> namedCopyOf(Map<?, ?> body) {
-		Map<String, Object> copy = new LinkedHashMap<>();
-		body.forEach((key, value) -> copy.put(String.valueOf(key), value));
-		return copy;
-	}
-
-	/**
-	 * Caps every output maximum a request or its native body has, under each name
-	 * the clients accept, and adds one at the cap when there is none. A maximum
-	 * that is not a positive number becomes the cap.
-	 *
-	 * @param request        the request or its native body, which is changed
-	 * @param cap            the most output tokens it can ask for
-	 * @param keyWhenMissing the name a maximum is added under when there is none
-	 */
 	private static void capMaxOutput(Map<String, Object> request, long cap, String keyWhenMissing) {
 		boolean found = false;
 		for (String key : MAX_OUTPUT_KEYS) {
@@ -807,20 +643,6 @@ public class ModelBatchManager {
 		}
 	}
 
-	/**
-	 * Asks the provider where a batch stands, as the given user. A VERTEX engine is
-	 * asked with the plain job id its batch id holds, and the response names the
-	 * batch by the id the caller gave.
-	 *
-	 * @param user            the user asking
-	 * @param engineId        the model
-	 * @param providerBatchId the batch id the caller holds
-	 * @param parameters      the parameters for the model's client, or null
-	 * @return the batch's status
-	 * @throws IllegalArgumentException when the user cannot use the model, or the
-	 *                                  id is not a VERTEX batch id on a VERTEX
-	 *                                  model
-	 */
 	public static BatchStatusResponse status(User user, String engineId, String providerBatchId,
 			Map<String, Object> parameters) {
 		IModelEngine engine = resolveEngine(user, engineId);
@@ -830,31 +652,17 @@ public class ModelBatchManager {
 			// restore the caller-facing composite id -- the engine only saw the
 			// decoded bare job id and echoes that back, not what the caller passed in
 			response.setProviderBatchId(providerBatchId);
-			// the batch is held under the composite id, so a failed one is given back
-			// here, where that id is known
-			releaseFailedBatch(engine, providerBatchId, response.getStatus());
 			return response;
 		}
 		return engine.getBatchStatus(providerBatchId, parameters);
 	}
 
 	/**
-	 * Fetches the results of a batch's requests as the given user, whose usage
-	 * limits they are billed to. For a VERTEX engine the batch id is {@code
-	 * <storageToken>:<folderToken>.<jobIdToken>} (see {@link #submitVertexBatch}),
-	 * since results, unlike status and cancel, need bucket access again. The
-	 * storage engine it names is resolved and authorized here, as SEMOSS keeps no
-	 * state for it, and Java reads the output itself, so Python never touches the
-	 * bucket.
-	 *
-	 * @param user            the user asking
-	 * @param engineId        the model
-	 * @param providerBatchId the batch id the caller holds
-	 * @param parameters      the parameters for the model's client, or null
-	 * @return the results that have come in, under the batch id the caller holds
-	 * @throws IllegalArgumentException when the user cannot use the model or the
-	 *                                  storage engine, or the id is not a VERTEX
-	 *                                  batch id on a VERTEX model
+	 * For a VERTEX engine, providerBatchId is "<storageEngineId>:<batchUuid>.
+	 * <vertexJobName>" (see {@link #submitVertexBatch}) since results, unlike
+	 * status/list/cancel, needs bucket access again. Re-resolves and
+	 * re-authorizes that storage engine here (no SEMOSS-side state persisted
+	 * for it) and reads the output itself -- Python never touches the bucket.
 	 */
 	public static BatchResultsResponse results(User user, String engineId, String providerBatchId,
 			Map<String, Object> parameters) {
@@ -875,20 +683,13 @@ public class ModelBatchManager {
 	}
 
 	/**
-	 * Resolves and authorizes a GCS storage engine, mirroring StorageReactor's own
-	 * STORAGE key handling. Submitting writes the batch's input into the bucket, so
-	 * it needs edit access, as PushToStorage does; reading the results needs view
-	 * access.
-	 *
-	 * @param user      the signed in user
-	 * @param storageId the storage engine
-	 * @param edit      whether the user has to be able to edit the storage engine,
-	 *                  rather than only view it
-	 * @return the storage engine
-	 * @throws IllegalArgumentException when the user does not have that access to
-	 *                                  it
+	 * Resolves and authorizes a GCS storage engine, mirroring StorageReactor's
+	 * own STORAGE key handling. Submitting writes the batch's input into the
+	 * bucket, so it needs edit access, as PushToStorage does; reading the results
+	 * needs view access.
 	 */
-	public static IStorageEngine resolveStorage(User user, String storageId, boolean edit) {
+	public static IStorageEngine resolveStorage(User user, String storageEngineId, boolean edit) {
+		String storageId = SecurityQueryUtils.testUserEngineIdForAlias(user, storageEngineId);
 		if (edit ? !SecurityEngineUtils.userCanEditEngine(user, storageId)
 				: !SecurityEngineUtils.userCanViewEngine(user, storageId)) {
 			throw new IllegalArgumentException("Storage " + storageId + " does not exist or user does not have "
@@ -898,64 +699,22 @@ public class ModelBatchManager {
 	}
 
 	/**
-	 * Submits a batch to a model hosted on Vertex. Vertex has no hosted batch API
-	 * for these models, so a Vertex AI batch prediction job is used instead, staged
-	 * through Cloud Storage. Java does all of the bucket reads and writes itself
-	 * through the given storage engine, which is already resolved and authorized,
-	 * so its credentials never leave this method or reach the Python process. The
-	 * engine is called twice: first to build the input JSONL, which touches neither
-	 * the bucket nor Vertex, and then, once Java has uploaded it, to create the job
-	 * with the resulting gs:// URIs. The first call admits the batch under the
-	 * usage limits, and its reservation is held under the batch id returned here,
-	 * which the results are billed by, or given back when no batch is created.
-	 *
-	 * @param engine     the VERTEX model
-	 * @param storage    the storage engine whose bucket the input and output are
-	 *                   kept in
-	 * @param requests   the batch's requests
-	 * @param parameters the parameters for building the input, or null; the call
-	 *                   that creates the job takes only the two URIs
-	 * @return the job's first status, with {@code
-	 *         <storageToken>:<folderToken>.<jobIdToken>} as its batch id
-	 * @throws IllegalStateException when the engine gives back no input or no job,
-	 *                               or the input cannot be uploaded
+	 * Anthropic-on-Vertex has no hosted batch API; a Vertex AI batch prediction
+	 * job is used instead, staged through Cloud Storage. Java drives every bit
+	 * of that GCS I/O itself through the given (already resolved+authorized)
+	 * storage engine -- its credentials never leave this method, let alone
+	 * reach the out-of-process Python runtime. Two calls into the engine:
+	 * first to build the input JSONL (no GCS/Vertex touched), then -- once
+	 * Java has uploaded it -- to actually create the job with the resulting
+	 * gs:// URIs.
 	 */
 	public static BatchSubmissionResponse submitVertexBatch(IModelEngine engine, IStorageEngine storage,
 			List<Map<String, Object>> requests, Map<String, Object> parameters) {
 		// the resolved id, not an alias the caller passed, encoded before anything is
 		// uploaded or a job is created so a failure here leaves no paid job behind
-		String storageToken = encodeStorageToken(storage.getEngineId());
+		String storageEngineId = storage.getEngineId();
+		String storageToken = encodeStorageToken(storageEngineId);
 		BatchSubmissionResponse built = engine.submitBatch(requests, parameters);
-		BatchUsage usage = built.getHeldUsage();
-		try {
-			BatchSubmissionResponse jobResponse = createVertexJob(engine, storage, storageToken, built);
-			holdBatchUsage(engine, jobResponse.getProviderBatchId(), usage);
-			return jobResponse;
-		} catch (RuntimeException e) {
-			// the caller gets no batch to read results from, so nothing can be billed
-			if (usage != null) {
-				usage.admittedCall().release();
-			}
-			throw e;
-		}
-	}
-
-	/**
-	 * Uploads a VERTEX batch's input to the bucket and has the engine create the
-	 * job that reads it.
-	 *
-	 * @param engine       the VERTEX model
-	 * @param storage      the storage engine whose bucket the input and output are
-	 *                     kept in
-	 * @param storageToken the storage engine's id, as the batch id holds it
-	 * @param built        the engine's response that holds the input
-	 * @return the job's first status, under the batch id of
-	 *         {@link #submitVertexBatch}
-	 * @throws IllegalStateException when the response holds no input, the input
-	 *                               cannot be uploaded, or no job is created
-	 */
-	private static BatchSubmissionResponse createVertexJob(IModelEngine engine, IStorageEngine storage,
-			String storageToken, BatchSubmissionResponse built) {
 		Object jsonlObj = built.getRaw() == null ? null : built.getRaw().get("jsonl_content");
 		if (!(jsonlObj instanceof String) || ((String) jsonlObj).isEmpty()) {
 			throw new IllegalStateException("Engine did not return batch input content to upload");
@@ -978,7 +737,7 @@ public class ModelBatchManager {
 			inputUri = storage.toExternalUri(batchFolder + "/input.jsonl");
 			outputUri = storage.toExternalUri(batchFolder + "/output/");
 		} catch (Exception e) {
-			throw new IllegalStateException("Failed to upload batch input to storage " + storage.getEngineId(), e);
+			throw new IllegalStateException("Failed to upload batch input to storage " + storageEngineId, e);
 		}
 
 		Map<String, Object> jobParams = new HashMap<>();
@@ -993,36 +752,24 @@ public class ModelBatchManager {
 		// (projects/.../locations/.../batchPredictionJobs/<id>); only the
 		// trailing numeric id is needed to poll/cancel/fetch it later
 		String bareJobId = fullJobName.substring(fullJobName.lastIndexOf('/') + 1);
-		jobResponse.setProviderBatchId(
-				storageToken + VERTEX_STORAGE_DELIM + folderToken + COMPOSITE_DELIM + encodeJobIdToken(bareJobId));
+		jobResponse.setProviderBatchId(storageToken + VERTEX_STORAGE_DELIM + folderToken
+				+ COMPOSITE_DELIM + encodeJobIdToken(bareJobId));
 		return jobResponse;
 	}
 
 	/**
-	 * Reads the output of a VERTEX batch from its bucket and has the engine
-	 * normalize it. The batch id is {@code
-	 * <storageToken>:<folderToken>.<jobIdToken>} (see {@link #submitVertexBatch}):
-	 * it is split back apart, and the storage engine is resolved and authorized
-	 * again. The output files under the folder chosen when the batch was submitted,
-	 * in whatever subfolders Vertex wrote them to, are downloaded into a temp
-	 * folder that is deleted after. The engine is asked under the caller's id,
-	 * which the results are billed and logged under, is given the plain job id as
-	 * jobId and the downloaded files as outputFiles, and never touches the bucket.
-	 *
-	 * @param user            the user asking, who must be able to view the storage
-	 *                        engine
-	 * @param engine          the VERTEX model
-	 * @param providerBatchId the batch id the caller holds
-	 * @param parameters      the parameters for the model's client, which are not
-	 *                        changed, or null
-	 * @return the results that have come in
-	 * @throws IllegalArgumentException when the id does not have that shape, or the
-	 *                                  user cannot view the storage engine
-	 * @throws IllegalStateException    when the output cannot be read from the
-	 *                                  bucket
+	 * providerBatchId here is "<storageEngineId>:<batchUuid>.<vertexJobName>"
+	 * (see {@link #submitVertexBatch}). Splits it back apart, re-resolves and
+	 * re-authorizes the storage engine, and downloads the output files under
+	 * the exact same relative prefix it originally chose at submit time --
+	 * recursing one level to find whatever shard files Vertex wrote there --
+	 * into a temp folder, deleted after, that the engine reads and normalizes.
+	 * The engine is asked under the caller's id, which the results are billed
+	 * and logged under, is given the plain job id as jobId and the downloaded
+	 * files as outputFiles, and never touches the bucket.
 	 */
-	private static BatchResultsResponse fetchVertexBatchResults(User user, IModelEngine engine, String providerBatchId,
-			Map<String, Object> parameters) {
+	private static BatchResultsResponse fetchVertexBatchResults(User user, IModelEngine engine,
+			String providerBatchId, Map<String, Object> parameters) {
 		VertexBatchId decoded = decodeVertexBatchId(providerBatchId);
 		IStorageEngine storage = resolveStorage(user, decoded.storageEngineId, false);
 		String outputPrefix = VERTEX_BATCH_ROOT + decoded.folderToken + "/output/";
@@ -1061,19 +808,12 @@ public class ModelBatchManager {
 	}
 
 	/**
-	 * Finds the output files a Vertex job wrote under the prefix it was given.
-	 * Vertex writes them in subfolders it names itself, such as {@code
-	 * prediction-<model>-<timestamp>/predictions_00001.jsonl}, so a listing of the
-	 * prefix alone shows only the subfolder. Subfolders are searched too, up to a
-	 * set depth, for files ending in ".jsonl". The partial predictions Vertex
-	 * writes as a job runs are left out once the final file is beside them.
-	 *
-	 * @param storage the storage engine that holds the bucket
-	 * @param prefix  the folder to search
-	 * @param out     the list each file's path is added to
-	 * @param depth   how many folders below the job's output prefix this one is; a
-	 *                folder more than 5 below it is not searched
-	 * @throws Exception when a folder cannot be listed
+	 * Vertex writes output under its own generated subfolder(s) inside the
+	 * prefix a job was given (e.g. "prediction-<model>-<timestamp>/predictions_
+	 * 00001.jsonl"), so a plain single-level listing of the output prefix
+	 * itself would only see that subfolder, not the files in it. Recurses to
+	 * find the ".jsonl" files, bounded in depth since Vertex only nests one
+	 * level today but this shouldn't break if that ever changes.
 	 */
 	private static void collectJsonlBlobPaths(IStorageEngine storage, String prefix, List<String> out, int depth)
 			throws Exception {
@@ -1102,33 +842,10 @@ public class ModelBatchManager {
 		}
 	}
 
-	/**
-	 * Lists the batches the provider shows for a model's own credentials, whoever
-	 * submitted them. {@link #listUserBatches} gives only a user's own.
-	 *
-	 * @param user       the user asking, who must be able to view the model
-	 * @param engineId   the model
-	 * @param parameters the parameters for the model's client, or null
-	 * @return the batches, as the provider lists them
-	 */
 	public static BatchListResponse list(User user, String engineId, Map<String, Object> parameters) {
 		return resolveEngine(user, engineId).listBatches(parameters);
 	}
 
-	/**
-	 * Asks the provider to cancel a batch, as the given user. A VERTEX engine is
-	 * asked with the plain job id its batch id holds, and the response names the
-	 * batch by the id the caller gave.
-	 *
-	 * @param user            the user asking
-	 * @param engineId        the model
-	 * @param providerBatchId the batch id the caller holds
-	 * @param parameters      the parameters for the model's client, or null
-	 * @return the batch's status after the request to cancel
-	 * @throws IllegalArgumentException when the user cannot use the model, or the
-	 *                                  id is not a VERTEX batch id on a VERTEX
-	 *                                  model
-	 */
 	public static BatchStatusResponse cancel(User user, String engineId, String providerBatchId,
 			Map<String, Object> parameters) {
 		IModelEngine engine = resolveEngine(user, engineId);
@@ -1147,17 +864,6 @@ public class ModelBatchManager {
 	 * INPUT row written at submit time (same TRANSACTION_ID). Token counts go on
 	 * the RESPONSE row. No-ops when inference logging is disabled or the results
 	 * list is empty.
-	 *
-	 * @param user             the user the rows are written for, under their
-	 *                         primary login
-	 * @param engine           the model
-	 * @param providerBatchId  the batch id the caller holds
-	 * @param results          the results, or null
-	 * @param insightId        the insight the results were read in
-	 * @param projectId        the insight's project, which the rows do not hold
-	 * @param contextProjectId the insight's context project, which the rows do not
-	 *                         hold
-	 * @param sessionId        the session the results were read in
 	 */
 	public static void recordBatchResultsUsage(User user, IModelEngine engine, String providerBatchId,
 			BatchResultsResponse results, String insightId, String projectId, String contextProjectId,
@@ -1171,7 +877,8 @@ public class ModelBatchManager {
 		String roomId = "mb_" + providerBatchId;
 		ZonedDateTime now = ZonedDateTime.now();
 		AccessToken token = user.getPrimaryLoginToken();
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
+		String userId = token.getId();
+		String userType = loginType(user);
 		String userName = token.getName() != null ? token.getName() : token.getUsername();
 		if (userName == null) {
 			userName = token.getEmail();
@@ -1209,7 +916,7 @@ public class ModelBatchManager {
 					// tokens so the usage analytics input/response split stays correct.
 					ModelInferenceLogsUtils.doRecordMessage(GUID.v7().toUUID().toString(), row.txnId(), "RESPONSE",
 							row.response(), "batch", row.outputTokens(), null, row.outputTokens(), null, null, null,
-							null, now, engineId, insightId, sessionId, roomId, userIdAndType, name, userEmail,
+							null, now, engineId, insightId, sessionId, roomId, userId, userType, name, userEmail,
 							billedTo == null ? null : billedTo.sourceType(),
 							billedTo == null ? null : billedTo.subjectId(),
 							billedTo == null ? null : billedTo.subjectType(), row.costMicros());
@@ -1226,37 +933,30 @@ public class ModelBatchManager {
 	 * Write a single MESSAGE row (method="batch_submit") so that
 	 * assertUserOwnsBatch can later verify the requesting user submitted this
 	 * batch. No-op when inference logging is disabled.
-	 * <p>
+	 */
+	/**
 	 * Also writes one INPUT row per request so the TRANSACTION_ID
 	 * ("batchId.customId") is available for the RESPONSE row written at results
 	 * time to pair with, and for updateBatchInputTokens to back-fill input-side
 	 * token counts. When a request has no "command" text (e.g. provider-native
 	 * request bodies from SubmitModelBatch or REST), the row is still written with
 	 * a null prompt so the linkage still works.
-	 *
-	 * @param user            the user who submitted the batch, whose primary login
-	 *                        owns the rows
-	 * @param engine          the model
-	 * @param providerBatchId the batch id the caller holds
-	 * @param requests        the batch's requests, each with its custom_id
-	 * @param insightId       the insight the batch was submitted in
-	 * @param sessionId       the session the batch was submitted in
 	 */
 	public static void recordBatchSubmission(User user, IModelEngine engine, String providerBatchId,
 			List<Map<String, Object>> requests, String insightId, String sessionId) {
 		if (!Utility.isModelInferenceLogsEnabled()) {
 			return;
 		}
-		String engineId = engine.getEngineId();
-		HeldBatch held = HELD_BATCHES.getIfPresent(batchKey(engineId, providerBatchId));
-		ModelUsageBilledTo billedTo = held == null ? null : held.admittedCall().billedTo();
+		HeldBatch held = HELD_BATCHES.getIfPresent(batchKey(engine.getEngineId(), providerBatchId));
+		ModelUsageBilledTo billedTo = held == null ? null : held.ticket().billedTo();
 		String billedSourceType = billedTo == null ? null : billedTo.sourceType();
 		String billedSubjectId = billedTo == null ? null : billedTo.subjectId();
 		String billedSubjectType = billedTo == null ? null : billedTo.subjectType();
 		Thread.ofVirtual().name("batch-submission-log").start(() -> {
 			try {
 				AccessToken token = user.getPrimaryLoginToken();
-				Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
+				String userId = token.getId();
+				String userType = loginType(user);
 				String userName = token.getName() != null ? token.getName() : token.getUsername();
 				if (userName == null) {
 					userName = token.getEmail();
@@ -1267,7 +967,7 @@ public class ModelBatchManager {
 				// ownership row
 				ModelInferenceLogsUtils.doRecordMessage(GUID.v7().toUUID().toString(), providerBatchId, "INPUT",
 						String.valueOf(requests.size()), BATCH_SUBMIT_METHOD, null, null, null, null, null, null, null,
-						now, engineId, insightId, sessionId, roomId, userIdAndType, userName, userEmail,
+						now, engine.getEngineId(), insightId, sessionId, roomId, userId, userType, userName, userEmail,
 						billedSourceType, billedSubjectId, billedSubjectType, null);
 				// one INPUT row per request; pairs with RESPONSE row at results time
 				for (Map<String, Object> req : requests) {
@@ -1276,8 +976,8 @@ public class ModelBatchManager {
 					String txnId = batchTransactionId(providerBatchId, customId);
 					String commandText = command != null ? command.toString() : null;
 					ModelInferenceLogsUtils.doRecordMessage(GUID.v7().toUUID().toString(), txnId, "INPUT", commandText,
-							"batch", null, null, null, null, null, null, null, now, engineId, insightId, sessionId,
-							roomId, userIdAndType, userName, userEmail, billedSourceType, billedSubjectId,
+							"batch", null, null, null, null, null, null, null, now, engine.getEngineId(), insightId,
+							sessionId, roomId, userId, userType, userName, userEmail, billedSourceType, billedSubjectId,
 							billedSubjectType, null);
 				}
 			} catch (Exception e) {
@@ -1287,37 +987,41 @@ public class ModelBatchManager {
 	}
 
 	/**
-	 * Look up the stored input prompts for a batch. Returns transactionId ->
-	 * command map, keyed by {@link #batchTransactionId}. Returns empty map if
-	 * logging is disabled or no submission row exists.
+	 * Reads the type of a user's primary login, for the user type of an inference
+	 * log row.
 	 *
-	 * @param user            the user who submitted the batch
-	 * @param providerBatchId the batch id the caller holds
-	 * @return each request's prompt by its transaction id; a request stored with no
-	 *         prompt is left out
+	 * @param user a signed in user
+	 * @return the primary login's type, or null
+	 */
+	private static String loginType(User user) {
+		AuthProvider primaryLogin = user.getPrimaryLogin();
+		return primaryLogin == null ? null : primaryLogin.getLabel();
+	}
+
+	/**
+	 * Look up the stored input prompts for a batch. Returns transactionId -> command
+	 * map, keyed by {@link #batchTransactionId}. Returns empty map if logging is
+	 * disabled or no submission row exists.
 	 */
 	public static Map<String, String> getBatchInputs(User user, String providerBatchId) {
 		if (!Utility.isModelInferenceLogsEnabled()) {
 			return Collections.emptyMap();
 		}
-		return ModelInferenceLogsUtils.getBatchInputs(User.getPrimaryUserIdAndTypePair(user), providerBatchId);
+		String userId = user.getPrimaryLoginToken().getId();
+		return ModelInferenceLogsUtils.getBatchInputs(userId, providerBatchId);
 	}
 
 	/**
 	 * Verify that the requesting user submitted this batch by checking MESSAGE.
 	 * Throws if the batch was not found for this user. No-op if inference logging
 	 * is disabled.
-	 *
-	 * @param user            the user asking
-	 * @param providerBatchId the batch id the caller holds
-	 * @throws IllegalArgumentException when the user has no submission row for the
-	 *                                  batch
 	 */
 	public static void assertUserOwnsBatch(User user, String providerBatchId) {
 		if (!Utility.isModelInferenceLogsEnabled()) {
 			return;
 		}
-		if (!ModelInferenceLogsUtils.userOwnsBatch(User.getPrimaryUserIdAndTypePair(user), providerBatchId)) {
+		String userId = user.getPrimaryLoginToken().getId();
+		if (!ModelInferenceLogsUtils.userOwnsBatch(userId, providerBatchId)) {
 			throw new IllegalArgumentException(
 					"Batch " + providerBatchId + " does not exist or user does not have access");
 		}
@@ -1327,17 +1031,13 @@ public class ModelBatchManager {
 	 * List this user's batch submissions for a given engine, most recent first.
 	 * Delegates to ModelInferenceLogsUtils (authorized for ModelInferenceLogsDb).
 	 * Returns empty list if inference logging is disabled.
-	 *
-	 * @param user     the user whose batches are listed, by their primary login
-	 * @param engineId the model
-	 * @param limit    the most batches to return
-	 * @return each batch as batchId, submittedAt, engineId and requestCount
 	 */
 	public static List<Map<String, Object>> listUserBatches(User user, String engineId, int limit) {
 		if (!Utility.isModelInferenceLogsEnabled()) {
 			return new ArrayList<>();
 		}
-		return ModelInferenceLogsUtils.getUserBatches(User.getPrimaryUserIdAndTypePair(user), engineId, limit);
+		String userId = user.getPrimaryLoginToken().getId();
+		return ModelInferenceLogsUtils.getUserBatches(userId, engineId, limit);
 	}
 
 	// ------------------------------------------------------------------
@@ -1345,14 +1045,6 @@ public class ModelBatchManager {
 	// on the first '.' cleanly separates it from the provider batch id.
 	// ------------------------------------------------------------------
 
-	/**
-	 * Joins a model's id and a provider's batch id into the one id a REST client
-	 * holds, so a later request names the model too.
-	 *
-	 * @param engineId        the model
-	 * @param providerBatchId the provider's batch id
-	 * @return the composite id, {@code <engineId>.<providerBatchId>}
-	 */
 	public static String encodeCompositeId(String engineId, String providerBatchId) {
 		return engineId + COMPOSITE_DELIM + providerBatchId;
 	}
@@ -1361,10 +1053,7 @@ public class ModelBatchManager {
 	 * Splits a composite REST batch id at its first {@code .} into the engine id
 	 * and the provider's batch id.
 	 *
-	 * @param compositeId the id a REST client gave
 	 * @return [engineId, providerBatchId]
-	 * @throws IllegalArgumentException when the id is null, or has nothing before
-	 *                                  or after its first {@code .}
 	 */
 	public static String[] decodeCompositeId(String compositeId) {
 		if (compositeId == null) {
