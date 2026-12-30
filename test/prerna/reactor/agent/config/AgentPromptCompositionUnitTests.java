@@ -34,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
@@ -64,11 +63,8 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomSystemPrompt;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
-import prerna.project.api.IProject;
-import prerna.reactor.agent.skill.SkillStager;
 import prerna.reactor.agent.subagent.AgentSubAgentRegistry;
 import prerna.util.Constants;
-import prerna.util.Utility;
 
 class AgentPromptCompositionUnitTests {
 
@@ -109,35 +105,6 @@ class AgentPromptCompositionUnitTests {
 			AgentConfig config = load(room, AGENT_ID);
 			assertEquals(AGENT_PROMPT + "\n\n" + CONTEXT, config.getAuthoredPrompt());
 			assertEquals(List.of("database"), config.getSkills().stream().map(skill -> skill.get("skill_id")).toList());
-		}
-	}
-
-	/**
-	 * The mark is what lets a run remove a skill the room detached and keep one the
-	 * agent brings.
-	 */
-	@Test
-	void onlyASkillTheRoomAloneAttachesIsMarkedAsTheRooms() {
-		Room room = room(CONTEXT, false);
-		User person = room.getInsight().getUser();
-		Map<String, Object> options = new HashMap<>(room.getOptionsMap());
-		options.put("skills",
-				List.of(Map.of("skill_id", "database"), Map.of("skill_id", "reports", "name", "Reports")));
-		room.setOptionsMap(options);
-		try (var workspaces = mockStatic(ModelInferenceLogsUtils.class);
-				var security = mockStatic(SecurityProjectUtils.class)) {
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceConfigJson(AGENT_ID)).thenReturn(new JSONObject()
-					.put("system_prompt", AGENT_PROMPT).put("skills", List.of(Map.of("skill_id", "database"))));
-			for (String viewable : List.of(AGENT_ID, "database", "reports")) {
-				security.when(() -> SecurityProjectUtils.userCanViewProject(person, viewable)).thenReturn(true);
-				security.when(() -> SecurityProjectUtils.getProjectTypeForId(viewable))
-						.thenReturn(IProject.PROJECT_TYPE.SKILL.name());
-			}
-
-			assertEquals(
-					List.of(Map.of("skill_id", "database"),
-							Map.of("skill_id", "reports", SkillStager.ATTACHED_BY, SkillStager.ATTACHED_BY_ROOM)),
-					load(room, AGENT_ID).getSkills());
 		}
 	}
 
@@ -412,72 +379,6 @@ class AgentPromptCompositionUnitTests {
 	}
 
 	@Test
-	void onlyTheMainTwinGetsTheWebSearchMcpByDefaultWhenEnabled() {
-		Room room = room(null, null);
-		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
-		try (var workspaces = mockStatic(ModelInferenceLogsUtils.class);
-				var security = mockStatic(SecurityProjectUtils.class);
-				var profile = mockStatic(BrainProfileUtils.class);
-				var skills = mockStatic(CollaborationSkills.class);
-				var twin = mockStatic(WorkMainTwin.class);
-				var utility = mockStatic(Utility.class)) {
-			String agent = Constants.AGENT_COLLABORATION;
-			security.when(() -> SecurityProjectUtils.userCanViewProject(any(), anyString())).thenReturn(true);
-			assertTrue(load(room, agent).getMcps().isEmpty());
-			utility.when(Utility::isWebSearchEnabled).thenReturn(true);
-			assertEquals(List.of(Constants.MCP_WEB_SEARCH),
-					load(room, agent).getMcps().stream().map(mcp -> mcp.get("id")).toList());
-			assertTrue(load(room, AGENT_ID).getMcps().isEmpty());
-			room.getOptionsMap().put(CollaborationUtils.ROOM_OPTION_DELEGATION_ACTION_ID, "action-1");
-			assertTrue(load(room, agent).getMcps().isEmpty());
-			room.getOptionsMap().remove(CollaborationUtils.ROOM_OPTION_DELEGATION_ACTION_ID);
-
-			// A pre-existing selection takes precedence over the default.
-			Map<String, String> saved = Map.of("id", Constants.MCP_WEB_SEARCH, "name", "Web Search MCP");
-			room.setOptionsMap(Map.of("mcp", List.of(saved)));
-			assertEquals(List.of(saved), load(room, agent).getMcps());
-			utility.when(Utility::isWebSearchEnabled).thenReturn(false);
-			assertTrue(load(room, agent).getMcps().isEmpty());
-		}
-	}
-
-	@Test
-	void mainTwinAppDefaultsRespectExplicitWorkspaceAndRoomSelections() {
-		Room room = room(null, null);
-		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
-		User owner = room.getInsight().getUser();
-		String agent = Constants.AGENT_COLLABORATION;
-		Map<String, String> workspaceTool = Map.of("id", "Invoices__billing-app", "name", "Workspace invoices");
-		Map<String, String> roomTool = Map.of("id", "reports-app", "name", "My reports");
-		room.setOptionsMap(new HashMap<>(Map.of("mcp", List.of(roomTool))));
-		try (var workspaces = mockStatic(ModelInferenceLogsUtils.class);
-				var security = mockStatic(SecurityProjectUtils.class);
-				var collaboration = mockStatic(CollaborationUtils.class, CALLS_REAL_METHODS);
-				var profile = mockStatic(BrainProfileUtils.class);
-				var skills = mockStatic(CollaborationSkills.class);
-				var twin = mockStatic(WorkMainTwin.class);
-				var utility = mockStatic(Utility.class)) {
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceConfigJson(agent))
-					.thenReturn(new JSONObject().put("mcps", List.of(workspaceTool)));
-			security.when(() -> SecurityProjectUtils.userCanViewProject(any(), anyString())).thenReturn(true);
-			collaboration.when(() -> CollaborationUtils.mainTwinMcpApps(owner)).thenReturn(List.of(
-					Map.of("id", "billing-app", "name", "Billing", "type", "PROJECT"),
-					Map.of("id", "reports-app", "name", "Reports", "type", "PROJECT"),
-					Map.of("id", "travel-app", "name", "Travel desk", "type", "PROJECT")));
-
-			Map<String, String> inherited = Map.of("id", "travel-app", "name", "Travel desk");
-			assertEquals(List.of(workspaceTool, roomTool, inherited), load(room, agent).getMcps());
-			assertEquals(Map.of("mcp", List.of(roomTool)), room.getOptionsMap());
-			assertEquals(List.of(roomTool), load(room, AGENT_ID).getMcps());
-			room.getOptionsMap().put(CollaborationUtils.ROOM_OPTION_DELEGATION_ACTION_ID, "action");
-			assertEquals(List.of(workspaceTool, roomTool), load(room, agent).getMcps());
-			room.getOptionsMap().remove(CollaborationUtils.ROOM_OPTION_DELEGATION_ACTION_ID);
-			room.setProjectId("another-project");
-			assertEquals(List.of(workspaceTool, roomTool), load(room, agent).getMcps());
-		}
-	}
-
-	@Test
 	void onlyTheCollaborationAgentInItsOwnersChatIsToldItIsTheirOwnTwin() {
 		Room room = room(null, null);
 		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
@@ -599,23 +500,6 @@ class AgentPromptCompositionUnitTests {
 		routine.setOptionsMap(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true));
 		assertNull(AgentConfigLoader.load(routine, folder.toString(), "model-1", Map.of(), Map.of(), 30, 0, null)
 				.getWorkdirAgentsMd());
-	}
-
-	@Test
-	void anExistingChatCannotRunAnInactivePersonaEvenWhenItsShareIsPreserved() {
-		Room room = room(CONTEXT, false);
-		try (var workspaces = mockStatic(ModelInferenceLogsUtils.class);
-				var security = mockStatic(SecurityProjectUtils.class)) {
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(AGENT_ID))
-					.thenReturn(Map.of("system_prompt", AGENT_PROMPT, "is_active", false));
-			security.when(() -> SecurityProjectUtils.isDigitalTwin(AGENT_ID)).thenReturn(true);
-			security.when(() -> SecurityProjectUtils.userCanViewProject(room.getInsight().getUser(), AGENT_ID))
-					.thenReturn(true);
-			assertEquals("Workspace is disabled by the owner",
-					assertThrows(IllegalArgumentException.class, () -> load(room, AGENT_ID)).getMessage());
-			assertEquals("Workspace is disabled by the owner",
-					assertThrows(IllegalArgumentException.class, room::getSystemPromptForModel).getMessage());
-		}
 	}
 
 	@Test

@@ -90,22 +90,6 @@ def __getattr__(name: str) -> Any:
         from .embedders.bedrock_embedder import BedrockEmbedder
 
         return BedrockEmbedder
-    elif name == "NvidiaEmbedder":
-        from .embedders.nvidia_embedder import NvidiaEmbedder
-
-        return NvidiaEmbedder
-    elif name == "BedrockReranker":
-        from .rerankers.bedrock_reranker import BedrockReranker
-
-        return BedrockReranker
-    elif name == "LocalReranker":
-        from .rerankers.local_reranker import LocalReranker
-
-        return LocalReranker
-    elif name == "NvidiaReranker":
-        from .rerankers.nvidia_reranker import NvidiaReranker
-
-        return NvidiaReranker
     elif name == "ClaudeCodeClient":
         from .agents.claude_code.claude_code_client import ClaudeCodeClient
 
@@ -226,10 +210,6 @@ __all__ = [
     "get_embedder",
     "get_tokenizer",
     "BedrockEmbedder",
-    "NvidiaEmbedder",
-    "BedrockReranker",
-    "LocalReranker",
-    "NvidiaReranker",
     "ClaudeCodeClient",
     "GitHubCopilotClient",
 ]

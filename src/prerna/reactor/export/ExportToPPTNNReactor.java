@@ -29,22 +29,22 @@ package prerna.reactor.export;
 
 import java.awt.Color;
 import java.awt.Rectangle;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.hslf.usermodel.HSLFPictureData;
 import org.apache.poi.sl.usermodel.PictureData;
+import org.apache.poi.util.IOUtils;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
 import org.apache.poi.xslf.usermodel.XSLFPictureData;
 import org.apache.poi.xslf.usermodel.XSLFPictureShape;
@@ -71,7 +71,6 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.ChromeDriverUtility;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 public class ExportToPPTNNReactor extends AbstractReactor {
 
@@ -97,20 +96,22 @@ public class ExportToPPTNNReactor extends AbstractReactor {
 		String downloadKey = UUID.randomUUID().toString();
 		InsightFile insightFile = new InsightFile();
 		insightFile.setFileKey(downloadKey);
+		insightFile.setDeleteOnInsightClose(true);
 
-		// build the export file name from the requested file name
-		String prefixName = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
-		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "pptx");
-		// a file saved in a folder the caller asked for is kept when the insight closes
-		String folder = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-		String fileLocation = getExportFile(folder, exportName).getPath();
-		insightFile.setDeleteOnInsightClose(ValueUtils.isBlank(folder));
-		insightFile.setFilePath(fileLocation);
-
+		String insightFolder = this.insight.getInsightFolder();
+		String fileName = null;
 		int height = 800;
 		int width = 600;
 		String slideLayout = null;
 		int shapeIndex = -1;
+
+		if (keyValue.containsKey(ReactorKeysEnum.FILE_PATH.getKey())) {
+			insightFolder = Utility.normalizePath(keyValue.get(ReactorKeysEnum.FILE_PATH.getKey()));
+			insightFile.setDeleteOnInsightClose(false);
+		}
+		if (keyValue.containsKey(ReactorKeysEnum.FILE_NAME.getKey())) {
+			fileName = Utility.normalizePath(keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
+		}
 
 		String baseUrl = this.insight.getBaseURL();
 		String sessionId = ThreadStore.getSessionId();
@@ -146,13 +147,20 @@ public class ExportToPPTNNReactor extends AbstractReactor {
 			keys = allPanels.keySet().iterator();
 		}
 
+		// open a slide show
+		XMLSlideShow hslfSlideShow = null;
+		FileOutputStream fileOut = null;
 		Object driver = null;
 		ChromeDriverUtility util = null;
 		XSLFSlideLayout targetLayout = null;
-		// open a slide show
-		try (XMLSlideShow hslfSlideShow = openSlideShow(template)) {
-			if (template != null && slideLayout != null) {
-				targetLayout = getLayout(hslfSlideShow, slideLayout);
+		try {
+			if (template != null) {
+				hslfSlideShow = new XMLSlideShow(new FileInputStream(template));
+				if (slideLayout != null) {
+					targetLayout = getLayout(hslfSlideShow, slideLayout);
+				}
+			} else {
+				hslfSlideShow = new XMLSlideShow();
 			}
 
 			XSLFSlide templateSlide = null;
@@ -191,18 +199,25 @@ public class ExportToPPTNNReactor extends AbstractReactor {
 				}
 
 				// now capture the image and fill it
-				String imageName = AbstractExportTxtReactor.getExportFileName(user, Utility.getRandomString(8), "png");
-				String imageLocation = getExportFile(null, imageName).getPath();
+				String prefixName = Utility.getRandomString(8);
+				String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "png");
+				String fileLocation = insightFolder + DIR_SEPARATOR + exportName;
 				util = new ChromeDriverUtility();
 
 				if (driver == null) {
 					driver = util.makeChromeDriver(baseUrl, imageUrl + sheetAppender + panelAppender, height, width);
 				}
 				// download this file
-				util.captureImagePersistent(driver, baseUrl, imageUrl + sheetAppender + panelAppender, imageLocation,
+				util.captureImagePersistent(driver, baseUrl, imageUrl + sheetAppender + panelAppender, fileLocation,
 						sessionId, 800);
-				byte[] bytes = Files.readAllBytes(Path.of(imageLocation));
-				Files.delete(Path.of(imageLocation));
+				// FileInputStream obtains input bytes from the image file
+				InputStream inputStream = new FileInputStream(fileLocation);
+				// Get the contents of an InputStream as a byte[].
+				byte[] bytes = IOUtils.toByteArray(inputStream);
+				// close the input stream
+				inputStream.close();
+
+				FileUtils.forceDelete(new File(fileLocation));
 
 				XSLFPictureData hslfPictureData = hslfSlideShow.addPicture(bytes, HSLFPictureData.PictureType.PNG);
 
@@ -241,10 +256,13 @@ public class ExportToPPTNNReactor extends AbstractReactor {
 				hslfSlideShow.removeSlide(0);
 			}
 
-			try (OutputStream fileOut = new FileOutputStream(fileLocation)) {
-				hslfSlideShow.write(fileOut);
-			}
+			String prefixName = fileName;
+			String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "pptx");
+			String fileLocation = insightFolder + DIR_SEPARATOR + exportName;
+			fileOut = new FileOutputStream(fileLocation);
+			hslfSlideShow.write(fileOut);
 
+			insightFile.setFilePath(fileLocation);
 			// store the insight file
 			// in the insight so the FE can download it
 			// only from the given insight
@@ -255,28 +273,19 @@ public class ExportToPPTNNReactor extends AbstractReactor {
 			retNoun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully generated the ppt file"));
 			return retNoun;
 		} catch (IOException e) {
-			classLogger.error("Failed to generate the ppt file {}", fileLocation, e);
-			throw new IllegalArgumentException("An error occurred generating the ppt file", e);
+			classLogger.error("Error generating the ppt file", e);
+			throw new IllegalArgumentException("An error occurred generating the ppt file");
 		} finally {
+			if (fileOut != null) {
+				try {
+					fileOut.close();
+				} catch (IOException e) {
+					classLogger.error("Error closing the ppt file output stream", e);
+				}
+			}
 			if (driver != null && driver instanceof ChromeDriver) {
 				((ChromeDriver) driver).quit();
 			}
-		}
-	}
-
-	/**
-	 * Open a slideshow to add the slides to.
-	 *
-	 * @param template the file to start from, or null to start empty
-	 * @return the slideshow, for the caller to close
-	 * @throws IOException when the template cannot be read
-	 */
-	private static XMLSlideShow openSlideShow(String template) throws IOException {
-		if (template == null) {
-			return new XMLSlideShow();
-		}
-		try (InputStream in = new FileInputStream(template)) {
-			return new XMLSlideShow(in);
 		}
 	}
 

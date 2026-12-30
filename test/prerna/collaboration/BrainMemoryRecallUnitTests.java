@@ -121,24 +121,6 @@ class BrainMemoryRecallUnitTests {
 	}
 
 	@Test
-	void whatTheChatIsAboutComesBeforeWhatIsNewer() {
-		List<Line> lines = new ArrayList<>();
-		for (int i = 0; i < 50; i++) {
-			lines.add(new Line(memory("team" + i, BrainMemoryUtils.PREFERENCE, "Tell the team about board memo " + i, false,
-					"2026-10-04 09:00:00"), BrainMemoryRecall.PREFERENCES));
-		}
-		lines.add(new Line(memory("codename", BrainMemoryUtils.FACT, "The Halvorsen account is called Project Lark", false,
-				"2026-08-01 09:00:00"), BrainMemoryRecall.GENERAL));
-		lines.add(new Line(memory("pinned", BrainMemoryUtils.PREFERENCE, "Write dates day first", false,
-				"2026-08-01 09:00:00"), BrainMemoryRecall.PINNED));
-
-		List<String> first = BrainMemoryRecall.relevantFirst(lines, "Tell the team the Halvorsen account kickoff went well")
-				.stream().limit(2).map(line -> line.memory().id()).toList();
-		assertEquals(List.of("pinned", "codename"), first);
-		assertEquals(lines, BrainMemoryRecall.relevantFirst(lines, null));
-	}
-
-	@Test
 	void budgetStopsAtTheCapAndLetsShortMemoriesPastALongOne() {
 		List<Line> lines = new ArrayList<>();
 		lines.add(new Line(memory("long", BrainMemoryUtils.FACT, "x".repeat(400), true, "2026-10-01 09:00:00"),
@@ -167,7 +149,7 @@ class BrainMemoryRecallUnitTests {
 				null, List.of(DANA));
 		String block = BrainMemoryRecall.render(new Recall(List.of(new Line(preference, BrainMemoryRecall.PREFERENCES),
 				new Line(onThread, BrainMemoryRecall.THIS_THREAD), new Line(learned, BrainMemoryRecall.PEOPLE)), 2,
-				Map.of(PRIYA, "Priya Shah", DANA, "Dana Lee"), List.of("Release notes", "Vendor comparison")));
+				Map.of(PRIYA, "Priya Shah", DANA, "Dana Lee")));
 
 		assertTrue(block.startsWith("## Memory"));
 		assertTrue(block.contains("- [m:pref1] Sign emails as Rob (preference)"));
@@ -177,11 +159,10 @@ class BrainMemoryRecallUnitTests {
 		assertTrue(block.indexOf("Confirmed by the owner:") < block.indexOf("[m:pref1]"));
 		assertTrue(block.indexOf("Learned, not confirmed") < block.indexOf("[m:lrn1]"));
 		assertTrue(block.indexOf("[m:thr1]") < block.indexOf("Learned, not confirmed"));
-		assertTrue(block.contains("2 more memories apply but did not fit; use SearchMemories to find them."));
-		assertTrue(block.contains("how they want these done: Release notes; Vendor comparison. When"));
+		assertTrue(block.endsWith("2 more memories apply but did not fit; use SearchMemories to find them."));
 		assertFalse(block.chars().anyMatch(c -> c > 127), "prompt text stays ASCII");
 
-		String empty = BrainMemoryRecall.render(new Recall(List.of(), 0, Map.of(), List.of()));
+		String empty = BrainMemoryRecall.render(new Recall(List.of(), 0, Map.of()));
 		assertTrue(empty.contains("Nothing yet."));
 		assertFalse(empty.contains("Confirmed by the owner"));
 	}

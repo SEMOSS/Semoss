@@ -37,7 +37,6 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminExternalConnectorsUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -85,14 +84,6 @@ public class AdminServiceNowInsertConnectionsReactor extends AbstractReactor {
 			String error = "Error inserting ServiceNow connection: " + e.getMessage();
 			throw new SemossPixelException(NounMetadata.getErrorNounMessage(error));
 		}
-	}
-
-	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// saves a connection for every user, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
 	}
 
 	@Override

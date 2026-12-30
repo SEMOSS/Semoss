@@ -33,15 +33,35 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Map;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/**
- * API users, who sign in with the client id and secret key they are made with.
- */
-class SecurityAPIUserUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class SecurityAPIUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+
+	static String id = "test123";
+	static String email = "test123@test.com";
+	static String type = "API_USER";
+
+	@BeforeAll
+	static void setUp() {
+		// add user to security DB
+		String name = "Test User";
+		String password = "password123";
+		String phone = "5551234567";
+		String phoneextension = "001";
+		String countrycode = "US";
+		boolean admin = true;
+		boolean publisher = false;
+		boolean exporter = false;
+
+		boolean success = SecurityUpdateUtils.registerUser(null, id, name, email, password, type, phone, phoneextension,
+				countrycode, admin, publisher, exporter, null);
+
+		assertTrue(success, "Insertion of new user should be successful");
+	}
 
 	@Test
-	void validCredentials_acceptsTheNewUsersSecretKeyAndRefusesAWrongOne() {
+	void testCreateApiUserAndValidCredentials() {
 		Map<String, String> details = SecurityAPIUserUtils.createAPIUser(null, "user1");
 		assertNotNull(details.get("clientId"));
 		assertNotNull(details.get("secretKey"));
@@ -49,4 +69,5 @@ class SecurityAPIUserUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 		assertFalse(SecurityAPIUserUtils.validCredentials(details.get("clientId"), "wrong"));
 		assertTrue(SecurityAPIUserUtils.validCredentials(details.get("clientId"), details.get("secretKey")));
 	}
+
 }

@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -45,7 +46,9 @@ import org.mockito.MockedStatic;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
 
 /**
@@ -54,7 +57,7 @@ import prerna.util.ValueUtils;
  * member can read the agent, and each test gives them, or the agent, the access
  * it is about.
  */
-class UserCatalogDependencyAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String MEMBER_ID = "memberid";
 	private static final String AGENT = "agent1";
@@ -66,11 +69,15 @@ class UserCatalogDependencyAccessUnitTests extends AbstractClearedSecurityDbUnit
 	private static final String PROJECT_GRANTEE = "PROJECT";
 	private static final String READ_ONLY = "READ_ONLY";
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 	private User admin;
 	private User member;
 
 	@BeforeEach
 	void setup() throws Exception {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		member = UnitTestSecurityAuthUtils.createUser("member", false);
 		UnitTestSecurityAuthUtils.createEngine(MODEL, "Model", IEngine.CATALOG_TYPE.MODEL, admin);
@@ -79,7 +86,13 @@ class UserCatalogDependencyAccessUnitTests extends AbstractClearedSecurityDbUnit
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, AGENT, MEMBER_ID, READ_ONLY);
 		uses(AGENT, AGENT_TYPE, VECTOR, VECTOR_TYPE, CatalogDependencyRole.KNOWLEDGE);
 		uses(VECTOR, VECTOR_TYPE, MODEL, MODEL_TYPE, CatalogDependencyRole.EMBEDDER);
-		AccessChangeVersion.markChanged();
+		SecurityModelUsageLimitUtils.markChanged();
+	}
+
+	@AfterEach
+	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -120,8 +133,7 @@ class UserCatalogDependencyAccessUnitTests extends AbstractClearedSecurityDbUnit
 
 		assertEquals(false, access.get("ready"));
 		assertEquals(List.of(Map.of("id", VECTOR, "kind", "ENGINE", "type", VECTOR_TYPE, "isPrivate", true,
-				"dependentId", AGENT, "role", "KNOWLEDGE", "delegatedTo", List.of(AGENT))),
-				rows(access.get("delegated")));
+				"dependentId", AGENT, "role", "KNOWLEDGE", "delegatedTo", List.of(AGENT))), rows(access.get("delegated")));
 		assertEquals(List.of(Map.of("id", MODEL, "kind", "ENGINE", "type", MODEL_TYPE, "isPrivate", true, "dependentId",
 				VECTOR, "role", "EMBEDDER")), rows(access.get("missing")));
 
@@ -202,8 +214,8 @@ class UserCatalogDependencyAccessUnitTests extends AbstractClearedSecurityDbUnit
 
 		access = UserCatalogDependencyAccess.check(member, AGENT, AGENT_TYPE);
 		assertEquals(true, access.get("ready"));
-		Map<String, Object> model = rows(access.get("delegated")).stream().filter(row -> MODEL.equals(row.get("id")))
-				.findFirst().orElseThrow();
+		Map<String, Object> model = rows(access.get("delegated")).stream()
+				.filter(row -> MODEL.equals(row.get("id"))).findFirst().orElseThrow();
 		assertEquals(List.of(AGENT, "agent2"), model.get("delegatedTo"));
 	}
 
@@ -233,7 +245,7 @@ class UserCatalogDependencyAccessUnitTests extends AbstractClearedSecurityDbUnit
 		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineDelegatedPermission(admin, granteeId, granteeType, engineId, READ_ONLY, null);
+			SecurityEngineUtils.setEngineGranteePermission(admin, granteeId, granteeType, engineId, READ_ONLY, null);
 		}
 	}
 

@@ -100,7 +100,14 @@ public class MasterDatabaseUtility {
 		AbstractOwlCreator.syncIndexes(engine, conn, List.of(OwlIndex.of("ENGINE_ID_INDEX", "ENGINE", "ID"),
 				OwlIndex.of("ENGINECONCEPT_ENGINE_LOCALCONCEPTID_INDEX", "ENGINECONCEPT", "ENGINE", "LOCALCONCEPTID"),
 				OwlIndex.of("ENGINECONCEPT_PHYSICALNAMEID_INDEX", "ENGINECONCEPT", "PHYSICALNAMEID"),
+				// removing the CONCEPT rows an engine leaves behind asks whether any ENGINECONCEPT or
+				// ENGINERELATION row still refers to each of them
+				OwlIndex.of("ENGINECONCEPT_LOCALCONCEPTID_INDEX", "ENGINECONCEPT", "LOCALCONCEPTID"),
+				OwlIndex.of("ENGINECONCEPT_PARENTLOCALCONCEPTID_INDEX", "ENGINECONCEPT", "PARENTLOCALCONCEPTID"),
+				OwlIndex.of("ENGINERELATION_RELATIONID_INDEX", "ENGINERELATION", "RELATIONID"),
 				OwlIndex.of("CONCEPT_ID_INDEX", "CONCEPT", "LOCALCONCEPTID"),
+				// lookups by conceptual name run on engine sync (getAllLogicalNamesFromConceptualRDBMS)
+				OwlIndex.of("CONCEPT_CONCEPTUALNAME_INDEX", "CONCEPT", "CONCEPTUALNAME", "LOGICALNAME"),
 				OwlIndex.of("RELATION_TARGETID_INDEX", "RELATION", "TARGETID"),
 				OwlIndex.of("RELATION_SOURCEID_INDEX", "RELATION", "SOURCEID"),
 				OwlIndex.of("ENGINERELATION_ENGINE_INDEX", "ENGINERELATION", "ENGINE"),
@@ -142,8 +149,42 @@ public class MasterDatabaseUtility {
 	}
 
 	/**
+	 * Return the logical names of every conceptual name, in one query. For a sync
+	 * that would otherwise look the names up one at a time.
+	 * <p>
+	 * Unlike the other readers, a failure is thrown rather than logged, since a
+	 * partial result would be taken for the complete set of names.
+	 *
+	 * @return the logical names by conceptual name; a null logical name is skipped
+	 * @throws Exception when the query fails
+	 */
+	public static Map<String, List<String>> getAllLogicalNamesByConceptualName() throws Exception {
+		IRDBMSEngine engine = SystemEngineRegistry.getLocalMasterDb();
+
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("CONCEPT__CONCEPTUALNAME"));
+		qs.addSelector(new QueryColumnSelector("CONCEPT__LOGICALNAME"));
+		// a name can have thousands of rows that differ only by their id, when earlier
+		// syncs left their rows behind; only the distinct pairs are wanted, and the
+		// (conceptual name, logical name) index can answer that
+		qs.setDistinct(true);
+
+		Map<String, List<String>> ret = new HashMap<>();
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(engine, qs)) {
+			while (wrapper.hasNext()) {
+				Object[] data = wrapper.next().getValues();
+				if (data[0] == null || data[1] == null) {
+					continue;
+				}
+				ret.computeIfAbsent(data[0].toString(), k -> new ArrayList<>()).add(data[1].toString());
+			}
+		}
+		return ret;
+	}
+
+	/**
 	 * Return all the logical names for a given conceptual name
-	 * 
+	 *
 	 * @param conceptualName
 	 * @return
 	 */
