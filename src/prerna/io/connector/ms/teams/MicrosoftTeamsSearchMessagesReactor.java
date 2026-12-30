@@ -170,13 +170,12 @@ public class MicrosoftTeamsSearchMessagesReactor extends AbstractMicrosoftTeamsM
 						"What to look for: words in the messages, the sender's name, or an attached file's name or contents. "
 								+ "Keyword Query Language narrows it, such as from:ada, sent>2026-10-01, or hasAttachment:true.")
 				.key(ReactorKeysEnum.LIMIT,
-						key -> key.minimum(1)
-								.description("Optional maximum number of messages to return. Defaults to "
-										+ DEFAULT_LIMIT + " and is capped at " + MAX_LIMIT + "."))
-				.key(ReactorKeysEnum.OFFSET, key -> key.minimum(0).description(
-						"Optional number of matches to skip, such as the nextOffset of the page before. Defaults to 0."))
-				.key(CHATS_ONLY, key -> key.type(Boolean.class).description(
+						"Optional maximum number of messages to return. Defaults to " + DEFAULT_LIMIT
+								+ " and is capped at " + MAX_LIMIT + ".")
+				.key(ReactorKeysEnum.OFFSET,
+						"Optional number of matches to skip, such as the nextOffset of the page before. Defaults to 0.")
+				.key(CHATS_ONLY,
 						"Optional boolean for whether only messages in chats come back, leaving out channel posts. "
-								+ "Defaults to false."));
+								+ "Defaults to false.");
 	}
 }

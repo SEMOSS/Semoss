@@ -31,23 +31,26 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 public class SystemDefaultEngines {
 
-	// The system database lists come from the registry's field, not its static
-	// getter: they are built once, and a static mock of the registry would build
-	// them empty
+	private static final Set<String> SYSTEM_ENGINE_IDS = Set.of(Constants.SECURITY_DB, Constants.LOCAL_MASTER_DB,
+			Constants.SCHEDULER_DB, Constants.THEMING_DB, Constants.USER_TRACKING_DB, Constants.PROMPT_DB,
+			Constants.NOTIFICATION_DB, Constants.COLLABORATION_DB, Constants.AUDIT_LOGS_DB,
+			Constants.MODEL_INFERENCE_LOGS_DB);
+
 	private static final List<String> IGNORE_DATABASE_OWL = Collections
-			.unmodifiableList(new ArrayList<>(SystemEngineRegistry.SYSTEM_ENGINE_IDS));
+			.unmodifiableList(new ArrayList<>(SYSTEM_ENGINE_IDS));
 
 	private static final List<String> DATABASE_GENERATED_OWL = Collections
-			.unmodifiableList(new ArrayList<>(SystemEngineRegistry.SYSTEM_ENGINE_IDS));
+			.unmodifiableList(new ArrayList<>(SYSTEM_ENGINE_IDS));
 
 	private static final List<String> DATABASE_IGNORE_LOCALMASTER = Collections
-			.unmodifiableList(new ArrayList<>(SystemEngineRegistry.SYSTEM_ENGINE_IDS));
+			.unmodifiableList(new ArrayList<>(SYSTEM_ENGINE_IDS));
 
 	private static final List<String> DATABASE_IGNORE_SECURITY = Collections
-			.unmodifiableList(new ArrayList<>(SystemEngineRegistry.SYSTEM_ENGINE_IDS));
+			.unmodifiableList(new ArrayList<>(SYSTEM_ENGINE_IDS));
 
 	private static final List<String> SYSTEM_APPS = List.of(Constants.APP_REACT_TEMPLATE);
 
@@ -56,15 +59,16 @@ public class SystemDefaultEngines {
 			Constants.SKILL_DATABASE, Constants.SKILL_EXPORTS, Constants.SKILL_FILE_UPLOADS,
 			Constants.SKILL_FRONTEND_DESIGN, Constants.SKILL_FUNCTIONS, Constants.SKILL_MCP, Constants.SKILL_MODEL,
 			Constants.SKILL_PAGINATION, Constants.SKILL_PERMISSIONS, Constants.SKILL_PYTHON, Constants.SKILL_ROOM,
-			Constants.SKILL_STORAGE, Constants.SKILL_USER, Constants.SKILL_VECTOR);
+			Constants.SKILL_STORAGE, Constants.SKILL_USER, Constants.SKILL_VECTOR, Constants.SKILL_APP_REGRESSION_TESTING);
 
 	private static final List<String> SYSTEM_SKILLS = List.of(Constants.SKILL_AGENT_RUN, Constants.SKILL_APP_BOOTSTRAP,
-			Constants.SKILL_APP_DATA, Constants.SKILL_BUILD_AND_PUBLISH, Constants.SKILL_COLLABORATION,
-			Constants.SKILL_DATABASE, Constants.SKILL_DOCX, Constants.SKILL_EXPORTS, Constants.SKILL_FILE_UPLOADS,
-			Constants.SKILL_FRONTEND_DESIGN, Constants.SKILL_FUNCTIONS, Constants.SKILL_MCP, Constants.SKILL_MODEL,
-			Constants.SKILL_PAGINATION, Constants.SKILL_PERMISSIONS, Constants.SKILL_PPTX, Constants.SKILL_PYTHON,
-			Constants.SKILL_ROOM, Constants.SKILL_STORAGE, Constants.SKILL_USER, Constants.SKILL_VECTOR,
-			Constants.SKILL_WORKFLOW_AUTOMATION, Constants.SKILL_XLSX);
+			Constants.SKILL_APP_DATA, Constants.SKILL_APP_REGRESSION_TESTING, Constants.SKILL_BUILD_AND_PUBLISH, Constants.SKILL_COLLABORATION,
+			Constants.SKILL_DATABASE, Constants.SKILL_DOCX,
+			Constants.SKILL_EXPORTS, Constants.SKILL_FILE_UPLOADS, Constants.SKILL_FRONTEND_DESIGN,
+			Constants.SKILL_FUNCTIONS, Constants.SKILL_MCP, Constants.SKILL_MODEL, Constants.SKILL_PAGINATION,
+			Constants.SKILL_PERMISSIONS, Constants.SKILL_PPTX, Constants.SKILL_PYTHON, Constants.SKILL_ROOM,
+			Constants.SKILL_STORAGE, Constants.SKILL_USER, Constants.SKILL_VECTOR, Constants.SKILL_WORKFLOW_AUTOMATION,
+			Constants.SKILL_XLSX);
 
 	private static final List<String> COLLABORATION_SKILLS = List.of(Constants.SKILL_COLLABORATION,
 			Constants.SKILL_DOCX, Constants.SKILL_PPTX, Constants.SKILL_PYTHON, Constants.SKILL_XLSX);
@@ -77,7 +81,7 @@ public class SystemDefaultEngines {
 	 */
 	private static final List<String> SYSTEM_MCPS = List.of(Constants.MCP_APP_FILESYSTEM,
 			Constants.MCP_BROWSER_AUTOMATION, Constants.MCP_DATABASE_MAKER, Constants.MCP_NODE_BUILDER,
-			Constants.MCP_PIXABAY, Constants.MCP_REACTOR_HELP, Constants.MCP_ROOM_FILESYSTEM);
+			Constants.MCP_PIXABAY, Constants.MCP_REACTOR_HELP, Constants.MCP_ROOM_FILESYSTEM, Constants.MCP_APP_TESTS);
 
 	/**
 	 * Subset of {@link #SYSTEM_MCPS} seeded onto system agent workspaces. This is
@@ -87,12 +91,12 @@ public class SystemDefaultEngines {
 	 * agent.
 	 */
 	private static final List<String> APP_BUILDER_MCPS = List.of(Constants.MCP_DATABASE_MAKER,
-			Constants.MCP_NODE_BUILDER, Constants.MCP_REACTOR_HELP);
+			Constants.MCP_NODE_BUILDER, Constants.MCP_REACTOR_HELP, Constants.MCP_APP_TESTS);
 
 	private static final List<String> SYSTEM_AGENTS = List.of(Constants.AGENT_APP_BUILDER,
 			Constants.AGENT_COLLABORATION, Constants.AGENT_DATABASE_EXPLORER, Constants.AGENT_NOTEBOOK_ANALYST,
-			Constants.AGENT_OFFICE, Constants.AGENT_PPTX, Constants.AGENT_PPTX_REVIEWER,
-			Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER);
+			Constants.AGENT_OFFICE, Constants.AGENT_PPTX,
+			Constants.AGENT_PPTX_REVIEWER, Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER);
 
 	public static List<String> getIgnoreDatabaseOwlList() {
 		return IGNORE_DATABASE_OWL;
@@ -123,31 +127,14 @@ public class SystemDefaultEngines {
 		return COLLABORATION_SKILLS;
 	}
 
-	/**
-	 * Platform MCPs whose tools every collaboration room gets, independently of its
-	 * agent.
-	 */
+	/** Platform MCPs whose tools every collaboration room gets, independently of its agent. */
 	public static List<String> getCollaborationMCPs() {
 		return COLLABORATION_MCPS;
 	}
 
 	/**
-	 * Extra MCPs for the owner's private Digital Twin. Never seed these on the
-	 * Collaboration Agent itself, since unattended routines also run that agent.
-	 */
-	public static List<String> getMainTwinMCPs() {
-		return Utility.isWebSearchEnabled() ? List.of(Constants.MCP_WEB_SEARCH) : List.of();
-	}
-
-	/** Skip these projects even if a room or workspace saved them before the deployment disabled them. */
-	public static List<String> getDisabledMCPs() {
-		return Utility.isWebSearchEnabled() ? List.of() : List.of(Constants.MCP_WEB_SEARCH);
-	}
-
-	/**
-	 * Platform MCPs to catalog at boot. Web search joins them only when RDF_Map
-	 * sets {@code WEB_SEARCH_ENABLED}, since it needs a SearXNG service not every
-	 * instance runs.
+	 * Platform MCPs to catalog at boot. Web search joins them only when RDF_Map sets
+	 * {@code WEB_SEARCH_ENABLED}, since it needs a SearXNG service not every instance runs.
 	 */
 	public static List<String> getSystemMCPs() {
 		if (!Utility.isWebSearchEnabled()) {

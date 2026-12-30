@@ -8,7 +8,7 @@ organize, or lint their personal knowledge wiki.
 ## Where the wiki lives and how to reach it
 
 The wiki always lives in the authenticated owner's SEMOSS user asset folder at
-`USER_ROOT/version/assets/llm-wiki`, regardless of which Teamwork chat or SEMOSS room
+`USER_ROOT/version/assets/llm-wiki`, regardless of which Collaboration chat or SEMOSS room
 is open. It is never stored only inside a chat's room directory (`ROOT`).
 
 Room file tools (`ReadFile`, `WriteFile`, `EditFile`, `MultiEdit`, `MoveFile`, `DeleteFile`,
@@ -54,25 +54,18 @@ may appear masked as `$USER_IF/...` or `$IF/...`; that confirms `USER_ROOT` reso
 
 | Call | Purpose |
 | --- | --- |
-| `wiki.orient(log_chars=2000)` | Mandatory start: `exists`, `active_pages`, `active_count`, `max_active_pages`, `index`, `schema`, newest `log` |
+| `wiki.orient(log_chars=2000)` | Mandatory start: `exists`, `pages`, `index`, `schema`, newest `log` |
 | `wiki.info()` | Resolved wiki path and existence |
 | `wiki.list(subdir="")` | Sorted bundle-relative paths |
-| `wiki.active_pages()` | Sorted active compiled pages (excluding system files, sources, and `_archive/`) |
-| `wiki.find_collisions(title, slug="")` | Check for near-duplicate active pages before creating a new one |
 | `wiki.read(path)` | Read a page as UTF-8 text |
 | `wiki.search(pattern, regex=False, limit=50)` | Case-insensitive filename and content search with line numbers |
-| `wiki.templates()` | Effective templates: 4 defaults + `note` fallback + any user-defined templates in `schema.md` |
-| `wiki.define_template(page_type, headings, folder="concepts", max_lines=150)` | Register or update a user-requested custom template in `schema.md` so `create_from_template()` and `lint()` honor it |
-| `wiki.create_from_template(page_type, slug, title, description, sections, tags=None, sources=None)` | Preferred way to create a new page (default template, custom `schema.md` template, or fallback `note`); omits empty sections, checks for a near-duplicate page, and updates `index.md` + `log.md` |
-| `wiki.patch_section(path, heading, content, mode="replace"\|"append")` | Preferred way to update an existing page: surgically replaces or appends one `## Heading`, keeping frontmatter, other sections, and footnotes intact |
-| `wiki.archive_page(path, reason)` | Move an inactive page to `_archive/` and remove it from `index.md` |
-| `wiki.write(path, text)` | Full write (refuses to overwrite `references/sources/`) |
+| `wiki.write(path, text)` | Create or update a compiled page (refuses to overwrite `references/sources/`) |
 | `wiki.prepend_log(entry, date=None)` | Prepend a bullet entry under `## YYYY-MM-DD` in `log.md` |
 | `wiki.capture_source(slug, title, resource, body)` | Write an immutable Markdown `Source` with body SHA-256 |
 | `wiki.capture_binary(src_path, slug, title, resource=None)` | Copy a room binary into `references/sources/` with an OKF descriptor |
 | `wiki.init(title, domain)` | Bootstrap `index.md`, `log.md`, `schema.md`, and base directories |
 | `wiki.rotate_log(keep_entries=250, trigger_entries=500)` | Archive older log entries to `log-YYYY.md` |
-| `wiki.lint()` | Run read-only linter (`errors`, `warnings`, `orphans`, `cold_pages`, `active_pages`, `max_active_pages`, `issues`) |
+| `wiki.lint()` | Run read-only OKF v0.2 linter (`errors`, `warnings`, `orphans`, `issues`) |
 
 ## Three-layer OKF v0.2 architecture
 
@@ -88,16 +81,20 @@ both `collaboration` and standalone `llm-wiki` tools:
      into the wiki, and cite the message's `resource` URI (such as
      `https://graph.microsoft.com/v1.0/me/messages/<id>` or chat/message identifier) in
      `sources[]` and matching `[^id]` footnotes.
-2. **Layer 2 - Compiled Wiki Pages (Bounded & Templated)**:
-   - Always prefer `wiki.create_from_template(...)` for new pages and `wiki.patch_section(...)` for updates instead of rewriting whole files with `wiki.write(...)`.
-   - Prefer one of the 4 default templates (or any user-defined template under `## Custom Templates` in `schema.md`):
-     - `concepts/` -> `workstream` (`Overview`, `Key People & Sources`, `Decisions`, `Open Questions`; about 150 lines) or `reference` (`Summary`, `Key Rules / Terms`, `Sources`; about 150 lines).
-     - `analyses/` -> `decision` (`Decision`, `Context & Options`, `Rationale`, `Date & Owner`; about 120 lines) or `analysis` (`Takeaway`, `Findings`, `Comparison / Evidence`; about 200 lines).
-     - **User-defined templates:** When the owner wants a recurring shape for their role (e.g. `deal`, `account`, `candidate`), register it once with `wiki.define_template(...)` so `schema.md`, `create_from_template(...)`, and `wiki.lint()` all recognize it.
-     - **Fallback (`note`):** Use `note` (`concepts/`, about 150 lines) with custom headings only when no default or custom template fits. Always omit empty sections rather than writing placeholder filler.
-   - **No page limit:** The prompt lists only the notes that fit the chat; `wiki.search(...)` finds the rest. Check `wiki.find_collisions(title, slug)` before creating a new page and patch an existing one rather than creating a duplicate. Line counts are a guide for keeping a page readable, not a limit.
-   - Do not create standalone person bios or agent-behavior rules here.
-   - Use lowercase kebab-case filenames, required YAML frontmatter (`type`, `title`, `description`, `tags`, `sources`, `generated`), root-relative standard Markdown links (`/concepts/retrieval.md`), and matching `[^id]` footnotes. Do not use Obsidian `[[wikilinks]]`.
+2. **Layer 2 - Compiled Wiki Pages**:
+   - Put new pages in `concepts/` (durable topics: projects, people, systems) or `analyses/`
+     (a dated synthesis, comparison, or decision). Do not add other folders; say what a page is
+     with its lowercase `type` (`concept`, `project`, `person`, `system`, `decision`,
+     `analysis`, or `source`). A wiki made earlier may have `people/`, `projects/`,
+     `profile/`, or `comparisons/`: keep updating those pages in place, but do not create new
+     ones there. Who someone is and how they write live in Brain and Memory, not here; a person
+     page holds only judgment about working with them.
+   - Use lowercase kebab-case filenames, required YAML frontmatter (`type`, `title`,
+     `description`, `tags`, `sources`, `generated`, `status: draft|stable|deprecated`),
+     root-relative standard Markdown links (`/concepts/retrieval.md`), and matching `[^id]`
+     footnotes. Do not use Obsidian `[[wikilinks]]`.
+   - Aim for meaningful outbound cross-links (2+ per compiled page where relevant) so related
+     people, projects, and analyses connect cleanly.
 3. **Layer 3 - Control and Navigation (`schema.md`, `index.md`, `log.md`)**:
    - `schema.md`: domain scope, page types, naming conventions, tag vocabulary, and rules.
    - `index.md`: `okf_version: "0.2"` frontmatter and categorized catalog linking every compiled
@@ -122,42 +119,36 @@ Initialize only when the owner explicitly asks and `exists` is `False`. Confirm 
 domain if unclear, run `wiki.init(title, domain)`, then tailor `schema.md` for the owner's
 domain and initial tag vocabulary. Do not pre-generate empty placeholder concept pages.
 
-### 2. Ingest (Teamwork-integrated)
+### 2. Ingest (Collaboration-integrated)
 
-1. Gather the source using Teamwork tools:
+1. Gather the source using Collaboration tools:
    - Email threads: `SearchMail` -> `ReadThread(conversationId=..., includeAttachments=true)`.
    - Teams chats: `ListChats(query=..., person=...)` -> `ListChatMessages(chatId=...)`.
    - OneDrive / email attachments: `DownloadDriveFile` or `DownloadAttachment` into `ROOT`,
      then load `documents/read-and-extract.md` and extract clean Markdown text with
      `from smssutil import get_document_markdown` (pass `os.path.join(_root, filename)`).
 2. Capture durable non-mail files under `references/sources/` using `wiki.capture_source(...)`
-   or `wiki.capture_binary(os.path.join(_root, name), ...)`. Capture what the owner wants kept at
-   any size: binaries are stored as files, not in git, so do not skip one to keep the wiki small.
-   Pass `resource` only for a real original location (a message URI or OneDrive link); otherwise
-   leave it out. Never invent a URL.
+   or `wiki.capture_binary(os.path.join(_root, name), ...)`.
 3. Cross-reference against existing pages (`wiki.search(...)` + `wiki.read(...)`):
    - Update existing pages (in any folder the wiki already has) before creating new pages. Keep existing human-confirmed sections intact.
-   - Surface contradictions explicitly (preserve both dated positions and sources,
-     and report the conflict to the owner) rather than silently overwriting.
+   - Surface contradictions explicitly (preserve both dated positions and sources, set
+     `status: draft`, and report the conflict to the owner) rather than silently overwriting.
 4. Add `sources[]` + matching `[^id]` footnotes, update `index.md` (and any sub-index), call `wiki.prepend_log(...)` listing every changed path, and run
    `wiki.lint()`.
 5. Report all created/modified bundle paths and any unresolved contradictions.
 
-### 3. Query and compound on request
+### 3. Query and auto-compound
 
 1. Run `wiki.orient()` and `wiki.search(...)`, then read relevant compiled pages.
 2. When the question depends on recent activity or details missing from the wiki, supplement
    in parallel with live M365 search (`SearchMail`, `ListChats`, `SearchFiles`, `ListEvents`).
 3. Give a grounded, cited answer distinguishing compiled wiki facts, live M365 updates, and
    inference.
-4. When you finish something the owner assembled or decided (a roster, decision record, or
-   comparison), end with one line offering to save it; write it only when the owner asks or
-   accepts. To save: update an owning page or create a focused page under
-   `analyses/` (or `concepts/` for a durable topic), update `index.md` +
-   `log.md`, and run `wiki.lint()`. Never offer after a greeting, one-off chatter, a single
-   lookup, or for a page about a person. When live M365 contradicts a page you read, patch only
-   the stale lines and log it; never rewrite the page. Tell the owner which
-   notes changed, each as a link they can open: `[Title](notes:/analyses/page.md)`.
+4. File durable syntheses, comparisons, or decisions back into the wiki when they would be
+   expensive to recreate (update an owning page or create a focused page under `analyses/`
+   (or `concepts/` for a durable topic) with `status: draft`, update `index.md` + `log.md`, and run `wiki.lint()`).
+   Do not file greetings, one-off chatter, or transient lookups. Tell the owner which wiki
+   files changed.
 
 ### 4. Maintain and lint
 
@@ -168,18 +159,16 @@ domain and initial tag vocabulary. Do not pre-generate empty placeholder concept
    - Check contradictions and stale claims against newer sources or live M365 threads.
    - Review `orphans` (compiled pages with zero inbound cross-links) and weave in useful links
      or flag empty stubs.
-   - Retire a superseded page by pointing its top line to the replacement, while
-     preserving its path so old links keep resolving.
+   - Archive superseded pages with `status: deprecated` and a link to the replacement while
+     preserving paths so old links keep resolving.
    - Call `wiki.rotate_log()` when `log.md` grows past ~500 entries.
-4. A page linked only from `index.md` is reported as an orphan; with a small wiki that is
-   expected, so do not mention it to the owner unless a page is missing from the index.
-5. Record a `Lint` entry with `wiki.prepend_log(...)` summarizing counts and fixes.
+4. Record a `Lint` entry with `wiki.prepend_log(...)` summarizing counts and fixes.
 
 ## Memory (`Remember`) vs Wiki (`llm-wiki`) boundary
 
 - Keep `Remember` (`BRAIN_MEMORY`) for short (<500 character) cross-chat preferences, quick
   working rules, and light pointers (such as noting the owner keeps a work wiki).
-- Keep `llm-wiki` for rich, multi-source compiled pages: project histories,
+- Keep `llm-wiki` for rich, multi-source compiled pages: contact dossiers, project histories,
   system designs, comparisons, and long-form analyses. Do not mirror long wiki content into
   `Remember`.
 

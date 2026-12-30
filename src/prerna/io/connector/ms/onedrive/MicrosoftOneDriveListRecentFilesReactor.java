@@ -121,8 +121,7 @@ public class MicrosoftOneDriveListRecentFilesReactor extends AbstractMicrosoftOn
 		return super.getReactorDefinition()
 				.description("List the files changed in the signed in user's own OneDrive in the last " + RECENT_DAYS
 						+ " days, the most recently changed first.")
-				.key(ReactorKeysEnum.LIMIT,
-						key -> key.minimum(1).description("Optional maximum number of files to return. Defaults to "
-								+ DEFAULT_LIMIT + " and is capped at " + MAX_LIMIT + "."));
+				.key(ReactorKeysEnum.LIMIT, "Optional maximum number of files to return. Defaults to " + DEFAULT_LIMIT
+						+ " and is capped at " + MAX_LIMIT + ".");
 	}
 }

@@ -30,7 +30,6 @@ package prerna.reactor.insights;
 import java.util.Map;
 
 import org.apache.commons.lang3.StringUtils;
-import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.engine.impl.model.Room;
@@ -56,12 +55,12 @@ public class GetInsightActiveRoomModelReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Insight is not associated with any room");
 		}
 		User user = this.insight.getUser();
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
+		String userId = user.getPrimaryLoginToken().getId();
 
 		// The cached room is the one RunAgent works on, so it carries the model the
 		// run resolved even when that never reached the stored row.
 		Room cachedRoom = user.getRoomHash().get(roomId);
-		Room storedRoom = ModelInferenceLogsUtils.getRoomById(roomId, userIdAndType);
+		Room storedRoom = ModelInferenceLogsUtils.getRoomById(roomId, userId);
 		if (cachedRoom == null && storedRoom == null) {
 			throw new IllegalArgumentException("Room " + roomId + " does not exist");
 		}

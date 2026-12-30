@@ -115,9 +115,15 @@ import prerna.reactor.database.upload.PredictDataTypesReactor;
 import prerna.reactor.database.upload.PredictExcelDataTypesReactor;
 import prerna.reactor.database.upload.PredictExcelRangeMetadataReactor;
 import prerna.reactor.database.upload.PredictMetamodelReactor;
+import prerna.reactor.database.upload.gremlin.external.CreateExternalDSEGraphDatabaseReactor;
 import prerna.reactor.database.upload.gremlin.external.CreateExternalGraphDatabaseReactor;
+import prerna.reactor.database.upload.gremlin.external.CreateJanusGraphDatabaseReactor;
+import prerna.reactor.database.upload.gremlin.external.GetDSEGraphMetaModelReactor;
+import prerna.reactor.database.upload.gremlin.external.GetDSEGraphPropertiesReactor;
 import prerna.reactor.database.upload.gremlin.external.GetGraphMetaModelReactor;
 import prerna.reactor.database.upload.gremlin.external.GetGraphPropertiesReactor;
+import prerna.reactor.database.upload.gremlin.external.GetJanusGraphMetaModelReactor;
+import prerna.reactor.database.upload.gremlin.external.GetJanusGraphPropertiesReactor;
 import prerna.reactor.database.upload.gremlin.file.TinkerCsvUploadReactor;
 import prerna.reactor.database.upload.rdbms.csv.RdbmsCsvUploadReactor;
 import prerna.reactor.database.upload.rdbms.csv.RdbmsUploadTableDataReactor;
@@ -481,15 +487,13 @@ public class ReactorFactory {
 	 */
 	private static void loadFromCP(String... packages) {
 		try {
-			ScanResult sr = new ClassGraph().enableClasspath().enableClassInfo().acceptPackages(packages).scan();
-			ClassInfoList classes = sr.getAllClassesImplementing(IReactor.class.getName());
+			ScanResult sr = new ClassGraph().whitelistPackages(packages).scan();
+			ClassInfoList classes = sr.getClassesImplementing(IReactor.class.getName());
 
 			for (int classIndex = 0; classIndex < classes.size(); classIndex++) {
 				String name = classes.get(classIndex).getSimpleName();
 				String packageName = classes.get(classIndex).getPackageName();
-				// loaded without running static initializers
-				Class actualClass = Class.forName(classes.get(classIndex).getName(), false,
-						ReactorFactory.class.getClassLoader());
+				Class actualClass = classes.get(classIndex).loadClass();
 
 				// ignore abstract and engines
 				if (!Modifier.isAbstract(actualClass.getModifiers())
@@ -522,7 +526,7 @@ public class ReactorFactory {
 					reactors.put(reactorName.toUpperCase(), actualClass);
 				}
 			}
-		} catch (Exception | LinkageError e) {
+		} catch (Exception e) {
 			classLogger.error("Error scanning classpath to load reactors", e);
 		}
 	}
@@ -624,6 +628,14 @@ public class ReactorFactory {
 		reactorHash.put("GetGraphProperties", GetGraphPropertiesReactor.class);
 		reactorHash.put("GetGraphMetaModel", GetGraphMetaModelReactor.class);
 		reactorHash.put("CreateExternalGraphDatabase", CreateExternalGraphDatabaseReactor.class);
+		// datastax graph reactors
+		reactorHash.put("GetDSEGraphProperties", GetDSEGraphPropertiesReactor.class);
+		reactorHash.put("GetDSEGraphMetaModel", GetDSEGraphMetaModelReactor.class);
+		reactorHash.put("CreateExternalDSEGraphDatabase", CreateExternalDSEGraphDatabaseReactor.class);
+		// janus graph reactors
+		reactorHash.put("GetJanusGraphProperties", GetJanusGraphPropertiesReactor.class);
+		reactorHash.put("GetJanusGraphMetaModel", GetJanusGraphMetaModelReactor.class);
+		reactorHash.put("CreateJanusGraphDatabase", CreateJanusGraphDatabaseReactor.class);
 
 		// Query Struct Reactors
 		// builds the select portion of the QS

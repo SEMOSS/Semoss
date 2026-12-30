@@ -58,10 +58,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
-/**
- * An admin reads the smss file of an engine, with its secrets masked.
- */
-class AdminGetEngineSMSSReactorUnitTests {
+public class AdminGetEngineSMSSReactorUnitTests {
 
 	private AdminGetEngineSMSSReactor reactor;
 	private Insight insight;
@@ -87,7 +84,7 @@ class AdminGetEngineSMSSReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void test_AdminUtilsNull() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -97,7 +94,7 @@ class AdminGetEngineSMSSReactorUnitTests {
 	}
 
 	@Test
-	void aMissingEngineIdIsRefused() {
+	void test_EngineIdNull() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);

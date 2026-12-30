@@ -30,11 +30,9 @@ package prerna.engine.api;
 import prerna.engine.impl.model.AnthropicEngine;
 import prerna.engine.impl.model.AzureOpenAiEngine;
 import prerna.engine.impl.model.BedrockEngine;
-import prerna.engine.impl.model.DesktopCliModelEngine;
 import prerna.engine.impl.model.EmbeddedModelEngine;
 import prerna.engine.impl.model.ModelRouterEngine;
 import prerna.engine.impl.model.OpenAiEngine;
-import prerna.engine.impl.model.RerankEngine;
 import prerna.engine.impl.model.TextEmbeddingsEngine;
 import prerna.engine.impl.model.TextGenerationEngine;
 import prerna.engine.impl.model.TypeSafeEngine;
@@ -58,13 +56,9 @@ public enum ModelTypeEnum {
 	REMOTE("REMOTE", RemoteModelEngine.class.getName()),
 	TEXT_EMBEDDINGS("TEXT_EMBEDDINGS", TextEmbeddingsEngine.class.getName()),
 	TEXT_GENERATION("TEXT_GENERATION", TextGenerationEngine.class.getName()),
-	RERANK("RERANK", RerankEngine.class.getName()),
 
 	// routing engine - dispatches to backing engines per its assets/router.json config
 	MODEL_ROUTER("MODEL_ROUTER", ModelRouterEngine.class.getName()),
-
-	// answered by a command line program on each person's own computer, signed in to their own account
-	DESKTOP_CLI("DESKTOP_CLI", DesktopCliModelEngine.class.getName()),
 	;
 	// @formatter:on
 

@@ -93,7 +93,7 @@ public final class WorkTwinUpdates {
 	// where a twin's pages record what each copy came from (digital-twin.ts): copy path -> item key, and for a
 	// drive file "drive:<item id>" -> the drive it is in
 	static final String RECORD = "twin-sources.json";
-	static final String DRIVE_ENTRY = "drive:";
+	private static final String DRIVE_ENTRY = "drive:";
 	private static final String THREAD_KEY = "conversation:";
 	// a copy's path as those pages write it: one file in one of the folders they copy into, never the folder
 	// itself or the one above it
@@ -326,7 +326,7 @@ public final class WorkTwinUpdates {
 		job.count("byTwin", byTwin);
 		if (!unopened.isEmpty()) {
 			boolean one = unopened.size() == 1;
-			throw new IllegalStateException("Could not open " + (one ? "this persona" : "these personas")
+			throw new IllegalStateException("Could not open " + (one ? "this Digital Twin" : "these Digital Twins")
 					+ " to check " + (one ? "it" : "them") + ": " + String.join(", ", unopened));
 		}
 	}
@@ -349,9 +349,6 @@ public final class WorkTwinUpdates {
 		for (Map<String, Object> twin : SecurityProjectUtils.getUserProjectList(user, null, null, false,
 				Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, List.of("true")), null, null, null, null, null, false,
 				List.of(AccessPermissionEnum.OWNER.getId()), User.getUserIdAndType(user))) {
-			if (Boolean.FALSE.equals(twin.get("digital_twin_active"))) {
-				continue;
-			}
 			String name = CollaborationDbUtils.asString(twin.get("project_display_name"));
 			twins.put(String.valueOf(twin.get("project_id")),
 					name == null || name.isBlank() ? String.valueOf(twin.get("project_name")) : name);
@@ -979,7 +976,7 @@ public final class WorkTwinUpdates {
 		}
 		List<Map<String, Object>> updates = open(ownerId, ownerType);
 		if (!updates.isEmpty()) {
-			// Keep the stored suggestions while a persona is inactive, but only show them for active ones they own.
+			// a twin they deleted or no longer own keeps its rows until a reset; those are not theirs to see
 			Set<String> mine = ownedTwins(user).keySet();
 			updates.removeIf(update -> !mine.contains(update.get("twinId")));
 		}
@@ -1028,10 +1025,10 @@ public final class WorkTwinUpdates {
 	 */
 	public static boolean copied(User user, String projectId, String path) {
 		if (projectId == null || path == null || !COPY_PATH.matcher(path).matches()) {
-			throw new IllegalArgumentException("Pass a persona as project and one of its copies as path");
+			throw new IllegalArgumentException("Pass a Digital Twin as project and one of its copies as path");
 		}
 		if (!ownedTwins(user).containsKey(projectId)) {
-			throw new IllegalArgumentException("That is not a persona of yours");
+			throw new IllegalArgumentException("That is not a Digital Twin of yours");
 		}
 		List<Copy> held = copies(projectId);
 		Copy copy = held == null ? null
@@ -1059,7 +1056,7 @@ public final class WorkTwinUpdates {
 		return true;
 	}
 
-	/** Dismiss a pending update for a copy removed from chat or the owner's library. */
+	/** Dismiss a pending update for a copy removed in chat, as the owner's Files page does. */
 	static void dismissRemovedCopy(User user, String projectId, String path) {
 		if (COPY_PATH.matcher(path).matches()) {
 			try {

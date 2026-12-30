@@ -191,13 +191,31 @@ public class AssetUtility {
 	 * @param projectId
 	 * @return
 	 */
+	public static String getProjectNotebookFolder(String projectName, String projectId) {
+		String assetFolder = getProjectAssetsFolder(projectName, projectId);
+		String notebookFolder = assetFolder + DIR_SEPARATOR + IProject.NOTEBOOK_FOLDER;
+
+		// if this folder does not exist create it
+		File file = new File(notebookFolder);
+		if (!file.exists()) {
+			file.mkdir();
+		}
+		return notebookFolder.replace("\\", "/");
+	}
+
+	/**
+	 * 
+	 * @param projectName
+	 * @param projectId
+	 * @return
+	 */
 	public static String getProjectVersionFolder(String projectName, String projectId) {
 		String projectBaseFolder = getProjectAppRootFolder(projectName, projectId);
 		String gitFolder = projectBaseFolder + DIR_SEPARATOR + Constants.VERSION_FOLDER;
 		// if this folder does not exist create it
 		File file = new File(Utility.normalizePath(gitFolder));
 		if (!file.exists()) {
-			file.mkdirs();
+			file.mkdir();
 		}
 
 		if (!isGit(gitFolder)) {
@@ -253,6 +271,8 @@ public class AssetUtility {
 	 * @return
 	 */
 	public static String getProjectAppRootFolder(String projectName, String projectId) {
+        var candidate = AppChangeScope.current(projectId);
+        if (candidate != null) return candidate.appRoot.toString().replace("\\", "/");
 		String baseFolder = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER);
 		if (!(baseFolder.endsWith("/") || baseFolder.endsWith("\\"))) {
 			baseFolder += DIR_SEPARATOR;

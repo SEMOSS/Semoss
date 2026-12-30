@@ -75,6 +75,11 @@ public final class AgentRunTarget {
 		return new AgentRunTarget(project.getProjectId(), project, rootDirectory, rootDirectory, gitFolder);
 	}
 
+    /** Preserve the authorized project while routing its run into a server-created candidate. */
+    public AgentRunTarget forCandidate(String assetsDirectory, String candidateGitFolder) {
+        return new AgentRunTarget(space, project, assetsDirectory, assetsDirectory, candidateGitFolder);
+    }
+
 	public AgentRunTarget withWorkingDirectory(String workingDirectory) {
 		return new AgentRunTarget(space, project, rootDirectory, workingDirectory, gitFolder);
 	}
@@ -138,6 +143,13 @@ public final class AgentRunTarget {
 
 	public boolean isProject() {
 		return project != null && !isUser();
+	}
+
+	/** Only app projects use automatic regression branches; skill/notebook/user assets keep their own lifecycle. */
+	public boolean isAppProject() {
+		if (!isProject() || prerna.util.SystemDefaultEngines.isSystemProject(getProjectId())) return false;
+		IProject.PROJECT_TYPE type = project.getProjectType();
+		return type == IProject.PROJECT_TYPE.CODE || type == IProject.PROJECT_TYPE.BLOCKS;
 	}
 
 	/**

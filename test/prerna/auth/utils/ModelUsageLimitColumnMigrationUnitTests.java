@@ -32,8 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static prerna.auth.utils.UnitTestUsageLimits.tokensADay;
 
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.javatuples.Pair;
@@ -47,13 +48,16 @@ import prerna.auth.access.ModelUsageLimitRule;
 import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 /**
  * The copy of the four limit columns into MODELUSAGELIMIT, run again as a
  * second server starting at the same time would
  */
-class ModelUsageLimitColumnMigrationUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+@SuppressWarnings("deprecation")
+class ModelUsageLimitColumnMigrationUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String[][] ENGINE_LIMIT_COLUMNS = { { "USAGERESTRICTION", "VARCHAR(255)" },
 			{ "USAGEFREQUENCY", "VARCHAR(255)" }, { "MAXTOKENS", "INTEGER" }, { "MAXRESPONSETIME", "DOUBLE" } };
@@ -62,8 +66,13 @@ class ModelUsageLimitColumnMigrationUnitTests extends AbstractClearedSecurityDbU
 	private static final String INSERT_GRANT = "INSERT INTO ENGINEPERMISSION (USERID, PERMISSION, ENGINEID, "
 			+ "USAGERESTRICTION, USAGEFREQUENCY, MAXTOKENS) VALUES (?,?,?,?,?,?)";
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
+
 	@BeforeEach
 	void setup() throws Exception {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		for (String[] column : ENGINE_LIMIT_COLUMNS) {
 			securityDb.insertData(
 					securityDb.getQueryUtil().alterTableAddColumn("ENGINEPERMISSION", column[0], column[1]));
@@ -72,9 +81,11 @@ class ModelUsageLimitColumnMigrationUnitTests extends AbstractClearedSecurityDbU
 
 	@AfterEach
 	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		for (String[] column : ENGINE_LIMIT_COLUMNS) {
 			securityDb.insertData("ALTER TABLE ENGINEPERMISSION DROP COLUMN IF EXISTS " + column[0]);
 		}
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -88,7 +99,7 @@ class ModelUsageLimitColumnMigrationUnitTests extends AbstractClearedSecurityDbU
 		assertEquals(1L, count("SELECT COUNT(*) FROM MODELUSAGELIMIT WHERE SUBJECTID = 'alice'"));
 		assertEquals(1L, count("SELECT COUNT(*) FROM MODELUSAGELIMITRULE"));
 		assertEquals(ModelUsageLimitColumnMigration.COPIED_BY_ID,
-				queryValue("SELECT MODIFIEDBYID FROM MODELUSAGELIMIT"));
+				UnitTestGroupTables.queryValue(securityDb, "SELECT MODIFIEDBYID FROM MODELUSAGELIMIT"));
 		assertEquals(5000L, amountOf(ModelUsageLimitKey.direct("model", "alice", null)));
 	}
 
@@ -184,8 +195,24 @@ class ModelUsageLimitColumnMigrationUnitTests extends AbstractClearedSecurityDbU
 				() -> ModelUsageLimitColumnMigration.readLimit("requests", "DAY", 10, null));
 	}
 
+	private void execute(String sql, Object... values) throws Exception {
+		QueryExecutionUtility.executeUpdate(securityDb, sql, ps -> {
+			for (int i = 0; i < values.length; i++) {
+				ps.setObject(i + 1, values[i]);
+			}
+		});
+	}
+
+	private long count(String sql) throws SQLException {
+		return ((Number) UnitTestGroupTables.queryValue(securityDb, sql)).longValue();
+	}
+
 	private static long amountOf(ModelUsageLimitKey key) {
 		return SecurityModelUsageLimitUtils.getLimit(key).getRules().get(0).getAmount();
 	}
 
+	private static ModelUsageLimit tokensADay(long amount) {
+		return ModelUsageLimit
+				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.EACH_PERSON)));
+	}
 }

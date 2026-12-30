@@ -37,6 +37,13 @@ import prerna.sablecc2.om.ReactorKeysEnum;
  */
 public class SqlQueryReactor extends AbstractSqlQueryReactor {
 
+    @Override
+    public prerna.sablecc2.om.nounmeta.NounMetadata execute() {
+        var isolated = prerna.reactor.apptest.RegressionPixelAccess.query(this.insight);
+        return isolated == null ? super.execute() : isolated;
+    }
+
+
 	@Override
 	protected String getDecodedQuery() {
 		return this.keyValue.get(ReactorKeysEnum.QUERY_KEY.getKey());
@@ -47,8 +54,8 @@ public class SqlQueryReactor extends AbstractSqlQueryReactor {
 		return super.getReactorDefinition().key("commit", key -> key.type(Boolean.class).description(
 				"When true, commits after each statement that changes data; defaults to false. It is not used with transaction=true, which commits the whole script once."))
 				.key(ReactorKeysEnum.LIMIT, key -> key.type(Integer.class))
-				.key(ReactorKeysEnum.TIMEOUT, key -> key.type(Integer.class))
-				.key(ReactorKeysEnum.TRANSACTION, key -> key.type(Boolean.class)).key(ReactorKeysEnum.QUERY_KEY, """
+				.key("timeout", key -> key.type(Integer.class)).key("transaction", key -> key.type(Boolean.class))
+				.key(ReactorKeysEnum.QUERY_KEY, """
 						One or more SQL statements to execute. Multiple statements are parsed, \
 						checked for database access, executed in order, and returned as an ordered result array. \
 						For convenience, instead of escaping quotes or backslashes you can wrap \

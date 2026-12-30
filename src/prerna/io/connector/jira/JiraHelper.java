@@ -67,9 +67,6 @@ public final class JiraHelper {
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
 			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
 
-	/** How many comments Jira is asked for at a time, the most it gives. */
-	private static final int COMMENTS_PER_PAGE = 100;
-
 	// Jira REST paths
 	private static final String API_PATH_ISSUE = "/rest/api/3/issue";
 	private static final String API_PATH_PROJECT = "/rest/api/3/project";
@@ -119,7 +116,6 @@ public final class JiraHelper {
 	private static final String FIELD_ISSUES = "issues";
 	private static final String FIELD_JQL = "jql";
 	private static final String FIELD_MAX_RESULTS = "maxResults";
-	private static final String FIELD_TOTAL = "total";
 	private static final String FIELD_NEXT_PAGE_TOKEN = "nextPageToken";
 	private static final String FIELD_SUCCESS = "success";
 	private static final String FIELD_TRANSITIONS = "transitions";
@@ -452,7 +448,7 @@ public final class JiraHelper {
 	}
 
 	/**
-	 * Retrieves all comments on a Jira issue, one page after the other.
+	 * Retrieves all comments on a Jira issue.
 	 *
 	 * @param accessToken Jira OAuth access token
 	 * @param baseUrl     Jira API base URL including cloud ID
@@ -466,38 +462,28 @@ public final class JiraHelper {
 			validateJiraContext(accessToken, baseUrl);
 			Map<String, String> headers = buildHeaders(accessToken);
 			String url = baseUrl + API_PATH_ISSUE + "/" + URLEncoder.encode(issueKey, StandardCharsets.UTF_8)
-					+ API_SUFFIX_COMMENT + "?maxResults=" + COMMENTS_PER_PAGE + "&startAt=";
+					+ API_SUFFIX_COMMENT;
+			String response = HttpHelperUtility.getRequest(url, headers, null, null, null);
 
+			JsonObject root = JsonParser.parseString(response).getAsJsonObject();
 			List<Map<String, Object>> commentList = new ArrayList<>();
-			int read;
-			int total;
-			do {
-				// Jira gives one page at a time, with how many comments the issue has in all
-				String response = HttpHelperUtility.getRequest(url + commentList.size(), headers, null, null, null);
-				JsonObject root = JsonParser.parseString(response).getAsJsonObject();
-				JsonElement totalEl = root.get(FIELD_TOTAL);
-				total = totalEl == null || totalEl.isJsonNull() ? 0 : totalEl.getAsInt();
-				read = 0;
-				JsonElement commentsEl = root.get(FIELD_COMMENTS);
-				if (commentsEl != null && commentsEl.isJsonArray()) {
-					for (JsonElement el : commentsEl.getAsJsonArray()) {
-						JsonObject c = el.getAsJsonObject();
-						Map<String, Object> comment = new HashMap<>();
-						comment.put(FIELD_COMMENT_ID, getText(c, FIELD_ID));
-						JsonElement authorEl = c.get(FIELD_AUTHOR);
-						comment.put(FIELD_AUTHOR,
-								authorEl != null && authorEl.isJsonObject()
-										? getText(authorEl.getAsJsonObject(), FIELD_DISPLAY_NAME)
-										: "");
-						comment.put(FIELD_CREATED, getText(c, FIELD_CREATED));
-						comment.put(updated, getText(c, updated));
-						comment.put(FIELD_BODY, parseAdfToPlainText(c.get(FIELD_BODY)));
-						commentList.add(comment);
-						read++;
-					}
+			JsonElement commentsEl = root.get(FIELD_COMMENTS);
+			if (commentsEl != null && commentsEl.isJsonArray()) {
+				for (JsonElement el : commentsEl.getAsJsonArray()) {
+					JsonObject c = el.getAsJsonObject();
+					Map<String, Object> comment = new HashMap<>();
+					comment.put(FIELD_COMMENT_ID, getText(c, FIELD_ID));
+					JsonElement authorEl = c.get(FIELD_AUTHOR);
+					comment.put(FIELD_AUTHOR,
+							authorEl != null && authorEl.isJsonObject()
+									? getText(authorEl.getAsJsonObject(), FIELD_DISPLAY_NAME)
+									: "");
+					comment.put(FIELD_CREATED, getText(c, FIELD_CREATED));
+					comment.put(updated, getText(c, updated));
+					comment.put(FIELD_BODY, parseAdfToPlainText(c.get(FIELD_BODY)));
+					commentList.add(comment);
 				}
-				// an empty page ends the read even when the total says there is more
-			} while (read > 0 && commentList.size() < total);
+			}
 			return commentList;
 		} catch (SemossPixelException e) {
 			throw e;

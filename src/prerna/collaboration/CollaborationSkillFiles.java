@@ -86,7 +86,7 @@ public final class CollaborationSkillFiles {
 	/** Copies one of the user's own skills into the room as skills/&lt;slug&gt;/, replacing any older draft. */
 	public static Map<String, Object> open(User user, String roomId, String skillId) {
 		if (!CollaborationSkills.isMine(user, skillId)) {
-			throw new IllegalArgumentException("Pick one of your own " + CollaborationBrand.name() + " skills; " + skillId
+			throw new IllegalArgumentException("Pick one of your own Collaboration skills; " + skillId
 					+ " is not one of them");
 		}
 		SkillProjects.SkillInfo info = SkillProjects.resolve(skillId);
@@ -194,42 +194,6 @@ public final class CollaborationSkillFiles {
 				+ "back. To change it later in this chat, edit the files under " + DRAFTS + "/" + draft.getFileName()
 				+ " and call PublishSkill again.");
 		return result;
-	}
-
-	/** The instructions of one of the user's own skills: SKILL.md below its frontmatter. */
-	static String instructions(String skillId) {
-		SkillProjects.SkillInfo info = SkillProjects.resolve(skillId);
-		if (info.skillDir == null) {
-			throw new IllegalStateException("The skill has no files");
-		}
-		try {
-			return Skill.stripFrontmatter(
-					Files.readString(info.skillDir.resolve(Skill.SKILL_FILE), StandardCharsets.UTF_8)).strip();
-		} catch (IOException e) {
-			throw new IllegalStateException("Could not read the skill: " + e.getMessage(), e);
-		}
-	}
-
-	/** Saves new instructions for one of the user's own skills, keeping its name, description and other files. */
-	static void saveInstructions(User user, String skillId, String body, String note) {
-		if (!CollaborationSkills.isMine(user, skillId)) {
-			throw new IllegalArgumentException("Not one of your own " + CollaborationBrand.name() + " skills: " + skillId);
-		}
-		SkillProjects.SkillInfo info = SkillProjects.resolve(skillId);
-		if (info.skillDir == null || body == null || body.isBlank()) {
-			throw new IllegalArgumentException("A skill needs its instructions");
-		}
-		String text = Skill.buildFrontmatter(info.name, info.description == null ? info.name : info.description)
-				+ body.strip() + "\n";
-		try {
-			Files.writeString(info.skillDir.resolve(Skill.SKILL_FILE), text, StandardCharsets.UTF_8);
-		} catch (IOException e) {
-			throw new IllegalStateException("Could not save the skill: " + e.getMessage(), e);
-		}
-		commit(skillId, info.displayName, note);
-		SkillProjects.pushContent(skillId);
-		UserAuditTrailUtils.recordResourceEvent(user, AuditEventType.SKILL_UPDATE, AuditTargetType.SKILL, skillId,
-				info.displayName, skillId, null, null, Map.of("learned", true));
 	}
 
 	// the skill a draft was opened from or published as, when it is still the user's own
@@ -435,7 +399,7 @@ public final class CollaborationSkillFiles {
 			if (gitFolder == null || !Files.isDirectory(Path.of(gitFolder, ".git"))) {
 				return;
 			}
-			GitRepoUtils.addAllChangesAndCommit(gitFolder, false, CollaborationBrand.name() + " skill " + name + ": " + note);
+			GitRepoUtils.addAllChangesAndCommit(gitFolder, false, "Collaboration skill " + name + ": " + note);
 		} catch (Exception e) {
 			classLogger.warn("Could not record a version of skill {}: {}", skillId, e.getMessage());
 		}

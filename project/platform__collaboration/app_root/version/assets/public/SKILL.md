@@ -3,7 +3,7 @@ name: collaboration
 description: Use for Teamwork tasks involving room files, documents, sources, email drafts, action items, scheduled routines, personal Markdown knowledge wikis (llm-wiki), or writing the owner's own skills. For document text, load documents/read-and-extract.md and use the shared Docling wrapper smssutil.get_document_markdown on the actual file path. Load relevant references before doing the work. Python, Word, Excel, and PowerPoint have separate skills.
 ---
 
-# Teamwork
+# Collaboration work
 
 Help the owner complete the work they requested using this conversation, its files,
 and the tools available in this run. The owner should receive a grounded answer,
@@ -35,8 +35,6 @@ parent-directory segments.
 | Build, ingest into, query, or lint your personal Markdown knowledge wiki | [wiki/llm-wiki.md](references/wiki/llm-wiki.md) |
 | Write, change, or publish one of the owner's skills | [skills/write-a-skill.md](references/skills/write-a-skill.md) |
 
-Return documents for people to read as Word (`.docx`) unless the owner asks for
-Markdown or has a stated format preference; see `files/write-and-deliver.md`.
 For Python execution, load the separate `python` skill. For creating or editing Word
 documents load `docx`; for Excel workbooks load `xlsx`; for presentations load `pptx`,
 when the corresponding skill is listed as available. Use this

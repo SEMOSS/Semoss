@@ -33,7 +33,6 @@ import java.util.Locale;
 import java.util.Map;
 
 import prerna.auth.User;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
@@ -141,13 +140,6 @@ public abstract class AbstractRespondToEventReactor extends AbstractCalendarReac
 			return "Optional boolean for whether the organizer is told of the reply. Defaults to true.";
 		default:
 			return super.describeKey(key);
-		}
-	}
-
-	@Override
-	protected final void defineAcceptedValues(ReactorDefinition.Key key) {
-		if (RESPONSE.equals(key.getName())) {
-			key.allowedValues(RESPONSES);
 		}
 	}
 }

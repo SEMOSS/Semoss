@@ -34,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -54,7 +53,6 @@ import org.mockito.MockedStatic;
 
 import prerna.auth.User;
 import prerna.collaboration.BrainThreadMessages;
-import prerna.collaboration.CollaborationUtils;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.teams.MicrosoftTeamsMessageHelper;
 import prerna.om.Insight;
@@ -109,7 +107,7 @@ class WorkShowItemReactorUnitTests {
 		};
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("show");
-		arguments.forEach((key, value) -> store.makeGenRowStruct(key).addLiteral(value));
+		arguments.forEach((key, value) -> store.makeNoun(key).addLiteral(value));
 		reactor.setNounStore(store);
 		return reactor;
 	}
@@ -158,20 +156,11 @@ class WorkShowItemReactorUnitTests {
 		assertEquals("RE: Plan", show(Map.of("threadId", "th-mail")).get("title"));
 	}
 
-	@ParameterizedTest
-	@ValueSource(booleans = { true, false })
-	void aMissingThreadSaysWhichIdToCopy(boolean brainEnabled) {
+	@Test
+	void missingCalendarAndHiddenThreadsAreNotShown() {
 		brain.when(() -> BrainThreadMessages.read(user, "th-x", 20))
 				.thenThrow(new IllegalArgumentException("Thread not found"));
-		try (MockedStatic<CollaborationUtils> mode = mockStatic(CollaborationUtils.class, CALLS_REAL_METHODS)) {
-			mode.when(CollaborationUtils::brainEnabled).thenReturn(brainEnabled);
-			assertNothingShown(() -> show(Map.of("threadId", "th-x")),
-					brainEnabled ? "Copy threadId exactly" : "Copy conversationId or threadId exactly");
-		}
-	}
-
-	@Test
-	void calendarAndHiddenThreadsAreNotShown() {
+		assertNothingShown(() -> show(Map.of("threadId", "th-x")), "Copy threadId exactly");
 		brain.when(() -> BrainThreadMessages.read(user, "th-meeting", 20))
 				.thenReturn(Map.of("source", "calendar", "messages", List.of(Map.of("excluded", false))));
 		assertNothingShown(() -> show(Map.of("threadId", "th-meeting")), "not a calendar thread");

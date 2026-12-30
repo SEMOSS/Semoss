@@ -113,9 +113,8 @@ public class MicrosoftTeamsGetChannelMessageReactor extends AbstractMicrosoftTea
 		return super.getReactorDefinition().description(
 				"Read one message posted in a Microsoft Teams channel, with the replies underneath it when they are asked for.")
 				.key(TEAM_ID, TEAM_ID_DESCRIPTION).key(CHANNEL_ID, CHANNEL_ID_DESCRIPTION)
-				.key(MESSAGE_ID, MESSAGE_ID_DESCRIPTION)
-				.key(INCLUDE_REPLIES, key -> key.type(Boolean.class).description(INCLUDE_REPLIES_DESCRIPTION))
-				.key(MAX_BODY_CHARS, key -> key.type(Integer.class).minimum(1).description(MAX_BODY_CHARS_DESCRIPTION))
+				.key(MESSAGE_ID, MESSAGE_ID_DESCRIPTION).key(INCLUDE_REPLIES, INCLUDE_REPLIES_DESCRIPTION)
+				.key(MAX_BODY_CHARS, MAX_BODY_CHARS_DESCRIPTION)
 				.key(REPLY_ID, "Optional id of a reply to the message, which is what is read when it is given.");
 	}
 }

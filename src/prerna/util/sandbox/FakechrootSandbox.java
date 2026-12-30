@@ -33,7 +33,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 import prerna.om.ClientProcessWrapper;
-import prerna.util.Constants;
 import prerna.util.SymlinkHelper;
 import prerna.util.Utility;
 
@@ -63,8 +62,6 @@ public final class FakechrootSandbox extends AbstractSandbox {
 	@Override
 	public WorkerHandle spawnWorker(WorkerSpec spec) throws IOException {
 		String chrootFolder = helper.getUserChrootFolder();
-		// the chroot holds a copy of py/, brought up to date here so a new worker runs the current code
-		grantFolder(Utility.getBaseFolder() + "/" + Constants.PY_BASE_FOLDER);
 		// a fake semoss home lives in the chroot, so the worker starts in a temp folder under it
 		Path chrootPath = Paths.get(chrootFolder);
 		Path chrootBaseFolderPath = Paths.get(chrootPath + Utility.getBaseFolder());
