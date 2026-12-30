@@ -38,9 +38,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.run.AgentRunService;
 import prerna.reactor.agent.run.AgentRunStore;
+import prerna.reactor.agent.run.AgentRuntimeManager;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -51,7 +50,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  * use, identical-retry waste, skill loading, turn counts, token usage) plus
  * room-level inference stats from the model inference logs. Works for both the
  * semoss and claude_code harnesses because it consumes the projected message
- * contract from AgentRunService rather than harness-native records.
+ * contract from AgentRuntimeManager rather than harness-native records.
  */
 public class GetAgentEffectivenessReactor extends AbstractReactor {
 
@@ -81,7 +80,7 @@ public class GetAgentEffectivenessReactor extends AbstractReactor {
 				|| Boolean.parseBoolean(this.keyValue.get(INCLUDE_RUNS_KEY));
 		int limit = parseLimit(this.keyValue.get(LIMIT_KEY));
 
-		AgentRunService runtime = AgentRunService.get();
+		AgentRuntimeManager runtime = AgentRuntimeManager.get();
 		List<Map<String, Object>> runMetrics = new ArrayList<>();
 
 		if (runId != null) {
@@ -92,7 +91,7 @@ public class GetAgentEffectivenessReactor extends AbstractReactor {
 			}
 			runMetrics.add(AgentEffectivenessCalculator.computeRunMetrics(run));
 		} else {
-			List<Map<String, Object>> runs = AgentRunStore.getRunsForRoom(this.insight, roomId);
+			List<Map<String, Object>> runs = new AgentRunStore().getRunsForRoom(this.insight, roomId);
 			// store order is newest-first; score the most recent runs and report
 			// them chronologically
 			if (runs.size() > limit) {
@@ -108,8 +107,8 @@ public class GetAgentEffectivenessReactor extends AbstractReactor {
 					Map<String, Object> fullRun = runtime.getRun(currentRunId, this.insight, true);
 					runMetrics.add(AgentEffectivenessCalculator.computeRunMetrics(fullRun));
 				} catch (Exception e) {
-					classLogger.warn("Skipping unreadable run '{}' while scoring roomId '{}'.", currentRunId, roomId,
-							e);
+					classLogger.warn("Skipping unreadable run '{}' while scoring roomId '{}'.", currentRunId,
+							roomId, e);
 				}
 			}
 		}
@@ -148,15 +147,26 @@ public class GetAgentEffectivenessReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Scores agent effectiveness for a room or single run: tool failure rates, improper tool use "
-						+ "(unknown tools, malformed arguments, identical retries, unanswered calls), skill loading, "
-						+ "turn counts, token usage, and a weighted 0-100 effectiveness score per run.")
-				.key(ROOM_ID_KEY, "Room whose agent runs should be scored. Required unless runId is provided.")
-				.key(RUN_ID_KEY, "Single agent run to score. Required unless roomId is provided.")
-				.key(INCLUDE_RUNS_KEY,
-						"When false, per-run detail is reduced to runId/status/score summaries. Defaults to true.")
-				.key(LIMIT_KEY, "Maximum number of most-recent runs to score in room mode. Defaults to 50.");
+	public String getReactorDescription() {
+		return "Scores agent effectiveness for a room or single run: tool failure rates, improper tool use "
+				+ "(unknown tools, malformed arguments, identical retries, unanswered calls), skill loading, "
+				+ "turn counts, token usage, and a weighted 0-100 effectiveness score per run.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (ROOM_ID_KEY.equals(key)) {
+			return "Room whose agent runs should be scored. Required unless runId is provided.";
+		}
+		if (RUN_ID_KEY.equals(key)) {
+			return "Single agent run to score. Required unless roomId is provided.";
+		}
+		if (INCLUDE_RUNS_KEY.equals(key)) {
+			return "When false, per-run detail is reduced to runId/status/score summaries. Defaults to true.";
+		}
+		if (LIMIT_KEY.equals(key)) {
+			return "Maximum number of most-recent runs to score in room mode. Defaults to 50.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

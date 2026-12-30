@@ -47,7 +47,6 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IStorageEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -58,16 +57,16 @@ import software.amazon.awssdk.services.transcribe.model.TranscriptionJobStatus;
 public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFunctionEngine
 		implements ICustomEmbeddingsFunctionEngine {
 
-	private static final Logger classLogger = LogManager.getLogger(AWSTranscribeCustomEmbeddingsFunctionEngine.class);
+	private static final Logger classLogger = LogManager.getLogger(AWSTextractCustomEmbeddingsFunctionEngine.class);
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+	public void open(Properties smssProp) throws Exception {
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY,
 				"AWS Transcribe Custom Embeddings - For Use With Vector Database Engines");
 		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute Azure Document Intelligence");
 
-		super.openEngine(smssProp);
+		super.open(smssProp);
 	}
 
 	@Override
@@ -143,12 +142,15 @@ public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFu
 							writer.writeRow(audioFileName, startAndEndTime.get(i), extractedText.get(i));
 						}
 					}
+				} catch (Exception e) {
+					classLogger.error(Constants.STACKTRACE, e);
+					throw e;
 				} finally {
 					if (tempFile != null) {
 						try {
 							Files.deleteIfExists(tempFile);
 						} catch (IOException ioe) {
-							classLogger.warn("Unable to delete temp file {}", tempFile, ioe);
+							classLogger.warn("Unable to delete temp file: " + tempFile, ioe);
 						}
 					}
 					writer.close();
@@ -162,7 +164,7 @@ public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFu
 			}
 
 		} catch (Exception e) {
-			classLogger.error("Failed to transcribe {}", fileToProcess.getName(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException(e);
 		}
 

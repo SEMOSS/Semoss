@@ -1,5 +1,6 @@
 {
-  	"editor.defaultFormatter": "biomejs.biome",
+	"java.configuration.updateBuildConfiguration": "automatic",
+	"java.compile.nullAnalysis.mode": "automatic",
 	"editor.formatOnSave": true,
 	"editor.codeActionsOnSave": {
 		"source.organizeImports.biome": "explicit",
@@ -13,13 +14,5 @@
 		"editor.formatOnSave": false,
 		"editor.codeActionsOnSave": {}
 	},
-	 "[javascript]": {
-    "editor.defaultFormatter": "biomejs.biome"
-	},
-	"[typescript]": {
-		"editor.defaultFormatter": "biomejs.biome"
-	},
-	"[json]": {
-		"editor.defaultFormatter": "biomejs.biome"
-	}
+	"editor.defaultFormatter": "biomejs.biome"
 }
