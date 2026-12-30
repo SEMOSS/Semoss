@@ -31,9 +31,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.util.clients.AppCloudClientProperties;
-import prerna.util.ValueUtils;
 import redis.clients.jedis.HostAndPort;
 
 /**
@@ -55,19 +53,8 @@ public final class RedisConnectionConfig {
 	public static final String REDIS_MASTER_NAME = "REDIS_MASTER_NAME";
 	public static final String REDIS_SENTINEL_NODES = "REDIS_SENTINEL_NODES";
 	public static final String REDIS_SENTINEL_PASSWORD = "REDIS_SENTINEL_PASSWORD";
-	// Horizontal scaling via Redis Cluster. When enabled the direct host/port is
-	// ignored and keys are routed across the cluster nodes by hash slot. Cluster
-	// takes precedence over Sentinel if both are enabled.
-	public static final String REDIS_CLUSTER_ENABLED = "REDIS_CLUSTER_ENABLED";
-	public static final String REDIS_CLUSTER_NODES = "REDIS_CLUSTER_NODES";
-	public static final String REDIS_CLUSTER_MAX_ATTEMPTS = "REDIS_CLUSTER_MAX_ATTEMPTS";
 
 	private static final int DEFAULT_SENTINEL_PORT = 26379;
-	private static final int DEFAULT_REDIS_PORT = 6379;
-
-	// Shared message for callers that reach Redis without it being enabled.
-	static final String NOT_ENABLED_MESSAGE = "Redis is not enabled. Set " + REDIS_ENABLED + "=true or "
-			+ IClusterSynchronizer.SEMOSS_IS_CLUSTER_REDIS_KEY + "=true to use Redis-backed features.";
 
 	private static final AppCloudClientProperties PROPS = AppCloudClientProperties.build();
 
@@ -82,14 +69,10 @@ public final class RedisConnectionConfig {
 	private final String masterName;
 	private final Set<HostAndPort> sentinelNodes;
 	private final String sentinelPassword;
-	private final boolean clusterEnabled;
-	private final Set<HostAndPort> clusterNodes;
-	private final int clusterMaxAttempts;
 
 	private RedisConnectionConfig(String host, int port, String password, int timeoutMs, int poolMaxTotal,
 			int poolMaxIdle, int poolMinIdle, boolean sentinelEnabled, String masterName,
-			Set<HostAndPort> sentinelNodes, String sentinelPassword, boolean clusterEnabled,
-			Set<HostAndPort> clusterNodes, int clusterMaxAttempts) {
+			Set<HostAndPort> sentinelNodes, String sentinelPassword) {
 		this.host = host;
 		this.port = port;
 		this.password = password;
@@ -101,103 +84,38 @@ public final class RedisConnectionConfig {
 		this.masterName = masterName;
 		this.sentinelNodes = sentinelNodes;
 		this.sentinelPassword = sentinelPassword;
-		this.clusterEnabled = clusterEnabled;
-		this.clusterNodes = clusterNodes;
-		this.clusterMaxAttempts = clusterMaxAttempts;
 	}
 
-	/**
-	 * Whether this deployment intends to talk to Redis at all. Two independent
-	 * features can turn Redis on and either one is sufficient:
-	 * {@code REDIS_ENABLED} for the room-message/agent-run features and
-	 * {@code SEMOSS_IS_CLUSTER_REDIS} for cluster synchronization.
-	 *
-	 * <p>
-	 * Note this only reports intent, not which features are active. Each feature
-	 * still checks its own flag before using Redis.
-	 * </p>
-	 *
-	 * @return {@code true} if either Redis flag is set to {@code true}
-	 */
-	private static boolean anyRedisConfigured() {
-		return isRedisEnabled() || Boolean.parseBoolean(property(IClusterSynchronizer.SEMOSS_IS_CLUSTER_REDIS_KEY));
-	}
-
-	/**
-	 * Whether the Redis-backed room-message and agent-run-queue features are turned
-	 * on via {@code REDIS_ENABLED}. This is narrower than the connection gate in
-	 * {@link #fromDIHelper()}: cluster synchronization has its own
-	 * {@code SEMOSS_IS_CLUSTER_REDIS} flag, so Redis can be reachable for cluster
-	 * sync while these features stay off.
-	 *
-	 * @return {@code true} if {@code REDIS_ENABLED} is set to {@code true}
-	 */
-	public static boolean isRedisEnabled() {
-		return Boolean.parseBoolean(property(REDIS_ENABLED));
-	}
-
-	/**
-	 * Resolves the Redis settings, or {@code null} when no Redis-backed feature is
-	 * enabled. Returning {@code null} keeps deployments that never asked for Redis
-	 * from building a client against the {@code localhost} host default.
-	 *
-	 * @return the resolved settings, or {@code null} if Redis is not enabled
-	 */
 	public static RedisConnectionConfig fromDIHelper() {
-		if (!anyRedisConfigured()) {
-			return null;
-		}
-		String host = ValueUtils.trimToNull(property(REDIS_HOST));
+		String host = trimToNull(property(REDIS_HOST));
 		if (host == null) {
 			host = "localhost";
 		}
 		int port = (int) getLongProperty(REDIS_PORT, 6379L);
 		int timeoutMs = (int) getLongProperty(REDIS_TIMEOUT_MS, 2000L);
-		String password = ValueUtils.trimToNull(property(REDIS_PASSWORD));
+		String password = trimToNull(property(REDIS_PASSWORD));
 		int poolMaxTotal = Math.max(1, (int) getLongProperty(REDIS_POOL_MAX_TOTAL, 64L));
 		int poolMaxIdle = Math.max(1, (int) getLongProperty(REDIS_POOL_MAX_IDLE, 16L));
 		poolMaxIdle = Math.min(poolMaxIdle, poolMaxTotal);
 		int poolMinIdle = Math.max(0, (int) getLongProperty(REDIS_POOL_MIN_IDLE, 1L));
 		poolMinIdle = Math.min(poolMinIdle, poolMaxIdle);
-		boolean sentinelEnabled = Boolean
-				.parseBoolean(nullToEmpty(ValueUtils.trimToNull(property(REDIS_SENTINEL_ENABLED))));
-		String masterName = ValueUtils.trimToNull(property(REDIS_MASTER_NAME));
-		Set<HostAndPort> sentinelNodes = parseNodes(property(REDIS_SENTINEL_NODES), DEFAULT_SENTINEL_PORT);
-		String sentinelPassword = ValueUtils.trimToNull(property(REDIS_SENTINEL_PASSWORD));
-		boolean clusterEnabled = Boolean
-				.parseBoolean(nullToEmpty(ValueUtils.trimToNull(property(REDIS_CLUSTER_ENABLED))));
-		Set<HostAndPort> clusterNodes = parseNodes(property(REDIS_CLUSTER_NODES), DEFAULT_REDIS_PORT);
-		int clusterMaxAttempts = Math.max(1, (int) getLongProperty(REDIS_CLUSTER_MAX_ATTEMPTS, 5L));
+		boolean sentinelEnabled = Boolean.parseBoolean(nullToEmpty(trimToNull(property(REDIS_SENTINEL_ENABLED))));
+		String masterName = trimToNull(property(REDIS_MASTER_NAME));
+		Set<HostAndPort> sentinelNodes = parseSentinelNodes(property(REDIS_SENTINEL_NODES));
+		String sentinelPassword = trimToNull(property(REDIS_SENTINEL_PASSWORD));
 		return new RedisConnectionConfig(host.trim(), port, password, timeoutMs, poolMaxTotal, poolMaxIdle, poolMinIdle,
-				sentinelEnabled, masterName, sentinelNodes, sentinelPassword, clusterEnabled, clusterNodes,
-				clusterMaxAttempts);
+				sentinelEnabled, masterName, sentinelNodes, sentinelPassword);
 	}
 
 	/**
-	 * Same as {@link #fromDIHelper()} but fails loudly instead of returning
-	 * {@code null}, for callers that have already established Redis should be on.
+	 * Parses a comma-separated {@code host:port} list of sentinel nodes. Entries
+	 * without an explicit port default to {@value #DEFAULT_SENTINEL_PORT}.
 	 *
-	 * @return the resolved settings, never {@code null}
-	 * @throws IllegalStateException if no Redis-backed feature is enabled
+	 * @param raw the raw property value (nullable)
+	 * @return an ordered, unmodifiable set of sentinel endpoints (never null)
 	 */
-	public static RedisConnectionConfig requireFromDIHelper() {
-		RedisConnectionConfig config = fromDIHelper();
-		if (config == null) {
-			throw new IllegalStateException(NOT_ENABLED_MESSAGE);
-		}
-		return config;
-	}
-
-	/**
-	 * Parses a comma-separated {@code host:port} list of nodes. Entries without an
-	 * explicit port fall back to {@code defaultPort}.
-	 *
-	 * @param raw         the raw property value (nullable)
-	 * @param defaultPort the port to use for entries that omit one
-	 * @return an ordered, unmodifiable set of endpoints (never null)
-	 */
-	private static Set<HostAndPort> parseNodes(String raw, int defaultPort) {
-		String value = ValueUtils.trimToNull(raw);
+	private static Set<HostAndPort> parseSentinelNodes(String raw) {
+		String value = trimToNull(raw);
 		if (value == null) {
 			return Collections.emptySet();
 		}
@@ -215,11 +133,11 @@ public final class RedisConnectionConfig {
 				try {
 					nodePort = Integer.parseInt(node.substring(lastColon + 1).trim());
 				} catch (NumberFormatException e) {
-					nodePort = defaultPort;
+					nodePort = DEFAULT_SENTINEL_PORT;
 				}
 			} else {
 				nodeHost = node;
-				nodePort = defaultPort;
+				nodePort = DEFAULT_SENTINEL_PORT;
 			}
 			if (!nodeHost.isEmpty()) {
 				nodes.add(new HostAndPort(nodeHost, nodePort));
@@ -257,26 +175,9 @@ public final class RedisConnectionConfig {
 	}
 
 	/**
-	 * @return true when Cluster is enabled AND at least one cluster node is
-	 *         configured. When true the client is built against the cluster nodes
-	 *         rather than the direct host/port, and this takes precedence over
-	 *         Sentinel.
-	 */
-	public boolean isClusterEnabled() {
-		return clusterEnabled && !clusterNodes.isEmpty();
-	}
-
-	/**
-	 * @return true when Cluster was requested via {@link #REDIS_CLUSTER_ENABLED}
-	 *         but no cluster nodes are configured.
-	 */
-	public boolean isClusterMisconfigured() {
-		return clusterEnabled && clusterNodes.isEmpty();
-	}
-
-	/**
 	 * @return true when Sentinel is enabled AND a master name and at least one
-	 *         sentinel node are configured. Ignored when Cluster is enabled.
+	 *         sentinel node are configured. When true the pool is built against the
+	 *         sentinel set rather than the direct host/port.
 	 */
 	public boolean isSentinelEnabled() {
 		return sentinelEnabled && masterName != null && !sentinelNodes.isEmpty();
@@ -302,23 +203,14 @@ public final class RedisConnectionConfig {
 		return sentinelPassword;
 	}
 
-	public Set<HostAndPort> getClusterNodes() {
-		return clusterNodes;
-	}
-
-	public int getClusterMaxAttempts() {
-		return clusterMaxAttempts;
-	}
-
 	public String cacheKey() {
 		return host + "|" + port + "|" + timeoutMs + "|" + nullToEmpty(password) + "|" + poolMaxTotal + "|"
 				+ poolMaxIdle + "|" + poolMinIdle + "|sentinel:" + sentinelEnabled + "|" + nullToEmpty(masterName) + "|"
-				+ sentinelNodes + "|" + nullToEmpty(sentinelPassword) + "|cluster:" + clusterEnabled + "|"
-				+ clusterNodes + "|" + clusterMaxAttempts;
+				+ sentinelNodes + "|" + nullToEmpty(sentinelPassword);
 	}
 
 	private static long getLongProperty(String key, long defaultValue) {
-		String value = ValueUtils.trimToNull(property(key));
+		String value = trimToNull(property(key));
 		if (value == null) {
 			return defaultValue;
 		}
@@ -335,6 +227,14 @@ public final class RedisConnectionConfig {
 		}
 		// checks DIHelper (RDF_Map) first, then falls back to environment variables
 		return PROPS.get(key);
+	}
+
+	private static String trimToNull(String value) {
+		if (value == null) {
+			return null;
+		}
+		String trimmed = value.trim();
+		return trimmed.isEmpty() ? null : trimmed;
 	}
 
 	private static String nullToEmpty(String value) {

@@ -27,113 +27,90 @@
  *******************************************************************************/
 package prerna.rdf.engine.wrappers;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.algorithm.api.SemossDataType;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngineWrapper;
+import prerna.engine.api.IRemoteQueryable;
+import prerna.util.Utility;
 
-/**
- * Holds what every wrapper keeps: the engine and query it reads, and the
- * columns of the result. It also runs the query and checks that the engine
- * returned the kind of result that the wrapper can read.
- */
-public abstract class AbstractWrapper implements IEngineWrapper {
+public abstract class AbstractWrapper implements IRemoteQueryable, IEngineWrapper {
 
-	/** The engine that runs the query. */
+	private static final Logger classLogger = LogManager.getLogger(AbstractWrapper.class);
+	
 	protected transient IDatabaseEngine engine = null;
-	/** The query, in the language of the engine. */
 	protected transient String query = null;
 
-	/** The names of the columns that a caller sees, in the order of the query. */
+	/*
+	 * Remote queryable class variables
+	 */
+	protected String id = null;
+	protected String api = null;
+	protected boolean remote = false;
+	
+	/*
+	 * Engine wrapper class variables
+	 */
 	protected String[] headers = null;
-	/**
-	 * The names of the columns as the database returned them, in the order of the
-	 * query.
-	 */
 	protected String[] rawHeaders = null;
-	// TODO: move to pixel data type
-	/**
-	 * The types of the columns, in the order of the query. A wrapper that finds
-	 * them on the first request has null until then.
-	 */
+	//TODO: move to pixel data type
 	protected SemossDataType[] types = null;
-	/** The number of columns in the result. */
 	protected int numColumns;
 
-	/**
-	 * The number of rows in the result. A wrapper that counts them on the first
-	 * request has 0 until then.
-	 */
 	protected long numRows;
-
-	/**
-	 * Keeps the query, which runs when the wrapper does.
-	 */
+	
 	@Override
-	public void setQuery(String query) {
-		this.query = query;
+	public void setRemoteId(String id) {
+		this.id = id;
 	}
 
-	/**
-	 * Gets the query that this wrapper was given.
-	 */
+	@Override
+	public String getRemoteId() {
+		return this.id;
+	}
+
+	@Override
+	public void setRemoteAPI(String api) {
+		this.api = api;
+	}
+
+	@Override
+	public String getRemoteAPI() {
+		return this.api;
+	}
+	
+	@Override
+	public void setRemote(boolean remote) {
+		this.remote = remote;
+	}
+	
+	@Override
+	public boolean isRemote() {
+		return this.remote;
+	}
+
+	@Override
+	public void setQuery(String query) {
+		//logger.debug("Setting the query " + Utility.cleanLogString(query));
+		this.query = query;
+	}
+	
 	@Override
 	public String getQuery() {
 		return this.query;
 	}
-
-	/**
-	 * Keeps the engine, which every query of this wrapper runs on.
-	 */
+	
 	@Override
 	public void setEngine(IDatabaseEngine engine) {
+		//logger.debug("Set the engine to " + engine.getEngineId());
 		this.engine = engine;
 	}
-
-	/**
-	 * Gets the engine that this wrapper was given.
-	 */
+	
 	@Override
 	public IDatabaseEngine getEngine() {
 		return this.engine;
-	}
-
-	/**
-	 * Runs the query of this wrapper on its engine.
-	 *
-	 * @param <T>        the type of the result
-	 * @param resultType the type of the result that the wrapper reads
-	 * @return the result, never null
-	 * @throws Exception if the query cannot run or returns another type of result
-	 */
-	protected <T> T runQuery(Class<T> resultType) throws Exception {
-		return runQuery(this.query, resultType);
-	}
-
-	/**
-	 * Runs a query on the engine of this wrapper. The query can be another one than
-	 * the wrapper's own, such as the query that counts its rows.
-	 *
-	 * @param <T>        the type of the result
-	 * @param query      the query, in the language of the engine
-	 * @param resultType the type of the result that the wrapper reads
-	 * @return the result, never null
-	 * @throws Exception if the query cannot run or returns another type of result
-	 */
-	protected <T> T runQuery(String query, Class<T> resultType) throws Exception {
-		Object result = this.engine.execQuery(query);
-		// some engines log a query that fails and return null, so null is a failure
-		// here and not an empty result
-		if (result == null) {
-			throw new IllegalArgumentException("Engine " + this.engine.getEngineId()
-					+ " returned no result for the query. The engine logs the reason when a query fails");
-		}
-		// the wrong type means that the query is of another kind than the wrapper, such
-		// as a select query for a wrapper that reads a construct query
-		if (!resultType.isInstance(result)) {
-			throw new IllegalArgumentException("The query returns a " + result.getClass().getSimpleName() + ", but "
-					+ getClass().getSimpleName() + " reads a " + resultType.getSimpleName());
-		}
-		return resultType.cast(result);
 	}
 
 }

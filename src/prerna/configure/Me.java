@@ -61,22 +61,13 @@ import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
-import prerna.util.ValueUtils;
-
-/**
- * Command line tool that configures an installed SEMOSS. It takes the SEMOSS
- * home folder and the R locations, then points RDF_Map.prop, the web.xml and
- * the Tomcat files at them.
- */
 public class Me {
 
 	private static final Logger classLogger = LogManager.getLogger(Me.class);
 
-	/** The first port {@link #findOpenPort} tries */
-	private static final int FIRST_PORT = 5355;
-	private static final int PORTS_TO_TRY = 5;
-
-	/** The operating system name, in lower case, once {@link #main} has run */
+	// the idea here really simple
+	// look at where the batch file is
+	// and then based on that run configuration
 	public static String os = "";
 
 	public static void main(String[] args) throws Exception {
@@ -85,34 +76,58 @@ public class Me {
 		// Before anything else, see what the OS is
 		Me.os = System.getProperty("os.name").toLowerCase();
 
-		if (args == null || args.length != 5) {
-			throw new IllegalArgumentException(
+		// get in the args what the base folder is
+		String homePath = null;
+		String rHome = null;
+		String rLib = null;
+		String jriDll = null;
+		String rdll = null;
+
+		if (args == null || args.length < 5) {
+			System.out.println(
 					"Usage: java prerna.configure.Me <semoss home dir> <r home> <r library> <Location to R Library dll/so> <Location to JRI library dll/so>");
+			System.exit(0);
+		} else if (args != null && args.length == 5) {
+			// System.out.println("CAUTION!!! MULTIPLE ARGUEMENTS BEING PASSED, MIGHT BE
+			// ERROR.. WILL TRY TO RUN WITH FIRST ARGUMENT\n"
+			// + "POSSIBLE ISSUE WITH SEMOSS HOME DIRECTORY HAVING SPACES...");
+			System.out.println("First argument passed into method is: " + args[0]);
+			homePath = sanitizePath(args[0].replace("\\", "/"));
+			rHome = sanitizePath(args[1].replace("\\", "/"));
+			rLib = sanitizePath(args[2].replace("\\", "/"));
+			rdll = sanitizePath(args[3].replace("\\", "/"));
+			jriDll = sanitizePath(args[4].replace("\\", "/"));
 		}
 
-		// the SEMOSS home folder, and where R and its libraries are
-		String homePath = sanitizePath(args[0].replace("\\", "/"));
-		String rHome = sanitizePath(args[1].replace("\\", "/"));
-		String rLib = sanitizePath(args[2].replace("\\", "/"));
-		String rdll = sanitizePath(args[3].replace("\\", "/"));
-		String jriDll = sanitizePath(args[4].replace("\\", "/"));
+		System.out.println("Using home folder: " + homePath);
 
-		classLogger.info("Using home folder {}", homePath);
+//		if(homePath == null)
+//			homePath = "C:/Users/pkapaleeswaran/workspacej3/MonolithDev2";
 
-		// the port Tomcat will listen on
+		// so this si where the batch file is running
+		// I have a few things now i need to change
 		String port = cm.findOpenPort();
 
-		classLogger.info("Using port {}", port);
+		System.out.println("Found port.. " + port);
 		// RDF Map is sitting in
 		// args[0] / semosshome
-		cm.changeRDFMap(homePath);
+		cm.changeRDFMap(homePath, port);
 
 		// the web.xml is sitting in
 		// args[0]/webapps/monolith/webcontent/web-inf
 
 		cm.changeWebXML(homePath);
 
-		// the port in Tomcat's server.xml
+//		cm.changeJS(homePath, port);
+		// adjust the ports
+		// this is to adjust app.config.js
+		// this is sitting in
+		// args[0]/webapps/semossweb/app/app.config.js
+		// args[0]/webapps/semossweb/olddev/app/scripts/config.js
+		// args[0]/conf/server
+		// cm.configurePort(args[0]);
+
+		// last thing is tomcat
 		cm.changeTomcatXML(homePath, port);
 
 		cm.genOpenBrowser(homePath, port);
@@ -121,12 +136,18 @@ public class Me {
 
 		cm.writePath(homePath, rHome, rdll, jriDll, rLib);
 
-		// the library path Tomcat starts with has to include the R libraries
+		// write base env such as
+		// path
+		//
+
+		// need to write classpath and home files
+		// need to change the loadpath on catalina to include the library path
 		cm.writeTomcatEnv(homePath, rdll, jriDll);
 
-		classLogger.info(
-				"SEMOSS configured! Run startSEMOSS.bat and point your browser to http://localhost:{}/SemossWeb/ to access SEMOSS!",
-				port);
+		System.out.println("------------------------");
+		System.out.println("SEMOSS configured! Run startSEMOSS.bat and point your browser to http://localhost:" + port
+				+ "/SemossWeb/ to access SEMOSS!");
+		System.out.println("------------------------");
 	}
 
 	private static String sanitizePath(String inputPath) throws InvalidPathException {
@@ -160,7 +181,7 @@ public class Me {
 			bw.write("\necho R_LIBS IS %R_LIBS%");
 			bw.flush();
 		} catch (IOException e) {
-			classLogger.error("Failed to write the R paths to {}", fileName, e);
+			classLogger.error("Failed to write path configuration file: {}", e.getMessage(), e);
 		}
 	}
 
@@ -169,18 +190,22 @@ public class Me {
 		// Files\R\R-3.2.4revised\bin\x64"
 		String fileName = semossHome + "/../tomcat/bin/" + "setenv.bat";
 		try (BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(fileName)))) {
-			// the Python folders come first when Python is installed
+			// BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(new
+			// PrintStream(System.out)));
 			String prefix = "";
 			if (System.getenv().containsKey("PYTHONHOME")) {
-				prefix += "\"%PYTHONHOME%/\";\"%PYTHONHOME%/Scripts/\";";
+				prefix += "\"%PYTHONHOME%/\";\"%PYTHONHOME%/Scripts/\";\"%PYTHONHOME%/Lib/site-packages/jep\";";
 			} else if (System.getenv().containsKey("PYTHON_HOME")) {
-				prefix += "\"%PYTHON_HOME%/\";\"%PYTHON_HOME%/Scripts/\";";
+				prefix += "\"%PYTHON_HOME%/\";\"%PYTHON_HOME%/Scripts/\";\"%PYTHON_HOME%/Lib/site-packages/jep\";";
 			}
 			String options = "-Djava.library.path=" + prefix + "\"" + rHome + "\";\"" + jriHome + "\"";
+			// should we also set the memory here ?
+			// to get max memory ?
+			// options = options + " " + "-Xms256m -Xmx512m";
 			bw.write("set JAVA_OPTS=" + options);
 			bw.flush();
 		} catch (IOException e) {
-			classLogger.error("Failed to write the Tomcat environment to {}", fileName, e);
+			classLogger.error("Failed to write Tomcat environment file: {}", e.getMessage(), e);
 		}
 
 	}
@@ -191,14 +216,16 @@ public class Me {
 			writer.write("SEMOSS Web = " + "http://localhost:" + port + "/SemossWeb/");
 			writer.flush();
 		} catch (IOException e) {
-			classLogger.error("Failed to write configured.txt in {}", homePath, e);
+			classLogger.error("Failed to write SEMOSS configure marker file: {}", e.getMessage(), e);
 		}
 	}
 
 	public void changeTomcatXML(String homePath, String port) throws Exception {
 		// args[0]/conf/server
 		String appFile = homePath + "/../tomcat/conf/server.xml";
-		classLogger.info("Configuring Tomcat in {}", appFile);
+		// changing for my current box
+//		appFile = "C:/Users/pkapaleeswaran/Desktop/From C Drive Root/apache-tomcat-8.0.15/conf/server2.xml";
+		System.out.println("Configuring Tomcat.. " + appFile);
 
 		DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
 		factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
@@ -208,65 +235,114 @@ public class Me {
 
 		for (int nodeIndex = 0; nodeIndex < nl.getLength(); nodeIndex++) {
 			Node n = nl.item(nodeIndex);
+			// System.out.println("Node is.. " + n.getTextContent());
 			NamedNodeMap nnm = n.getAttributes();
 			Node portNode = nnm.getNamedItem("port");
 			portNode.setNodeValue(port);
 		}
 
-		writeXml(d, appFile);
+		// write it back
+		String altFile = appFile + "temp";
+		TransformerFactory tf = TransformerFactory.newInstance();
+		tf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+		tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+		tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+		DOMSource source = new DOMSource(d);
+		StreamResult sr = new StreamResult(new File(altFile));
+
+		tf.newTransformer().transform(source, sr);
+
+		replaceFiles(appFile, altFile);
 	}
 
-	/**
-	 * Find the port Tomcat will listen on. This tries a few ports in a row, and
-	 * asks for one on the console when all of them are taken.
-	 * 
-	 * @return the port
-	 */
 	public String findOpenPort() {
-		int lastPort = FIRST_PORT + PORTS_TO_TRY - 1;
-		classLogger.info("Finding an open port from {} to {}", FIRST_PORT, lastPort);
-		for (int port = FIRST_PORT; port <= lastPort; port++) {
-			// a port is open when a socket can listen on it
+		// start with 7677 and see if you can find any
+
+		System.out.println("Finding an open port.. ");
+		boolean found = false;
+		int port = 5355;
+		int count = 0;
+		String server = "10.13.229.203";
+		server = "127.0.0.1";
+		for (; !found && count < 5; port++, count++) {
+			System.out.print("Trying.. " + port);
 			try (ServerSocket s = new ServerSocket(port)) {
-				return String.valueOf(port);
-			} catch (IOException e) {
-				classLogger.info("Port {} is taken: {}", port, e.getMessage());
+				// "10.13.229.203", port);
+				// s.connect(new InetSocketAddress(server, port), 5000);//"localhost", port);
+				// s.accept();
+				found = true;
+				System.out.println("  Success !!!!");
+				// no error, found an open port, we can stop
+				break;
+			} catch (Exception ex) {
+				// do nothing
+				// classLogger.error(Constants.STACKTRACE, ex);
+				System.out.println("  Fail");
+				// System.exit(0);
+				found = false;
+				// classLogger.error(Constants.STACKTRACE, ex);
 			}
 		}
 
-		classLogger.error("Unable to find an open port. Please provide a port.");
-		try (BufferedReader br = new BufferedReader(new InputStreamReader(System.in))) {
-			return ValueUtils.requireNonBlank(br.readLine(), "A port is required to configure SEMOSS");
-		} catch (IOException e) {
-			throw new IllegalStateException("Could not read the port from the console", e);
+		// if we found a port, return that port
+		if (found) {
+			return port + "";
 		}
+
+		port--;
+		String portStr = null;
+		try (InputStreamReader is = new InputStreamReader(System.in); BufferedReader br = new BufferedReader(is)) {
+			if (!found) {
+				System.out.println("Unable to find an open port. Please provide a port.");
+				portStr = br.readLine();
+				System.out.println("Using port: " + portStr);
+			} else {
+				portStr = port + "";
+			}
+		} catch (IOException e) {
+			classLogger.error("Failed to read fallback port from console: {}", e.getMessage(), e);
+		}
+		return portStr;
 	}
 
-	public void changeRDFMap(String homePath, String rdfHome) {
-		classLogger.info("Configuring RDF Map in {}", rdfHome);
+	public void changeRDFMap(String homePath, String port, String rdfHome) {
+		System.out.println("Configuring RDF Map.. ");
 
-		String[] stringToReplace = { "BaseFolder", "SMSSWebWatcher_DIR", "SMSSStorageWatcher_DIR",
-				"SMSSModelWatcher_DIR", "SMSSVectorWatcher_DIR", "SMSSFunctionWatcher_DIR", "SMSSGuardrailWatcher_DIR",
-				"SMSSVenvWatcher_DIR", "ProjectWatcher_DIR", "INSIGHT_CACHE_DIR", "ADDITIONAL_REACTORS", "SOCIAL",
-				"JobSchedulerWatcher_DIR", "EMAIL_TEMPLATES" };
-		String[] stringToReplaceWith = { homePath, homePath + "/db", homePath + "/storage", homePath + "/model",
-				homePath + "/vector", homePath + "/function", homePath + "/guardrail", homePath + "/venv",
-				homePath + "/project", homePath + "/InsightCache", homePath + "/reactors.json",
-				homePath + "/social.properties", homePath + "/rpa/json", homePath + "/emailTemplates/" };
+		String[] stringToReplace = { "BaseFolder", "LOG4J", "SMSSWebWatcher_DIR", "SMSSWatcher_DIR",
+				"SMSSStorageWatcher_DIR", "SMSSModelWatcher_DIR", "SMSSVectorWatcher_DIR", "SMSSFunctionWatcher_DIR",
+				"SMSSGuardrailWatcher_DIR", "SMSSVenvWatcher_DIR", "ProjectWatcher_DIR", "CSVInsightsWebWatcher_DIR",
+				"INSIGHT_CACHE_DIR", "SOLR_BASE_URL", "ADDITIONAL_REACTORS", "SOCIAL", "JobSchedulerWatcher_DIR",
+				"rpa.config.directory", "EMAIL_TEMPLATES" };
+		String[] stringToReplaceWith = { homePath, homePath + "/log4j.prop", homePath + "/db", homePath + "/db",
+				homePath + "/storage", homePath + "/model", homePath + "/vector", homePath + "/function",
+				homePath + "/guardrail", homePath + "/venv", homePath + "/project",
+				homePath + "/InsightCache/CSV_Insights", homePath + "/InsightCache",
+				"http://localhost:" + port + "/solr", homePath + "/reactors.json", homePath + "/social.properties",
+				homePath + "/rpa/json", homePath + "/rpa", homePath + "/emailTemplates/" };
 
 		replaceProp(rdfHome, stringToReplace, stringToReplaceWith);
 	}
 
-	public void changeRDFMap(String homePath) {
-		changeRDFMap(homePath, homePath + "/RDF_Map.prop");
+	public void changeRDFMap(String homePath, String port) {
+		changeRDFMap(homePath, port, homePath + "/RDF_Map.prop");
 
 	}
 
 	public void changeJS(String homePath, String port) throws Exception {
 		// args[0]/webapps/semossweb/app/app.config.js
 		// args[0]/webapps/semossweb/olddev/app/scripts/config.js
+		// args[0]/conf/server
+		// cm.configurePort(args[0]);
+
+		System.out.println("Modifying Web Configuration.....");
+
 		String appPath = homePath + "/../tomcat/webapps/SemossWeb/core/app.config.js";
 		String altPath = appPath + "temp";
+
+//		String appPath = homePath + "/Webcontent/dev/app/app.config1.js";
+//		String altPath = homePath + "/Webcontent/dev/app/app.config2.js";
+		System.out.println("Web Config " + appPath);
+		System.out.println("Web Config 2 " + altPath);
 
 		updatePortInJsConfig(appPath, altPath, port);
 		replaceFiles(appPath, altPath);
@@ -274,6 +350,8 @@ public class Me {
 		// the embed app.config
 		appPath = homePath + "/../tomcat/webapps/SemossWeb/embed/app.config.js";
 		altPath = appPath + "temp";
+//		appPath = homePath + "/Webcontent/dev/olddev/app/scripts/config.js";
+//		altPath = homePath + "/Webcontent/dev/olddev/app/scripts/config2.js";
 
 		updatePortInJsConfig(appPath, altPath, port);
 
@@ -282,6 +360,8 @@ public class Me {
 		// the playsheet app.config
 		appPath = homePath + "/../tomcat/webapps/SemossWeb/playsheet/app.config.js";
 		altPath = appPath + "temp";
+		// appPath = homePath + "/Webcontent/dev/olddev/app/scripts/config.js";
+		// altPath = homePath + "/Webcontent/dev/olddev/app/scripts/config2.js";
 
 		updatePortInJsConfig(appPath, altPath, port);
 
@@ -289,7 +369,6 @@ public class Me {
 	}
 
 	private void updatePortInJsConfig(String appPath, String altPath, String port) {
-		classLogger.info("Configuring the port in {}", appPath);
 		try (FileInputStream fis = new FileInputStream(appPath);
 				InputStreamReader isr = new InputStreamReader(fis);
 				BufferedReader br = new BufferedReader(isr);
@@ -306,29 +385,8 @@ public class Me {
 			}
 			bw.flush();
 		} catch (IOException e) {
-			classLogger.error("Failed to write the port from {} to {}", appPath, altPath, e);
+			classLogger.error("Failed to update port in JavaScript config file: {}", e.getMessage(), e);
 		}
-	}
-
-	/**
-	 * Write a document over an XML file. It goes to a temp file first, so the file
-	 * stays whole when the write fails.
-	 * 
-	 * @param document
-	 * @param xmlFile
-	 * @throws Exception
-	 */
-	private void writeXml(Document document, String xmlFile) throws Exception {
-		String tempFile = xmlFile + "temp";
-		// the JDK's own factory, since other XML libraries on the classpath do not
-		// know these settings
-		TransformerFactory tf = TransformerFactory.newDefaultInstance();
-		tf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-		tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-		tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
-		tf.newTransformer().transform(new DOMSource(document), new StreamResult(new File(tempFile)));
-
-		replaceFiles(xmlFile, tempFile);
 	}
 
 	public void replaceFiles(String fileToReplace, String fileToReplaceWith) throws Exception {
@@ -355,7 +413,7 @@ public class Me {
 				content.add(line);
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to read the properties file {}", fileName, e);
+			classLogger.error("Failed to update properties file values: {}", e.getMessage(), e);
 			return;
 		}
 
@@ -387,7 +445,7 @@ public class Me {
 				fileOut.write(lineBreak);
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to write the properties file {}", fileName, e);
+			classLogger.error("Failed to update properties file values: {}", e.getMessage(), e);
 		}
 	}
 
@@ -404,16 +462,23 @@ public class Me {
 		factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
 		DocumentBuilder db = factory.newDocumentBuilder();
 		String appFile = homePath + "/../tomcat/webapps/Monolith/WEB-INF/web.xml";
-		classLogger.info("Configuring web.xml in {}", appFile);
+		System.out.println("Configuring web.xml " + appFile);
 		Document d = db.parse(appFile);
 		NodeList nl = d.getElementsByTagName("context-param");
 		for (int nodeIndex = 0; nodeIndex < nl.getLength(); nodeIndex++) {
 			Node n = nl.item(nodeIndex);
+			// System.out.println("Node is.. " + n.getTextContent());
+
 			NodeList cl = n.getChildNodes();
+			// System.out.println("New Node.. >>>>>>>>>>>>>>>>>");
+
 			for (int childIndex = 0; childIndex < cl.getLength(); childIndex++) {
 				Node c = cl.item(childIndex);
-				// a context-param holds a name and then its value. The value is two nodes on,
-				// because the whitespace between them is a node too
+				// System.out.println("child is.. " + c.getNodeName() + ">>" +
+				// c.getTextContent());
+
+				// usually if something is armed
+				// I need to get the value of the one after that
 				if (thingsToWatch.containsKey(c.getTextContent())) {
 					Node repNode = cl.item(childIndex + 2);
 					repNode.setTextContent("" + thingsToWatch.get(c.getTextContent()));
@@ -421,7 +486,19 @@ public class Me {
 			}
 		}
 
-		writeXml(d, appFile);
+		// write it back
+		String altFile = appFile + "temp";
+		// FileWriter fw = new FileWriter();
+		TransformerFactory tf = TransformerFactory.newInstance();
+		tf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+		tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+		tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+		DOMSource source = new DOMSource(d);
+		StreamResult sr = new StreamResult(new File(altFile));
+
+		tf.newTransformer().transform(source, sr);
+
+		replaceFiles(appFile, altFile);
 	}
 
 	private void genOpenBrowser(String homePath, String port) throws Exception {
