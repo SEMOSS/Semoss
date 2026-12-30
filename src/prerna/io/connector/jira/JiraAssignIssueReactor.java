@@ -29,14 +29,12 @@ package prerna.io.connector.jira;
 
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -77,18 +75,17 @@ public class JiraAssignIssueReactor extends AbstractReactor {
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// writes to Jira, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	public String getReactorDescription() {
+		return "Assigns a Jira issue to a user by accountId, or unassigns it by omitting the assignee.";
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Assigns a Jira issue to a user by accountId, or unassigns it by omitting the assignee.")
-				.key(JIRAID, "Required Jira issue key in KEY-NUMBER format (for example, RTJ-123).")
-				.key(ASSIGNEE, "Optional Jira assignee accountId. Omit or pass blank to unassign.");
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(JIRAID)) {
+			return "Required Jira issue key in KEY-NUMBER format (for example, RTJ-123).";
+		} else if (key.equals(ASSIGNEE)) {
+			return "Optional Jira assignee accountId. Omit or pass blank to unassign.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

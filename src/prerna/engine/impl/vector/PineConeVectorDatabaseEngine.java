@@ -37,6 +37,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -54,10 +55,8 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
@@ -84,8 +83,8 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 	private String defaultNamespace = null;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.apiKey = smssProp.getProperty(Constants.API_KEY);
 		if (this.apiKey == null || (this.apiKey = this.apiKey.trim()).isEmpty()) {
@@ -148,13 +147,13 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			metadataJson.addProperty(VectorDatabaseCSVTable.TOKENS, row.getTokens());
 			metadataJson.addProperty(VectorDatabaseCSVTable.CONTENT, row.getContent());
 
-			List<Double> vector = getEmbeddingsDouble(row.getContent(), insight, EmbeddingPurposeEnum.DOCUMENT);
+			List<Double> vector = getEmbeddingsDouble(row.getContent(), insight);
 			if (row.getSource().equals(previousFileName)) {
 				fileCounter = 0;
 			}
 
 			JsonObject thisChunkJson = new JsonObject();
-			thisChunkJson.addProperty("id", row.getSource().replace(" ", "_") + "-" + fileCounter++);
+			thisChunkJson.addProperty("id", row.getSource().replaceAll(" ", "_") + "-" + fileCounter++);
 			JsonArray thisEmbeddingVector = new JsonArray();
 			for (Double d : vector) {
 				thisEmbeddingVector.add(d);
@@ -207,7 +206,6 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 			return fileStatusList;
 		} catch (Exception e) {
-			classLogger.error("Failed to upsert embeddings to Pinecone; marking all files as FAILED", e);
 			for (Map.Entry<String, Integer> entry : fileRecordCountMap.entrySet()) {
 				fileStatusList
 						.add(new FileEmbeddingStatus(entry.getKey(), "FAILED", 0, entry.getValue(), entry.getValue()));
@@ -218,7 +216,10 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -248,7 +249,7 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 				if (paginationToken != null) {
 					listVectorsUrl += PAGINATION_TOKEN + paginationToken;
 				} else {
-					listVectorsUrl += PREFIX + fileName.replace(" ", "_") + HASH;
+					listVectorsUrl += PREFIX + fileName.replaceAll(" ", "_") + HASH;
 				}
 
 				String idListResponse = HttpHelperUtility.getRequest(listVectorsUrl, headersMap, null, null, null);
@@ -272,11 +273,11 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 			String documentName = Paths.get(fileName).getFileName().toString();
 			// remove the physical documents
-			File documentFile = storedDocumentToRemove(new File(
-					this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR + "documents"),
+			File documentFile = new File(
+					this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR + "documents",
 					documentName);
 			try {
-				if (documentFile != null) {
+				if (documentFile.exists()) {
 					FileUtils.forceDelete(documentFile);
 					filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
 				}
@@ -330,7 +331,7 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		String url = this.hostname + API_QUERY;
 
 		JsonObject queryJson = new JsonObject();
-		List<Double> vector = getEmbeddingsDouble(searchStatement, insight, EmbeddingPurposeEnum.QUERY);
+		List<Double> vector = getEmbeddingsDouble(searchStatement, insight);
 		JsonArray embeddingsJsonArr = new JsonArray();
 		for (int i = 0; i < vector.size(); i++) {
 			embeddingsJsonArr.add(vector.get(i));
@@ -384,7 +385,10 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		 * 
 		 */
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey(INDEX_CLASS)) {
+			indexClass = (String) parameters.get(INDEX_CLASS);
+		}
 
 		Map<String, String> headersMap = new HashMap<>();
 		headersMap.put(API_KY, this.apiKey);
@@ -443,8 +447,8 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			for (String fileName : sources) {
 				Map<String, Object> fileInfo = new HashMap<>();
 				fileInfo.put("fileName", fileName);
-				File thisF = AbstractVectorDatabaseEngine.storedDocument(documentsDir, fileName);
-				if (thisF != null && thisF.isFile()) {
+				File thisF = new File(documentsDir, fileName);
+				if (thisF.exists() && thisF.isFile()) {
 					long fileSizeInBytes = thisF.length();
 					double fileSizeInMB = (double) fileSizeInBytes / (1024);
 					SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");

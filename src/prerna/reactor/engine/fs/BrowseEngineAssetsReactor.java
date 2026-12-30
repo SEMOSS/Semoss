@@ -31,10 +31,10 @@ import java.util.List;
 import java.util.Map;
 
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IEngine;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -53,15 +53,17 @@ public class BrowseEngineAssetsReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
+
 		User user = this.insight.getUser();
+		// check if user is logged in
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		String engineId = this.keyValue.get(ReactorKeysEnum.ENGINE.getKey());
-		// editors/owners can browse everything; view-only users are confined to the
-		// public folder
-		boolean canEdit = SecurityEngineUtils.userCanEditEngine(user, engineId);
-		if (!canEdit && !SecurityEngineUtils.userCanViewEngine(user, engineId)) {
+		if (!SecurityEngineUtils.userCanEditEngine(user, engineId)) {
 			throw new IllegalArgumentException(
-					"Engine " + engineId + " does not exist or user does not have access to view assets.");
+					"Engine " + engineId + " does not exist or user does not have access to edit assets.");
 		}
 		IEngine engine = Utility.getEngine(engineId);
 
@@ -76,10 +78,6 @@ public class BrowseEngineAssetsReactor extends AbstractReactor {
 			}
 		}
 
-		// throws if a view-only user browses outside the public folder; true if we
-		// should only expose the public folder node (view-only user at the assets root)
-		boolean publicFolderOnly = FileSystemUtil.restrictBrowseToPublicFolder(canEdit, relativeFilePath);
-
 		String filePath = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());
 		int pathSubstringIndex = filePath.length();
@@ -88,18 +86,24 @@ public class BrowseEngineAssetsReactor extends AbstractReactor {
 		}
 
 		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, filePath, relativeFilePath,
-				pathSubstringIndex, publicFolderOnly);
+				pathSubstringIndex);
 
 		return new NounMetadata(retObj, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"List the files and directories from a relative filePath input from within the engine folder")
-				.key(ReactorKeysEnum.ENGINE, "The unique id for the engine")
-				.key(ReactorKeysEnum.FILE_PATH, "The relative file path to list contents from.");
+	public String getReactorDescription() {
+		return "List the files and directories from a relative filePath input from within the engine folder";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
+			return "The unique id for the engine";
+		} else if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return "The relative file path to list contents from.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

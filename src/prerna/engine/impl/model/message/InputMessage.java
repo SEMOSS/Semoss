@@ -36,7 +36,6 @@ import com.google.gson.annotations.SerializedName;
 
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.Room;
-import prerna.util.unoserver.UnoserverOfficeConverter;
 
 /**
  * Unified message class that can handle all types of messages (text, image,
@@ -45,13 +44,6 @@ import prerna.util.unoserver.UnoserverOfficeConverter;
  * Builder requires Room; you cannot use it without.
  */
 public class InputMessage extends AbstractMessage {
-
-	/**
-	 * The ornament on a tool-results message that lists what the person sent while
-	 * the tools ran and the agent read with the results: per message its run id,
-	 * the words to show, and when it was sent and read.
-	 */
-	public static final String AGENT_STEERS = "agentSteers";
 
 	@SerializedName("inputPrompt")
 	@Deprecated
@@ -104,46 +96,16 @@ public class InputMessage extends AbstractMessage {
 	}
 
 	/**
-	 * Returns only the text portion of this input message.
-	 *
-	 * @return text input, or the legacy text value when no text part exists
+	 * Get the effective prompt to send to the LLM (RAG: includes user + chunks).
 	 */
-	public String getInputText() {
+	public String getInputPrompt() {
+
 		// assuming input messages have only 1 text part for now
 		TextMessagePart textPart = getFirstTextPart();
 		if (textPart != null && textPart.getText() != null) {
 			return textPart.getText();
 		}
 		return inputPrompt;
-	}
-
-	/**
-	 * Returns the effective prompt sent to the model. Text input takes precedence;
-	 * a tool-result-only message returns its combined tool output.
-	 *
-	 * @return model-bound input text or tool output
-	 */
-	public String getFullInputPrompt() {
-		String inputText = getInputText();
-		if (inputText != null) {
-			return inputText;
-		}
-		StringBuilder toolOutput = new StringBuilder();
-		for (MessagePart part : getParts()) {
-			if (part instanceof ToolResultMessagePart) {
-				ToolResultPart result = ((ToolResultMessagePart) part).getToolResult();
-				if (result != null && result.getOutput() != null) {
-					if (toolOutput.length() > 0) {
-						toolOutput.append('\n');
-					}
-					toolOutput.append(result.getOutput());
-				}
-			}
-		}
-		if (toolOutput.length() > 0) {
-			return toolOutput.toString();
-		}
-		return null;
 	}
 
 	public String getInputUIPrompt() {
@@ -222,7 +184,7 @@ public class InputMessage extends AbstractMessage {
 		}
 
 		// ---- text ----
-		String effective = getFullInputPrompt();
+		String effective = getInputPrompt();
 		if (effective != null && !effective.trim().isEmpty()) {
 			if (inputUIPrompt != null && !inputUIPrompt.equals(effective)) {
 				addPart(new TextMessagePart(effective, inputUIPrompt));
@@ -233,7 +195,7 @@ public class InputMessage extends AbstractMessage {
 
 		// ---- tool execution ----
 		if (type == MessageType.INPUT_TOOL_EXEC || toolCallId != null || toolName != null) {
-			addPart(new ToolResultMessagePart(new ToolResultPart(toolCallId, toolName, getFullInputPrompt(),
+			addPart(new ToolResultMessagePart(new ToolResultPart(toolCallId, toolName, getInputPrompt(),
 					toolParameterValues, toolStatus, false)));
 		}
 	}
@@ -353,10 +315,7 @@ public class InputMessage extends AbstractMessage {
 		if (room == null) {
 			throw new IllegalArgumentException("Room cannot be null");
 		}
-		// A .doc, .ppt, .xls or .rtf file is attached as the .docx, .pptx or .xlsx
-		// converted beside it when UnoServer is set up; both files stay in the room
-		String mediaPath = UnoserverOfficeConverter.convertRoomFile(room.getRoomFolderPath(), imagePath);
-		MessageInputMedia imageData = MessageInputMedia.fromFile(mediaPath, room.getId(), messageId,
+		MessageInputMedia imageData = MessageInputMedia.fromFile(imagePath, room.getId(), messageId,
 				room.getRoomFolderPath());
 		addPart(new MediaMessagePart(imageData));
 	}
@@ -747,41 +706,5 @@ public class InputMessage extends AbstractMessage {
 			}
 		}
 		return medias;
-	}
-
-	/**
-	 * Replaces this message's model-bound textual content. Input guardrails use
-	 * this method so the exact message object supplied by the caller, retained by
-	 * the room, and sent to the model all contain the masked value.
-	 *
-	 * @param prompt replacement text sent to the model
-	 */
-	public void setFullInputPrompt(String prompt) {
-		// What getFullInputPrompt hands a guardrail is the message's text when it has
-		// any, so the prompt replaces only that text: the tool results beside it were
-		// not screened, and stay
-		boolean hasText = getInputText() != null;
-		this.inputPrompt = prompt;
-		this.inputUIPrompt = prompt;
-
-		boolean replacedContent = false;
-		for (MessagePart part : getParts()) {
-			if (part instanceof TextMessagePart) {
-				TextMessagePart textPart = (TextMessagePart) part;
-				textPart.setText(prompt);
-				textPart.setUiText(prompt);
-				replacedContent = true;
-			} else if (!hasText && part instanceof ToolResultMessagePart) {
-				ToolResultPart result = ((ToolResultMessagePart) part).getToolResult();
-				if (result != null) {
-					result.setOutput(prompt);
-					replacedContent = true;
-				}
-			}
-		}
-		if (!replacedContent && prompt != null && !prompt.isEmpty()) {
-			addPart(new TextMessagePart(prompt));
-		}
-		normalizeForWrite();
 	}
 }
