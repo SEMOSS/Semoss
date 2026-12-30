@@ -29,6 +29,7 @@ package prerna.engine.logging;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import org.javatuples.Pair;
 
@@ -38,7 +39,41 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 public class AuditLogsDbOwlCreator extends AbstractOwlCreator {
 
 	public AuditLogsDbOwlCreator(AbstractSqlQueryUtil queryUtil) {
+		this(queryUtil, true);
+	}
+
+	AuditLogsDbOwlCreator(AbstractSqlQueryUtil queryUtil, boolean systemDatabase) {
 		super(queryUtil);
+		if (systemDatabase) {
+			addTable(ProjectErrorStore.TABLE, List.of(
+					Pair.with("EVENT_ID", "VARCHAR(36)"),
+					Pair.with("PROJECT_ID", "VARCHAR(255)"),
+					Pair.with("ENGINE_ID", "VARCHAR(255)"),
+					Pair.with("PROVIDER_STATUS", "VARCHAR(12)"),
+					Pair.with("PROVIDER_REASON", "VARCHAR(128)"),
+					Pair.with("OCCURRED_AT", "VARCHAR(24)"),
+					Pair.with("ERROR_DAY", "VARCHAR(10)"),
+					Pair.with("OPERATION_NAME", "VARCHAR(128)"),
+					Pair.with("ERROR_CATEGORY", "VARCHAR(40)"),
+					Pair.with("ERROR_TYPE", "VARCHAR(128)"),
+					Pair.with("OUTCOME", "VARCHAR(16)"),
+					Pair.with("REQUEST_ID", "VARCHAR(36)"),
+					Pair.with("USER_ID", "VARCHAR(255)"),
+					Pair.with("USER_TYPE", "VARCHAR(255)"),
+					Pair.with("USER_NAME", "VARCHAR(255)"),
+					Pair.with("USER_EMAIL", "VARCHAR(255)"),
+					Pair.with("APP_ID", "VARCHAR(255)"),
+					Pair.with("ROOM_ID", "VARCHAR(255)"),
+					Pair.with("INSIGHT_ID", "VARCHAR(255)"),
+					Pair.with("SESSION_ID", "VARCHAR(255)"),
+					Pair.with("STACK_TRACE", queryUtil.getClobDataTypeName()),
+					Pair.with("TRACE_TRUNCATED", queryUtil.getIntegerDataTypeName()),
+					Pair.with("REQUEST_TEXT", queryUtil.getClobDataTypeName()),
+					Pair.with("RESPONSE_TEXT", queryUtil.getClobDataTypeName()),
+					Pair.with("REQUEST_TRUNCATED", queryUtil.getIntegerDataTypeName()),
+					Pair.with("RESPONSE_TRUNCATED", queryUtil.getIntegerDataTypeName()),
+					Pair.with("PAYLOAD_STATUS", "VARCHAR(20)")));
+		}
 	}
 
 	@Override

@@ -204,10 +204,11 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 								SecurityCatalogDependencyUtils.resolveCatalogType(newProjectId),
 								SecurityCatalogDependencyUtils.fromExported(
 										SecurityCatalogDependencyUtils.getDependencyDetails(projectTemplateId))));
-				// the workspace row, its CONFIG_JSON and its resources are saved in one write
-				ModelInferenceLogsUtils.importWorkspaceEntry(newProjectId, User.getPrimaryUserIdAndTypePair(user),
-						newProjectName, sourceDescription, sourceSystemPrompt, true,
-						sourceConfigJson != null ? sourceConfigJson.toString() : null, clonedResources, false);
+				ModelInferenceLogsUtils.createNewWorkspaceEntry(newProjectId, User.getPrimaryUserIdAndTypePair(user),
+						newProjectName, sourceDescription, sourceSystemPrompt, clonedResources);
+				if (sourceConfigJson != null) {
+					ModelInferenceLogsUtils.updateWorkspaceConfigJson(newProjectId, sourceConfigJson);
+				}
 
 				Map<String, Object> sourceTagMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectTemplateId,
 						Arrays.asList("tag"), false);

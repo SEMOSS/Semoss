@@ -102,6 +102,6 @@ public class MicrosoftTeamsGetChatMessageReactor extends AbstractMicrosoftTeamsM
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description("Read one message of a Microsoft Teams chat.")
 				.key(CHAT_ID, CHAT_ID_DESCRIPTION).key(MESSAGE_ID, MESSAGE_ID_DESCRIPTION)
-				.key(MAX_BODY_CHARS, key -> key.type(Integer.class).minimum(1).description(MAX_BODY_CHARS_DESCRIPTION));
+				.key(MAX_BODY_CHARS, MAX_BODY_CHARS_DESCRIPTION);
 	}
 }

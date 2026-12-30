@@ -61,7 +61,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import prerna.SemossUnitTest;
 import prerna.auth.User;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
@@ -645,8 +644,7 @@ public class MilvusVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			u.when(()-> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
 			// mocking getting embeddings
 			EmbeddingsModelEngineResponse responseMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight,
-					EmbeddingPurposeEnum.QUERY.toParameters())).thenReturn(responseMocked);
+			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight, null)).thenReturn(responseMocked);
 			when(responseMocked.getResponse()).thenReturn(mockedEmbeddingList);
 			
 			// creating the json response from http request
@@ -723,8 +721,7 @@ public class MilvusVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			u.when(()-> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
 			// mocking getting embeddings
 			EmbeddingsModelEngineResponse responseMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight,
-					EmbeddingPurposeEnum.QUERY.toParameters())).thenReturn(responseMocked);
+			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight, null)).thenReturn(responseMocked);
 			when(responseMocked.getResponse()).thenReturn(mockedEmbeddingList);
 			
 			// creating the json response from http request

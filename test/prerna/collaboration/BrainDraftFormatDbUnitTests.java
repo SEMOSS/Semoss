@@ -49,7 +49,6 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
@@ -65,7 +64,6 @@ import prerna.util.sql.SqlQueryUtilFactory;
  * Learn my style against an in-memory H2 Collaboration schema: the signature and font it copies from sent mail, and
  * the ones it leaves alone.
  */
-@ExtendWith(BrainOnExtension.class)
 class BrainDraftFormatDbUnitTests {
 
 	private Connection connection;

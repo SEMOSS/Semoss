@@ -216,7 +216,7 @@ public final class PlatformAgentTools {
 		return tools;
 	}
 
-	static JSONObject findMcpTool(String mcpId, String toolName) {
+	private static JSONObject findMcpTool(String mcpId, String toolName) {
 		JSONObject toolMap = getMcpToolsJson(mcpId);
 		JSONArray arr = toolMap != null ? toolMap.optJSONArray(PARAM_TOOLS) : null;
 		if (arr == null) {

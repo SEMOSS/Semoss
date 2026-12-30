@@ -41,7 +41,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Lists the channels within a team.
@@ -80,7 +79,7 @@ public class MicrosoftTeamsListChannelsReactor extends AbstractMicrosoftReactor 
 		int limit = 0;
 		if (limitStr != null && !limitStr.trim().isEmpty()) {
 			try {
-				limit = ValueUtils.parseWholeNumber(limitStr);
+				limit = Integer.parseInt(limitStr);
 			} catch (NumberFormatException e) {
 				classLogger.error("Invalid Microsoft Teams channel list limit '{}'", limitStr, e);
 				throw new SemossPixelException("Limit must be a positive integer.");
@@ -108,8 +107,7 @@ public class MicrosoftTeamsListChannelsReactor extends AbstractMicrosoftReactor 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description("List the channels within a Microsoft Team.")
-				.key(TEAM_ID, "Microsoft Teams team ID whose channels should be listed.")
-				.key(ReactorKeysEnum.LIMIT, key -> key.minimum(1).description(
-						"Optional maximum number of channels to return. All channels are returned when omitted."));
+				.key(TEAM_ID, "Microsoft Teams team ID whose channels should be listed.").key(ReactorKeysEnum.LIMIT,
+						"Optional maximum number of channels to return. All channels are returned when omitted.");
 	}
 }

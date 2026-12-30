@@ -33,7 +33,6 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -60,17 +59,14 @@ import org.apache.logging.log4j.Logger;
 
 import com.google.api.gax.paging.Page;
 import com.google.auth.oauth2.GoogleCredentials;
-import com.google.cloud.ServiceOptions;
 import com.google.cloud.storage.Blob;
 import com.google.cloud.storage.BlobId;
 import com.google.cloud.storage.BlobInfo;
 import com.google.cloud.storage.Bucket;
 import com.google.cloud.storage.Storage;
-import com.google.cloud.storage.StorageException;
 import com.google.cloud.storage.StorageOptions;
 
 import prerna.engine.api.StorageTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
 public class GoogleCloudStorageEngine extends AbstractStorageEngine {
@@ -109,8 +105,8 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	private transient Bucket bucket;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		migrateLegacyProperties(smssProp);
 
@@ -123,17 +119,15 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		if (this.BUCKET == null || this.BUCKET.isEmpty()) {
 			throw new IllegalArgumentException("Bucket name is missing in properties.");
 		}
+		if (this.PROJECT_ID == null || this.PROJECT_ID.isEmpty()) {
+			throw new IllegalArgumentException("Project ID is missing in properties.");
+		}
 		boolean hasInlineJson = this.GCP_SERVICE_ACCOUNT_JSON != null
 				&& !this.GCP_SERVICE_ACCOUNT_JSON.trim().isEmpty();
 		boolean hasFile = this.GCP_SERVICE_ACCOUNT_FILE != null && !this.GCP_SERVICE_ACCOUNT_FILE.trim().isEmpty();
-		// no key set means Application Default Credentials (Workload Identity on GKE)
-		boolean useDefaultCredentials = !hasInlineJson && !hasFile;
-		if ((this.PROJECT_ID == null || this.PROJECT_ID.isEmpty()) && useDefaultCredentials) {
-			// the metadata server knows the project when running keyless on GCP
-			this.PROJECT_ID = ServiceOptions.getDefaultProjectId();
-		}
-		if (this.PROJECT_ID == null || this.PROJECT_ID.isEmpty()) {
-			throw new IllegalArgumentException("Project ID is missing in properties.");
+		if (!hasInlineJson && !hasFile) {
+			throw new IllegalArgumentException("Set the service account credential with either "
+					+ GCS_SERVICE_ACCOUNT_JSON_KEY + " or " + GCS_SERVICE_ACCOUNT_FILE_KEY + ".");
 		}
 		// Create service client
 		createServiceClient();
@@ -236,18 +230,14 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 	public void createServiceClient() throws FileNotFoundException, IOException {
 		String json = readServiceAccountJson(this.GCP_SERVICE_ACCOUNT_JSON, this.GCP_SERVICE_ACCOUNT_FILE);
-		StorageOptions.Builder builder = StorageOptions.newBuilder().setProjectId(this.PROJECT_ID);
 		if (json == null) {
-			// no key configured: Application Default Credentials
-			// (Workload Identity on GKE, gcloud ADC locally)
-			builder.setCredentials(GoogleCredentials.getApplicationDefault());
-			classLogger.info("No service account key set, using Application Default Credentials.");
-		} else {
-			try (InputStream credentialStream = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))) {
-				builder.setCredentials(GoogleCredentials.fromStream(credentialStream));
-			}
+			throw new IllegalArgumentException("Set the service account credential with either "
+					+ GCS_SERVICE_ACCOUNT_JSON_KEY + " or " + GCS_SERVICE_ACCOUNT_FILE_KEY + ".");
 		}
-		this.storage = builder.build().getService();
+		try (InputStream credentialStream = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))) {
+			this.storage = StorageOptions.newBuilder().setProjectId(this.PROJECT_ID)
+					.setCredentials(GoogleCredentials.fromStream(credentialStream)).build().getService();
+		}
 		classLogger.info("Google cloud storage Service client created successfully.");
 	}
 
@@ -484,27 +474,6 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 	@Override
 	public void syncStorageToLocal(String storagePath, String localPath) throws Exception {
-		syncStorageToLocalWithOutcomes(storagePath, localPath);
-	}
-
-	@Override
-	public void syncStorageToLocalRequireAllFiles(String storagePath, String localPath) throws Exception {
-		throwIfAnyFileFailed(storagePath, localPath, syncStorageToLocalWithOutcomes(storagePath, localPath));
-	}
-
-	/**
-	 * Makes a local folder a mirror of a storage folder: new and changed files are
-	 * downloaded, and local files that storage does not have are deleted. One file
-	 * that fails does not stop the others.
-	 *
-	 * @param storagePath the storage folder
-	 * @param localPath   the local folder
-	 * @return what happened to each file that had to be downloaded
-	 * @throws Exception if storage cannot be listed or the local folder cannot be
-	 *                   written
-	 */
-	private List<TransferOutcome> syncStorageToLocalWithOutcomes(String storagePath, String localPath)
-			throws Exception {
 		Path localDirectory = Paths.get(localPath);
 		Files.createDirectories(localDirectory);
 		Set<String> cloudFiles = new HashSet<>();
@@ -537,7 +506,12 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 			transfers.add(() -> {
 				try {
-					retryOperation(() -> downloadFile(blob, localFilePath), "Syncing file to local: " + blob.getName());
+					retryOperation(() -> {
+						// downloadTo streams to the file. getContent would pull the whole
+						// object into the heap, which does not survive several of these
+						// running at once
+						blob.downloadTo(localFilePath);
+					}, "Syncing file to local: " + blob.getName());
 					classLogger.debug(fileExists ? "Updated file: {}" : "Downloaded new file: {}", localFilePath);
 					return new TransferOutcome(blob.getName(), null);
 				} catch (Exception e) {
@@ -548,8 +522,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			});
 		}
 
-		List<TransferOutcome> outcomes = runTransfersInParallel(transfers);
-		for (TransferOutcome outcome : outcomes) {
+		for (TransferOutcome outcome : runTransfersInParallel(transfers)) {
 			if (outcome.failure() == null) {
 				downloadedFiles.add(outcome.fileKey());
 			} else {
@@ -583,7 +556,6 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 		classLogger.debug(found ? "Sync completed successfully for: {}" : "No files found to sync for: {}",
 				storagePath);
-		return outcomes;
 	}
 
 	@Override
@@ -664,30 +636,6 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 	@Override
 	public void copyToLocal(String storageFilePath, String localFolderPath, String versionId) throws Exception {
-		copyToLocalWithOutcomes(storageFilePath, localFolderPath, versionId);
-	}
-
-	@Override
-	public void copyToLocalRequireAllFiles(String storageFilePath, String localFolderPath) throws Exception {
-		throwIfAnyFileFailed(storageFilePath, localFolderPath,
-				copyToLocalWithOutcomes(storageFilePath, localFolderPath, null));
-	}
-
-	/**
-	 * Copies storage files or folders into a local folder, leaving out the files
-	 * whose local copy is already as new. One file that fails does not stop the
-	 * others.
-	 *
-	 * @param storageFilePath the storage files or folders, comma separated
-	 * @param localFolderPath the local folder their files are copied into
-	 * @param versionId       the version of the file to fetch, or null for the
-	 *                        current one
-	 * @return what happened to each file that had to be downloaded
-	 * @throws Exception if storage cannot be listed or the local folder cannot be
-	 *                   written
-	 */
-	private List<TransferOutcome> copyToLocalWithOutcomes(String storageFilePath, String localFolderPath,
-			String versionId) throws Exception {
 		Path localDirectory = Paths.get(localFolderPath);
 		// Ensure local directory exists
 		Files.createDirectories(localDirectory);
@@ -711,7 +659,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			// generation is sitting there
 			downloadFile(blob, localFilePath);
 			classLogger.debug("Downloaded versioned file: {} (generation={})", localFilePath, requestedVersionId);
-			return Collections.emptyList();
+			return;
 		}
 
 		List<String> paths = parseStorageObjectPaths(storageFilePath);
@@ -755,8 +703,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			}
 		}
 
-		List<TransferOutcome> outcomes = runTransfersInParallel(transfers);
-		for (TransferOutcome outcome : outcomes) {
+		for (TransferOutcome outcome : runTransfersInParallel(transfers)) {
 			if (outcome.failure() == null) {
 				downloadedFiles.add(outcome.fileKey());
 			} else {
@@ -777,7 +724,6 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 		classLogger.debug(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
 				storageFilePath);
-		return outcomes;
 	}
 
 	@Override
@@ -1037,13 +983,9 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
-	@Override
-	protected boolean isFileNotFoundError(Throwable failure) {
-		return failure instanceof StorageException e && e.getCode() == HttpURLConnection.HTTP_NOT_FOUND;
-	}
-
 	private void retryOperation(Runnable operation, String actionDescription) {
 		int maxRetries = 3;
+		int baseDelay = 2000;
 
 		for (int attempt = 1; attempt <= maxRetries; attempt++) {
 			try {
@@ -1058,7 +1000,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 							"Operation failed after " + maxRetries + " retries: " + actionDescription, e);
 				}
 				try {
-					long sleepTime = this.retryDelayMillis * (long) Math.pow(2, attempt - 1); // Exponential backoff
+					long sleepTime = baseDelay * (long) Math.pow(2, attempt - 1); // Exponential backoff
 					Thread.sleep(sleepTime);
 				} catch (InterruptedException ie) {
 					Thread.currentThread().interrupt();
@@ -1143,16 +1085,11 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	 * whole object as a byte array first, which does not survive several concurrent
 	 * downloads of large files.
 	 *
-	 * The file is then given the blob's update time, so a named generation gets its
-	 * own time rather than the time of the download.
-	 *
 	 * @param blob          the blob to fetch
 	 * @param localFilePath where to write it
 	 */
 	private void downloadFile(Blob blob, Path localFilePath) {
 		blob.downloadTo(localFilePath);
-		applyStoredLastModified(localFilePath, blob.getUpdateTimeOffsetDateTime() == null ? null
-				: blob.getUpdateTimeOffsetDateTime().toInstant().toEpochMilli());
 	}
 
 	@Override

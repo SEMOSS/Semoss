@@ -242,11 +242,9 @@ So `OpenShellTransport` resolves `/usr/lib/python/semossvenv/bin/python3` (falli
 `--env PATH=/usr/lib/python/semossvenv/bin:…` so user code gets the same interpreter.
 Smoke tests must reproduce both constraints, or they pass while the worker fails at boot.
 
-The host's `py/` is never sent into a sandbox: the worker runs the copy baked into the image,
-which the sandbox user cannot change (root-owned, no write bits, in a sticky home). So the image
-has to match the server — upgrade `OPENSHELL_IMAGE` with it. A stale image shows up as code that
-ignores your latest change. When `BaseFolder` is not `/opt/semosshome`, `<BaseFolder>/py` inside
-the sandbox is a link to that copy.
+At session start the launcher also uploads the host's `/opt/semosshome/py` over the image's
+copy, but the worker's first imports happen before that upload, so the baked copy still has to
+be current — a stale image shows up as code that ignores your latest change.
 
 ## Policy
 
@@ -411,7 +409,7 @@ All sandbox settings, including the other modes, are listed in
 ## Verifying a deployment
 
 - **The class actually deployed.** Unpack `prerna/om/ClientProcessWrapper.class` from the
-  deployed `semoss-*.jar` and check it with `javap -p` for
+  deployed `semoss-*-shaded-dependencies.jar` and check it with `javap -p` for
   `fetchBackChangedPaths`; a build log is not proof.
 - **A write reaches the host.** Write a file from `Py()` in a loaded project and look for
   `Fetch-back wrote` in the server log and the file in the project folder.

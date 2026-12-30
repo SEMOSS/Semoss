@@ -91,9 +91,7 @@ public final class PyUtils {
 	public static String determineStringType(Object obj) {
 		if (obj == null) {
 			return "None";
-		} else if (obj instanceof Number) {
-			// every number is written as a number, including the BigDecimal a JSON decimal
-			// is read as
+		} else if (obj instanceof Integer || obj instanceof Double || obj instanceof Long || obj instanceof Float) {
 			return String.valueOf(obj);
 		} else if (obj instanceof Map) {
 			return constructPyDictFromMap((Map<String, Object>) obj);

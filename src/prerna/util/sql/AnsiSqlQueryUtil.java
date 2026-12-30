@@ -43,7 +43,6 @@ import java.util.Map;
 import java.util.Set;
 
 import com.google.gson.Gson;
-import com.zaxxer.hikari.HikariDataSource;
 
 import prerna.algorithm.api.SemossDataType;
 import prerna.date.SemossDate;
@@ -56,7 +55,6 @@ import prerna.query.querystruct.selectors.QueryConstantSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.sablecc2.om.Join;
-import prerna.util.Utility;
 
 public abstract class AnsiSqlQueryUtil extends AbstractSqlQueryUtil {
 
@@ -70,11 +68,6 @@ public abstract class AnsiSqlQueryUtil extends AbstractSqlQueryUtil {
 
 	@Override
 	public void enhanceConnection(Connection con) {
-		// default do nothing
-	}
-
-	@Override
-	public void enhanceDataSource(HikariDataSource dataSource) {
 		// default do nothing
 	}
 
@@ -1803,8 +1796,7 @@ public abstract class AnsiSqlQueryUtil extends AbstractSqlQueryUtil {
 				} else if (value instanceof java.sql.Timestamp) {
 					template.append("'").append(value.toString()).append("'");
 				} else {
-					SemossDate dateValue = SemossDate.genDateOrTimeStampObj(value + "",
-							Utility.getApplicationZoneIdObj());
+					SemossDate dateValue = SemossDate.genTimeStampDateObj(value + "");
 					if (dateValue == null) {
 						template.append(null + "");
 					} else {

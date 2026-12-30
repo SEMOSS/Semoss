@@ -35,7 +35,6 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -69,14 +68,6 @@ public class SalesforceDeleteRecordReactor extends AbstractReactor {
 			classLogger.error("Error deleting Salesforce record", e);
 			throw new SemossPixelException("Error deleting Salesforce record: " + e.getMessage(), e);
 		}
-	}
-
-	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// deletes from Salesforce, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
 	}
 
 	@Override

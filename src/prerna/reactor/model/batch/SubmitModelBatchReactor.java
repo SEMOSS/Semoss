@@ -62,8 +62,7 @@ public class SubmitModelBatchReactor extends AbstractModelBatchReactor {
 		organizeKeys();
 		String engineId = this.keyValue.get(ReactorKeysEnum.ENGINE.getKey());
 
-		// Python reads only the files Java resolves, never a path in a caller's history
-		List<Map<String, Object>> requests = ModelBatchManager.withoutFileReferences(getRequests());
+		List<Map<String, Object>> requests = getRequests();
 		if (requests.isEmpty()) {
 			throw new IllegalArgumentException("At least one request is required to submit a batch");
 		}

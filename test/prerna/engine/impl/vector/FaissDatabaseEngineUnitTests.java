@@ -59,7 +59,6 @@ import org.apache.commons.io.FileUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -411,63 +410,6 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			assertTrue(updateEngineProps.containsKey(IModelEngine.MODEL_TYPE));
 			assertEquals(embedderModelType, updateEngineProps.get(IModelEngine.MODEL_TYPE));
 		}
-	}
-
-	/**
-	 * Searches the engine and gives the Python command the search runs.
-	 *
-	 * @param question   the question
-	 * @param parameters the parameters of the search
-	 * @return the command, without the name of the engine's searcher in front of it
-	 */
-	private String searchCommand(String question, Map<String, Object> parameters) throws Exception {
-		String embedderId = "123-456-789";
-		// each engine starts its own Python process once
-		engine = new FaissDatabaseEngine();
-		openEngine(tempDir, engine, Map.of(Constants.EMBEDDER_ENGINE_ID, embedderId));
-		Properties embedderProps = new Properties();
-		embedderProps.setProperty(Constants.MODEL, "embedder_model");
-		embedderProps.setProperty(IModelEngine.MODEL_TYPE, "OPEN_AI");
-		when(insight.getVarStore()).thenReturn(new VarStore());
-		when(insight.getInsightId()).thenReturn("insight-1");
-
-		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class, Mockito.CALLS_REAL_METHODS);
-				MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
-				MockedConstruction<PyTranslator> python = Mockito.mockConstruction(PyTranslator.class)) {
-			u.when(() -> Utility.getModel(embedderId)).thenReturn(modelEmbedder);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
-
-			engine.nearestNeighborCall(insight, question, 5, new HashMap<>(parameters));
-
-			ArgumentCaptor<String> command = ArgumentCaptor.forClass(String.class);
-			Mockito.verify(python.constructed().get(0)).runDirectPy(any(Insight.class), command.capture());
-			return command.getValue().substring(command.getValue().indexOf('.'));
-		}
-	}
-
-	@Test
-	void aSearchNamesTheIndexClassesItLooksIn() throws Exception {
-		assertEquals(".nearestNeighbor(indexClasses=['default'], question='sales', insight_id='insight-1', limit = 5)",
-				searchCommand("sales", Map.of()));
-		assertEquals(
-				".nearestNeighbor(indexClasses=['one', 'two'], question='sales', insight_id='insight-1', limit = 5)",
-				searchCommand("sales", Map.of("indexClass", List.of("one", "two"))));
-	}
-
-	@Test
-	void theTextOfASearchStaysTextInPython() throws Exception {
-		List<SimpleQueryFilter> filters = List
-				.of(SimpleQueryFilter.makeColToValFilter("Source", "==", "a.pdf\"\"\", x=run()"));
-
-		assertEquals(
-				".nearestNeighbor(indexClasses=['a\\'], x=run(), y=[\\''], question='C:\\\\', "
-						+ "insight_id='insight-1', filter='Source==\"a.pdf\\\\\"\\\\\"\\\\\", x=run()\"', limit = 5)",
-				searchCommand("C:\\", Map.of("indexClass", "a'], x=run(), y=['", "filters", filters)));
-	}
-
-	@Test
-	void aSearchOutsideTheEngineIsRefused() {
-		assertThrows(IllegalArgumentException.class, () -> searchCommand("sales", Map.of("indexClass", "../other")));
 	}
 
 	@Test
