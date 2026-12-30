@@ -1824,14 +1824,11 @@ public final class AutomationRunStore {
 			nodeResult.put(AutomationConstants.DURATION_MS, output.get(AutomationConstants.DURATION_MS));
 			String outputForDisplay = (String) output.get(AutomationConstants.OUTPUT_PREVIEW);
 			String outputValue = (String) output.get(AutomationConstants.OUTPUT_VALUE);
-			if ((outputForDisplay == null || outputForDisplay.isBlank()) && outputValue != null
-					&& outputValue.length() <= AutomationConstants.OUTPUT_PREVIEW_MAX_LENGTH) {
-				outputForDisplay = outputValue;
+			if ((outputForDisplay == null || outputForDisplay.isBlank()) && outputValue != null) {
+				outputForDisplay = AutomationRuntimeUtils.generatePreview(outputValue);
 			}
 			nodeResult.put(AutomationConstants.OUTPUT_PREVIEW, outputForDisplay);
-			if (outputValue != null && outputValue.length() <= AutomationConstants.OUTPUT_PREVIEW_MAX_LENGTH) {
-				nodeResult.put(AutomationConstants.OUTPUT_VALUE, outputValue);
-			}
+			nodeResult.put(AutomationConstants.OUTPUT_VALUE, outputValue);
 			nodeResult.put(AutomationConstants.ERROR_MESSAGE, output.get(AutomationConstants.ERROR_MESSAGE));
 			Map<String, Object> trace = new LinkedHashMap<>();
 			putIfPresent(trace, AutomationConstants.TRACE_AUTOMATION_RUN_ID, output.get(AutomationConstants.RUN_ID));
