@@ -53,6 +53,7 @@ import prerna.date.reactor.YearReactor;
 import prerna.ds.TinkerFrame;
 import prerna.ds.nativeframe.NativeFrame;
 import prerna.ds.py.PandasFrame;
+import prerna.ds.py.PolarsFrame;
 import prerna.ds.r.RDataTable;
 import prerna.ds.rdbms.AbstractRdbmsFrame;
 import prerna.engine.api.IEngine;
@@ -115,9 +116,15 @@ import prerna.reactor.database.upload.PredictDataTypesReactor;
 import prerna.reactor.database.upload.PredictExcelDataTypesReactor;
 import prerna.reactor.database.upload.PredictExcelRangeMetadataReactor;
 import prerna.reactor.database.upload.PredictMetamodelReactor;
+import prerna.reactor.database.upload.gremlin.external.CreateExternalDSEGraphDatabaseReactor;
 import prerna.reactor.database.upload.gremlin.external.CreateExternalGraphDatabaseReactor;
+import prerna.reactor.database.upload.gremlin.external.CreateJanusGraphDatabaseReactor;
+import prerna.reactor.database.upload.gremlin.external.GetDSEGraphMetaModelReactor;
+import prerna.reactor.database.upload.gremlin.external.GetDSEGraphPropertiesReactor;
 import prerna.reactor.database.upload.gremlin.external.GetGraphMetaModelReactor;
 import prerna.reactor.database.upload.gremlin.external.GetGraphPropertiesReactor;
+import prerna.reactor.database.upload.gremlin.external.GetJanusGraphMetaModelReactor;
+import prerna.reactor.database.upload.gremlin.external.GetJanusGraphPropertiesReactor;
 import prerna.reactor.database.upload.gremlin.file.TinkerCsvUploadReactor;
 import prerna.reactor.database.upload.rdbms.csv.RdbmsCsvUploadReactor;
 import prerna.reactor.database.upload.rdbms.csv.RdbmsUploadTableDataReactor;
@@ -202,6 +209,7 @@ import prerna.reactor.frame.graph.r.ChangeGraphLayoutReactor;
 import prerna.reactor.frame.graph.r.ClusterGraphReactor;
 import prerna.reactor.frame.graph.r.NodeDetailsReactor;
 import prerna.reactor.frame.py.GenerateFrameFromPyVariableReactor;
+import prerna.reactor.frame.polars.GenerateFrameFromPolarsVariableReactor;
 import prerna.reactor.frame.r.GenerateFrameFromRVariableReactor;
 import prerna.reactor.frame.r.GenerateH2FrameFromRVariableReactor;
 import prerna.reactor.frame.r.SemanticBlendingReactor;
@@ -283,6 +291,7 @@ import prerna.reactor.panel.rules.RetrievePanelColorByValueReactor;
 import prerna.reactor.panel.sort.AddPanelSortReactor;
 import prerna.reactor.panel.sort.SetPanelSortReactor;
 import prerna.reactor.panel.sort.UnsortPanelReactor;
+import prerna.reactor.planner.GraphPlanReactor;
 import prerna.reactor.project.AddDefaultInsightsReactor;
 import prerna.reactor.qs.AbstractQueryStructReactor;
 import prerna.reactor.qs.DistinctReactor;
@@ -319,6 +328,7 @@ import prerna.reactor.qs.selectors.UniqueCountReactor;
 import prerna.reactor.qs.selectors.UniqueGroupConcatReactor;
 import prerna.reactor.qs.selectors.UniqueSumReactor;
 import prerna.reactor.qs.source.APIReactor;
+import prerna.reactor.qs.source.AuditDatabaseReactor;
 import prerna.reactor.qs.source.DatabaseReactor;
 import prerna.reactor.qs.source.DirectJdbcConnectionReactor;
 import prerna.reactor.qs.source.DropBoxFileRetrieverReactor;
@@ -353,6 +363,8 @@ import prerna.reactor.task.modifiers.FlatMapLambdaReactor;
 import prerna.reactor.task.modifiers.ToNumericTypeReactor;
 import prerna.reactor.task.modifiers.ToUrlTypeReactor;
 import prerna.reactor.task.modifiers.TransposeRowsReactor;
+import prerna.reactor.tax.RetrieveValue;
+import prerna.reactor.tax.StoreValue;
 import prerna.reactor.test.LSASpaceColumnLearnedReactor;
 import prerna.reactor.test.RunLSILearnedReactor;
 import prerna.reactor.utils.AddOperationAliasReactor;
@@ -398,6 +410,7 @@ public class ReactorFactory {
 	// this holds that base package name for frame specific reactors
 	public static Map<String, Class<? extends IReactor>> rFrameHash;
 	public static Map<String, Class<? extends IReactor>> pandasFrameHash;
+	public static Map<String, Class<? extends IReactor>> polarsFrameHash;
 	public static Map<String, Class<? extends IReactor>> h2FrameHash;
 	public static Map<String, Class<? extends IReactor>> tinkerFrameHash;
 	public static Map<String, Class<? extends IReactor>> nativeFrameHash;
@@ -419,6 +432,7 @@ public class ReactorFactory {
 		// populateRFrameHash(rFrameHash);
 		pandasFrameHash = new HashMap<String, Class<? extends IReactor>>();
 		// populatePandasFrameHash(pandasFrameHash);
+		polarsFrameHash = new HashMap<String, Class<? extends IReactor>>();
 		h2FrameHash = new HashMap<String, Class<? extends IReactor>>();
 		// populateH2FrameHash(h2FrameHash);
 		tinkerFrameHash = new HashMap<String, Class<? extends IReactor>>();
@@ -481,39 +495,57 @@ public class ReactorFactory {
 	 */
 	private static void loadFromCP(String... packages) {
 		try {
-			ScanResult sr = new ClassGraph().enableClasspath().enableClassInfo().acceptPackages(packages).scan();
-			ClassInfoList classes = sr.getAllClassesImplementing(IReactor.class.getName());
+			ScanResult sr = new ClassGraph().whitelistPackages(packages).scan();
+			ClassInfoList classes = sr.getClassesImplementing(IReactor.class.getName());
 
 			for (int classIndex = 0; classIndex < classes.size(); classIndex++) {
 				String name = classes.get(classIndex).getSimpleName();
 				String packageName = classes.get(classIndex).getPackageName();
-				// loaded without running static initializers
-				Class actualClass = Class.forName(classes.get(classIndex).getName(), false,
-						ReactorFactory.class.getClassLoader());
+				Class actualClass = classes.get(classIndex).loadClass();
 
 				// ignore abstract and engines
 				if (!Modifier.isAbstract(actualClass.getModifiers())
 						&& !Arrays.asList(actualClass.getInterfaces()).contains(IEngine.class)) {
-					// ReactorNames holds these rules so the OpenAPI export reads reactors the same
-					// way
-					String reactorName = ReactorNames.pixelName(name);
-					String frameType = ReactorNames.frameType(packageName);
+					String[] packagePaths = packageName.split("\\.");
+					// System.out.println("Package name " + packageName);
+					packageName = packagePaths[packagePaths.length - 1];
+					boolean frame = false;
+					if (packagePaths.length > 2) {
+						frame = packagePaths[packagePaths.length - 2].equalsIgnoreCase("frame");
+					}
+					// we will allow for 1 more level
+					// i.e. things of the form so *.frame.r.?
+					if (!frame && packagePaths.length > 3) {
+						packageName = packagePaths[packagePaths.length - 2];
+						frame = packagePaths[packagePaths.length - 3].equalsIgnoreCase("frame");
+					}
+					String reactorName = name;
+					final String REACTOR_KEY = "REACTOR";
+					if (reactorName.toUpperCase().endsWith(REACTOR_KEY)) {
+						reactorName = reactorName.substring(0, reactorName.length() - REACTOR_KEY.length());
+					}
 
-					if (frameType != null) {
-						if (frameType.equalsIgnoreCase("rdbms")) {
+					if (frame) {
+						if (packageName.equalsIgnoreCase("rdbms")) {
 							h2FrameHash.put(reactorName, actualClass);
-						} else if (frameType.equalsIgnoreCase("r")) {
+						} else if (packageName.equalsIgnoreCase("r")) {
 							rFrameHash.put(reactorName, actualClass);
-						} else if (frameType.equalsIgnoreCase("py")) {
+						} else if (packageName.equalsIgnoreCase("py")) {
 							pandasFrameHash.put(reactorName, actualClass);
-						} else {
-							// tinker or graph
+						} else if (packageName.equalsIgnoreCase("polars")) {
+							polarsFrameHash.put(reactorName, actualClass);
+						} else if (packageName.equalsIgnoreCase("tinker") || packageName.equalsIgnoreCase("graph")) {
 							tinkerFrameHash.put(reactorName, actualClass);
+						} else {// nullify the package name
+							packageName = null;
+							// general reactor
+							// example - frame filters
+							reactorHash.put(reactorName, actualClass);
 						}
-						reactorName = frameType + "_" + reactorName;
+						if (packageName != null) {
+							reactorName = packageName + "_" + reactorName;
+						}
 					} else {
-						// general reactor, including those under a frame package that is
-						// not a frame type, such as frame filters
 						reactorHash.put(reactorName, actualClass);
 					}
 					nmList.add(reactorName);
@@ -522,7 +554,7 @@ public class ReactorFactory {
 					reactors.put(reactorName.toUpperCase(), actualClass);
 				}
 			}
-		} catch (Exception | LinkageError e) {
+		} catch (Exception e) {
 			classLogger.error("Error scanning classpath to load reactors", e);
 		}
 	}
@@ -624,6 +656,14 @@ public class ReactorFactory {
 		reactorHash.put("GetGraphProperties", GetGraphPropertiesReactor.class);
 		reactorHash.put("GetGraphMetaModel", GetGraphMetaModelReactor.class);
 		reactorHash.put("CreateExternalGraphDatabase", CreateExternalGraphDatabaseReactor.class);
+		// datastax graph reactors
+		reactorHash.put("GetDSEGraphProperties", GetDSEGraphPropertiesReactor.class);
+		reactorHash.put("GetDSEGraphMetaModel", GetDSEGraphMetaModelReactor.class);
+		reactorHash.put("CreateExternalDSEGraphDatabase", CreateExternalDSEGraphDatabaseReactor.class);
+		// janus graph reactors
+		reactorHash.put("GetJanusGraphProperties", GetJanusGraphPropertiesReactor.class);
+		reactorHash.put("GetJanusGraphMetaModel", GetJanusGraphMetaModelReactor.class);
+		reactorHash.put("CreateJanusGraphDatabase", CreateJanusGraphDatabaseReactor.class);
 
 		// Query Struct Reactors
 		// builds the select portion of the QS
@@ -672,6 +712,7 @@ public class ReactorFactory {
 		// specifies that our pixel operations after this point are dealing with the
 		// specified database
 		reactorHash.put("Database", DatabaseReactor.class);
+		reactorHash.put("AuditDatabase", AuditDatabaseReactor.class);
 		reactorHash.put("API", APIReactor.class);
 		reactorHash.put("FileRead", FileReadReactor.class);
 		reactorHash.put("JdbcSource", JdbcSourceReactor.class);
@@ -698,6 +739,7 @@ public class ReactorFactory {
 		reactorHash.put("Convert", ConvertReactor.class);
 		reactorHash.put("GenerateFrameFromRVariable", GenerateFrameFromRVariableReactor.class);
 		reactorHash.put("GenerateFrameFromPyVariable", GenerateFrameFromPyVariableReactor.class);
+		reactorHash.put("GenerateFrameFromPolarsVariable", GenerateFrameFromPolarsVariableReactor.class);
 		reactorHash.put("GenerateH2FrameFromRVariable", GenerateH2FrameFromRVariableReactor.class);
 		// reactorHash.put("SynchronizeToR", SynchronizeToRReactor.class);
 
@@ -929,6 +971,11 @@ public class ReactorFactory {
 		reactorHash.put("RunClassification", RunClassificationReactor.class);
 		reactorHash.put("RunAssociatedLearning", RunAssociatedLearningReactor.class);
 
+		// In mem storage of data
+		reactorHash.put("StoreValue", StoreValue.class);
+		reactorHash.put("RetrieveValue", RetrieveValue.class);
+		reactorHash.put("GraphPlan", GraphPlanReactor.class);
+
 		// App Metadata
 //		reactorHash.put("MyApps", MyAppsReactor.class);
 		reactorHash.put("MyDatabases", MyDatabasesReactor.class);
@@ -966,6 +1013,11 @@ public class ReactorFactory {
 
 		// Forms
 		reactorHash.put("UpdateForm", UpdateFormReactor.class);
+
+		// Pixels for legacy playsheets
+		reactorHash.put("RunPlaysheetMethod", prerna.reactor.legacy.playsheets.RunPlaysheetMethodReactor.class);
+		reactorHash.put("RunPlaysheet", prerna.reactor.legacy.playsheets.RunPlaysheetReactor.class);
+		reactorHash.put("GetPlaysheetParams", prerna.reactor.legacy.playsheets.GetPlaysheetParamsReactor.class);
 
 		// LSA
 		reactorHash.put("LSASpaceColumnLearned", LSASpaceColumnLearnedReactor.class);
@@ -1194,7 +1246,7 @@ public class ReactorFactory {
 			}
 		}
 		if (frame == null && insight != null) {
-			frame = insight.getCurrentFrame();
+			frame = (ITableDataFrame) insight.getDataMaker();
 		}
 
 		return getReactor(reactorId, frame, parentReactor);
@@ -1265,6 +1317,10 @@ public class ReactorFactory {
 				} else if (frame instanceof PandasFrame) {
 					if (pandasFrameHash.containsKey(reactorId)) {
 						reactor = pandasFrameHash.get(reactorId).getDeclaredConstructor().newInstance();
+					}
+				} else if (frame instanceof PolarsFrame) {
+					if (polarsFrameHash.containsKey(reactorId)) {
+						reactor = polarsFrameHash.get(reactorId).getDeclaredConstructor().newInstance();
 					}
 				}
 
@@ -1365,6 +1421,8 @@ public class ReactorFactory {
 			return rFrameHash;
 		} else if (key.equals("PY")) {
 			return pandasFrameHash;
+		} else if (key.equals("POLARS")) {
+			return polarsFrameHash;
 		} else if (key.equals("NATIVE")) {
 			return nativeFrameHash;
 		} else if (key.equals("TINKER")) {

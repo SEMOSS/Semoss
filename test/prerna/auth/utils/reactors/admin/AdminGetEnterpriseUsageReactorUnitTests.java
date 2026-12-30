@@ -46,10 +46,6 @@ import prerna.om.Insight;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 
-/**
- * The usage reactors for admins: who may run them, and what they ask of the
- * usage service.
- */
 class AdminGetEnterpriseUsageReactorUnitTests {
 
 	@Test

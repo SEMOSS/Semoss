@@ -36,12 +36,10 @@ import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.google.gson.reflect.TypeToken;
 import com.microsoft.playwright.Page;
 
-import prerna.auth.User;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -50,7 +48,6 @@ import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.remoteviewer.service.RemoteBrowserSession;
 import prerna.remoteviewer.service.RemoteBrowserSessionManager;
 import prerna.sablecc2.om.PixelDataType;
@@ -104,8 +101,8 @@ public class GeneratePlaywrightRecordingMetadataReactor extends AbstractReactor 
 			}
 			// In Playground mode, use the model already selected for that room. The
 			// explicit engine is the fallback used by the standalone recorder.
-			Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(this.insight.getUser());
-			String roomEngineId = sourceRoom == null ? "" : resolveRoomModelId(sourceRoom, userIdAndType);
+			String userId = this.insight.getUser().getPrimaryLoginToken().getId();
+			String roomEngineId = sourceRoom == null ? "" : resolveRoomModelId(sourceRoom, userId);
 			String engineId = !roomEngineId.isBlank() ? roomEngineId : requestedEngineId;
 			if (engineId.isBlank()) {
 				throw new IllegalArgumentException("No model is available for recording metadata generation");
@@ -139,7 +136,8 @@ public class GeneratePlaywrightRecordingMetadataReactor extends AbstractReactor 
 		}
 		RemoteBrowserSession session = RemoteBrowserSessionManager.getInstance().getSession(sessionId)
 				.orElseThrow(() -> new IllegalArgumentException("Remote browser session was not found"));
-		if (!session.isOwnedBy(this.insight.getUser())) {
+		String userId = this.insight.getUser().getPrimaryLoginToken().getId();
+		if (!userId.equals(session.getUserId())) {
 			throw new IllegalArgumentException("Remote browser session does not belong to the current user");
 		}
 		return session;
@@ -150,7 +148,7 @@ public class GeneratePlaywrightRecordingMetadataReactor extends AbstractReactor 
 	 * {@code modelId}; newer room writers may also populate {@code ROOM.MODEL_ID}.
 	 * Resolve both representations so old and new rooms behave identically.
 	 */
-	static String resolveRoomModelId(Room room, Pair<String, String> userIdAndType) {
+	static String resolveRoomModelId(Room room, String userId) {
 		if (room == null) {
 			return "";
 		}
@@ -169,8 +167,8 @@ public class GeneratePlaywrightRecordingMetadataReactor extends AbstractReactor 
 
 		// A cached Room can predate the latest UpdateRoomOptions call. Read the
 		// persisted row once before declaring the room model unavailable.
-		if (userIdAndType != null && !ValueUtils.isBlank(userIdAndType.getValue0()) && room.getId() != null) {
-			Room persisted = ModelInferenceLogsUtils.getRoomById(room.getId(), userIdAndType);
+		if (userId != null && !userId.isBlank() && room.getId() != null) {
+			Room persisted = ModelInferenceLogsUtils.getRoomById(room.getId(), userId);
 			if (persisted != null && persisted != room) {
 				resolved = clean(persisted.getModelId());
 				if (resolved.isBlank()) {
@@ -433,12 +431,7 @@ public class GeneratePlaywrightRecordingMetadataReactor extends AbstractReactor 
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Generates privacy-safe title, intent, description, and a suggested filename from actual remote-browser recording actions")
-				.key(ReactorKeysEnum.LIMIT, key -> key.type(Integer.class).description(
-						"The number of recent room messages to include as context when roomId is given, capped at 20; defaults to 8."))
-				.key("recording_name_hint",
-						"An optional hint, such as the original request, that the model uses as secondary context when it writes the title, intent and description. Sensitive values are removed and it is cut to 300 characters.");
+	public String getReactorDescription() {
+		return "Generates privacy-safe title, intent, description, and a suggested filename from actual remote-browser recording actions";
 	}
 }

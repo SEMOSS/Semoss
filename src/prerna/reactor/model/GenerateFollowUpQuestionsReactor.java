@@ -31,12 +31,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Locale;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
-
-import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -55,7 +53,6 @@ import prerna.engine.impl.model.message.ResponseMessage;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.playground.PlaygroundUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.sablecc2.om.GenRowStruct;
@@ -63,7 +60,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 
@@ -71,8 +67,8 @@ public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 
 	public GenerateFollowUpQuestionsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.ROOM_ID.getKey(),
-				ReactorKeysEnum.LIMIT.getKey(), ReactorKeysEnum.PARAM_VALUES_MAP.getKey(), SUGGESTION_CONTEXT,
-				ReactorKeysEnum.PARENT_MESSAGE_ID.getKey() };
+				ReactorKeysEnum.LIMIT.getKey(), ReactorKeysEnum.PARAM_VALUES_MAP.getKey(),
+				SUGGESTION_CONTEXT, ReactorKeysEnum.PARENT_MESSAGE_ID.getKey() };
 		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0 };
 	}
 
@@ -82,15 +78,18 @@ public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 		String modelId = this.keyValue.get(this.keysToGet[0]);
 		String roomId = this.keyValue.get(this.keysToGet[1]);
 
-		User user = requireUser();
+		User user = this.insight.getUser();
+		if (user == null) {
+			throw new IllegalArgumentException("You are not properly logged in");
+		}
 		if (!SecurityEngineUtils.userCanViewEngine(user, modelId)) {
 			throw new IllegalArgumentException(
 					"Model " + modelId + " does not exist or user does not have access to this model");
 		}
 
 		IModelEngine modelEngine = Utility.getModel(modelId);
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
-		ModelInferenceLogsUtils.validUserRoom(roomId, userIdAndType);
+		String userId = user.getPrimaryLoginToken().getId();
+		ModelInferenceLogsUtils.validUserRoom(roomId, userId);
 
 		Room sourceRoom = RoomUtils.getOrLoadRoom(roomId, insight);
 		Room room = sourceRoom.createInferenceSnapshot();
@@ -105,8 +104,8 @@ public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 			parentId = room.getMessages().getLast().getMessageId();
 		}
 		String anchorId = parentId;
-		AbstractMessage anchor = room.getMessages().stream().filter(message -> anchorId.equals(message.getMessageId()))
-				.findFirst()
+		AbstractMessage anchor = room.getMessages().stream()
+				.filter(message -> anchorId.equals(message.getMessageId())).findFirst()
 				.orElseThrow(() -> new IllegalArgumentException("Parent message does not belong to this room"));
 		if (!isSettledResponse(anchor)) {
 			return new NounMetadata(Map.of("suggestions", List.of()), PixelDataType.MAP);
@@ -115,15 +114,14 @@ public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 
 		Map<String, Object> params = generationParameters(getParamMap(), room.getOptionsMap());
 		int numResponses = parsePositiveInt(this.keyValue.get(ReactorKeysEnum.LIMIT.getKey()), 3);
-		params.put("schema",
-				jsonToMap(String.format(PlaygroundUtils.FOLLOW_UP_SUGGESTIONS_SCHEMA, numResponses, numResponses)));
+		params.put("schema", jsonToMap(String.format(PlaygroundUtils.FOLLOW_UP_SUGGESTIONS_SCHEMA,
+				numResponses, numResponses)));
 		String prompt = PlaygroundUtils.FOLLOW_UP_SUGGESTIONS_PROMPT
 				+ "\nCurrently attached capabilities (context only):\n"
 				+ new com.google.gson.Gson().toJson(resolvedCapabilitySummaries(room, context));
-		InputMessage input = InputMessage.builder(room).withText(prompt).withModelType(modelEngine.getModelType())
-				.withParamMap(params).build();
-		// Preserve existing model/parameter controls for engines that do not use
-		// history.
+		InputMessage input = InputMessage.builder(room).withText(prompt)
+				.withModelType(modelEngine.getModelType()).withParamMap(params).build();
+		// Preserve existing model/parameter controls for engines that do not use history.
 		boolean useHistory = Room.shouldPersistTurn(input, modelEngine) && modelEngine.keepsConversationHistory();
 		input.setParentMessageId(useHistory ? parentId : null);
 		Object useHistoryParam = params.get("use_history");
@@ -243,16 +241,15 @@ public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 		if (context.get("tools") instanceof List<?> tools) {
 			for (Object value : tools) {
 				if (value instanceof Map<?, ?> tool) {
-					addCapability(summaries, text(tool.get("name")), text(tool.get("description")),
-							"Browser/folder tools");
+					addCapability(summaries, text(tool.get("name")), text(tool.get("description")), "Browser/folder tools");
 				}
 			}
 		}
 		return new ArrayList<>(summaries.values());
 	}
 
-	private static void addCapability(Map<String, Map<String, String>> summaries, String name, String description,
-			String toolbox) {
+	private static void addCapability(Map<String, Map<String, String>> summaries, String name,
+			String description, String toolbox) {
 		if (!name.isBlank()) {
 			summaries.putIfAbsent(toolbox + "\n" + name,
 					Map.of("name", name, "description", description, "toolbox", toolbox));
@@ -283,20 +280,16 @@ public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 		return Map.of("suggestions", suggestions);
 	}
 
+	@SuppressWarnings("unchecked")
 	private Map<String, Object> getNamedMap(String key) {
-		Map<String, Object> map = ValueUtils.toStringKeyMap(namedMapValue(key));
-		return map == null ? Map.of() : map;
-	}
-
-	private Object namedMapValue(String key) {
 		GenRowStruct row = this.store.getGenRowStruct(key);
 		if (row != null && !row.isEmpty()) {
 			List<NounMetadata> maps = row.getNounsOfType(PixelDataType.MAP);
 			if (!maps.isEmpty()) {
-				return maps.get(0).getValue();
+				return (Map<String, Object>) maps.get(0).getValue();
 			}
 		}
-		return null;
+		return Map.of();
 	}
 
 	private static int parsePositiveInt(String value, int defaultValue) {
@@ -311,37 +304,52 @@ public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 		}
 	}
 
+	@SuppressWarnings("unchecked")
 	private Map<String, Object> getParamMap() {
 		GenRowStruct mapGrs = this.store.getGenRowStruct(ReactorKeysEnum.PARAM_VALUES_MAP.getKey());
 		if (mapGrs != null && !mapGrs.isEmpty()) {
 			List<NounMetadata> mapInputs = mapGrs.getNounsOfType(PixelDataType.MAP);
 			if (mapInputs != null && !mapInputs.isEmpty()) {
-				return ValueUtils.toStringKeyMap(mapInputs.get(0).getValue());
+				return (Map<String, Object>) mapInputs.get(0).getValue();
 			}
 		}
-		// The first map on the row that is not the suggestion context
-		Object context = namedMapValue(SUGGESTION_CONTEXT);
+		Map<String, Object> context = getNamedMap(SUGGESTION_CONTEXT);
 		for (NounMetadata noun : this.curRow.getNounsOfType(PixelDataType.MAP)) {
 			if (noun.getValue() != context) {
-				return ValueUtils.toStringKeyMap(noun.getValue());
+				return (Map<String, Object>) noun.getValue();
 			}
 		}
 		return null;
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"Generates suggested follow-up messages from room history and currently attached capabilities.")
-				.key(ReactorKeysEnum.ENGINE, "The model engine that generates follow up suggestions.")
-				.key(ReactorKeysEnum.ROOM_ID,
-						"The room id used to locate conversation history and attached capabilities.")
-				.key(ReactorKeysEnum.LIMIT, "Optional number of follow up suggestions to generate (defaults to 3).")
-				.key(ReactorKeysEnum.PARAM_VALUES_MAP, key -> key.type(Map.class))
-				.key(SUGGESTION_CONTEXT, key -> key.type(Map.class).description(
-						"Optional current attachment snapshot: mcp id references, browser tool name/description summaries, and unavailableReactors. Context only; never authorizes execution."))
-				.key(ReactorKeysEnum.PARENT_MESSAGE_ID,
-						"Optional conversation branch anchor; defaults to the latest room message.");
+	protected MCP_KEY_TYPE getKeyTypeForMCP(String key) {
+		if (SUGGESTION_CONTEXT.equals(key) || ReactorKeysEnum.PARAM_VALUES_MAP.getKey().equals(key)) {
+			return MCP_KEY_TYPE.OBJECT;
+		}
+		return super.getKeyTypeForMCP(key);
+	}
+
+	@Override
+	public String getReactorDescription() {
+		return "Generates suggested follow-up messages from room history and currently attached capabilities.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
+			return "The model engine that generates follow up suggestions.";
+		} else if (key.equals(ReactorKeysEnum.ROOM_ID.getKey())) {
+			return "The room id used to locate conversation history and attached capabilities.";
+		} else if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "Optional number of follow up suggestions to generate (defaults to 3).";
+		}
+		if (SUGGESTION_CONTEXT.equals(key)) {
+			return "Optional current attachment snapshot: mcp id references, browser tool name/description summaries, and unavailableReactors. Context only; never authorizes execution.";
+		}
+		if (ReactorKeysEnum.PARENT_MESSAGE_ID.getKey().equals(key)) {
+			return "Optional conversation branch anchor; defaults to the latest room message.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

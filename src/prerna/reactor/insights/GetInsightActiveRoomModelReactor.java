@@ -30,23 +30,18 @@ package prerna.reactor.insights;
 import java.util.Map;
 
 import org.apache.commons.lang3.StringUtils;
-import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class GetInsightActiveRoomModelReactor extends AbstractReactor {
 
 	private static final String MODEL_ID_OPTION_KEY = "modelId";
-	/**
-	 * Older rooms stored the model under these option keys. Same keys AgentRunner
-	 * reads.
-	 */
+	/** Older rooms stored the model under these option keys. Same keys AgentRunner reads. */
 	private static final String[] LEGACY_MODEL_ID_OPTION_KEYS = { "engine", "model", "engineId" };
 
 	@Override
@@ -56,12 +51,12 @@ public class GetInsightActiveRoomModelReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Insight is not associated with any room");
 		}
 		User user = this.insight.getUser();
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
+		String userId = user.getPrimaryLoginToken().getId();
 
 		// The cached room is the one RunAgent works on, so it carries the model the
 		// run resolved even when that never reached the stored row.
 		Room cachedRoom = user.getRoomHash().get(roomId);
-		Room storedRoom = ModelInferenceLogsUtils.getRoomById(roomId, userIdAndType);
+		Room storedRoom = ModelInferenceLogsUtils.getRoomById(roomId, userId);
 		if (cachedRoom == null && storedRoom == null) {
 			throw new IllegalArgumentException("Room " + roomId + " does not exist");
 		}
@@ -104,8 +99,7 @@ public class GetInsightActiveRoomModelReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Get the active model for the room set in the current insight")
-				.noKeys();
+	public String getReactorDescription() {
+		return "Get the active model for the room set in the current insight";
 	}
 }

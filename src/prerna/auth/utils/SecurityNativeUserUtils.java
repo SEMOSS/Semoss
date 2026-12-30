@@ -27,8 +27,9 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
-import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,17 +45,17 @@ import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
+import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnOrderBySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
-import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 
@@ -74,41 +75,6 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 	private static final String PHONE_EXTENSION_COL = SMSS_USER_TABLE_NAME + "__PHONEEXTENSION";
 	private static final String COUNTRY_CODE_COL = SMSS_USER_TABLE_NAME + "__COUNTRYCODE";
 
-	/**
-	 * Finds an account that awaits its first sign in and has no password, under a
-	 * person's id or email: the first admin's, kept with no login type, or a native
-	 * one an admin added with no password. True, the native login type, the id,
-	 * then the email
-	 */
-	private static final String FIND_ACCOUNT_WITH_NO_PASSWORD = "SELECT ID, TYPE FROM SMSS_USER "
-			+ "WHERE AWAITINGFIRSTLOGIN=? AND (TYPE IS NULL OR TYPE='' "
-			+ "OR (TYPE=? AND (PASSWORD IS NULL OR PASSWORD=''))) AND (ID=? OR ID=?)";
-	/**
-	 * Gives an account with no password a person's details, login type and
-	 * password: the row's id, then the condition on its login type
-	 */
-	private static final String CLAIM_ACCOUNT_WITH_NO_PASSWORD = "UPDATE SMSS_USER SET ID=?, NAME=?, USERNAME=?, "
-			+ "EMAIL=?, TYPE=?, PASSWORD=?, SALT=?, PHONE=?, PHONEEXTENSION=?, COUNTRYCODE=? WHERE ID=?";
-	/** Finds a native login's account: the id, then the native login type */
-	private static final String FIND_NATIVE_LOGIN = "SELECT ID FROM SMSS_USER WHERE ID=? AND TYPE=?";
-	/**
-	 * Adds a native user, who is never an admin, starts unlocked and awaits their
-	 * first sign in
-	 */
-	private static final String INSERT_NATIVE_USER = "INSERT INTO SMSS_USER (ID, NAME, USERNAME, EMAIL, TYPE, ADMIN, "
-			+ "PASSWORD, SALT, DATECREATED, LOCKED, PHONE, PHONEEXTENSION, COUNTRYCODE, AWAITINGFIRSTLOGIN) "
-			+ "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
-	/** Stores a password in the password history */
-	private static final String INSERT_PASSWORD_HISTORY = "INSERT INTO PASSWORD_HISTORY (ID, USERID, TYPE, PASSWORD, "
-			+ "SALT, DATE_ADDED) VALUES (?,?,?,?,?,?)";
-	/** The ids of a user's stored passwords for a login type, the newest first */
-	private static final String PASSWORD_HISTORY_NEWEST_FIRST = "SELECT ID FROM PASSWORD_HISTORY WHERE USERID=? "
-			+ "AND TYPE=? ORDER BY DATE_ADDED DESC";
-	/** Deletes a stored password */
-	private static final String DELETE_PASSWORD_HISTORY = "DELETE FROM PASSWORD_HISTORY WHERE ID=?";
-	/** Sets an account's salt and password: salt, password, user id, then type */
-	private static final String RESET_PASSWORD = "UPDATE SMSS_USER SET SALT=?, PASSWORD=? WHERE ID=? AND TYPE=?";
-
 	private SecurityNativeUserUtils() {
 
 	}
@@ -118,23 +84,10 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Adds a new user to the database with no all-models default, as
-	 * self-registration does. The account awaits the person's first sign in. An
-	 * account with no password that awaits its first sign in, under the person's id
-	 * or email, is claimed instead: the first admin's, kept with no login type, or
-	 * a native one an admin added with no password. It takes the person's details,
-	 * login type and password, and what was set up for it moves to the person's id
-	 * and login type. A native account an admin set a password for is never
-	 * claimed: the person signs in with that password. Nothing is added when the id
-	 * has a native account already. The user row, the move and the first password
-	 * in the password history are saved in one transaction, so a failure saves none
-	 * of them.
+	 * Adds a new user to the database
 	 * 
-	 * @param newUser  the person
-	 * @param password their password
-	 * @return whether the person was added; false when their id has a native
-	 *         account already or they could not be saved
-	 * @throws IllegalArgumentException when the person's information is not valid
+	 * @param userName String representing the name of the user to add
+	 * @throws IllegalArgumentException
 	 */
 	public static Boolean addNativeUser(AccessToken newUser, String password) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -145,120 +98,165 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 				int userLimit = Integer.parseInt(userLimitStr);
 				int currentUserCount = SecurityQueryUtils.getApplicationUserCount();
 
-				// A limit of 0 or less sets no limit
 				if (userLimit > 0 && currentUserCount + 1 > userLimit) {
 					throw new SemossPixelException("User limit exceeded the max value of " + userLimit);
 				}
 			} catch (NumberFormatException e) {
-				classLogger.error("The user limit {} is not a whole number, so no limit is applied",
-						Utility.cleanLogString(userLimitStr), e);
+				classLogger.error("Unable to add native user.", e);
+				classLogger.error("User limit is not a valid numeric value");
 			}
 		}
 
 		validInformation(newUser, password, true);
-		String newType = ValueUtils.toStringOrNull(newUser.getProvider());
 
-		try {
-			AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
-			String salt = AbstractSecurityUtils.generateSalt();
-			String hashedPassword = (AbstractSecurityUtils.hash(password, salt));
-			java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
-			// read before the transaction, since the rules can be loaded from the database
-			int passReuseCount = PasswordRequirements.getInstance().getPassReuseCount();
-			String[] claimed = new String[2];
-			// null when the id has a native account already, otherwise whether model
-			// usage limits moved
-			Boolean limitsMoved = QueryExecutionUtility.write(securityDb, connection -> {
-				boolean moved = false;
-				// An account with no password, under the person's id or email, waits for
-				// them to sign up
-				String[] noPassword = QueryExecutionUtility.queryOne(connection, FIND_ACCOUNT_WITH_NO_PASSWORD, ps -> {
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector(USERID_COL));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(NAME_COL, "==", ADMIN_ADDED_USER));
+		OrQueryFilter orFilter = new OrQueryFilter();
+		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", newUser.getId()));
+		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", newUser.getEmail()));
+		qs.addExplicitFilter(orFilter);
+
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			if (wrapper.hasNext()) {
+				// this was the old id that was added when the admin
+				String oldId = wrapper.next().getValues()[0].toString();
+				String newId = newUser.getId();
+
+				// this user was added by the user and we need to update
+				String salt = AbstractSecurityUtils.generateSalt();
+				String hashedPassword = (AbstractSecurityUtils.hash(password, salt));
+
+				java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
+
+				String updateQuery = "UPDATE SMSS_USER SET ID=?, NAME=?, USERNAME=?, EMAIL=?, TYPE=?, "
+						+ "PASSWORD=?, SALT=?, LASTLOGIN=?, PHONE=?, PHONEEXTENSION=?, COUNTRYCODE=?, "
+						+ "MODELMAXTOKENS=?, MODELMAXRESPONSETIME=?, MODELUSAGEFREQUENCY=?, MODELUSAGERESTRICTION=? "
+						+ "WHERE ID=?";
+				PreparedStatement ps = null;
+				try {
 					int parameterIndex = 1;
-					ps.setBoolean(parameterIndex++, true);
-					ps.setString(parameterIndex++, newType);
-					ps.setString(parameterIndex++, newUser.getId());
-					queryUtil.setNullableString(ps, parameterIndex++, newUser.getEmail());
-				}, rs -> new String[] { rs.getString(1), rs.getString(2) });
-				if (noPassword != null) {
-					String oldId = noPassword[0];
-					String oldType = noPassword[1];
-					String newId = newUser.getId();
-					boolean hasOldType = !ValueUtils.isBlank(oldType);
-					String claim = CLAIM_ACCOUNT_WITH_NO_PASSWORD
-							+ (hasOldType ? " AND TYPE=?" : " AND (TYPE IS NULL OR TYPE='')");
-
-					QueryExecutionUtility.executeUpdate(connection, claim, ps -> {
-						int parameterIndex = 1;
-						ps.setString(parameterIndex++, newId);
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getName());
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getUsername());
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getEmail());
-						ps.setString(parameterIndex++, newUser.getProvider().toString());
-						ps.setString(parameterIndex++, hashedPassword);
-						ps.setString(parameterIndex++, salt);
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getPhone());
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getPhoneExtension());
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getCountryCode());
-						// where
-						ps.setString(parameterIndex++, oldId);
-						if (hasOldType) {
-							ps.setString(parameterIndex++, oldType);
-						}
-					});
-
-					// the permissions and model usage limits kept with the account move to the
-					// person's id and login type
-					moved = SecurityUpdateUtils.moveAdminAddedUser(connection, oldId, oldType, newId, newType);
-					claimed[0] = oldId;
-					claimed[1] = oldType;
-				} else {
-					// an id has one native account
-					boolean hasNativeLogin = QueryExecutionUtility.queryOne(connection, FIND_NATIVE_LOGIN, ps -> {
-						ps.setString(1, newUser.getId());
-						ps.setString(2, newType);
-					}, rs -> rs.getString(1)) != null;
-					if (hasNativeLogin) {
-						return null;
+					ps = securityDb.getPreparedStatement(updateQuery);
+					ps.setString(parameterIndex++, newId);
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getName());
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getUsername());
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getEmail());
+					ps.setString(parameterIndex++, newUser.getProvider().toString());
+					ps.setString(parameterIndex++, hashedPassword);
+					ps.setString(parameterIndex++, salt);
+					ps.setTimestamp(parameterIndex++, timestamp);
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getPhone());
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getPhoneExtension());
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getCountryCode());
+					if (newUser.getModelMaxTokens() == 0) {
+						ps.setInt(parameterIndex++, java.sql.Types.INTEGER);
+					} else {
+						ps.setInt(parameterIndex++, newUser.getModelMaxTokens());
 					}
-					QueryExecutionUtility.executeUpdate(connection, INSERT_NATIVE_USER, ps -> {
-						int parameterIndex = 1;
-						ps.setString(parameterIndex++, newUser.getId());
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getName());
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getUsername());
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getEmail());
-						ps.setString(parameterIndex++, newUser.getProvider().toString());
-						// we never add ADMIN this way
-						ps.setBoolean(parameterIndex++, false);
-						ps.setString(parameterIndex++, hashedPassword);
-						ps.setString(parameterIndex++, salt);
-						ps.setTimestamp(parameterIndex++, timestamp);
-						// not locked ...
-						ps.setBoolean(parameterIndex++, false);
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getPhone());
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getPhoneExtension());
-						queryUtil.setNullableString(ps, parameterIndex++, newUser.getCountryCode());
-						// the person signs in after signing up
-						ps.setBoolean(parameterIndex++, true);
-					});
+					if (newUser.getModelMaxResponseTime() == 0.0) {
+						ps.setDouble(parameterIndex++, java.sql.Types.DOUBLE);
+					} else {
+						ps.setDouble(parameterIndex++, newUser.getModelMaxResponseTime());
+					}
+					securityDb.getQueryUtil().setStringEmptyAsNullable(ps, parameterIndex++,
+							newUser.getModelUsageRestriction());
+					securityDb.getQueryUtil().setStringEmptyAsNullable(ps, parameterIndex++,
+							newUser.getModelUsageFrequency());
+					// where
+					ps.setString(parameterIndex++, oldId);
+					ps.execute();
+					if (!ps.getConnection().getAutoCommit()) {
+						ps.getConnection().commit();
+					}
+				} catch (SQLException e) {
+					classLogger.error("Unable to add native user.", e);
+				} finally {
+					ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 				}
 
-				storeUserPassword(connection, newUser.getId(), newUser.getProvider().toString(), hashedPassword, salt,
-						timestamp, passReuseCount);
-				return moved;
-			});
-			if (limitsMoved == null) {
-				classLogger.info("User {} has a native account already", newUser.getId());
-				return false;
+				// need to update any other permissions that were set for this user
+				if (!oldId.equals(newId)) {
+					String[] updateQueries = new String[] { "UPDATE ENGINEPERMISSION SET USERID=? WHERE USERID=?",
+							"UPDATE PROJECTPERMISSION SET USERID=? WHERE USERID=?",
+							"UPDATE USERINSIGHTPERMISSION SET USERID=? WHERE USERID=?" };
+					for (String uQuery : updateQueries) {
+						try {
+							int parameterIndex = 1;
+							ps = securityDb.getPreparedStatement(uQuery);
+							ps.setString(parameterIndex++, newId);
+							ps.setString(parameterIndex++, oldId);
+							ps.execute();
+							if (!ps.getConnection().getAutoCommit()) {
+								ps.getConnection().commit();
+							}
+						} catch (SQLException e) {
+							classLogger.error("Unable to add native user.", e);
+						} finally {
+							ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
+						}
+					}
+				}
+
+				storeUserPassword(newUser.getId(), newUser.getProvider().toString(), hashedPassword, salt, timestamp);
+				return true;
+			} else {
+				// not added by admin
+				String salt = AbstractSecurityUtils.generateSalt();
+				String hashedPassword = (AbstractSecurityUtils.hash(password, salt));
+
+				java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
+
+				String insertQuery = "INSERT INTO SMSS_USER (ID, NAME, USERNAME, EMAIL, TYPE, ADMIN, PASSWORD, SALT, DATECREATED, "
+						+ "LOCKED, PHONE, PHONEEXTENSION, COUNTRYCODE, "
+						+ "MODELMAXTOKENS, MODELMAXRESPONSETIME, MODELUSAGEFREQUENCY, MODELUSAGERESTRICTION) "
+						+ "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+
+				PreparedStatement ps = null;
+				try {
+					int parameterIndex = 1;
+					ps = securityDb.getPreparedStatement(insertQuery);
+					ps.setString(parameterIndex++, newUser.getId());
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getName());
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getUsername());
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getEmail());
+					ps.setString(parameterIndex++, newUser.getProvider().toString());
+					// we never add ADMIN this way
+					ps.setBoolean(parameterIndex++, false);
+					ps.setString(parameterIndex++, hashedPassword);
+					ps.setString(parameterIndex++, salt);
+					ps.setTimestamp(parameterIndex++, timestamp);
+					// not locked ...
+					ps.setBoolean(parameterIndex++, false);
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getPhone());
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getPhoneExtension());
+					securityDb.getQueryUtil().setNullableString(ps, parameterIndex++, newUser.getCountryCode());
+					if (newUser.getModelMaxTokens() == 0) {
+						ps.setInt(parameterIndex++, java.sql.Types.INTEGER);
+					} else {
+						ps.setInt(parameterIndex++, newUser.getModelMaxTokens());
+					}
+					if (newUser.getModelMaxResponseTime() == 0.0) {
+						ps.setDouble(parameterIndex++, java.sql.Types.DOUBLE);
+					} else {
+						ps.setDouble(parameterIndex++, newUser.getModelMaxResponseTime());
+					}
+					securityDb.getQueryUtil().setStringEmptyAsNullable(ps, parameterIndex++,
+							newUser.getModelUsageRestriction());
+					securityDb.getQueryUtil().setStringEmptyAsNullable(ps, parameterIndex++,
+							newUser.getModelUsageFrequency());
+					ps.execute();
+					if (!ps.getConnection().getAutoCommit()) {
+						ps.getConnection().commit();
+					}
+				} catch (SQLException e) {
+					classLogger.error("Unable to add native user.", e);
+				} finally {
+					ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
+				}
+
+				storeUserPassword(newUser.getId(), newUser.getProvider().toString(), hashedPassword, salt, timestamp);
+				return true;
 			}
-			// Grants and limits that moved are marked changed, and a claimed account's
-			// new id is recorded, only after the transaction commits
-			if (limitsMoved) {
-				AccessChangeVersion.markChanged();
-			}
-			if (claimed[0] != null) {
-				SecurityUpdateUtils.auditAccountClaimed(claimed[0], claimed[1], newUser, null);
-			}
-			return true;
 		} catch (Exception e) {
 			classLogger.error("Unable to add native user.", e);
 		}
@@ -267,88 +265,114 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Stores a password in the user's password history, and deletes their older
-	 * passwords beyond the newest ones the password reuse rule checks, in the
-	 * caller's transaction. Nothing is deleted when the rule checks no passwords.
-	 *
-	 * @param connection     the connection of the caller's transaction
-	 * @param userId         the user id
-	 * @param type           the user's login type
-	 * @param hashPassword   the hashed password
-	 * @param salt           the password's salt
-	 * @param timestamp      when the password was set
-	 * @param passReuseCount how many of the newest passwords the reuse rule checks
-	 * @throws Exception when a statement fails
+	 * Store the password for the user
+	 * 
+	 * @param userId
+	 * @param type
+	 * @param hashPassword
+	 * @param salt
+	 * @param timestamp
+	 * @param cal
+	 * @throws Exception
 	 */
-	static void storeUserPassword(Connection connection, String userId, String type, String hashPassword, String salt,
-			java.sql.Timestamp timestamp, int passReuseCount) throws Exception {
-		QueryExecutionUtility.executeUpdate(connection, INSERT_PASSWORD_HISTORY, ps -> {
+	public static void storeUserPassword(String userId, String type, String hashPassword, String salt,
+			java.sql.Timestamp timestamp) throws Exception {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		String insertQuery = "INSERT INTO PASSWORD_HISTORY (ID, USERID, TYPE, PASSWORD, SALT, DATE_ADDED) "
+				+ "VALUES (?,?,?,?,?,?)";
+
+		PreparedStatement ps = null;
+		try {
 			int parameterIndex = 1;
+			ps = securityDb.getPreparedStatement(insertQuery);
 			ps.setString(parameterIndex++, UUID.randomUUID().toString());
 			ps.setString(parameterIndex++, userId);
 			ps.setString(parameterIndex++, type);
 			ps.setString(parameterIndex++, hashPassword);
 			ps.setString(parameterIndex++, salt);
 			ps.setTimestamp(parameterIndex++, timestamp);
-		});
+			ps.execute();
+			if (!ps.getConnection().getAutoCommit()) {
+				ps.getConnection().commit();
+			}
+		} catch (SQLException e) {
+			classLogger.error("Unable to add native user.", e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
+		}
 
+		int passReuseCount = PasswordRequirements.getInstance().getPassReuseCount();
 		if (passReuseCount > 0) {
+			List<String> deleteIds = new ArrayList<>();
+
 			// do we have too many stored passwords?
 			// keep the newest ones, which are the ones isPreviousPassword checks
-			List<String> storedIds = QueryExecutionUtility.queryList(connection, PASSWORD_HISTORY_NEWEST_FIRST, ps -> {
-				ps.setString(1, userId);
-				ps.setString(2, type);
-			}, rs -> rs.getString(1));
-			if (storedIds.size() > passReuseCount) {
-				List<String> deleteIds = storedIds.subList(passReuseCount, storedIds.size());
-				QueryExecutionUtility.executeBatch(connection, DELETE_PASSWORD_HISTORY, deleteIds,
-						(statement, deleteId) -> statement.setString(1, deleteId));
+			SelectQueryStruct qs = new SelectQueryStruct();
+			qs.addSelector(new QueryColumnSelector("PASSWORD_HISTORY__ID"));
+			qs.addSelector(new QueryColumnSelector("PASSWORD_HISTORY__USERID"));
+			qs.addSelector(new QueryColumnSelector("PASSWORD_HISTORY__DATE_ADDED"));
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PASSWORD_HISTORY__USERID", "==", userId));
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PASSWORD_HISTORY__TYPE", "==", type));
+			qs.addOrderBy(new QueryColumnOrderBySelector("PASSWORD_HISTORY__DATE_ADDED", "DESC"));
+			int counter = 0;
+
+			try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+				while (wrapper.hasNext()) {
+					if (passReuseCount > counter) {
+						wrapper.next();
+						counter++;
+						continue;
+					}
+					String idToDelete = wrapper.next().getValues()[0].toString();
+					deleteIds.add(idToDelete);
+				}
+			} catch (Exception e) {
+				classLogger.error("Unable to add native user.", e);
+			}
+
+			if (!deleteIds.isEmpty()) {
+				try {
+					QueryExecutionUtility.executeBatch(securityDb, "DELETE FROM PASSWORD_HISTORY WHERE ID=?", deleteIds,
+							(statement, deleteId) -> statement.setString(1, deleteId));
+				} catch (SQLException e) {
+					classLogger.error("Unable to add native user.", e);
+				}
 			}
 		}
 	}
 
 	/**
-	 * Checks a native user's username, email, password and phone number before the
-	 * account is created, and sets the phone number on the token to its digits
-	 * only. Every check runs, so the error lists all the problems together.
-	 *
-	 * @param newUser   the person, with the details to check
-	 * @param password  the password to check
-	 * @param isNewUser whether to also refuse an email that a native user has
-	 *                  already
-	 * @throws IllegalArgumentException when any of the details is not valid
+	 * Basic validation of the user information before creating it.
+	 * 
+	 * @param newUser
+	 * @param password
+	 * @param newUser
 	 */
 	static void validInformation(AccessToken newUser, String password, boolean isNewUser) {
-		// Every check runs even when an earlier one fails, so the error lists all
-		// the problems at once
 		String error = "";
 		// User name validation
 		try {
 			validUsername(newUser.getUsername());
 		} catch (Exception e) {
-			classLogger.error("The username of native user {} was not accepted",
-					Utility.cleanLogString(newUser.getId()), e);
+			classLogger.error("Unable to validate required native-user fields.", e);
 			error += e.getMessage();
 		}
 		try {
 			validEmail(newUser.getEmail(), isNewUser);
 		} catch (Exception e) {
-			classLogger.error("The email of native user {} was not accepted", Utility.cleanLogString(newUser.getId()),
-					e);
+			classLogger.error("Unable to validate required native-user fields.", e);
 			error += e.getMessage();
 		}
 		try {
 			validPassword(newUser.getId(), newUser.getProvider(), password);
 		} catch (Exception e) {
-			classLogger.error("The password of native user {} was not accepted",
-					Utility.cleanLogString(newUser.getId()), e);
+			classLogger.error("Unable to validate required native-user fields.", e);
 			error += e.getMessage();
 		}
 		try {
 			newUser.setPhone(formatPhone(newUser.getPhone()));
 		} catch (Exception e) {
-			classLogger.error("The phone number of native user {} was not accepted",
-					Utility.cleanLogString(newUser.getId()), e);
+			classLogger.error("Unable to validate required native-user fields.", e);
 			error += e.getMessage();
 		}
 		if (!error.isEmpty()) {
@@ -357,13 +381,12 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Checks the username and password a person signs in with against their native
-	 * account. A password still stored with a BCrypt salt is hashed again with
-	 * PBKDF2 once it has been checked.
-	 *
-	 * @param user     the native user's username
-	 * @param password the password the person typed
-	 * @return true when a native user has the username and the password is correct
+	 * Verifies user information provided in the log in screen to allow or not the
+	 * entry in the application.
+	 * 
+	 * @param user     user name
+	 * @param password
+	 * @return true if user exist and password is correct otherwise false.
 	 */
 	public static boolean logIn(String user, String password) {
 		Map<String, String> databaseUser = getUserFromDatabase(user);
@@ -388,8 +411,8 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 	 * after the password is verified, since that is when the plaintext is
 	 * available. Failures are logged so a valid login is not rejected.
 	 *
-	 * @param userId   the native user's id; nothing is done when it is null
-	 * @param password the password that was just checked, to hash again
+	 * @param userId
+	 * @param password
 	 */
 	private static void migrateCredentialToApprovedHash(String userId, String password) {
 		if (userId == null) {
@@ -426,11 +449,32 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 		});
 	}
 
+	static String getUsernameByUserId(String userId) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		/*
+		 * String query = "SELECT NAME FROM USER WHERE ID = '?1'"; query =
+		 * query.replace("?1", userId); IRawSelectWrapper wrapper =
+		 * WrapperManager.getInstance().getRawWrapper(securityDb, query);
+		 */
+
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector(NAME_COL));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", userId));
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			if (wrapper.hasNext()) {
+				return (String) wrapper.next().getValues()[0];
+			}
+		} catch (Exception e) {
+			classLogger.error("Unable to retrieve username by user ID.", e);
+		}
+		return null;
+	}
+
 	/**
-	 * Finds the id of the native user with this username.
-	 *
-	 * @param username the username
-	 * @return the user's id, or null when no native user has the username
+	 * Brings the user id from database.
+	 * 
+	 * @param username
+	 * @return userId if it exists otherwise null
 	 */
 	public static String getUserId(String username) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -444,24 +488,22 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(USERID_COL));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERNAME_COL, "==", username));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", AuthProvider.NATIVE.getLabel()));
-		String userId = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
-				userId = (String) wrapper.next().getValues()[0];
+				return (String) wrapper.next().getValues()[0];
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to retrieve user ID.", e);
 		}
-		return userId;
+		return null;
 
 	}
 
 	/**
-	 * Finds the email of the native user with this username.
-	 *
-	 * @param username the username
-	 * @return the user's email, or null when no native user has the username or the
-	 *         user has no email
+	 * Brings the email from database.
+	 * 
+	 * @param username
+	 * @return email if it exists otherwise null
 	 */
 	public static String getUserEmail(String username) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -474,23 +516,21 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(EMAIL_COL));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERNAME_COL, "==", username));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", AuthProvider.NATIVE.getLabel()));
-		String email = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
-				email = (String) wrapper.next().getValues()[0];
+				return (String) wrapper.next().getValues()[0];
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to retrieve user email.", e);
 		}
-		return email;
+		return null;
 	}
 
 	/**
-	 * Whether a native user has this email.
-	 *
-	 * @param email the email, matched exactly
-	 * @return whether a native user has it; false also when the check fails
+	 * Check if the email exists
+	 * 
+	 * @param email
+	 * @return
 	 */
 	public static boolean userEmailExists(String email) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -499,22 +539,20 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(EMAIL_COL, "==", email));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", AuthProvider.NATIVE.getLabel()));
 
-		boolean exists = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			exists = wrapper.hasNext();
+			return wrapper.hasNext();
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the user email exists.", e);
 		}
 
-		return exists;
+		return false;
 	}
 
 	/**
-	 * Finds the display name of the native user with this username.
-	 *
-	 * @param username the username
-	 * @return the user's name, or null when no native user has the username or the
-	 *         user has no name
+	 * Brings the user name from database.
+	 * 
+	 * @param username
+	 * @return userId if it exists otherwise null
 	 */
 	public static String getNameUser(String username) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -527,27 +565,23 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(NAME_COL));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERNAME_COL, "==", username));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", AuthProvider.NATIVE.getLabel()));
-		String name = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
 				IHeadersDataRow sjss = wrapper.next();
-				name = (String) sjss.getValues()[0];
+				return (String) sjss.getValues()[0];
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to retrieve the user name.", e);
 		}
 
-		return name;
+		return null;
 	}
 
 	/**
-	 * Reads the account of the native user with this username, its stored password
-	 * and salt included.
-	 *
-	 * @param username the username
-	 * @return the account's values by column name, such as {@code ID}; empty when
-	 *         no native user has the username
+	 * Brings all the user basic information from the database.
+	 * 
+	 * @param username
+	 * @return User retrieved from the database otherwise null.
 	 */
 	private static Map<String, String> getUserFromDatabase(String username) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -599,14 +633,11 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Whether the password matches the user's current password, by hashing it with
-	 * the stored salt.
-	 *
-	 * @param userId   the user's id
-	 * @param type     the user's login type
-	 * @param password the password to check
-	 * @return whether it is the user's current password; false also when there is
-	 *         no such account or the check fails
+	 * 
+	 * @param userId
+	 * @param type
+	 * @param password
+	 * @return
 	 */
 	public static boolean isCurrentPassword(String userId, AuthProvider type, String password) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -628,19 +659,16 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 			classLogger.error("Unable to verify whether the provided password matches the current password.", e);
 		}
 
-		// with no account there is no hash and no salt, which matches no password
-		return credentialMatches(password, hashedPassword, salt);
+		String typedHash = hash(password, salt);
+		return hashedPassword.equals(typedHash);
 	}
 
 	/**
-	 * Whether the password matches one of the user's newest passwords in the
-	 * password history, as many as the password reuse rule covers. False when the
-	 * reuse count is less than one.
-	 *
-	 * @param userId   the user's id
-	 * @param type     the user's login type
-	 * @param password the password to check
-	 * @return whether it is one of those passwords; false also when the check fails
+	 * 
+	 * @param userId
+	 * @param type
+	 * @param password
+	 * @return
 	 */
 	public static boolean isPreviousPassword(String userId, AuthProvider type, String password) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -648,7 +676,7 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 		try {
 			passReuseCount = PasswordRequirements.getInstance().getPassReuseCount();
 		} catch (Exception e) {
-			classLogger.error("Failed to read how many earlier passwords cannot be used again", e);
+			classLogger.error("Unable to verify whether the provided password matches a previous password.", e);
 		}
 		if (passReuseCount < 1) {
 			return false;
@@ -664,7 +692,6 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("PASSWORD_HISTORY__DATE_ADDED", "DESC"));
 		qs.setLimit(passReuseCount);
 
-		boolean previousPassword = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
 				Object[] previousPass = wrapper.next().getValues();
@@ -672,27 +699,23 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 				String salt = (String) previousPass[1];
 				String testPass = hash(password, salt);
 				if (hashPass.equals(testPass)) {
-					previousPassword = true;
-					break;
+					return true;
 				}
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the provided password matches a previous password.", e);
 		}
 
-		return previousPassword;
+		return false;
 	}
 
 	/**
-	 * Resets a native user's password: the new salt and hash, and the password
-	 * history with its older passwords deleted, are saved in one transaction.
+	 * Reset the user password
 	 * 
-	 * @param userId   the user id
-	 * @param password the new password
-	 * @return the user id
-	 * @throws IllegalArgumentException when the password is not valid, or cannot be
-	 *                                  saved, in which case nothing is saved
-	 * @throws Exception                when the password rules cannot be read
+	 * @param token
+	 * @param password
+	 * @return
+	 * @throws Exception
 	 */
 	public static String performResetPassword(String userId, String password) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -702,27 +725,26 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 		// validate the new password to run the edit logic
 		String salt = AbstractSecurityUtils.generateSalt();
 		String hashPassword = AbstractSecurityUtils.hash(password, salt);
-		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
-		// read before the transaction, since the rules can be loaded from the database
-		int passReuseCount = PasswordRequirements.getInstance().getPassReuseCount();
+		String updateQuery = "UPDATE SMSS_USER SET SALT=?, PASSWORD=? WHERE ID=?";
+		PreparedStatement ps = null;
 		try {
-			QueryExecutionUtility.write(securityDb, connection -> {
-				// an id names a person only together with its login type, so an account of
-				// another type with the same id keeps its own values
-				QueryExecutionUtility.executeUpdate(connection, RESET_PASSWORD, ps -> {
-					int parameterIndex = 1;
-					ps.setString(parameterIndex++, salt);
-					ps.setString(parameterIndex++, hashPassword);
-					ps.setString(parameterIndex++, userId);
-					ps.setString(parameterIndex++, AuthProvider.NATIVE.getLabel());
-				});
-				storeUserPassword(connection, userId, AuthProvider.NATIVE.getLabel(), hashPassword, salt, timestamp,
-						passReuseCount);
-				return null;
-			});
-		} catch (Exception e) {
+			ps = securityDb.getPreparedStatement(updateQuery);
+			int parameterIndex = 1;
+			ps.setString(parameterIndex++, salt);
+			ps.setString(parameterIndex++, hashPassword);
+			ps.setString(parameterIndex++, userId);
+			ps.execute();
+
+			java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
+			storeUserPassword(userId, AuthProvider.NATIVE.getLabel(), hashPassword, salt, timestamp);
+
+			if (!ps.getConnection().getAutoCommit()) {
+				ps.getConnection().commit();
+			}
+		} catch (SQLException e) {
 			classLogger.error("Unable to reset the user password in the native user store.", e);
-			throw new IllegalArgumentException("Unable to reset the password", e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 		}
 
 		return userId;

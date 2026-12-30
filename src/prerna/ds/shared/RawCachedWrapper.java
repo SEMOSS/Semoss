@@ -34,165 +34,109 @@ import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRawSelectWrapper;
 
-/**
- * Reads rows that are cached in memory.
- * <p>
- * The rows are collected before they are read, so there is no engine, nothing
- * to execute and nothing to close.
- */
 public class RawCachedWrapper implements IRawSelectWrapper {
 
-	private CachedIterator iterator = null;
-
-	/**
-	 * Says whether the cache still has to be filled.
-	 *
-	 * @return true until {@link CachedIterator#processCache()} marks the cache as
-	 *         complete
-	 */
+	CachedIterator iterator = null;
+	
 	public boolean first() {
-		return this.iterator.getFirst();
+		return iterator.getFirst();
 	}
-
-	/**
-	 * Gets the cached rows, and starts an empty cache when there is none.
-	 *
-	 * @return the cached rows
-	 */
+	
 	public CachedIterator getIterator() {
-		if (this.iterator == null) {
-			this.iterator = new CachedIterator();
+		if(this.iterator == null) {
+			iterator = new CachedIterator();
 		}
-		return this.iterator;
+		return iterator;
 	}
 
-	/**
-	 * Sets the cached rows to read.
-	 *
-	 * @param iterator the cached rows
-	 */
-	public void setIterator(CachedIterator iterator) {
-		this.iterator = iterator;
-	}
-
-	/**
-	 * Does nothing. The rows are already cached.
-	 */
-	@Override
-	public void execute() {
-		// the rows are already cached
-	}
-
-	/**
-	 * Ignores the query. The rows are already cached, so there is no query to run.
-	 */
-	@Override
-	public void setQuery(String query) {
-		// the rows are already cached, so there is no query to run
-	}
-
-	/**
-	 * Returns null, because this wrapper has no query to run.
-	 */
-	@Override
-	public String getQuery() {
-		return null;
-	}
-
-	/**
-	 * Ignores the engine. The rows come from the cache.
-	 */
-	@Override
-	public void setEngine(IDatabaseEngine engine) {
-		// the rows come from the cache, not from an engine
-	}
-
-	/**
-	 * Returns null, because the rows come from the cache and not from an engine.
-	 */
-	@Override
-	public IDatabaseEngine getEngine() {
-		return null;
-	}
-
-	/**
-	 * Checks whether the cache has another row.
-	 */
-	@Override
-	public boolean hasNext() {
-		return this.iterator.hasNext();
-	}
-
-	/**
-	 * Reads the next row from the cache.
-	 */
-	@Override
-	public IHeadersDataRow next() {
-		return this.iterator.next();
-	}
-
-	/**
-	 * Gets the names of the columns from the cache.
-	 */
-	@Override
-	public String[] getHeaders() {
-		return this.iterator.getHeaders();
-	}
-
-	/**
-	 * Gets the types of the columns from the cache.
-	 */
-	@Override
-	public SemossDataType[] getTypes() {
-		return this.iterator.getColTypes();
-	}
-
-	/**
-	 * Gets the number of rows that {@link CachedIterator#getInitSize()} reports.
-	 */
-	@Override
-	public long getNumRows() {
-		return this.iterator.getInitSize();
-	}
-
-	/**
-	 * Multiplies the number of rows by the number of columns.
-	 */
-	@Override
-	public long getNumRecords() {
-		return getNumRows() * getHeaders().length;
-	}
-
-	/**
-	 * Does nothing. The cache keeps its own position.
-	 */
-	@Override
-	public void reset() {
-		// the cache keeps its own position
-	}
-
-	/**
-	 * Does nothing. The rows are in memory, so nothing is open.
-	 */
-	@Override
-	public void close() throws IOException {
-		// the rows are in memory, so nothing is open
-	}
-
-	/**
-	 * Returns false. The rows are read one at a time.
-	 */
 	@Override
 	public boolean flushable() {
 		return false;
 	}
-
-	/**
-	 * Returns null, because this wrapper cannot give its rows as one text.
-	 */
+	
 	@Override
 	public String flush() {
 		return null;
 	}
+	
+	@Override
+	public void execute() {
+		// TODO Auto-generated method stub
+		
+	}
 
+	@Override
+	public void setQuery(String query) {
+		// TODO Auto-generated method stub
+
+	}
+
+	@Override
+	public String getQuery() {
+		// TODO Auto-generated method stub
+		return null;
+	}
+
+	@Override
+	public void close() throws IOException {
+		// TODO Auto-generated method stub
+		
+	}
+
+	@Override
+	public void setEngine(IDatabaseEngine engine) {
+		// TODO Auto-generated method stub
+
+	}
+
+	@Override
+	public boolean hasNext() {
+		// TODO Auto-generated method stub
+		return iterator.hasNext();
+	}
+
+	@Override
+	public IHeadersDataRow next() {
+		// TODO Auto-generated method stub
+		return iterator.next();
+	}
+
+	@Override
+	public String[] getHeaders() {
+		// TODO Auto-generated method stub
+		return iterator.getHeaders();
+	}
+
+	@Override
+	public SemossDataType[] getTypes() {
+		// TODO Auto-generated method stub
+		return iterator.getColTypes();
+	}
+
+	@Override
+	public long getNumRows() {
+		return iterator.getInitSize();
+	}
+
+	@Override
+	public long getNumRecords() {
+		return iterator.getInitSize() * getHeaders().length;
+	}
+	
+	@Override
+	public void reset() {
+		// TODO Auto-generated method stub
+
+	}
+
+	public void setIterator(CachedIterator pi) {
+		// TODO Auto-generated method stub
+		this.iterator = pi;
+	}
+
+	@Override
+	public IDatabaseEngine getEngine() {
+		// TODO Auto-generated method stub
+		return null;
+	}
 }

@@ -41,6 +41,7 @@ import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -69,10 +70,8 @@ import com.jayway.jsonpath.spi.json.GsonJsonProvider;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.om.Insight;
@@ -256,8 +255,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 	private Map<String, String> otherPropsToType = new HashMap<>();
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.clusterUrl = this.smssProp.getProperty(Constants.HOSTNAME);
 		this.username = this.smssProp.getProperty(Constants.USERNAME);
@@ -497,7 +496,10 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			throw new NotImplementedException("Document management features are disabled for this instance");
 		}
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -553,8 +555,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 		for (String document : sourceNames) {
 			String documentName = Paths.get(document).getFileName().toString();
 			// remove the physical documents
-			File documentFile = storedDocumentToRemove(new File(DOCUMENT_FOLDER), documentName);
-			if (documentFile != null) {
+			File documentFile = new File(DOCUMENT_FOLDER, documentName);
+			if (documentFile.exists()) {
 				try {
 					FileUtils.forceDelete(documentFile);
 				} catch (IOException e) {
@@ -590,9 +592,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 				throw new IllegalArgumentException("Insight must be provided to run Model Engine Encoder");
 			}
 			IModelEngine engine = Utility.getModel(this.embedderEngineId);
-			EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
-					Arrays.asList(new String[] { searchStatement }), insight,
-					EmbeddingPurposeEnum.QUERY.toParameters());
+			EmbeddingsModelEngineResponse embeddingsResponse = engine
+					.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
 			vectorString = GSON.toJson(convertListNumToJsonArray(embeddingsResponse.getResponse().get(0)));
 		}
 
@@ -603,7 +604,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				sizeParam = Integer.parseInt(parameters.get("size") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid size parameter: {}", Utility.cleanLogString(e.getMessage()));
+				classLogger.warn("Given illegal size parameter: ", e.getMessage());
 			}
 		}
 		size = Math.min(limitParam, sizeParam);
@@ -614,7 +615,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				kParam = Integer.parseInt(parameters.get("k") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid k parameter: {}", Utility.cleanLogString(e.getMessage()));
+				classLogger.warn("Given illegal size parameter: ", e.getMessage());
 			}
 		}
 		k = Math.min(kParam, 9999);
@@ -625,7 +626,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				fromParam = Integer.parseInt(parameters.get("from") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid from parameter: {}", Utility.cleanLogString(e.getMessage()));
+				classLogger.warn("Given illegal from parameter: ", e.getMessage());
 			}
 		}
 		baseFrom = Math.max(fromParam, 0);
@@ -748,7 +749,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				sizeParam = Integer.valueOf(parameters.get("size") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid size parameter: {}", Utility.cleanLogString(e.getMessage()));
+				classLogger.warn("Given illegal size parameter: ", e.getMessage());
 			}
 		}
 		if (sizeParam != null && sizeParam > 0) {
@@ -765,7 +766,10 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			searchAfter = null;
 		}
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<IQueryFilter> filters = (List<IQueryFilter>) parameters.remove("filters");
 		if (filters == null) {
@@ -852,8 +856,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 		for (String source : sources) {
 			Map<String, Object> fileInfo = new HashMap<>();
 			fileInfo.put("fileName", source);
-			File thisF = AbstractVectorDatabaseEngine.storedDocument(documentsDir, source);
-			if (thisF != null && thisF.isFile()) {
+			File thisF = new File(documentsDir, source);
+			if (thisF.exists() && thisF.isFile()) {
 				long fileSizeInBytes = thisF.length();
 				double fileSizeInMB = (double) fileSizeInBytes / (1024);
 				SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
@@ -890,7 +894,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				sizeParam = Integer.valueOf(parameters.get("size") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid size parameter: {}", Utility.cleanLogString(e.getMessage()));
+				classLogger.warn("Given illegal size parameter: ", e.getMessage());
 			}
 		}
 		if (sizeParam != null && sizeParam > 0) {
@@ -1185,7 +1189,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 				return false;
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed HEAD request to {}", url, e);
+			classLogger.error("Failed HEAD request to {}: {}", url, e.getMessage());
 			throw new RuntimeException("Failed to check index existence; see above log.", e);
 		}
 	}

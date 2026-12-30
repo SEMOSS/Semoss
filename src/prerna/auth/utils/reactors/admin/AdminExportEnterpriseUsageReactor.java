@@ -32,7 +32,6 @@ import java.awt.Color;
 import java.awt.Font;
 import java.io.BufferedWriter;
 import java.io.OutputStream;
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -57,7 +56,7 @@ import org.apache.commons.text.StringEscapeUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jfree.chart.ChartFactory;
-import org.jfree.chart.ChartUtils;
+import org.jfree.chart.ChartUtilities;
 import org.jfree.chart.axis.NumberAxis;
 import org.jfree.chart.axis.NumberTickUnit;
 import org.jfree.chart.block.BlockBorder;
@@ -79,7 +78,6 @@ import prerna.auth.utils.SecurityQueryUtils;
 import prerna.logging.SemossLogUtils;
 import prerna.om.InsightFile;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -93,17 +91,11 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(AdminExportEnterpriseUsageReactor.class);
 
-	private static final String NOTES = """
-			Requests Count INPUT Rows; Token Totals Sum Recorded INPUT And RESPONSE Token Counts. \
-			Raw Latency Is In Milliseconds. Cache And Thinking Tokens Are Provider-Reported Detail, \
-			Not Additional Total Tokens. Activity Events Are Separate From Model Requests. \
-			Audit Logs List Access Changes, App And Engine Setting Changes, Denied Requests And Usage Limit \
-			Changes, In UTC, Without Their Old Or New Values Or Denial Reasons. Missing Values Are Unavailable. \
-			Coverage Depends On Enabled Logging And Retention. Costs Are In US Dollars: Recorded Costs Are What \
-			Each Call Was Billed At Its Model's Prices Then, And Estimated Costs Price Calls Logged Before Costs \
-			Were Recorded At Their Model's Current Base Rates; Calls Of Models With No Known Prices Have No Cost. \
-			No Message Bodies Are Included. \
-			When Period Lengths Differ, Volume Comparisons Use Daily Averages; Distinct Counts Are Not Normalized.""";
+	private static final String NOTES = "Requests Count INPUT Rows; Token Totals Sum Recorded INPUT And RESPONSE Token Counts. "
+			+ "Raw Latency Is In Milliseconds. Cache And Thinking Tokens Are Provider-Reported Detail, Not Additional Total Tokens. "
+			+ "Activity Events Are Separate From Model Requests. Missing Values Are Unavailable. "
+			+ "Coverage Depends On Enabled Logging And Retention. No Message Bodies Or Billed Spend Are Included. "
+			+ "When Period Lengths Differ, Volume Comparisons Use Daily Averages; Distinct Counts Are Not Normalized.";
 
 	public AdminExportEnterpriseUsageReactor() {
 		this.keysToGet = new String[] { "source", "view", "format", "startDate", "endDate", "user", "app", "model",
@@ -120,8 +112,6 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 			if (SecurityAdminUtils.getInstance(insight.getUser()) == null) {
 				throw new IllegalArgumentException("User Must Be An Admin To Export Enterprise Usage");
 			}
-			// When the platform turns on exporter rights, an admin also needs the
-			// exporter flag on their user row
 			if (AbstractSecurityUtils.adminSetExporter() && !SecurityQueryUtils.userIsExporter(insight.getUser())) {
 				throw new IllegalArgumentException("User Does Not Have Export Permission");
 			}
@@ -131,22 +121,14 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 			keyValue.remove("model");
 			String format = keyValue.getOrDefault("format", "csv").toLowerCase(Locale.ROOT);
 			String view = keyValue.getOrDefault("view", "overview").toLowerCase(Locale.ROOT);
-			// A CSV file holds any view, and a PDF holds the overview only
 			if (!Set.of("csv", "pdf").contains(format) || !Set.of("overview", "ranking", "logs").contains(view)
 					|| (format.equals("pdf") && !view.equals("overview"))) {
 				throw new IllegalArgumentException("Unsupported Export Format Or View");
 			}
 			Source source = EnterpriseUsageUtils.option(Source.class, keyValue.getOrDefault("source", "model"));
-			if (source == Source.AUDIT && !view.equals("logs")) {
-				throw new IllegalArgumentException("Audit Exports Include The Change Log Only");
-			}
-			// The cleaned values go back into keyValue, which scope() reads for the
-			// report and the audit record
 			keyValue.put("format", format);
 			keyValue.put("view", view);
 			keyValue.put("source", source.name().toLowerCase(Locale.ROOT));
-			// Without a comparison period, the overview compares against the period
-			// of the same length that ends the day before startDate
 			if (view.equals("overview") && !keyValue.containsKey("comparisonStartDate")
 					&& !keyValue.containsKey("comparisonEndDate")) {
 				LocalDate start = LocalDate.parse(keyValue.get("startDate"));
@@ -161,8 +143,6 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 				if (source != Source.MODEL) {
 					throw new IllegalArgumentException("Rankings Require Model Usage");
 				}
-				// Fails on a dimension that is not a Dimension value, before any query
-				// runs
 				EnterpriseUsageUtils.option(EnterpriseUsageUtils.Dimension.class, keyValue.get("dimension"));
 				sections.put("Top 20 " + title(keyValue.get("dimension")) + " Consumers",
 						query(source, View.RANKING, false, 20));
@@ -193,8 +173,6 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 			succeeded = true;
 			return new NounMetadata(downloadKey, PixelDataType.CONST_STRING, PixelOperationType.FILE_DOWNLOAD);
 		} catch (Exception e) {
-			// A partly written file is removed. An IllegalArgumentException keeps
-			// its message for the caller, and any other failure gets a general one
 			if (file != null) {
 				try {
 					Files.deleteIfExists(file);
@@ -224,29 +202,8 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 			start = keyValue.get("comparisonStartDate");
 			end = keyValue.get("comparisonEndDate");
 		}
-		List<Map<String, Object>> rows = (List<Map<String, Object>>) EnterpriseUsageUtils
-				.report(source, view, start, end, keyValue.get("user"), keyValue.get("app"), keyValue.get("engine"),
-						keyValue.get("dimension"), limit, 0)
-				.get("rows");
-		return rows.stream().map(AdminExportEnterpriseUsageReactor::inDollars).toList();
-	}
-
-	/**
-	 * A row with each cost in US dollars, as {@code ..._COST_USD}, in place of its
-	 * millionths of a dollar.
-	 */
-	static Map<String, Object> inDollars(Map<String, Object> row) {
-		Map<String, Object> converted = new LinkedHashMap<>();
-		row.forEach((key, value) -> {
-			if (key.endsWith("COST_MICROS")) {
-				// A scale of 6 reads the whole number of millionths as dollars
-				converted.put(key.substring(0, key.length() - "MICROS".length()) + "USD",
-						value instanceof Number micros ? BigDecimal.valueOf(micros.longValue(), 6) : null);
-			} else {
-				converted.put(key, value);
-			}
-		});
-		return converted;
+		return (List<Map<String, Object>>) EnterpriseUsageUtils.report(source, view, start, end, keyValue.get("user"),
+				keyValue.get("app"), keyValue.get("engine"), keyValue.get("dimension"), limit, 0).get("rows");
 	}
 
 	/** Exports the selected dashboard source with its explicit benchmark. */
@@ -258,18 +215,14 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 				LocalDate.parse(keyValue.get("endDate"))) + 1;
 		long benchmarkDays = ChronoUnit.DAYS.between(LocalDate.parse(keyValue.get("comparisonStartDate")),
 				LocalDate.parse(keyValue.get("comparisonEndDate"))) + 1;
-		// Totals that add up over days, so each can be divided by its period's
-		// days for a daily average; distinct counts and rates are not
 		Set<String> additive = Set.of("REQUESTS", "TOKENS", "INPUT_TOKENS", "OUTPUT_TOKENS", "CACHE_READ_TOKENS",
-				"CACHE_CREATION_TOKENS", "THINKING_TOKENS", "COST_USD", "RECORDED_COST_USD", "ESTIMATED_COST_USD",
-				"COSTED_REQUESTS", "PRICED_REQUESTS", "EVENTS", "FAILED", "SUCCEEDED");
+				"CACHE_CREATION_TOKENS", "THINKING_TOKENS", "EVENTS", "FAILED", "SUCCEEDED");
 		List<Map<String, Object>> metrics = new ArrayList<>();
 		current.forEach((key, value) -> {
 			Map<String, Object> row = new LinkedHashMap<>();
 			row.put("Metric", title(key));
 			row.put("Current", value);
 			row.put("Benchmark", previous.get(key));
-			// Daily averages are added only when the two periods differ in length
 			if (currentDays != benchmarkDays) {
 				row.put("Current Days", currentDays);
 				row.put("Benchmark Days", benchmarkDays);
@@ -288,15 +241,13 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 			metrics.add(metric("Rated Responses", feedback.get("RATINGS")));
 			metrics.add(metric("Positive Feedback (%)", rate(feedback, "POSITIVE", "RATINGS")));
 			metrics.add(metric("Token Coverage (%)", rate(current, "TOKEN_ROWS", "MESSAGE_ROWS")));
-			metrics.add(metric("Cost Coverage (%)", rate(current, "PRICED_REQUESTS", "REQUESTS")));
 		} else {
 			metrics.add(metric("Activity Success Rate (%)", rate(current, "SUCCEEDED", "KNOWN_OUTCOMES")));
 		}
 		sections.put(label, metrics);
 		if (includeTrends) {
 			List<String> keys = source == Source.MODEL
-					? List.of("DAY", "REQUESTS", "USERS", "INPUT_TOKENS", "OUTPUT_TOKENS", "TOKENS", "COST_USD",
-							"LATENCY_MS")
+					? List.of("DAY", "REQUESTS", "USERS", "INPUT_TOKENS", "OUTPUT_TOKENS", "TOKENS", "LATENCY_MS")
 					: List.of("DAY", "EVENTS", "USERS", "FAILED", "KNOWN_OUTCOMES");
 			for (boolean benchmark : List.of(false, true)) {
 				List<Map<String, Object>> daily = new ArrayList<>();
@@ -327,7 +278,6 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 	private Map<String, Object> scope() {
 		Map<String, Object> scope = new LinkedHashMap<>();
 		for (String key : keysToGet) {
-			// The model key is folded into engine in execute, so it is not listed
 			if (key.equals("model")) {
 				continue;
 			}
@@ -337,8 +287,8 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Resolves report branding from the active, server-owned theme's
-	 * {@code client.brand.name} (version 3; older themes are migrated at startup).
+	 * Resolves report branding from the active, server-owned theme. The nested
+	 * {@code brand.name} takes precedence over the legacy top-level {@code name}.
 	 * Missing or invalid branding uses the platform default without blocking an
 	 * otherwise valid export. The returned name remains plain Unicode text and is
 	 * escaped at the output boundary, never interpolated into CSS or markup.
@@ -349,20 +299,22 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 		try {
 			if (AdminThemeUtils.getActiveAdminTheme() instanceof Map<?, ?> theme) {
 				Object value = theme.get("THEME_MAP");
-				// The theme map is read under its column name, or else under its name
-				// with the ADMIN_THEME table prefix
 				if (!(value instanceof String)) {
 					value = theme.get("ADMIN_THEME__THEME_MAP");
 				}
 				if (value instanceof String json && !json.isBlank()) {
 					JsonObject config = GSON.fromJson(json, JsonObject.class);
-					// a version 3 theme names the platform at client.brand.name
-					var client = config == null ? null : config.get("client");
-					var brand = client != null && client.isJsonObject() ? client.getAsJsonObject().get("brand") : null;
-					var name = brand != null && brand.isJsonObject() ? brand.getAsJsonObject().get("name") : null;
-					if (name != null && name.isJsonPrimitive() && name.getAsJsonPrimitive().isString()
-							&& !name.getAsString().isBlank()) {
-						return name.getAsString().strip();
+					if (config != null) {
+						var brand = config.get("brand");
+						for (JsonObject candidate : brand != null && brand.isJsonObject()
+								? List.of(brand.getAsJsonObject(), config)
+								: List.of(config)) {
+							var name = candidate.get("name");
+							if (name != null && name.isJsonPrimitive() && name.getAsJsonPrimitive().isString()
+									&& !name.getAsString().isBlank()) {
+								return name.getAsString().strip();
+							}
+						}
 					}
 				}
 			}
@@ -407,18 +359,15 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 			throws Exception {
 		Set<String> columns = new LinkedHashSet<>();
 		sections.values().forEach(rows -> rows.forEach(row -> columns.addAll(row.keySet())));
-		// ROW_NUM is the paging column of the report queries, not report data
 		columns.remove("ROW_NUM");
 		List<String> headers = new ArrayList<>(List.of("Section"));
 		columns.forEach(key -> headers.add(title(key)));
 		headers.addAll(scope.keySet());
 		headers.add("Notes");
 		try (BufferedWriter writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
-			// A byte order mark, so spreadsheet programs read the file as UTF-8
 			writer.write('\ufeff');
 			csvRow(writer, headers);
 			for (var section : sections.entrySet()) {
-				// An empty section still writes one row, so its name shows in the file
 				List<Map<String, Object>> rows = section.getValue().isEmpty() ? List.of(Map.of()) : section.getValue();
 				for (Map<String, Object> row : rows) {
 					List<Object> cells = new ArrayList<>(List.of(section.getKey()));
@@ -438,8 +387,6 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 			}
 			Object value = cells.get(i);
 			String text = value == null ? "" : value.toString();
-			// Text that starts with =, +, @ or - would run as a formula in a
-			// spreadsheet, so a leading quote keeps it as text
 			if (value instanceof String && text.stripLeading().matches("(?s)^[=+@-].*")) {
 				text = "'" + text;
 			}
@@ -464,14 +411,11 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 		String reportTitle = label + " Report";
 		List<Map<String, Object>> metrics = new ArrayList<>(sections.getOrDefault(label, List.of()));
 		List<String> metricOrder = model
-				? List.of("Requests", "Tokens", "Input Tokens", "Output Tokens", "Cost (USD)", "Recorded Cost (USD)",
-						"Estimated Cost (USD)", "Priced Requests", "Costed Requests", "Cost Coverage (%)", "Users",
-						"Apps", "Models", "Rooms", "Average Latency (ms)", "P95 Latency (ms)", "Rated Responses",
-						"Positive Feedback (%)", "Token Coverage (%)", "Message Rows", "Token Rows",
-						"Cache Read Tokens", "Cache Creation Tokens", "Thinking Tokens")
+				? List.of("Requests", "Tokens", "Input Tokens", "Output Tokens", "Users", "Apps", "Models", "Rooms",
+						"Average Latency (ms)", "P95 Latency (ms)", "Rated Responses", "Positive Feedback (%)",
+						"Token Coverage (%)", "Message Rows", "Token Rows", "Cache Read Tokens",
+						"Cache Creation Tokens", "Thinking Tokens")
 				: List.of("Events", "Users", "Succeeded", "Failed", "Known Outcomes", "Activity Success Rate (%)");
-		// Metrics follow metricOrder, and any metric not in it comes after, by
-		// name
 		metrics.sort(Comparator.<Map<String, Object>>comparingInt(row -> {
 			int index = metricOrder.indexOf(row.get("Metric"));
 			return index < 0 ? Integer.MAX_VALUE : index;
@@ -549,8 +493,6 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 		html.append("</tr></table><div class='filters'>");
 		for (String dimension : List.of("User", "App", "Engine")) {
 			String value = String.valueOf(scope.getOrDefault(dimension, ""));
-			// A blank filter reads as all, and an exact id given after a leading =
-			// shows without the =
 			html.append("<div><b>").append(dimension).append(": </b>").append(xml(
 					value.isBlank() ? "All " + dimension + "s" : value.startsWith("=") ? value.substring(1) : value))
 					.append("</div>");
@@ -558,9 +500,8 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 		html.append("</div><h2>Executive Summary</h2><table class='kpis'>");
 		String[][] cards = model
 				? new String[][] { { "Requests", "Model Requests" }, { "Tokens", "Recorded Tokens" },
-						{ "Cost (USD)", "Model Cost" }, { "Users", "Active Users" }, { "Apps", "Active Apps" },
-						{ "Models", "Active Models" }, { "Rooms", "Conversations" },
-						{ "Average Latency (ms)", "Average Latency" }, { "P95 Latency (ms)", "P95 Latency" } }
+						{ "Users", "Active Users" }, { "Apps", "Active Apps" }, { "Models", "Active Models" },
+						{ "Average Latency (ms)", "Average Latency" } }
 				: new String[][] { { "Events", "Activity Events" }, { "Users", "Active Platform Users" },
 						{ "Failed", "Failed Events" }, { "Activity Success Rate (%)", "Success Rate" } };
 		int columns = model ? 3 : 2;
@@ -574,9 +515,6 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 					.append(xml(pdfHeadline(metric.get("Current"), cards[i][0]))).append("</div><div class='detail'>");
 			if (metric.get("Benchmark") != null) {
 				html.append("Benchmark: ").append(xml(pdfValue(metric.get("Benchmark"), cards[i][0])));
-				// When the periods differ in length the change compares daily averages,
-				// and distinct counts, which cannot be averaged by day, show a note in
-				// place of a change
 				boolean perDay = metric.get("Current Per Day") instanceof Number;
 				Object current = perDay ? metric.get("Current Per Day") : metric.get("Current");
 				Object prior = perDay ? metric.get("Benchmark Per Day") : metric.get("Benchmark");
@@ -612,7 +550,7 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 				"<div class='page'><div class='eyebrow'>Period Comparison</div><h2>Usage Over Time</h2><p class='muted'>Both Complete Periods Align At Day 1. Blank Segments Mark Unreported Values Or Days Outside A Period. Quiet Days Are Zero For Volume Metrics.</p>");
 		List<Map<String, Object>> daily = sections.getOrDefault("Daily " + label, List.of());
 		List<Map<String, Object>> benchmark = sections.getOrDefault("Daily Benchmark " + label, List.of());
-		for (String metric : model ? List.of("Requests", "Tokens", "Cost (USD)") : List.of("Events", "Failed")) {
+		for (String metric : model ? List.of("Requests", "Tokens") : List.of("Events", "Failed")) {
 			html.append("<div class='chart'><h3>").append(xml(metric.equals("Failed") ? "Failed Events" : metric))
 					.append("</h3><img alt='").append(xml(metric)).append(" Comparison' src='")
 					.append(pdfChart(daily, benchmark, scope, metric)).append("' /></div>");
@@ -629,10 +567,8 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 					.append(prior ? "Benchmark Period" : "Reporting Period").append("</div><h2>Daily ")
 					.append(prior ? "Benchmark " : "").append(xml(label))
 					.append("</h2><p class='muted'>Recorded Daily Aggregates | Dates Use Log Database Time. Dates Without Records Are Omitted From This Table.</p>");
-			pdfTable(
-					html, prior ? benchmark : daily, model
-							? List.of("Day", "Requests", "Input Tokens", "Output Tokens", "Cost (USD)", "Users",
-									"Average Latency (ms)")
+			pdfTable(html, prior ? benchmark : daily,
+					model ? List.of("Day", "Requests", "Input Tokens", "Output Tokens", "Users", "Average Latency (ms)")
 							: List.of("Day", "Events", "Users", "Failed", "Known Outcomes"));
 			html.append("</div>");
 		}
@@ -696,16 +632,8 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 		if (!(value instanceof Number number)) {
 			return value == null ? "-" : value.toString();
 		}
-		if (metric.endsWith("(USD)")) {
-			NumberFormat dollars = NumberFormat.getCurrencyInstance(Locale.US);
-			// a cost under a cent keeps its first digits, rather than reading $0.00
-			double amount = number.doubleValue();
-			dollars.setMaximumFractionDigits(amount != 0 && Math.abs(amount) < 0.01 ? 6 : 2);
-			return dollars.format(amount);
-		}
 		NumberFormat format = NumberFormat.getNumberInstance(Locale.US);
 		format.setMaximumFractionDigits(2);
-		// A time in milliseconds shows in seconds
 		return format.format(metric.endsWith("(ms)") ? number.doubleValue() / 1000 : number.doubleValue())
 				+ (metric.endsWith("(ms)") ? " s" : metric.endsWith("(%)") ? "%" : "");
 	}
@@ -724,13 +652,9 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 			LocalDate from = LocalDate.parse(scope.get(prior ? "Comparison Start Date" : "Start Date").toString());
 			LocalDate to = LocalDate.parse(scope.get(prior ? "Comparison End Date" : "End Date").toString());
 			XYSeries series = new XYSeries(prior ? "Benchmark Period" : "Current Period");
-			// Both periods are plotted by day number from 1, so they line up on one
-			// axis
 			int day = 1;
 			for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1), day++) {
 				Map<String, Object> row = byDay.get(date.toString());
-				// A day with no row counts as zero, and a row without the metric leaves
-				// a gap in the line
 				Object value = row == null ? 0 : row.get(metric);
 				series.add(day, value instanceof Number number ? number : null);
 			}
@@ -749,7 +673,6 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 		plot.setOutlineVisible(false);
 		plot.setDomainGridlinesVisible(false);
 		plot.setRangeGridlinePaint(new Color(0xe2e8f0));
-		// Each day gets a point marker only when the period is 31 days or fewer
 		var renderer = new XYLineAndShapeRenderer(true, maxDays <= 31);
 		renderer.setSeriesPaint(0, new Color(0x2563eb));
 		renderer.setSeriesPaint(1, new Color(0x64748b));
@@ -759,7 +682,6 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 		plot.setRenderer(renderer);
 		NumberAxis domain = (NumberAxis) plot.getDomainAxis();
 		domain.setRange(0.5, maxDays + 0.5);
-		// About seven ticks across the axis, on whole days
 		domain.setTickUnit(new NumberTickUnit(Math.max(1, Math.ceil(maxDays / 7d))));
 		NumberAxis range = (NumberAxis) plot.getRangeAxis();
 		range.setStandardTickUnits(NumberAxis.createIntegerTickUnits());
@@ -775,7 +697,7 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 			axis.setTickMarksVisible(false);
 		}
 		return "data:image/png;base64,"
-				+ Base64.getEncoder().encodeToString(ChartUtils.encodeAsPNG(chart.createBufferedImage(1400, 460)));
+				+ Base64.getEncoder().encodeToString(ChartUtilities.encodeAsPNG(chart.createBufferedImage(1400, 460)));
 	}
 
 	private static String xml(Object value) {
@@ -786,11 +708,6 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 		if (value.equals("LATENCY_MS")) {
 			return "Average Latency (ms)";
 		}
-		if (value.endsWith("_USD")) {
-			return title(value.substring(0, value.length() - "_USD".length())) + " (USD)";
-		}
-		// Splits camelCase and snake_case keys into capitalized words, with ID in
-		// capitals
 		return java.util.Arrays.stream(value.replaceAll("([a-z])([A-Z])", "$1 $2").replace('_', ' ').split(" "))
 				.map(word -> word.isEmpty() ? ""
 						: word.equalsIgnoreCase("id") ? "ID"
@@ -800,27 +717,7 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Admin Only: Exports enterprise usage reports as audited CSV or PDF downloads.")
-				.key("app",
-						"Filters to apps whose id or name contains this text, or to the exact app id given after a leading =. Audit logs match the app id only.")
-				.key("comparisonEndDate",
-						"Last day, as YYYY-MM-DD, of the benchmark period the overview view compares against. When neither comparison date is given, the overview compares against the same number of days just before startDate.")
-				.key("comparisonStartDate",
-						"First day, as YYYY-MM-DD, of the benchmark period the overview view compares against. When neither comparison date is given, the overview compares against the same number of days just before startDate.")
-				.key("dimension",
-						"What the ranking view groups model usage by: user, app or model. The ranking export lists the top 20.")
-				.key("engine",
-						"Filters to engines whose id or name contains this text, or to the exact engine id given after a leading =.")
-				.key("format",
-						"The file to export: csv, the default, or pdf. A pdf export supports the overview view only.")
-				.key("model", "The engine filter, used when engine is not given. It matches the same way engine does.")
-				.key("source",
-						"Which logs to report on: model, the default, activity or audit. An audit export supports the logs view only, and the ranking view needs the model source.")
-				.key("user",
-						"Filters to users whose id or name contains this text, or to the exact user id given after a leading =. Audit logs match the acting or the affected user.")
-				.key("view",
-						"The report to export: overview, the default, ranking or logs. The logs view holds up to the newest 5000 rows.");
+	public String getReactorDescription() {
+		return "Exports Admin-Only Enterprise Usage Reports As Audited CSV Or PDF Downloads.";
 	}
 }
