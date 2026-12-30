@@ -43,8 +43,8 @@ import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.openrdf.query.QueryEvaluationException;
-import org.openrdf.query.TupleQueryResult;
+import org.eclipse.rdf4j.query.QueryEvaluationException;
+import org.eclipse.rdf4j.query.TupleQueryResult;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.algorithm.api.SemossDataType;
@@ -87,6 +87,22 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
+/**
+ * Turns a {@link SelectQueryStruct} into a SQL SELECT query.
+ * <p>
+ * A query struct names tables and columns by their conceptual names. The
+ * metadata of a database (the OWL) gives the physical name of each one. Without
+ * an engine, or with a basic one that has no OWL, the names are used as they
+ * are.
+ * <p>
+ * This class writes the SQL that most databases share. The
+ * {@link AbstractSqlQueryUtil} gives what differs, such as reserved words,
+ * function names and the limit, and a subclass overrides the parts that its
+ * database writes in another way.
+ * <p>
+ * The clauses are collected in fields while a query is composed, and they are
+ * not cleared afterwards, so every query needs an interpreter of its own.
+ */
 public class SqlInterpreter extends AbstractQueryInterpreter {
 
 	private static final Logger classLogger = LogManager.getLogger(SqlInterpreter.class);
@@ -112,25 +128,31 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	protected transient ITableDataFrame frame;
 	protected AbstractSqlQueryUtil queryUtil = SqlQueryUtilFactory.initialize(RdbmsTypeEnum.H2_DB);
 
-	// where the wheres are all kept
-	// key is always a combination of concept and comparator
-	// and the values are values
+	// the text of each condition. The WHERE and the HAVING clause join their
+	// conditions with AND
 	protected List<String> filterStatements = new ArrayList<>();
 	protected List<String> havingFilterStatements = new ArrayList<>();
 
+	// the columns that join two tables. The key is the two names of the join with a
+	// double underscore between them
 	protected transient Map<String, List<String[]>> relationshipConceptPropertiesMap = new HashMap<>();
 
+	// the text between SELECT and FROM, and each selector in it
 	protected String selectors = "";
 	protected Set<String> selectorList = new HashSet<>();
 	// keep selector alias
 	protected List<String> selectorAliases = new ArrayList<>();
-	// keep list of columns for tables
+	// the columns that the query returns, by the table name of the selector. A sort
+	// on a column is only added when the column is in here
 	protected Map<String, List<String>> retTableToCols = new HashMap<>();
 
+	// the alias of the custom FROM, when the query struct has one
 	protected String customFromAliasName = null;
+	// each entry is the physical name of a table and its alias
 	protected List<String[]> froms = new ArrayList<>();
 	// store the joins in the object for easy use
 	protected SqlJoinStructList joinStructList = new SqlJoinStructList();
+	// the aliases of the joined subqueries, whose columns are not in the OWL
 	protected List<String> subQsAliasNames = new ArrayList<>();
 
 	// if we have distinct
@@ -138,30 +160,53 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	protected List<StringBuilder> orderBys = new ArrayList<>();
 	protected List<StringBuilder> orderBySelectors = new ArrayList<>();
 
+	/**
+	 * Creates an interpreter without an engine or a frame, for a query struct that
+	 * already uses the physical names. It writes the SQL of an H2 database unless
+	 * another query util is set.
+	 * <p>
+	 * The interpreter of a subquery is also created with this constructor, by
+	 * reflection, so every subclass needs one without arguments.
+	 */
 	public SqlInterpreter() {
 
 	}
 
+	/**
+	 * Creates an interpreter for a database.
+	 *
+	 * @param engine the database, which must be an {@link IRDBMSEngine}, since that
+	 *               gives the query util of its type
+	 */
 	public SqlInterpreter(IDatabaseEngine engine) {
 		this.engine = engine;
 		this.queryUtil = ((IRDBMSEngine) engine).getQueryUtil();
 	}
 
+	/**
+	 * Creates an interpreter for a frame.
+	 *
+	 * @param frame the frame to query, which also gives the data types of its
+	 *              columns
+	 */
 	public SqlInterpreter(ITableDataFrame frame) {
 		this.frame = frame;
 	}
 
 	/**
-	 * Main method to invoke to take the QueryStruct to compose the appropriate SQL
-	 * query
+	 * Composes the SQL query of the query struct. A {@link HardSelectQueryStruct}
+	 * returns the query text it holds.
+	 * <p>
+	 * The joins are collected before the selectors, since a table is only added to
+	 * the FROM tables when there are no joins. The sorts come after the selectors,
+	 * since only something that the query returns can be sorted by. The clauses are
+	 * then written in the order that SQL needs.
 	 */
 	@Override
 	public String composeQuery() {
 		if (this.qs instanceof HardSelectQueryStruct) {
 			return ((HardSelectQueryStruct) this.qs).getQuery();
 		}
-		// if this is gen expression
-		// compose query and send it
 		/*
 		 * Need to create the query... This to consider: 1) the user is going to be
 		 * using the conceptual names as defined by the OWL (if present and OWL is the
@@ -181,6 +226,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		addFilters();
 		addHavingFilters();
 		addOrderBys();
+		// a distinct query must also return the custom sorts, which addOrderBys has
+		// collected
 		addOrderBySelector();
 
 		StringBuilder query = new StringBuilder("SELECT ");
@@ -206,6 +253,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			boolean appendStartingFrom = true;
 			if (this.joinStructList.isEmpty()) {
 				appendStartingFrom = false;
+				// without a join the query reads from one table, or from the frame when no
+				// selector named a table
 				query.append(" FROM ");
 				if (this.froms.isEmpty() && this.frame != null) {
 					query.append(frame.getName());
@@ -214,6 +263,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 					query.append(startPoint[0]).append(" ").append(startPoint[1]).append(" ");
 				}
 			} else {
+				// the join syntax starts with the FROM and its first table
 				query.append(" ").append(joinStructList.getJoinSyntax(appendStartingFrom));
 			}
 		}
@@ -229,8 +279,6 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			query.append(this.filterStatements.get(i).toString());
 		}
 
-		// grab the order by and get the corresponding display name for that order by
-		// column
 		query = appendGroupBy(query);
 		// add having filters
 		numFilters = this.havingFilterStatements.size();
@@ -252,9 +300,9 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 
 		if (logger.isDebugEnabled()) {
 			if (query.length() > 500) {
-				logger.debug("SQL QUERY....  " + query.substring(0, 500) + "...");
+				logger.debug("SQL query: {}...", query.substring(0, 500));
 			} else {
-				logger.debug("SQL QUERY....  " + query);
+				logger.debug("SQL query: {}", query);
 			}
 		}
 
@@ -325,6 +373,13 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
+	/**
+	 * Adds a selector to the SELECT clause under its alias, such as
+	 * {@code Title.Budget AS "Budget"}. The alias is stored, since a sort can use
+	 * it.
+	 *
+	 * @param selector the selector to add
+	 */
 	protected void addSelector(IQuerySelector selector) {
 		String alias = selector.getAlias();
 		String newSelector = processSelector(selector, true) + " AS " + "\"" + alias + "\"";
@@ -337,6 +392,11 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		selectorAliases.add(alias);
 	}
 
+	/**
+	 * Adds the custom sorts of a distinct query to the SELECT clause, under the
+	 * aliases {@code o0}, {@code o1} and so on. Many databases only sort a distinct
+	 * query by something that it returns.
+	 */
 	protected void addOrderBySelector() {
 		int counter = 0;
 		for (StringBuilder orderBySelector : this.orderBySelectors) {
@@ -353,12 +413,16 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Method is used to generate the appropriate syntax for each type of selector
-	 * Note, this returns everything without the alias since this is called again
-	 * from the base methods it calls to allow for complex math expressions
-	 * 
-	 * @param selector
-	 * @return
+	 * Builds the SQL text of a selector, without its alias. It hands the selector
+	 * to the method for its type: constant, column, function, arithmetic, opaque or
+	 * if-else. The methods for a selector that holds other selectors call this one
+	 * again, so expressions can be nested.
+	 *
+	 * @param selector           the selector
+	 * @param addProcessedColumn whether a column selector is stored as a column
+	 *                           that the query returns, which a sort needs. It is
+	 *                           false for a column inside an expression or a filter
+	 * @return its text, or null when the type of the selector is not supported
 	 */
 	public String processSelector(IQuerySelector selector, boolean addProcessedColumn) {
 		IQuerySelector.SELECTOR_TYPE selectorType = selector.getSelectorType();
@@ -378,6 +442,22 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return null;
 	}
 
+	/**
+	 * Builds the text of an if-else selector, such as
+	 * {@code CASE WHEN Title.Budget > 5 THEN 'high' ELSE 'low' END}.
+	 * <p>
+	 * An else part that is an if-else itself adds another {@code WHEN} to the same
+	 * {@code CASE}. A then part that is an if-else becomes a {@code CASE} of its
+	 * own, in parentheses.
+	 *
+	 * @param selector           the if-else selector
+	 * @param addProcessedColumn whether a column in it is stored as a column that
+	 *                           the query returns
+	 * @param anotherCondition   true when the selector is the else part of another
+	 *                           one, so it continues that {@code CASE} and does not
+	 *                           write {@code CASE} or {@code END}
+	 * @return the text of the expression
+	 */
 	private String processIfElseSelector(QueryIfSelector selector, boolean addProcessedColumn,
 			boolean anotherCondition) {
 		// get the condition first
@@ -392,7 +472,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		StringBuilder filterBuilder = new StringBuilder();
 		filterBuilder = this.processFilter(condition);
 
-		// builder shoudl have what we need at this point
+		// the condition is written the same way as a filter
 		buf.append(filterBuilder.toString());
 		buf.append("  THEN  ");
 
@@ -409,10 +489,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 
 		IQuerySelector antecedent = selector.getAntecedent();
 		if (antecedent != null) {
-			// if the antecedent is another if reactor.. we need to pull this and then
-			// continue
-			// if queryifselector - then start with another case
-			// otherwise go with else
+			// an else part that is another if-else adds its WHEN to this CASE. Anything
+			// else becomes the ELSE
 			if (antecedent instanceof QueryIfSelector) {
 				buf.append(" ");
 				buf.append(processIfElseSelector((QueryIfSelector) antecedent, addProcessedColumn, true));
@@ -429,11 +507,26 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return buf.toString();
 	}
 
+	/**
+	 * Builds the text of a constant selector. A number is written as it is, null as
+	 * {@code NULL}, and any other value as text in single quotes, with each quote
+	 * inside it doubled. A boolean is {@code true} or {@code false}, or a cast of 1
+	 * or 0 when the database has no boolean type.
+	 * <p>
+	 * A {@link SubQueryExpression} is run here. When the first value of its first
+	 * row is a number, that number is the text. When it is another value, the
+	 * constant itself is written as text. When the subquery fails or has no rows,
+	 * the text is {@code NULL}.
+	 *
+	 * @param selector the constant selector
+	 * @return the text of the constant
+	 */
 	protected String processConstantSelector(QueryConstantSelector selector) {
 		Object constant = selector.getConstant();
 		if (constant instanceof SubQueryExpression) {
 			ITask innerTask = null;
 			try {
+				// run the subquery and read only the first value of its first row
 				innerTask = ((SubQueryExpression) constant).generateQsTask();
 				innerTask.setLogger(logger);
 				if (innerTask.hasNext()) {
@@ -456,7 +549,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				}
 			}
 
-			// if this doesn't return anything...
+			// the subquery failed or has no rows
 			return "NULL";
 		} else if (constant == null) {
 			return "NULL";
@@ -479,11 +572,18 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * The second
-	 * 
-	 * @param selector
-	 * @param isTrueColumn
-	 * @return
+	 * Builds the text of a column selector, such as {@code Title.Budget}, and makes
+	 * sure that the query reads from its table.
+	 * <p>
+	 * The column can come from a joined subquery, from the custom FROM or from a
+	 * table. Only a column of a table has a physical name in the OWL.
+	 *
+	 * @param selector          the column selector
+	 * @param notEmbeddedColumn whether the query returns the column itself, so that
+	 *                          it is stored for a sort. It is false for a column
+	 *                          inside an expression or a filter
+	 * @return the alias of the table and the name of the column, with a period
+	 *         between them
 	 */
 	protected String processColumnSelector(QueryColumnSelector selector, boolean notEmbeddedColumn) {
 		String table = selector.getTable();
@@ -499,6 +599,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				physicalColName = this.queryUtil.escapeSubqueryColumnName(physicalColName);
 			}
 		} else {
+			// the alias on the selector goes first, then the one of the custom FROM, then
+			// the one of the table
 			if (tableAlias == null) {
 				if (this.customFromAliasName != null && !this.customFromAliasName.isEmpty()) {
 					tableAlias = this.customFromAliasName;
@@ -533,10 +635,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				}
 			}
 
-			// need to perform this check
-			// if there are no joins
-			// or all the joins are from a subquery
-			// we need to have a from table
+			// without joins the query needs the table in its FROM. With joins, the joins
+			// define the tables
 			if (this.joinStructList.isEmpty()) {
 				addFrom(table, tableAlias);
 			}
@@ -547,9 +647,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			this.retTableToCols.get(table).add(physicalColName);
 		}
 
-		// if its an illegal char
-		// first, you are a jerk for how you made your table
-		// but we will escape it
+		// a column whose name is a reserved word is escaped, such as with double quotes
 		if (queryUtil.isSelectorKeyword(physicalColName)) {
 			physicalColName = queryUtil.getEscapeKeyword(physicalColName);
 		}
@@ -557,10 +655,28 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return tableAlias + "." + physicalColName;
 	}
 
+	/**
+	 * Builds the text of a function selector, such as
+	 * {@code COUNT(DISTINCT Title.Genre)}. The query util writes it, since
+	 * databases have different names and arguments for the same function.
+	 *
+	 * @param selector the function selector
+	 * @return the text of the function call
+	 */
 	protected String processFunctionSelector(QueryFunctionSelector selector) {
 		return this.queryUtil.buildFunctionSyntax(selector, this);
 	}
 
+	/**
+	 * Builds the text of an arithmetic selector, such as
+	 * {@code ( CAST(Title.Revenue AS DECIMAL) - CAST(Title.Budget AS DECIMAL) )}.
+	 * Both sides are cast, so that the result keeps its fraction. A divisor of 0
+	 * becomes null through {@code NULLIF}, so the result is null and the query does
+	 * not fail.
+	 *
+	 * @param selector the arithmetic selector
+	 * @return the text of the calculation
+	 */
 	protected String processArithmeticSelector(QueryArithmeticSelector selector) {
 		IQuerySelector leftSelector = selector.getLeftSelector();
 		IQuerySelector rightSelector = selector.getRightSelector();
@@ -576,6 +692,14 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
+	/**
+	 * Returns the SQL that an opaque selector holds, as it is. When the selector
+	 * names a table and the query has no joins, the table is added to the FROM
+	 * tables.
+	 *
+	 * @param selector the opaque selector
+	 * @return its SQL
+	 */
 	protected String processOpaqueSelector(QueryOpaqueSelector selector) {
 		if (this.joinStructList.isEmpty() && selector.getTable() != null) {
 			addFrom(selector.getTable(), selector.getTable());
@@ -590,9 +714,11 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	/////////////////////////////////// ////////////////////////////////////////////////
 
 	/**
-	 * Adds the form statement for each table
-	 * 
-	 * @param conceptualTableName The name of the table
+	 * Adds a table to the FROM tables, unless it is already there. The physical
+	 * name of the table is used, and a reserved word is escaped.
+	 *
+	 * @param conceptualTableName the name of the table in the query struct
+	 * @param alias               the alias of the table in the query
 	 */
 	protected void addFrom(String conceptualTableName, String alias) {
 		// need to determine if we can have multiple froms or not
@@ -617,9 +743,12 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	////////////////////////////////////// /////////////////////////////////////////////
 
 	/**
-	 * Adds the joins for the query
+	 * Adds every relationship of the query struct to the joins. It can be a join of
+	 * two tables or a join with a subquery. Any other type is logged and skipped. A
+	 * join of two tables without a comparator uses {@code =}.
 	 */
 	public void addJoins() {
+		// the join list uses the query util to escape the columns of a subquery
 		if (this.queryUtil != null) {
 			this.joinStructList.setQueryUtil(this.queryUtil);
 		}
@@ -637,23 +766,27 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			} else if (relationship.getRelationType() == IRelation.RELATION_TYPE.SUBQUERY) {
 				addSubqueryJoin((SubqueryRelationship) relationship);
 			} else {
-				logger.info("Cannot process relationship of type: " + relationship.getRelationType());
+				logger.info("Cannot process relationship of type: {}", relationship.getRelationType());
 			}
 		}
 	}
 
 	/**
-	 * Adds the join to the relationHash which gets added to the query in
-	 * composeQuery
-	 * 
-	 * @param fromCol      The starting column, this can be just a table or
-	 *                     table__column
-	 * @param thisJoinType The comparator for the type of join
-	 * @param toCol        The ending column, this can be just a table or
-	 *                     table__column
+	 * Adds a join of two tables to the list of joins. The query later has it as
+	 * {@code FROM Title Title inner join Studio Studio on Title.Studio=Studio.Studio}.
+	 * When several pairs of columns connect the two tables, each pair is added.
+	 *
+	 * @param fromCol      the left side of the join, a table or
+	 *                     {@code table__column}
+	 * @param thisJoinType the type of the join, such as {@code left.outer.join},
+	 *                     whose periods become spaces
+	 * @param toCol        the right side of the join, a table or
+	 *                     {@code table__column}
+	 * @param comparator   the comparator between the two columns, such as {@code =}
 	 */
 	protected void addJoin(String fromCol, String thisJoinType, String toCol, String comparator) {
-		// get the parts of the join
+		// each entry holds the source table, source column, target table and target
+		// column
 		List<String[]> relConPropList = getRelationshipConceptProperties(fromCol, toCol);
 		for (String[] relConProp : relConPropList) {
 			String sourceTable = relConProp[0];
@@ -679,12 +812,30 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
+	/**
+	 * Adds a join with a subquery to the list of joins. The query later has it as
+	 * {@code inner join (SELECT ...) as sub on Title.Title=sub.Title}. A new
+	 * interpreter of this same class composes the subquery.
+	 * <p>
+	 * Each condition of the join is an array of a left column, a right column and a
+	 * comparator. A column is written as {@code TABLE__COLUMN}, where the table is
+	 * a table of the database or the alias of the subquery.
+	 *
+	 * @param rel the subquery with its alias, join type and conditions
+	 * @throws IllegalArgumentException when a column of a condition does not name
+	 *                                  its table
+	 * @throws NullPointerException     when the interpreter of the subquery cannot
+	 *                                  be created
+	 */
 	protected void addSubqueryJoin(SubqueryRelationship rel) {
 		SelectQueryStruct subQs = rel.getQs();
 		String queryAlias = rel.getQueryAlias();
 		String joinType = rel.getJoinType().replace(".", " ");
 		List<String[]> jDetails = rel.getJoinOnDetails();
 
+		// the subquery needs an interpreter of its own, since this one holds the
+		// clauses of the outer query. The same class writes the SQL of the same
+		// database
 		SqlInterpreter innerInterpreter = null;
 		try {
 			innerInterpreter = this.getClass().getDeclaredConstructor().newInstance();
@@ -714,6 +865,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			String fromColumn = null;
 			String toTable = null;
 			String toColumn = null;
+			// the left column of the condition. The block keeps its variables apart from
+			// those of the right column
 			{
 				final String fromConcept = jDetail[0];
 				if (!fromConcept.contains("__")) {
@@ -723,6 +876,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				fromTable = split[0];
 				fromColumn = split[1];
 				if (engine != null && !engine.isBasic()) {
+					// only the names of a database table are in the OWL. A column of the subquery
+					// keeps its name
 					if (!fromTable.equals(queryAlias)) {
 						// if we already have it, just grab from hash
 						if (conceptualConceptToPhysicalMap.containsKey(fromTable)) {
@@ -742,7 +897,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 						if (conceptualPropertyToPhysicalMap.containsKey(fromConcept)) {
 							fromColumn = conceptualPropertyToPhysicalMap.get(fromConcept);
 						}
-						// we don't have it... so query for it
+						// ask the OWL for the column. Its answer goes before the name from the map
 						String colURI = this.engine.getPhysicalUriFromPixelSelector(fromConcept);
 						if (colURI != null) {
 							// the class is the name of the column
@@ -753,6 +908,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 					}
 				}
 			}
+			// the right column of the condition, handled like the left one
 			{
 				final String toConcept = jDetail[1];
 				if (!toConcept.contains("__")) {
@@ -782,7 +938,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 						if (conceptualPropertyToPhysicalMap.containsKey(toConcept)) {
 							toColumn = conceptualPropertyToPhysicalMap.get(toConcept);
 						}
-						// we don't have it... so query for it
+						// ask the OWL for the column. Its answer goes before the name from the map
 						String colURI = this.engine.getPhysicalUriFromPixelSelector(toConcept);
 						if (colURI != null) {
 							// the class is the name of the column
@@ -810,6 +966,10 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	////////////////////////////////////////// adding filters
 	////////////////////////////////////////// ////////////////////////////////////////////
 
+	/**
+	 * Adds the having filters of the query struct, which are the filters on
+	 * aggregated values, to the conditions of the HAVING clause.
+	 */
 	public void addHavingFilters() {
 		List<IQueryFilter> filters = qs.getHavingFilters().getFilters();
 		for (IQueryFilter filter : filters) {
@@ -820,6 +980,9 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
+	/**
+	 * Adds the filters of the query struct to the conditions of the WHERE clause.
+	 */
 	public void addFilters() {
 		List<IQueryFilter> filters = qs.getCombinedFilters().getFilters();
 		for (IQueryFilter filter : filters) {
@@ -830,6 +993,14 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
+	/**
+	 * Builds the SQL text of a filter. It hands the filter to the method for its
+	 * type: simple, AND, OR, function or between.
+	 *
+	 * @param filter the filter
+	 * @return the condition, or null when the type of the filter is not supported
+	 *         or it has nothing to add
+	 */
 	protected StringBuilder processFilter(IQueryFilter filter) {
 		IQueryFilter.QUERY_FILTER_TYPE filterType = filter.getQueryFilterType();
 		if (filterType == IQueryFilter.QUERY_FILTER_TYPE.SIMPLE) {
@@ -846,6 +1017,13 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return null;
 	}
 
+	/**
+	 * Builds the text of an OR filter, which joins the filters inside it with
+	 * {@code OR}, such as {@code (Title.Budget > 5 OR Title.Budget < 1)}.
+	 *
+	 * @param filter the OR filter
+	 * @return the condition in parentheses
+	 */
 	protected StringBuilder processOrQueryFilter(OrQueryFilter filter) {
 		StringBuilder filterBuilder = new StringBuilder();
 		List<IQueryFilter> filterList = filter.getFilterList();
@@ -862,6 +1040,13 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return filterBuilder;
 	}
 
+	/**
+	 * Builds the text of an AND filter, which joins the filters inside it with
+	 * {@code AND}, such as {@code (Title.Budget > 1 AND Title.Budget < 5)}.
+	 *
+	 * @param filter the AND filter
+	 * @return the condition in parentheses
+	 */
 	protected StringBuilder processAndQueryFilter(AndQueryFilter filter) {
 		StringBuilder filterBuilder = new StringBuilder();
 		List<IQueryFilter> filterList = filter.getFilterList();
@@ -878,6 +1063,15 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return filterBuilder;
 	}
 
+	/**
+	 * Builds the text of a filter that is a function call, such as
+	 * {@code REGEXP_LIKE(Title.Title,'abc','i')}. The call is the whole condition,
+	 * so the function must return true or false. Its arguments are the inner
+	 * selectors and then the additional parameters of the function.
+	 *
+	 * @param filter the function filter
+	 * @return the function call
+	 */
 	protected StringBuilder processFunctionQueryFilter(FunctionQueryFilter filter) {
 		QueryFunctionSelector functionSelector = filter.getFunctionSelector();
 		List<IQuerySelector> innerSelectors = functionSelector.getInnerSelector();
@@ -897,6 +1091,9 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			}
 		}
 
+		// an additional parameter is an array of a name and then its values, written as
+		// the name, a space and the values. The name noname marks a parameter without
+		// one
 		List<Object[]> additionalParams = functionSelector.getAdditionalFunctionParams();
 		for (int i = 0; i < additionalParams.size(); i++) {
 			expression.append(",");
@@ -916,6 +1113,14 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return expression;
 	}
 
+	/**
+	 * Builds the text of a between filter, such as
+	 * {@code Title.Budget BETWEEN 1 AND 5}. The start and the end are written as
+	 * the filter holds them, without quotes or a format.
+	 *
+	 * @param filter the between filter
+	 * @return the condition
+	 */
 	protected StringBuilder processBetweenQueryFilter(BetweenQueryFilter filter) {
 		StringBuilder retBuilder = new StringBuilder();
 		retBuilder.append(processSelector(filter.getColumn(), true));
@@ -926,6 +1131,18 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return retBuilder;
 	}
 
+	/**
+	 * Builds the text of a filter with a single comparison. What stands on each
+	 * side of the comparison decides the method that builds it: a column, values, a
+	 * subquery or a reactor (a lambda).
+	 * <p>
+	 * A filter with values or a reactor on the left of a column is turned around
+	 * first, so {@code 5 < Title.Budget} is built as {@code Title.Budget > 5}.
+	 *
+	 * @param filter the comparison
+	 * @return the condition, or null when its two sides are not supported or it has
+	 *         nothing to add
+	 */
 	protected StringBuilder processSimpleQueryFilter(SimpleQueryFilter filter) {
 		NounMetadata leftComp = filter.getLComparison();
 		NounMetadata rightComp = filter.getRComparison();
@@ -953,24 +1170,29 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			// is numeric
 			return addSelectorToLambda(rightComp, leftComp, IQueryFilter.getReverseNumericalComparator(thisComparator));
 		} else if (fType == FILTER_TYPE.VALUE_TO_VALUE) {
-			// WHY WOULD YOU DO THIS!!!
+			// two constants, where the right one is written first
 			return addValueToValueFilter(rightComp, leftComp, thisComparator);
 		}
 		return null;
 	}
 
 	/**
-	 * 
-	 * @param leftComp
-	 * @param rightComp
-	 * @param thisComparator
-	 * @return
+	 * Builds the filter that compares a selector with the result of a reactor. The
+	 * reactor is run here, and its result is the value of the filter.
+	 *
+	 * @param leftComp       the noun that holds the selector
+	 * @param rightComp      the noun that holds the reactor
+	 * @param thisComparator the comparator between the two
+	 * @return the condition, or null when it has nothing to add
+	 * @throws IllegalArgumentException when the reactor does not give a scalar
 	 */
 	private StringBuilder addSelectorToLambda(NounMetadata leftComp, NounMetadata rightComp, String thisComparator) {
 		// need to evaluate the lambda on the right
 		IReactor reactor = (IReactor) rightComp.getValue();
 		NounMetadata nounEvaluated = reactor.execute();
 
+		// the reactor says how its result can be merged into a query. Only a scalar can
+		// be the value of a filter
 		Map<String, Object> mergeMetadata = reactor.mergeIntoQsMetadata();
 		if (mergeMetadata.get(IReactor.MERGE_INTO_QS_FORMAT).equals(IReactor.MERGE_INTO_QS_FORMAT_SCALAR)) {
 			return addSelectorToValuesFilter(leftComp, nounEvaluated, thisComparator);
@@ -979,6 +1201,21 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		throw new IllegalArgumentException("Unknown qs format to merge");
 	}
 
+	/**
+	 * Builds the filter that compares a selector with the result of a subquery. A
+	 * new interpreter of this same class composes the subquery.
+	 * <p>
+	 * The comparator {@code ==} gives {@code Title.Title IN ( SELECT ... )}, and
+	 * {@code !=} or {@code <>} gives {@code NOT IN}. Any other comparator is
+	 * written as it is, such as {@code Title.Budget > (SELECT ...)}.
+	 *
+	 * @param leftComp       the noun that holds the selector
+	 * @param rightComp      the noun that holds the query struct of the subquery
+	 * @param thisComparator the comparator between the two
+	 * @return the condition
+	 * @throws NullPointerException when the interpreter of the subquery cannot be
+	 *                              created
+	 */
 	protected StringBuilder addSelectorToQueryFilter(NounMetadata leftComp, NounMetadata rightComp,
 			String thisComparator) {
 		// get the left side
@@ -986,6 +1223,9 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		String leftSelectorExpression = processSelector(leftSelector, false);
 
 		SelectQueryStruct subQs = (SelectQueryStruct) rightComp.getValue();
+		// the subquery needs an interpreter of its own, since this one holds the
+		// clauses of the outer query. The same class writes the SQL of the same
+		// database
 		SqlInterpreter innerInterpreter = null;
 		try {
 			innerInterpreter = this.getClass().getDeclaredConstructor().newInstance();
@@ -1005,6 +1245,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		String innerQuery = innerInterpreter.composeQuery();
 
 		StringBuilder filterBuilder = new StringBuilder(leftSelectorExpression);
+		// a subquery can return several rows, so equals becomes IN and not equals
+		// becomes NOT IN
 		if (thisComparator.trim().equals("==")) {
 			filterBuilder.append(" IN ( ").append(innerQuery).append(" ) ");
 		} else if (thisComparator.trim().equals("!=") || thisComparator.equals("<>")) {
@@ -1016,12 +1258,23 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Add filter for a column to values
-	 * 
-	 * @param filters
-	 * @param leftComp
-	 * @param rightComp
-	 * @param thisComparator
+	 * Builds the filter that compares a selector with one or more values.
+	 * <p>
+	 * The comparator {@code ==} gives
+	 * {@code (Title.Genre) IN ( 'Drama' , 'Action' )}, and {@code !=} or {@code <>}
+	 * gives {@code NOT IN}. A search comparator, such as {@code ?like}, gives a
+	 * {@code LIKE} or {@code NOT LIKE} for each value, joined with {@code OR}. Any
+	 * other comparator is written as it is, such as {@code (Title.Budget) > 5}.
+	 * <p>
+	 * A null among the values is a check of its own, such as
+	 * {@code ( (Title.Genre) IS NULL OR (Title.Genre) IN ( 'Drama' ) )}.
+	 *
+	 * @param leftComp       the noun that holds the selector
+	 * @param rightComp      the noun that holds the value or the collection of
+	 *                       values
+	 * @param thisComparator the comparator between the two
+	 * @return the condition, or null when null is the only value and the comparator
+	 *         has no null check, such as {@code >}
 	 */
 	protected StringBuilder addSelectorToValuesFilter(NounMetadata leftComp, NounMetadata rightComp,
 			String thisComparator) {
@@ -1039,10 +1292,11 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			String leftConcept = leftConProp[0];
 			String leftProperty = leftConProp[1];
 
+			// the OWL stores the type of a key column on its Concept URI, and the type of
+			// any other column on its property URI
 			if (engine != null && !engine.isBasic()) {
 				leftDataType = this.engine
 						.getDataTypes("http://semoss.org/ontologies/Concept/" + leftProperty + "/" + leftConcept);
-				// ugh, need to try if it is a property
 				if (leftDataType == null) {
 					leftDataType = this.engine.getDataTypes(
 							"http://semoss.org/ontologies/Relation/Contains/" + leftProperty + "/" + leftConcept);
@@ -1056,16 +1310,19 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 
 		List<Object> objects = new ArrayList<>();
-		// ugh... this is gross
+		// the noun holds a single value or a collection of values
 		if (rightComp.getValue() instanceof Collection) {
 			objects.addAll((Collection) rightComp.getValue());
 		} else {
 			objects.add(rightComp.getValue());
 		}
 
-		// need to account for null inputs
+		// a null cannot be in a list of values, so it is taken out and checked with IS
+		// NULL
 		boolean addNullCheck = objects.remove(null);
 		boolean nullCheckWithEquals = true;
+		// in a column that is not text, the words null and nan cannot be real values,
+		// so they also mean null. An empty text does too for an equals filter
 		if (leftDataType != null && SemossDataType.isNotString(leftDataType)) {
 			if (objects.remove("null")) {
 				addNullCheck = true;
@@ -1078,14 +1335,16 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			}
 		}
 		if (!addNullCheck) {
-			// are we searching for null?
+			// a search for the word null, or for the letters it starts with, also looks for
+			// null
 			addNullCheck = IQueryInterpreter.getAllSearchComparators().contains(thisComparator)
 					&& (objects.contains("n") || objects.contains("nu") || objects.contains("nul")
 							|| objects.contains("null"));
 		}
 
 		StringBuilder filterBuilder = null;
-		// add the null check now
+		// the first bracket stays open until the end, so that the null check and the
+		// values are one condition
 		if (addNullCheck) {
 			if (thisComparator.equals("==") || IQueryInterpreter.getPosSearchComparators().contains(thisComparator)) {
 				filterBuilder = new StringBuilder();
@@ -1119,13 +1378,15 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				if (isNotSearch) {
 					thisFilterSearch = " NOT" + thisFilterSearch;
 				}
-				// like requires OR statements for multiple
-				// cannot use same logic as IN :(
+				// LIKE takes one pattern, so each value needs its own LIKE. The first value is
+				// written here and the loop adds the others
 				int i = 0;
 				int size = objects.size();
 				List<Object> newObjects = new ArrayList<>();
 				newObjects.add(objects.get(i));
-				// always process as string
+				// LIKE works on text, so the value is always written as text, and a column that
+				// is not known to be text is cast. The pattern is in lower case, since the
+				// search ignores case
 				String myFilterFormatted = getFormatedObject("STRING", newObjects, thisComparator);
 				String searchedText = leftSelectorExpression;
 				SemossDataType leftType = SemossDataType.convertStringToDataType(leftDataType);
@@ -1138,13 +1399,13 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				for (; i < size; i++) {
 					newObjects = new ArrayList<>();
 					newObjects.add(objects.get(i));
-					// always process as string
 					myFilterFormatted = getFormatedObject("STRING", newObjects, thisComparator);
 					filterBuilder.append(" OR ")
 							.append(buildTextSearch(searchedText, thisFilterSearch, myFilterFormatted.toLowerCase()));
 				}
 				filterBuilder.append(")");
 			} else {
+				// one comparison covers all the values
 				filterBuilder.append("(").append(buildComparedColumn(leftSelectorExpression, leftDataType, objects))
 						.append(")");
 				String myFilterFormatted = getFormatedObject(leftDataType, objects, thisComparator);
@@ -1159,6 +1420,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			}
 		}
 
+		// close the bracket that the null check opened
 		if (addNullCheck && filterBuilder != null) {
 			filterBuilder.append(" )");
 		}
@@ -1202,11 +1464,14 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Add filter for column to column
-	 * 
-	 * @param leftComp
-	 * @param rightComp
-	 * @param thisComparator
+	 * Builds the filter that compares two selectors, such as
+	 * {@code Title.Revenue > Title.Budget}. The comparator {@code ==} is written as
+	 * {@code =}, and {@code <>} as {@code !=}.
+	 *
+	 * @param leftComp       the noun that holds the selector on the left
+	 * @param rightComp      the noun that holds the selector on the right
+	 * @param thisComparator the comparator between the two
+	 * @return the condition
 	 */
 	protected StringBuilder addSelectorToSelectorFilter(NounMetadata leftComp, NounMetadata rightComp,
 			String thisComparator) {
@@ -1230,13 +1495,24 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return filterBuilder;
 	}
 
+	/**
+	 * Builds the filter that compares constants with constants, such as
+	 * {@code 'a' = 'b'}. A side whose type is a decimal is written as numbers, and
+	 * any other side as text in single quotes. The comparator {@code ==} is written
+	 * as {@code =}, and {@code <>} as {@code !=}.
+	 *
+	 * @param leftComp   the noun that is written on the left
+	 * @param rightComp  the noun that is written on the right
+	 * @param comparator the comparator between the two
+	 * @return the condition
+	 */
 	protected StringBuilder addValueToValueFilter(NounMetadata leftComp, NounMetadata rightComp, String comparator) {
-		// WE ARE COMPARING A CONSTANT TO ANOTHER CONSTANT
-		// ... what is the point of this... this is a dumb thing... you are dumb
+		// no side is a column, so there is no column type to follow. The type of the
+		// noun decides how its value is written
 
 		PixelDataType lCompType = leftComp.getNounType();
 		List<Object> leftObjects = new ArrayList<>();
-		// ugh... this is gross
+		// the noun holds a single value or a list of values
 		if (leftComp.getValue() instanceof List) {
 			leftObjects.addAll((List) leftComp.getValue());
 		} else {
@@ -1252,7 +1528,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 
 		PixelDataType rCompType = rightComp.getNounType();
 		List<Object> rightObjects = new ArrayList<>();
-		// ugh... this is gross
+		// the noun holds a single value or a collection of values
 		if (rightComp.getValue() instanceof Collection) {
 			rightObjects.addAll((Collection) rightComp.getValue());
 		} else {
@@ -1284,13 +1560,20 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * This is an optimized version when we know we can get all the objects into the
-	 * proper sql query string in one go
-	 * 
-	 * @param dataType
-	 * @param objects
-	 * @param comparator
-	 * @return
+	 * Builds the SQL text of values, separated by commas, such as
+	 * {@code 'Drama' , 'Action'}. A number or a boolean is written as it is. A date
+	 * and any other value go in single quotes, and in text each quote inside it is
+	 * doubled.
+	 * <p>
+	 * A search comparator adds the wildcard of {@code LIKE} to text:
+	 * {@code '%abc%'} for a search, {@code 'abc%'} for begins and {@code '%abc'}
+	 * for ends.
+	 *
+	 * @param dataType   the data type of the values, or null to go by the Java type
+	 *                   of the first value
+	 * @param objects    the values
+	 * @param comparator the comparator that the values are used with
+	 * @return the text, which is empty when there are no values
 	 */
 	public String getFormatedObject(String dataType, List<Object> objects, String comparator) {
 		// this will hold the sql acceptable format of the object
@@ -1316,6 +1599,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 					myObj.append(" , ").append(objects.get(i));
 				}
 			} else if (SemossDataType.DATE == type || SemossDataType.TIMESTAMP == type) {
+				// a search matches any part of the date, so it gets a wildcard on both sides
 				String leftWrapper = null;
 				String rightWrapper = null;
 				boolean isSearch = comparator.equalsIgnoreCase(SEARCH_COMPARATOR)
@@ -1331,16 +1615,15 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				// get the first value
 				Object val = objects.get(0);
 				String d = formatDate(val, type);
-				// get the first value
 				myObj.append(leftWrapper).append(d).append(rightWrapper);
 				i++;
 				for (; i < size; i++) {
 					val = objects.get(i).toString();
 					d = formatDate(val, type);
-					// get the first value
 					myObj.append(" , ").append(leftWrapper).append(d).append(rightWrapper);
 				}
 			} else {
+				// the comparator decides on which side of the text any other text may stand
 				String leftWrapper = null;
 				String rightWrapper = null;
 				boolean isSearch = IQueryInterpreter.getAllSearchComparators().contains(comparator);
@@ -1360,7 +1643,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 
 				// get the first value
 				String val = AbstractSqlQueryUtil.escapeForSQLStatement(objects.get(i).toString());
-				// get the first value
+				// a backslash is the escape character of LIKE, so two of them search for one
 				if (isSearch && val.contains("\\")) {
 					myObj.append(leftWrapper).append(val.replace("\\", "\\\\")).append(rightWrapper);
 				} else {
@@ -1391,6 +1674,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 					myObj.append(" , ").append(objects.get(i));
 				}
 			} else if (object instanceof java.util.Date || object instanceof java.sql.Date) {
+				// a search matches any part of the date, so it gets a wildcard on both sides
 				String leftWrapper = null;
 				String rightWrapper = null;
 				boolean isSearch = comparator.equalsIgnoreCase(SEARCH_COMPARATOR)
@@ -1406,16 +1690,15 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				// get the first value
 				String val = objects.get(0).toString();
 				String d = Utility.getDate(val);
-				// get the first value
 				myObj.append(leftWrapper).append(d).append(rightWrapper);
 				i++;
 				for (; i < size; i++) {
 					val = objects.get(i).toString();
 					d = Utility.getDate(val);
-					// get the first value
 					myObj.append(" , ").append(leftWrapper).append(d).append(rightWrapper);
 				}
 			} else {
+				// the comparator decides on which side of the text any other text may stand
 				String leftWrapper = null;
 				String rightWrapper = null;
 				boolean isSearch = IQueryInterpreter.getAllSearchComparators().contains(comparator);
@@ -1435,7 +1718,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 
 				// get the first value
 				String val = AbstractSqlQueryUtil.escapeForSQLStatement(objects.get(i).toString());
-				// get the first value
+				// a backslash is the escape character of LIKE, so two of them search for one
 				if (isSearch && val.contains("\\")) {
 					myObj.append(leftWrapper).append(val.replace("\\", "\\\\")).append(rightWrapper);
 				} else {
@@ -1444,7 +1727,6 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				i++;
 				for (; i < size; i++) {
 					val = AbstractSqlQueryUtil.escapeForSQLStatement(objects.get(i).toString());
-					// get the first value
 					// get the other values
 					if (isSearch && val.contains("\\")) {
 						myObj.append(" , ").append(leftWrapper).append(val.replace("\\", "\\\\")).append(rightWrapper);
@@ -1458,6 +1740,19 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return myObj.toString();
 	}
 
+	/**
+	 * Builds the text of a date or a timestamp, without quotes.
+	 * <p>
+	 * A {@link SemossDate} is written in its own format, and a
+	 * {@link ZonedDateTime} as {@code yyyy-MM-dd HH:mm:ss} in its own zone. Any
+	 * other value is read from its text and written as {@code yyyy-MM-dd} for a
+	 * date, or with its time for a timestamp. Text that cannot be read this way is
+	 * returned as it is.
+	 *
+	 * @param o        the value
+	 * @param dateType {@code DATE} for a date, or any other type for a timestamp
+	 * @return the text, or null for a {@link SemossDate} that is not valid
+	 */
 	protected String formatDate(Object o, SemossDataType dateType) {
 		if (o instanceof SemossDate) {
 			return ((SemossDate) o).getFormattedDate();
@@ -1490,9 +1785,20 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	////////////////////////////////////// append order by
 	////////////////////////////////////// ////////////////////////////////////////////
 
+	/**
+	 * Builds the text of every sort and stores it for
+	 * {@link #appendOrderBy(StringBuilder)}.
+	 * <p>
+	 * A sort on a column gives {@code Title.Budget ASC}. A custom sort, which lists
+	 * the values in the order to show them, gives a {@code CASE} expression. A
+	 * distinct query must also return that expression, so it is stored for
+	 * {@link #addOrderBySelector()} as well.
+	 * <p>
+	 * A sort is only added when the query returns its alias or column. Any other
+	 * sort is skipped.
+	 */
 	public void addOrderBys() {
-		// grab the order by and get the corresponding display name for that order by
-		// column
+		// the sorts of the query struct, and then those of its panels
 		List<IQuerySort> orderByList = ((SelectQueryStruct) this.qs).getCombinedOrderBy();
 
 		for (IQuerySort orderBy : orderByList) {
@@ -1502,6 +1808,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				String columnConceptualName = orderBySelector.getColumn();
 				ORDER_BY_DIRECTION orderByDir = orderBySelector.getSortDir();
 
+				// a sort without a column names a table, or the alias of a calculated selector
 				boolean origPrim = false;
 				if (columnConceptualName.equals(SelectQueryStruct.PRIM_KEY_PLACEHOLDER)) {
 					origPrim = true;
@@ -1515,7 +1822,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 
 				// might want to order by a derived column being returned
 				if (origPrim && this.selectorAliases.contains(tableConceptualName)) {
-					// either instantiate the string builder or add a comma for multi sort
+					// an alias stands alone, without a table in front of it
 					if (queryUtil.isSelectorKeyword(tableConceptualName)) {
 						thisOrderBy.append(queryUtil.getEscapeKeyword(tableConceptualName));
 					} else {
@@ -1592,7 +1899,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				String oColumnName = null;
 				// might want to order by a derived column being returned
 				if (origPrim && this.selectorAliases.contains(tableConceptualName)) {
-					// either instantiate the string builder or add a comma for multi sort
+					// an alias stands alone, without a table in front of it
 					if (queryUtil.isSelectorKeyword(tableConceptualName)) {
 						oTableName = queryUtil.getEscapeKeyword(tableConceptualName);
 					} else {
@@ -1640,6 +1947,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 					continue;
 				}
 
+				// a column needs its table in front of it. An alias has no column name here
 				String identifier = oTableName;
 				if (oColumnName != null) {
 					identifier += "." + oColumnName;
@@ -1654,6 +1962,14 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
+	/**
+	 * Adds the stored sorts to the query, such as
+	 * {@code ORDER BY Title.Title ASC , Title.Budget DESC}. The query stays as it
+	 * is when there are none.
+	 *
+	 * @param query the query so far, which is changed
+	 * @return the same query
+	 */
 	public StringBuilder appendOrderBy(StringBuilder query) {
 		int size = this.orderBys.size();
 		for (int i = 0; i < size; i++) {
@@ -1668,11 +1984,15 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Append a custom order by via a CASE WHEN statement
-	 * 
-	 * @param identifier
-	 * @param values
-	 * @return
+	 * Builds the expression for a custom sort. It gives each value its position in
+	 * the list, such as
+	 * {@code CASE WHEN Title.Genre='Drama' THEN 0 WHEN Title.Genre='Action' THEN 1 END}.
+	 * The expression is null for a value that is not in the list.
+	 *
+	 * @param identifier the SQL of the column or alias to sort by
+	 * @param values     the values in the order to show them; one of them can be
+	 *                   null
+	 * @return the expression
 	 */
 	private StringBuilder createCustomOrderBy(String identifier, List<Object> values) {
 		int counter = 0;
@@ -1700,9 +2020,17 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	////////////////////////////////////// append group by
 	////////////////////////////////////// ////////////////////////////////////////////
 
+	/**
+	 * Adds the GROUP BY clause to the query, such as
+	 * {@code GROUP BY Title.Genre, Title.Studio}. A query can group by a column, a
+	 * function or an if-else. The query stays as it is when there is nothing to
+	 * group by.
+	 *
+	 * @param query the query so far, which is changed
+	 * @return the same query
+	 * @throws IllegalArgumentException when a selector to group by has another type
+	 */
 	public StringBuilder appendGroupBy(StringBuilder query) {
-		// grab the order by and get the corresponding display name for that order by
-		// column
 		List<IQuerySelector> groupBy = ((SelectQueryStruct) this.qs).getGroupBy();
 		StringBuilder groupByName = new StringBuilder();
 		int numGroups = groupBy.size();
@@ -1716,6 +2044,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			String tableConceptualName = null;
 			String columnConceptualName = null;
 
+			// a function or an if-else is written as an expression. A column goes on to the
+			// lookup of its names below
 			if (groupBySelector.getSelectorType() == IQuerySelector.SELECTOR_TYPE.COLUMN) {
 				queryColumnSelector = (QueryColumnSelector) groupBySelector;
 				tableConceptualName = queryColumnSelector.getTable();
@@ -1735,7 +2065,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				continue;
 			} else {
 				String errorMessage = "Cannot group by non QueryColumnSelector and QueryFunctionSelector and QueryIfSelector types yet...";
-				logger.error(errorMessage);
+				logger.error("Cannot group by a selector of type {}", groupBySelector.getSelectorType());
 				throw new IllegalArgumentException(errorMessage);
 			}
 
@@ -1743,7 +2073,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			String groupByTable = null;
 			String groupByColumn = null;
 
-			// account for custom from
+			// a column of a subquery or of the custom FROM keeps its name. Only a column of
+			// a table has a physical name in the OWL
 			if (this.subQsAliasNames.contains(tableConceptualName)) {
 				// this is a column selector from a projection off a subquery
 				groupByTable = tableConceptualName;
@@ -1792,10 +2123,12 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	//////////////////////////////////// /////////////////////////////////////////
 
 	/**
-	 * Get the physical name of the table
-	 * 
-	 * @param tablePixelName The pixel name of the table
-	 * @return
+	 * Gets the physical name of a table. It is looked up in the OWL once and then
+	 * kept. Without an engine, or with a basic one that has no OWL, the given name
+	 * is already the physical name.
+	 *
+	 * @param tablePixelName the name of the table in the query struct
+	 * @return the physical name of the table
 	 */
 	protected String getPhysicalTableNameFromConceptualName(String tablePixelName) {
 		// if engine present
@@ -1820,11 +2153,13 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Get the physical name for a property
-	 * 
-	 * @param tablePixelName  The pixel name of the table
-	 * @param columnPixelName The pixel name of the property
-	 * @return The physical name of the property
+	 * Gets the physical name of a column. It is looked up in the OWL once and then
+	 * kept. Without an engine, or with a basic one that has no OWL, the given name
+	 * is already the physical name.
+	 *
+	 * @param tablePixelName  the name of the table in the query struct
+	 * @param columnPixelName the name of the column in the query struct
+	 * @return the physical name of the column
 	 */
 	protected String getPhysicalPropertyNameFromConceptualName(String tablePixelName, String columnPixelName) {
 		String pixelName = tablePixelName + "__" + columnPixelName;
@@ -1846,10 +2181,13 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Get the primary key from the conceptual table name
-	 * 
-	 * @param table The conceptual table name
-	 * @return The physical table name
+	 * Gets the key column of a table, for a selector or a join that names a table
+	 * without a column. It is looked up in the OWL once and then kept.
+	 *
+	 * @param conceptualTableName the name of the table in the query struct
+	 * @return the key column, which is null when the OWL has none for the table.
+	 *         Without an engine, or when the OWL does not know the table, it is the
+	 *         given name
 	 */
 	@Deprecated
 	protected String getPrimKey4Table(String conceptualTableName) {
@@ -1868,10 +2206,11 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Get the alias for each table name
-	 * 
-	 * @param tableName The table name
-	 * @return The alias for the table name
+	 * Gets the alias that the query uses for a table, which is the name of the
+	 * table itself.
+	 *
+	 * @param curTableName the physical name of the table
+	 * @return the alias
 	 */
 	public String getAlias(String curTableName) {
 		return curTableName;
@@ -1900,21 +2239,22 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	/////////////////////////////// /////////////////////////////////////////
 
 	/**
-	 * Gets the 4 parts needed to define a relationship 1) the start table 2) the
-	 * start tables column 3) the end table 4) the end tables column
-	 * 
-	 * We have 3 situations 1) If all 4 parts are defined within the fromString and
-	 * toString parameters by utilizing a "__", then it just converts to the
-	 * physical names and is done 2) If startTable and start column is defined but
-	 * endTable/endColumn is not, it assumes the input for endString is a concept
-	 * and should bind on its primary key. This is analogous for when endTable and
-	 * end column are defined but the startString is not. 3) Neither are defined, so
-	 * we must use the OWL to define the relationship between the 2 tables
-	 * 
-	 * @param fromString The start string defining the table/column
-	 * @param toString   The end string defining the table/column
-	 * @return String[] of length 4 where the indices are [startTable, startCol,
-	 *         endTable, endCol]
+	 * Gets the columns that join two tables, by their physical names. Each side is
+	 * a table or {@code table__column}:
+	 * <p>
+	 * When both sides name a column, those two columns are the join. When only one
+	 * side does, it is joined to the key column of the other table. When neither
+	 * side does, the OWL has a relationship between the two tables that names the
+	 * columns, and it can hold several pairs. Without an OWL to look in, the names
+	 * of that last case are all null.
+	 * <p>
+	 * The result is kept, so a pair of tables is looked up once.
+	 *
+	 * @param fromString the left side of the join
+	 * @param toString   the right side of the join
+	 * @return the pairs of columns, each an array of the left table, left column,
+	 *         right table and right column. The list is empty when the OWL has no
+	 *         relationship
 	 */
 	protected List<String[]> getRelationshipConceptProperties(String fromString, String toString) {
 		if (relationshipConceptPropertiesMap.containsKey(fromString + "__" + toString)) {
@@ -2009,10 +2349,11 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 			String predURI = " unable to get pred from owl for " + fromURI + " and " + toURI;
 			try {
 				if (!res.hasNext()) {
+					// the relationship can also be stored from the second table to the first
 					query = "SELECT ?relationship WHERE {<" + toURI + "> ?relationship <" + fromURI
 							+ "> } ORDER BY DESC(?relationship)";
 					if (logger.isDebugEnabled()) {
-						logger.debug("Relationship query " + query);
+						logger.debug("Relationship query: {}", query);
 					}
 					res = (TupleQueryResult) this.engine.execOntoSelectQuery(query);
 				}
@@ -2020,11 +2361,14 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				// now loop through all of them
 				while (res.hasNext()) {
 					predURI = res.next().getBinding(res.getBindingNames().get(0)).getValue().toString();
-					// ignore for silly reflection
+					// the general Relation predicate does not name the columns of the join
 					if (predURI.equals("http://semoss.org/ontologies/Relation")) {
 						continue;
 					}
 
+					// the last part of the predicate names the columns as
+					// table.column.table.column. A table can have its schema in front, which makes
+					// six parts
 					String[] predPieces = Utility.getInstanceName(predURI).split("[.]");
 					if (predPieces.length == 4) {
 						fromTable = predPieces[0];
@@ -2058,14 +2402,12 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Returns the physical concept name and property name for a given input If the
-	 * input contains a "__" it returns the physical from both the the concept and
-	 * the property If the input doesn't contain a "__", get the concept and the
-	 * primary key
-	 * 
-	 * @param concept_property The input string
-	 * @return String[] containing the concept physical at index 0 and property
-	 *         physical at index 1
+	 * Gets the physical table and column of a name. A name such as
+	 * {@code Title__Budget} gives that table and column. A name such as
+	 * {@code Title} gives the table and its key column.
+	 *
+	 * @param concept_property the name of a table, or {@code table__column}
+	 * @return an array of the physical table and the physical column
 	 */
 	protected String[] getConceptProperty(String concept_property) {
 		String conceptPhysical = null;
@@ -2089,6 +2431,12 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		return new String[] { conceptPhysical, propertyPhysical };
 	}
 
+	/**
+	 * Gets the conditions of the WHERE clause, which are filled when the query is
+	 * composed. The clause joins them with {@code AND}.
+	 *
+	 * @return the text of each condition
+	 */
 	public List<String> getFilterStatements() {
 		return this.filterStatements;
 	}

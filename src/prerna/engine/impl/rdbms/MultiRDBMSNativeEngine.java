@@ -50,13 +50,19 @@ import com.zaxxer.hikari.HikariDataSource;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
+import prerna.engine.api.IConstructWrapper;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.api.IRawSelectWrapper;
+import prerna.engine.api.ISelectWrapper;
 import prerna.engine.impl.AbstractDatabaseEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
-import prerna.engine.impl.rdf.RDFFileSesameEngine;
+import prerna.engine.impl.rdf.RDFFileRDF4JEngine;
 import prerna.om.ThreadStore;
 import prerna.query.interpreters.IQueryInterpreter;
+import prerna.rdf.engine.wrappers.RDBMSSelectCheater;
+import prerna.rdf.engine.wrappers.RDBMSSelectWrapper;
+import prerna.rdf.engine.wrappers.RawRDBMSSelectWrapper;
 import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
@@ -64,36 +70,67 @@ import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 
+/**
+ * A relational database that stands for several databases and picks one of them
+ * for each user. Each of these databases is called a context. A lookup query
+ * finds the context of a user, and every call runs on the context of the user
+ * of the current thread.
+ * <p>
+ * The settings of all contexts are in one SMSS file, told apart by a prefix.
+ * {@code CONNECTIONS_TO_FILL} lists the prefixes, for example {@code 1,2}, and
+ * every setting of context 1 then starts with {@code 1_}. The settings that
+ * start with {@code SETUP_} are for the database that the lookup query runs on.
+ */
 public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(MultiRDBMSNativeEngine.class);
 
+	/**
+	 * The setting for the context of a user that the lookup query does not find.
+	 */
 	public static final String DEFAULT_CONTEXT_KEY = "DEFAULT_CONTEXT";
+	/**
+	 * The setting that lists the prefixes of the contexts, separated by commas.
+	 */
 	public static final String CONNECTIONS_TO_FILL = "CONNECTIONS_TO_FILL";
+	/**
+	 * The prefix of the settings of the database that the lookup query runs on.
+	 */
 	public static final String SETUP_PREFIX = "SETUP_";
+	/**
+	 * The setting for the lookup query, which has one ? for the id of the user.
+	 */
 	public static final String SETUP_QUERY_KEY = "SETUP_QUERY";
 
 	private String defaultContext = null;
 	private String setupQuery = null;
+	/**
+	 * The settings of the database that the lookup query runs on, without prefix.
+	 */
 	private Properties contextProperties = new Properties();
+	/** The database that the lookup query runs on. */
 	private RDBMSNativeEngine contextEngine = null;
 
 	// schema1 : connectionurl1/schema1 - snowflake
 	// schema2 : connectionurl1/schema2 - teradata
 	// schema3 : connectionurl2/schema3 - mysql
+	/** The settings of each context without their prefix, by that prefix. */
 	private Map<String, Properties> contextToProperties = new HashMap<>();
+	/** The open database of each context, by the prefix of its settings. */
 	private Map<String, RDBMSNativeEngine> contextToConnectionMap = new HashMap<>();
 
+	/**
+	 * The context of each user id. An entry is looked up again after 10 minutes.
+	 */
 	private ConcurrentMap<String, Object> lruCache = null;
 
+	/**
+	 * Sorts the settings by their prefix, opens the database that the lookup query
+	 * runs on, and opens the database of each context.
+	 */
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		SecretRedactor.recordSecrets(smssProp.getProperty(Constants.ENGINE), smssProp);
-		/*
-		 * contextToConnectionMap needs to be built and the keys need to be stored we
-		 * will grab all the connection urls and populate the map
-		 */
-
 		// this will contain something like 1,2
 		// which tells us there is 1_ and 2_ prefixes
 		// for the options around how to connect to the data sources
@@ -105,13 +142,12 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 			throw new NullPointerException("Could not find the user defined query to determine the engine context");
 		}
 
-		// if this exists...
+		// a user that the lookup query does not find gets this context. The setting is
+		// optional
 		this.defaultContext = smssProp.getProperty(DEFAULT_CONTEXT_KEY);
 
-		// really easy way to go about this
-		// just loop through everything
-		// and make a new prop file that is temp
-		// this will create all the property files we need
+		// copy each setting into the settings of its context, and leave the prefix out
+		// of its name
 		for (Object key : this.smssProp.keySet()) {
 			// if it starts with our prefix
 			// we will separate it out into its own prop file
@@ -160,9 +196,10 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 	}
 
 	/**
-	 * For this user in the thread get the correct engine
-	 * 
-	 * @return
+	 * Finds the database for the user of the current thread.
+	 *
+	 * @return the database, or null when no context has the name that was found for
+	 *         the user
 	 */
 	public RDBMSNativeEngine getContext() {
 		User user = ThreadStore.getUser();
@@ -170,18 +207,15 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 	}
 
 	/**
-	 * Needs to be parameterized Such that we can perform a lookup based on
-	 * different queries
-	 * 
-	 * @param user
-	 * @return
+	 * Finds the database for a user. The lookup query gives the name of the context
+	 * in its first column, and the default context is used when it gives none. The
+	 * context is then cached by the id of the user. A user without any context is
+	 * refused with an {@link IllegalArgumentException}.
+	 *
+	 * @param user the signed in user
+	 * @return the database, or null when no context has the name that was found
 	 */
 	public RDBMSNativeEngine lookUpContext(User user) {
-		// execute query against base connection url
-		// get back a single valued string
-		// go to contextToConnectionMap with the string
-		// to get the correct rdbms native engine
-
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
 
@@ -189,6 +223,8 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 		Object contextLookup = this.lruCache.get(userId);
 
 		if (contextLookup == null) {
+			// threads that share this access token wait here, so one lookup fills the cache
+			// for all of them
 			synchronized (token) {
 				// try again in case a previous thread went through and pulled
 				// the context for this user object
@@ -228,8 +264,8 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 					// if nothing defined - do we have a default?
 					if (contextLookup == null) {
 						contextLookup = this.defaultContext;
-						classLogger.info("User " + Utility.cleanLogString(userId) + " is using the default context "
-								+ contextLookup);
+						classLogger.info("User {} is using the default context {}", Utility.cleanLogString(userId),
+								contextLookup);
 					}
 
 					// now store in the cache for next time used
@@ -240,73 +276,144 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 			}
 		}
 
-		// still nothing - you are screwed....
+		// neither the lookup query nor the settings have a context for this user
 		if (contextLookup == null) {
-			classLogger.info("User " + userId + " does not have any context defined");
+			classLogger.info("User {} does not have any context defined", Utility.cleanLogString(userId));
 			throw new IllegalArgumentException("User has not been provisioned to any context for this app");
 		}
-		classLogger.info("User " + Utility.cleanLogString(userId) + " is running with context " + contextLookup);
+		classLogger.info("User {} is running with context {}", Utility.cleanLogString(userId), contextLookup);
 
 		// give the context that was found
 		return this.contextToConnectionMap.get(contextLookup);
 	}
 
+	/**
+	 * Gets the SQL helper of the current user's database.
+	 */
 	@Override
 	public AbstractSqlQueryUtil getQueryUtil() {
 		return getContext().getQueryUtil();
 	}
 
+	/**
+	 * Gets the database name of the current user's database.
+	 */
 	@Override
 	public String getDatabase() {
 		return getContext().getDatabase();
 	}
 
+	/**
+	 * Gets the schema of the current user's database.
+	 */
 	@Override
 	public String getSchema() {
 		return getContext().getSchema();
 	}
 
+	/**
+	 * Gets the connection pool of the current user's database, or null when it has
+	 * none.
+	 */
 	@Override
 	public HikariDataSource getDataSource() {
 		return getContext().getDataSource();
 	}
 
+	/**
+	 * Gets a connection to the current user's database.
+	 */
 	@Override
 	public Connection getConnection() throws SQLException {
 		return getContext().getConnection();
 	}
 
+	/**
+	 * Runs a write on the current user's database.
+	 */
 	@Override
-	// need to clean up the exception it will never be thrown
 	public void insertData(String query) throws SQLException {
 		getContext().insertData(query);
 	}
 
+	/**
+	 * Returns the type of a relational database, which every context has.
+	 */
 	@Override
 	public DATABASE_TYPE getDatabaseType() {
 		return IDatabaseEngine.DATABASE_TYPE.RDBMS;
 	}
 
+	/**
+	 * Creates a wrapper that reads the rows of a SQL query. It is the same for
+	 * every context.
+	 */
+	@Override
+	public IRawSelectWrapper createRawSelectWrapper() {
+		return new RawRDBMSSelectWrapper();
+	}
+
+	/**
+	 * Creates a wrapper that reads a SQL query as statements with a value for each
+	 * column. It is the same for every context.
+	 *
+	 * @deprecated use {@link #createRawSelectWrapper()}
+	 */
+	@Deprecated
+	@Override
+	public ISelectWrapper createSelectWrapper() {
+		return new RDBMSSelectWrapper();
+	}
+
+	/**
+	 * Creates a wrapper that reads the first three columns of a SQL query as a
+	 * subject, predicate and object. It is the same for every context.
+	 *
+	 * @deprecated use {@link #createRawSelectWrapper()}
+	 */
+	@Deprecated
+	@Override
+	public IConstructWrapper createSelectAsConstructWrapper() {
+		return new RDBMSSelectCheater();
+	}
+
+	/**
+	 * Lists the values of a column in the current user's database.
+	 */
 	@Override
 	public Vector<Object> getEntityOfType(String type) {
 		return getContext().getEntityOfType(type);
 	}
 
+	/**
+	 * Runs a select query on the current user's database.
+	 */
 	@Override
 	public Map<String, Object> execQuery(String query) throws SQLException {
 		return getContext().execQuery(query);
 	}
 
+	/**
+	 * Checks whether the current user's database is connected.
+	 */
 	@Override
 	public boolean isConnected() {
 		return getContext().isConnected();
 	}
 
+	/**
+	 * Says whether the current user's database takes its connections from a pool.
+	 */
 	@Override
 	public boolean isConnectionPooling() {
 		return getContext().isConnectionPooling();
 	}
 
+	/**
+	 * Closes the OWL, the database that the lookup query runs on and the database
+	 * of every context. A database that fails to close is logged, and the others
+	 * are still closed.
+	 */
 	@Override
 	public void close() throws IOException {
 		super.close();
@@ -327,19 +434,30 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 		}
 	}
 
+	/**
+	 * Runs a delete on the current user's database.
+	 */
 	@Override
 	public void removeData(String query) throws SQLException {
 		getContext().removeData(query);
 	}
 
+	/**
+	 * Commits on the current user's database.
+	 */
 	@Override
 	public void commit() {
 		getContext().commit();
 	}
 
+	/**
+	 * Closes every database and deletes the files of this engine, with any H2
+	 * database file among them. A failure to close is logged, and the files are
+	 * still deleted.
+	 */
 	@Override
 	public void delete() {
-		classLogger.debug("Deleting Multi RDBMS Engine: " + this.engineName);
+		classLogger.debug("Deleting the Multi RDBMS engine {}", this.engineName);
 		try {
 			close();
 			// see if any h2 files are here...
@@ -353,8 +471,12 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 		super.delete();
 	}
 
+	/**
+	 * Sets the engine that holds the OWL, for this engine and for the database of
+	 * every context.
+	 */
 	@Override
-	public void setBaseDataEngine(RDFFileSesameEngine eng) {
+	public void setBaseDataEngine(RDFFileRDF4JEngine eng) {
 		super.setBaseDataEngine(eng);
 		// also set for all the inner ones
 		for (String contextName : this.contextToConnectionMap.keySet()) {
@@ -363,61 +485,99 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 		}
 	}
 
+	/**
+	 * Gets the kind of the current user's database, such as H2 or MySQL.
+	 */
 	@Override
 	public RdbmsTypeEnum getDbType() {
 		return getContext().getDbType();
 	}
 
+	/**
+	 * Sets whether the current user's database commits each statement on its own.
+	 */
 	@Override
 	public void setAutoCommit(boolean autoCommit) {
 		getContext().setAutoCommit(autoCommit);
 	}
 
+	/**
+	 * Creates the insert statement for a table on the current user's database.
+	 */
 	@Override
 	public java.sql.PreparedStatement bulkInsertPreparedStatement(Object[] args) throws SQLException {
 		return getContext().bulkInsertPreparedStatement(args);
 	}
 
+	/**
+	 * Prepares a SQL statement on the current user's database.
+	 */
 	@Override
 	public java.sql.PreparedStatement getPreparedStatement(String sql) throws SQLException {
 		return getContext().getPreparedStatement(sql);
 	}
 
+	/**
+	 * Gets the metadata that the driver has about the current user's database.
+	 */
 	@Override
 	public DatabaseMetaData getConnectionMetadata() {
 		return getContext().getConnectionMetadata();
 	}
 
+	/**
+	 * Creates an interpreter that turns a query structure into the SQL of the
+	 * current user's database.
+	 */
 	@Override
 	public IQueryInterpreter getQueryInterpreter() {
 		return getContext().getQueryInterpreter();
 	}
 
+	/**
+	 * Gets the connection URL of the current user's database.
+	 */
 	@Override
 	public String getConnectionUrl() {
 		return getContext().getConnectionUrl();
 	}
 
+	/**
+	 * Returns false, whatever kinds of database the contexts have.
+	 */
 	@Override
 	public boolean holdsFileLocks() {
 		return false;
 	}
 
+	/**
+	 * Creates an empty CLOB with the current user's database.
+	 */
 	@Override
 	public Clob createClob(Connection connection) throws SQLException {
 		return getContext().createClob(connection);
 	}
 
+	/**
+	 * Sets the SQL helper of the current user's database.
+	 */
 	@Override
 	public void setQueryUtil(AbstractSqlQueryUtil queryUtil) {
 		getContext().setQueryUtil(queryUtil);
 	}
 
+	/**
+	 * Sets the connection of the current user's database.
+	 */
 	@Override
 	public void setConnection(Connection conn) {
 		getContext().setConnection(conn);
 	}
 
+	/**
+	 * Closes the connection pool of the current user's database. The other contexts
+	 * keep theirs.
+	 */
 	@Override
 	public void closeDataSource() {
 		getContext().closeDataSource();

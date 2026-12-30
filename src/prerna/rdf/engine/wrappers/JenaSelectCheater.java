@@ -28,106 +28,51 @@
 package prerna.rdf.engine.wrappers;
 
 import java.io.IOException;
-import java.util.List;
-import java.util.NoSuchElementException;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.apache.jena.query.QuerySolution;
 import org.apache.jena.query.ResultSet;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
-import prerna.engine.api.IConstructStatement;
-import prerna.engine.api.IConstructWrapper;
+/**
+ * Reads a SPARQL select query that a Jena engine runs as if it was a construct
+ * query.
+ */
+public class JenaSelectCheater extends AbstractSelectCheater {
 
-public class JenaSelectCheater extends AbstractWrapper implements IConstructWrapper {
+	/** The rows that are left to read. */
+	private transient ResultSet rs = null;
 
-	private static final Logger classLogger = LogManager.getLogger(JenaSelectCheater.class);
-
-	transient int count = 0;
-	transient String[] var = null;
-	transient int triples;
-	transient int tqrCount = 0;
-	String[] queryVar;
-	transient ResultSet rs = null;
-
+	/**
+	 * Runs the select query and reads the names of its variables.
+	 */
 	@Override
-	public IConstructStatement next() {
-		if (!hasNext()) {
-			throw new NoSuchElementException();
-		}
-
-		IConstructStatement thisSt = new ConstructStatement();
-		classLogger.debug("Adding a JENA statement ");
-		QuerySolution row = rs.nextSolution();
-		thisSt.setSubject(row.get(var[0]) + "");
-		thisSt.setPredicate(row.get(var[1]) + "");
-		thisSt.setObject(row.get(var[2]));
-
-		return thisSt;
+	public void execute() throws Exception {
+		this.rs = runQuery(ResultSet.class);
+		setVariables(this.rs.getResultVars());
 	}
 
+	/**
+	 * Reads the next row. Its values are Jena nodes.
+	 */
 	@Override
-	public void execute() {
-		try {
-			rs = (ResultSet) engine.execQuery(query);
-			getVariables();
-			processSelectVar();
-			count = 0;
-		} catch (Exception e) {
-			classLogger.error("StackTrace: ", e);
+	protected Object[] readRow() {
+		if (!this.rs.hasNext()) {
+			return null;
 		}
-	}
-
-	@Override
-	public boolean hasNext() {
-		return rs.hasNext();
-	}
-
-	private String[] getVariables() {
-		var = new String[rs.getResultVars().size()];
-		List<String> names = rs.getResultVars();
-		for (int colIndex = 0; colIndex < names.size(); var[colIndex] = names.get(colIndex), colIndex++) {
-			;
+		QuerySolution solution = this.rs.nextSolution();
+		Object[] row = new Object[this.numColumns];
+		for (int i = 0; i < this.numColumns; i++) {
+			row[i] = solution.get(this.rawHeaders[i]);
 		}
-		return var;
+		return row;
 	}
 
-	public void processSelectVar() {
-		if (query.contains("DISTINCT")) {
-			Pattern pattern = Pattern.compile("SELECT DISTINCT(.*?)WHERE");
-			Matcher matcher = pattern.matcher(query);
-			String varString = null;
-			while (matcher.find()) {
-				varString = matcher.group(1);
-			}
-
-			if (varString != null) {
-				varString = varString.trim();
-				queryVar = varString.split(" ");
-				int num = queryVar.length + 1;
-				triples = num / 3;
-			}
-		} else {
-			Pattern pattern = Pattern.compile("SELECT (.*?)WHERE");
-			Matcher matcher = pattern.matcher(query);
-			String varString = null;
-			while (matcher.find()) {
-				varString = matcher.group(1);
-			}
-
-			if (varString != null) {
-				varString = varString.trim();
-				queryVar = varString.split(" ");
-				int num = queryVar.length + 1;
-				triples = num / 3;
-			}
-		}
-	}
-
+	/**
+	 * Does nothing, because the engine keeps the data in memory and the result
+	 * holds no connection.
+	 */
 	@Override
 	public void close() throws IOException {
-
+		// nothing to close
 	}
+
 }

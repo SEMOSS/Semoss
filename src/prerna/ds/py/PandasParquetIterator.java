@@ -34,145 +34,168 @@ import prerna.algorithm.api.SemossDataType;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.om.HeadersDataRow;
 
+/**
+ * Iterates over the rows of a pandas query that returned its values column by
+ * column.
+ * <p>
+ * All the columns are in memory. A column is a list or an array of numbers, and
+ * every column has the same number of values.
+ */
 public class PandasParquetIterator implements Iterator<IHeadersDataRow> {
 
 	private String[] headers = null;
-	private List<String> actHeaders = null;
-	private boolean transform = false;
-	// I will also set the query here
-	// so it can be cached for future
+	/** The query the rows come from, which each row carries. */
 	private String query = null;
 
-	// Current implementation.. pulls the data into the memory.. we will change it after
 	public SemossDataType[] colTypes = null;
 	public Object blob = null;
-	
-	public Object [] finalList = null;
-	public String [] finalTypes = null;
+
+	/** The columns, each a list or an array of numbers. */
+	public Object[] finalList = null;
+	/** The kind of each column: list, long, int, float or double. */
+	public String[] finalTypes = null;
+	/** The number of rows. */
 	public int finalSize = 0;
-	public int cursor = 0; // where the current position is
-	
-	public PandasParquetIterator(String [] headers, Object blob, SemossDataType [] colTypes) 
-	{
+	/** The position of the next row. */
+	public int cursor = 0;
+
+	/**
+	 * Creates the iterator over the columns of a query.
+	 *
+	 * @param headers  the names of the columns
+	 * @param blob     the columns, as a list with one entry per column
+	 * @param colTypes the types of the columns
+	 */
+	public PandasParquetIterator(String[] headers, Object blob, SemossDataType[] colTypes) {
 		this.headers = headers;
 		this.blob = blob;
 		this.colTypes = colTypes;
-
-		preprocess();
-	}
-	
-	// set actual headers and transform
-	public void setTransform(List<String> actHeaders, boolean transform) {
-		this.transform = transform;
-		this.actHeaders = actHeaders;
-	}
-		
-	@Override
-	public boolean hasNext() {
-		return cursor < finalSize;
+		readColumns();
 	}
 
-	@Override
-	public IHeadersDataRow next() {
-		Object [] values = new Object[finalList.length];
-
-		for(int colIndex = 0;colIndex < finalList.length;colIndex++)
-		{
-			String type = finalTypes[colIndex];
-			Object thisCol = finalList[colIndex];
-			Object out = null;
-			if(type.equalsIgnoreCase("list"))
-				out = ((List)thisCol).get(cursor);
-			if(type.equalsIgnoreCase("long"))
-				out = ((long [])thisCol)[cursor];
-			if(type.equalsIgnoreCase("int"))
-				out = ((int [])thisCol)[cursor];
-			if(type.equalsIgnoreCase("float"))
-				out = ((float [])thisCol)[cursor];
-			if(type.equalsIgnoreCase("double"))
-				out = ((double [])thisCol)[cursor];
-			
-			values[colIndex] = out;
+	/**
+	 * Reads the kind of each column and the number of rows. A result that is not a
+	 * list of columns has no rows.
+	 */
+	private void readColumns() {
+		if (!(this.blob instanceof List<?> columns)) {
+			return;
 		}
-
-		cursor++;
-		IHeadersDataRow thisRow = new HeadersDataRow(headers, values);
-		thisRow.setQuery(query);
-		return thisRow;
-	}
-	
-	public String [] getHeaders() {
-		return headers;
-	}
-	
-	public int getInitSize() {
-		return finalSize;
-	}
-	
-	// sets the query
-	public void setQuery(String query)
-	{
-		this.query = query;
-	}
-	
-	public String getQuery()
-	{
-		return this.query;
-		
-	}
-	
-	private void preprocess()
-	{
-		
-		// my wager is converting things toarray or to list is more expensive than doing if loops
-		if(blob instanceof List)
-		{
-			List daList = (List)blob;
-			finalList = new Object[daList.size()];
-			finalTypes = new String[daList.size()];
-			
-			for(int colIndex = 0;colIndex < daList.size();colIndex++)
-			{
-				Object elem = daList.get(colIndex);
-
-				if(elem instanceof long[])
-				{
-					System.out.println("Long Array ");
-					finalList[colIndex] = (long [])elem;
-					finalSize = ((long [])elem).length;
-					
-					finalTypes[colIndex] = "long";
-				}
-				if(elem instanceof List)
-				{
-					System.out.println("List ");
-					finalList[colIndex] = (List)elem;
-					finalSize = ((List)elem).size();
-					finalTypes[colIndex] = "list";
-				}
-				if(elem instanceof double[])
-				{
-					System.out.println("double Array ");
-					finalList[colIndex] = (double [])elem;
-					finalSize = ((double [])elem).length;
-					finalTypes[colIndex] = "double";
-				}
-				if(elem instanceof int[])
-				{
-					System.out.println("integer Array ");
-					finalList[colIndex] = (int [])elem;
-					finalSize = ((int [])elem).length;
-					finalTypes[colIndex] = "int";
-				}
-				if(elem instanceof float[])
-				{
-					System.out.println("float Array ");
-					finalList[colIndex] = (float [])elem;
-					finalSize = ((float [])elem).length;
-					finalTypes[colIndex] = "float";
-					
-				}
+		this.finalList = new Object[columns.size()];
+		this.finalTypes = new String[columns.size()];
+		for (int colIndex = 0; colIndex < columns.size(); colIndex++) {
+			Object column = columns.get(colIndex);
+			// in Java each kind of number array is a type of its own, so each one needs its
+			// own check. A column of any other kind stays null, and reading a value from it
+			// fails
+			if (column instanceof long[] values) {
+				setColumn(colIndex, column, "long", values.length);
+			} else if (column instanceof int[] values) {
+				setColumn(colIndex, column, "int", values.length);
+			} else if (column instanceof double[] values) {
+				setColumn(colIndex, column, "double", values.length);
+			} else if (column instanceof float[] values) {
+				setColumn(colIndex, column, "float", values.length);
+			} else if (column instanceof List<?> values) {
+				setColumn(colIndex, column, "list", values.size());
 			}
 		}
 	}
+
+	/**
+	 * Keeps a column that this iterator can read.
+	 *
+	 * @param colIndex the position of the column
+	 * @param column   the values of the column
+	 * @param type     the kind of the column
+	 * @param size     the number of values
+	 */
+	private void setColumn(int colIndex, Object column, String type, int size) {
+		this.finalList[colIndex] = column;
+		this.finalTypes[colIndex] = type;
+		this.finalSize = size;
+	}
+
+	/**
+	 * Checks whether the position of the next row is before the end of the columns.
+	 */
+	@Override
+	public boolean hasNext() {
+		return this.cursor < this.finalSize;
+	}
+
+	/**
+	 * Builds the next row from the value that each column has at the current
+	 * position.
+	 */
+	@Override
+	public IHeadersDataRow next() {
+		Object[] values = new Object[this.finalList.length];
+		for (int colIndex = 0; colIndex < this.finalList.length; colIndex++) {
+			values[colIndex] = readValue(colIndex);
+		}
+		this.cursor++;
+		IHeadersDataRow row = new HeadersDataRow(this.headers, values);
+		row.setQuery(this.query);
+		return row;
+	}
+
+	/**
+	 * Reads the value of a column in the current row.
+	 *
+	 * @param colIndex the position of the column
+	 * @return the value
+	 */
+	private Object readValue(int colIndex) {
+		Object column = this.finalList[colIndex];
+		if (column instanceof long[] values) {
+			return values[this.cursor];
+		} else if (column instanceof int[] values) {
+			return values[this.cursor];
+		} else if (column instanceof double[] values) {
+			return values[this.cursor];
+		} else if (column instanceof float[] values) {
+			return values[this.cursor];
+		} else if (column instanceof List<?> values) {
+			return values.get(this.cursor);
+		}
+		throw new IllegalStateException("Column " + this.headers[colIndex] + " is not a list or an array of numbers");
+	}
+
+	/**
+	 * Gets the names of the columns.
+	 *
+	 * @return the headers
+	 */
+	public String[] getHeaders() {
+		return this.headers;
+	}
+
+	/**
+	 * Gets the number of rows.
+	 *
+	 * @return the number of rows
+	 */
+	public int getInitSize() {
+		return this.finalSize;
+	}
+
+	/**
+	 * Sets the query the rows come from.
+	 *
+	 * @param query the query
+	 */
+	public void setQuery(String query) {
+		this.query = query;
+	}
+
+	/**
+	 * Gets the query the rows come from.
+	 *
+	 * @return the query
+	 */
+	public String getQuery() {
+		return this.query;
+	}
+
 }

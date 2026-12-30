@@ -44,6 +44,7 @@ import prerna.ds.r.RDataTable;
 import prerna.ds.r.RIterator;
 import prerna.ds.util.flatfile.CsvFileIterator;
 import prerna.engine.api.IDatabaseEngine;
+import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.AbstractDatabaseEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssFile;
@@ -53,6 +54,7 @@ import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.interpreters.RInterpreter;
 import prerna.query.querystruct.CsvQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
+import prerna.rdf.engine.wrappers.RawRSelectWrapper;
 import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
 import prerna.reactor.frame.r.util.RJavaTranslatorFactory;
 import prerna.reactor.imports.RImporter;
@@ -60,6 +62,13 @@ import prerna.util.CSVToOwlMaker;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
+/**
+ * A database over one CSV file. Opening the engine loads the file into an R
+ * data table, and every query is an R script that reads this table.
+ * <p>
+ * The data changes when the file is replaced and {@link #reloadFile()} is
+ * called, not with a query.
+ */
 public class RNativeEngine extends AbstractDatabaseEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(RNativeEngine.class.getName());
@@ -69,14 +78,20 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 	private Map<String, String> columnToType = null;
 	private Map<String, String> additionalDataType = null;
 	private Map<String, String> newHeaders = null;
-	// to store based on columnToType
+	/** The type of each column of the R data table, by the name of the column. */
 	private Map<String, SemossDataType> columnTypes = null;
 
+	/** The name of the R data table. */
 	private String dtName;
 	private Insight in;
 	private AbstractRJavaTranslator rJavaTranslator;
 	private RDataTable dt;
 
+	/**
+	 * Finds the data file and its table, and loads the file into an R data table.
+	 * The settings can hold the types and the new names of the columns. Types that
+	 * are not in the settings come from the OWL.
+	 */
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		super.openEngine(smssProp);
@@ -85,8 +100,7 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 		this.fileLocation = this.file.getAbsolutePath().replace('\\', '/');
 
 		List<String> concepts = this.getConcepts();
-		// usually there should be only one, but just a check again
-		// need to account for concept being itself
+		// the data is one file, so an OWL with more than two concepts is refused
 		if (concepts.size() > 2) {
 			throw new IllegalArgumentException("Cannot support more than 1 table in R Native Engine");
 		}
@@ -96,6 +110,8 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 
 		List<String> propertyUris = this.getPropertyUris4PhysicalUri(tableUri);
 		String[] propertyUriArr = propertyUris.toArray(new String[propertyUris.size()]);
+		// the settings hold the types as JSON, by column. Without this setting, the
+		// types come from the OWL
 		String typeMapStr = this.smssProp.getProperty(Constants.SMSS_DATA_TYPES);
 		if (typeMapStr != null && !typeMapStr.trim().isEmpty()) {
 			try {
@@ -130,6 +146,8 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 			}
 		}
 
+		// an insight of its own gives this engine its own R environment, so its
+		// variables do not mix with the ones of a user's insight
 		this.in = new Insight();
 		this.rJavaTranslator = RJavaTranslatorFactory.getRJavaTranslator(this.in, classLogger);
 
@@ -149,13 +167,18 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 	}
 
 	/**
-	 * Generate the OWL based on a flat file
-	 * 
-	 * @param dataFile
-	 * @param owlFile
-	 * @param owlFileName
-	 * @return
-	 * @throws Exception
+	 * Fills the OWL with one table that has a column for each header of a CSV file.
+	 * Unlike the method without an engine id, it adds no column for a unique row
+	 * id. When the path of the OWL is the text REMAKE, the name of the new OWL file
+	 * is also saved in the SMSS file.
+	 *
+	 * @param engineId    the id of this engine, which is not used
+	 * @param dataFile    the path of the CSV file
+	 * @param owlFile     the path of the OWL file, or the text REMAKE
+	 * @param owlFileName the name of the OWL file to save in the SMSS file
+	 * @return the value that was passed in as {@code owlFile}
+	 * @throws Exception if the CSV file cannot be read or its columns cannot be
+	 *                   added to the OWL
 	 */
 	protected String generateOwlFromFlatFile(String engineId, String dataFile, String owlFile, String owlFileName)
 			throws Exception {
@@ -172,27 +195,51 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 		return owlFile;
 	}
 
+	/**
+	 * Does nothing. The data of this engine is not changed with a query.
+	 */
 	@Override
-	// need to clean up the exception it will never be thrown
 	public void insertData(String query) {
 		// there is no insert data on R not with queries
 	}
 
+	/**
+	 * Returns the database type of an R engine.
+	 */
 	@Override
 	public DATABASE_TYPE getDatabaseType() {
 		return IDatabaseEngine.DATABASE_TYPE.R;
 	}
 
+	/**
+	 * Creates a wrapper that reads every row and column of an R query.
+	 */
+	@Override
+	public IRawSelectWrapper createRawSelectWrapper() {
+		return new RawRSelectWrapper();
+	}
+
+	/**
+	 * Creates a wrapper that reads an R query with the limit, offset and column
+	 * names of its query structure.
+	 */
+	@Override
+	public IRawSelectWrapper createRawSelectWrapper(SelectQueryStruct qs) {
+		// the wrapper applies the limit and offset, which are not part of the R query
+		return new RawRSelectWrapper(qs);
+	}
+
+	/**
+	 * Returns null. This engine does not list the values of a type.
+	 */
 	@Override
 	public Vector<Object> getEntityOfType(String type) {
-		// need to confirm if it is only legacy or we should implement
-		// need a way to maintain
-
 		return null;
 	}
 
 	/**
-	 * This returns a RIterator
+	 * Runs an R query on the data table of this engine. The result is a
+	 * {@link RIterator} over the rows.
 	 */
 	@Override
 	public Object execQuery(String query) {
@@ -200,32 +247,44 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 		return exec;
 	}
 
-	public Object execQuery(String query, SelectQueryStruct qs) {
-		RIterator exec = new RIterator(this.dt.getBuilder(), query, qs);
-		return exec;
-	}
-
+	/**
+	 * Returns true. The data is loaded into R when the engine opens, so there is no
+	 * connection to check.
+	 */
 	@Override
 	public boolean isConnected() {
 		return true;
 	}
 
+	/**
+	 * Removes the data table from R and closes the OWL.
+	 */
 	@Override
 	public void close() throws IOException {
 		this.dt.close();
 		super.close();
 	}
 
+	/**
+	 * Does nothing. The data of this engine is not changed with a query.
+	 */
 	@Override
 	public void removeData(String query) {
 		// not implemented for R
 	}
 
+	/**
+	 * Does nothing. This engine has no transactions.
+	 */
 	@Override
 	public void commit() {
 		// not implemented for R
 	}
 
+	/**
+	 * Creates an interpreter that turns a query structure into an R query on the
+	 * data table of this engine.
+	 */
 	@Override
 	public IQueryInterpreter getQueryInterpreter() {
 		RInterpreter retInterp = new RInterpreter();
@@ -236,7 +295,9 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 	}
 
 	/**
-	 * Reload the file to generate the frame
+	 * Loads the data file again into the same R data table, for example after the
+	 * file was replaced. The OWL and the types of the columns are not read again,
+	 * so the new file needs the same columns.
 	 */
 	public void reloadFile() {
 		CsvQueryStruct cqs = new CsvQueryStruct();
@@ -246,23 +307,28 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 		cqs.setNewHeaderNames(this.newHeaders);
 		CsvFileIterator iterator = new CsvFileIterator(cqs);
 
-		// the insertData will generate a new variable
+		// the importer assigns the file to the variable of this table again, which
+		// replaces all of its rows
 		RImporter importer = new RImporter(this.dt, cqs, iterator);
 		importer.insertData();
 	}
 
 	/**
-	 * Load data from this R env to another R env This is used for performance
-	 * enhancements when moving from engine to frame
-	 * 
-	 * @param otherTranslator
-	 * @param assignVar
-	 * @param rScript
+	 * Runs an R script in the environment of this engine and stores its result in a
+	 * variable of another R environment. This moves rows from the engine to a frame
+	 * inside R, without reading them into Java.
+	 *
+	 * @param otherTranslator the translator of the environment that gets the result
+	 * @param assignVar       the name of the variable in that environment
+	 * @param rScript         the script that makes the result
 	 */
 	public void directLoad(AbstractRJavaTranslator otherTranslator, String assignVar, String rScript) {
 		AbstractRJavaTranslator.loadDataBetweenEnv(otherTranslator, assignVar, this.rJavaTranslator, rScript);
 	}
 
+	/**
+	 * Returns false. The file is read once into R and is not kept open.
+	 */
 	@Override
 	public boolean holdsFileLocks() {
 		return false;

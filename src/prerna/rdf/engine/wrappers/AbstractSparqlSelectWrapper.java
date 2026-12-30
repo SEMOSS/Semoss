@@ -25,72 +25,59 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.engine.impl.rdf;
+package prerna.rdf.engine.wrappers;
+
+import java.util.List;
+
+import prerna.engine.api.ISelectWrapper;
 
 /**
- * A way of storing each triple in RDF for CONSTRUCT based SPARQL queries.
+ * Reads a SPARQL select query as statements with a value for each variable. A
+ * subclass runs the query and reads the values of its own RDF library.
  */
-@Deprecated
-public class SesameJenaConstructStatement{
-	
-	String subject = null;
-	String predicate = null;
-	Object object = null;
-	
-	String serialRep = null;
-	
-	
-	
-	public String getSerialRep() {
-		return serialRep;
-	}
-
-	public void setSerialRep(String serialRep) {
-		this.serialRep = serialRep;
-	}
+public abstract class AbstractSparqlSelectWrapper extends AbstractWrapper implements ISelectWrapper {
 
 	/**
-	 * Method getSubject. Gets the subject of the SPARQL query.	
-	 * @return String - the subject of the query.*/
-	public String getSubject() {
-		return subject;
-	}
-	
-	/**
-	 * Method setSubject.  Sets the subject of the SPARQL query.
-	 * @param subject String - the subject of the query.
+	 * Sets the names of the values from the variables that the query returns. The
+	 * query builder names a property table__property, and anything after those two
+	 * parts is left out of the display name.
+	 *
+	 * @param variables the names of the variables, in the order of the query
 	 */
-	public void setSubject(String subject) {
-		this.subject = subject;
+	protected void setVariables(List<String> variables) {
+		this.numColumns = variables.size();
+		this.rawHeaders = variables.toArray(new String[0]);
+		this.headers = new String[this.numColumns];
+		for (int i = 0; i < this.numColumns; i++) {
+			// Title__Budget__1 is shown as Title__Budget, and a name with fewer parts stays
+			// as it is
+			String[] parts = this.rawHeaders[i].split("__");
+			this.headers[i] = parts.length > 2 ? parts[0] + "__" + parts[1] : this.rawHeaders[i];
+		}
 	}
-	
+
 	/**
-	 * Method getPredicate. Gets the predicate of the SPARQL query.		
-	 * @return String - the predicate of the query.*/
-	public String getPredicate() {
-		return predicate;
-	}
-	
-	/**
-	 * Method setPredicate. - Sets the predicate of the SPARQL query.	
-	 * @param predicate String - the predicate of the query.
+	 * Gets the same names as {@link #getDisplayVariables()}.
 	 */
-	public void setPredicate(String predicate) {
-		this.predicate = predicate;
+	@Override
+	public String[] getVariables() {
+		return getDisplayVariables();
 	}
-	
+
 	/**
-	 * Method getObject. Gets the object of the SPARQL query.	
-	 * @return Object - the object of the query.*/
-	public Object getObject() {
-		return object;
-	}
-	
-	/**
-	 * Method setObject. Sets the object of the SPARQL query.	
-	 * @param object Object - the object of the query.
+	 * Gets the names that the values of a statement are stored under.
 	 */
-	public void setObject(Object object) {
-		this.object = object;
+	@Override
+	public String[] getDisplayVariables() {
+		return this.headers;
 	}
+
+	/**
+	 * Gets the names of the variables as they are in the query.
+	 */
+	@Override
+	public String[] getPhysicalVariables() {
+		return this.rawHeaders;
+	}
+
 }

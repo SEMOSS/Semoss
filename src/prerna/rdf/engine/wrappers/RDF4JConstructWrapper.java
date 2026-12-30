@@ -27,49 +27,66 @@
  *******************************************************************************/
 package prerna.rdf.engine.wrappers;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.io.IOException;
 
-import org.openrdf.query.algebra.Avg;
-import org.openrdf.query.algebra.Count;
-import org.openrdf.query.algebra.MathExpr;
-import org.openrdf.query.algebra.Max;
-import org.openrdf.query.algebra.Min;
-import org.openrdf.query.algebra.Sum;
-import org.openrdf.query.algebra.helpers.QueryModelVisitorBase;
+import org.eclipse.rdf4j.model.Statement;
+import org.eclipse.rdf4j.query.GraphQueryResult;
 
-public class CustomSparqlAggregationParser extends QueryModelVisitorBase<Exception> {
+import prerna.engine.api.IConstructStatement;
+import prerna.engine.api.IConstructWrapper;
 
-	public Set<String> values = new HashSet<String>();
+/**
+ * Reads the statements of a SPARQL construct query that an RDF4J engine runs.
+ */
+public class RDF4JConstructWrapper extends AbstractWrapper implements IConstructWrapper {
 
-	public Set<String> getValue(){
-		return values;
+	/** The statements that are left to read. */
+	private transient GraphQueryResult gqr = null;
+
+	/**
+	 * Runs the construct query. The statements are read from the database as the
+	 * caller asks for them.
+	 */
+	@Override
+	public void execute() throws Exception {
+		this.gqr = runQuery(GraphQueryResult.class);
 	}
 
+	/**
+	 * Checks whether there is another statement, and closes the result after the
+	 * last one.
+	 */
 	@Override
-	public void meet(Avg node) {
-		values.add(node.getArg().getParentNode().getParentNode().getSignature().replace("ExtensionElem (", "").replace(")", ""));
+	public boolean hasNext() {
+		if (this.gqr.hasNext()) {
+			return true;
+		}
+		this.gqr.close();
+		return false;
 	}
+
+	/**
+	 * Reads the next statement. The object is the RDF4J value itself, so a caller
+	 * can see whether it is a URI or a value.
+	 */
 	@Override
-	public void meet(Max node) {
-		values.add(node.getArg().getParentNode().getParentNode().getSignature().replace("ExtensionElem (", "").replace(")", ""));
+	public IConstructStatement next() {
+		Statement triple = this.gqr.next();
+		IConstructStatement statement = new ConstructStatement();
+		statement.setSubject(triple.getSubject().toString());
+		statement.setPredicate(triple.getPredicate().toString());
+		statement.setObject(triple.getObject());
+		return statement;
 	}
+
+	/**
+	 * Closes the result. A wrapper that never ran has nothing to close.
+	 */
 	@Override
-	public void meet(Min node) {
-		values.add(node.getArg().getParentNode().getParentNode().getSignature().replace("ExtensionElem (", "").replace(")", ""));
+	public void close() throws IOException {
+		if (this.gqr != null) {
+			this.gqr.close();
+		}
 	}
-	@Override
-	public void meet(Sum node) {
-		values.add(node.getArg().getParentNode().getParentNode().getSignature().replace("ExtensionElem (", "").replace(")", ""));
-	}
-	@Override
-	public void meet(Count node) {
-		values.add(node.getArg().getParentNode().getParentNode().getSignature().replace("ExtensionElem (", "").replace(")", ""));
-	}
-	
-	@Override
-	public void meet(MathExpr node) throws Exception {
-		values.add(node.getParentNode().getSignature().replace("ExtensionElem (", "").replace(")", ""));
-	}
+
 }
-
