@@ -27,63 +27,65 @@
  *******************************************************************************/
 package prerna.rdf.engine.wrappers;
 
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
-import java.util.List;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import prerna.algorithm.api.SemossDataType;
 import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.IQuerySelector;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
+import prerna.util.Constants;
 
-/**
- * Reads the rows of a query on Impala. Impala returns every column name in
- * lower case, so the name of a function in the query gets its own case back.
- */
+
 public class RawImpalaSelectWrapper extends RawRDBMSSelectWrapper {
+	
+	private static final Logger classLogger = LogManager.getLogger(RawImpalaSelectWrapper.class);
 
-	/**
-	 * The query whose functions name the columns, or null to keep the names of the
-	 * result.
-	 */
 	private SelectQueryStruct qs;
 
-	/**
-	 * Creates a wrapper that keeps the column names as Impala returns them.
-	 */
 	public RawImpalaSelectWrapper() {
-
+		
 	}
-
-	/**
-	 * Creates a wrapper for a structured query.
-	 *
-	 * @param qs the query, whose functions name the columns
-	 */
+	
 	public RawImpalaSelectWrapper(SelectQueryStruct qs) {
 		this.qs = qs;
 	}
 
-	/**
-	 * Reads the names and types of the columns, and then gives the function in each
-	 * name its own case back: {@code sum(budget)} becomes {@code Sum(budget)} when
-	 * the query calls the function {@code Sum}.
-	 */
 	@Override
-	protected void readResultMetadata() throws SQLException {
-		super.readResultMetadata();
-		// the text of a hard query is written by hand, so it has no selectors to take
-		// the names from
-		if (this.qs == null || this.qs instanceof HardSelectQueryStruct) {
-			return;
-		}
-		// the columns are in the order of the selectors
-		List<IQuerySelector> selectors = this.qs.getSelectors();
-		for (int i = 0; i < this.numColumns; i++) {
-			if (selectors.get(i) instanceof QueryFunctionSelector functionSelector) {
-				String function = functionSelector.getFunction();
-				this.rawHeaders[i] = this.rawHeaders[i].replaceFirst(function.toLowerCase(), function);
-				this.headers[i] = this.headers[i].replaceFirst(function.toLowerCase(), function);
+	protected void setVariables(){
+		try {
+			// get the result set metadata
+			ResultSetMetaData rsmd = rs.getMetaData();
+			numColumns = rsmd.getColumnCount();
+
+			// create the arrays to store the column types,
+			// the physical variable names and the display variable names
+			colTypes = new int[numColumns];
+			types = new SemossDataType[numColumns];
+			rawHeaders = new String[numColumns];
+			headers = new String[numColumns];
+
+			for(int colIndex = 1; colIndex <= numColumns; colIndex++) {
+				rawHeaders[colIndex-1] = rsmd.getColumnName(colIndex);
+				headers[colIndex-1] = rsmd.getColumnLabel(colIndex);
+				//IMPALA EDITS
+				//Remove the front appended math function and re-add it to address case issue due to impala returning lowercase only
+				if(qs != null && !(qs instanceof HardSelectQueryStruct)) {
+					if((qs.getSelectors().get(colIndex-1).getSelectorType() == IQuerySelector.SELECTOR_TYPE.FUNCTION)){
+						QueryFunctionSelector currentSelect= (QueryFunctionSelector) qs.getSelectors().get(colIndex-1);
+						String aggregate = currentSelect.getFunction();
+						rawHeaders[colIndex-1]=rawHeaders[colIndex-1].replaceFirst((aggregate.toLowerCase()), aggregate);
+						headers[colIndex-1]=headers[colIndex-1].replaceFirst((aggregate.toLowerCase()), aggregate);
+					}
+				}
+				colTypes[colIndex-1] = rsmd.getColumnType(colIndex);
 			}
+		} catch (SQLException e) {
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 	}
 

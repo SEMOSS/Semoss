@@ -28,6 +28,7 @@
 package prerna.reactor.qs;
 
 import prerna.query.querystruct.AbstractQueryStruct;
+import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
 import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -55,15 +56,15 @@ public class QueryReactor extends AbstractQueryStructReactor {
 		} else if (this.qs instanceof SelectQueryStruct) {
 			SelectQueryStruct sQs = ((SelectQueryStruct) qs);
 
-			if (sQs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE) {
+			if (sQs.getQsType() == QUERY_STRUCT_TYPE.ENGINE) {
 				hardQs = new HardSelectQueryStruct();
 				hardQs.setEngine(qs.getEngine());
 				hardQs.setEngineId(qs.getEngineId());
-				hardQs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY);
+				hardQs.setQsType(QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY);
 			} else {
 				hardQs = new HardSelectQueryStruct();
 				hardQs.setFrame(qs.getFrame());
-				hardQs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_FRAME_QUERY);
+				hardQs.setQsType(QUERY_STRUCT_TYPE.RAW_FRAME_QUERY);
 			}
 		}
 

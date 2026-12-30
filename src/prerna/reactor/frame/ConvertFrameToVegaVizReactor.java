@@ -27,39 +27,42 @@
  *******************************************************************************/
 package prerna.reactor.frame;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-
-import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-
+import org.apache.logging.log4j.LogManager;
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.date.SemossDate;
 import prerna.engine.api.IModelEngine;
+import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.InputMessage;
-import prerna.engine.impl.model.responses.AskModelEngineResponse;
-import prerna.reactor.ReactorDefinition;
+import prerna.reactor.frame.AbstractFrameReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.VarStore;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.Utility;
+
+import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.SecurityProjectUtils;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(ConvertFrameToVegaVizReactor.class);
+	private static final Logger logger = LogManager.getLogger(ConvertFrameToVegaVizReactor.class);
 
 	private static final String CATEGORICAL = "CATEGORICAL";
 	private static final String NUMERICAL = "NUMERICAL";
 	private static final String TEMPORAL = "TEMPORAL";
 	private static final String USER_INPUT = "userInput";
+	private static final float TEMPERATURE = 0.2f;
+	private static final String USE_HISTORY = "true";
 
 	public ConvertFrameToVegaVizReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FRAME.getKey(), ReactorKeysEnum.MODEL.getKey(), USER_INPUT, };
@@ -71,10 +74,6 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 
 		///////// DATA PARSING ///////////
 		ITableDataFrame sourceFrame = getSelectedFrame();
-		if (sourceFrame == null) {
-			throw new NullPointerException("Must define the frame");
-		}
-
 		String userInput = this.keyValue.get(USER_INPUT);
 		String CONTEXT = "\"You are a data visualization expert. Map the headers in the provided frame payload to the values when adding the data to a single, complete and valid Vega-Lite v5 JSON specification using a template from the list of templates.";
 		String PROMPT_TEMPLATE = "";
@@ -90,7 +89,7 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 		String modelResponse = callLLM(CONTEXT, FINAL_PROMPT);
 
 		if (modelResponse != null) {
-			classLogger.info("LLM Response: " + modelResponse);
+			logger.info("LLM Response: " + modelResponse);
 		} else {
 			throw new SemossPixelException("No valid response from model API call");
 		}
@@ -99,9 +98,8 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 	}
 
 	private String buildUserPrompt(String userInput) {
-		if (userInput == null || userInput.isEmpty()) {
+		if (userInput == null || userInput.isEmpty())
 			return "";
-		}
 		return """
 				First, carefully consider the user's input:
 				- If the user specifies a type of graph, use that graph type. If not specified, select from a template from the list that best fits the data.
@@ -136,7 +134,7 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 				"""
 				.formatted(barTemplate, lineTemplate, pieTemplate);
 	}
-
+	
 	/**
 	 * Returns the selected frame by frame ID, or defaults to the insight's primary
 	 * frame. If neither is available, throws a SemossPixelException.
@@ -149,7 +147,7 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 
 		// Get the first frame with the specified frame name
 		if (selectedFrame == null || selectedFrame.trim().isEmpty()) {
-			classLogger.warn("Frame ID '" + selectedFrame + "' not found, falling back to default frame.");
+			logger.warn("Frame ID '" + selectedFrame + "' not found, falling back to default frame.");
 		} else {
 			VarStore varStore = this.insight.getVarStore();
 			for (String k : varStore.getKeys()) {
@@ -159,8 +157,7 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 					String frameName = frame.getOriginalName();
 					if (frameName.equals(selectedFrame)) {
 						return frame;
-					}
-					;
+					};
 				}
 			}
 		}
@@ -168,11 +165,11 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 		// else, grab the default frame from the insight
 		// put this into the noun store
 		// so that we can pull it for other pipeline
-		ITableDataFrame defaultFrame = this.insight.getCurrentFrame();
+		ITableDataFrame defaultFrame = (ITableDataFrame) this.insight.getDataMaker();
 		if (defaultFrame != null) {
-			this.store.makeGenRowStruct(ReactorKeysEnum.FRAME.getKey())
+			this.store.makeNoun(ReactorKeysEnum.FRAME.getKey())
 					.add(new NounMetadata(defaultFrame, PixelDataType.FRAME));
-			classLogger.info("Returning default frame from insight.");
+			logger.info("Returning default frame from insight.");
 			return defaultFrame;
 		}
 		throw new SemossPixelException(
@@ -218,22 +215,35 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 	 * @throws SemossPixelException if the model engine response is null or
 	 *                              otherwise invalid.
 	 */
+	@SuppressWarnings("unchecked")
 	private String callLLM(String context, String question) {
-		String modelId = this.keyValue.get(ReactorKeysEnum.MODEL.getKey());
-		if (modelId == null || modelId.trim().isEmpty()) {
-			throw new SemossPixelException("Model id is required");
-		}
+
+		
+		String modelId = (String) this.keyValue.get(ReactorKeysEnum.MODEL.getKey());
+        if (modelId == null || modelId.trim().isEmpty()) {
+            throw new SemossPixelException("Model id is required");
+        }
+
+        if (!AbstractSecurityUtils.ignoreDatabase(modelId) && !AbstractSecurityUtils.containsEngineId(modelId)) {
+            throw new SemossPixelException("Model not registered in security DB: " + modelId);
+        }
+        if (AbstractSecurityUtils.adminOnlyEngineAddAccess(modelId)) {
+            throw new SemossPixelException("Insufficient permissions to use model: " + modelId);
+        }
 
 		//////// TEMPORARY ROOM SETUP ////////
 		Room room = new Room();
 		room.setId(this.keyValue.get(PixelDataType.FRAME.getKey()).toString()); // Use frame id for the room id
 		room.setInsight(this.insight);
-		Map<String, Object> paramMap = new HashMap<String, Object>();
+		// room.setModelId((String) this.keyValue.get(ReactorKeysEnum.MODEL.getKey())); // try this?
+		InputMessage msg = InputMessage.builder(room).withSystemPrompt(context).build();
+		
+		HashMap<String, Object> paramMap = new HashMap<String, Object>();
+		paramMap.put("use_history", USE_HISTORY);
+		paramMap.put("temperature", TEMPERATURE);
 
 		IModelEngine modelEngine = Utility.getModel(modelId);
-		InputMessage msg = InputMessage.builder(room).withSystemPrompt(context).withText(question)
-				.withModelType(modelEngine.getModelType()).withParamMap(paramMap).build();
-		AskModelEngineResponse<?> modelResponse = room.ask(msg, modelEngine).getModelEngineResponse();
+		AskModelEngineResponse<?> modelResponse = modelEngine.askRoom(question, room, null, paramMap);
 		String response = null;
 
 		if (modelResponse != null) {
@@ -282,12 +292,10 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 	}
 
 	private String detectType(Object cell) {
-		if (cell instanceof Integer || cell instanceof Double) {
+		if (cell instanceof Integer || cell instanceof Double)
 			return NUMERICAL;
-		}
-		if (cell instanceof SemossDate) {
+		if (cell instanceof SemossDate)
 			return TEMPORAL;
-		}
 		return CATEGORICAL;
 	}
 
@@ -522,17 +530,24 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 				     """;
 	}
 
-	@Override
 	public String getName() {
 		return "FrameToGraph";
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Converts a Frame into a Vega Block JSON spec template. The data field will be empty but sometimes partially filled out")
-				.key(ReactorKeysEnum.FRAME, "This is a required value that takes in the frame id.")
-				.key(ReactorKeysEnum.MODEL, "This is a required value that takes in the model id").key(USER_INPUT,
-						"This is an optional field to steer the model's graph generation behavior tailored to the user's prompt.");
+	public String getReactorDescription() {
+		return "Converts a Frame into a Vega Block JSON spec template. The data field will be empty but sometimes partially filled out";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.FRAME.getKey())) {
+			return "This is a required value that takes in the frame id.";
+		} else if (key.equals(ReactorKeysEnum.MODEL.getKey())) {
+			return "This is a required value that takes in the model id";
+		} else if (key.equals(USER_INPUT)) {
+			return "This is an optional field to steer the model's graph generation behavior tailored to the user's prompt.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

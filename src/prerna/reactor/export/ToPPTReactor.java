@@ -28,15 +28,18 @@
 package prerna.reactor.export;
 
 import java.awt.Rectangle;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import org.apache.commons.io.FileUtils;
+import org.apache.commons.io.IOUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.sl.usermodel.PictureData.PictureType;
@@ -57,19 +60,18 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 public class ToPPTReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(ToPPTReactor.class);
+	private static final Logger logger = LogManager.getLogger(ToPPTReactor.class);
 
 	private static final String CLASS_NAME = ToPPTReactor.class.getName();
 
 	public ToPPTReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.BASE_URL.getKey(), ReactorKeysEnum.URL.getKey(),
-				ReactorKeysEnum.FILE_NAME.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
-				ReactorKeysEnum.IMAGE_WAIT_TIME.getKey() };
+				ReactorKeysEnum.FILE_NAME.getKey(), ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.IMAGE_WAIT_TIME.getKey() };
 	}
 
 	@Override
@@ -78,63 +80,91 @@ public class ToPPTReactor extends AbstractReactor {
 		organizeKeys();
 		User user = this.insight.getUser();
 		// throw error is user doesn't have rights to export data
-		if (AbstractSecurityUtils.adminSetExporter() && !SecurityQueryUtils.userIsExporter(user)) {
+		if(AbstractSecurityUtils.adminSetExporter() && !SecurityQueryUtils.userIsExporter(user)) {
 			AbstractReactor.throwUserNotExporterError();
 		}
 		String insightFolder = this.insight.getInsightFolder();
 		String baseUrl = this.keyValue.get(this.keysToGet[0]);
 		Integer waitTime = null;
 		String waitTimeStr = this.keyValue.get(this.keysToGet[4]);
-		if (waitTimeStr != null && !(waitTimeStr = waitTimeStr.trim()).isEmpty()) {
+		if(waitTimeStr != null && (waitTimeStr=waitTimeStr.trim()).isEmpty()) {
 			try {
 				waitTime = Integer.parseInt(waitTimeStr);
-			} catch (NumberFormatException e) {
-				throw new IllegalArgumentException(
-						"Invalid wait time option = '" + waitTimeStr + "'. Error is: " + e.getMessage());
+			} catch(NumberFormatException e) {
+				throw new IllegalArgumentException("Invalid wait time option = '" + waitTimeStr + "'. Error is: " + e.getMessage());
 			}
+		}
+		
+		List<String> urls = getUrls();
+
+		String sessionId = ThreadStore.getSessionId();
+		// keep list of paths to clean up and delete once the pdf is created
+		List<String> tempPaths = new ArrayList<>();
+		// Process all urls
+		int imageNum = 1;
+		for (String url : urls) {
+			// Run headless chrome with semossTagUrl
+			String imagePath = insightFolder + DIR_SEPARATOR + "image" + imageNum + ".png";
+			logger.info("Generating image for PPT...");
+			this.insight.getChromeDriver().captureImage(baseUrl, url, imagePath, sessionId, waitTime);
+			tempPaths.add(imagePath);
+			logger.info("Done generating image for PPT...");
+			imageNum += 1;
 		}
 
 		String downloadKey = UUID.randomUUID().toString();
 		InsightFile insightFile = new InsightFile();
 		insightFile.setFileKey(downloadKey);
-
-		// build the export file name from the requested file name
-		String prefixName = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
+		
+		// get a random file name
+		// grab file path to write the file
+		String prefixName =  Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
 		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "pptx");
-		// a file saved in a folder the caller asked for is kept when the insight closes
-		String folder = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-		String fileLocation = getExportFile(folder, exportName).getPath();
-		insightFile.setDeleteOnInsightClose(ValueUtils.isBlank(folder));
+		String fileLocation = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
+		// if the file location is not defined generate a random path and set
+		// location so that the front end will download
+		if (fileLocation == null) {
+			fileLocation = insightFolder + DIR_SEPARATOR + exportName;
+			insightFile.setDeleteOnInsightClose(true);
+		} else {
+			fileLocation += DIR_SEPARATOR + exportName;
+			insightFile.setDeleteOnInsightClose(false);
+		}
 		insightFile.setFilePath(fileLocation);
 
-		List<String> urls = getUrls();
-		// every page is checked before the first picture is taken
-		urls.forEach(AbstractReactor::requireScreenshotAddress);
-
-		String sessionId = ThreadStore.getSessionId();
-		// keep list of paths to clean up and delete once the pdf is created
-		List<String> tempPaths = new ArrayList<>();
-		try {
-			// Process all urls
-			int imageNum = 1;
-			for (String url : urls) {
-				// Run headless chrome with semossTagUrl
-				// a name of its own, so no file of the user is replaced and then deleted
-				String imagePath = insightFolder + DIR_SEPARATOR + UUID.randomUUID() + ".png";
-				logger.info("Generating image {} of {} for PPT...", imageNum, urls.size());
-				tempPaths.add(imagePath);
-				this.insight.getChromeDriver().captureImage(baseUrl, url, imagePath, sessionId, waitTime);
-				imageNum += 1;
+		// Insert images into powerpoint
+		XMLSlideShow slideshow = new XMLSlideShow();
+		for (String path : tempPaths) {
+			byte[] pic = null;
+			try {
+				pic = IOUtils.toByteArray(new FileInputStream(Utility.normalizePath(path)));
+			} catch (FileNotFoundException e) {
+				logger.error(Constants.STACKTRACE, e);
+			} catch (IOException ioe) {
+				logger.error(Constants.STACKTRACE, ioe);
 			}
-			logger.info("Done generating images for PPT");
+			XSLFPictureData picData = slideshow.addPicture(pic, PictureType.PNG);
+			Rectangle picBounds = createStandardPowerPointImageBounds();
 
-			writeSlideshow(tempPaths, fileLocation);
-		} finally {
-			// the images are in the slideshow by now, or the export failed
-			deleteTempFiles(tempPaths);
+			XSLFSlide slide = slideshow.createSlide();
+			XSLFPictureShape pictureShape = slide.createPicture(picData);
+			pictureShape.setAnchor(picBounds);
 		}
 
-		// store the insight file
+		// Delete temp files
+		for (String path : tempPaths) {
+			try {
+				File f = new File(Utility.normalizePath(path));
+				if (f.exists()) {
+					FileUtils.forceDelete(f);
+				}
+			} catch (IOException e) {
+				logger.error(Constants.STACKTRACE, e);
+			}
+		}
+		writeToFile(slideshow, fileLocation);
+
+		// store the insight file 
 		// in the insight so the FE can download it
 		// only from the given insight
 		this.insight.addExportFile(downloadKey, insightFile);
@@ -155,7 +185,7 @@ public class ToPPTReactor extends AbstractReactor {
 		// Point DPI = 72 = 1 inch
 		// Maintain 1920 x 1080 aspect ratio - let's fit to the width of the
 		// slide
-		double dpiPerInch = Units.POINT_DPI;
+		double dpiPerInch = (double) Units.POINT_DPI;
 		double slideWidth = 10;
 		double slideHeight = 7.5;
 		double widthOffsetInches = 0.1;
@@ -179,46 +209,14 @@ public class ToPPTReactor extends AbstractReactor {
 		return new java.awt.Rectangle(widthOffsetDPIInt, heightOffsetDPIInt, imageWidthDPIInt, imageHeightDPIInt);
 	}
 
-	/**
-	 * Write a slideshow with one slide for each image.
-	 *
-	 * @param imagePaths the images, in the order of the slides
-	 * @param path       the file to write
-	 */
-	private void writeSlideshow(List<String> imagePaths, String path) {
-		try (XMLSlideShow slideshow = new XMLSlideShow()) {
-			for (String imagePath : imagePaths) {
-				byte[] pic = Files.readAllBytes(Path.of(Utility.normalizePath(imagePath)));
-				XSLFPictureData picData = slideshow.addPicture(pic, PictureType.PNG);
-				Rectangle picBounds = createStandardPowerPointImageBounds();
-
-				XSLFSlide slide = slideshow.createSlide();
-				XSLFPictureShape pictureShape = slide.createPicture(picData);
-				pictureShape.setAnchor(picBounds);
-			}
-
-			try (OutputStream out = new FileOutputStream(path)) {
-				slideshow.write(out);
-			}
-		} catch (IOException e) {
-			classLogger.error("Failed to write the slideshow {}", path, e);
-			throw new IllegalStateException("Could not write the PowerPoint file", e);
-		}
-	}
-
-	/**
-	 * Delete the images captured for the slides. A file that cannot be deleted is
-	 * logged and left behind.
-	 *
-	 * @param paths the images
-	 */
-	private void deleteTempFiles(List<String> paths) {
-		for (String path : paths) {
-			try {
-				Files.deleteIfExists(Path.of(Utility.normalizePath(path)));
-			} catch (IOException e) {
-				classLogger.warn("Failed to delete the temporary image {}", path, e);
-			}
+	private void writeToFile(XMLSlideShow slideshow, String path) {
+		try {
+			OutputStream out = new FileOutputStream(path);
+			slideshow.write(out);
+		} catch (FileNotFoundException e) {
+			logger.error(Constants.STACKTRACE, e);
+		} catch (IOException ioe) {
+			logger.error(Constants.STACKTRACE, ioe);
 		}
 	}
 }

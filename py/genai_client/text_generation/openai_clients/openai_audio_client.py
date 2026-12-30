@@ -53,26 +53,11 @@ _FORMAT_TO_MIME = {
 _RESERVED_KWARGS = {
     "message_json",
     "tools",
-    "tool_choice",
-    "stream_options",
     "schema",
     "full_prompt",
     "prefix",
     "template",
     "template_name",
-    "system_prompt",
-    "history",
-    "use_history",
-    "model_name",
-    "chat_type",
-    "built_in_tools",
-    "max_tokens",
-    "max_new_tokens",
-    "max_completion_tokens",
-    "max_output_tokens",
-    "thinking",
-    "thinking_budget",
-    "effort",
 }
 
 
@@ -262,7 +247,7 @@ class OpenAiAudioClient:
     ) -> tuple:
         """
         Pull base64 audio from inputs. Prefers a MEDIA part (proper structured
-        input); falls back to the last INPUT text, treated as raw base64 - that
+        input); falls back to the last INPUT text, treated as raw base64 — that
         way callers can just pass the base64 string in `command` from the pixel
         without any Java-side plumbing for media.
         """

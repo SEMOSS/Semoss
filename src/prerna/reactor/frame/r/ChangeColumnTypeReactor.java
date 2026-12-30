@@ -37,21 +37,12 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
-public class ChangeColumnTypeReactor extends AbstractRFrameReactor {
+/**
+ * This reactor changes the data type of an existing column The inputs to the
+ * reactor are: 1) the column to update 2) the desired column type
+ */
 
-	/**
-	 * <p>
-	 * This reactor changes the data type of an existing column
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>the column to update</li>
-	 * <li>the desired column type</li>
-	 * </ul>
-	 */
+public class ChangeColumnTypeReactor extends AbstractRFrameReactor {
 
 	public ChangeColumnTypeReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.COLUMN.getKey(), ReactorKeysEnum.DATA_TYPE.getKey(),

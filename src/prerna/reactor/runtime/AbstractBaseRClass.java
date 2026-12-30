@@ -65,6 +65,7 @@ import prerna.sablecc2.om.VarStore;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.ArrayUtilityMethods;
+import prerna.util.Constants;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
@@ -91,8 +92,7 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 		try {
 			this.rJavaTranslator.startR();
 		} catch (Exception e) {
-			// the user sees the reason, and the server log keeps the stack trace
-			this.logger.error("Failed to start R: {}", e.getMessage(), e);
+			logger.info(e.getMessage());
 		}
 	}
 
@@ -117,13 +117,8 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 	////////////////////////////////////////////////////////////
 	//////////////////////// R Methods /////////////////////////
 
-	/**
-	 * Run a script in R and show its output to the user
-	 * 
-	 * @param script
-	 */
 	public void runR(String script) {
-		this.logger.info("R output:\n{}", this.rJavaTranslator.runRAndReturnOutput(script));
+		System.out.println("R output: \n" + this.rJavaTranslator.runRAndReturnOutput(script));
 	}
 
 	protected void recreateMetadata(String frameName) {
@@ -134,13 +129,14 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 		RDataTable newTable = new RDataTable(this.rJavaTranslator, frameName);
 		ImportUtility.parseTableColumnsAndTypesToFlatTable(newTable.getMetaData(), colNames, colTypes, frameName);
 		this.nounMetaOutput.add(new NounMetadata(newTable, PixelDataType.FRAME, PixelOperationType.FRAME_DATA_CHANGE));
-		this.insight.setCurrentFrame(newTable);
+		this.insight.setDataMaker(newTable);
 	}
 
 	/**
 	 * Shift the dataframe into R with a default name
 	 */
 	public void synchronizeToR() {
+//		java.lang.System.setSecurityManager(curManager);
 		if (dataframe instanceof TinkerFrame) {
 			synchronizeGraphToR();
 		} else if (dataframe instanceof H2Frame) {
@@ -160,6 +156,7 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 	 * @param rVarName
 	 */
 	public void synchronizeToR(String rVarName) {
+//		java.lang.System.setSecurityManager(curManager);
 		if (dataframe instanceof TinkerFrame) {
 			synchronizeGraphToR(rVarName);
 		} else if (dataframe instanceof H2Frame) {
@@ -183,10 +180,11 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 	 * @param packageName
 	 */
 	protected void installR(String packageName) {
-		this.logger.info("Starting to install package {}...", packageName);
+		this.logger.info("Starting to install package " + packageName + "... ");
 		this.rJavaTranslator
 				.executeEmptyR("install.packages('" + packageName + "', repos='http://cran.us.r-project.org');");
-		this.logger.info("Successfully installed package {}", packageName);
+		this.logger.info("Succesfully installed package " + packageName);
+		System.out.println("Succesfully installed package " + packageName);
 	}
 
 	////////////////////////////////////////////////////////////
@@ -226,20 +224,17 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 		String outputLocation = Utility.getBaseFolder().replace("\\", "/") + sep + "R" + sep + "Temp" + sep + "output"
 				+ random + ".tsv";
 		try {
-			// the frame writes its rows to a temp file, and R reads that file
 			gridFrame.getBuilder()
 					.runQuery("CALL CSVWRITE(" + "'" + outputLocation + "', " + "'SELECT " + selectors + " FROM "
 							+ gridFrame.getName() + "', "
 							+ "STRINGDECODE('charset=UTF-8 fieldDelimiter=\"\" fieldSeparator=\t null=\"NA\"')" + ");");
-			this.rJavaTranslator.executeEmptyR("library(data.table);");
-			this.rJavaTranslator.executeEmptyR(RSyntaxHelper.getFReadSyntax(frameName, outputLocation, "\\t"));
 		} catch (Exception e) {
-			classLogger.error("Failed to move frame {} into R through {}", gridFrame.getName(), outputLocation, e);
-			throw new IllegalArgumentException(
-					"Could not move the frame " + gridFrame.getName() + " into R: " + e.getMessage(), e);
-		} finally {
-			FileSystemUtil.deleteFileIfExists(outputLocation);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
+		this.rJavaTranslator.executeEmptyR("library(data.table);");
+		this.rJavaTranslator.executeEmptyR(RSyntaxHelper.getFReadSyntax(frameName, outputLocation, "\\t"));
+		File f = new File(outputLocation);
+		f.delete();
 		this.rJavaTranslator.executeEmptyR("setDT(" + frameName + ")");
 
 		// modify the headers to be what they used to be because the query
@@ -252,9 +247,10 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 		recalculateTypes(frameName, origDataTypes, colSelectors, types);
 
 		storeVariable("GRID_NAME", new NounMetadata(frameName, PixelDataType.CONST_STRING));
+		System.out.println("Completed synchronization as " + frameName);
 		long end = java.lang.System.currentTimeMillis();
-		logger.info("Done synchronizing to R data.table {}", frameName);
-		logger.debug("Synchronized to R data.table in {} ms", end - start);
+		logger.info("Done synchroizing to R data.table...");
+		logger.debug("Time to finish synchronizing to R data.table " + (end - start) + "ms");
 	}
 
 	/**
@@ -349,7 +345,7 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 			} catch (SemossPixelException e) {
 				throw e;
 			} catch (Exception e) {
-				classLogger.error("Failed to check the size of frame {}", dataframe.getName(), e);
+				classLogger.error(Constants.STACKTRACE, e);
 				throw new SemossPixelException(e.getMessage());
 			}
 
@@ -365,7 +361,7 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 		// now we return the data
 		this.nounMetaOutput.add(new NounMetadata(table, PixelDataType.FRAME, PixelOperationType.FRAME));
 		if (replaceDefaultInsightFrame) {
-			this.insight.setCurrentFrame(table);
+			this.insight.setDataMaker(table);
 			// need to clean up variables if we are dropping the frame
 			VarStore varStore = this.insight.getVarStore();
 			Set<String> curReferences = varStore.getAllAliasForObjectReference(dataframe);
@@ -436,7 +432,7 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 			cleanColNames.add(cleanHeader);
 		}
 		colNames = cleanColNames.toArray(new String[] {});
-		String[] colTypes = this.rJavaTranslator.getColumnTypes(frameName);
+		String[] colTypes = this.rJavaTranslator.getColumns(frameName);
 
 		// generate the QS
 		// set the column names and types
@@ -505,6 +501,12 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 				frameToUse.setUserId(this.insight.getUserId());
 			}
 
+			// else {
+			// // create a prim key one
+			// Map<String, Set<String>> edgeHash =
+			// TinkerMetaHelper.createPrimKeyEdgeHash(colNames);
+			// frameToUse.mergeEdgeHash(edgeHash, dataTypeMapStr);
+			// }
 		} else if (overrideExistingTable && frameIsH2) {
 			frameToUse = ((H2Frame) dataframe);
 
@@ -516,32 +518,40 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 			frameToUse.deleteAllRows();
 		}
 
-		// R writes the table to a temp file in the insight folder
-		String tempFileLocation = Utility.normalizePath(this.insight.getInsightFolder()) + DIR_SEPARATOR
-				+ Utility.getRandomString(10) + ".csv";
-		try {
-			this.rJavaTranslator.executeEmptyR(RSyntaxHelper.getFWriteSyntax(frameName, tempFileLocation));
+		// we will make a temp file
+		String tempFileLocation = Utility.getInsightCacheDir() + "\\" + Utility.getCsvInsightCacheDir();
+		tempFileLocation += "\\" + Utility.getRandomString(10) + ".csv";
+		tempFileLocation = tempFileLocation.replace("\\", "/");
+		this.rJavaTranslator.executeEmptyR("fwrite(" + frameName + ", file='" + tempFileLocation + "')");
 
-			// iterate through file and insert values
-			qs.setFilePath(tempFileLocation);
-			RdbmsImporter importer = new RdbmsImporter(frameToUse, qs);
-			if (syncExistingRMetadata) {
-				importer.insertData(newMeta);
-			} else {
-				// importer will create the necessary meta information
-				importer.insertData();
-			}
-		} finally {
-			// the frame holds the rows, so the temp file is no longer needed
-			FileSystemUtil.deleteFileIfExists(tempFileLocation);
+		// iterate through file and insert values
+		qs.setFilePath(tempFileLocation);
+		RdbmsImporter importer = new RdbmsImporter(frameToUse, qs);
+		if (syncExistingRMetadata) {
+			importer.insertData(newMeta);
+		} else {
+			// importer will create the necessary meta information
+			importer.insertData();
+
 		}
 
-		this.logger.info("Table synchronized as {}", tableName);
+		// // keep track of in-mem vs on-disk frames
+		// int limitSizeInt = RdbmsFrameUtility.getLimitSize();
+		// if (dataIterator.numberRowsOverLimit(limitSizeInt)) {
+		// frameToUse.convertToOnDiskFrame(null);
+		// }
+		//
+		// // now that we know if we are adding to disk vs mem
+		// // iterate through and add all the data
+		// frameToUse.addRowsViaIterator(dataIterator, dataTypeMap);
+		// dataIterator.deleteFile();
+
+		System.out.println("Table Synchronized as " + tableName);
 		// override frame references & table name reference
 		if (overrideExistingTable) {
 			this.nounMetaOutput.add(new NounMetadata(frameToUse, PixelDataType.FRAME,
 					PixelOperationType.FRAME_DATA_CHANGE, PixelOperationType.FRAME_HEADERS_CHANGE));
-			this.insight.setCurrentFrame(frameToUse);
+			this.insight.setDataMaker(frameToUse);
 		} else {
 			this.nounMetaOutput.add(new NounMetadata(frameToUse, PixelDataType.FRAME));
 		}
@@ -584,8 +594,9 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 		this.rJavaTranslator.executeEmptyR(script);
 
 		if (print) {
-			this.logger.info("Ran script: {}", script);
-			this.logger.info("Renamed columns {} to {}", Arrays.toString(oldNames), Arrays.toString(newNames));
+			System.out.println("Running script : " + script);
+			System.out.println("Successfully modified old names = " + Arrays.toString(oldNames) + " to new names "
+					+ Arrays.toString(newNames));
 		}
 		if (checkRTableModified(frameName)) {
 			// FE passes the column name
@@ -602,6 +613,7 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 		if (this.dataframe instanceof RDataTable) {
 			String tableVarName = ((RDataTable) this.dataframe).getName();
 			if (frameName.equals(tableVarName)) {
+				this.dataframe.updateDataId();
 				this.nounMetaOutput.add(new NounMetadata(this.dataframe, PixelDataType.FRAME,
 						PixelOperationType.FRAME_DATA_CHANGE, PixelOperationType.FRAME_HEADERS_CHANGE));
 				return true;
@@ -637,6 +649,9 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 		java.io.File file = new File(wd);
 		String curWd = null;
 		try {
+			logger.info("Trying to start R.. ");
+			logger.info("Successfully started R");
+
 			// get the current directory
 			// we need to switch out of this to write the graph file
 			// but want to go back to this original one
@@ -653,13 +668,15 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 			// load the library
 			Object ret = this.rJavaTranslator.executeR("library(\"igraph\");");
 			if (ret == null) {
-				throw new IllegalStateException("The R package igraph is not installed");
+				FileSystemUtil.deleteFolderIfExists(wd);
+				throw new ClassNotFoundException("Package igraph could not be found!");
 			}
 			String loadGraphScript = graphName + "<- read_graph(\"" + fileName + "\", \"graphml\");";
+			java.lang.System.out.println(" Load !! " + loadGraphScript);
 			// load the graph
 			this.rJavaTranslator.executeEmptyR(loadGraphScript);
 
-			this.logger.info("Successfully synchronized, your graph is now available as {}", graphName);
+			System.out.println("Successfully synchronized, your graph is now available as " + graphName);
 			// store the graph name for future use
 			storeVariable("GRAPH_NAME", new NounMetadata(graphName, PixelDataType.CONST_STRING));
 
@@ -671,33 +688,97 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 			graphLocs.add(wd);
 			storeVariable(R_GRAQH_FOLDERS, new NounMetadata(graphLocs, PixelDataType.CONST_STRING));
 		} catch (Exception ex) {
-			classLogger.error("Failed to synchronize the tinker frame to R as an iGraph", ex);
-			// R did not load the graph, so nothing needs the exported file
-			FileSystemUtil.deleteFolderIfExists(wd);
-			throw new IllegalArgumentException("Could not move the graph into R: " + ex.getMessage(), ex);
+			classLogger.error(Constants.STACKTRACE, ex);
+			System.out.println(
+					"ERROR ::: Could not convert TinkerFrame into iGraph.\nPlease make sure iGraph package is installed.");
 		} finally {
 			// reset back to the original wd
 			if (curWd != null) {
 				this.rJavaTranslator.executeEmptyR("setwd(\"" + curWd + "\")");
 			}
 		}
+//		java.lang.System.setSecurityManager(reactorManager);
 	}
 
 	/**
-	 * Move an iGraph from R back into a graph frame. There is no implementation for
-	 * this direction, so it always throws.
+	 * Synchronize graph from iGraph
 	 * 
 	 * @param graphName
 	 */
 	private void synchronizeGraphFromR(String graphName) {
-		throw new UnsupportedOperationException(
-				"Moving the graph " + graphName + " from R back into a frame is not supported");
+		System.out.println("ERROR ::: Have not implemented synchronizeGraphFromR yet...");
+
+		// get the attributes
+		// and then synchronize all the different properties
+		// vertex_attr_names
+		// String names = "";
+		// RConnection con = (RConnection)startR();
+		//
+		// // get all the attributes first
+		// try {
+		// String [] strings = con.eval("vertex_attr_names(" + graphName +
+		// ")").asStrings();
+		// // the question is do I get everything here and set tinker
+		// // or for each get it and so I dont look up tinker many times ?!
+		//
+		// // now I need to get each of this string and then synchronize
+		// } catch (RserveException e) {
+		// // TODO Auto-generated catch block
+		// classLogger.error(Constants.STACKTRACE, e);
+		// } catch (REXPMismatchException e) {
+		// // TODO Auto-generated catch block
+		// classLogger.error(Constants.STACKTRACE, e);
+		// }
 	}
 
-	/**
-	 * Show the user the key nodes of the graph in R. These are its articulation
-	 * points, the nodes that split the graph when they are removed.
-	 */
+//	/**
+//	 * Remove all nodes of a specific type and with a specific value
+//	 * 
+//	 * @param type
+//	 * @param data
+//	 */
+//	protected void removeNode(String type, String data) {
+//		java.lang.System.setSecurityManager(curManager);
+//		if (dataframe instanceof TinkerFrame) {
+//			List<Object> removeList = new Vector<Object>();
+//			removeList.add(data);
+//			((TinkerFrame) dataframe).remove(type, removeList);
+//			String output = "Removed nodes for  " + data + " with values " + removeList;
+//			System.out.println(output);
+//			dataframe.updateDataId();
+//			removeNodeFromR(type, removeList);
+//		}
+//		java.lang.System.setSecurityManager(reactorManager);
+//	}
+//
+//	/**
+//	 * Delete nodes from R iGraph
+//	 * 
+//	 * @param type
+//	 * @param nodeList
+//	 */
+//	protected void removeNodeFromR(String type, List<Object> nodeList) {
+//		String graphName = (String) retrieveVariable("GRAPH_NAME");
+//		if (graphName == null) {
+//			// we will not have a graph name if the graph has not been
+//			// synchronized to R
+//			return;
+//		}
+//		for (int nodeIndex = 0; nodeIndex < nodeList.size(); nodeIndex++) {
+//			String name = type + ":" + nodeList.get(nodeIndex);
+//			try {
+//				java.lang.System.out.println("Deleting node = " + name);
+//				// eval is abstract and is determined by the specific R
+//				// implementation
+//				this.rJavaTranslator.executeEmptyR(graphName + " <- delete_vertices(" + graphName + ", V(" + graphName + ")[vertex_attr(" + graphName
+//						+ ", \"" + TinkerFrame.TINKER_ID + "\") == \"" + name + "\"])");
+//			} catch (Exception ex) {
+//				java.lang.System.out.println("ERROR ::: Could not delete node = " + name);
+//				classLogger.error(Constants.STACKTRACE, ex);
+//			}
+//		}
+//	}
+
 	public void key() {
 		String graphName = (String) retrieveVariable("GRAPH_NAME");
 		String names = "";
@@ -722,7 +803,7 @@ public abstract class AbstractBaseRClass extends AbstractJavaReactorBaseClass {
 			String thisKey = keys.nextElement();
 			names = names + thisKey + " : " + dataHash.get(thisKey) + "\n";
 		}
-		this.logger.info("Key nodes:\n{}", names);
+		System.out.println(" Key Nodes \n " + names);
 	}
 
 }

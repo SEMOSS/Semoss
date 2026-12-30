@@ -43,20 +43,10 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class ReplaceColumnValueReactor extends AbstractPyFrameReactor {
 
 	/**
-	 * <p>
 	 * This reactor updates row values to a new value based on the existing value
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>the column to update</li>
-	 * <li>the old value</li>
-	 * <li>the new value</li>
-	 * </ul>
+	 * The inputs to the reactor are: 1) the column to update 2) the old value 3)
+	 * the new value
 	 */
-
 	private static final Pattern NUMERIC_PATTERN = Pattern.compile("-?\\d+(\\.\\d+)?");
 
 	public ReplaceColumnValueReactor() {
@@ -90,8 +80,6 @@ public class ReplaceColumnValueReactor extends AbstractPyFrameReactor {
 		for (int i = 0; i < numColumns; i++) {
 			String column = columnNames.get(i);
 			SemossDataType columnDataType = SemossDataType.convertStringToDataType(getColumnType(frame, column));
-			// assign back instead of df['col'].fillna(..., inplace=True): that is chained assignment, a no-op under pandas 3
-			String colRef = frame.getName() + "['" + column + "']";
 
 			if (columnDataType == SemossDataType.INT || columnDataType == SemossDataType.DOUBLE) {
 				if (newValue.isEmpty() || newValue.equalsIgnoreCase("null") || newValue.equalsIgnoreCase("na")
@@ -103,7 +91,7 @@ public class ReplaceColumnValueReactor extends AbstractPyFrameReactor {
 				// Account for nulls, na, nan
 				if (oldValue.isEmpty() || oldValue.equalsIgnoreCase("null") || oldValue.equalsIgnoreCase("na")
 						|| oldValue.equalsIgnoreCase("nan")) {
-					scripts[i] = colRef + " = " + colRef + ".fillna(" + newValue + ")";
+					scripts[i] = frame.getName() + "['" + column + "'].fillna(" + newValue + ",inplace=True)";
 				} else {
 					scripts[i] = wrapperFrameName + ".replace_val('" + column + "'," + oldValue + " , " + newValue
 							+ ")";
@@ -115,7 +103,8 @@ public class ReplaceColumnValueReactor extends AbstractPyFrameReactor {
 					if (newD == null) {
 						throw new IllegalArgumentException("Unable to parse new date value = " + newValue);
 					}
-					scripts[i] = colRef + " = " + colRef + ".fillna(value=pd.to_datetime('" + newD + "'))";
+					scripts[i] = frame.getName() + "['" + column + "'].fillna(value=pd.to_datetime('" + newD
+							+ "'),inplace=True)";
 				} else {
 					SemossDate oldD = SemossDate.genDateObj(oldValue);
 					SemossDate newD = SemossDate.genDateObj(newValue);
@@ -143,7 +132,8 @@ public class ReplaceColumnValueReactor extends AbstractPyFrameReactor {
 							throw new IllegalArgumentException("Unable to parse new date value = " + newValue);
 						}
 					}
-					scripts[i] = colRef + " = " + colRef + ".fillna(value=pd.to_datetime('" + newD + "'))";
+					scripts[i] = frame.getName() + "['" + column + "'].fillna(value=pd.to_datetime('" + newD
+							+ "'),inplace=True)";
 				} else {
 					SemossDate oldD = SemossDate.genTimeStampDateObj(oldValue);
 					SemossDate newD = SemossDate.genTimeStampDateObj(newValue);
@@ -165,18 +155,13 @@ public class ReplaceColumnValueReactor extends AbstractPyFrameReactor {
 							+ "pd.to_datetime('" + newD + "') )";
 				}
 			} else if (columnDataType == SemossDataType.STRING) {
-				// escaped for a double-quoted python string literal
-				String escapedNewValue = newValue.replace("\\", "\\\\").replace("\"", "\\\"");
 				if (oldValue.equalsIgnoreCase("null")) {
-					scripts[i] = colRef + " = " + colRef + ".fillna(\"" + escapedNewValue + "\")";
+					String escapedNewValue = newValue.replace("\"", "\\\"");
+					scripts[i] = frame.getName() + "['" + column + "'].fillna(" + escapedNewValue + ", inplace=True)";
 				} else {
-					String escapedOldValue = oldValue.replace("\\", "\\\\").replace("\"", "\\\"");
-					scripts[i] = wrapperFrameName + ".replace_val('" + column + "', \"" + escapedOldValue + "\", \""
-							+ escapedNewValue + "\"" + ", False)";
+					scripts[i] = wrapperFrameName + ".replace_val('" + column + "', \"" + oldValue + "\", \"" + newValue
+							+ "\"" + ", False)";
 				}
-			} else {
-				throw new IllegalArgumentException(
-						"Replacing values is not supported for " + columnDataType + " column '" + column + "'");
 			}
 		}
 

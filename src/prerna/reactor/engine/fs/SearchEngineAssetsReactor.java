@@ -28,6 +28,7 @@
 package prerna.reactor.engine.fs;
 
 import java.io.File;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -37,7 +38,6 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IEngine;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -47,6 +47,8 @@ import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
 public class SearchEngineAssetsReactor extends AbstractReactor {
+
+	private DateTimeFormatter dateTimeFormatter;
 
 	public SearchEngineAssetsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
@@ -58,16 +60,14 @@ public class SearchEngineAssetsReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		User user = insight.getUser();
+		this.dateTimeFormatter = DateTimeFormatter.ofPattern("MM/dd/yyyy HH:mm:ss").withZone(user.getZoneId());
 
 		String engineId = this.keyValue.get(ReactorKeysEnum.ENGINE.getKey());
 		String relativeFilePath = keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
 		String rawTerm = keyValue.get(ReactorKeysEnum.SEARCH.getKey());
 		List<String> optionsList = getNounAsStringList(ReactorKeysEnum.OPTIONS.getKey());
 
-		// editors/owners can search everything; view-only users are confined to the
-		// public folder
-		boolean canEdit = SecurityEngineUtils.userCanEditEngine(user, engineId);
-		if (!canEdit && !SecurityEngineUtils.userCanViewEngine(user, engineId)) {
+		if (!SecurityEngineUtils.userCanViewEngine(user, engineId)) {
 			throw new IllegalArgumentException(
 					"Engine " + engineId + " does not exist or user does not have access to this engine");
 		}
@@ -80,8 +80,6 @@ public class SearchEngineAssetsReactor extends AbstractReactor {
 				relativeFilePath = "/" + relativeFilePath;
 			}
 		}
-		// confine view-only users to the public folder (throws if outside it)
-		relativeFilePath = FileSystemUtil.resolveReadableAssetPath(canEdit, relativeFilePath);
 
 		String filePath = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());
@@ -112,27 +110,35 @@ public class SearchEngineAssetsReactor extends AbstractReactor {
 		}
 
 		// Recursive search
-		List<Map<String, Object>> results = FileSystemUtil.search(user, rootDir, pattern, baseLen);
+		List<Map<String, Object>> results = FileSystemUtil.search(rootDir, pattern, baseLen, dateTimeFormatter);
 
 		return new NounMetadata(results, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Recursively search files and directories within the engine's assets folder, filtered by search term and optional searching flags.")
-				.key(ReactorKeysEnum.ENGINE, "The unique id for the engine")
-				.key(ReactorKeysEnum.FILE_PATH,
-						"The relative file path to search files from. This relative path should assume the file path till engine's folder and relative path should start onwards")
-				.key(ReactorKeysEnum.SEARCH, "The search term used to filter file and directory names")
-				.key(ReactorKeysEnum.OPTIONS, """
-							A list of zero or more search flags to modify matching behavior.
-						       Valid values are:
-						          "case"  - perform a case-sensitive match
-						          "word"  - match only whole words
-						          "regex" - treat the search term as a full Java regular expression
-						       If omitted, defaults to a case-insensitive file search.
-						""");
+	public String getReactorDescription() {
+		return "Recursively search files and directories within the engine's assets folder, filtered by search term and optional searching flags.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
+			return "The unique id for the engine";
+		} else if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return "The relative file path to search files from. This relative path should assume the file path till engine's folder and relative path should start onwards";
+		} else if (key.equals(ReactorKeysEnum.SEARCH.getKey())) {
+			return "The search term used to filter file and directory names";
+		} else if (key.equals(ReactorKeysEnum.OPTIONS.getKey())) {
+			return """
+						A list of zero or more search flags to modify matching behavior.
+					       Valid values are:
+					          "case"  - perform a case-sensitive match
+					          "word"  - match only whole words
+					          "regex" - treat the search term as a full Java regular expression
+					       If omitted, defaults to a case-insensitive file search.
+					""";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

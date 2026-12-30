@@ -11,17 +11,14 @@ Helpers
  digit = ['0' .. '9'];
  underscore = '_';
  
- // a backslash and the character after it are one escape, as in JSON: "a\\"
- // is the text a\ and ends at its last quote, and "a\"b" is the text a"b
- backslash = '\';
- escaped_char = backslash all;
-
  double_quote = '"';
- not_double_quote = [all - ['"' + '\']] | escaped_char;
+ escaped_double_quote = '\"';
+ not_double_quote = [all - '"'] | escaped_double_quote;
  double_quote_word = double_quote not_double_quote* double_quote;
-
+ 
  single_quote = ''';
- not_single_quote = [all - [''' + '\']] | escaped_char;
+ escaped_single_quote = '\' ''';
+ not_single_quote = [all - '''] | escaped_single_quote;
  single_quote_word = single_quote not_single_quote* single_quote;
  
  not_hash = [all - '#'];
@@ -36,8 +33,6 @@ Tokens
  number = ['0' .. '9']+;
  boolean = ('TRUE' | 'FALSE' | 'true' | 'false');
  meta = 'META';
- and_comparator = 'AND';
- or_comparator = 'OR';
  id = (letter_s | letter_b | digit | underscore) (letter_s | letter_b | digit | underscore)*;
  dot = '.';
  semicolon = ';';
@@ -52,6 +47,8 @@ Tokens
  comma = ',';
  div = '/';
  comparator = ('>' | '<' | '<=' | '>=' | '!=' | '?like' | '?nlike' | '?begins' | '?nbegins' | '?ends' | '?nends' | '==' | '<>');
+ and_comparator = ' AND ';
+ or_comparator = ' OR ';
  equal = '=';
  l_par = '(';
  r_par = ')';

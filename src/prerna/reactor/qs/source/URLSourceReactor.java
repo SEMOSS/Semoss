@@ -27,8 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.qs.source;
 
-import java.io.File;
-import java.util.Locale;
 import java.util.Map;
 
 import prerna.poi.main.helper.CSVFileHelper;
@@ -37,15 +35,9 @@ import prerna.query.querystruct.CsvQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.reactor.qs.AbstractQueryStructReactor;
 import prerna.sablecc2.om.ReactorKeysEnum;
-import prerna.security.HttpHelperUtility;
-import prerna.util.FileSystemUtil;
+import prerna.util.Constants;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
-/**
- * Reads a delimited file from a web address. The file is downloaded to the
- * insight folder, and the import deletes it.
- */
 public class URLSourceReactor extends AbstractQueryStructReactor {
 
 	public URLSourceReactor() {
@@ -56,7 +48,7 @@ public class URLSourceReactor extends AbstractQueryStructReactor {
 	protected SelectQueryStruct createQueryStruct() {
 		// get inputs
 		organizeKeys();
-		String urlInput = requireWebAddress(this.keyValue.get(this.keysToGet[0]));
+		String urlInput = this.keyValue.get(this.keysToGet[0]);
 		String delimiterStr = this.keyValue.get(this.keysToGet[1]);
 
 		// default delimiter or use the one defined
@@ -65,15 +57,12 @@ public class URLSourceReactor extends AbstractQueryStructReactor {
 			delim = delimiterStr.charAt(0);
 		}
 
-		// flush out url to a file in the insight folder. The request follows the
-		// whitelist and the blacklist, and the server's certificate is checked
-		File csvFile = HttpHelperUtility.getRequestFileDownload(HttpHelperUtility.getSystemClient(), urlInput, null,
-				this.insight.getInsightFolder(), Utility.getRandomString(10) + ".csv");
-		if (csvFile.length() == 0) {
-			FileSystemUtil.deleteFileIfExists(csvFile);
-			throw new IllegalArgumentException("The url returned an empty file");
-		}
-		String filePath = Utility.normalizePath(csvFile.getAbsolutePath());
+		// flush out url to file
+		String filePath = Utility.getDIHelperProperty(Constants.INSIGHT_CACHE_DIR) + "\\"
+				+ Utility.getDIHelperProperty(Constants.CSV_INSIGHT_CACHE_FOLDER);
+		filePath += "\\" + Utility.getRandomString(10) + ".csv";
+		filePath = filePath.replace("\\", "/");
+		Utility.copyURLtoFile(urlInput, filePath);
 
 		// get datatypes
 		CSVFileHelper helper = new CSVFileHelper();
@@ -90,31 +79,10 @@ public class URLSourceReactor extends AbstractQueryStructReactor {
 		helper.clear();
 		qs.merge(this.qs);
 		qs.setFilePath(filePath);
-		// a download is fetched again on every run, so the import deletes the file once
-		// its rows are in the frame
-		qs.setSource(CsvQueryStruct.ORIG_SOURCE.API_CALL);
 		qs.setDelimiter(delim);
 		qs.setColumnTypes(dataTypes);
 		qs.setAdditionalTypes(additionalDataTypes);
 		return qs;
-	}
-
-	/**
-	 * Checks that the input is a web address. Any other kind is refused, such as a
-	 * {@code file:} address, which names a file on the server.
-	 *
-	 * @param url the url the user gave
-	 * @return the url without spaces around it
-	 * @throws IllegalArgumentException when the url is missing or does not start
-	 *                                  with http:// or https://
-	 */
-	private static String requireWebAddress(String url) {
-		String address = ValueUtils.requireNonBlank(url, "Need to specify the url");
-		String lowerCase = address.toLowerCase(Locale.ROOT);
-		if (!lowerCase.startsWith("http://") && !lowerCase.startsWith("https://")) {
-			throw new IllegalArgumentException("The url must start with http:// or https://");
-		}
-		return address;
 	}
 
 }

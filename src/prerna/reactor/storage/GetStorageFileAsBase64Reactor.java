@@ -69,11 +69,11 @@ import com.microsoft.playwright.Playwright;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IStorageEngine;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
 public class GetStorageFileAsBase64Reactor extends AbstractReactor {
@@ -123,13 +123,11 @@ public class GetStorageFileAsBase64Reactor extends AbstractReactor {
 			return new NounMetadata(base64, PixelDataType.CONST_STRING);
 
 		} catch (UnsupportedOperationException e) {
-			classLogger.error("Storage engine={} cannot read storagePath={} into memory", storage.getEngineId(),
-					storagePath, e);
-			throw new IllegalArgumentException("In-memory blob reading is not supported by this storage engine", e);
+			classLogger.error(Constants.STACKTRACE, e);
+			throw new IllegalArgumentException("In-memory blob reading is not supported by this storage engine");
 		} catch (Exception e) {
-			classLogger.error("Failed to read storagePath={} on storage engine={} as base64 with convertToPdf={}",
-					storagePath, storage.getEngineId(), convertToPdf, e);
-			throw new IllegalArgumentException("Error reading blob from storage: " + storagePath, e);
+			classLogger.error(Constants.STACKTRACE, e);
+			throw new IllegalArgumentException("Error reading blob from storage: " + storagePath);
 		}
 	}
 
@@ -274,7 +272,7 @@ public class GetStorageFileAsBase64Reactor extends AbstractReactor {
 		}
 	}
 
-	// ==================== HTML -> PDF VIA PLAYWRIGHT ====================
+	// ==================== HTML → PDF VIA PLAYWRIGHT ====================
 
 	/**
 	 * Renders an HTML string to PDF bytes using Playwright's headless Chromium.
@@ -289,18 +287,21 @@ public class GetStorageFileAsBase64Reactor extends AbstractReactor {
 		try {
 			Files.writeString(tempHtml, html, java.nio.charset.StandardCharsets.UTF_8);
 
-			try (Playwright pw = Playwright.create();
-					Browser browser = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
-					Page page = browser.newPage()) {
+			try (Playwright pw = Playwright.create()) {
+				Browser browser = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
+				Page page = browser.newPage();
 				page.navigate("file:///" + tempHtml.toAbsolutePath());
 				page.waitForLoadState();
 
 				page.pdf(new Page.PdfOptions().setPath(tempPdf).setFormat("A4").setPrintBackground(true)
 						.setMargin(new com.microsoft.playwright.options.Margin().setTop("0.75in").setRight("0.75in")
 								.setBottom("0.75in").setLeft("0.75in")));
+
+				browser.close();
 			}
 
 			return Files.readAllBytes(tempPdf);
+
 		} finally {
 			// Always clean up temp files
 			Files.deleteIfExists(tempHtml);
@@ -449,13 +450,21 @@ public class GetStorageFileAsBase64Reactor extends AbstractReactor {
 	// ==================== DESCRIPTIONS ====================
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Reads a file from storage into memory as a byte array and returns as base64. "
-						+ "Optionally converts DOCX, DOC, or XLSX to PDF using Playwright before returning.")
-				.key(ReactorKeysEnum.STORAGE, "The storage engine instance or id")
-				.key(ReactorKeysEnum.STORAGE_PATH, "The path to the file in storage to read into memory")
-				.key(CONVERT_TO_PDF_KEY, "If true, converts DOCX/DOC/XLSX to PDF via Playwright before returning. "
-						+ "PDF and TXT pass through unchanged. PPTX is returned as-is (unsupported).");
+	public String getReactorDescription() {
+		return "Reads a file from storage into memory as a byte array and returns as base64. "
+				+ "Optionally converts DOCX, DOC, or XLSX to PDF using Playwright before returning.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.STORAGE.getKey())) {
+			return "The storage engine instance or id";
+		} else if (key.equals(ReactorKeysEnum.STORAGE_PATH.getKey())) {
+			return "The path to the file in storage to read into memory";
+		} else if (key.equals(CONVERT_TO_PDF_KEY)) {
+			return "If true, converts DOCX/DOC/XLSX to PDF via Playwright before returning. "
+					+ "PDF and TXT pass through unchanged. PPTX is returned as-is (unsupported).";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

@@ -42,19 +42,10 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class RegexReplaceColumnValueReactor extends AbstractPyFrameReactor {
 
 	/**
-	 * <p>
 	 * This reactor updates row values based on a regex It replaces all portions of
-	 * the current cell value that is an exact match to the
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>the column to update</li>
-	 * <li>the regex to look for</li>
-	 * <li>value to replace the regex with</li>
-	 * </ul>
+	 * the current cell value that is an exact match to the input value The inputs
+	 * to the reactor are: 1) the column to update 2) the regex to look for 3) value
+	 * to replace the regex with
 	 */
 
 	private static final Pattern NUMERIC_PATTERN = Pattern.compile("-?\\d+(\\.\\d+)?");
@@ -126,9 +117,6 @@ public class RegexReplaceColumnValueReactor extends AbstractPyFrameReactor {
 			} else if (sType == SemossDataType.STRING) {
 				scripts[i] = wrapperFrameName + ".regex_replace_val('" + column + "', '" + regex + "' , '" + newValue
 						+ "')";
-			} else {
-				throw new IllegalArgumentException(
-						"Regex replace is not supported for " + sType + " column '" + column + "'");
 			}
 		}
 		// execute all of the routines after we have done our validation

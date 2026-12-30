@@ -27,8 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.agent;
 
-import java.util.Map;
-
 public class ClaudeCodeTranscriptModels {
 
 	public record TranscriptMessage(String type, // "user", "assistant", "attachment", "queue-operation", "last-prompt"
@@ -47,20 +45,12 @@ public class ClaudeCodeTranscriptModels {
 			String toolName, // "Agent", "Read", "Edit"
 			String description, // extracted from input.description, input.prompt, or input.file_path
 			String subagentType, // nullable - only for Agent tool (e.g. "Explore")
-			Map<String, Object> arguments, // complete tool_use.input object
 			String timestamp) {
 	}
 
 	// Claude's text response (parsed from assistant message.content where
 	// block.type="text")
 	public record AssistantText(String text, String model, String timestamp) {
-	}
-
-	// Claude's internal reasoning (parsed from assistant message.content where
-	// block.type="thinking" or "redacted_thinking")
-	public record AssistantThinking(String thinking, // the reasoning text; null for redacted blocks
-			boolean redacted, // true when block.type="redacted_thinking" (encrypted, not human-readable)
-			String model, String timestamp) {
 	}
 
 	// Tool execution result (type="user" where toolUseResult is present)

@@ -43,7 +43,7 @@ import java.util.List;
  */
 public final class AgentHarnessResult {
 
-    /** Final assistant text produced by the model. Never null; may be empty. */
+    /** Final {@code RESPONSE_TEXT} content produced by the model. Never null; may be empty. */
     private final String finalText;
 
     /** Total number of tool-call rounds completed (0 if the model responded without calling tools). */
@@ -55,40 +55,20 @@ public final class AgentHarnessResult {
     /** Number of reflection rounds actually executed (0 if reflection was disabled). */
     private final int reflectionsUsed;
 
-    /** Initial input message id created for this run, when the harness has one. */
-    private final String inputMessageId;
-
-    /** Terminal assistant message id for this run, when the harness has one. */
-    private final String finalOutputMessageId;
-    private final String completionError;
-
-    /** Backward-compatible constructor - sets {@code reflectionsUsed = 0}. */
+    /** Backward-compatible constructor — sets {@code reflectionsUsed = 0}. */
     public AgentHarnessResult(String finalText, int iterations, List<ToolCallRecord> toolCallRecords) {
         this(finalText, iterations, toolCallRecords, 0);
     }
 
     public AgentHarnessResult(String finalText, int iterations, List<ToolCallRecord> toolCallRecords,
                               int reflectionsUsed) {
-        this(finalText, iterations, toolCallRecords, reflectionsUsed, null, null);
-    }
-
-    public AgentHarnessResult(String finalText, int iterations, List<ToolCallRecord> toolCallRecords,
-                              int reflectionsUsed, String inputMessageId, String finalOutputMessageId) {
-        this(finalText, iterations, toolCallRecords, reflectionsUsed, inputMessageId, finalOutputMessageId, null);
-    }
-
-    public AgentHarnessResult(String finalText, int iterations, List<ToolCallRecord> toolCallRecords,
-                              int reflectionsUsed, String inputMessageId, String finalOutputMessageId, String completionError) {
-        this.completionError = completionError;
         this.finalText        = finalText != null ? finalText : "";
         this.iterations       = iterations;
         this.toolCallRecords  = Collections.unmodifiableList(toolCallRecords);
         this.reflectionsUsed  = reflectionsUsed;
-        this.inputMessageId   = inputMessageId;
-        this.finalOutputMessageId = finalOutputMessageId;
     }
 
-    /** Final text content of the model's assistant response. */
+    /** Final text content of the model's {@code RESPONSE_TEXT} message. */
     public String getFinalText() {
         return finalText;
     }
@@ -106,16 +86,6 @@ public final class AgentHarnessResult {
     /** Ordered list of all tool calls made during this run. */
     public List<ToolCallRecord> getToolCallRecords() {
         return toolCallRecords;
-    }
-
-    public String getInputMessageId() {
-        return inputMessageId;
-    }
-
-    public String getCompletionError() { return completionError; }
-
-    public String getFinalOutputMessageId() {
-        return finalOutputMessageId;
     }
 
     // ToolCallRecord
