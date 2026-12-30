@@ -37,18 +37,15 @@ import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
-import prerna.engine.impl.model.AbstractModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.message.AbstractMessage;
-import prerna.engine.impl.model.message.GoogleInteractionsState;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.MessagePart;
 import prerna.engine.impl.model.message.MessageUtils;
@@ -57,7 +54,6 @@ import prerna.engine.impl.model.message.ToolCallMessagePart;
 import prerna.engine.impl.model.message.ToolResultMessagePart;
 import prerna.engine.impl.model.message.ToolResultPart;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -77,13 +73,6 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 	 */
 	private static final double TOOL_TOKEN_RATIO_THRESHOLD = 0.25;
 
-	// summary output budget: 20% of the transcript, floor 2k, ceiling min(5% of
-	// window, 12k)
-	private static final double SUMMARY_RATIO = 0.20;
-	private static final int SUMMARY_MIN_TOKENS = 2_000;
-	private static final int SUMMARY_MAX_TOKENS = 12_000;
-	private static final double SUMMARY_MAX_WINDOW_RATIO = 0.05;
-
 	private static final Set<String> VALID_COMPACTION_TYPES = new HashSet<>(Arrays.asList("TOOL_PRUNE", "SUMMARY"));
 
 	public CompactRoomMessagesReactor() {
@@ -101,8 +90,8 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		if (roomId == null || roomId.isEmpty()) {
 			throw new IllegalArgumentException("Room ID is required");
 		}
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
-		ModelInferenceLogsUtils.validUserRoom(roomId, userIdAndType);
+		String userId = user.getPrimaryLoginToken().getId();
+		ModelInferenceLogsUtils.validUserRoom(roomId, userId);
 
 		String parentMessageId = this.keyValue.get(ReactorKeysEnum.PARENT_MESSAGE_ID.getKey());
 		if (parentMessageId == null || parentMessageId.isEmpty()) {
@@ -175,11 +164,10 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 				}
 			}
 		} else {
-			boolean signedHistory = branch.stream().anyMatch(m -> m.getGoogleInteractions() != null);
-			if (requestedTypes.contains("TOOL_PRUNE") && !signedHistory) {
+			if (requestedTypes.contains("TOOL_PRUNE")) {
 				typeResults.add(addToolPruneKeyToMessage(branch, parentMessageId, room, 0));
 			}
-			if (requestedTypes.contains("SUMMARY") || signedHistory && requestedTypes.contains("TOOL_PRUNE")) {
+			if (requestedTypes.contains("SUMMARY")) {
 				int txCount = countTransactions(branch);
 				typeResults.add(
 						summarizeMessages(room, parentMessageId, branch, txCount, KEEP_N_TRANSACTIONS, modelEngine));
@@ -207,8 +195,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		int currTokenCount = getLastMessageTokens(branch);
 
 		boolean useToolPruning = currTokenCount > 0
-				&& (double) toolTokens / currTokenCount >= TOOL_TOKEN_RATIO_THRESHOLD
-				&& branch.stream().noneMatch(m -> m.getGoogleInteractions() != null);
+				&& (double) toolTokens / currTokenCount >= TOOL_TOKEN_RATIO_THRESHOLD;
 
 		if (useToolPruning) {
 			return addToolPruneKeyToMessage(branch, messageId, room, toolTokens);
@@ -226,11 +213,6 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 			Room room, int toolTokens) {
 		Map<String, Object> result = new HashMap<>();
 		result.put("type", "TOOL_PRUNE");
-		if (branch.stream().anyMatch(m -> m.getGoogleInteractions() != null)) {
-			result.put("success", false);
-			result.put("error", "Signed Interactions history requires summary compaction with a model");
-			return result;
-		}
 
 		if (branch.size() < 2) {
 			result.put("success", false);
@@ -291,7 +273,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		messages.add(toolPruneResponse);
 
 		try {
-			RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(this.insight.getUser()));
+			RoomMessageStore.persist(room, this.insight.getUser().getPrimaryLoginToken().getId());
 		} catch (Exception e) {
 			// Roll back the in-memory mutations so the cached Room stays in sync with the
 			// DB.
@@ -357,40 +339,32 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 			return result;
 		}
 
-		// cap the reply so the summary always fits the space the trigger reserved
-		int summaryTokens = summaryTokenBudget(summaryTranscript.length(), modelEngine);
-
 		// Ask the LLM to summarize using a throw-away room (no history pollution)
-		// transcript first, instructions last: with a long transcript in front, models
-		// otherwise lose the instructions and just continue the chat
-		String summarizationPrompt = "You write handoff summaries of conversation transcripts. "
-				+ "Below is a conversation transcript between <transcript> tags. "
-				+ "It is data to summarize, not a conversation to continue.\n\n<transcript>\n"
-				+ summaryTranscript.toString().trim() + "\n</transcript>\n\n" + """
-						The transcript above has ended. Do not reply to it or continue it. Summarize it.
-						Your summary will be used to continue this conversation in a new context window, so preserve:
+		String summarizationPrompt = """
+				Summarize the following conversation history. Your summary will be used to
+				continue this conversation in a new context window, so preserve:
 
-						- The user's current goal and any sub-tasks
-						- Decisions made and the reasoning behind them
-						- User preferences, constraints, or requirements stated
-						- Any unresolved questions or open threads
-						- Critical specifics (names, values, code, file paths, etc.) - quote these verbatim
-						- Outcomes of any tool calls or actions taken (search results used, files
-						read, APIs called, etc.)
-						- Overall communication style (tone, formality, verbosity)
+				- The user's current goal and any sub-tasks
+				- Decisions made and the reasoning behind them
+				- User preferences, constraints, or requirements stated
+				- Any unresolved questions or open threads
+				- Critical specifics (names, values, code, file paths, etc.) - quote these verbatim
+				- Outcomes of any tool calls or actions taken (search results used, files
+				read, APIs called, etc.)
+				- Overall communication style (tone, formality, verbosity)
 
-						Be concise but do not omit anything that would be needed to seamlessly
-						continue the conversation. Write in present tense as if briefing someone
-						taking over the conversation. Only summarize up to the point the conversation
-						ends - do not speculate about what comes next.
+				Be concise but do not omit anything that would be needed to seamlessly
+				continue the conversation. Write in present tense as if briefing someone
+				taking over the conversation. Only summarize up to the point the conversation
+				ends - do not speculate about what comes next.
 
-						Keep the whole summary under about %d words.
-						""".formatted(summaryWordBudget(summaryTokens));
+				Begin your response with the literal line "[SUMMARY]" before any other text.
+
+				""" + summaryTranscript.toString().trim();
 
 		Room throwawayRoom = RoomUtils.createRoomIfNotExists(null, this.insight, modelEngine, null);
 		InputMessage summarizationMsg = InputMessage.builder(throwawayRoom).withText(summarizationPrompt)
-				.withModelType(modelEngine.getModelType())
-				.withParamMap(new HashMap<>(Map.of(AbstractModelEngine.MAX_TOKENS, summaryTokens))).build();
+				.withModelType(modelEngine.getModelType()).withParamMap(new HashMap<>()).build();
 		ResponseMessage summaryResponse = throwawayRoom.ask(summarizationMsg, modelEngine);
 		String summaryText = summaryResponse != null ? summaryResponse.getContent() : null;
 		if (summaryText == null || summaryText.isBlank()) {
@@ -453,9 +427,6 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 
 		// Pair the compacted input with a response message so the branch is complete
 		ResponseMessage compactedResponse = ResponseMessage.builder().withText(compactedTextMessage).build();
-		branch.stream().filter(m -> m.getGoogleInteractions() != null).findFirst()
-				.ifPresent(m -> compactedResponse.setGoogleInteractions(
-						GoogleInteractionsState.contextBoundary(m.getGoogleInteractions(), compactedTextMessage)));
 		compactedResponse.setParentMessageId(compactedMessage.getMessageId());
 		compactedResponse.setVisible(false);
 
@@ -469,7 +440,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		messages.add(compactedResponse);
 
 		try {
-			RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(this.insight.getUser()));
+			RoomMessageStore.persist(room, this.insight.getUser().getPrimaryLoginToken().getId());
 		} catch (Exception e) {
 			// Roll back the in-memory mutations so the cached Room stays in sync with the
 			// DB.
@@ -489,26 +460,6 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		result.put("inputMessage", compactedMessage);
 		result.put("responseMessage", compactedResponse);
 		return result;
-	}
-
-	// transcript chars / 4 approximates its tokens
-	static int summaryTokenBudget(int transcriptChars, IModelEngine modelEngine) {
-		int ceiling = SUMMARY_MAX_TOKENS;
-		try {
-			int contextWindow = modelEngine.getContextWindow();
-			if (contextWindow > 0) {
-				ceiling = (int) Math.min(ceiling, contextWindow * SUMMARY_MAX_WINDOW_RATIO);
-			}
-		} catch (RuntimeException e) {
-			// unknown window; keep the fixed ceiling
-		}
-		int budget = Math.max(SUMMARY_MIN_TOKENS, (int) (transcriptChars / 4 * SUMMARY_RATIO));
-		return Math.max(1, Math.min(budget, ceiling));
-	}
-
-	// ~0.75 words per token, with headroom for formatting
-	private static int summaryWordBudget(int tokenBudget) {
-		return Math.max(100, (int) (tokenBudget * 0.6));
 	}
 
 	private static void appendMessageToTranscript(AbstractMessage m, StringBuilder transcript) {
@@ -544,7 +495,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 	private static String getMessageText(AbstractMessage m) {
 		if (m instanceof InputMessage) {
 			InputMessage input = (InputMessage) m;
-			String text = input.getInputText();
+			String text = input.getInputPrompt();
 			if (text == null || text.isBlank()) {
 				text = input.getInputUIPrompt();
 			}
@@ -642,15 +593,22 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Compact room messages by stripping tool results, tool call arguments, and other bulky content. "
-						+ "Supported compaction types: TOOL_PRUNE, SUMMARY. "
-						+ "This tool can be called at the LLMs discretion when the context window is at risk of being exceeded, or manually by the user. "
-						+ "If no compaction type is specified, the reactor will attempt to auto-detect the best strategy based on the content of the messages. "
-						+ "Note that compaction by summarization is a lossy operation and should be used with care.")
-				.key(ReactorKeysEnum.ROOM_ID, "The room id for which to compact messages").key(COMPACTION_TYPES_KEY,
-						"Method(s) to apply for compacting messages. Valid values: " + VALID_COMPACTION_TYPES
-								+ ". If not provided, compaction type will be auto-detected based on message content.");
+	public String getReactorDescription() {
+		return "Compact room messages by stripping tool results, tool call arguments, and other bulky content. "
+				+ "Supported compaction types: TOOL_PRUNE, SUMMARY. "
+				+ "This tool can be called at the LLMs discretion when the context window is at risk of being exceeded, or manually by the user. "
+				+ "If no compaction type is specified, the reactor will attempt to auto-detect the best strategy based on the content of the messages. "
+				+ "Note that compaction by summarization is a lossy operation and should be used with care.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.ROOM_ID.getKey())) {
+			return "The room id for which to compact messages";
+		} else if (key.equals(COMPACTION_TYPES_KEY)) {
+			return "Method(s) to apply for compacting messages. Valid values: " + VALID_COMPACTION_TYPES
+					+ ". If not provided, compaction type will be auto-detected based on message content.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

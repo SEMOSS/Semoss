@@ -1,30 +1,9 @@
-from typing import Any, Callable, Dict, Optional
+from typing import Any
 import traceback, re, json
 import openai
 from pydantic import BaseModel
 from anthropic import APIStatusError, APIConnectionError, APITimeoutError
 from botocore.exceptions import ClientError, BotoCoreError
-
-from ..message_builders.semoss_base.document_input import ContextBudgetError
-from ..usage_ceiling import (
-    UsageLimitDoesNotFitError,
-    USAGE_LIMIT_DOES_NOT_FIT,
-    DOES_NOT_FIT_CODE,
-    DOES_NOT_FIT_ERROR_TYPE,
-)
-
-# reason Java checks to compact/fork and retry instead of failing the room
-CONTEXT_OVERFLOW = "CONTEXT_OVERFLOW"
-
-# provider wording for "request exceeds the context window" (lowercase)
-_CONTEXT_OVERFLOW_PATTERNS = (
-    "maximum context length",  # openai / vllm / openai-compatible servers
-    "prompt is too long",  # anthropic
-    "input is too long",  # bedrock
-    "too many input tokens",  # bedrock
-    "exceeds the maximum number of tokens",  # google
-    "input token count",  # google
-)
 
 
 class AnthropicRefusalError(RuntimeError):
@@ -39,76 +18,6 @@ class ErrorDetails(BaseModel):
     client: str
     model: str
     traceback: str
-    reason: Optional[str] = None
-    # which rule set reason, e.g. "code:context_length_exceeded" or "text:prompt is too long"
-    reason_detail: Optional[str] = None
-
-
-def usage_limit_error_response(
-    error: UsageLimitDoesNotFitError, client: str, model: Any
-) -> Dict[str, Any]:
-    """The USAGE_LIMIT_DOES_NOT_FIT error response of a call with no output, such as
-    embeddings or reranking. ``response`` repeats the message, so a caller that
-    reads only ``response`` still shows it."""
-    details = ModelEngineException(
-        error=error, client=client, model=str(model)
-    ).parse_error()
-    return {**details.model_dump(), "response": details.message}
-
-
-def provider_error_response(
-    error: Exception, client: str, model: Any
-) -> Dict[str, Any]:
-    """The error response of a call, or of one input, that the provider failed,
-    given in place of the result. Java logs the provider's text under a reference
-    id and shows the user only the status code, what it means and the reference,
-    since the text can name accounts, users, resources and the policies that
-    refused the call."""
-    return (
-        ModelEngineException(error=error, client=client, model=str(model))
-        .parse_error()
-        .model_dump()
-    )
-
-
-def result_or_provider_error(call: Callable[[], Any], client: str, model: Any) -> Any:
-    """Make a call to the provider, giving its error response
-    (``provider_error_response``) in place of the result when the call fails. A
-    NotImplementedError is raised as it is: the client does not offer the call,
-    and its message says so."""
-    try:
-        return call()
-    except NotImplementedError:
-        raise
-    except Exception as e:
-        return provider_error_response(e, client, model)
-
-
-# where a library's error keeps the HTTP status of the reply, on the error or on
-# the response it holds: status_code (requests, httpx), code (Google GenAI,
-# urllib) or status
-_HTTP_STATUS_ATTRIBUTES = ("status_code", "code", "status")
-
-
-def _http_status(error: BaseException) -> Optional[int]:
-    """The HTTP error status of the reply an error carries, or None when it
-    carries none. A success status, as on a reply that could not be read, is not
-    one."""
-    for source in (error, getattr(error, "response", None)):
-        for name in _HTTP_STATUS_ATTRIBUTES:
-            value = getattr(source, name, None)
-            if isinstance(value, int) and not isinstance(value, bool):
-                if 400 <= value <= 599:
-                    return int(value)
-    return None
-
-
-def _is_timeout(error: BaseException) -> bool:
-    """Whether an error is a timeout, which carries no status: a TimeoutError, or
-    an error of a kind named for one, as requests and httpx name theirs."""
-    return isinstance(error, TimeoutError) or any(
-        "Timeout" in kind.__name__ for kind in type(error).__mro__
-    )
 
 
 class ModelEngineException:
@@ -119,18 +28,6 @@ class ModelEngineException:
         self.traceback = traceback.format_exc()
 
     def parse_error(self) -> ErrorDetails:
-        # checked before the provider parsers: the refusal comes from this side,
-        # before any provider call, and reads the same for every client
-        if isinstance(self.error, UsageLimitDoesNotFitError):
-            return self._parse_usage_limit_error()
-        details = self._parse_by_client()
-        rule = self._context_overflow_rule(details)
-        if rule:
-            details.reason = CONTEXT_OVERFLOW
-            details.reason_detail = rule
-        return details
-
-    def _parse_by_client(self) -> ErrorDetails:
         if self.client == "anthropic":
             return self._parse_anthropic_error()
         elif self.client in ["google", "vertex", "gemini"]:
@@ -140,68 +37,12 @@ class ModelEngineException:
         elif self.client == "bedrock":
             return self._parse_bedrock_error()
 
-        # a client named by its class, such as an embedder or a reranker, is read by
-        # the kind of error its provider's library raised
-        if isinstance(self.error, (ClientError, BotoCoreError)):
-            return self._parse_bedrock_error()
-        if isinstance(self.error, openai.OpenAIError):
-            return self._parse_openai_error()
-        if isinstance(
-            self.error, (AnthropicRefusalError, APIStatusError, APIConnectionError)
-        ):
-            return self._parse_anthropic_error()
-        # any other library's error is read by the HTTP status it carries
-        status = _http_status(self.error)
-        if status is not None:
-            return self._create_error_details(
-                message=str(self.error),
-                code=status,
-                error_type=type(self.error).__name__,
-            )
-        if _is_timeout(self.error):
-            return self._create_error_details(
-                message=str(self.error) or type(self.error).__name__,
-                code=504,
-                error_type="Timeout",
-            )
-
         # Generic fallback
         return self._create_error_details(
             message=str(self.error),
             code=500,
             error_type="Internal Server Error",
         )
-
-    def _parse_usage_limit_error(self) -> ErrorDetails:
-        """A call refused before reaching the provider because its prompt left
-        too little of the usage ceiling. Java reads ``reason`` to release the
-        call's reservation and raise the usage limit error with ``message``;
-        ``reason_detail`` holds the prompt count, output left and need for the log."""
-        details = self._create_error_details(
-            message=str(self.error),
-            code=DOES_NOT_FIT_CODE,
-            error_type=DOES_NOT_FIT_ERROR_TYPE,
-        )
-        details.reason = USAGE_LIMIT_DOES_NOT_FIT
-        details.reason_detail = self.error.detail
-        return details
-
-    def _context_overflow_rule(self, details: ErrorDetails) -> Optional[str]:
-        # structured signals first, provider wording as the fallback
-        if isinstance(self.error, ContextBudgetError):
-            return "type:ContextBudgetError"
-        if getattr(self.error, "code", None) == "context_length_exceeded":
-            return "code:context_length_exceeded"  # openai / azure
-        if isinstance(self.error, APIStatusError):
-            body = self.error.body if isinstance(self.error.body, dict) else {}
-            inner = body.get("error")
-            if isinstance(inner, dict) and inner.get("type") == "request_too_large":
-                return "type:request_too_large"  # anthropic 413, byte limit
-        text = f"{details.error_type} {details.message}".lower()
-        for pattern in _CONTEXT_OVERFLOW_PATTERNS:
-            if pattern in text:
-                return f"text:{pattern}"
-        return None
 
     def _parse_google_error(self) -> ErrorDetails:
         """
@@ -215,9 +56,6 @@ class ModelEngineException:
 
         if hasattr(self.error, "code"):
             code = self.error.code() if callable(self.error.code) else self.error.code
-        elif getattr(self.error, "status_code", None) is not None:
-            # Interactions uses Stainless errors, including non-JSON proxy errors.
-            code = self.error.status_code
 
         try:
             if "{" in error_str:
@@ -311,17 +149,6 @@ class ModelEngineException:
                 "Model reached maximum output length limit.", 400, "Max Tokens Reached"
             )
 
-        # checked before APIError, which both subclass and which has no status for them
-        if isinstance(self.error, openai.APITimeoutError):
-            return self._create_error_details(
-                "OpenAI request timed out.", 408, "Timeout"
-            )
-
-        if isinstance(self.error, openai.APIConnectionError):
-            return self._create_error_details(
-                "Connection to OpenAI failed.", 502, "Connection Failure"
-            )
-
         if isinstance(self.error, openai.APIError):
             status_code = getattr(self.error, "status_code", 500)
 
@@ -330,6 +157,16 @@ class ModelEngineException:
 
             return self._create_error_details(
                 message=self.error.message, code=status_code, error_type=error_type
+            )
+
+        if isinstance(self.error, openai.APITimeoutError):
+            return self._create_error_details(
+                "OpenAI request timed out.", 408, "Timeout"
+            )
+
+        if isinstance(self.error, openai.APIConnectionError):
+            return self._create_error_details(
+                "Connection to OpenAI failed.", 502, "Connection Failure"
             )
 
         return self._default_fallback()
