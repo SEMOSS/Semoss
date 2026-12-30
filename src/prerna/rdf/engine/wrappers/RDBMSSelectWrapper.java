@@ -27,133 +27,213 @@
  *******************************************************************************/
 package prerna.rdf.engine.wrappers;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
-import java.util.NoSuchElementException;
+import java.util.Hashtable;
+import java.util.Map;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.ISelectStatement;
 import prerna.engine.api.ISelectWrapper;
+import prerna.rdf.util.SQLQueryParser;
+import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 
-/**
- * Reads a SQL query as statements with a value for each column.
- */
-public class RDBMSSelectWrapper extends AbstractRDBMSSelectWrapper implements ISelectWrapper {
+public class RDBMSSelectWrapper extends AbstractWrapper implements ISelectWrapper {
 
-	/** The row that is read and not returned yet. */
-	private ISelectStatement currentRow = null;
+	private static final Logger classLogger = LogManager.getLogger(RDBMSSelectWrapper.class);
 
-	/**
-	 * Runs the query. A row that was read from an earlier run is dropped.
-	 */
+	private ResultSet rs = null;
+	private Connection conn = null;
+	private Statement stmt = null;
+	private Hashtable columnTypes = new Hashtable();
+	private Hashtable columnTables = new Hashtable();
+	private ISelectStatement curStmt = null;
+	private boolean useEngineConnection = false;
+
 	@Override
-	public void execute() throws Exception {
-		this.currentRow = null;
-		super.execute();
+	public void execute() {
+		try {
+			Map<String, Object> map = (Map<String, Object>) engine.execQuery(query);
+			stmt = (Statement) map.get(IRDBMSEngine.STATEMENT_OBJECT);
+			Object connObj = map.get(IRDBMSEngine.CONNECTION_OBJECT);
+			if (connObj == null) {
+				useEngineConnection = true;
+				connObj = map.get(IRDBMSEngine.ENGINE_CONNECTION_OBJECT);
+			}
+			conn = (Connection) connObj;
+			rs = (ResultSet) map.get(IRDBMSEngine.RESULTSET_OBJECT);
+
+			setVariables(); // get the variables
+		} catch (Exception e) {
+			classLogger.error("Error executing the query and retrieving the result set", e);
+			// in case query times out, close rs object..
+			if (useEngineConnection) {
+				ConnectionUtils.closeAllConnections(null, stmt, rs);
+			} else {
+				ConnectionUtils.closeAllConnections(conn, stmt, rs);
+			}
+		}
 	}
 
-	/**
-	 * Checks whether there is another row. It reads the row ahead and keeps it for
-	 * {@link #next()}, so calling this many times does not skip a row.
-	 */
 	@Override
 	public boolean hasNext() {
-		if (this.currentRow == null && moveToNextRow()) {
-			this.currentRow = readRow();
+		boolean hasMore = false;
+		curStmt = populateQueryResults();
+		if (curStmt != null) {
+			hasMore = true;
+		} else {
+			if (useEngineConnection) {
+				ConnectionUtils.closeAllConnections(null, stmt, rs);
+			} else {
+				ConnectionUtils.closeAllConnections(conn, stmt, rs);
+			}
 		}
-		return this.currentRow != null;
+		return hasMore;
 	}
 
-	/**
-	 * Returns the row that was read ahead.
-	 *
-	 * @throws NoSuchElementException if there are no more rows
-	 */
+	private ISelectStatement populateQueryResults() {
+		ISelectStatement stmt = null;
+		try {
+			if (rs.next()) {
+				stmt = new SelectStatement();
+
+				for (int colIndex = 0; colIndex < headers.length; colIndex++) {
+					Object value = rs.getObject(headers[colIndex]);
+					if (value == null) {
+						value = "";
+					}
+					stmt.setVar(headers[colIndex], value);
+					stmt.setRawVar(headers[colIndex], getRawValue(value, headers[colIndex]));
+				}
+			}
+		} catch (SQLException e) {
+			classLogger.error("Error reading the next row from the result set", e);
+		}
+		return stmt;
+	}
+
 	@Override
 	public ISelectStatement next() {
-		if (!hasNext()) {
-			throw new NoSuchElementException();
-		}
-		ISelectStatement row = this.currentRow;
-		this.currentRow = null;
-		return row;
+		ISelectStatement stmt = curStmt;
+		curStmt = null;
+		return stmt;
 	}
 
-	/**
-	 * Reads the current row of the result. A missing value becomes empty text.
-	 *
-	 * @return the statement, with a value and a raw value for each column
-	 */
-	private ISelectStatement readRow() {
-		ISelectStatement statement = new SelectStatement();
-		for (int i = 0; i < this.numColumns; i++) {
-			Object value = getValue(i);
-			if (value == null) {
-				value = "";
+	private void setVariables() {
+		try {
+			// get rdbms type
+			// SQLQueryUtil.DB_TYPE dbType = SQLQueryUtil.DB_TYPE.H2_DB;
+			// String dbTypeString = engine.getProperty(Constants.RDBMS_TYPE);
+			// if (dbTypeString != null) {
+			// dbType = (SQLQueryUtil.DB_TYPE.valueOf(dbTypeString));
+			// }
+
+			ResultSetMetaData rsmd = rs.getMetaData();
+			int numColumns = rsmd.getColumnCount();
+
+			rawHeaders = new String[numColumns];
+			headers = new String[numColumns];
+
+			for (int colIndex = 1; colIndex <= numColumns; colIndex++) {
+				String tableName = rsmd.getTableName(colIndex);
+				String colName = rsmd.getColumnName(colIndex);
+				String logName = colName;
+
+				if (query.startsWith("SELECT")) {
+					SQLQueryParser p = new SQLQueryParser(query);
+					Map<String, Map<String, String>> h = p.getReturnVarsFromQuery(query);
+
+					if (h != null && !h.isEmpty()) {
+						for (String tab : h.keySet()) {
+							if (tab.equalsIgnoreCase(tableName)) {
+								for (String col : h.get(tab).keySet()) {
+									if (h.get(tab).get(col).equalsIgnoreCase(colName)) {
+										logName = col;
+										break;
+									}
+								}
+							}
+						}
+					}
+				}
+				// if(columnLabel.isEmpty() && dbType == SQLQueryUtil.DB_TYPE.SQL_Server){
+				// columnLabel = deriveTableName(columnLabel, columnLabel);
+				// }
+
+				rawHeaders[colIndex - 1] = colName;
+				headers[colIndex - 1] = logName;
+
+				int type = rsmd.getColumnType(colIndex);
+				columnTypes.put(headers[colIndex - 1], type);
+
+				// will use this to find what is the type to strap it together
+				if (logName != null && logName.length() != 0) {
+					columnTables.put(headers[colIndex - 1], logName);
+				}
 			}
-			statement.setVar(this.headers[i], value);
-			statement.setRawVar(this.headers[i], getRawValue(value, i));
+		} catch (SQLException e) {
+			classLogger.error("Error setting the variables from the result set metadata", e);
 		}
-		return statement;
 	}
 
-	/**
-	 * Converts a text value to the URI that an RDF database has for it. The query
-	 * builder names a property table__property, which gives a URI with the property
-	 * and then the table.
-	 *
-	 * @param value  the value
-	 * @param column the column, starting at 0
-	 * @return the URI, or the value itself when it is empty or not text
-	 */
-	private Object getRawValue(Object value, int column) {
-		String header = this.headers[column];
-		if (!isText(this.columnTypes[column]) || header == null || header.isEmpty() || value.toString().isEmpty()) {
-			return value;
-		}
-		String concept = header;
-		if (header.contains("__")) {
-			// the column Movie__Title gives the URI .../Concept/Title/Movie/value
-			String[] parts = header.split("__");
-			concept = parts[1] + "/" + parts[0];
-		}
-		return Constants.CONCEPT_URI + concept + "/" + value;
-	}
-
-	/**
-	 * Checks whether a column holds text.
-	 *
-	 * @param type the JDBC type of the column, one of the constants in
-	 *             {@link Types}
-	 * @return true for the text types {@code VARCHAR}, {@code CHAR}, {@code NCHAR}
-	 *         and {@code LONGNVARCHAR}
-	 */
-	private static boolean isText(int type) {
-		return type == Types.LONGNVARCHAR || type == Types.VARCHAR || type == Types.CHAR || type == Types.NCHAR;
-	}
-
-	/**
-	 * Gets the same names as {@link #getDisplayVariables()}.
-	 */
 	@Override
 	public String[] getVariables() {
-		return getDisplayVariables();
+		// get the result set metadata to get the column names
+		return headers;
 	}
 
-	/**
-	 * Gets the names that the values of a statement are stored under: the alias of
-	 * a column in the query, or its name when it has none.
-	 */
 	@Override
 	public String[] getDisplayVariables() {
-		return this.headers;
+		// get the result set metadata to get the column names
+		return headers;
 	}
 
-	/**
-	 * Gets the names of the columns in the database.
-	 */
 	@Override
 	public String[] getPhysicalVariables() {
-		return this.rawHeaders;
+		// get the result set metadata to get the column names
+		return rawHeaders;
+	}
+
+	private Object getRawValue(Object value, String header) {
+		if (value == null) {
+			return ""; // prevent null pointer exception.
+		}
+
+		int type = (int) columnTypes.get(header);
+		Object tableObj = columnTables.get(header);
+		String table = null;
+		if (tableObj != null) {
+			table = tableObj + "";
+		}
+
+		String pk = "";
+		if (header.contains("__")) {
+			table = header.split("__")[0];
+			pk = header.split("__")[1] + "/";
+		}
+
+		// there has to some way where I can say.. this is valid column type
+		// we dont have this at this point.. for now I am just saying if this is
+		if (!value.toString().isEmpty()
+				&& (type == Types.LONGNVARCHAR || type == Types.VARCHAR || type == Types.CHAR || type == Types.NCHAR)
+				&& table != null) {
+			return Constants.CONCEPT_URI + pk + table + "/" + value;
+		} else {
+			return value;
+		}
+	}
+
+	@Override
+	public void close() {
+		ConnectionUtils.closeAllConnections(null, stmt, rs);
 	}
 
 }

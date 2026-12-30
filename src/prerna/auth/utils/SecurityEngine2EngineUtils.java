@@ -174,13 +174,24 @@ final class SecurityEngine2EngineUtils {
 	}
 
 	/**
-	 * Reads the apps and engines an engine or a project gives a permission to, with
-	 * each one's name, level and dates, by type and id. A row keeps the columns'
-	 * names: {@code GRANTEEENGINEID}, {@code GRANTEEENGINETYPE},
+	 * Reads the apps and engines an engine gives a permission to, with each one's
+	 * name, level and dates, apps first, then by type and id. A row keeps the
+	 * columns' names: {@code GRANTEEENGINEID}, {@code GRANTEEENGINETYPE},
 	 * {@code PERMISSION}, {@code DATEADDED}, {@code ENDDATE}, an app's
 	 * {@code PROJECTNAME}, {@code PROJECTDISPLAYNAME} and {@code PROJECTTYPE}, and
 	 * an engine's {@code ENGINENAME}, {@code ENGINEDISPLAYNAME} and
 	 * {@code ENGINESUBTYPE}.
+	 *
+	 * @param engineId the engine
+	 * @return one row for each app and engine
+	 */
+	static List<Map<String, Object>> getEngineGrantees(String engineId) {
+		return getGrantees(engineId, false);
+	}
+
+	/**
+	 * Reads the apps and engines an engine or a project gives a permission to, in
+	 * the shape {@link #getEngineGrantees(String)} reads them.
 	 *
 	 * @param targetId        the engine or project
 	 * @param targetIsProject whether the target is a project

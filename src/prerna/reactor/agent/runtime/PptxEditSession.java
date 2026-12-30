@@ -81,7 +81,8 @@ final class PptxEditSession {
 		Files.createDirectories(directory);
 		try (var paths = Files.walk(root)) {
 			for (Path path : paths.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".pptx")).filter(
-					p -> !p.startsWith(root.resolve(".semoss")) && !p.startsWith(root.resolve(SkillStager.STAGING_DIR)))
+					p -> !p.startsWith(root.resolve(".semoss")) && !p.startsWith(root.resolve(SkillStager.STAGING_DIR))
+							&& !p.startsWith(root.resolve(SkillStager.LEGACY_STAGING_DIR)))
 					.toList()) {
 				if (!path.toRealPath().startsWith(root.toRealPath())) {
 					throw new IllegalArgumentException("PPTX input escapes the working directory");

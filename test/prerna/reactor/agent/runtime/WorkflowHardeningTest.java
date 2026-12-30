@@ -71,34 +71,34 @@ class WorkflowHardeningTest {
 
 	@Test
 	void packagedResourcesRejectDirectWritesParentMovesAndSymlinkAliases() throws Exception {
-		var helper = root.resolve(".claude/skills/pptx/scripts/deck.js");
+		var helper = root.resolve(".agents/skills/pptx/scripts/deck.js");
 		Files.createDirectories(helper.getParent());
 		Files.writeString(helper, "original");
-		var protectedPaths = Set.of(".claude/skills/pptx");
+		var protectedPaths = Set.of(".agents/skills/pptx");
 		assertThrows(IllegalArgumentException.class,
 				() -> ReadOnlyPathPolicy.requireWritable(root, helper, protectedPaths));
 		assertThrows(IllegalArgumentException.class,
-				() -> ReadOnlyPathPolicy.requireWritable(root, root.resolve(".claude"), protectedPaths));
+				() -> ReadOnlyPathPolicy.requireWritable(root, root.resolve(".agents"), protectedPaths));
 		Files.createSymbolicLink(root.resolve("alias"), helper.getParent());
 		assertThrows(IllegalArgumentException.class,
 				() -> ReadOnlyPathPolicy.requireWritable(root, root.resolve("alias/deck.js"), protectedPaths));
 		assertDoesNotThrow(
 				() -> ReadOnlyPathPolicy.requireWritable(root, root.resolve("build-deck.js"), protectedPaths));
 		assertDoesNotThrow(() -> ReadOnlyPathPolicy.requireWritable(root,
-				root.resolve(".claude/skills/pptx-extra/file.js"), protectedPaths));
+				root.resolve(".agents/skills/pptx-extra/file.js"), protectedPaths));
 		assertEquals("original", Files.readString(helper));
 	}
 
 	@Test
 	void realReadFileHandlerCanReadProtectedResourcesWhileMutationsRemainBlocked() throws Exception {
-		var helper = root.resolve(".claude/skills/pptx/scripts/deck.js");
+		var helper = root.resolve(".agents/skills/pptx/scripts/deck.js");
 		Files.createDirectories(helper.getParent());
 		Files.writeString(helper, "first line\nfunction cover() {}\nthird line\n");
 		var ctx = mock(AgentRunContext.class);
 		when(ctx.getAgentConfig()).thenReturn(
-				AgentConfig.builder().workingDir(root.toString()).readOnlyPaths(Set.of(".claude/skills/pptx")).build());
+				AgentConfig.builder().workingDir(root.toString()).readOnlyPaths(Set.of(".agents/skills/pptx")).build());
 		var handlers = PlatformAgentToolHandlers.handlersByName();
-		String relative = ".claude/skills/pptx/scripts/deck.js";
+		String relative = ".agents/skills/pptx/scripts/deck.js";
 		String result = handlers.get("ReadFile").execute(Map.of("path", relative, "offset", 2, "limit", 1), ctx);
 		assertTrue(result.contains("function cover() {}"));
 		assertFalse(result.contains("first line"));
@@ -109,7 +109,7 @@ class WorkflowHardeningTest {
 		assertThrows(IllegalArgumentException.class,
 				() -> handlers.get("DeleteFile").execute(Map.of("path", relative), ctx));
 		assertThrows(IllegalArgumentException.class,
-				() -> handlers.get("MoveFile").execute(Map.of("path", ".claude", "new_path", "moved"), ctx));
+				() -> handlers.get("MoveFile").execute(Map.of("path", ".agents", "new_path", "moved"), ctx));
 		assertEquals("first line\nfunction cover() {}\nthird line\n", Files.readString(helper));
 	}
 

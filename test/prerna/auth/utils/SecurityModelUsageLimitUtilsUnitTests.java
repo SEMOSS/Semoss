@@ -39,7 +39,6 @@ import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
-import static prerna.auth.utils.UnitTestUsageLimits.tokensADay;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -61,6 +60,7 @@ import org.mockito.MockedStatic;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.impl.model.usage.ModelUsageGuard;
 import prerna.auth.access.EngineGrantee;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
@@ -74,7 +74,6 @@ import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.impl.model.usage.ModelUsageGuard;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
@@ -82,10 +81,6 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
-/**
- * How the usage limits of a model are stored and read: for a person, a team, an
- * app, public use and the model as a whole.
- */
 class SecurityModelUsageLimitUtilsUnitTests {
 
 	private static final String MODEL = "model-1";
@@ -143,6 +138,11 @@ class SecurityModelUsageLimitUtilsUnitTests {
 			SecurityModelUsageLimitUtils.setLimit(conn, key, limit, ADMIN);
 			return null;
 		});
+	}
+
+	private static ModelUsageLimit tokensADay(long amount) {
+		return ModelUsageLimit
+				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.EACH_PERSON)));
 	}
 
 	private static ModelUsageLimit sharedCostADay(long micros) {
@@ -373,7 +373,7 @@ class SecurityModelUsageLimitUtilsUnitTests {
 	}
 
 	@Test
-	void findProblem_allowsSharedRulesForATeamButNotForOnePerson() {
+	void findProblem_sharedRulesOnlyForTeamsPublicUseAndTheModelTotal() {
 		ModelUsageLimit shared = sharedCostADay(1_000_000);
 
 		assertNull(
@@ -550,7 +550,7 @@ class SecurityModelUsageLimitUtilsUnitTests {
 	}
 
 	@Test
-	void aPersonNeedsAnIdAndTheirPrimaryLoginListedFirst() {
+	void person_mustListThePrimaryLoginFirst() {
 		assertThrows(IllegalArgumentException.class,
 				() -> new ModelUsageLimitResolver.Person("jdoe", "NATIVE", List.of(), List.of()));
 		assertThrows(IllegalArgumentException.class, () -> new ModelUsageLimitResolver.Person("jdoe", "NATIVE",

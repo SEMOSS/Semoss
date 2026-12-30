@@ -1376,6 +1376,34 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * Whether the login with this id and type is assigned to the custom team,
+	 * whatever the assignment's end date.
+	 *
+	 * @param groupId  the custom team
+	 * @param userId   the login's id
+	 * @param userType the login's type
+	 * @return whether the login is assigned to the team; false also when the check
+	 *         fails
+	 */
+	public boolean userInCustomGroup(String groupId, String userId, String userType) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__GROUPID"));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__GROUPID", "==", groupId));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__USERID", "==", userId));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__TYPE", "==", userType));
+
+		boolean inGroup = false;
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			inGroup = wrapper.hasNext();
+		} catch (Exception e) {
+			classLogger.error("Unable to verify whether the user belongs to the custom group.", e);
+		}
+
+		return inGroup;
+	}
+
+	/**
 	 * Whether a team with this id and type exists.
 	 *
 	 * @param groupId   the team's id

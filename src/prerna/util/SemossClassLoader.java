@@ -90,8 +90,7 @@ public class SemossClassLoader extends ClassLoader {
 	 * every engine's cached metamodel, all for the reactors that check the user
 	 * first. AbstractFileWatcher and the smss watchers that extend it,
 	 * ProjectWatcher, SMSSWebWatcher and SMSSNoInitEngineWatcher, load and register
-	 * every engine and project the server finds at start up. SmssFile changes the
-	 * smss file of any engine or project.
+	 * every engine and project the server finds at start up.
 	 */
 	private static final Set<String> BLOCKED_PLATFORM_CLASSES = Set.of("prerna.util.DIHelper",
 			"prerna.util.SystemEngineRegistry", "prerna.security.SecretRedactor", "prerna.util.InternalUtility",
@@ -102,8 +101,7 @@ public class SemossClassLoader extends ClassLoader {
 			"prerna.util.SystemDatabaseSchemaUtils", "prerna.util.EngineCloneUtility", "prerna.util.InsightsRDBMSUtils",
 			"prerna.util.EngineSyncUtility", "prerna.util.ProjectSyncUtility", "prerna.util.AbstractFileWatcher",
 			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher",
-			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile",
-			"prerna.engine.impl.SmssFile");
+			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile");
 
 	/**
 	 * Platform packages project reactor code can never use, as name prefixes: the
@@ -152,7 +150,7 @@ public class SemossClassLoader extends ClassLoader {
 	 * says so beside each one.
 	 */
 	private static final List<String> ACCESS_QUESTION_PREFIXES = List.of("userCan", "userIs", "userHas", "userGroupCan",
-			"adminOnly", "adminSet");
+			"userGroupIs", "adminOnly", "adminSet");
 
 	/**
 	 * The method of {@link prerna.auth.CustomReactorSecurity} a custom reactor

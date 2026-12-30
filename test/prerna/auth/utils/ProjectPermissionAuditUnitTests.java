@@ -59,15 +59,13 @@ import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
-/**
- * What a change of project access records in the audit trail, and that it
- * records nothing before the change is committed.
- */
-class ProjectPermissionAuditUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	static final String PROJECT = "auditproject";
 	static final String MEMBER = "auditmemberid";
 	static final Gson AUDIT_JSON = new GsonBuilder().addSerializationExclusionStrategy(new ExclusionStrategy() {
@@ -82,11 +80,15 @@ class ProjectPermissionAuditUnitTests extends AbstractClearedSecurityDbUnitTests
 		}
 	}).create();
 
+	IRDBMSEngine securityDb;
 	User actor;
+	List<String> tables = new ArrayList<>();
 	boolean hasFailureConstraint;
 
 	@BeforeEach
 	void setup() throws Exception {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		actor = UnitTestSecurityAuthUtils.createUser("auditactor", true);
 		UnitTestSecurityAuthUtils.createUser("auditmember", false);
 		UnitTestSecurityAuthUtils.createProject(PROJECT, "Audit project", actor);
@@ -100,6 +102,7 @@ class ProjectPermissionAuditUnitTests extends AbstractClearedSecurityDbUnitTests
 					"ALTER TABLE PROJECTPERMISSION DROP CONSTRAINT AUDIT_FAIL_UPDATE",
 					QueryExecutionUtility.NO_PARAMETERS);
 		}
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@ParameterizedTest

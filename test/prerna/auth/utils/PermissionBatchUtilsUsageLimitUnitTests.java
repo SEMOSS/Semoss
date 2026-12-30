@@ -37,20 +37,15 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mockStatic;
-import static prerna.auth.utils.UnitTestPermissionResults.assertAllowed;
-import static prerna.auth.utils.UnitTestPermissionResults.assertBlocked;
-import static prerna.auth.utils.UnitTestPermissionResults.changes;
-import static prerna.auth.utils.UnitTestPermissionResults.list;
-import static prerna.auth.utils.UnitTestPermissionResults.map;
-import static prerna.auth.utils.UnitTestPermissionResults.rowFor;
-import static prerna.auth.utils.UnitTestUsageLimits.costADay;
-import static prerna.auth.utils.UnitTestUsageLimits.sharedTokensADay;
-import static prerna.auth.utils.UnitTestUsageLimits.tokensADay;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -75,10 +70,12 @@ import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionSubject.SubjectCategory;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.engine.impl.model.usage.ModelUsagePathView;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 /**
  * Runs permission batches that carry model usage limits against a disposable
@@ -86,7 +83,7 @@ import prerna.util.QueryExecutionUtility;
  * limit, what is refused, and the reads that return them. The model's prices,
  * the Microsoft directory and the path view are replaced with static mocks.
  */
-class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String CUSTOM = SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE;
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
@@ -97,6 +94,8 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	private static final String PROJECT_ID = "limitedproject";
 	private static final String GROUP_ID = "team";
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 	private MockedStatic<MicrosoftGraphUserLookup> directory;
 	private MockedStatic<ModelUsageCost> prices;
 	private MockedStatic<ModelUsagePathView> pathView;
@@ -121,6 +120,8 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 				.thenAnswer(call -> Map.of("billedLimitType",
 						String.valueOf(call.<ModelUsageLimitPath>getArgument(0).getBilledLimitType()),
 						"hidesOtherModels", call.<Boolean>getArgument(2)));
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
@@ -148,6 +149,8 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 		pathView.close();
 		prices.close();
 		directory.close();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	///
@@ -155,7 +158,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	///
 
 	@Test
-	void readBatches_readsAUsageLimitAndThePublicUseSubject() {
+	void readBatches_readsAUsageLimitAndTheModelsOwnSubjects() {
 		List<PermissionBatch> batches = SecurityAccessPermissionBatchUtils
 				.readBatches("[{\"target\":{\"resourceType\":\"ENGINE\",\"id\":\"m1\"},\"changes\":["
 						+ "{\"action\":\"ADD\",\"subject\":{\"category\":\"USER\",\"id\":\"ada\"},"
@@ -233,7 +236,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void removeAllEndedAccess_removesTheLimitAndMarksTheLimitsChanged() throws Exception {
+	void removingAnEndedGrant_removesTheLimitAndMarksTheLimitsChanged() throws Exception {
 		SecurityAccessPermissionBatchUtils.saveBatches(owner,
 				List.of(modelBatch(changeWith("readerid", "READ_ONLY", tokensADay(5000)))));
 		QueryExecutionUtility.executeUpdate(securityDb,
@@ -263,7 +266,8 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void saveBatches_savesALimitByLoginTypeAndRemovingTheGrantRemovesItOnEveryLoginType() throws Exception {
+	void saveBatches_keepsAPersonsLimitWithTheirLoginTypeAndRemovingTheGrantRemovesItOnEveryLoginType()
+			throws Exception {
 		SecurityAccessPermissionBatchUtils.saveBatches(owner,
 				List.of(modelBatch(addWith("strangerid", "READ_ONLY", tokensADay(5000)))));
 
@@ -308,8 +312,8 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 
 		assertSameLimit(tokensADay(5000), direct("readerid"));
 		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", null, MODEL_ID));
-		assertEquals(Timestamp.valueOf("2099-01-01 00:00:00"),
-				queryValue("SELECT ENDDATE FROM ENGINEPERMISSION WHERE USERID=? AND ENGINEID=?", "readerid", MODEL_ID));
+		assertEquals(Timestamp.valueOf("2099-01-01 00:00:00"), UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ENDDATE FROM ENGINEPERMISSION WHERE USERID=? AND ENGINEID=?", "readerid", MODEL_ID));
 	}
 
 	@Test
@@ -321,7 +325,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void aTeamKeepsItsLimitAndDateAddedOnALevelChangeAndLosesTheLimitOnRemoval() throws Exception {
+	void saveBatches_savesATeamLimitAndKeepsTheDateTheTeamWasFirstGivenAccess() throws Exception {
 		ModelUsageLimit teamLimit = ModelUsageLimit
 				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, 900_000L, Window.DAY, Counts.SHARED),
 						new ModelUsageLimitRule(Metric.TOKENS, 360_000L, Window.DAY, Counts.EACH_PERSON)));
@@ -335,8 +339,8 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 		SecurityGroupEngineUtils.editDatabaseGroupPermission(owner, GROUP_ID, CUSTOM, MODEL_ID, "EDIT", null);
 
 		assertEquals(2, SecurityGroupEngineUtils.getGroupDatabasePermission(GROUP_ID, CUSTOM, MODEL_ID));
-		Object dateAdded = queryValue("SELECT DATEADDED FROM GROUPENGINEPERMISSION WHERE ID=? AND ENGINEID=?", GROUP_ID,
-				MODEL_ID);
+		Object dateAdded = UnitTestGroupTables.queryValue(securityDb,
+				"SELECT DATEADDED FROM GROUPENGINEPERMISSION WHERE ID=? AND ENGINEID=?", GROUP_ID, MODEL_ID);
 		assertEquals(firstGiven.toLocalDateTime(),
 				dateAdded instanceof Timestamp timestamp ? timestamp.toLocalDateTime() : dateAdded);
 		// the team methods without a limit keep it
@@ -494,7 +498,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	@Test
 	void validateBatches_publicUseAndTheTotalAreForOwners() {
 		String reason = "Only this engine's owners can change its public use limit and its total";
-		PermissionBatch batch = modelBatch(publicUse(sharedTokensADay(10)), modelTotal(sharedTokensADay(10)));
+		PermissionBatch batch = modelBatch(publicUse(sharedTokens(10)), modelTotal(sharedTokens(10)));
 
 		for (Map<String, Object> change : changes(validate(editor, batch))) {
 			assertBlocked(change, reason);
@@ -510,7 +514,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 		SecurityGroupEngineUtils.addEngineGroupPermission(owner, GROUP_ID, CUSTOM, MODEL_ID, "READ_ONLY", null, null);
 		PermissionChange teamChange = new PermissionChange(PermissionChange.Action.CHANGE,
 				new PermissionSubject(SubjectCategory.TEAM, GROUP_ID, CUSTOM),
-				new PermissionGrant("READ_ONLY", null).withUsageLimit(sharedTokensADay(10)));
+				new PermissionGrant("READ_ONLY", null).withUsageLimit(sharedTokens(10)));
 
 		assertBlocked(changes(validate(editor, modelBatch(teamChange))).get(0),
 				"Only this engine's owners can change which teams can use it");
@@ -524,7 +528,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	@Test
 	void validateBatches_refusesLimitsThatCannotBeDefinedOnTheGrant() {
 		PermissionBatch batch = modelBatch(changeWith("readerid", "READ_ONLY", costADay(2_000_000)),
-				changeWith("otherid", "EDIT", sharedTokensADay(10)), changeWith("editorid", "EDIT", ModelUsageLimit
+				changeWith("otherid", "EDIT", sharedTokens(10)), changeWith("editorid", "EDIT", ModelUsageLimit
 						.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, 10L, Window.DAY, 2, Counts.EACH_PERSON)))));
 
 		List<Map<String, Object>> changes = changes(validate(owner, batch));
@@ -536,7 +540,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void validateBatches_allowsCostRulesOnAModelWithKnownPrices() {
+	void validateBatches_costRulesNeedAModelWithKnownPrices() {
 		prices.when(() -> ModelUsageCost.hasKnownPrices(MODEL_ID)).thenReturn(true);
 
 		assertAllowed(
@@ -546,9 +550,9 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	@Test
 	void validateBatches_onlyAModelCanHaveLimits() {
 		PermissionBatch database = new PermissionBatch(PermissionTargetResource.engine(DATABASE_ID),
-				List.of(addWith("strangerid", "READ_ONLY", tokensADay(10)), publicUse(sharedTokensADay(10))));
+				List.of(addWith("strangerid", "READ_ONLY", tokensADay(10)), publicUse(sharedTokens(10))));
 		PermissionBatch project = new PermissionBatch(PermissionTargetResource.project(PROJECT_ID),
-				List.of(publicUse(sharedTokensADay(10))));
+				List.of(publicUse(sharedTokens(10))));
 		UnitTestSecurityAuthUtils.createProject(PROJECT_ID, "limited project", owner);
 
 		List<Map<String, Object>> changes = changes(validate(owner, database));
@@ -564,10 +568,10 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	void validateBatches_publicUseAndTheTotalOnlyChangeTheirLimit() {
 		PermissionChange addPublic = new PermissionChange(PermissionChange.Action.ADD,
 				new PermissionSubject(SubjectCategory.PUBLIC, null, null),
-				new PermissionGrant(null, null).withUsageLimit(sharedTokensADay(10)));
+				new PermissionGrant(null, null).withUsageLimit(sharedTokens(10)));
 		PermissionChange withLevel = new PermissionChange(PermissionChange.Action.CHANGE,
 				new PermissionSubject(SubjectCategory.MODEL, null, null),
-				new PermissionGrant("READ_ONLY", null).withUsageLimit(sharedTokensADay(10)));
+				new PermissionGrant("READ_ONLY", null).withUsageLimit(sharedTokens(10)));
 		PermissionChange eachPersonTotal = modelTotal(tokensADay(10));
 
 		List<Map<String, Object>> changes = changes(validate(owner, modelBatch(addPublic, withLevel)));
@@ -585,8 +589,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 						.get(0),
 				"The change for public use does not say which usage limit to set");
 		assertBlocked(
-				changes(validate(owner, modelBatch(publicUse(sharedTokensADay(1)), publicUse(sharedTokensADay(2)))))
-						.get(1),
+				changes(validate(owner, modelBatch(publicUse(sharedTokens(1)), publicUse(sharedTokens(2))))).get(1),
 				"public use is in the batch more than once");
 	}
 
@@ -696,7 +699,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	///
 
 	@Test
-	void giveAccessToDependencies_aLevelChangeKeepsTheLimitWhenNoneIsGiven() throws Exception {
+	void giveAccessToDependencies_aChangeKeepsTheLimitUnlessOneIsGiven() throws Exception {
 		dependOnTheModel();
 		SecurityAccessPermissionBatchUtils.saveBatches(owner,
 				List.of(modelBatch(changeWith("readerid", "READ_ONLY", tokensADay(500)))));
@@ -734,7 +737,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 
 		// a shared rule cannot be a person's limit, so the model refuses the change
 		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, PROJECT_ID,
-				"readerid", NATIVE, "EDIT", null, sharedTokensADay(10));
+				"readerid", NATIVE, "EDIT", null, sharedTokens(10));
 
 		assertTrue(strings(result.get("couldNotAddRequest")).contains(MODEL_ID));
 		assertTrue(strings(result.get("accessGranted")).contains(DATABASE_ID));
@@ -761,21 +764,21 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	@Test
 	void getPermissions_readsTheLimitsOnAModel() throws Exception {
 		SecurityAccessPermissionBatchUtils.saveBatches(owner,
-				List.of(modelBatch(changeWith("readerid", "READ_ONLY", tokensADay(5000)),
-						publicUse(sharedTokensADay(9)), modelTotal(sharedTokensADay(99)))));
+				List.of(modelBatch(changeWith("readerid", "READ_ONLY", tokensADay(5000)), publicUse(sharedTokens(9)),
+						modelTotal(sharedTokens(99)))));
 		SecurityGroupEngineUtils.addEngineGroupPermission(owner, GROUP_ID, CUSTOM, MODEL_ID, "READ_ONLY", null,
-				sharedTokensADay(50));
+				sharedTokens(50));
 
 		Map<String, Object> asEditor = SecurityAccessPermissionBatchUtils.getPermissions(editor,
 				PermissionTargetResource.engine(MODEL_ID));
 
 		Map<String, Object> readerAccess = map(rowFor(list(asEditor.get("people")), "readerid").get("access"));
 		assertSameLimit(tokensADay(5000), (ModelUsageLimit) readerAccess.get("usageLimit"));
-		assertSameLimit(sharedTokensADay(50),
+		assertSameLimit(sharedTokens(50),
 				(ModelUsageLimit) map(list(asEditor.get("teams")).get(0).get("access")).get("usageLimit"));
 		assertEquals(false, map(asEditor.get("publicUse")).get("isPublic"));
-		assertSameLimit(sharedTokensADay(9), (ModelUsageLimit) map(asEditor.get("publicUse")).get("usageLimit"));
-		assertSameLimit(sharedTokensADay(99), (ModelUsageLimit) map(asEditor.get("modelTotal")).get("usageLimit"));
+		assertSameLimit(sharedTokens(9), (ModelUsageLimit) map(asEditor.get("publicUse")).get("usageLimit"));
+		assertSameLimit(sharedTokens(99), (ModelUsageLimit) map(asEditor.get("modelTotal")).get("usageLimit"));
 		assertEquals(false, asEditor.get("costLimitsAvailable"));
 		assertNull(asEditor.get("price"));
 		Map<String, Object> editorAllowed = map(asEditor.get("allowedPermissionChanges"));
@@ -808,7 +811,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void getUsageLimitPath_isForEditorsAndAdminsNotReadOnlyPeople() throws Exception {
+	void getUsageLimitPath_isForTheModelsEditorsAndOwners() throws Exception {
 		SecurityAccessPermissionBatchUtils.saveBatches(owner,
 				List.of(modelBatch(changeWith("readerid", "READ_ONLY", tokensADay(5000)))));
 
@@ -875,6 +878,20 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 	/// helpers
 	///
 
+	private static ModelUsageLimit tokensADay(long amount) {
+		return ModelUsageLimit
+				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.EACH_PERSON)));
+	}
+
+	private static ModelUsageLimit sharedTokens(long amount) {
+		return ModelUsageLimit.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.SHARED)));
+	}
+
+	private static ModelUsageLimit costADay(long micros) {
+		return ModelUsageLimit
+				.of(List.of(new ModelUsageLimitRule(Metric.COST, micros, Window.DAY, Counts.EACH_PERSON)));
+	}
+
 	private static PermissionSubject user(String id) {
 		return new PermissionSubject(SubjectCategory.USER, id, NATIVE);
 	}
@@ -935,12 +952,50 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractClearedSecurityDbU
 		return SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.team(MODEL_ID, groupId, CUSTOM));
 	}
 
+	private void execute(String sql, Object... params) throws Exception {
+		try (Connection conn = securityDb.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+			for (int i = 0; i < params.length; i++) {
+				ps.setObject(i + 1, params[i]);
+			}
+			ps.execute();
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
+		}
+	}
+
 	private static void assertSameLimit(ModelUsageLimit expected, ModelUsageLimit actual) {
 		assertTrue(PermissionBatchUtils.sameLimit(expected, actual), "the limits differ");
+	}
+
+	private static Map<String, Object> map(Object value) {
+		Map<String, Object> copy = new LinkedHashMap<>();
+		((Map<?, ?>) value).forEach((key, entry) -> copy.put((String) key, entry));
+		return copy;
+	}
+
+	private static List<Map<String, Object>> list(Object value) {
+		return ((List<?>) value).stream().map(PermissionBatchUtilsUsageLimitUnitTests::map).toList();
 	}
 
 	private static List<String> strings(Object value) {
 		return ((List<?>) value).stream().map(String.class::cast).toList();
 	}
 
+	private static List<Map<String, Object>> changes(Map<String, Object> result) {
+		return list(result.get("changes"));
+	}
+
+	private static Map<String, Object> rowFor(List<Map<String, Object>> rows, String userId) {
+		return rows.stream().filter(row -> userId.equals(map(row.get("subject")).get("id"))).findFirst().orElseThrow();
+	}
+
+	private static void assertAllowed(Map<String, Object> change) {
+		assertEquals(true, change.get("allowed"), String.valueOf(change.get("reason")));
+	}
+
+	private static void assertBlocked(Map<String, Object> change, String reason) {
+		assertEquals(false, change.get("allowed"));
+		assertEquals(reason, change.get("reason"));
+	}
 }

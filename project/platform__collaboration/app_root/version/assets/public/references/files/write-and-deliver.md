@@ -54,7 +54,7 @@ that writing there publishes a project, saves to cloud storage, or attaches the 
 to an email. Those outcomes require their own successful tool results.
 
 Keep source files, generated outputs, and temporary extraction files distinguishable.
-Do not change `.claude/skills`, `.semoss`, or `.email-attachments` to work around a
+Do not change `.agents/skills`, `.semoss`, or `.email-attachments` to work around a
 failure. Avoid deleting prior outputs unless the owner requested cleanup.
 
 ## Verify before delivery

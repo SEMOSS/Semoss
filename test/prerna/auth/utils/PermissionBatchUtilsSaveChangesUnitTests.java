@@ -37,8 +37,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
-import static prerna.auth.utils.UnitTestUsageLimits.tokensADay;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -63,17 +64,20 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
+import prerna.auth.access.ModelUsageLimitRule;
 import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionErrorRules;
 import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
 import prerna.notifications.NotificationDbUtils;
 import prerna.util.EmailUtility;
 import prerna.util.NotificationConstants;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
 /**
@@ -81,7 +85,7 @@ import prerna.util.Utility;
  * permission batches: the options that keep each method's behavior, and the
  * rules every method follows.
  */
-class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String PROJECT_ID = "savedproject";
 	private static final String ENGINE_ID = "savedengine";
@@ -105,6 +109,8 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 			new GrantTable("GROUPENGINEPERMISSION", "ENGINEID", ENGINE_ID),
 			new GrantTable("GROUPINSIGHTPERMISSION", "INSIGHTID", INSIGHT_ID));
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 	private MockedStatic<MicrosoftGraphUserLookup> directory;
 
 	private User admin;
@@ -121,6 +127,8 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 	@BeforeEach
 	void setup() throws Exception {
 		directory = mockStatic(MicrosoftGraphUserLookup.class);
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
@@ -137,6 +145,8 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 	@AfterEach
 	void cleanup() throws Exception {
 		directory.close();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	///
@@ -193,8 +203,10 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 
 		SecurityProjectUtils.addProjectUser(owner, "strangerid", null, PROJECT_ID, "EDIT", null);
 
-		assertEquals(1L, count("SELECT COUNT(*) FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", "strangerid",
-				PROJECT_ID));
+		assertEquals(1L,
+				((Number) UnitTestGroupTables.queryValue(securityDb,
+						"SELECT COUNT(*) FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", "strangerid",
+						PROJECT_ID)).longValue());
 		assertEquals(2, SecurityProjectUtils.getUserProjectPermission("strangerid", null, PROJECT_ID));
 	}
 
@@ -211,8 +223,8 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 		assertEquals(1L, rowCount("PROJECTPERMISSION", "PROJECTID", PROJECT_ID, "readerid"));
 		assertEquals(2, SecurityProjectUtils.getUserProjectPermission("readerid", null, PROJECT_ID));
 		// the row has the new grant's end date, none here
-		assertNull(queryValue("SELECT ENDDATE FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", "readerid",
-				PROJECT_ID));
+		assertNull(UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ENDDATE FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", "readerid", PROJECT_ID));
 	}
 
 	@Test
@@ -982,12 +994,22 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 	///
 
 	private void insertRowWithNoLevel(String table, String idColumn, String id, String userId) throws Exception {
-		execute("INSERT INTO " + table + " (USERID, TYPE, " + idColumn + ", PERMISSION) VALUES (?,?,?,NULL)", userId,
-				AuthProvider.NATIVE.getLabel(), id);
+		try (Connection conn = securityDb.getConnection();
+				PreparedStatement ps = conn.prepareStatement(
+						"INSERT INTO " + table + " (USERID, TYPE, " + idColumn + ", PERMISSION) VALUES (?,?,?,NULL)")) {
+			ps.setString(1, userId);
+			ps.setString(2, AuthProvider.NATIVE.getLabel());
+			ps.setString(3, id);
+			ps.execute();
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
+		}
 	}
 
 	private long rowCount(String table, String idColumn, String id, String userId) throws Exception {
-		return count("SELECT COUNT(*) FROM " + table + " WHERE USERID=? AND " + idColumn + "=?", userId, id);
+		return ((Number) UnitTestGroupTables.queryValue(securityDb,
+				"SELECT COUNT(*) FROM " + table + " WHERE USERID=? AND " + idColumn + "=?", userId, id)).longValue();
 	}
 
 	/**
@@ -1115,7 +1137,7 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 	}
 
 	private Object readGrant(String column, GrantTable grants, String userId) throws Exception {
-		return queryValue(
+		return UnitTestGroupTables.queryValue(securityDb,
 				"SELECT " + column + " FROM " + grants.table() + " WHERE USERID=? AND " + grants.idColumn() + "=?",
 				userId, grants.id());
 	}
@@ -1129,8 +1151,8 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 	}
 
 	private Object readTeamGrant(String column, GrantTable grants) throws Exception {
-		return queryValue("SELECT " + column + " FROM " + grants.table() + " WHERE ID=? AND TYPE=? AND "
-				+ grants.idColumn() + "=?", TEAM_ID, CUSTOM, grants.id());
+		return UnitTestGroupTables.queryValue(securityDb, "SELECT " + column + " FROM " + grants.table()
+				+ " WHERE ID=? AND TYPE=? AND " + grants.idColumn() + "=?", TEAM_ID, CUSTOM, grants.id());
 	}
 
 	private static List<String> ids(List<Map<String, Object>> people) {
@@ -1141,4 +1163,8 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 		return SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct(ENGINE_ID, userId, null));
 	}
 
+	private static ModelUsageLimit tokensADay(long amount) {
+		return ModelUsageLimit.of(List.of(new ModelUsageLimitRule(ModelUsageLimitRule.Metric.TOKENS, amount,
+				ModelUsageLimitRule.Window.DAY, ModelUsageLimitRule.Counts.EACH_PERSON)));
+	}
 }

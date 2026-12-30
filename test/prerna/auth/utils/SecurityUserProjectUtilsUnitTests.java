@@ -33,25 +33,44 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.IRDBMSEngine;
+import prerna.util.SystemEngineRegistry;
 
-/**
- * A person's own access to a project, and what each level lets them do.
- */
-class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class SecurityUserProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+
+	private IRDBMSEngine securityDb;
+
+	private List<String> tables = new ArrayList<>();
+
+	@BeforeEach
+	void setup() {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		assertNotNull(this.securityDb);
+	}
+
+	@AfterEach
+	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
+	}
 
 	///
 	/// getFullUserProjectIds
 	///
 
 	@Test
-	void getFullUserProjectIds_returnsEachProjectThePersonOwns() {
+	void testGetFullUserProjectIds_WithProjects() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createProject("pid2", "pname2", user);
@@ -63,7 +82,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getFullUserProjectIds_isEmptyForSomeoneWithNoProjects() {
+	void testGetFullUserProjectIds_NoProjects() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
 		List<String> projectIds = SecurityUserProjectUtils.getFullUserProjectIds(user);
@@ -76,7 +95,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void getUserProjectPermission_isOwnerForTheIdOfTheCreator() {
+	void testGetUserProjectPermission_ByUserId() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -87,7 +106,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getUserProjectPermission_isNullForAnUnknownId() {
+	void testGetUserProjectPermission_ByUserId_NoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -96,7 +115,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getUserProjectPermission_isOwnerForTheCreatorOfTheProject() {
+	void testGetUserProjectPermission_ByUser() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -106,7 +125,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getUserProjectPermission_isNullForSomeoneWithNoAccess() {
+	void testGetUserProjectPermission_ByUser_NoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -120,7 +139,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void userIsOwner_isTrueForTheCreatorOfTheProject() {
+	void testUserIsOwner_True() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -128,7 +147,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userIsOwner_isFalseForSomeoneWithNoAccess() {
+	void testUserIsOwner_False_NoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -137,7 +156,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userIsOwner_isFalseForAnEditor() throws Exception {
+	void testUserIsOwner_False_EditPermission() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -153,7 +172,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void userCanViewProject_isTrueForTheOwner() {
+	void testUserCanViewProject_Owner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -161,7 +180,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanViewProject_isTrueForAnEditor() throws Exception {
+	void testUserCanViewProject_Edit() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -173,7 +192,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanViewProject_isTrueForSomeoneWithReadOnlyAccess() throws Exception {
+	void testUserCanViewProject_ReadOnly() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -185,7 +204,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanViewProject_isFalseForSomeoneWithNoAccess() {
+	void testUserCanViewProject_NoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -195,7 +214,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanViewProject_isTrueForAnyoneWhenTheProjectIsGlobal() throws Exception {
+	void testUserCanViewProject_GlobalProject() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		SecurityProjectUtils.setProjectGlobal(user, "pid1", true);
@@ -210,7 +229,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void userCanEditProject_isTrueForTheOwner() {
+	void testUserCanEditProject_Owner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -218,7 +237,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanEditProject_isTrueForAnEditor() throws Exception {
+	void testUserCanEditProject_Edit() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -230,7 +249,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanEditProject_isFalseForSomeoneWithReadOnlyAccess() throws Exception {
+	void testUserCanEditProject_ReadOnly() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -242,7 +261,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanEditProject_isFalseForSomeoneWithNoAccess() {
+	void testUserCanEditProject_NoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -256,7 +275,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void checkUserHasAccessToProject_isTrueForTheOwner() throws Exception {
+	void testCheckUserHasAccessToProject_True() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -265,7 +284,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void checkUserHasAccessToProject_isFalseForSomeoneWithNoAccess() throws Exception {
+	void testCheckUserHasAccessToProject_False() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -306,7 +325,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void getProjectUsers_hasARowForEachPersonWithAccess() throws Exception {
+	void testGetProjectUsers_NoFilters() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -320,7 +339,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getProjectUsers_returnsOneRowForASearchOnePersonMatches() throws Exception {
+	void testGetProjectUsers_WithSearchParam() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -334,7 +353,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getProjectUsers_returnsOneRowForALevelOnePersonHolds() throws Exception {
+	void testGetProjectUsers_WithPermissionFilter() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -348,7 +367,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getProjectUsers_returnsNoMoreRowsThanTheLimit() throws Exception {
+	void testGetProjectUsers_WithLimit() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -366,7 +385,7 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getProjectUsers_skipsAsManyRowsAsTheOffset() throws Exception {
+	void testGetProjectUsers_WithOffset() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 

@@ -29,14 +29,12 @@ package prerna.io.connector.github;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -415,15 +413,6 @@ public class GitHubIssueReactor extends AbstractReactor {
 			throw new SemossPixelException("An error occurred in GitHubIssueReactor. Error message: " + e.getMessage(),
 					e);
 		}
-	}
-
-	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// some actions write to GitHub and the setting covers the whole
-		// tool, so an agent asks before running it, also to read
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
 	}
 
 	@Override

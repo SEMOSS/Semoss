@@ -18,7 +18,7 @@ functions, dynamic arrays, data tables, and external links need explicit verific
 import runpy
 
 inspect_workbook = runpy.run_path(
-    str(root / ".claude/skills/xlsx/scripts/inspect_workbook.py")
+    str(root / ".agents/skills/xlsx/scripts/inspect_workbook.py")
 )["inspect_workbook"]
 report = inspect_workbook(root / "Cost plan.xlsx")
 report

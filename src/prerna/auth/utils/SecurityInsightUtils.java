@@ -382,6 +382,18 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * Lists the ids of every insight on the server, across all projects.
+	 *
+	 * @return the insight ids
+	 */
+	public static List<String> getAllInsightIds() {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("INSIGHT__INSIGHTID"));
+		return QueryExecutionUtility.flushToListString(securityDb, qs);
+	}
+
+	/**
 	 * Get the ids of insights the user has access to: those one of their logins or
 	 * login provider teams holds a grant on, those in a project one of their logins
 	 * holds a grant on, and the public ones when asked for. Without existing access

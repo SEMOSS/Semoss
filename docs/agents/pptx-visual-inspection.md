@@ -157,7 +157,7 @@ The system PPTX Agent already includes this configuration. To enable the same wo
     "review_timeout_seconds": 600
   },
   "tool_policy": {
-    "read_only_paths": [".claude/skills/pptx", ".semoss/pptx-workflow"],
+    "read_only_paths": [".agents/skills/pptx", ".semoss/pptx-workflow"],
     "default_tools": { "disabled": ["InspectPptx", "ExecuteNodeCode"] }
   },
   "spawn_policy": { "max_subagents_per_run": 2, "max_spawns_per_turn": 1 }

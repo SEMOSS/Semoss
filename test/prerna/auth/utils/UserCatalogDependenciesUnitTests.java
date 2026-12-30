@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -51,7 +52,9 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
 
 /**
@@ -59,7 +62,7 @@ import prerna.util.ValueUtils;
  * disposable security database: an agent uses a vector database, which uses a
  * model. Each test gives the member the access it is about.
  */
-class UserCatalogDependenciesUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class UserCatalogDependenciesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
 	private static final String MEMBER_ID = "memberid";
@@ -72,11 +75,15 @@ class UserCatalogDependenciesUnitTests extends AbstractClearedSecurityDbUnitTest
 	private static final String MODEL_TYPE = "MODEL";
 	private static final String READ_ONLY = "READ_ONLY";
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 	private User admin;
 	private User member;
 
 	@BeforeEach
 	void setup() throws Exception {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		member = UnitTestSecurityAuthUtils.createUser("member", false);
 		UnitTestSecurityAuthUtils.createEngine(MODEL, "Model", IEngine.CATALOG_TYPE.MODEL, admin);
@@ -86,6 +93,12 @@ class UserCatalogDependenciesUnitTests extends AbstractClearedSecurityDbUnitTest
 		uses(VECTOR, VECTOR_TYPE, MODEL, MODEL_TYPE, CatalogDependencyRole.EMBEDDER, "Embeds");
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, AGENT, MEMBER_ID, READ_ONLY);
 		AccessChangeVersion.markChanged();
+	}
+
+	@AfterEach
+	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test

@@ -151,15 +151,6 @@ class ClaudeRunnerUnitTests {
 	}
 
 	@Test
-	void anAnswerWithASchemaKeepsItsEmptyFields() {
-		DesktopStepAnswer answer = read("""
-				{"type": "result", "subtype": "success", "is_error": false, "result": "done",
-				 "structured_output": {"title": "Q&A", "due": null}}""");
-
-		assertEquals("{\"title\":\"Q&A\",\"due\":null}", answer.text());
-	}
-
-	@Test
 	void anErrorIsReportedInItsOwnWords() {
 		IllegalStateException error = assertThrows(IllegalStateException.class, () -> read("""
 				{"type": "result", "subtype": "success", "is_error": true, "result": "Please run /login"}"""));

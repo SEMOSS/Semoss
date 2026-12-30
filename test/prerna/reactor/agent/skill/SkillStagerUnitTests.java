@@ -39,14 +39,10 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CyclicBarrier;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
@@ -57,15 +53,12 @@ import prerna.auth.utils.SecurityProjectUtils;
  * Which attached skills a run stages: only one the person can view or the agent
  * was given, checked before the skill is loaded. A staged skill is copied again
  * whenever its folder no longer matches the copy, whatever the files'
- * timestamps. A skill the room detached leaves the room's folder, and one an
- * agent brought stays.
+ * timestamps.
  */
 class SkillStagerUnitTests {
 
 	private static final String SKILL_ID = "myskill";
 	private static final String SLUG = "my-skill";
-	private static final Map<String, String> ATTACHED_BY_THE_ROOM = Map.of("skill_id", SKILL_ID,
-			SkillStager.ATTACHED_BY, SkillStager.ATTACHED_BY_ROOM);
 	private static final FileTime OLDER = FileTime.fromMillis(1_700_000_000_000L);
 	private static final FileTime NEWER = FileTime.fromMillis(1_700_000_100_000L);
 
@@ -100,27 +93,6 @@ class SkillStagerUnitTests {
 			assertEquals(List.of(new SkillStager.SkillNotLoaded("anyskill", SkillStager.NO_ACCESS)), notLoaded);
 			security.verifyNoInteractions();
 			skills.verifyNoInteractions();
-		}
-	}
-
-	@Test
-	void theSecondOfTwoSkillsWithTheSameNameIsLeftOutWithTheReason() throws IOException {
-		writeSkill();
-		User person = mock(User.class);
-		try (MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class);
-				MockedStatic<SkillProjects> skills = mockStatic(SkillProjects.class)) {
-			for (String skillId : List.of(SKILL_ID, "sameskill")) {
-				security.when(() -> SecurityProjectUtils.userCanViewProject(person, skillId)).thenReturn(true);
-				skills.when(() -> SkillProjects.resolve(skillId))
-						.thenReturn(new SkillProjects.SkillInfo(skillId, SLUG, SLUG, null, SLUG, skillSource, true));
-			}
-
-			List<SkillStager.SkillNotLoaded> notLoaded = SkillStager.stage(workingDir.toString(),
-					List.of(Map.of("skill_id", SKILL_ID), Map.of("skill_id", "sameskill")), person);
-
-			assertEquals(List.of(new SkillStager.SkillNotLoaded("sameskill", SkillStager.SAME_NAME)), notLoaded);
-			// The copy in the folder is the first one's
-			assertTrue(Files.readString(staged(".skill-meta")).contains(SKILL_ID));
 		}
 	}
 
@@ -189,132 +161,67 @@ class SkillStagerUnitTests {
 
 		List<String> found = SkillScanner.scan(workingDir.toString()).stream()
 				.map(SkillScanner.DiscoveredSkill::getDirectory).toList();
-		assertEquals(List.of(SkillStager.STAGED_SKILLS_DIR + "/" + SLUG), found);
+		assertEquals(List.of(".agents/skills/" + SLUG), found);
+		assertFalse(Files.exists(workingDir.resolve(".claude")));
 	}
 
 	@Test
-	void aSkillTheRoomDetachedLeavesTheRoomsFolder() throws IOException {
-		writeSkill();
-		stageMySkill(ATTACHED_BY_THE_ROOM);
-
-		SkillStager.unstageDetachedFromRoom(workingDir.toString(), List.of());
-
-		assertFalse(Files.exists(staged("SKILL.md")));
-	}
-
-	@Test
-	void aSkillStillAttachedStaysInTheRoomsFolder() throws IOException {
-		writeSkill();
-		stageMySkill(ATTACHED_BY_THE_ROOM);
-
-		SkillStager.unstageDetachedFromRoom(workingDir.toString(), List.of(ATTACHED_BY_THE_ROOM));
-
-		assertTrue(Files.exists(staged("SKILL.md")));
-	}
-
-	@Test
-	void aSkillAnAgentBroughtStaysWhenTheRoomDoesNotListIt() throws IOException {
-		writeSkill();
-		stageMySkill();
-
-		SkillStager.unstageDetachedFromRoom(workingDir.toString(), List.of());
-
-		assertTrue(Files.exists(staged("SKILL.md")));
-	}
-
-	@Test
-	void theCopyRemembersWhatAttachedTheSkillLastWithoutBeingCopiedAgain() throws IOException {
-		writeSkill();
-		stageMySkill();
-		Path marker = Files.writeString(staged("marker.txt"), "left by the last run");
-
-		stageMySkill(ATTACHED_BY_THE_ROOM);
-		assertTrue(Files.exists(marker));
-
-		// Attached by the room now, so detaching it there removes the copy
-		SkillStager.unstageDetachedFromRoom(workingDir.toString(), List.of());
-		assertFalse(Files.exists(staged("SKILL.md")));
-	}
-
-	@Test
-	void aCopyTheRoomAttachedStaysTheRoomsWhenAnAgentStagesItToo() throws IOException {
-		writeSkill();
-		stageMySkill(ATTACHED_BY_THE_ROOM);
-
-		// First with nothing to copy, then with an edit that copies the skill again
-		stageMySkill();
-		write("SKILL.md", "---\nname: my-skill\n---\nEdited", NEWER);
-		stageMySkill();
-
-		SkillStager.unstageDetachedFromRoom(workingDir.toString(), List.of());
-		assertFalse(Files.exists(staged("SKILL.md")));
-	}
-
-	@Test
-	void aCopyWithAnUnreadableSidecarDoesNotKeepADetachedOneInTheFolder() throws IOException {
-		writeSkill();
-		stageMySkill(ATTACHED_BY_THE_ROOM);
-		// More than one, since the order the folder lists its copies in is not fixed
-		for (String slug : List.of("a-broken-skill", "z-broken-skill")) {
-			Path broken = Files.createDirectories(workingDir.resolve(SkillStager.STAGED_SKILLS_DIR).resolve(slug));
-			Files.writeString(broken.resolve(".skill-meta"), "not json");
+	void legacySkillsStayInPlaceAndStagedSkillsTakePrecedence() throws IOException {
+		Path legacy = Files.createDirectories(workingDir.resolve(".claude/skills"));
+		for (String name : List.of(SLUG, "local")) {
+			Files.writeString(Files.createDirectory(legacy.resolve(name)).resolve("SKILL.md"), "Original");
 		}
+		writeSkill();
 
-		SkillStager.unstageDetachedFromRoom(workingDir.toString(), List.of());
+		stageMySkill();
 
-		assertFalse(Files.exists(staged("SKILL.md")));
+		List<String> found = SkillScanner.scan(workingDir.toString()).stream()
+				.map(SkillScanner.DiscoveredSkill::getDirectory).toList();
+		assertEquals(List.of(".agents/skills/" + SLUG, ".claude/skills/local"), found);
+		assertEquals("Original", Files.readString(legacy.resolve(SLUG).resolve("SKILL.md")));
 	}
 
 	@Test
-	void twoRunsThatStageASkillAtOnceLeaveAWholeCopy() throws Exception {
+	void detachRemovesManagedCopiesFromBothLocationsAndKeepsLocalSkills() throws IOException {
 		writeSkill();
-		User person = mock(User.class);
-		SkillProjects.SkillInfo info = new SkillProjects.SkillInfo(SKILL_ID, SLUG, SLUG, null, SLUG, skillSource, true);
-		CyclicBarrier together = new CyclicBarrier(2);
-		Callable<List<SkillStager.SkillNotLoaded>> stage = () -> {
-			// A static mock is seen only by the thread that makes it
-			try (MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class);
-					MockedStatic<SkillProjects> skills = mockStatic(SkillProjects.class)) {
-				security.when(() -> SecurityProjectUtils.userCanViewProject(person, SKILL_ID)).thenReturn(true);
-				skills.when(() -> SkillProjects.resolve(SKILL_ID)).thenReturn(info);
-				together.await(10, TimeUnit.SECONDS);
-				return SkillStager.stage(workingDir.toString(), List.of(ATTACHED_BY_THE_ROOM), person);
-			}
-		};
-		try (ExecutorService threads = Executors.newFixedThreadPool(2)) {
-			for (int round = 0; round < 20; round++) {
-				// An edit makes both of them copy the skill again
-				write("references/older.md", "edit " + round, OLDER);
+		stageMySkill();
+		Path legacy = Files.createDirectories(workingDir.resolve(".claude/skills"));
+		Files.move(staged(""), legacy.resolve(SLUG));
+		Path local = Files.createDirectory(legacy.resolve("local"));
+		stageMySkill();
+		assertTrue(Files.exists(legacy.resolve(SLUG)));
 
-				for (Future<List<SkillStager.SkillNotLoaded>> run : threads.invokeAll(List.of(stage, stage))) {
-					assertEquals(List.of(), run.get());
-				}
+		SkillStager.unstageOthers(workingDir.toString(), List.of(), SKILL_ID::equals);
 
-				assertTrue(Files.exists(staged("SKILL.md")));
-				assertEquals("edit " + round, Files.readString(staged("references/older.md")));
-			}
-		}
+		assertFalse(Files.exists(staged("")));
+		assertFalse(Files.exists(legacy.resolve(SLUG)));
+		assertTrue(Files.isDirectory(local));
 	}
 
 	@Test
-	void aSkillAttachedInPlaceOfADetachedOneIsTheOnlyOneLeft() throws IOException {
+	@DisabledOnOs(OS.WINDOWS)
+	void linkedSkillRootCannotRedirectStagingOrDetachment(@TempDir Path outside) throws IOException {
 		writeSkill();
-		stageMySkill(ATTACHED_BY_THE_ROOM);
-		User person = mock(User.class);
-		try (MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class);
-				MockedStatic<SkillProjects> skills = mockStatic(SkillProjects.class)) {
-			security.when(() -> SecurityProjectUtils.userCanViewProject(person, "otherskill")).thenReturn(true);
-			skills.when(() -> SkillProjects.resolve("otherskill")).thenReturn(new SkillProjects.SkillInfo("otherskill",
-					"other-skill", "other-skill", null, "other-skill", skillSource, true));
+		Files.createSymbolicLink(workingDir.resolve(".agents"), outside);
+		Path other = Files.createDirectories(outside.resolve("skills/other"));
+		Files.writeString(other.resolve(".skill-meta"), "{\"skill_id\":\"myskill\"}");
 
-			List<Map<String, String>> attached = List
-					.of(Map.of("skill_id", "otherskill", SkillStager.ATTACHED_BY, SkillStager.ATTACHED_BY_ROOM));
-			SkillStager.unstageDetachedFromRoom(workingDir.toString(), attached);
-			SkillStager.stage(workingDir.toString(), attached, person);
-		}
+		assertEquals(List.of(new SkillStager.SkillNotLoaded(SKILL_ID, SkillStager.NOT_COPIED)), tryStageMySkill());
+		SkillStager.unstage(workingDir.toString(), SKILL_ID);
 
-		assertFalse(Files.exists(staged("SKILL.md")));
-		assertTrue(Files.exists(workingDir.resolve(SkillStager.STAGED_SKILLS_DIR).resolve("other-skill/SKILL.md")));
+		assertFalse(Files.exists(outside.resolve("skills").resolve(SLUG)));
+		assertTrue(Files.isDirectory(other));
+	}
+
+	@Test
+	void stagingLeavesAProjectOwnedSkillWithTheSameNameAlone() throws IOException {
+		writeSkill();
+		Files.createDirectories(staged(""));
+		Files.writeString(staged("SKILL.md"), "Project instructions");
+
+		assertEquals(List.of(new SkillStager.SkillNotLoaded(SKILL_ID, SkillStager.NOT_COPIED)), tryStageMySkill());
+
+		assertEquals("Project instructions", Files.readString(staged("SKILL.md")));
 	}
 
 	/**
@@ -337,17 +244,14 @@ class SkillStagerUnitTests {
 	}
 
 	/**
-	 * Stages the skill as one of the agent's own.
-	 */
-	private void stageMySkill() {
-		stageMySkill(Map.of("skill_id", SKILL_ID));
-	}
-
-	/**
 	 * Stages the skill for a person who can view it, and checks nothing was left
 	 * out.
 	 */
-	private void stageMySkill(Map<String, String> skillRef) {
+	private void stageMySkill() {
+		assertEquals(List.of(), tryStageMySkill());
+	}
+
+	private List<SkillStager.SkillNotLoaded> tryStageMySkill() {
 		User person = mock(User.class);
 		try (MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class);
 				MockedStatic<SkillProjects> skills = mockStatic(SkillProjects.class)) {
@@ -355,10 +259,7 @@ class SkillStagerUnitTests {
 			skills.when(() -> SkillProjects.resolve(SKILL_ID))
 					.thenReturn(new SkillProjects.SkillInfo(SKILL_ID, SLUG, SLUG, null, SLUG, skillSource, true));
 
-			List<SkillStager.SkillNotLoaded> notLoaded = SkillStager.stage(workingDir.toString(), List.of(skillRef),
-					person);
-
-			assertEquals(List.of(), notLoaded);
+			return SkillStager.stage(workingDir.toString(), List.of(Map.of("skill_id", SKILL_ID)), person);
 		}
 	}
 
@@ -366,7 +267,7 @@ class SkillStagerUnitTests {
 	 * Where a file of the skill sits in the run's working directory.
 	 */
 	private Path staged(String relativePath) {
-		return workingDir.resolve(".claude/skills").resolve(SLUG).resolve(relativePath);
+		return workingDir.resolve(".agents/skills").resolve(SLUG).resolve(relativePath);
 	}
 
 }

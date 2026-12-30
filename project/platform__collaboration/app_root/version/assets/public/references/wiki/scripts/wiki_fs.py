@@ -11,7 +11,7 @@ Load it from ExecutePythonCode:
     from smssutil import smss_get_runtime_var
     _root = smss_get_runtime_var("ROOT") or globals().get("ROOT")
     _user_root = smss_get_runtime_var("USER_ROOT") or globals().get("USER_ROOT")
-    _p = os.path.join(_root, ".claude", "skills", "collaboration", "references", "wiki", "scripts", "wiki_fs.py")
+    _p = os.path.join(_root, ".agents", "skills", "collaboration", "references", "wiki", "scripts", "wiki_fs.py")
     _s = importlib.util.spec_from_file_location("wiki_fs", _p)
     wiki_fs = importlib.util.module_from_spec(_s); _s.loader.exec_module(wiki_fs)
     wiki = wiki_fs.Wiki(_user_root)

@@ -990,17 +990,11 @@ Tests live in `test/prerna/auth/utils`:
   reads and admin mode, through `SecurityAccessPermissionBatchUtils`.
 - `PermissionBatchUtilsSaveChangesUnitTests`: the options and rules the single
   and bulk permission methods share.
-- `AbstractAccessEditUnitTestsSetup`: every method that gives or edits the access
-  of a person, a team, an app or an engine, for four test classes that run them
-  all against the same table of levels and end dates. A new method that gives or
-  edits access belongs in its lists.
-  - `AccessEditUnitTests`: what an edit changes and keeps, also when another save
-    runs during it.
-  - `AccessEndDateRulesUnitTests`: end dates that have passed, and Authors, whose
-    access never ends.
-  - `EndedAccessUnitTests`: access that has ended, giving it again, removing it,
-    and what happens when `ExpiredAccessRemoval` runs during a save.
-  - `AccessEditUsageLimitUnitTests`: the usage limit on access to a model.
+- `AccessEditAndEndDateUnitTests`: every method that gives, edits or removes the
+  access of a person, a team, an app or an engine, against the same table of
+  levels and end dates: what is kept, access that has ended, and what happens
+  when another save or `ExpiredAccessRemoval` runs during it. A new method that
+  edits access belongs in its list.
 - `StoredAccessUnitTests`: when a stored row counts as access.
 - `PermissionBatchUtilsUsageLimitUnitTests`: usage limits on a model's grants,
   its public use and its total: how they are read, who may set them, what is

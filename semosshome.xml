@@ -114,6 +114,10 @@
 			<outputDirectory>rpa</outputDirectory>
 		</fileSet>
 		<fileSet>
+			<directory>GeoIp2Artifacts</directory>
+			<outputDirectory>GeoIp2Artifacts</outputDirectory>
+		</fileSet>
+		<fileSet>
 			<directory>emailTemplates</directory>
 			<outputDirectory>emailTemplates</outputDirectory>
 		</fileSet>

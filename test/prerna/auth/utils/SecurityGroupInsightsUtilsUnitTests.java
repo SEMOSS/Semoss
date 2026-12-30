@@ -29,31 +29,50 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.IRDBMSEngine;
+import prerna.util.SystemEngineRegistry;
 
-/**
- * The access a team has to an insight, and what it gives the members of the
- * team.
- */
-class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class SecurityGroupInsightsUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+
+	private IRDBMSEngine securityDb;
+
+	private List<String> tables = new ArrayList<>();
+
+	@BeforeEach
+	void setup() {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		assertNotNull(this.securityDb);
+	}
+
+	@AfterEach
+	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
+	}
 
 	///
 	/// userGroupCanViewInsight
 	///
 
 	@Test
-	void userGroupCanViewInsight_isFalseForSomeoneInNoTeam() {
+	void testUserGroupCanViewInsightWhileUserNotInGroup() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -62,7 +81,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	}
 
 	@Test
-	void userGroupCanViewInsight_isFalseWhenTheTeamHasNoAccess() {
+	void testUserGroupCanViewInsightUserGroupNoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -70,6 +89,45 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
 
 		assertFalse(SecurityGroupInsightsUtils.userGroupCanViewInsight(user, "pid1", "iid1"));
+	}
+
+	///
+	/// userGroupCanEditInsight
+	///
+
+	@Test
+	void testUserGroupCanEditInsightWhileUserNotInGroup() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+
+		assertFalse(SecurityGroupInsightsUtils.userGroupCanEditInsight(user, "pid1", "iid1"));
+	}
+
+	@Test
+	void testUserGroupCanEditInsightUserGroupNoPermission() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+
+		assertFalse(SecurityGroupInsightsUtils.userGroupCanEditInsight(user, "pid1", "iid1"));
+	}
+
+	///
+	/// userGroupIsOwner
+	///
+
+	@Test
+	void testUserGroupIsOwnerGroupNotOwner() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+
+		assertFalse(SecurityGroupInsightsUtils.userGroupIsOwner(user, "pid1", "iid1"));
 	}
 
 	///
@@ -85,7 +143,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 
 		assertTrue(SecurityGroupInsightsUtils.userGroupCanViewInsight(member, "pid1", "iid1"));
 		assertTrue(SecurityInsightUtils.userCanViewInsight(member, "pid1", "iid1"));
-		assertFalse(SecurityInsightUtils.userCanEditInsight(member, "pid1", "iid1"));
+		assertFalse(SecurityGroupInsightsUtils.userGroupCanEditInsight(member, "pid1", "iid1"));
 		assertFalse(SecurityGroupInsightsUtils.userGroupCanViewInsight(member, "pid1", "iid2"));
 	}
 
@@ -126,21 +184,22 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 
 		assertFalse(SecurityGroupInsightsUtils.userGroupCanViewInsight(member, "pid1", "iid1"));
 		assertFalse(SecurityInsightUtils.userCanViewInsight(member, "pid1", "iid1"));
+		assertNull(SecurityGroupInsightsUtils.getBestInsightPermission(member, "pid1", "iid1"));
 	}
 
 	@Test
-	void userCanEditInsight_throughATeamOnlyTheInsightSharedWithIt() throws Exception {
+	void userGroupCanEditInsight_onlyTheInsightSharedWithTheTeam() throws Exception {
 		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User member = teamMemberOnProjectWithTwoInsights(owner);
 		SecurityGroupInsightsUtils.addInsightGroupPermission(owner, "groupId1", "CUSTOM", "pid1", "iid1", "EDIT", null);
 
-		assertTrue(SecurityInsightUtils.userCanEditInsight(member, "pid1", "iid1"));
-		assertFalse(SecurityInsightUtils.userIsInsightOwner(member, "pid1", "iid1"));
-		assertFalse(SecurityInsightUtils.userCanEditInsight(member, "pid1", "iid2"));
+		assertTrue(SecurityGroupInsightsUtils.userGroupCanEditInsight(member, "pid1", "iid1"));
+		assertFalse(SecurityGroupInsightsUtils.userGroupIsOwner(member, "pid1", "iid1"));
+		assertFalse(SecurityGroupInsightsUtils.userGroupCanEditInsight(member, "pid1", "iid2"));
 	}
 
 	@Test
-	void userCanEditInsight_theStrongestOfTheUsersTeamsCounts() throws Exception {
+	void userGroupCanEditInsight_theStrongestOfTheUsersTeamsCounts() throws Exception {
 		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User member = teamMemberOnProjectWithTwoInsights(owner);
 		UnitTestSecurityAuthUtils.createGroup(owner, "groupId2", "CUSTOM");
@@ -151,18 +210,97 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 				null);
 		SecurityGroupInsightsUtils.addInsightGroupPermission(owner, "groupId2", "CUSTOM", "pid1", "iid1", "EDIT", null);
 
-		assertTrue(SecurityInsightUtils.userCanEditInsight(member, "pid1", "iid1"));
+		assertTrue(SecurityGroupInsightsUtils.userGroupCanEditInsight(member, "pid1", "iid1"));
 	}
 
 	@Test
-	void userIsInsightOwner_throughATeamOnlyTheInsightSharedWithIt() throws Exception {
+	void userGroupIsOwner_onlyTheInsightSharedWithTheTeam() throws Exception {
 		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User member = teamMemberOnProjectWithTwoInsights(owner);
 		SecurityGroupInsightsUtils.addInsightGroupPermission(owner, "groupId1", "CUSTOM", "pid1", "iid1", "OWNER",
 				null);
 
-		assertTrue(SecurityInsightUtils.userIsInsightOwner(member, "pid1", "iid1"));
-		assertFalse(SecurityInsightUtils.userIsInsightOwner(member, "pid1", "iid2"));
+		assertTrue(SecurityGroupInsightsUtils.userGroupIsOwner(member, "pid1", "iid1"));
+		assertFalse(SecurityGroupInsightsUtils.userGroupIsOwner(member, "pid1", "iid2"));
+	}
+
+	///
+	/// getBestInsightPermission
+	///
+
+	@Test
+	void testGetBestInsightPermissionGroupBetter() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+
+		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user2, "groupId1", "CUSTOM");
+		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
+		String user2Type = user2.getPrimaryLogin().getLabel();
+		UnitTestSecurityAuthUtils.addUserToGroup(user, "groupId1", user2Id, user2Type);
+
+		// Give user2 READ_ONLY permission directly
+		List<Map<String, String>> permissions = List.of(Map.of("userid", user2Id, "permission", "READ_ONLY"));
+		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", permissions, null);
+
+		// Give group EDIT permission
+		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		SecurityGroupInsightsUtils.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "EDIT",
+				endDate);
+
+		Integer permission = SecurityGroupInsightsUtils.getBestInsightPermission(user2, "pid1", "iid1");
+		assertEquals(2, permission); // EDIT is better than READ_ONLY
+	}
+
+	@Test
+	void testGetBestInsightPermissionPersonalBetter() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+
+		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user2, "groupId1", "CUSTOM");
+		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
+		String user2Type = user2.getPrimaryLogin().getLabel();
+		UnitTestSecurityAuthUtils.addUserToGroup(user, "groupId1", user2Id, user2Type);
+
+		// Give user2 EDIT permission directly
+		List<Map<String, String>> user2Permissions = List.of(Map.of("userid", user2Id, "permission", "EDIT"));
+		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", user2Permissions, null);
+
+		// Give group READ_ONLY permission
+		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		SecurityGroupInsightsUtils.addInsightGroupPermission(user, "groupId1", "CUSTOM", "pid1", "iid1", "READ_ONLY",
+				endDate);
+
+		Integer permission = SecurityGroupInsightsUtils.getBestInsightPermission(user2, "pid1", "iid1");
+		assertEquals(2, permission); // EDIT is better than READ_ONLY
+	}
+
+	@Test
+	void testGetBestInsightPermissionNoPermission() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+
+		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
+
+		Integer permission = SecurityGroupInsightsUtils.getBestInsightPermission(user2, "pid1", "iid1");
+		assertNull(permission);
+	}
+
+	@Test
+	void testGetBestInsightPermissionTeamOnly() throws Exception {
+		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User member = teamMemberOnProjectWithTwoInsights(owner);
+		SecurityGroupInsightsUtils.addInsightGroupPermission(owner, "groupId1", "CUSTOM", "pid1", "iid1", "EDIT", null);
+
+		assertEquals(2, SecurityGroupInsightsUtils.getBestInsightPermission(member, "pid1", "iid1"));
 	}
 
 	///
@@ -170,7 +308,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	///
 
 	@Test
-	void addInsightGroupPermission_refusesSomeoneWithNoAccessToTheInsight() throws Exception {
+	void testAddInsightGroupPermission_UserCannotEditInsight() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -190,7 +328,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	}
 
 	@Test
-	void addInsightGroupPermission_refusesATeamThatAlreadyHasAccess() throws Exception {
+	void testAddInsightGroupPermission_GroupAlreadyHasPermission() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -210,7 +348,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	///
 
 	@Test
-	void getGroupInsightPermission_returnsTheLevelTheTeamWasGiven() throws IllegalAccessException {
+	void testGetGroupInsightPermission() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -224,7 +362,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	}
 
 	@Test
-	void getGroupInsightPermission_isNullForATeamWithNoAccess() {
+	void testGetGroupInsightPermission_DoesNotExist() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -239,7 +377,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	///
 
 	@Test
-	void editInsightGroupPermission_refusesSomeoneWithNoAccessToTheInsight() throws Exception {
+	void testEditInsightGroupPermission_UserCannotEditInsight() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -259,7 +397,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	}
 
 	@Test
-	void editInsightGroupPermission_refusesATeamWithNoAccessToTheInsight() throws Exception {
+	void testEditInsightGroupPermission_GroupHasNoPermission() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -280,7 +418,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	}
 
 	@Test
-	void editInsightGroupPermission_refusesAnEditorOfTheInsight() throws Exception {
+	void testEditInsightGroupPermission_EditorCannotChangeTeamAccess() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -308,7 +446,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	}
 
 	@Test
-	void editInsightGroupPermission_letsAnOwnerChangeTheTeamsLevel() throws Exception {
+	void testEditInsightGroupPermission() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -342,7 +480,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	///
 
 	@Test
-	void removeInsightGroupPermission_refusesSomeoneWithNoAccessToTheInsight() throws Exception {
+	void testRemoveInsightGroupPermission_UserCannotEditInsight() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -361,7 +499,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	}
 
 	@Test
-	void removeInsightGroupPermission_refusesATeamWithNoAccessToTheInsight() throws Exception {
+	void testRemoveInsightGroupPermission_GroupHasNoPermission() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -381,7 +519,7 @@ class SecurityGroupInsightsUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	}
 
 	@Test
-	void removeInsightGroupPermission_letsAnOwnerRemoveTheTeamsAccess() throws Exception {
+	void testRemoveInsightGroupPermission() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");

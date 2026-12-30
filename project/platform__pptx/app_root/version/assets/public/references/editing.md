@@ -73,8 +73,8 @@ that title; do not rewrite the subtitle or other content unless requested.
 (async () => {
   const path = require("path");
   const JSZip = require("jszip");
-  const edit = require(path.join(ROOT, ".claude/skills/pptx/scripts/edit.js"));
-  const deck = require(path.join(ROOT, ".claude/skills/pptx/scripts/deck.js"));
+  const edit = require(path.join(ROOT, ".agents/skills/pptx/scripts/edit.js"));
+  const deck = require(path.join(ROOT, ".agents/skills/pptx/scripts/deck.js"));
   const output = path.join(ROOT, "requested-filename.pptx");
   await edit.replaceText({
     JSZip,

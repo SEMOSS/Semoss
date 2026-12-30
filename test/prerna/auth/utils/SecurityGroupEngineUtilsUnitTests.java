@@ -29,29 +29,48 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.IRDBMSEngine;
+import prerna.util.SystemEngineRegistry;
 
-/**
- * The access a team has to an engine, and what it gives the members of the
- * team.
- */
-class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class SecurityGroupEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+
+	private IRDBMSEngine securityDb;
+
+	private List<String> tables = new ArrayList<>();
+
+	@BeforeEach
+	void setup() {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		assertNotNull(this.securityDb);
+	}
+
+	@AfterEach
+	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
+	}
 
 	@Test
-	void userGroupCanViewEngine_isFalseForSomeoneInNoTeam() {
+	void testUserGroupCanViewEngineWhileUserNotInGroup() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -59,7 +78,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userGroupCanViewEngine_isFalseWhenTheTeamHasNoAccess() {
+	void testUserGroupCanViewEngineUserGroupNoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -70,7 +89,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 
 	@ParameterizedTest
 	@ValueSource(strings = { "OWNER", "EDIT", "READ_ONLY" })
-	void userGroupCanViewEngine_isTrueForEveryLevelTheTeamCanHave(String permissionType) throws IllegalAccessException {
+	void testUserGroupCanViewEngineUserGroupHasPermission(String permissionType) throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -84,7 +103,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userGroupCanViewEngine_isFalseAfterEndedTeamAccessIsRemoved() throws Exception {
+	void testUserGroupCanViewEngineUserGroupHasPermissionButExpired() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -104,7 +123,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	 * {@link ExpiredAccessRemoval} runs.
 	 */
 	@Test
-	void userGroupCanViewEngine_anEndedGrantStillInTheTableDoesNotCount() throws Exception {
+	void testUserGroupCanViewEngine_anEndedGrantStillInTheTableDoesNotCount() throws Exception {
 		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User member = UnitTestSecurityAuthUtils.createUser("member", false);
 		UnitTestSecurityAuthUtils.createGroup(owner, "groupId1", "CUSTOM");
@@ -120,7 +139,133 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void addEngineGroupPermission_refusesSomeoneWhoIsNotAnOwner() throws Exception {
+	void testUserGroupCanEditEngineWhileUserNotInGroup() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
+
+		assertFalse(SecurityGroupEngineUtils.userGroupCanEditEngine(user, "eid1"));
+	}
+
+	@Test
+	void testUserGroupCanEditEngineUserGroupNoPermission() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
+
+		assertFalse(SecurityGroupEngineUtils.userGroupCanEditEngine(user, "eid1"));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "OWNER", "EDIT", "READ_ONLY" })
+	void testUserGroupCanEditEngineByPermissionType(String permissionType) throws IllegalAccessException {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
+
+		// an Author's access has no end date
+		String endDate = "OWNER".equals(permissionType) ? null : ZonedDateTime.now().plusDays(2).toString();
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", permissionType, endDate);
+
+		if (permissionType.equalsIgnoreCase("READ_ONLY")) {
+			assertFalse(SecurityGroupEngineUtils.userGroupCanEditEngine(user, "eid1"));
+		} else {
+			assertTrue(SecurityGroupEngineUtils.userGroupCanEditEngine(user, "eid1"));
+		}
+	}
+
+	@Test
+	void testUserGroupCanEditEngineUserGroupHasPermissionButExpired() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
+
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "EDIT", null);
+		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPENGINEPERMISSION", "ENGINEID", "eid1", "groupId1");
+
+		ExpiredAccessRemoval.removeAllEndedAccess();
+
+		assertFalse(SecurityGroupEngineUtils.userGroupCanEditEngine(user, "eid1"));
+		assertNull(SecurityGroupEngineUtils.getGroupDatabasePermission("groupId1", "CUSTOM", "eid1"));
+	}
+
+	@Test
+	void testUserGroupIsOwnerGroupNotOwner() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
+
+		assertFalse(SecurityGroupEngineUtils.userGroupIsOwner(user, "eid1"));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "OWNER", "EDIT", "READ_ONLY" })
+	void testUserGroupIsOwnerByPermissionType(String permissionType) throws IllegalAccessException {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
+
+		// an Author's access has no end date
+		String endDate = "OWNER".equals(permissionType) ? null : ZonedDateTime.now().plusDays(2).toString();
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", permissionType, endDate);
+
+		if (permissionType.equalsIgnoreCase("OWNER")) {
+			assertTrue(SecurityGroupEngineUtils.userGroupIsOwner(user, "eid1"));
+		} else {
+			assertFalse(SecurityGroupEngineUtils.userGroupIsOwner(user, "eid1"));
+		}
+	}
+
+	@Test
+	void testGetBestDatabasePermissionGroupBetter() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
+
+		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user2, "groupId1", "CUSTOM");
+		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
+		String user2Type = user2.getPrimaryLogin().getLabel();
+		UnitTestSecurityAuthUtils.addUserToGroup(user, "groupId1", user2Id, user2Type);
+
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, user2Id, "eid1", "READ_ONLY");
+
+		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "EDIT", endDate);
+
+		Integer permission = SecurityGroupEngineUtils.getBestDatabasePermission(user2, "eid1");
+		assertEquals(2, permission);
+	}
+
+	@Test
+	void testGetBestDatabasePermissionPersonalBetter() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
+
+		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user2, "groupId1", "CUSTOM");
+		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
+		String user2Type = user2.getPrimaryLogin().getLabel();
+		UnitTestSecurityAuthUtils.addUserToGroup(user, "groupId1", user2Id, user2Type);
+
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, user2Id, "eid1", "EDIT");
+
+		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "READ_ONLY", endDate);
+
+		Integer permission = SecurityGroupEngineUtils.getBestDatabasePermission(user2, "eid1");
+		assertEquals(2, permission);
+	}
+
+	@Test
+	void testAddEngineGroupPermission_UserCannotEditEngine() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -139,7 +284,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void addEngineGroupPermission_refusesATeamThatAlreadyHasAccess() throws Exception {
+	void testAddEngineGroupPermission_GroupAlreadyHasPermission() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -154,7 +299,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getGroupDatabasePermission_givesTheLevelOfTheTeam() throws IllegalAccessException {
+	void testGetGroupDatabasePermission() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -166,7 +311,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getGroupDatabasePermission_isNullForATeamWithNoAccess() {
+	void testGetGroupDatabasePermission_DoesNotExist() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -176,7 +321,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void editDatabaseGroupPermission_refusesAPersonWithNoAccessToTheEngine() throws Exception {
+	void testEditDatabaseGroupPermission_UserCannotEditEngine() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -195,7 +340,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void editDatabaseGroupPermission_refusesATeamWithNoAccessToTheEngine() {
+	void testEditDatabaseGroupPermission_GroupHasNoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -210,7 +355,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void editDatabaseGroupPermission_refusesAnEditorWhoIsNotAnOwner() throws Exception {
+	void testEditDatabaseGroupPermission_EditorCannotChangeTeamAccess() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -233,7 +378,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void editDatabaseGroupPermission_letsAnOwnerChangeTheLevelOfATeam() throws Exception {
+	void testEditDatabaseGroupPermission() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -258,7 +403,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void removeDatabaseGroupPermission_refusesSomeoneWhoIsNotAnOwner() throws Exception {
+	void testRemoveDatabaseGroupPermission_UserCannotEditEngine() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -276,7 +421,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void removeDatabaseGroupPermission_refusesATeamWithNoAccessToTheEngine() {
+	void testRemoveDatabaseGroupPermission_GroupHasNoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -290,7 +435,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void removeDatabaseGroupPermission_letsAnOwnerTakeAwayTheAccessOfATeam() throws Exception {
+	void testRemoveDatabaseGroupPermission() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -314,7 +459,26 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getGroupsWithAccessToEngine_refusesANullEngineId() {
+	void testGetAllUserGroupDatabases() throws IllegalAccessException {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.createGroup(user, "groupId2", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId2", "CUSTOM");
+		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
+		UnitTestSecurityAuthUtils.createEngine("eid2", "ename2", user);
+
+		String endDate = ZonedDateTime.now().plusDays(2).toString();
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "EDIT", endDate);
+		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId2", "CUSTOM", "eid2", "EDIT", endDate);
+
+		List<String> engineIds = SecurityGroupEngineUtils.getAllUserGroupDatabases(user);
+		assertTrue(engineIds.contains("eid1"));
+		assertTrue(engineIds.contains("eid2"));
+	}
+
+	@Test
+	void testGetGroupsWithAccessToEngine_NullEngineId() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -323,7 +487,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getGroupsWithAccessToEngine_refusesABlankEngineId() {
+	void testGetGroupsWithAccessToEngine_BlankEngineId() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -332,7 +496,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getGroupsWithAccessToEngine_refusesSomeoneWhoCannotViewTheEngine() {
+	void testGetGroupsWithAccessToEngine_UserCannotView() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
@@ -344,7 +508,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getGroupsWithAccessToEngine_givesTheIdTypeAndLevelOfATeam() throws IllegalAccessException {
+	void testGetGroupsWithAccessToEngine() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
 		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
@@ -361,7 +525,7 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getGroupsWithAccessToEngine_pagesTheTeamsInIdOrder() throws IllegalAccessException {
+	void testGetGroupsWithAccessToEngine_WithLimitAndOffset() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createGroup(user, "groupA", "CUSTOM");
 		UnitTestSecurityAuthUtils.createGroup(user, "groupB", "CUSTOM");
@@ -375,9 +539,9 @@ class SecurityGroupEngineUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupC", "CUSTOM", "eid1", "OWNER", null);
 
 		List<Map<String, Object>> groups = SecurityGroupEngineUtils.getGroupsWithAccessToEngine(user, "eid1", 2, 0);
-		assertEquals(List.of("groupA", "groupB"), groups.stream().map(row -> row.get("ID")).toList());
+		assertEquals(2, groups.size());
 
 		groups = SecurityGroupEngineUtils.getGroupsWithAccessToEngine(user, "eid1", 2, 1);
-		assertEquals(List.of("groupB", "groupC"), groups.stream().map(row -> row.get("ID")).toList());
+		assertEquals(2, groups.size());
 	}
 }

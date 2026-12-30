@@ -30,6 +30,7 @@ package prerna.util;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -38,7 +39,9 @@ import java.io.PrintWriter;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.net.URLDecoder;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -49,10 +52,13 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1005,6 +1011,215 @@ public final class InternalUtility {
 					(SocketServerHandler) DIHelper.getInstance().getLocalProp("SSH"));
 		}
 		return engine;
+	}
+
+	/**
+	 * Changes the value for one key in a properties file, adding the key at the end
+	 * when no line starts with it.
+	 *
+	 * @param filePath       the properties file
+	 * @param keyToAlter     the key to change
+	 * @param valueToProvide the key's new value as plain text, written escaped
+	 * @throws IOException when the file cannot be read or replaced
+	 * @see #changePropertiesFileValue(String, Map, boolean)
+	 */
+	public static void changePropertiesFileValue(String filePath, String keyToAlter, String valueToProvide)
+			throws IOException {
+		changePropertiesFileValue(filePath, keyToAlter, valueToProvide, false);
+	}
+
+	/**
+	 * Changes the value for one key in a properties file, adding the key at the end
+	 * when no line has it.
+	 *
+	 * @param filePath       the properties file
+	 * @param keyToAlter     the key to change
+	 * @param valueToProvide the key's new value as plain text, written escaped
+	 * @param contains       whether a line matches when it contains the key
+	 *                       anywhere, rather than when it starts with the key
+	 * @throws IOException when the file cannot be read or replaced
+	 * @see #changePropertiesFileValue(String, Map, boolean)
+	 */
+	public static void changePropertiesFileValue(String filePath, String keyToAlter, String valueToProvide,
+			boolean contains) throws IOException {
+		Map<String, String> keyToNewValue = new HashMap<>();
+		keyToNewValue.put(keyToAlter, valueToProvide);
+		changePropertiesFileValue(filePath, keyToNewValue, contains);
+	}
+
+	/**
+	 * Changes the values for several keys in a properties file. A line for a key is
+	 * rewritten as the key, a tab and the new value; a key no line has is added at
+	 * the end. Each value is written escaped ({@link Utility#escapePropertyValue}),
+	 * so it reads back exactly as given and can never add a line of its own. With
+	 * {@code contains}, a line matches when it contains the key, otherwise when it
+	 * starts with the key and a tab or space. The file is replaced whole, so a
+	 * write that fails leaves it as it was.
+	 *
+	 * @param filePath      the properties file
+	 * @param keyToNewValue the keys to change, with their new values as plain text
+	 * @param contains      whether a line matches when it contains a key anywhere,
+	 *                      rather than when it starts with the key
+	 * @throws IOException when the file cannot be read or replaced
+	 */
+	public static void changePropertiesFileValue(String filePath, Map<String, String> keyToNewValue, boolean contains)
+			throws IOException {
+		File file = new File(filePath);
+		List<String> lines = readPropertiesFileLines(file);
+
+		List<String> newLines = new ArrayList<>(lines.size() + keyToNewValue.size());
+		Set<String> updatedKeys = new HashSet<>();
+		for (String line : lines) {
+			// A line takes the value of the first key it matches; every other line is
+			// kept as it is
+			String matchedKey = keyToNewValue.keySet().stream()
+					.filter(key -> contains ? line.contains(key) : lineStartsWithKey(line, key)).findFirst()
+					.orElse(null);
+			if (matchedKey == null) {
+				newLines.add(line);
+			} else {
+				newLines.add(propertyLine(matchedKey, keyToNewValue.get(matchedKey)));
+				updatedKeys.add(matchedKey);
+			}
+		}
+		for (Map.Entry<String, String> entry : keyToNewValue.entrySet()) {
+			if (!updatedKeys.contains(entry.getKey())) {
+				newLines.add(propertyLine(entry.getKey(), entry.getValue()));
+			}
+		}
+
+		replacePropertiesFileLines(file, newLines);
+	}
+
+	/**
+	 * Adds keys to a properties file, each written as the key, a tab and its
+	 * escaped value ({@link Utility#escapePropertyValue}), right after the line for
+	 * another key, or after a blank line at the end when no line has that key.
+	 * Every line already in the file is kept. The file is replaced whole, so a
+	 * write that fails leaves it as it was.
+	 *
+	 * @param propertiesFile the properties file
+	 * @param locInFile      the key whose line the new keys follow, or null to add
+	 *                       them at the end
+	 * @param mods           the keys to add, with their values as plain text
+	 * @throws IOException when the file cannot be read or replaced
+	 */
+	public static void addKeysAtLocationIntoPropertiesFile(String propertiesFile, String locInFile,
+			Map<String, String> mods) throws IOException {
+		File file = new File(propertiesFile);
+		List<String> lines = readPropertiesFileLines(file);
+		List<String> addedLines = mods.entrySet().stream().map(entry -> propertyLine(entry.getKey(), entry.getValue()))
+				.toList();
+
+		List<String> newLines = new ArrayList<>(lines.size() + addedLines.size() + 1);
+		boolean found = false;
+		for (String line : lines) {
+			newLines.add(line);
+			if (locInFile != null && lineStartsWithKey(line, locInFile)) {
+				found = true;
+				newLines.addAll(addedLines);
+			}
+		}
+		if (!found) {
+			newLines.add("");
+			newLines.addAll(addedLines);
+		}
+
+		replacePropertiesFileLines(file, newLines);
+	}
+
+	/**
+	 * One line of a properties file: the key, a tab and the escaped value.
+	 *
+	 * @param key   the key
+	 * @param value the value as plain text
+	 * @return the line
+	 */
+	private static String propertyLine(String key, String value) {
+		return key + "\t" + Utility.escapePropertyValue(value);
+	}
+
+	/**
+	 * Whether a properties file line is the line for a key: it starts with the key
+	 * and a tab or space.
+	 *
+	 * @param line the line
+	 * @param key  the key, compared as written
+	 * @return whether the line is the key's
+	 */
+	private static boolean lineStartsWithKey(String line, String key) {
+		return line.startsWith(key + "\t") || line.startsWith(key + " ");
+	}
+
+	/**
+	 * Reads every line of a properties file, in the default charset.
+	 *
+	 * @param file the properties file
+	 * @return its lines in order, without their line endings
+	 * @throws IOException when the file cannot be read
+	 */
+	private static List<String> readPropertiesFileLines(File file) throws IOException {
+		List<String> lines = new ArrayList<>();
+		try (FileReader fr = new FileReader(file); BufferedReader reader = new BufferedReader(fr)) {
+			String line;
+			while ((line = reader.readLine()) != null) {
+				lines.add(line);
+			}
+		} catch (IOException e) {
+			classLogger.error("Failed to read properties file {}: {}", file, e.getMessage(), e);
+			throw e;
+		}
+		return lines;
+	}
+
+	/**
+	 * Replaces a properties file with these lines, each ending in a line feed, in
+	 * the default charset. The lines go to a temporary file in the same folder,
+	 * which is then moved over the file, so the file is always either all old or
+	 * all new: a write that fails part way, such as on a full disk, leaves the old
+	 * file as it was. The file keeps its POSIX permissions, and a symbolic link to
+	 * it stays a link.
+	 *
+	 * @param file  the properties file, which must exist
+	 * @param lines the lines to write, without their line endings
+	 * @throws IOException when the temporary file cannot be written or moved
+	 */
+	private static void replacePropertiesFileLines(File file, List<String> lines) throws IOException {
+		// The real path, so a symbolic link is followed and not replaced
+		Path target = file.toPath().toRealPath();
+		Path temporary = null;
+		try {
+			// The name ends in .tmp, so the smss file watchers ignore it
+			temporary = Files.createTempFile(target.getParent(), target.getFileName() + ".", ".tmp");
+			StringBuilder content = new StringBuilder();
+			for (String line : lines) {
+				content.append(line).append('\n');
+			}
+			Files.write(temporary, content.toString().getBytes(Charset.defaultCharset()));
+			// A new temporary file can be read by its owner only
+			if (target.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+				Files.setPosixFilePermissions(temporary, Files.getPosixFilePermissions(target));
+			}
+
+			try {
+				Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			} catch (AtomicMoveNotSupportedException e) {
+				Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+			}
+		} catch (IOException e) {
+			classLogger.error("Failed to write properties file {}: {}", file, e.getMessage(), e);
+			throw e;
+		} finally {
+			// The move took the temporary file when it worked, so this only clears up
+			// after a failure
+			if (temporary != null) {
+				try {
+					Files.deleteIfExists(temporary);
+				} catch (IOException e) {
+					classLogger.warn("Failed to delete temporary file {}: {}", temporary, e.getMessage(), e);
+				}
+			}
+		}
 	}
 
 	/**

@@ -1000,7 +1000,8 @@ final class PptxWorkflow {
 		}
 		Path result = root.resolve(relative).normalize();
 		if (!result.startsWith(root) || result.startsWith(root.resolve(".semoss"))
-				|| result.startsWith(root.resolve(SkillStager.STAGING_DIR))) {
+				|| result.startsWith(root.resolve(SkillStager.STAGING_DIR))
+				|| result.startsWith(root.resolve(SkillStager.LEGACY_STAGING_DIR))) {
 			throw new IllegalArgumentException(
 					"Output and generator must be ordinary files within the working directory");
 		}

@@ -33,16 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mockStatic;
-import static prerna.auth.utils.UnitTestPermissionResults.assertAllowed;
-import static prerna.auth.utils.UnitTestPermissionResults.assertBlocked;
-import static prerna.auth.utils.UnitTestPermissionResults.changes;
-import static prerna.auth.utils.UnitTestPermissionResults.list;
-import static prerna.auth.utils.UnitTestPermissionResults.map;
-import static prerna.auth.utils.UnitTestPermissionResults.rowFor;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -69,8 +64,10 @@ import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 /**
  * Runs permission batches against a disposable security database: who may make
@@ -78,7 +75,7 @@ import prerna.util.QueryExecutionUtility;
  * Access Management copies and batches from. The Microsoft directory is
  * replaced with a static mock so no test reaches it.
  */
-class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String CUSTOM = SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE;
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
@@ -90,6 +87,8 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	private static final String GROUP_ID = "team";
 	private static final String NON_CUSTOM_GROUP_ID = "msgroup";
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 	private MockedStatic<MicrosoftGraphUserLookup> directory;
 
 	private User admin;
@@ -103,6 +102,8 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	@BeforeEach
 	void setup() throws Exception {
 		directory = mockStatic(MicrosoftGraphUserLookup.class);
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
@@ -128,6 +129,8 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	@AfterEach
 	void cleanup() throws Exception {
 		directory.close();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	///
@@ -136,14 +139,14 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 
 	@ParameterizedTest
 	@CsvSource({ "OWNER,1", "edit,2", " READ_ONLY ,3" })
-	void levelIdOfName_readsTheThreeLevels(String level, int id) {
+	void levelId_readsTheThreeLevels(String level, int id) {
 		assertEquals(id, PermissionBatchUtils.levelIdOfName(level));
 	}
 
 	@ParameterizedTest
 	@NullAndEmptySource
 	@ValueSource(strings = { "DISCOVERABLE", "4", "author" })
-	void levelIdOfName_isNullForAnythingElse(String level) {
+	void levelId_nullForAnythingElse(String level) {
 		assertNull(PermissionBatchUtils.levelIdOfName(level));
 	}
 
@@ -163,7 +166,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	///
 
 	@Test
-	void readBatches_readsTheJsonTheFrontEndSends() {
+	void readPlans_readsTheJsonTheFrontEndSends() {
 		List<PermissionBatch> batches = SecurityAccessPermissionBatchUtils
 				.readBatches("[{\"target\":{\"resourceType\":\"PROJECT\",\"id\":\"p1\"},"
 						+ "\"changes\":[{\"action\":\"ADD\",\"subject\":{\"category\":\"USER\",\"id\":\"ada\",\"type\":\"NATIVE\"},"
@@ -206,7 +209,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	@NullAndEmptySource
 	@ValueSource(strings = { "[]", "{\"target\":1}", "not json",
 			"[{\"changes\":[{\"action\":\"ADD\",\"to\":\"EDIT\"}]}]" })
-	void readBatches_rejectsAnythingButAListOfBatches(String json) {
+	void readPlans_rejectsAnythingButAListOfBatches(String json) {
 		assertThrows(IllegalArgumentException.class, () -> SecurityAccessPermissionBatchUtils.readBatches(json));
 	}
 
@@ -240,7 +243,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void validateBatches_readersAndStrangersCannotAddAPerson() {
+	void validateBatches_readersAndStrangersCannotChangeAnything() {
 		PermissionBatch batch = projectBatch(add("strangerid", "READ_ONLY"));
 
 		assertBlocked(changes(SecurityAccessPermissionBatchUtils.validateBatches(reader, List.of(batch)).get(0)).get(0),
@@ -251,7 +254,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void validateBatches_aStrangerIsToldOnlyWhoCanMakeEachChange() {
+	void validateBatches_someoneWithNoRightsIsToldOnlyThatOnEachChange() {
 		PermissionChange badLevel = new PermissionChange(PermissionChange.Action.ADD, user("managerid"),
 				new PermissionGrant("DISCOVERABLE", null));
 		PermissionBatch batch = projectBatch(badLevel, addTeam(GROUP_ID, "READ_ONLY"));
@@ -281,7 +284,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void validateBatches_blocksABadDateABadLevelAndAPersonListedTwice() {
+	void validateBatches_blocksBadInput() {
 		PermissionChange badDate = new PermissionChange(PermissionChange.Action.ADD, user("strangerid"),
 				new PermissionGrant("READ_ONLY", "nope"));
 		PermissionChange badLevel = new PermissionChange(PermissionChange.Action.ADD, user("managerid"),
@@ -363,12 +366,14 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 
 		String person = " FROM PROJECTPERMISSION WHERE USERID='readerid' AND ENDDATE IS NULL AND PERMISSION=2";
 		String team = " FROM GROUPPROJECTPERMISSION WHERE ENDDATE IS NULL AND PERMISSION=2";
-		assertEquals(1L, queryValue("SELECT COUNT(*)" + person));
-		assertEquals(1L, queryValue("SELECT COUNT(*) FROM PROJECTPERMISSION WHERE USERID='readerid'"));
-		assertEquals(1L, queryValue("SELECT COUNT(*)" + team));
-		assertEquals(1L, queryValue("SELECT COUNT(*) FROM GROUPPROJECTPERMISSION"));
+		assertEquals(1L, UnitTestGroupTables.queryValue(securityDb, "SELECT COUNT(*)" + person));
+		assertEquals(1L, UnitTestGroupTables.queryValue(securityDb,
+				"SELECT COUNT(*) FROM PROJECTPERMISSION WHERE USERID='readerid'"));
+		assertEquals(1L, UnitTestGroupTables.queryValue(securityDb, "SELECT COUNT(*)" + team));
+		assertEquals(1L, UnitTestGroupTables.queryValue(securityDb, "SELECT COUNT(*) FROM GROUPPROJECTPERMISSION"));
 		assertEquals(List.of("strangerid:" + NATIVE), UnitTestGroupTables.members(securityDb, GROUP_ID));
-		assertEquals(Timestamp.valueOf("2099-01-01 00:00:00"), queryValue("SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT"));
+		assertEquals(Timestamp.valueOf("2099-01-01 00:00:00"),
+				UnitTestGroupTables.queryValue(securityDb, "SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT"));
 	}
 
 	@Test
@@ -412,7 +417,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void validateBatches_aMissingEngineIsAnsweredLikeOneTheUserCannotChange() {
+	void validateBatches_reportsAnEngineThatDoesNotExistOnItsBatch() {
 		PermissionBatch batch = new PermissionBatch(
 				new PermissionTargetResource(PermissionTargetResource.TargetResourceType.ENGINE, "missingengine", null),
 				List.of(add("strangerid", "READ_ONLY")));
@@ -498,12 +503,12 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 
 		SecurityAccessPermissionBatchUtils.saveBatches(manager, List.of(batch));
 
-		assertEquals(Timestamp.valueOf("2099-01-01 00:00:00"), queryValue(
+		assertEquals(Timestamp.valueOf("2099-01-01 00:00:00"), UnitTestGroupTables.queryValue(securityDb,
 				"SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=?", GROUP_ID, "strangerid"));
 	}
 
 	@Test
-	void validateBatches_aChangeToAMemberNeedsAMemberAndAnEndDate() throws Exception {
+	void validateBatches_aChangeToAMemberNeedsAMemberAndAGrant() throws Exception {
 		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "strangerid", NATIVE);
 		PermissionBatch batch = teamBatch(GROUP_ID,
 				new PermissionChange(PermissionChange.Action.CHANGE, user("strangerid"), null),
@@ -555,7 +560,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void validateBatches_anAuthorThroughATeamCanChangePeopleAuthorsAndTeams() throws Exception {
+	void validateBatches_anAuthorThroughATeamHasEveryRight() throws Exception {
 		groups.addGroupProjectPermission(admin, GROUP_ID, CUSTOM, PROJECT_ID, 1, null);
 		groups.addGroup(admin, "otherteam", CUSTOM, "another team");
 		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "strangerid", NATIVE);
@@ -585,7 +590,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void validateBatches_anEndedTeamGrantDoesNotLetAMemberChangeAccess() throws Exception {
+	void validateBatches_anEndedTeamGrantGivesNoRights() throws Exception {
 		groups.addGroupProjectPermission(admin, GROUP_ID, CUSTOM, PROJECT_ID, 1, null);
 		UnitTestSecurityAuthUtils.endTeamGrantYesterday("GROUPPROJECTPERMISSION", "PROJECTID", PROJECT_ID, GROUP_ID);
 		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "strangerid", NATIVE);
@@ -597,7 +602,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void saveBatches_accessGivenInTheSameSaveDoesNotAllowItsOtherChanges() throws Exception {
+	void saveBatches_rightsComeFromTheRowsBeforeTheSaveNotFromTheBatches() throws Exception {
 		groups.addGroupProjectPermission(admin, GROUP_ID, CUSTOM, PROJECT_ID, 1, null);
 		// the manager manages the team but is not in it, so has no access to the
 		// project; joining the team in the same save gives them none either
@@ -644,23 +649,23 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	///
 
 	@Test
-	void denyProjectUserAccessRequests_anAuthorThroughATeamCanDeny() throws Exception {
+	void denyRequests_anAuthorThroughATeamCanDeny() throws Exception {
 		groups.addGroupProjectPermission(admin, GROUP_ID, CUSTOM, PROJECT_ID, 1, null);
 		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "strangerid", NATIVE);
 		SecurityProjectUtils.setUserAccessRequest("managerid", NATIVE, PROJECT_ID, "please", 3, manager);
-		String requestId = String
-				.valueOf(queryValue("SELECT ID FROM PROJECTACCESSREQUEST WHERE REQUEST_USERID = ?", "managerid"));
+		String requestId = String.valueOf(UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ID FROM PROJECTACCESSREQUEST WHERE REQUEST_USERID = ?", "managerid"));
 
 		SecurityProjectUtils.denyProjectUserAccessRequests(stranger, PROJECT_ID, List.of(requestId));
 
-		assertEquals("DENIED",
-				queryValue("SELECT APPROVER_DECISION FROM PROJECTACCESSREQUEST WHERE ID = ?", requestId));
-		assertEquals("strangerid",
-				queryValue("SELECT APPROVER_USERID FROM PROJECTACCESSREQUEST WHERE ID = ?", requestId));
+		assertEquals("DENIED", UnitTestGroupTables.queryValue(securityDb,
+				"SELECT APPROVER_DECISION FROM PROJECTACCESSREQUEST WHERE ID = ?", requestId));
+		assertEquals("strangerid", UnitTestGroupTables.queryValue(securityDb,
+				"SELECT APPROVER_USERID FROM PROJECTACCESSREQUEST WHERE ID = ?", requestId));
 	}
 
 	@Test
-	void denyProjectUserAccessRequests_refusesAnEditorAndAReader() {
+	void denyRequests_onlyOwnersCanDeny() {
 		IllegalAccessException notOwner = assertThrows(IllegalAccessException.class,
 				() -> SecurityProjectUtils.denyProjectUserAccessRequests(editor, PROJECT_ID, List.of("anyrequest")));
 		assertEquals("Insufficient privileges to deny user access requests.", notOwner.getMessage());
@@ -696,10 +701,10 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	void denyRequests_aFailureDeniesNothing() throws Exception {
 		SecurityProjectUtils.setUserAccessRequest("managerid", NATIVE, PROJECT_ID, "please", 2, manager);
 		SecurityProjectUtils.setUserAccessRequest("strangerid", NATIVE, PROJECT_ID, "please", 3, stranger);
-		String managerRequestId = String
-				.valueOf(queryValue("SELECT ID FROM PROJECTACCESSREQUEST WHERE REQUEST_USERID = ?", "managerid"));
-		String strangerRequestId = String
-				.valueOf(queryValue("SELECT ID FROM PROJECTACCESSREQUEST WHERE REQUEST_USERID = ?", "strangerid"));
+		String managerRequestId = String.valueOf(UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ID FROM PROJECTACCESSREQUEST WHERE REQUEST_USERID = ?", "managerid"));
+		String strangerRequestId = String.valueOf(UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ID FROM PROJECTACCESSREQUEST WHERE REQUEST_USERID = ?", "strangerid"));
 
 		// denying the second request fails after the first was marked
 		QueryExecutionUtility.executeUpdate(securityDb,
@@ -722,7 +727,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void approveProjectUserAccessRequests_leavesAnotherProjectsRequestAsItIs() throws Exception {
+	void approving_marksOnlyTheTargetsOwnRequests() throws Exception {
 		UnitTestSecurityAuthUtils.createProject(OTHER_PROJECT_ID, "other project", admin);
 		SecurityProjectUtils.setUserAccessRequest("managerid", NATIVE, OTHER_PROJECT_ID, "please", 3, manager);
 		String otherRequestId = pendingRequestId(OTHER_PROJECT_ID);
@@ -739,13 +744,14 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	private String pendingRequestId(String projectId) throws Exception {
-		return String.valueOf(queryValue(
+		return String.valueOf(UnitTestGroupTables.queryValue(securityDb,
 				"SELECT ID FROM PROJECTACCESSREQUEST WHERE PROJECTID = ? AND APPROVER_DECISION = 'NEW_REQUEST'",
 				projectId));
 	}
 
 	private Object requestDecision(String requestId) throws Exception {
-		return queryValue("SELECT APPROVER_DECISION FROM PROJECTACCESSREQUEST WHERE ID = ?", requestId);
+		return UnitTestGroupTables.queryValue(securityDb,
+				"SELECT APPROVER_DECISION FROM PROJECTACCESSREQUEST WHERE ID = ?", requestId);
 	}
 
 	@Test
@@ -818,8 +824,8 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 		assertEquals(ModelUsageLimitRule.Metric.TOKENS, saved.getRules().get(0).getMetric());
 		assertEquals(1000L, saved.getRules().get(0).getAmount());
 		assertEquals(ModelUsageLimitRule.Window.WEEK, saved.getRules().get(0).getWindow());
-		assertTrue(queryValue("SELECT ENDDATE FROM ENGINEPERMISSION WHERE USERID=? AND ENGINEID=?", "strangerid",
-				ENGINE_ID) != null);
+		assertTrue(UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ENDDATE FROM ENGINEPERMISSION WHERE USERID=? AND ENGINEID=?", "strangerid", ENGINE_ID) != null);
 	}
 
 	@Test
@@ -882,7 +888,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	///
 
 	@Test
-	void getPermissions_readsPeopleTeamsAndWhichChangesAreAllowed() throws Exception {
+	void getAccess_readsPeopleTeamsAndRights() throws Exception {
 		groups.addGroupProjectPermission(admin, GROUP_ID, CUSTOM, PROJECT_ID, 3,
 				ZonedDateTime.now().plusDays(3).toString());
 
@@ -905,7 +911,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void getPermissions_readsATeamsMembersForItsManagers() throws Exception {
+	void getAccess_readsATeamsMembersForItsManagers() throws Exception {
 		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "readerid", NATIVE);
 		PermissionTargetResource team = new PermissionTargetResource(PermissionTargetResource.TargetResourceType.TEAM,
 				GROUP_ID, null);
@@ -923,7 +929,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void getPermissions_readsWhenATeamsMembershipsEndAndABatchCanSendItBack() throws Exception {
+	void getAccess_readsWhenATeamsMembershipsEndAndABatchCanSendItBack() throws Exception {
 		PermissionTargetResource team = new PermissionTargetResource(PermissionTargetResource.TargetResourceType.TEAM,
 				GROUP_ID, null);
 		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "readerid", NATIVE);
@@ -941,7 +947,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void getPermissions_readsATeamsManagersForItsManagers() throws Exception {
+	void getAccess_readsATeamsManagersForItsManagers() throws Exception {
 		PermissionTargetResource managers = new PermissionTargetResource(
 				PermissionTargetResource.TargetResourceType.TEAM_MANAGERS, GROUP_ID, null);
 
@@ -961,7 +967,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void getPermissions_readsAnyTargetInAdminModeOnly() throws Exception {
+	void getAccess_readsAnyTargetInAdminModeOnly() throws Exception {
 		User otherAdmin = UnitTestSecurityAuthUtils.createUser("otheradmin", true);
 		PermissionTargetResource project = new PermissionTargetResource(
 				PermissionTargetResource.TargetResourceType.PROJECT, PROJECT_ID, null);
@@ -983,7 +989,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	///
 
 	@Test
-	void getPermissionsToCopy_copiesAProjectsDirectAccess() throws Exception {
+	void getAccessToCopy_copiesAProjectsDirectAccess() throws Exception {
 		UnitTestSecurityAuthUtils.createProject(OTHER_PROJECT_ID, "other project", admin);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, OTHER_PROJECT_ID, "ownerid", "OWNER");
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, OTHER_PROJECT_ID, "strangerid", "EDIT");
@@ -1003,7 +1009,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void getPermissionsToCopy_ownersReadATeamsMembersButEditorsOnlyOnceItHasAccess() throws Exception {
+	void getAccessToCopy_aTeamsMembersNeedItsManagersTheTargetsOwnersOrAccessToTheTarget() throws Exception {
 		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "strangerid", NATIVE);
 		PermissionTargetResource team = new PermissionTargetResource(PermissionTargetResource.TargetResourceType.TEAM,
 				GROUP_ID, null);
@@ -1025,7 +1031,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void getPermissionsToCopy_aTeamsMembersComeWithWhenTheirMembershipEnds() throws Exception {
+	void getAccessToCopy_aTeamsMembersComeWithWhenTheirMembershipEnds() throws Exception {
 		groups.addGroup(admin, "otherteam", CUSTOM, "another team");
 		UnitTestGroupTables.insertManager(securityDb, "otherteam", "managerid", NATIVE);
 		UnitTestGroupTables.insertMember(securityDb, "otherteam", "strangerid", NATIVE);
@@ -1045,7 +1051,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void getPermissionsToCopy_copiesManagersOnlyBetweenTeamLists() throws Exception {
+	void getAccessToCopy_copiesManagersAndMembersBetweenATeamsLists() throws Exception {
 		groups.addGroup(admin, "otherteam", CUSTOM, "another team");
 		UnitTestGroupTables.insertManager(securityDb, "otherteam", "managerid", NATIVE);
 		UnitTestGroupTables.insertManager(securityDb, "otherteam", "editorid", NATIVE);
@@ -1082,7 +1088,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
-	void getPermissionsToCopy_rejectsCopyingATargetIntoItself() {
+	void getAccessToCopy_rejectsCopyingATargetIntoItself() {
 		PermissionTargetResource project = new PermissionTargetResource(
 				PermissionTargetResource.TargetResourceType.PROJECT, PROJECT_ID, null);
 
@@ -1124,8 +1130,8 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 
 	private void assertReaderHas(int level, Timestamp endDate) throws Exception {
 		assertEquals(level, SecurityProjectUtils.getUserProjectPermission("readerid", null, PROJECT_ID));
-		assertEquals(endDate, queryValue("SELECT ENDDATE FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?",
-				"readerid", PROJECT_ID));
+		assertEquals(endDate, UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ENDDATE FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", "readerid", PROJECT_ID));
 	}
 
 	/** A login by its id alone, which reads its grants under any login type. */
@@ -1183,4 +1189,30 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 				List.of(changes));
 	}
 
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> map(Object value) {
+		return (Map<String, Object>) value;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static List<Map<String, Object>> list(Object value) {
+		return (List<Map<String, Object>>) value;
+	}
+
+	private static List<Map<String, Object>> changes(Map<String, Object> result) {
+		return list(result.get("changes"));
+	}
+
+	private static Map<String, Object> rowFor(List<Map<String, Object>> rows, String userId) {
+		return rows.stream().filter(row -> userId.equals(map(row.get("subject")).get("id"))).findFirst().orElseThrow();
+	}
+
+	private static void assertAllowed(Map<String, Object> change) {
+		assertEquals(true, change.get("allowed"), String.valueOf(change.get("reason")));
+	}
+
+	private static void assertBlocked(Map<String, Object> change, String reason) {
+		assertEquals(false, change.get("allowed"));
+		assertEquals(reason, change.get("reason"));
+	}
 }

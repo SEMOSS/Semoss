@@ -183,7 +183,7 @@ class SystemAgentSeederUnitTests {
 			assertEquals(600, loaded.getPptxWorkflow().get("review_timeout_seconds"));
 			assertEquals(false, loaded.getPptxWorkflow().get("review_enabled"), "visual review is off by default");
 			assertEquals(Set.of("InspectPptx", "ExecuteNodeCode"), loaded.getDisabledDefaultTools());
-			assertEquals(Set.of(".claude/skills/pptx", ".semoss/pptx-workflow"), loaded.getReadOnlyPaths());
+			assertEquals(Set.of(".agents/skills/pptx", ".semoss/pptx-workflow"), loaded.getReadOnlyPaths());
 			assertNull(loaded.getResultTool());
 			assertEquals(6, loaded.getFinishingTurns());
 			assertTrue(loaded.getSpawnPolicy().getMaxSubagentDepth() > 0);

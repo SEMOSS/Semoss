@@ -23,7 +23,7 @@ from smssutil import smss_get_runtime_var
 _root = smss_get_runtime_var("ROOT") or globals().get("ROOT")
 _user_root = smss_get_runtime_var("USER_ROOT") or globals().get("USER_ROOT")
 _p = os.path.join(
-    _root, ".claude", "skills", "collaboration", "references", "wiki", "scripts", "wiki_fs.py"
+    _root, ".agents", "skills", "collaboration", "references", "wiki", "scripts", "wiki_fs.py"
 )
 _s = importlib.util.spec_from_file_location("wiki_fs", _p)
 wiki_fs = importlib.util.module_from_spec(_s)
@@ -77,7 +77,7 @@ may appear masked as `$USER_IF/...` or `$IF/...`; that confirms `USER_ROOT` reso
 ## Three-layer OKF v0.2 architecture
 
 Follow [okf-profile.md](okf-profile.md) (readable in this skill folder via `ReadFile` at
-`.claude/skills/collaboration/references/wiki/okf-profile.md`) so the bundle stays valid for
+`.agents/skills/collaboration/references/wiki/okf-profile.md`) so the bundle stays valid for
 both `collaboration` and standalone `llm-wiki` tools:
 
 1. **Layer 1 - Immutable Raw Sources (`references/sources/`)**:

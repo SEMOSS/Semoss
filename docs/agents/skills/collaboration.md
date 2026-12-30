@@ -65,7 +65,7 @@ The backend applies them each time it resolves the effective run configuration.
 The `AgentConfigLoader: collaboration skills` log records default and effective IDs.
 
 The existing `SkillStager` materializes packages under the active working directory's
-`.claude/skills/`. The harness advertises discovered names, descriptions, and locations
+`.agents/skills/`. The harness advertises discovered names, descriptions, and locations
 in `<available_skills>` in the model's actual system prompt. Full instructions load
 on demand through `LoadSkill`, including reference paths such as
 `collaboration/references/email/attachments-and-send.md`. No staging-path migration

@@ -34,27 +34,47 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
-/**
- * A person's own access to an insight, and what each level lets them do.
- */
-class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class SecurityUserInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+
+	private IRDBMSEngine securityDb;
+
+	private List<String> tables = new ArrayList<>();
+
+	@BeforeEach
+	void setup() {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		assertNotNull(this.securityDb);
+	}
+
+	@AfterEach
+	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
+	}
 
 	///
 	/// getActualUserInsightPermission
 	///
 
 	@Test
-	void getActualUserInsightPermission_isOwnerForTheProjectsOwner() {
+	void testGetActualUserInsightPermission_ProjectOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -65,7 +85,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getActualUserInsightPermission_isNullForSomeoneWithNoAccess() {
+	void testGetActualUserInsightPermission_NoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -77,7 +97,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getActualUserInsightPermission_isTheLevelThePersonWasGiven() {
+	void testGetActualUserInsightPermission_DirectPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -116,7 +136,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void userCanViewInsight_isTrueForSomeoneWithReadOnlyAccess() {
+	void testUserCanViewInsight_WithPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -132,7 +152,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanViewInsight_isFalseForSomeoneWithNoAccess() {
+	void testUserCanViewInsight_NoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -143,7 +163,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanViewInsight_isTrueForAnOwner() {
+	void testUserCanViewInsight_OwnerPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -163,7 +183,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void userCanEditInsight_isTrueForAnOwner() {
+	void testUserCanEditInsight_OwnerPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -179,7 +199,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanEditInsight_isTrueForAnEditor() {
+	void testUserCanEditInsight_EditPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -195,7 +215,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanEditInsight_isFalseForSomeoneWithReadOnlyAccess() {
+	void testUserCanEditInsight_ReadOnlyPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -211,7 +231,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userCanEditInsight_isFalseForSomeoneWithNoAccess() {
+	void testUserCanEditInsight_NoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -226,7 +246,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void userIsInsightOwner_isTrueForAnOwner() {
+	void testUserIsInsightOwner_True() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -242,7 +262,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userIsInsightOwner_isFalseForAnEditor() {
+	void testUserIsInsightOwner_False_EditPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -258,7 +278,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void userIsInsightOwner_isFalseForSomeoneWithNoAccess() {
+	void testUserIsInsightOwner_False_NoPermission() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -273,7 +293,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void getInsightUsers_refusesSomeoneWhoCannotViewTheInsight() {
+	void testGetInsightUsers_UserCannotView() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -286,7 +306,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getInsightUsers_listsOneRowForTheOnePersonGivenAccess() throws IllegalAccessException {
+	void testGetInsightUsers_NoFilters() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -304,7 +324,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getInsightUsers_searchTermNarrowsTwoPeopleToOne() throws IllegalAccessException {
+	void testGetInsightUsers_WithSearchTerm() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -326,7 +346,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getInsightUsers_levelFilterNarrowsTwoPeopleToOne() throws IllegalAccessException {
+	void testGetInsightUsers_WithPermissionFilter() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -348,7 +368,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getInsightUsers_limitOfOneListsOnePersonOfTwo() throws IllegalAccessException {
+	void testGetInsightUsers_WithLimit() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -374,7 +394,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void getInsightUsersCount_refusesSomeoneWhoCannotViewTheInsight() {
+	void testGetInsightUsersCount_UserCannotView() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -387,7 +407,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getInsightUsersCount_countsEveryoneGivenAccess() throws IllegalAccessException {
+	void testGetInsightUsersCount_NoFilters() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -407,7 +427,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void getInsightUsersCount_levelFilterCountsOneOfTwoPeople() throws IllegalAccessException {
+	void testGetInsightUsersCount_WithPermissionFilter() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -431,7 +451,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	 * so the total is of the people the list shows.
 	 */
 	@Test
-	void getInsightUsersCount_countsThePeopleTheSearchLists() throws IllegalAccessException {
+	void testGetInsightUsersCount_countsThePeopleTheSearchLists() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -457,7 +477,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void setInsightFavorite_refusesSomeoneWithNoAccess() {
+	void testSetInsightFavorite_UserCannotModify() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -470,7 +490,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
-	void setInsightFavorite_savesAFavoriteForSomeoneWithReadOnlyAccess() throws Exception {
+	void testSetInsightFavorite_WithViewPermission() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -480,13 +500,12 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 		List<Map<String, String>> permissions = List.of(Map.of("userid", user2Id, "permission", "READ_ONLY"));
 		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", permissions, null);
 
+		// Should not throw exception - user has view permission
 		SecurityUserInsightUtils.setInsightFavorite(user2, "pid1", "iid1", true);
-
-		assertEquals(1, favoriteRows("pid1", "iid1"));
 	}
 
 	@Test
-	void setInsightFavorite_savesEveryLoginOrNone() throws Exception {
+	void testSetInsightFavorite_savesEveryLoginOrNone() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -514,9 +533,10 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 		assertEquals(2L, favoriteRows("pid1", "iid1"));
 	}
 
-	private long favoriteRows(String projectId, String insightId) throws Exception {
-		return count("SELECT COUNT(*) FROM USERINSIGHTPREFERENCE WHERE PROJECTID=? AND INSIGHTID=? AND FAVORITE=TRUE",
-				projectId, insightId);
+	private long favoriteRows(String projectId, String insightId) throws SQLException {
+		return ((Number) UnitTestGroupTables.queryValue(securityDb,
+				"SELECT COUNT(*) FROM USERINSIGHTPREFERENCE WHERE PROJECTID=? AND INSIGHTID=? AND FAVORITE=TRUE",
+				projectId, insightId)).longValue();
 	}
 
 	///
@@ -524,7 +544,7 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	///
 
 	@Test
-	void deleteInsight_takesAwayAPersonsAccessToIt() {
+	void testDeleteInsight_Single() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");

@@ -6,7 +6,7 @@
   const path = require("path");
   const PptxGenJS = require("pptxgenjs");
   const sharp = require("sharp");
-  const skill = path.join(ROOT, ".claude/skills/pptx");
+  const skill = path.join(ROOT, ".agents/skills/pptx");
   const deck = require(path.join(skill, "scripts/deck.js"));
   const photo = path.join(skill, "assets/earthrise.jpg");
   const source = "https://science.nasa.gov/resource/apollo-8s-iconic-earthrise/";

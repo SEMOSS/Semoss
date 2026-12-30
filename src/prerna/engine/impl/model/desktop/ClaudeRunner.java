@@ -55,34 +55,10 @@ final class ClaudeRunner extends AbstractCommandRunner {
 	/** Whether the model is writing the answer now, and not something before it */
 	private boolean inAnswer;
 
-	/**
-	 * Makes the runner of one step. The setting
-	 * {@link ClaudeCodeManager#CLAUDE_CODE_CLI_PATH} can name where the
-	 * {@code claude} command is.
-	 */
 	ClaudeRunner() {
 		super(ClaudeCodeManager.CLAUDE_CODE_CLI_PATH);
 	}
 
-	/**
-	 * Writes the options that have {@code claude} answer once, without its own
-	 * tools, settings and saved sessions, and writes the system prompt to
-	 * {@code system.txt}. The effort and the schema are there only when the step
-	 * has them:
-	 *
-	 * <pre>
-	 * -p --model claude-sonnet-5-6 --tools "" --restricted --strict-mcp-config --disable-slash-commands
-	 * --no-session-persistence --input-format stream-json --output-format stream-json --verbose
-	 * --include-partial-messages --system-prompt-file /.../system.txt
-	 * --effort high --json-schema {"type":"object","properties":{...}}
-	 * </pre>
-	 *
-	 * @param request the step
-	 * @param folder  the step's own folder, where {@code system.txt} goes
-	 * @param work    the empty folder the command works in, which no option names
-	 * @return the options, without the command itself
-	 * @throws IOException when the system prompt cannot be written
-	 */
 	@Override
 	protected List<String> writeOptions(DesktopStepRequest request, Path folder, Path work) throws IOException {
 		// In a file, as a long prompt can be more than a command line holds
@@ -97,7 +73,8 @@ final class ClaudeRunner extends AbstractCommandRunner {
 		if (request.effort() != null) {
 			options.addAll(List.of("--effort", request.effort()));
 		}
-		// The model then answers with one JSON object that matches the schema
+		// The model then answers with one JSON object that holds its message
+		// and its tool calls
 		if (request.answersInJson()) {
 			options.addAll(List.of("--json-schema", GSON.toJson(request.responseSchema())));
 		}
@@ -117,12 +94,6 @@ final class ClaudeRunner extends AbstractCommandRunner {
 	 *   {"type": "text", "text": "&lt;assistant-5f1c&gt;..."},
 	 *   {"type": "text", "text": "&lt;user-5f1c&gt;..."}]}}
 	 * </pre>
-	 *
-	 * A PDF file is a {@code document} where an image is an {@code image}.
-	 *
-	 * @param request the step
-	 * @return the user message, as one line of JSON
-	 * @throws IOException when an attached file cannot be read
 	 */
 	@Override
 	protected String writeInput(DesktopStepRequest request) throws IOException {
@@ -154,11 +125,6 @@ final class ClaudeRunner extends AbstractCommandRunner {
 	 * {"type": "stream_event", "event": {"type": "content_block_delta",
 	 *   "delta": {"type": "input_json_delta", "partial_json": "{\"message\": \"Looking it"}}}
 	 * </pre>
-	 *
-	 * @param request the step, which says whether the answer follows a schema
-	 * @param event   an event the command wrote, each one once and in order
-	 * @return the text or the piece of JSON the event brings, or null when it
-	 *         brings no part of the answer
 	 */
 	@Override
 	protected String readText(DesktopStepRequest request, JsonObject event) {
@@ -188,17 +154,6 @@ final class ClaudeRunner extends AbstractCommandRunner {
 	 *  "usage": {"input_tokens": 3, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 7,
 	 *            "output_tokens": 20, "output_tokens_details": {"thinking_tokens": 8}}}
 	 * </pre>
-	 *
-	 * An answer that follows a schema is in {@code structured_output}, and any
-	 * other is in {@code result}.
-	 *
-	 * @param events the events the command wrote, without those that brought text
-	 * @param folder the step's own folder, which is not read, as the answer is in
-	 *               the events
-	 * @return the answer with its tokens, or null when there is no {@code result}
-	 *         event
-	 * @throws IllegalStateException when the event reports an error, with its text
-	 *                               or else its {@code subtype}
 	 */
 	@Override
 	protected DesktopStepAnswer readAnswer(List<JsonObject> events, Path folder) {
@@ -216,8 +171,7 @@ final class ClaudeRunner extends AbstractCommandRunner {
 		// An answer that follows the schema is in a field of its own
 		JsonElement structured = result.get("structured_output");
 		if (structured != null && !structured.isJsonNull()) {
-			// Written with every field, those whose value is null too
-			text = structured.toString();
+			text = GSON.toJson(structured);
 		}
 		JsonObject usage = DesktopJson.object(result, "usage");
 		int read = DesktopJson.number(usage, "cache_read_input_tokens");

@@ -49,7 +49,6 @@ import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.IOException;
-import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -602,8 +601,6 @@ class ClusterUtilUnitTests {
 	}
 
 	private static void setStaticFinalBoolean(Class<?> clazz, String fieldName, boolean value) throws Exception {
-		// Initializing the class sets the field, so it has to be done before the change
-		MethodHandles.lookup().ensureInitialized(clazz);
 		Unsafe unsafe = getUnsafe();
 		Field target = clazz.getDeclaredField(fieldName);
 		Object base = unsafe.staticFieldBase(target);

@@ -89,10 +89,6 @@ import prerna.util.ValueUtils;
  *  "done": false}
  * {"message": {"role": "assistant", "content": ""}, "done": true, "prompt_eval_count": 105, "eval_count": 12}
  * </pre>
- * <p>
- * A step whose answer follows a schema has it in {@code format}, and the
- * {@code content} is then the JSON.
- * </p>
  */
 final class OllamaRunner implements IDesktopRunner {
 
@@ -106,9 +102,7 @@ final class OllamaRunner implements IDesktopRunner {
 	private static final Map<String, Object> THINKING = Map.of("none", false, "minimal", "low", "low", "low", "medium",
 			"medium", "high", "high", "xhigh", "high", "max", "high");
 
-	/** The text of the answer that was read so far */
 	private final StringBuilder text = new StringBuilder();
-	/** The tool calls that were read so far, in order */
 	private final List<ToolCall> calls = new ArrayList<>();
 	/** The line that ends the answer and has its tokens, or null before it */
 	private JsonObject end;
@@ -116,10 +110,6 @@ final class OllamaRunner implements IDesktopRunner {
 	/**
 	 * Writes the step for a client that calls the Ollama on its own computer:
 	 * {@code chat}, the whole body to send to its {@code /api/chat} as it is.
-	 *
-	 * @param request the step
-	 * @return the body, under {@code chat}
-	 * @throws IOException when an attached file cannot be read
 	 */
 	@Override
 	public Map<String, Object> describeForClient(DesktopStepRequest request) throws IOException {
@@ -154,10 +144,6 @@ final class OllamaRunner implements IDesktopRunner {
 			body.put("think", THINKING.get(request.effort()));
 		}
 		body.put("messages", messages);
-		// Ollama holds the answer to the schema while the model writes it
-		if (request.answersInJson()) {
-			body.put("format", request.responseSchema());
-		}
 		// Ollama does not run the tools. The model names the ones to call,
 		// and SEMOSS runs them
 		if (!request.tools().isEmpty()) {
@@ -170,20 +156,6 @@ final class OllamaRunner implements IDesktopRunner {
 		return body;
 	}
 
-	/**
-	 * Writes one message of the conversation, with its images, its tool calls or
-	 * the tool it is from:
-	 *
-	 * <pre>
-	 * {"role": "user", "content": "What is in this chart?", "images": ["iVBORw0..."]}
-	 * {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "CountRows", "arguments": {"table": "SALES"}}}]}
-	 * {"role": "tool", "content": "4187", "tool_name": "CountRows"}
-	 * </pre>
-	 *
-	 * @param message the message
-	 * @return the message as Ollama takes it
-	 * @throws IOException when an attached file cannot be read
-	 */
 	private static Map<String, Object> writeMessage(DesktopMessage message) throws IOException {
 		Map<String, Object> written = new LinkedHashMap<>();
 		written.put("role", message.role());
@@ -209,40 +181,13 @@ final class OllamaRunner implements IDesktopRunner {
 		return written;
 	}
 
-	/**
-	 * Asks the Ollama that {@value #OLLAMA_URL} names, or else the one at
-	 * {@value #DEFAULT_URL}.
-	 *
-	 * @param request the step
-	 * @param onText  takes the text of the answer part by part, on a thread of its
-	 *                own, or null when nobody reads it
-	 * @return the whole answer
-	 * @throws InterruptedException  when the call is stopped, which stops the model
-	 *                               too
-	 * @throws IllegalStateException when Ollama could not be reached or could not
-	 *                               answer, with a message for the person
-	 */
 	@Override
 	public DesktopStepAnswer run(DesktopStepRequest request, Consumer<String> onText) throws InterruptedException {
 		return run(request, onText,
 				ValueUtils.defaultIfBlank(ValueUtils.trimToNull(Utility.getDIHelperProperty(OLLAMA_URL)), DEFAULT_URL));
 	}
 
-	/**
-	 * Asks the Ollama at an address. The answer is read on a thread of its own
-	 * while this one waits, and the connection is closed however the call ends.
-	 *
-	 * @param request the step
-	 * @param onText  takes the text of the answer part by part, or null when nobody
-	 *                reads it
-	 * @param url     the address, without the path of the call
-	 * @return the whole answer
-	 * @throws InterruptedException  when the call is stopped, which stops the model
-	 *                               too
-	 * @throws IllegalStateException when Ollama could not be reached, reported an
-	 *                               error or took too long, with a message for the
-	 *                               person
-	 */
+	/** Asks the Ollama at an address */
 	DesktopStepAnswer run(DesktopStepRequest request, Consumer<String> onText, String url) throws InterruptedException {
 		// Each step has a connection of its own, so closing it ends this answer alone
 		HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
@@ -274,14 +219,7 @@ final class OllamaRunner implements IDesktopRunner {
 		}
 	}
 
-	/**
-	 * Says why a call failed.
-	 *
-	 * @param failure what went wrong while the answer was asked for or read
-	 * @param url     the address that was called
-	 * @return the reason, to use inside a message, or null when the failure gives
-	 *         none
-	 */
+	/** Says why a call failed */
 	private static String explain(Throwable failure, String url) {
 		if (failure instanceof ConnectException) {
 			return "nothing answers at " + url + ". Start Ollama, or set " + OLLAMA_URL + " to where it runs";
@@ -295,15 +233,6 @@ final class OllamaRunner implements IDesktopRunner {
 
 	/**
 	 * Reads the answer while the model writes it.
-	 *
-	 * @param response what Ollama sends back, one JSON object on each line
-	 * @param onText   takes the text part by part, or null when nobody reads it
-	 * @return the whole answer. Its cache and thinking tokens are 0
-	 * @throws IOException              when the answer cannot be read to its end
-	 * @throws IllegalStateException    when Ollama reports an error, or ends the
-	 *                                  answer before it is complete
-	 * @throws IllegalArgumentException when a tool call in the answer cannot be
-	 *                                  read
 	 */
 	private DesktopStepAnswer readAnswer(HttpResponse<InputStream> response, Consumer<String> onText)
 			throws IOException {
@@ -327,16 +256,6 @@ final class OllamaRunner implements IDesktopRunner {
 				DesktopJson.number(this.end, "eval_count"), 0, 0, 0, List.copyOf(this.calls));
 	}
 
-	/**
-	 * Reads one line of the answer: an error, a part of the text, tool calls, or
-	 * the end with its tokens. What it brings is added to what was read before.
-	 *
-	 * @param line   the JSON object on the line
-	 * @param onText takes the part of the text, or null when nobody reads it
-	 * @throws IllegalStateException    when the line has an error, with the message
-	 *                                  Ollama gave
-	 * @throws IllegalArgumentException when a tool call on the line cannot be read
-	 */
 	private void read(JsonObject line, Consumer<String> onText) {
 		String error = DesktopJson.text(line, "error");
 		// A line with an error ends the answer, such as when the model is not installed

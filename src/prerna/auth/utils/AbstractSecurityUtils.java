@@ -1696,6 +1696,37 @@ public abstract class AbstractSecurityUtils {
 		return iso == null ? null : OffsetDateTime.parse(iso);
 	}
 
+	/**
+	 * The sanitized ids of the teams the user is in across all their logins: each
+	 * login's provider teams from its access token plus the custom teams it is
+	 * assigned to, for use as query filter values.
+	 * 
+	 * @param user
+	 * @return
+	 */
+	static Collection<String> getUserGroupFiltersQs(User user) {
+		List<String> filters = new ArrayList<String>();
+		if (user != null) {
+			List<AuthProvider> logins = user.getLogins();
+			for (AuthProvider thisLogin : logins) {
+				AccessToken accessToken = user.getAccessToken(thisLogin);
+				Collection<String> userGroups = new ArrayList<>();
+				Collection<String> groups = accessToken.getUserGroups();
+				if (!groups.isEmpty()) {
+					userGroups.addAll(groups);
+				}
+				Collection<String> customGroups = AdminSecurityGroupUtils.getUserCustomGroups(accessToken);
+				if (!customGroups.isEmpty()) {
+					userGroups.addAll(customGroups);
+				}
+				for (String group : userGroups) {
+					filters.add(Utility.inputSQLSanitizer(group));
+				}
+			}
+		}
+		return filters;
+	}
+
 	////////////////////////////////////////////////////////////////////
 	////////////////////////////////////////////////////////////////////
 	////////////////////////////////////////////////////////////////////

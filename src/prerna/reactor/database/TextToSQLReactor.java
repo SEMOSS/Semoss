@@ -209,8 +209,8 @@ public class TextToSQLReactor extends AbstractReactor {
 			paramMap = new HashMap<String, Object>();
 		}
 
-		// the schema makes the model answer with one JSON object that has these fields
-		paramMap.put("schema", getJsonSchema());
+		// add response format to ensure json schema
+		paramMap.put("response_format", getJsonSchema());
 
 		// ask model and parse response
 		Map<String, Object> queryResponse = modelEngine.ask(prompt, context, this.insight, paramMap).toMap();
@@ -253,13 +253,6 @@ public class TextToSQLReactor extends AbstractReactor {
 		return map;
 	}
 
-	/**
-	 * Builds the JSON schema of the model's answer: the {@code question}, the
-	 * {@code sql} that answers it and an {@code explanation}, all text and all
-	 * required. Each model client puts it in the form its provider takes.
-	 *
-	 * @return the schema, for the {@code schema} parameter of the model call
-	 */
 	private Map<String, Object> getJsonSchema() {
 		Map<String, Object> questionProp = new HashMap<>();
 		questionProp.put("type", "string");
@@ -282,7 +275,16 @@ public class TextToSQLReactor extends AbstractReactor {
 		schema.put("properties", properties);
 		schema.put("required", required);
 		schema.put("additionalProperties", false);
-		return schema;
+
+		Map<String, Object> jsonSchema = new HashMap<>();
+		jsonSchema.put("name", "sql_generator");
+		jsonSchema.put("schema", schema);
+		jsonSchema.put("strict", true);
+
+		Map<String, Object> paramJson = new HashMap<>();
+		paramJson.put("type", "json_schema");
+		paramJson.put("json_schema", jsonSchema);
+		return paramJson;
 	}
 
 	@Override

@@ -21,7 +21,7 @@ from its latest saved version, including edits from the browser editor.
 
 For example, `LoadSkill(skill_name="xlsx/references/formulas.md")`. Read only the
 resources needed. Each file fits the default 8192-byte read; follow any returned
-continuation offset. Packaged files under `.claude/skills/xlsx` are read-only.
+continuation offset. Packaged files under `.agents/skills/xlsx` are read-only.
 
 ## Execution and paths
 

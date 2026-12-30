@@ -55,7 +55,6 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssUtilities;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
@@ -359,7 +358,8 @@ public class UploadProjectAppReactor extends AbstractReactor {
 			String displayName = smssProps.getProperty(Constants.PROJECT_DISPLAY_NAME);
 			if (displayName == null || displayName.trim().isEmpty()) {
 				try {
-					SmssFile.update(finalProjectSmssF.toPath(), Constants.PROJECT_DISPLAY_NAME, projectName);
+					InternalUtility.changePropertiesFileValue(finalProjectSmssF.getAbsolutePath(),
+							Constants.PROJECT_DISPLAY_NAME, projectName);
 				} catch (IOException e) {
 					classLogger.error("Failed to write {} into the smss file for project {}",
 							Constants.PROJECT_DISPLAY_NAME, projectId, e);

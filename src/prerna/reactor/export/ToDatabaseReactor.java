@@ -57,7 +57,6 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ConnectionUtils;
 import prerna.util.EngineSyncUtility;
 import prerna.util.InternalUtility;
 import prerna.util.Utility;
@@ -138,8 +137,18 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 			}
 
 			buildTask();
+		} catch (Exception e) {
+			// clean up
+			throw e;
 		} finally {
-			closeTask();
+			if (this.task != null) {
+				try {
+					task.close();
+				} catch (IOException e) {
+					classLogger.error("Failed to close the task exporting to table {} of database {}", this.targetTable,
+							this.engineId, e);
+				}
+			}
 		}
 		ClusterUtil.pushEngine(getEngineId());
 		return new NounMetadata(true, PixelDataType.BOOLEAN, PixelOperationType.FORCE_SAVE_DATA_EXPORT);
@@ -386,11 +395,27 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 				ps.getConnection().commit();
 			}
 		} catch (SQLException e) {
-			classLogger.error("Failed to insert rows into table {} of database {}", this.targetTable, this.engineId, e);
+			classLogger.error("Failed to insert rows into table {} of database {}", this.targetTable,
+					this.engineId, e);
 			throw new IllegalArgumentException(
 					"An error occurred persisting data into the database with message = " + e.getMessage());
 		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(targetEngine, ps);
+			if (ps != null) {
+				try {
+					ps.close();
+				} catch (SQLException e) {
+					classLogger.error("Failed to close the insert statement for table {} of database {}",
+							this.targetTable, this.engineId, e);
+				}
+				if (targetEngine.isConnectionPooling()) {
+					try {
+						ps.getConnection().close();
+					} catch (SQLException e) {
+						classLogger.error("Failed to close the connection used to insert into table {} of database {}",
+								this.targetTable, this.engineId, e);
+					}
+				}
+			}
 		}
 
 		if (this.ignoreOWL) {
@@ -401,7 +426,7 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 			// just add everything
 			if (this.override || this.newTable) {
 				long start = System.currentTimeMillis();
-				logger.info("Start to add the new or existing concept to the OWL");
+				logger.info("Start to add the new exisitng concept from the OWL");
 				try (WriteOWLEngine owlEngine = targetEngine.getOWLEngineFactory().getWriteOWL()) {
 					ClusterUtil.pullOwl(engineId, owlEngine);
 
@@ -411,7 +436,7 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 					// then do the add new table logic
 					if (this.override) {
 						long start2 = System.currentTimeMillis();
-						logger.info("Need to first remove the existing concept from the OWL");
+						logger.info("Need to first remove the exisitng concept from the OWL");
 						owlEngine.removeConcept(targetTable);
 						long end2 = System.currentTimeMillis();
 						logger.info("Finished removing concept from the OWL. Total time = {} seconds",

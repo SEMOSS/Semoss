@@ -50,34 +50,21 @@ import org.junit.jupiter.api.Test;
 
 import prerna.SemossUnitTest;
 import prerna.engine.api.IDatabaseEngine;
-import prerna.engine.impl.rdf.RDFFileRDF4JEngine;
+import prerna.engine.impl.rdf.RDFFileSesameEngine;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
 
-/**
- * Tests how {@link WriteOWLEngine} changes an OWL file, and the cached
- * concepts, properties and relationships that it keeps of that file.
- * <p>
- * The file is a copy of movie-book.owl, which has the concept TITLE, two
- * properties of it, and no relationship between concepts.
- */
 public class WriteOWLEngineUnitTests extends SemossUnitTest {
 
 	private WriteOWLEngine engine = null;
 
 	private ReentrantLock writeLock = null;
 
-	private RDFFileRDF4JEngine rfse = null;
+	private RDFFileSesameEngine rfse = null;
 
 	private Path rdf = null;
 
-	/**
-	 * Copies the OWL file to the temp folder, opens it as an RDF file engine, and
-	 * creates the writer on that engine.
-	 *
-	 * @throws Exception if the file cannot be copied or opened
-	 */
 	@BeforeEach
 	void setup() throws Exception {
 		FileUtils.cleanDirectory(tempDir.toFile());
@@ -113,12 +100,11 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 
 		props.setProperty(Constants.RDF_FILE_TYPE, "RDF/XML");
 
-		// these tests never ask for the instances of a type, so the query for them
-		// stays empty
+		// not exactly sure what to put here
 		String typeQuery = "";
 		props.setProperty(Constants.TYPE_QUERY, "");
 
-		rfse = new RDFFileRDF4JEngine();
+		rfse = new RDFFileSesameEngine();
 		rfse.setBasic(true);
 		rfse.open(props);
 		rfse.createBaseRelationEngine();
@@ -129,13 +115,9 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 
 		Files.createFile(ea.resolve("ea_OWL.OWL"));
 
-		engine = new WriteOWLEngine(writeLock, rfse, IDatabaseEngine.DATABASE_TYPE.RDF4J, "engine-01", "ea");
+		engine = new WriteOWLEngine(writeLock, rfse, IDatabaseEngine.DATABASE_TYPE.SESAME, "engine-01", "ea");
 	}
 
-	/**
-	 * Closing the writer releases the write lock that the current thread holds, and
-	 * closing it again without the lock does nothing.
-	 */
 	@Test
 	void testClose() throws IOException {
 		// constructing the engine does not take the write lock
@@ -155,10 +137,6 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertFalse(writeLock.isLocked());
 	}
 
-	/**
-	 * Loading the values reads the concepts and properties of the OWL file, and no
-	 * relationship, because the file has none.
-	 */
 	@Test
 	void loadDatabaseValues() {
 		engine.loadDatabaseValues();
@@ -169,19 +147,13 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 
 		assertEquals(1, concept.size());
 		assertEquals(1, prop.size());
-		// the file has no relationship between two concepts
+		// Unsure on how to get relations in the hash
 		assertEquals(0, relation.size());
 
 		assertEquals("http://semoss.org/ontologies/Concept/TITLE", concept.get("TITLE"));
-		// the key of a property is its concept and the last part of its URI, so the
-		// URIs MOVIE/TITLE and BOOK/TITLE share one key
 		assertEquals("http://semoss.org/ontologies/Relation/Contains/BOOK/TITLE", prop.get("TITLE%TITLE"));
 	}
 
-	/**
-	 * Making the OWL file empty also empties the cached concepts, properties and
-	 * relationships.
-	 */
 	@Test
 	void testCreateEmptyOWLFile() throws Exception {
 		engine.createEmptyOWLFile();
@@ -195,10 +167,6 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertEquals(0, relation.size());
 	}
 
-	/**
-	 * After a reload of a file without concepts, the loaded concepts, properties
-	 * and relationships are empty.
-	 */
 	@Test
 	void testReloadFile() throws Exception {
 		URL url = WriteOWLEngineUnitTests.class.getResource("empty.owl");
@@ -218,10 +186,6 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertEquals(0, relation.size());
 	}
 
-	/**
-	 * A concept that is added gets the URI of its name and is cached next to the
-	 * one of the file.
-	 */
 	@Test
 	void testAddConcept() {
 		String val = engine.addConcept("Author");
@@ -233,10 +197,6 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertEquals("http://semoss.org/ontologies/Concept/Author", concept.get("Author"));
 	}
 
-	/**
-	 * A relationship that is added is cached and written to the file once, together
-	 * with the concept and property that it was added with.
-	 */
 	@Test
 	void testAddRelation() throws IOException {
 		engine.addConcept("AUTHOR");
@@ -245,11 +205,8 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 
 		Map<String, String> relations = engine.getRelationHash();
 		assertEquals(1, relations.size());
-		// the key is the start, the end and the name of the relationship in one text
 		assertEquals("http://semoss.org/ontologies/Relation/MOVIE", relations.get("AUTHORTITLEMOVIE"));
 
-		// false leaves out the time stamp, so the content of the file is always the
-		// same
 		engine.export(false);
 
 		String fileContents = new String(Files.readAllBytes(rdf), StandardCharsets.UTF_8);
@@ -268,14 +225,9 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 				+ "\t<MOVIE xmlns=\"http://semoss.org/ontologies/Relation/\" rdf:resource=\"http://semoss.org/ontologies/Concept/TITLE\"/>\n"
 				+ "</rdf:Description>";
 
-		// a text that occurs once splits the file into two parts
 		assertEquals(1, fileContents.split(val).length - 1);
 	}
 
-	/**
-	 * A property that is added to a concept is cached next to the one of the file,
-	 * with a URI that holds only the name of the property.
-	 */
 	@Test
 	void testAddProp() {
 		engine.addProp("TITLE", "Author", "STRING");
@@ -290,17 +242,10 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 	// or we create a parent test class that can then use the same temp directory
 	// Second approach would be nice because then we can create utils to create
 	// engines for testing faster.
-	/**
-	 * Checks that adding the unique counts writes one count for the concept and for
-	 * each of its properties. JUnit does not run this method, because its test
-	 * annotation is commented out.
-	 *
-	 * @throws IOException if the OWL file cannot be written or read
-	 */
 	void testAddUniqueCounts() throws IOException {
 
 		ReentrantLock s1 = new ReentrantLock();
-		WriteOWLEngine writer = new WriteOWLEngine(s1, rfse.getBaseDataEngine(), IDatabaseEngine.DATABASE_TYPE.RDF4J,
+		WriteOWLEngine writer = new WriteOWLEngine(s1, rfse.getBaseDataEngine(), IDatabaseEngine.DATABASE_TYPE.SESAME,
 				"engine-01", "ea");
 		writer.addConcept("TITLE");
 		writer.addProp("TITLE", "MOVIE", "STRING");
@@ -326,10 +271,6 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertEquals(1, fileContents.split(unique1).length - 1);
 	}
 
-	/**
-	 * Adding a subclass also adds the child and the parent as concepts, and writes
-	 * the link between them to the file once.
-	 */
 	@Test
 	void addSubClass() throws IOException {
 		engine.addSubclass("CHILD", "PARENT");
@@ -361,10 +302,6 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertEquals(1, fileContents.split(val).length - 1);
 	}
 
-	/**
-	 * Removing a concept reports success, and removes the concept and the links to
-	 * its properties from the cache and the file.
-	 */
 	@Test
 	void testRemoveConcept() throws IOException {
 		NounMetadata nm = engine.removeConcept("TITLE");
@@ -373,7 +310,8 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertEquals("Successfully removed concept and all its dependencies",
 				nm.getAdditionalReturn().get(0).getValue().toString());
 
-		// the triples are checked in the exported file
+		// I'm not a huge fan of exporting and then reading the file
+		// but it works and makes testing easier.
 		engine.export(false);
 
 		String fileContents = new String(Files.readAllBytes(rdf), StandardCharsets.UTF_8);
@@ -401,12 +339,9 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertFalse(concepts.containsKey("TITLE"));
 	}
 
-	/**
-	 * Removing a relationship removes it from the cache and from the file.
-	 */
 	@Test
 	void testRemoveRelation() throws IOException {
-		// adds the relationship that is removed below
+		// setup engine
 		testAddRelation();
 
 		// remove relation
@@ -436,9 +371,6 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertFalse(fileContents.contains(val));
 	}
 
-	/**
-	 * Removing a property reports success and removes it from the cache.
-	 */
 	@Test
 	void testRemoveProp() {
 		NounMetadata nm = engine.removeProp("TITLE", "TITLE");
@@ -448,10 +380,6 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertEquals(0, engine.getPropHash().size());
 	}
 
-	/**
-	 * Renaming a concept leaves the new name in as many places of the file as the
-	 * replaced name had, and moves its cache entry to the new name.
-	 */
 	@Test
 	void testRenameConcept() throws IOException {
 		engine.addConcept("OLD");
@@ -462,7 +390,6 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 
 		NounMetadata nm = engine.renameConcept("OLD", "NEW", "NEW");
 		assertTrue((Boolean) nm.getValue());
-		// a rename answers with the same text as a removal
 		assertEquals("Successfully removed concept and all its dependencies",
 				nm.getAdditionalReturn().get(0).getValue().toString());
 
@@ -480,10 +407,6 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertEquals("http://semoss.org/ontologies/Concept/NEW", engine.getConceptHash().get("NEW"));
 	}
 
-	/**
-	 * Renaming a property reports success, writes the new name to the file, and
-	 * moves its cache entry to the new name.
-	 */
 	@Test
 	void testRenameProp() throws IOException {
 		engine.addConcept("CONCEPT");
@@ -495,7 +418,7 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 
 		NounMetadata nm = engine.renameProp("CONCEPT", "OLD", "NEW");
 		assertTrue((Boolean) nm.getValue());
-		// a rename answers with the same text as a removal
+		// Should change the error message
 		assertEquals("Successfully removed property", nm.getAdditionalReturn().get(0).getValue().toString());
 
 		engine.export(false);

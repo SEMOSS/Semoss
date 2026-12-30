@@ -80,10 +80,6 @@ import prerna.om.InsightFile;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.theme.AdminThemeUtils;
 
-/**
- * An admin exports usage reports: who may do it, what each report holds, and
- * what is recorded about the export.
- */
 class AdminExportEnterpriseUsageReactorUnitTests {
 
 	@TempDir
@@ -349,11 +345,10 @@ class AdminExportEnterpriseUsageReactorUnitTests {
 
 	private static Stream<Arguments> brandingThemes() {
 		return Stream.of(
-				Arguments.of(
-						Map.of("THEME_MAP", "{\"version\":3,\"client\":{\"brand\":{\"name\":\"  Acme Analytics  \"}}}"),
+				Arguments.of(Map.of("THEME_MAP", "{\"version\":3,\"client\":{\"brand\":{\"name\":\"  Acme Analytics  \"}}}"),
 						"Acme Analytics"),
-				Arguments.of(Map.of("ADMIN_THEME__THEME_MAP",
-						"{\"version\":3,\"client\":{\"brand\":{\"name\":\"Acm\u00e9\"}}}"), "Acm\u00e9"),
+				Arguments.of(Map.of("ADMIN_THEME__THEME_MAP", "{\"version\":3,\"client\":{\"brand\":{\"name\":\"Acm\u00e9\"}}}"),
+						"Acm\u00e9"),
 				// the version 1 places are no longer read
 				Arguments.of(Map.of("THEME_MAP", "{\"name\":\"Legacy Analytics\"}"), "SEMOSS"),
 				Arguments.of(Map.of("THEME_MAP", "{\"brand\":{\"name\":\"Legacy Analytics\"}}"), "SEMOSS"),

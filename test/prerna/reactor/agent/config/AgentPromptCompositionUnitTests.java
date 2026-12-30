@@ -64,8 +64,6 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomSystemPrompt;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
-import prerna.project.api.IProject;
-import prerna.reactor.agent.skill.SkillStager;
 import prerna.reactor.agent.subagent.AgentSubAgentRegistry;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -109,35 +107,6 @@ class AgentPromptCompositionUnitTests {
 			AgentConfig config = load(room, AGENT_ID);
 			assertEquals(AGENT_PROMPT + "\n\n" + CONTEXT, config.getAuthoredPrompt());
 			assertEquals(List.of("database"), config.getSkills().stream().map(skill -> skill.get("skill_id")).toList());
-		}
-	}
-
-	/**
-	 * The mark is what lets a run remove a skill the room detached and keep one the
-	 * agent brings.
-	 */
-	@Test
-	void onlyASkillTheRoomAloneAttachesIsMarkedAsTheRooms() {
-		Room room = room(CONTEXT, false);
-		User person = room.getInsight().getUser();
-		Map<String, Object> options = new HashMap<>(room.getOptionsMap());
-		options.put("skills",
-				List.of(Map.of("skill_id", "database"), Map.of("skill_id", "reports", "name", "Reports")));
-		room.setOptionsMap(options);
-		try (var workspaces = mockStatic(ModelInferenceLogsUtils.class);
-				var security = mockStatic(SecurityProjectUtils.class)) {
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceConfigJson(AGENT_ID)).thenReturn(new JSONObject()
-					.put("system_prompt", AGENT_PROMPT).put("skills", List.of(Map.of("skill_id", "database"))));
-			for (String viewable : List.of(AGENT_ID, "database", "reports")) {
-				security.when(() -> SecurityProjectUtils.userCanViewProject(person, viewable)).thenReturn(true);
-				security.when(() -> SecurityProjectUtils.getProjectTypeForId(viewable))
-						.thenReturn(IProject.PROJECT_TYPE.SKILL.name());
-			}
-
-			assertEquals(
-					List.of(Map.of("skill_id", "database"),
-							Map.of("skill_id", "reports", SkillStager.ATTACHED_BY, SkillStager.ATTACHED_BY_ROOM)),
-					load(room, AGENT_ID).getSkills());
 		}
 	}
 

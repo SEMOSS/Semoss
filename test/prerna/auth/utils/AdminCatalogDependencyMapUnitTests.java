@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -55,8 +56,10 @@ import prerna.auth.access.UserAccess;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.auth.utils.reactors.admin.AdminCatalogDependencyGraph;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
 
 /**
@@ -65,15 +68,25 @@ import prerna.util.ValueUtils;
  * person's access to every engine and project, which matches the access checks
  * of a signed in person.
  */
-class AdminCatalogDependencyMapUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 	private User admin;
 
 	@BeforeEach
 	void setup() {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
+	}
+
+	@AfterEach
+	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	/**
