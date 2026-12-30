@@ -159,7 +159,7 @@ def ask_claude(step, work):
     {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"text": "We had"}}}
     {"type": "result", "is_error": false, "result": "We had 42 orders.", "usage": {...}}
 
-    When the model may ask for tools, the reply is JSON. claude writes it as the input of a tool of its own:
+    When the step has a responseSchema, the reply is JSON. claude writes it as the input of a tool of its own:
 
     {"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"name": "StructuredOutput"}}}
     {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"partial_json": "{\\"message"}}}
@@ -171,14 +171,14 @@ def ask_claude(step, work):
                "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--include-partial-messages"]
-    schema = step.get("responseSchema")  # only when the model may ask for tools
+    schema = step.get("responseSchema")  # only when the reply has to be JSON
     if schema:
         command += ["--json-schema", json.dumps(schema)]
     # Each message is a block of its own. claude caches whole blocks, so it finds the earlier messages of the room in
     # its cache. Joined into one text, the conversation would be new to it every time
     content = [{"type": "text", "text": message["text"]} for message in step["messages"]]
     conversation = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
-    result, in_reply = None, False
+    result, in_reply, reply = None, False, ""
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile("w+") as errors, \
             subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True,
                              cwd=folder) as process:
@@ -194,8 +194,12 @@ def ask_claude(step, work):
                 if part["type"] == "content_block_start":
                     block = part["content_block"]
                     in_reply = block.get("name") == "StructuredOutput" if schema else block["type"] == "text"
+                    if in_reply:
+                        reply = ""  # claude writes JSON again that did not match the schema, and the last one counts
                 elif part["type"] == "content_block_delta" and in_reply:
-                    work.add(part["delta"].get("partial_json" if schema else "text", ""))
+                    text = part["delta"].get("partial_json" if schema else "text", "")
+                    reply += text
+                    work.add(text)
         finally:
             process.kill()  # does nothing to a claude that is done
         errors.seek(0)
@@ -204,10 +208,12 @@ def ask_claude(step, work):
         raise RuntimeError(problem or "claude gave no answer")
     if result["is_error"]:
         raise RuntimeError(result.get("result") or result["subtype"])
-    structured, usage = result.get("structured_output"), result["usage"]
+    usage = result["usage"]
     # claude counts the cached tokens apart from input_tokens. SEMOSS takes the whole prompt, and the cached parts too
     read, written = usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0)
-    return {"text": json.dumps(structured) if structured else result["result"],
+    # JSON goes back as claude wrote it. SEMOSS adds the end of this text to the parts it has, so both have to be the
+    # same, down to the spaces
+    return {"text": reply if result.get("structured_output") else result["result"],
             "promptTokens": usage["input_tokens"] + read + written, "responseTokens": usage["output_tokens"],
             "cacheReadTokens": read, "cacheCreationTokens": written}
 

@@ -116,7 +116,7 @@ sent to SEMOSS, as answer:
 }
 ```
 
-A step for `claude` has `systemPrompt`, `messages` and `responseSchema` in place of `chat`. Each step holds everything the model reads, so an agent's step also shows its instructions and tools, and an attached file shows as base64 text.
+A step for `claude` has `systemPrompt`, `messages` and `responseSchema` in place of `chat`. `responseSchema` is there when the reply has to be JSON: the model may ask for tools, or the call wants an answer of a certain shape, such as the follow-up suggestions of a chat. Each step holds everything the model reads, so an agent's step also shows its instructions and tools, and an attached file shows as base64 text.
 
 ## What to try
 
