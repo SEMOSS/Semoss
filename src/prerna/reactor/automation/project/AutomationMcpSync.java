@@ -44,9 +44,9 @@ import org.json.JSONObject;
 import prerna.auth.User;
 import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.MCPUtility.MCPDisplayOption;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.automation.AutomationConstants;
 import prerna.reactor.automation.AutomationRuntime;
 import prerna.reactor.automation.definition.AutomationDefinitionService;
@@ -122,7 +122,7 @@ public final class AutomationMcpSync {
 			document.put("_meta", new JSONObject().put("last_modified_date",
 					LocalDate.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_LOCAL_DATE)));
 			Files.writeString(output, document.toString(4), StandardCharsets.UTF_8);
-			MCPUtility.addMCPTag(user, project);
+			MCPUtility.addMCPTag(project);
 		} catch (Exception e) {
 			classLogger.warn("Unable to synchronize automation MCP tools for project {}", projectId, e);
 		}
@@ -260,7 +260,7 @@ public final class AutomationMcpSync {
 		JSONObject properties = new JSONObject();
 		properties.put(ReactorKeysEnum.PROJECT.getKey(), fixedProject(projectId));
 		JSONObject inputs = new JSONObject().put("type", "object").put("description",
-				"Optional values overriding globals declared by trigger configuration.");
+				"Optional values overriding globals declared by trigger Python.");
 		JSONObject inputProperties = new JSONObject();
 		for (Map<String, Object> global : triggerGlobalDefinitions(projectId)) {
 			String name = (String) global.get("name");
@@ -318,14 +318,14 @@ public final class AutomationMcpSync {
 	private static JSONObject updateCustomStepTool(String projectId) {
 		JSONObject properties = new JSONObject();
 		properties.put(ReactorKeysEnum.PROJECT.getKey(), fixedProject(projectId));
-		properties.put("nodeId", stringProperty("Existing developer.python node with codeMode custom."));
+		properties.put("nodeId", stringProperty("Existing node with codeMode custom."));
 		properties.put("source", stringProperty("""
 				Complete Python source defining run(scope). Read upstream values from scope, for example \
 				scope['prior_output']; ${...} is not resolved in custom source."""));
 		properties.put("expectedSourceHash",
 				stringProperty("Exact sourceHashes[nodeId] value returned by the latest GetAutomation call."));
 		return tool("UpdateAutomationCustomStep", "Update Custom Automation Step", """
-				Call GetAutomation first. Replace source for an explicit developer.python node only when its \
+				Call GetAutomation first. Replace source for an explicitly custom node only when its \
 				current hash matches. Custom source must read upstream values directly from scope; ${...} \
 				is not resolved there.""", properties, new JSONArray().put(ReactorKeysEnum.PROJECT.getKey())
 				.put("nodeId").put("source").put("expectedSourceHash"));
@@ -389,12 +389,10 @@ public final class AutomationMcpSync {
 				values.put(definition.nodeType().getType());
 			}
 		}
-		return stringProperty(
-				"""
-						The typed action to add. control.if and control.jev are standalone routing nodes with an ordered \
-						config.clauses array. control.jev requires a TYPESAFE engine. Use questionType=choice for arbitrary described routes, or questionType=noul for exactly two described routes with explicit boolean answer values. Route edges use case:<stable-route-id>; the fallback edge uses else. Add each case child and the final else child in later calls using \
-						afterNodeId and branchPort.""")
-				.put("enum", values);
+		return stringProperty("""
+				The typed action to add. control.if and control.jev are standalone routing nodes with an ordered \
+				config.clauses array. control.jev requires a TYPESAFE engine. Use questionType=choice for arbitrary described routes, or questionType=noul for exactly two described routes with explicit boolean answer values. Route edges use case:<stable-route-id>; the fallback edge uses else. Add each case child and the final else child in later calls using \
+				afterNodeId and branchPort.""").put("enum", values);
 	}
 
 	private static String description(String definitionJson) {

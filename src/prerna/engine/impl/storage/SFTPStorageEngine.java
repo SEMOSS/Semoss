@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
@@ -53,7 +54,6 @@ import com.hierynomus.sshj.transport.mac.Macs;
 
 import net.schmizz.sshj.DefaultConfig;
 import net.schmizz.sshj.SSHClient;
-import net.schmizz.sshj.SecurityProfile;
 import net.schmizz.sshj.sftp.FileAttributes;
 import net.schmizz.sshj.sftp.FileMode;
 import net.schmizz.sshj.sftp.FileMode.Type;
@@ -65,7 +65,6 @@ import net.schmizz.sshj.xfer.FileSystemFile;
 import net.schmizz.sshj.xfer.LocalDestFile;
 import net.schmizz.sshj.xfer.LocalSourceFile;
 import prerna.engine.api.StorageTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Constants;
 
 public class SFTPStorageEngine extends AbstractStorageEngine {
@@ -101,8 +100,8 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 	}
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.host = smssProp.getProperty(Constants.HOSTNAME);
 		this.port = smssProp.getProperty(Constants.PORT);
@@ -118,6 +117,7 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 				try {
 					this.keepAlive = Integer.parseInt(keepAliveStr);
 				} catch (Exception e) {
+					classLogger.warn("Error occurred trying to parse and get the keep alive interval");
 					classLogger.error("Failed to parse {}='{}'. Using default keepAlive={}.", KEEP_ALIVE_INTERVAL,
 							keepAliveStr, this.keepAlive, e);
 				}
@@ -129,6 +129,7 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 				try {
 					this.sshConnectionTimeout = Integer.parseInt(sshConnectionTimeoutStr);
 				} catch (Exception e) {
+					classLogger.warn("Error occurred trying to parse and get the ssh connection timeout");
 					classLogger.error("Failed to parse {}='{}'. Using default sshConnectionTimeout={}.", SSH_TIMEOUT,
 							sshConnectionTimeoutStr, this.sshConnectionTimeout, e);
 				}
@@ -140,6 +141,7 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 				try {
 					this.newConnection = Boolean.parseBoolean(newConnectionStr);
 				} catch (Exception e) {
+					classLogger.warn("Error occurred trying to parse and get the new connection boolean");
 					classLogger.error("Failed to parse {}='{}'. Using default newConnection={}.", NEW_CONNECTION,
 							newConnectionStr, this.newConnection, e);
 				}
@@ -155,17 +157,16 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 	}
 
 	/**
-	 * Offer SSHJ's widest algorithm set ({@link SecurityProfile#LEGACY}) in
-	 * standard mode, so older SFTP servers still connect. In FIPS deployments
-	 * restrict negotiation to the algorithms docker/SSHJ-FIPS.md enables, since
-	 * every SSHJ profile also offers algorithms outside that policy. See
-	 * docker/SSHJ-FIPS.md for the complete inventory and policy exclusions.
+	 * Keep SSHJ defaults in standard mode. In FIPS deployments explicitly restrict
+	 * negotiation: excluding ordinary BC dependencies does not filter SSHJ
+	 * defaults. See docker/SSHJ-FIPS.md for the complete inventory and policy
+	 * exclusions.
 	 */
 	static DefaultConfig createSshConfig() {
 		boolean fipsRequested = Boolean.getBoolean("org.bouncycastle.fips.approved_only")
 				|| Boolean.parseBoolean(System.getenv("SEMOSS_FIPS"));
 		if (!fipsRequested) {
-			return new DefaultConfig(SecurityProfile.LEGACY);
+			return new DefaultConfig();
 		}
 
 		// Do not silently use another provider when the deployment requests FIPS.
@@ -198,7 +199,7 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		try {
 			sshClient.loadKnownHosts();
 		} catch (IOException e) {
-			classLogger.warn("Continuing without the known hosts file: {}", e.getMessage());
+			classLogger.warn("Unable to find/load known hosts... ignoring error");
 		}
 		sshClient.addHostKeyVerifier(new PromiscuousVerifier());
 		sshClient.connect(this.host, Integer.parseInt(this.port.trim()));

@@ -85,14 +85,13 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(EMAIL_COL, "==", email));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", type));
 
-		boolean exists = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			exists = wrapper.hasNext();
+			return wrapper.hasNext();
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the user email exists.", e);
 		}
 
-		return exists;
+		return false;
 	}
 
 	/**
@@ -107,16 +106,15 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(USERID_COL));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(EMAIL_COL, "==", email));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", type));
-		String userId = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
-				userId = (String) wrapper.next().getValues()[0];
+				return (String) wrapper.next().getValues()[0];
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to retrieve user ID from email.", e);
 		}
 
-		return userId;
+		return null;
 	}
 
 	/**
@@ -131,8 +129,6 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 		AuthProvider provider = null;
 		try {
 			provider = AuthProvider.valueOf(type);
-			// Only native, LinOTP and LDAP passwords can be reset here; see
-			// userResetPassword for where each is changed
 			if (provider != AuthProvider.NATIVE && provider != AuthProvider.LINOTP && provider != AuthProvider.LDAP) {
 				throw new IllegalArgumentException("Cannot reset password for type = '" + type + "'");
 			}
@@ -145,7 +141,6 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 		}
 
 		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
-		// A random UUID is the one time token the reset link carries
 		String uniqueToken = UUID.randomUUID().toString();
 
 		try {
@@ -214,9 +209,6 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 					"This link to reset the password has expired, please request a new link");
 		}
 
-		// The token's email and login type find the account; a native password is
-		// stored in SMSS_USER, and LDAP and LinOTP passwords are changed through
-		// the configured LDAP authenticator
 		String userId = getUserIdFromEmail(email, provider.toString());
 		if (provider == AuthProvider.NATIVE) {
 			SecurityNativeUserUtils.performResetPassword(userId, newPassword);

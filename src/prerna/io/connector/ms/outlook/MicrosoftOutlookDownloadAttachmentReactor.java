@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.io.connector.ms.outlook;
 
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -38,11 +39,10 @@ import prerna.io.connector.ms.MicrosoftLoginUtils;
 
 /**
  * Downloads a file attached to a message in the signed in user's own Microsoft
- * 365 mailbox or their Online Archive into the insight folder.
+ * 365 mailbox into the insight folder.
  *
  * <p>
- * Required delegated Microsoft Graph scope: {@code Mail.Read}, and
- * {@code User.Read.All} to read the Online Archive.
+ * Required delegated Microsoft Graph scope: {@code Mail.Read}.
  * </p>
  */
 public class MicrosoftOutlookDownloadAttachmentReactor extends AbstractDownloadAttachmentReactor {
@@ -57,11 +57,9 @@ public class MicrosoftOutlookDownloadAttachmentReactor extends AbstractDownloadA
 	@Override
 	protected MailAttachmentContent downloadAttachment(User user, String id, String attachmentId) throws Exception {
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
-		// the main mailbox, or the Online Archive for a message listed from it
-		MicrosoftOutlookArchive.Read read = MicrosoftOutlookArchive.read(accessToken, id);
-		MicrosoftOutlookMailHelper helper = read.helper();
-		Map<String, Object> chosen = findAttachment(
-				helper.listAttachmentSummaries(accessToken, read.mailbox(), read.id()), attachmentId);
+		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
+		Map<String, Object> chosen = findAttachment(helper.listAttachmentSummaries(accessToken, null, id),
+				attachmentId);
 		if (chosen == null) {
 			return null;
 		}
@@ -69,15 +67,16 @@ public class MicrosoftOutlookDownloadAttachmentReactor extends AbstractDownloadA
 			throw new IllegalArgumentException("The attachment '" + chosen.get(NAME)
 					+ "' is not a file. An embedded message or a link to a file in a drive has no bytes to save.");
 		}
-		String name = String.valueOf(chosen.get(NAME));
-		if (chosen.get("size") instanceof Number size) {
-			MicrosoftOutlookMailHelper.checkDownloadSize(size.longValue(), name);
-		}
 		// only the one attachment is read with its bytes
-		byte[] bytes = helper.getAttachmentBytes(accessToken, read.mailbox(), read.id(),
-				String.valueOf(chosen.get("id")), name);
-		return new MailAttachmentContent(String.valueOf(chosen.get("id")), name,
-				chosen.get("contentType") == null ? null : chosen.get("contentType").toString(), bytes);
+		Map<String, Object> attachment = helper.getAttachment(accessToken, null, id, String.valueOf(chosen.get("id")));
+		Object contentBytes = attachment == null ? null : attachment.get("contentBytes");
+		if (contentBytes == null) {
+			throw new IllegalArgumentException(
+					"Microsoft Graph returned no content for the attachment: " + chosen.get(NAME));
+		}
+		return new MailAttachmentContent(String.valueOf(chosen.get("id")), String.valueOf(chosen.get(NAME)),
+				chosen.get("contentType") == null ? null : chosen.get("contentType").toString(),
+				Base64.getDecoder().decode(contentBytes.toString()));
 	}
 
 	/**

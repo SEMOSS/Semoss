@@ -50,7 +50,6 @@ import prerna.io.connector.calendar.EventRequest;
 import prerna.io.connector.calendar.EventTime;
 import prerna.io.connector.calendar.Recurrence;
 import prerna.io.connector.ms.MicrosoftMessageDisplay;
-import prerna.reactor.ReactorDefinition;
 import prerna.util.ValueUtils;
 
 /**
@@ -130,23 +129,6 @@ public final class GoogleCalendarEventMapper {
 	}
 
 	/**
-	 * Say in the schema what a Google Calendar event accepts, which is what
-	 * {@link #checkEventValues(EventRequest)} checks.
-	 *
-	 * @param key the key to add the accepted values to
-	 */
-	public static void defineEventValues(ReactorDefinition.Key key) {
-		switch (key.getName()) {
-		case "showAs" -> key.allowedValues(SHOW_AS_VALUES);
-		// an event carries one color
-		case "categories" -> key.maxItems(1);
-		default -> {
-			// every other key takes any value
-		}
-		}
-	}
-
-	/**
 	 * Describe one event.
 	 *
 	 * @param event        the event as Google returned it
@@ -170,8 +152,6 @@ public final class GoogleCalendarEventMapper {
 				"transparent".equals(event.get("transparency")) ? "free" : "busy", null, ownResponse(event, organizer),
 				reminderOf(event.get("reminders")), colorId == null ? List.of() : List.of(colorId.toString()),
 				event.get("recurringEventId") != null || event.get("recurrence") != null,
-				event.get("recurrence") != null ? ValueUtils.toStringOrNull(event.get("id"))
-						: ValueUtils.toStringOrNull(event.get("recurringEventId")),
 				descriptionOf(event.get("description")));
 	}
 

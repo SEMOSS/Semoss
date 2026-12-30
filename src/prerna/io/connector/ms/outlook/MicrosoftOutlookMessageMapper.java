@@ -296,7 +296,7 @@ public class MicrosoftOutlookMessageMapper {
 				ConnectorTimes.parseProviderTime(ValueUtils.toStringOrNull(message.get("receivedDateTime"))),
 				!Boolean.TRUE.equals(message.get("isRead")), Boolean.TRUE.equals(message.get("hasAttachments")),
 				bodyOf(message), uniqueBody, ValueUtils.toStringOrNull(message.get("webLink")), attachments,
-				displayBody, replyRecipients, Boolean.TRUE.equals(message.get("isDraft")));
+				displayBody, replyRecipients);
 	}
 
 	/**
@@ -337,25 +337,18 @@ public class MicrosoftOutlookMessageMapper {
 	}
 
 	/**
-	 * Describe one folder of the folder tree the way every mail reactor answers
-	 * with it.
+	 * Describe one folder the way every mail reactor answers with it.
 	 *
-	 * @param node    the folder, where it sits in the tree
-	 * @param inboxId the id of the mailbox's inbox, which goes by whatever name the
-	 *                user's language gives it, or null when it is not known
+	 * @param folder the folder as Graph returned it
 	 * @return the folder
 	 */
-	public static MailFolder toMailFolder(MicrosoftOutlookMailHelper.FolderNode node, String inboxId) {
-		Map<String, Object> folder = node.folder();
+	public static MailFolder toMailFolder(Map<String, Object> folder) {
 		Object total = folder.get("totalItemCount");
 		Object unread = folder.get("unreadItemCount");
-		Object children = folder.get("childFolderCount");
-		String id = ValueUtils.toStringOrNull(folder.get("id"));
-		return new MailFolder(id, ValueUtils.toStringOrNull(folder.get("displayName")), MailFolder.FOLDER,
-				id != null && id.equals(inboxId) ? MailFolder.INBOX : null, node.parentId(), node.path(), node.depth(),
+		return new MailFolder(ValueUtils.toStringOrNull(folder.get("id")),
+				ValueUtils.toStringOrNull(folder.get("displayName")), MailFolder.FOLDER,
 				total instanceof Number ? ((Number) total).longValue() : null,
-				unread instanceof Number ? ((Number) unread).longValue() : null,
-				children instanceof Number ? ((Number) children).longValue() : null);
+				unread instanceof Number ? ((Number) unread).longValue() : null);
 	}
 
 	/**

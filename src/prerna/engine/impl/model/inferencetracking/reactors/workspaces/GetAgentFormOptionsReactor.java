@@ -35,7 +35,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.hooks.AgentHookRegistry;
 import prerna.reactor.agent.runtime.PlatformAgentTools;
 import prerna.sablecc2.om.PixelDataType;
@@ -65,12 +64,12 @@ public class GetAgentFormOptionsReactor extends AbstractReactor {
 			options.put("default_tools", new ArrayList<>());
 		}
 		options.put("known_hook_kinds", new ArrayList<>(AgentHookRegistry.knownKinds()));
+		options.put("hook_capabilities", AgentHookRegistry.formCapabilities());
 		return new NounMetadata(options, PixelDataType.MAP);
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Get the built-in agent tool catalog and known hook kinds for creating an agent").noKeys();
+	public String getReactorDescription() {
+		return "Get the built-in agent tool catalog and hook configuration capabilities for creating an agent";
 	}
 }

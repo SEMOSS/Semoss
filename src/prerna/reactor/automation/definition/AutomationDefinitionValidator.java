@@ -59,9 +59,9 @@ import prerna.reactor.automation.utils.AutomationRuntimeUtils;
  *
  * <p>
  * The graph structure remains separate from implementation source. The graph is
- * the business-editable contract; typed Java/direct implementations and explicit
- * developer.python blocks implement that contract without changing its node,
- * port, or capability declarations.
+ * the business-editable contract; generated Python and developer-owned blocks
+ * implement that contract without changing its node, port, or capability
+ * declarations.
  */
 public final class AutomationDefinitionValidator {
 
@@ -192,25 +192,15 @@ public final class AutomationDefinitionValidator {
 			@SuppressWarnings("unchecked")
 			Map<String, Object> nodeConfig = config instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
 			validateNodeConfig(nodeId, typedNode, nodeConfig);
-			if (typedNode != AutomationNodeType.DEVELOPER_PYTHON
-					&& nodeConfig.containsKey(AutomationConstants.CONFIG_PYTHON_SOURCE)) {
-				throw new IllegalArgumentException("Only developer.python nodes may own Python source; node '"
-						+ nodeId + "' is type '" + nodeType + "'.");
-			}
 			Object codeMode = node.get(AutomationConstants.NODE_FIELD_CODE_MODE);
 			if (codeMode != null && !AutomationConstants.NODE_CODE_MODE_GENERATED.equals(codeMode)
 					&& !AutomationConstants.NODE_CODE_MODE_CUSTOM.equals(codeMode)) {
 				throw new IllegalArgumentException("Node '" + nodeId + "' has unsupported codeMode: " + codeMode + ".");
 			}
-			if (typedNode == AutomationNodeType.DEVELOPER_PYTHON
-					&& !AutomationConstants.NODE_CODE_MODE_CUSTOM.equals(codeMode)) {
-				throw new IllegalArgumentException(
-						"Explicit Python node '" + nodeId + "' must use custom mode.");
-			}
-			if (typedNode != AutomationNodeType.DEVELOPER_PYTHON
+			if (isJavaOwnedNode(typedNode)
 					&& !AutomationConstants.NODE_CODE_MODE_GENERATED.equals(codeMode)) {
 				throw new IllegalArgumentException(
-						"Typed node '" + nodeId + "' must use generated mode; only developer.python may be custom.");
+						"Java-owned node '" + nodeId + "' must use generated mode.");
 			}
 			if (AutomationConstants.NODE_CODE_MODE_CUSTOM.equals(codeMode) && !(config instanceof Map<?, ?>)) {
 				throw new IllegalArgumentException("Custom node '" + nodeId + "' must declare a config object.");
@@ -255,6 +245,11 @@ public final class AutomationDefinitionValidator {
 			requireConfigString(nodeId, config, "text");
 			validateOptionalConfigObject(nodeId, config, AutomationConstants.CONFIG_PARAM_VALUES);
 		}
+		case MODEL_NER -> {
+			requireConfigString(nodeId, config, "text");
+			requireConfigStringListOrPlaceholder(nodeId, config, "entities");
+			validateOptionalStringListOrPlaceholder(nodeId, config, "maskEntities");
+		}
 		case MODEL_VISION -> {
 			requireConfigString(nodeId, config, "prompt");
 			validateOptionalConfigString(nodeId, config, "image");
@@ -294,41 +289,12 @@ public final class AutomationDefinitionValidator {
 		}
 		case FUNCTION_EXECUTE -> requireConfigObject(nodeId, config, "arguments");
 		case APP_PIXEL -> requireConfigString(nodeId, config, "pixel");
-		case EXPORT_TEMPLATE_PPTX -> validateTemplatePptxConfig(nodeId, config);
 		case AGENT_RUN -> {
-			validateOptionalConfigString(nodeId, config, AutomationConstants.CONFIG_WORKSPACE_ID);
+			requireConfigString(nodeId, config, AutomationConstants.CONFIG_WORKSPACE_ID);
 			requireConfigString(nodeId, config, AutomationConstants.CONFIG_COMMAND);
 			validateOptionalConfigObject(nodeId, config, AutomationConstants.CONFIG_PARAM_VALUES);
 			validateOptionalConfigObject(nodeId, config, "paramMap");
 			validateOptionalConfigObject(nodeId, config, "agentParams");
-			Object skills = config.get(AutomationConstants.CONFIG_SKILLS);
-			if (skills != null && !(skills instanceof List<?> list && list.stream().allMatch(String.class::isInstance))) {
-				throw new IllegalArgumentException(
-						"Automation agent node '" + nodeId + "' skills configuration must be a list of skill ids.");
-			}
-			// the room's mcp option shape: a run reads the id, the room's settings show the name and type
-			Object mcps = config.get(AutomationConstants.CONFIG_MCPS);
-			if (mcps != null && !(mcps instanceof List<?> list && list.stream().allMatch(mcp -> mcp instanceof Map<?, ?> ref
-					&& ref.get("id") instanceof String && ref.get("name") instanceof String
-					&& ref.get("type") instanceof String))) {
-				throw new IllegalArgumentException("Automation agent node '" + nodeId
-						+ "' mcps configuration must be a list of {id, name, type} engines or projects.");
-			}
-			Object routine = config.get(AutomationConstants.CONFIG_COLLABORATION_ROUTINE);
-			if (routine != null && !(routine instanceof Boolean)) {
-				throw new IllegalArgumentException("Automation agent node '" + nodeId
-						+ "' collaborationRoutine configuration must be a boolean when provided.");
-			}
-			Object routineId = config.get(AutomationConstants.CONFIG_ROUTINE_ID);
-			if (routineId != null && !(routineId instanceof String)) {
-				throw new IllegalArgumentException("Automation agent node '" + nodeId
-						+ "' routineId configuration must be a string when provided.");
-			}
-			Object routineDelivery = config.get(AutomationConstants.CONFIG_ROUTINE_DELIVERY);
-			if (routineDelivery != null && !(routineDelivery instanceof String)) {
-				throw new IllegalArgumentException("Automation agent node '" + nodeId
-						+ "' routineDelivery configuration must be a string when provided.");
-			}
 			Object wait = config.get(AutomationConstants.CONFIG_WAIT);
 			if (wait != null && !(wait instanceof Boolean)) {
 				throw new IllegalArgumentException(
@@ -343,87 +309,6 @@ public final class AutomationDefinitionValidator {
 		case TRIGGER_START, DEVELOPER_PYTHON -> {
 			// These node types have no additional required configuration here.
 		}
-		}
-	}
-
-	private static void validateTemplatePptxConfig(String nodeId, Map<String, Object> config) {
-		requireConfigString(nodeId, config, "templateFile");
-		// Blank is fine: the run then uses the default file name.
-		Object outputFileName = config.get("outputFileName");
-		if (outputFileName != null && !(outputFileName instanceof String)) {
-			throw new IllegalArgumentException("Node '" + nodeId + "' config.outputFileName must be a string.");
-		}
-		Object replacements = config.get("replacements");
-		if (replacements == null) {
-			return;
-		}
-		if (!(replacements instanceof List<?> list)) {
-			throw new IllegalArgumentException("Node '" + nodeId + "' config.replacements must be a list.");
-		}
-		for (int index = 0; index < list.size(); index++) {
-			String field = "config.replacements[" + index + "]";
-			if (!(list.get(index) instanceof Map<?, ?> replacement)) {
-				throw new IllegalArgumentException("Node '" + nodeId + "' " + field + " must be an object.");
-			}
-			requireTemplatePptxString(nodeId, replacement, field, "shapeName", false);
-			Object type = replacement.get("type");
-			if ("text".equals(type) || "image".equals(type)) {
-				requireTemplatePptxString(nodeId, replacement, field, "value", true);
-			} else if ("chart".equals(type)) {
-				validateTemplatePptxChart(nodeId, replacement, field);
-			} else {
-				throw new IllegalArgumentException(
-						"Node '" + nodeId + "' " + field + ".type must be text, image, or chart.");
-			}
-		}
-	}
-
-	private static void validateTemplatePptxChart(String nodeId, Map<?, ?> replacement, String field) {
-		Object categories = replacement.get("categories");
-		if (!isScopePlaceholderValue(categories)
-				&& !(categories instanceof List<?> list && list.stream().allMatch(String.class::isInstance))) {
-			throw new IllegalArgumentException("Node '" + nodeId + "' " + field
-					+ ".categories must be a list of strings or an exact ${upstream_list} reference.");
-		}
-		Object series = replacement.get("series");
-		if (isScopePlaceholderValue(series)) {
-			return;
-		}
-		if (!(series instanceof List<?> seriesList)) {
-			throw new IllegalArgumentException("Node '" + nodeId + "' " + field
-					+ ".series must be a list or an exact ${upstream_list} reference.");
-		}
-		for (int index = 0; index < seriesList.size(); index++) {
-			String seriesField = field + ".series[" + index + "]";
-			if (!(seriesList.get(index) instanceof Map<?, ?> entry)) {
-				throw new IllegalArgumentException("Node '" + nodeId + "' " + seriesField + " must be an object.");
-			}
-			requireTemplatePptxString(nodeId, entry, seriesField, "name", false);
-			Object values = entry.get("values");
-			if (isScopePlaceholderValue(values)) {
-				continue;
-			}
-			if (!(values instanceof List<?> valueList) || !valueList.stream()
-					.allMatch(value -> value instanceof Number number && Double.isFinite(number.doubleValue()))) {
-				throw new IllegalArgumentException("Node '" + nodeId + "' " + seriesField
-						+ ".values must be a list of numbers or an exact ${upstream_list} reference.");
-			}
-			if (categories instanceof List<?> categoryList && valueList.size() != categoryList.size()) {
-				throw new IllegalArgumentException("Node '" + nodeId + "' " + seriesField
-						+ ".values must have one number per category.");
-			}
-		}
-	}
-
-	private static boolean isScopePlaceholderValue(Object value) {
-		return value instanceof String string && isScopePlaceholder(string.trim());
-	}
-
-	private static void requireTemplatePptxString(String nodeId, Map<?, ?> object, String field, String key,
-			boolean allowBlank) {
-		if (!(object.get(key) instanceof String string) || !allowBlank && string.isBlank()) {
-			throw new IllegalArgumentException("Node '" + nodeId + "' " + field + "." + key
-					+ (allowBlank ? " must be a string." : " must be a nonblank string."));
 		}
 	}
 
@@ -522,6 +407,7 @@ public final class AutomationDefinitionValidator {
 	}
 
 	private static void validateTriggerConfig(String nodeId, Map<String, Object> config) {
+		validateOptionalSource(nodeId, config, AutomationConstants.CONFIG_PYTHON_SOURCE);
 		if (!config.containsKey(AutomationConstants.CONFIG_GLOBALS)) {
 			return;
 		}
@@ -1243,8 +1129,13 @@ public final class AutomationDefinitionValidator {
 					throw new IllegalArgumentException("Loop node '" + loopNodeId
 							+ "' cannot contain an agent.run node because durable input waits inside iterations are not supported.");
 				}
+				if (requireExecutableGraph && AutomationConstants.NODE_DATABASE_QUERY.equals(bodyType)
+						&& !AutomationConstants.NODE_CODE_MODE_CUSTOM
+								.equals(bodyNode.get(AutomationConstants.NODE_FIELD_CODE_MODE))) {
+					throw new IllegalArgumentException("Loop node '" + loopNodeId
+							+ "' cannot contain a generated database.query node because frame outputs inside iterations are not supported.");
+				}
 			}
-
 			Map<String, String> bodyNodeTypes = validateNodes(bodyNodes, false);
 			for (String bodyNodeId : bodyNodeTypes.keySet()) {
 				if (!allNodeIds.add(bodyNodeId)) {
@@ -1252,7 +1143,6 @@ public final class AutomationDefinitionValidator {
 							"Automation definition has duplicate node id: " + bodyNodeId + ".");
 				}
 			}
-
 			for (Map<String, Object> bodyNode : bodyNodes) {
 				Object outputVariable = bodyNode.get(AutomationConstants.NODE_FIELD_OUTPUT_VAR);
 				if (outputVariable instanceof String value && parentOutputVariables.contains(value)) {

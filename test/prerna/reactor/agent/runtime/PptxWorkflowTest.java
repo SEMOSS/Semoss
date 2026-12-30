@@ -65,7 +65,6 @@ import prerna.collaboration.CollaborationUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
-import prerna.om.Insight;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.config.AgentConfig;
 
@@ -82,7 +81,7 @@ class PptxWorkflowTest {
 	void setup() throws Exception {
 		Files.writeString(root.resolve("build-deck.js"), "generator v1");
 		operations = new FakeOperations();
-		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
+		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations);
 	}
 
 	@Test
@@ -126,7 +125,7 @@ class PptxWorkflowTest {
 	@Test
 	void withoutAVisionModelTheAuthorIsToldAndNoReviewIsAttempted() {
 		operations.unavailable = "Selected model does not support image input";
-		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
+		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations);
 		assertTrue(workflow.guidance(0).contains("Visual review is unavailable in this run"));
 		workflow.build(Map.of("generator", "build-deck.js", "filePath", "deck.pptx", "expectedSlides", 2), 1);
 		assertEquals(0, operations.reviewCalls);
@@ -136,23 +135,9 @@ class PptxWorkflowTest {
 	}
 
 	@Test
-	void withReviewDisabledAValidBuildIsDeliveredCleanWithoutSpawningTheReviewer() {
-		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, false);
-		assertTrue(workflow.guidance(0).contains("Visual review is disabled for this agent"));
-		var result = workflow.build(args, 1);
-		assertEquals(0, operations.reviewCalls, "an explicit engine must not force a review either");
-		assertTrue(workflow.isTerminal());
-		assertEquals("complete", result.getString("status"));
-		assertNull(workflow.completionError());
-		assertNull(workflow.completionWarning());
-		assertFalse(workflow.finalText().contains("visual review"), workflow.finalText());
-		assertEquals("not_started", result.getJSONObject("reviewOutcome").getString("status"));
-	}
-
-	@Test
 	void anExplicitVisionEngineIsStillReviewedWhenTheDefaultHasNoVision() {
 		operations.unavailable = "Selected model does not support image input";
-		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
+		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations);
 		workflow.build(args, 1);
 		assertEquals(1, operations.reviewCalls);
 	}
@@ -376,7 +361,7 @@ class PptxWorkflowTest {
 		assertEquals(result.getJSONObject("artifact").toMap(), saved.getJSONObject("artifact").toMap());
 		assertEquals(workflow.completionWarning(), progress.get().get("warning"));
 		assertEquals(1, operations.reviewCalls);
-		var resumed = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
+		var resumed = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations);
 		var restore = PptxWorkflow.class.getDeclaredMethod("restore");
 		restore.setAccessible(true);
 		restore.invoke(resumed);
@@ -551,8 +536,8 @@ class PptxWorkflowTest {
 		String savedHash = PptxWorkflow.hash(root.resolve("deck.pptx"));
 		var room = mock(Room.class);
 		var messages = new ArrayList<AbstractMessage>();
-		messages.add(ResponseMessage.toolResponses(List.of(new HashMap<>(
-				Map.of("id", "read-generator", "name", "ReadFile", "input", Map.of("path", "build-deck.js"))))));
+		messages.add(ResponseMessage.toolResponses(
+				List.of(Map.of("id", "read-generator", "name", "ReadFile", "input", Map.of("path", "build-deck.js")))));
 		when(room.getMessages()).thenReturn(messages);
 		when(room.getOptionsMap()).thenReturn(new HashMap<>());
 		when(room.getSystemPromptForModel()).thenReturn("Stable PPTX author instructions");
@@ -566,8 +551,6 @@ class PptxWorkflowTest {
 		});
 		var ctx = mock(AgentRunContext.class);
 		when(ctx.getRoom()).thenReturn(room);
-		// a run always belongs to an insight, whose user decides which skills are offered
-		when(ctx.getInsight()).thenReturn(mock(Insight.class));
 		when(ctx.getParamMap()).thenReturn(Map.of());
 		when(ctx.isResumeMode()).thenReturn(true);
 		when(ctx.getMaxTurns()).thenReturn(40);

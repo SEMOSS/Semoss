@@ -94,16 +94,15 @@ public final class AutomationNodeCatalog {
 		List<AutomationNodeDefinition> definitions = new ArrayList<>();
 		definitions.add(definition(AutomationNodeType.TRIGGER_START, "Start",
 				"Begins this automation when it is triggered.", Map.of(),
-				List.of(field("globals", ConfigFieldType.GLOBALS, "Inputs", false, List.of())),
+				List.of(field("globals", ConfigFieldType.GLOBALS, "Inputs", false, List.of()),
+						field("pythonSource", ConfigFieldType.CODE, "Setup Python", false, "")),
 				List.of(), List.of(CONTROL_OUTPUT)));
 
 		definitions.add(definition(AutomationNodeType.DATABASE_QUERY, "Query database",
 				"Retrieve bounded rows with a database query.",
-				orderedConfig("engineId", "", "query", "", "parameters", List.of(), "limit",
-						AutomationConstants.DEFAULT_DB_QUERY_LIMIT),
+				orderedConfig("engineId", "", "query", "", "limit", AutomationConstants.DEFAULT_DB_QUERY_LIMIT),
 				List.of(engineField(IEngine.CATALOG_TYPE.DATABASE),
 						field("query", ConfigFieldType.CODE, "Query", true, ""),
-						field("parameters", ConfigFieldType.JSON, "Parameters", false, List.of()),
 						boundedIntegerField("limit", "Result limit", AutomationConstants.DEFAULT_DB_QUERY_LIMIT,
 								AutomationConstants.DB_QUERY_MIN_LIMIT, AutomationConstants.DB_QUERY_MAX_LIMIT)),
 				controlInputs(), controlAndResultOutputs()));
@@ -139,6 +138,13 @@ public final class AutomationNodeCatalog {
 						field("urls", ConfigFieldType.STRING_LIST, "Media URLs", false, List.of()),
 						field("prompt", ConfigFieldType.TEXT, "Question about the media", true, ""),
 						field("paramValues", ConfigFieldType.JSON, "Model parameters", false, Map.of())),
+				controlInputs(), controlAndResultOutputs()));
+		definitions.add(definition(AutomationNodeType.MODEL_NER, "Extract entities", "Find named entities in text.",
+				orderedConfig("engineId", "", "text", "", "entities", List.of(), "maskEntities", List.of()),
+				List.of(engineField(IEngine.CATALOG_TYPE.MODEL),
+						field("text", ConfigFieldType.TEXT, "Text to analyze", true, ""),
+						field("entities", ConfigFieldType.STRING_LIST, "Entity types", true, List.of()),
+						field("maskEntities", ConfigFieldType.STRING_LIST, "Entity types to mask", false, List.of())),
 				controlInputs(), controlAndResultOutputs()));
 
 		definitions.add(storageDefinition(AutomationNodeType.STORAGE_LIST, "List files",
@@ -182,17 +188,10 @@ public final class AutomationNodeCatalog {
 				List.of(field("appId", ConfigFieldType.STRING, "App", false, ""),
 						field("pixel", ConfigFieldType.CODE, "Pixel", true, "")),
 				controlInputs(), controlAndResultOutputs()));
-		definitions.add(definition(AutomationNodeType.EXPORT_TEMPLATE_PPTX, "Fill PowerPoint template",
-				"Replace named shapes in a PowerPoint template with text, images, or charts.",
-				orderedConfig("templateFile", "", "replacements", List.of(), "outputFileName", ""),
-				List.of(field("templateFile", ConfigFieldType.STRING, "Template file", true, ""),
-						field("replacements", ConfigFieldType.JSON, "Replacements", false, List.of()),
-						field("outputFileName", ConfigFieldType.STRING, "Output file name", false, "")),
-				controlInputs(), controlAndResultOutputs()));
 		definitions.add(
 				definition(AutomationNodeType.AGENT_RUN, "Run agent", "Run a configured SEMOSS agent with a prompt.",
 						orderedConfig("workspaceId", "", "engineId", "", "command", ""),
-						List.of(field("workspaceId", ConfigFieldType.STRING, "Agent", false, ""),
+						List.of(field("workspaceId", ConfigFieldType.STRING, "Agent", true, ""),
 								engineField(IEngine.CATALOG_TYPE.MODEL),
 								field("command", ConfigFieldType.TEXT, "Instruction", true, "")),
 						controlInputs(), controlAndResultOutputs()));

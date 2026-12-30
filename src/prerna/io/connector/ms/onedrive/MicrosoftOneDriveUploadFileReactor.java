@@ -35,12 +35,12 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Utility;
 import prerna.util.ValueUtils;
 
 /**
@@ -72,16 +72,6 @@ import prerna.util.ValueUtils;
  * into a folder that is not there with a 404 rather than creating it, so create
  * it with {@code MicrosoftOneDriveCreateFolder} first.
  * </p>
- *
- * <p>
- * A file that {@code MicrosoftOneDriveDownloadFile} wrote can be saved back
- * over the file it was downloaded from: pass it with a conflict behavior of
- * {@code replace} and no destination. The download recorded where it came from
- * and which version it held, so the upload reaches the original wherever it
- * lives. When somebody changed the original in the meantime the upload is
- * refused rather than discarding their change unseen; once that has been said,
- * the same upload asked for again replaces it.
- * </p>
  */
 public class MicrosoftOneDriveUploadFileReactor extends AbstractMicrosoftOneDriveReactor {
 
@@ -111,7 +101,7 @@ public class MicrosoftOneDriveUploadFileReactor extends AbstractMicrosoftOneDriv
 			User user = this.insight.getUser();
 			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 
-			File sourceFile = getInsightFile(filePath);
+			File sourceFile = resolveInsightFile(filePath);
 			// default the name in the drive to whatever the source file is called
 			if (name == null) {
 				name = sourceFile.getName();
@@ -132,27 +122,74 @@ public class MicrosoftOneDriveUploadFileReactor extends AbstractMicrosoftOneDriv
 		}
 	}
 
+	/**
+	 * Resolves a path against the insight folder, which is the root this reactor
+	 * uploads from.
+	 *
+	 * <p>
+	 * {@link Utility#normalizePath} collapses any {@code ..} segments and rejects a
+	 * path that climbs above its root, which is the same guard the insight asset
+	 * reactors use. Stripping a leading slash afterwards keeps an absolute path
+	 * from being read as one, so it resolves under the insight folder like any
+	 * other relative path.
+	 * </p>
+	 *
+	 * @param requestedPath path relative to the insight folder
+	 * @return the resolved, readable file
+	 * @throws SemossPixelException if the path is not valid or does not point at a
+	 *                              readable file
+	 */
+	private File resolveInsightFile(String requestedPath) {
+		String insightFolder = this.insight.getInsightFolder();
+		File insightFolderFile = new File(insightFolder);
+
+		String relativePath;
+		try {
+			relativePath = Utility.normalizePath(requestedPath);
+		} catch (IllegalArgumentException e) {
+			classLogger.error("Rejected an invalid OneDrive upload path '{}'", requestedPath, e);
+			throw new SemossPixelException("The file path is not valid: " + requestedPath);
+		}
+		while (relativePath.startsWith("/")) {
+			relativePath = relativePath.substring(1);
+		}
+		if (relativePath.isEmpty()) {
+			throw new SemossPixelException("A file path is required to upload to OneDrive.");
+		}
+
+		File sourceFile = new File(insightFolderFile, relativePath);
+		if (!sourceFile.exists() || !sourceFile.isFile()) {
+			throw new SemossPixelException("No file exists in the insight folder at: " + relativePath);
+		}
+		return sourceFile;
+	}
+
+	@Override
+	public String getReactorDescription() {
+		return "Upload a file from the insight folder into OneDrive, into the signed in user's own drive or into a folder shared with them.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return "Path of the file to upload, relative to the insight folder.";
+		} else if (key.equals(ReactorKeysEnum.NAME.getKey())) {
+			return "Optional name to give the file in the drive. The source file name is used when omitted.";
+		} else if (key.equals(ITEM_ID)) {
+			return "Optional id of the folder to upload into. The drive root is used when omitted.";
+		} else if (key.equals(PATH)) {
+			return "Optional path of the folder to upload into, relative to the drive root, or relative to the folder the item id names when both are given. The folder has to exist already.";
+		} else if (key.equals(CONFLICT_BEHAVIOR)) {
+			return "Optional behavior when a file of the same name is already there: fail, rename or replace. Defaults to rename.";
+		}
+		return super.getDescriptionForKey(key);
+	}
+
 	@Override
 	public Map<String, String> getMcpToolMetadata() {
 		// writes to the user's OneDrive, so an agent asks before running it
 		Map<String, String> meta = super.getMcpToolMetadata();
 		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
 		return meta;
-	}
-
-	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Upload a file from the insight folder into OneDrive, into the signed in user's own drive or into a folder shared with them. To save a file that was downloaded from OneDrive back over its original, pass only the file path and a conflict behavior of replace: it goes to the file it was downloaded from, wherever that is. When the original was changed in OneDrive after the download nothing is uploaded and the result says so; uploading again the same way then replaces it.")
-				.key(DRIVE_ID, DRIVE_ID_DESCRIPTION)
-				.key(ReactorKeysEnum.FILE_PATH, "Path of the file to upload, relative to the insight folder.")
-				.key(ReactorKeysEnum.NAME,
-						"Optional name to give the file in the drive. The source file name is used when omitted.")
-				.key(ITEM_ID, "Optional id of the folder to upload into. The drive root is used when omitted.")
-				.key(PATH,
-						"Optional path of the folder to upload into, relative to the drive root, or relative to the folder the item id names when both are given. The folder has to exist already.")
-				.key(CONFLICT_BEHAVIOR,
-						key -> key.allowedValues(MicrosoftOneDriveHelper.CONFLICT_BEHAVIORS).description(
-								"Optional behavior when a file of the same name is already there: fail, rename or replace. Defaults to rename."));
 	}
 }

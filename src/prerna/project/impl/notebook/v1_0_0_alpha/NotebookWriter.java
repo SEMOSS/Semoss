@@ -94,7 +94,7 @@ public class NotebookWriter implements INotebookBuilder {
 				// we now need to move the information from the blocks json
 				// into the notebook we are writing
 				File writeNotebook = new File(
-						Utility.childPath(writeDir.getAbsolutePath(), notebookName + ".ipynb", "notebook name"));
+						Utility.normalizePath(writeDir.getAbsolutePath() + "/" + notebookName + ".ipynb"));
 
 				JsonArray cellsArray = new JsonArray();
 				for (JsonElement blocksCell : blocksCells) {

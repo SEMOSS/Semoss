@@ -52,17 +52,17 @@ public class DropboxTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String[] DEFAULT_BEAN_PROPS = { "name", "email", "profile" };
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String providerKey) {
+	protected String getDefaultAuthorizeUrl(String prefix) {
 		return AUTH_URL;
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String providerKey) {
+	protected String getDefaultTokenUrl(String prefix) {
 		return TOKEN_URL;
 	}
 
 	@Override
-	protected String getDefaultUserInfoUrl(String providerKey) {
+	protected String getDefaultUserInfoUrl(String prefix) {
 		return USER_INFO_URL;
 	}
 
@@ -87,9 +87,14 @@ public class DropboxTokenFiller extends AbstractOAuthTokenFiller {
 	}
 
 	@Override
-	protected Map<String, String> getExtraAuthorizeParams(String providerKey) {
+	protected boolean includeState() {
+		return false;
+	}
+
+	@Override
+	protected Map<String, String> getExtraAuthorizeParams(String prefix) {
 		Map<String, String> extra = new LinkedHashMap<>();
-		String role = socialData.getProviderProperty(providerKey, "role");
+		String role = socialData.getProperty(prefix + "role");
 		if (!ValueUtils.isBlank(role)) {
 			extra.put("require_role", role);
 		}

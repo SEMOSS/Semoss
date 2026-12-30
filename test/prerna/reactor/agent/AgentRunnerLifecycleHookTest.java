@@ -45,24 +45,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.javatuples.Pair;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
-import prerna.auth.User;
-import prerna.auth.utils.SecurityEngineUtils;
-import prerna.auth.utils.SecurityModelMetadataUtils;
-import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.om.Insight;
 import prerna.reactor.agent.config.AgentConfig;
 import prerna.reactor.agent.config.AgentConfigLoader;
-import prerna.reactor.agent.run.AgentRunService;
 import prerna.reactor.agent.skill.SkillStager;
 import prerna.util.Utility;
 
@@ -92,9 +85,6 @@ class AgentRunnerLifecycleHookTest {
 	private IAgentHarness harness;
 	private AgentConfig agentConfig;
 	private AgentHarnessResult harnessResult;
-	private MockedStatic<SecurityEngineUtils> engineSecurity;
-	private MockedStatic<SecurityModelMetadataUtils> modelMetadata;
-	private MockedStatic<AgentRunService> runs;
 
 	@BeforeEach
 	void setUp() {
@@ -107,30 +97,12 @@ class AgentRunnerLifecycleHookTest {
 
 		when(room.getId()).thenReturn(ROOM_ID);
 		when(room.getModelId()).thenReturn(MODEL_ID);
-		when(room.getUserIdAndType()).thenReturn(Pair.with("user-1", "NATIVE"));
+		when(room.getUserId()).thenReturn("user-1");
 		when(room.getOptionsMap()).thenReturn(new HashMap<>());
 		when(room.getRoomFolderPath()).thenReturn(System.getProperty("java.io.tmpdir"));
 
 		when(agentConfig.getSkills()).thenReturn(Collections.emptyList());
 		when(harness.getName()).thenReturn("test_harness");
-
-		User user = mock(User.class);
-		when(insight.getUser()).thenReturn(user);
-		engineSecurity = Mockito.mockStatic(SecurityEngineUtils.class);
-		engineSecurity.when(() -> SecurityEngineUtils.userCanViewEngine(user, MODEL_ID)).thenReturn(true);
-		engineSecurity.when(() -> SecurityEngineUtils.getEngineType(MODEL_ID)).thenReturn(IEngine.CATALOG_TYPE.MODEL);
-		modelMetadata = Mockito.mockStatic(SecurityModelMetadataUtils.class);
-		// No subagent works in the room's folder
-		AgentRunService service = mock(AgentRunService.class);
-		runs = Mockito.mockStatic(AgentRunService.class);
-		runs.when(AgentRunService::get).thenReturn(service);
-	}
-
-	@AfterEach
-	void tearDown() {
-		runs.close();
-		modelMetadata.close();
-		engineSecurity.close();
 	}
 
 	/**
@@ -162,7 +134,7 @@ class AgentRunnerLifecycleHookTest {
 			return harnessResult;
 		});
 
-		skill.when(() -> SkillStager.stage(any(), anyList(), any())).then(inv -> null);
+		skill.when(() -> SkillStager.stage(any(), anyList())).then(inv -> null);
 	}
 
 	// ---------- ordering ----------
@@ -377,30 +349,6 @@ class AgentRunnerLifecycleHookTest {
 
 			assertSame(harnessResult, hook.afterRunResult, "afterRun hook should receive harness result");
 			assertSame(harnessResult, hook.beforeDeInitResult, "beforeAgentDeInit hook should receive harness result");
-		}
-	}
-
-	// ---------- skill files ----------
-
-	@Test
-	void aRunThatStartsRemovesDetachedSkillsAndOneThatResumesDoesNot() throws Exception {
-		String folder = room.getRoomFolderPath();
-		for (boolean resumed : new boolean[] { false, true }) {
-			try (MockedStatic<RoomUtils> roomUtils = Mockito.mockStatic(RoomUtils.class);
-					MockedStatic<Utility> utility = Mockito.mockStatic(Utility.class);
-					MockedStatic<AgentConfigLoader> loader = Mockito.mockStatic(AgentConfigLoader.class);
-					MockedStatic<AgentHarnessRegistry> registry = Mockito.mockStatic(AgentHarnessRegistry.class);
-					MockedStatic<SkillStager> skill = Mockito.mockStatic(SkillStager.class)) {
-
-				stubStatics(roomUtils, utility, loader, registry, skill, List.of());
-
-				AgentRunner.run(ROOM_ID, "hello", null, "test_harness", 10, 0, new HashMap<>(), new HashMap<>(), null,
-						null, null, insight, resumed);
-
-				skill.verify(() -> SkillStager.unstageDetachedFromRoom(folder, List.of()),
-						Mockito.times(resumed ? 0 : 1));
-				skill.verify(() -> SkillStager.stage(folder, List.of(), insight.getUser()));
-			}
 		}
 	}
 

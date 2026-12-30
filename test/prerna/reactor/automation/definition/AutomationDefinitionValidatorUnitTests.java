@@ -28,9 +28,7 @@
 package prerna.reactor.automation.definition;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -229,53 +227,6 @@ public class AutomationDefinitionValidatorUnitTests {
 		}
 	}
 
-	private static Map<String, Object> templatePptxConfig(Object... replacements) {
-		Map<String, Object> config = new LinkedHashMap<>();
-		config.put("templateFile", "templates/deck.pptx");
-		config.put("replacements", List.of(replacements));
-		return config;
-	}
-
-	private static void validateTemplatePptx(Map<String, Object> config) {
-		AutomationDefinitionValidator.parseAndValidateForAuthoring(
-				definition(Map.of(), workNode(AutomationConstants.NODE_EXPORT_TEMPLATE_PPTX, config)));
-	}
-
-	@Test
-	void acceptsTemplatePptxTextImageAndChartReplacements() {
-		validateTemplatePptx(templatePptxConfig(Map.of("shapeName", "Title", "type", "text", "value", "Q3"),
-				Map.of("shapeName", "Logo", "type", "image", "value", "assets/logo.png"),
-				Map.of("shapeName", "Revenue", "type", "chart", "categories", List.of("A", "B"), "series",
-						List.of(Map.of("name", "2026", "values", List.of(1, 2.5))))));
-		validateTemplatePptx(templatePptxConfig());
-		for (String fileName : List.of("", "Q${quarter}_Report")) {
-			Map<String, Object> named = templatePptxConfig();
-			named.put("outputFileName", fileName);
-			validateTemplatePptx(named);
-		}
-		validateTemplatePptx(templatePptxConfig(Map.of("shapeName", "Revenue", "type", "chart", "categories",
-				"${labels}", "series", List.of(Map.of("name", "2026", "values", "${amounts}")))));
-	}
-
-	@Test
-	void rejectsInvalidTemplatePptxConfig() {
-		Map<String, Object> missingTemplate = templatePptxConfig();
-		missingTemplate.put("templateFile", " ");
-		Map<String, Object> numericFileName = templatePptxConfig();
-		numericFileName.put("outputFileName", 2026);
-		List<Map<String, Object>> invalid = List.of(missingTemplate, numericFileName,
-				templatePptxConfig(Map.of("shapeName", "Title", "type", "video", "value", "x")),
-				templatePptxConfig(Map.of("shapeName", "", "type", "text", "value", "x")),
-				templatePptxConfig(Map.of("shapeName", "Title", "type", "text")),
-				templatePptxConfig(Map.of("shapeName", "Revenue", "type", "chart", "categories", List.of("A", "B"),
-						"series", List.of(Map.of("name", "2026", "values", List.of(1))))),
-				templatePptxConfig(Map.of("shapeName", "Revenue", "type", "chart", "categories", List.of("A"),
-						"series", List.of(Map.of("name", "2026", "values", List.of("x"))))));
-		for (Map<String, Object> config : invalid) {
-			assertThrows(IllegalArgumentException.class, () -> validateTemplatePptx(config));
-		}
-	}
-
 	@Test
 	void acceptsDatabaseQueryPagingOptions() {
 		AutomationDefinitionValidator.ValidatedDefinition validated = AutomationDefinitionValidator
@@ -442,13 +393,12 @@ public class AutomationDefinitionValidatorUnitTests {
 	}
 
 	@Test
-	void triggerRejectsSetupSourceEvenWhenGlobalsAreValid() {
+	void triggerAcceptsSetupSourceAndGlobals() {
 		Map<String, Object> config = new LinkedHashMap<>();
 		config.put(AutomationConstants.CONFIG_PYTHON_SOURCE, "def run(scope):\n    return {}\n");
 		config.put(AutomationConstants.CONFIG_GLOBALS,
 				List.of(Map.of("name", "lookback_days", AutomationConstants.CONFIG_DEFAULT_VALUE, "7")));
-		assertThrows(IllegalArgumentException.class,
-				() -> AutomationDefinitionValidator.parseAndValidateForAuthoring(definition(config)));
+		AutomationDefinitionValidator.parseAndValidateForAuthoring(definition(config));
 	}
 
 	/** Globals become Python identifiers in scope, so the name has to be one. */
@@ -492,26 +442,6 @@ public class AutomationDefinitionValidatorUnitTests {
 	}
 
 	@Test
-	void acceptsAnAgentRunWithoutAWorkspace() {
-		AutomationDefinitionValidator.parseAndValidate(definition(Map.of(),
-				workNode(AutomationConstants.NODE_AGENT_RUN, Map.of(AutomationConstants.CONFIG_COMMAND, "Summarize"))));
-		AutomationDefinitionValidator.parseAndValidate(definition(Map.of(), workNode(AutomationConstants.NODE_AGENT_RUN,
-				Map.of(AutomationConstants.CONFIG_WORKSPACE_ID, "", AutomationConstants.CONFIG_COMMAND, "Summarize"))));
-	}
-
-	@Test
-	void anAgentRunTakesExtraToolsAsTheRoomsMcpEntries() {
-		AutomationDefinitionValidator.parseAndValidate(definition(Map.of(), workNode(AutomationConstants.NODE_AGENT_RUN,
-				Map.of(AutomationConstants.CONFIG_COMMAND, "Summarize", AutomationConstants.CONFIG_MCPS,
-						List.of(Map.of("id", "engine-1", "name", "Sales DB", "type", "DATABASE"))))));
-		for (Object mcps : List.of("engine-1", List.of("engine-1"), List.of(Map.of("id", "engine-1")))) {
-			assertThrows(IllegalArgumentException.class, () -> AutomationDefinitionValidator.parseAndValidate(
-					definition(Map.of(), workNode(AutomationConstants.NODE_AGENT_RUN,
-							Map.of(AutomationConstants.CONFIG_COMMAND, "Summarize", AutomationConstants.CONFIG_MCPS, mcps)))));
-		}
-	}
-
-	@Test
 	void acceptsABoundedLoopWithAnAcyclicBody() {
 		Map<String, Object> bodyNode = workNode(AutomationConstants.NODE_DEVELOPER_PYTHON, Map.of());
 		bodyNode.put(AutomationConstants.NODE_FIELD_ID, "body-python");
@@ -529,7 +459,7 @@ public class AutomationDefinitionValidatorUnitTests {
 	}
 
 	@Test
-	void acceptsGeneratedDatabaseQueryInsideExecutableLoop() {
+	void rejectsGeneratedDatabaseQueryInsideExecutableLoop() {
 		Map<String, Object> bodyNode = workNode(AutomationConstants.NODE_DATABASE_QUERY, databaseQueryConfig());
 		bodyNode.put(AutomationConstants.NODE_FIELD_ID, "body-query");
 		bodyNode.put(AutomationConstants.NODE_FIELD_OUTPUT_VAR, "query_result");
@@ -543,7 +473,7 @@ public class AutomationDefinitionValidatorUnitTests {
 		String json = definition(Map.of(), loop);
 
 		AutomationDefinitionValidator.parseAndValidateForAuthoring(json);
-		AutomationDefinitionValidator.parseAndValidate(json);
+		assertThrows(IllegalArgumentException.class, () -> AutomationDefinitionValidator.parseAndValidate(json));
 	}
 
 	@Test
