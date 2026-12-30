@@ -34,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -64,7 +63,6 @@ import prerna.auth.utils.EnterpriseUsageUtils.FilterDimension;
 import prerna.auth.utils.EnterpriseUsageUtils.Source;
 import prerna.auth.utils.EnterpriseUsageUtils.View;
 import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.QueryExecutionUtility.ParameterizedQuery;
 import prerna.util.SystemEngineRegistry;
@@ -82,7 +80,7 @@ class EnterpriseUsageUtilsUnitTests {
 		connection = DriverManager.getConnection("jdbc:h2:mem:usage_" + java.util.UUID.randomUUID());
 		org.h2.tools.RunScript.execute(connection, new java.io.StringReader(
 				"""
-						CREATE TABLE MESSAGE (MESSAGE_ID VARCHAR, TRANSACTION_ID VARCHAR, MESSAGE_TYPE VARCHAR, MESSAGE_DATA BLOB, MESSAGE_TOKENS INT, CACHE_READ_TOKENS INT, CACHE_CREATION_TOKENS INT, THINKING_TOKENS INT, MESSAGE_METHOD VARCHAR, RESPONSE_TIME DOUBLE, DATE_CREATED TIMESTAMP, AGENT_ID VARCHAR, ROOM_ID VARCHAR, USER_ID VARCHAR, USER_NAME VARCHAR, USER_TYPE VARCHAR, BILLED_SOURCE_TYPE VARCHAR, BILLED_SUBJECT_ID VARCHAR, BILLED_SUBJECT_TYPE VARCHAR, COST_MICROS BIGINT, LOGGED_BEFORE_COST BOOLEAN);
+						CREATE TABLE MESSAGE (MESSAGE_ID VARCHAR, TRANSACTION_ID VARCHAR, MESSAGE_TYPE VARCHAR, MESSAGE_DATA BLOB, MESSAGE_TOKENS INT, CACHE_READ_TOKENS INT, CACHE_CREATION_TOKENS INT, THINKING_TOKENS INT, MESSAGE_METHOD VARCHAR, RESPONSE_TIME DOUBLE, DATE_CREATED TIMESTAMP, AGENT_ID VARCHAR, ROOM_ID VARCHAR, USER_ID VARCHAR, USER_NAME VARCHAR);
 						CREATE TABLE SMSS_USER (ID VARCHAR, NAME VARCHAR, USERNAME VARCHAR, TYPE VARCHAR);
 						CREATE TABLE PROJECT (PROJECTID VARCHAR, PROJECTNAME VARCHAR, PROJECTDISPLAYNAME VARCHAR);
 						CREATE TABLE ENGINE (ENGINEID VARCHAR, ENGINENAME VARCHAR, ENGINEDISPLAYNAME VARCHAR, ENGINETYPE VARCHAR, ENGINESUBTYPE VARCHAR);
@@ -92,7 +90,7 @@ class EnterpriseUsageUtilsUnitTests {
 						CREATE TABLE ROOM (ROOM_ID VARCHAR, PROJECT_ID VARCHAR, PROJECT_NAME VARCHAR);
 						CREATE TABLE AGENT (AGENT_ID VARCHAR, AGENT_NAME VARCHAR);
 						CREATE TABLE FEEDBACK (MESSAGE_ID VARCHAR, MESSAGE_TYPE VARCHAR, RATING BOOLEAN);
-						CREATE TABLE AUDIT_LOGS (LOG_ID VARCHAR, REQUEST_ID VARCHAR, USER_ID VARCHAR, USER_NAME VARCHAR, USER_TYPE VARCHAR, PROJECT_ID VARCHAR, PROJECT_NAME VARCHAR, ENGINE_ID VARCHAR, ENGINE_NAME VARCHAR, ENGINE_TYPE VARCHAR, ROOM_ID VARCHAR, METHOD_NAME VARCHAR, IS_SUCCESS BOOLEAN, LOG_LEVEL VARCHAR, LOG_TIMESTAMP TIMESTAMP, MESSAGE CLOB, REQUEST CLOB, RESPONSE CLOB);
+						CREATE TABLE AUDIT_LOGS (LOG_ID VARCHAR, REQUEST_ID VARCHAR, USER_ID VARCHAR, USER_NAME VARCHAR, PROJECT_ID VARCHAR, PROJECT_NAME VARCHAR, ENGINE_ID VARCHAR, ENGINE_NAME VARCHAR, ENGINE_TYPE VARCHAR, ROOM_ID VARCHAR, METHOD_NAME VARCHAR, IS_SUCCESS BOOLEAN, LOG_LEVEL VARCHAR, LOG_TIMESTAMP TIMESTAMP, MESSAGE CLOB, REQUEST CLOB, RESPONSE CLOB);
 						INSERT INTO ROOM VALUES ('room-1','app-1','Finance'), ('room-1','app-1','Finance');
 						INSERT INTO AGENT VALUES ('model-1','Model One'), ('model-1','Model One');
 						INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_TOKENS, MESSAGE_METHOD, RESPONSE_TIME, DATE_CREATED, AGENT_ID, ROOM_ID, USER_ID, USER_NAME) VALUES
@@ -104,11 +102,11 @@ class EnterpriseUsageUtilsUnitTests {
 						 ('outside','tx-out','INPUT',999,'ask',500,'2024-04-01 00:00:00','model-1','room-1','u-1','O''Brien'),
 						 ('vector','tx-v','INPUT',999,'nearestNeighbor',500,'2024-03-02 00:00:00','vector-1',NULL,'u-1','O''Brien');
 						INSERT INTO FEEDBACK VALUES ('r-1','RESPONSE',TRUE), ('r-1','RESPONSE',TRUE), ('r-2','RESPONSE',FALSE), ('i-1','INPUT',TRUE);
-						INSERT INTO AUDIT_LOGS (LOG_ID, USER_ID, USER_TYPE, PROJECT_ID, ENGINE_ID, ENGINE_TYPE, IS_SUCCESS, LOG_TIMESTAMP) VALUES
-						 ('log-1','u-1','NATIVE','app-1','model-1','MODEL',TRUE,'2024-03-01 00:00:00'),
-						 ('log-2','u-1','SAML','app-1','model-1','MODEL',FALSE,'2024-03-31 23:59:59'),
-						 ('log-3','u-2',NULL,NULL,'function-1','FUNCTION',NULL,'2024-03-02 00:00:00'),
-						 ('log-out','u-1','NATIVE','app-1','model-1','MODEL',TRUE,'2024-04-01 00:00:00');
+						INSERT INTO AUDIT_LOGS (LOG_ID, USER_ID, PROJECT_ID, ENGINE_ID, ENGINE_TYPE, IS_SUCCESS, LOG_TIMESTAMP) VALUES
+						 ('log-1','u-1','app-1','model-1','MODEL',TRUE,'2024-03-01 00:00:00'),
+						 ('log-2','u-1','app-1','model-1','MODEL',FALSE,'2024-03-31 23:59:59'),
+						 ('log-3','u-2',NULL,'function-1','FUNCTION',NULL,'2024-03-02 00:00:00'),
+						 ('log-out','u-1','app-1','model-1','MODEL',TRUE,'2024-04-01 00:00:00');
 						"""));
 	}
 
@@ -439,16 +437,14 @@ class EnterpriseUsageUtilsUnitTests {
 			assertEquals("audit", summary.get("source"));
 			// people making changes count only the changes' actors, and people denied
 			// only the denied requests'
-			assertEquals(
-					Map.of("EVENTS", 5L, "USAGE_LIMIT_CHANGES", 2L, "ACCESS_CHANGES", 1L, "SETTING_CHANGES", 0L,
-							"DENIALS", 2L, "ACTORS", 2L, "PEOPLE_DENIED", 2L, "PEOPLE_AFFECTED", 2L),
-					((List<?>) summary.get("rows")).get(0));
+			assertEquals(Map.of("EVENTS", 5L, "USAGE_LIMIT_CHANGES", 2L, "ACCESS_CHANGES", 1L, "DENIALS", 2L, "ACTORS",
+					2L, "PEOPLE_DENIED", 2L, "PEOPLE_AFFECTED", 2L), ((List<?>) summary.get("rows")).get(0));
 			assertEquals(List.of("grant-1", "platform-1"), auditIds("", "", "", 2, 0));
 			assertEquals(List.of("denied-1", "read-denied-1"), auditIds("", "", "", 2, 2));
 			assertEquals(List.of("limit-1"), auditIds("", "", "", 2, 4));
 			var newest = (Map<?, ?>) ((List<?>) EnterpriseUsageUtils
 					.report(Source.AUDIT, View.LOGS, "2024-03-01", "2024-03-31", "", "", "", null, 1, 0).get("rows"))
-					.get(0);
+							.get(0);
 			// the audit trail keeps UTC times, which are read to the microsecond
 			assertEquals("2024-03-31T09:00:00.123456Z", newest.get("EVENT_TIME"));
 			assertFalse(newest.containsKey("NEW_VALUE"));
@@ -480,164 +476,6 @@ class EnterpriseUsageUtilsUnitTests {
 			utility.when(Utility::isUserTrackingDisabled).thenReturn(true);
 			assertThrows(IllegalArgumentException.class, () -> auditIds("", "", "", 25, 0));
 		}
-	}
-
-	@Test
-	void auditSourceCountsAppAndEngineSettingChangesButNotAppSaves() throws Exception {
-		var engine = auditTrail();
-		org.h2.tools.RunScript.execute(connection, new java.io.StringReader(
-				"""
-						INSERT INTO USER_AUDIT_EVENTS (EVENT_ID, EVENT_TIME, EVENT_TYPE, STATUS, ACTOR_USER_ID, ACTOR_USER_NAME,
-								TARGET_TYPE, TARGET_ID, PROJECT_ID, DETAILS) VALUES
-						 ('public-1','2024-03-20 12:00:00','PROJECT_GLOBAL_UPDATE','SUCCESS','owner-2','Second','PROJECT','app-1','app-1','{"field":"global","global":true}'),
-						 ('saved-1','2024-03-21 12:00:00','PROJECT_BLOCKS_UPDATE','SUCCESS','owner-2','Second','PROJECT','app-1','app-1',NULL);
-						"""));
-		try (MockedStatic<SystemEngineRegistry> registry = mockStatic(SystemEngineRegistry.class);
-				MockedStatic<Utility> utility = mockStatic(Utility.class)) {
-			registry.when(SystemEngineRegistry::isUserTrackingDbLoaded).thenReturn(true);
-			registry.when(SystemEngineRegistry::getUserTrackingDb).thenReturn(engine);
-			var summary = (Map<?, ?>) ((List<?>) EnterpriseUsageUtils
-					.report(Source.AUDIT, View.SUMMARY, "2024-03-01", "2024-03-31", "", "", "", null, 1, 0).get("rows"))
-					.get(0);
-			assertEquals(1L, summary.get("SETTING_CHANGES"));
-			assertEquals(6L, summary.get("EVENTS"));
-			// the person who made the app public counts as someone making changes
-			assertEquals(3L, summary.get("ACTORS"));
-			// saving an app's blocks is not a setting change, so the logs leave it out
-			assertEquals(List.of("grant-1", "public-1"), auditIds("", "=app-1", "", 25, 0));
-		}
-	}
-
-	/**
-	 * Adds a call made after calls recorded their login type and cost: billed to a
-	 * team, at 2,500 millionths of a dollar on its RESPONSE row. Every other model
-	 * message was logged before costs were recorded.
-	 */
-	private void recordCostedCall() throws Exception {
-		org.h2.tools.RunScript.execute(connection, new java.io.StringReader(
-				"""
-						INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_TOKENS, CACHE_READ_TOKENS, CACHE_CREATION_TOKENS, THINKING_TOKENS, MESSAGE_METHOD, RESPONSE_TIME, DATE_CREATED, AGENT_ID, ROOM_ID, USER_ID, USER_NAME, USER_TYPE, BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, BILLED_SUBJECT_TYPE, COST_MICROS) VALUES
-						 ('tx-c','tx-c','INPUT',1000,600,100,NULL,'ask',NULL,'2024-03-15 12:00:00','model-1','room-1','u-1','O''Brien','NATIVE','TEAM','Ops','CUSTOM',NULL),
-						 ('tx-c','tx-c','RESPONSE',300,NULL,NULL,120,'ask',800,'2024-03-15 12:00:01','model-1','room-1','u-1','O''Brien','NATIVE','TEAM','Ops','CUSTOM',2500);
-						"""));
-	}
-
-	/**
-	 * Runs a report on the inference logs with model-1 priced at $1 a million input
-	 * tokens and $2 a million output tokens, and every other model unpriced.
-	 */
-	private Map<String, Object> pricedReport(View view, String dimension, int limit) throws Exception {
-		var engine = mock(IRDBMSEngine.class);
-		when(engine.getConnection()).thenReturn(connection);
-		try (MockedStatic<SystemEngineRegistry> registry = mockStatic(SystemEngineRegistry.class);
-				MockedStatic<ModelUsageCost> cost = mockStatic(ModelUsageCost.class, CALLS_REAL_METHODS)) {
-			registry.when(SystemEngineRegistry::getModelInferenceLogsDb).thenReturn(engine);
-			cost.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			cost.when(() -> ModelUsageCost.priceEntry("model-1"))
-					.thenReturn(Map.<String, Object>of(ModelUsageCost.INPUT, 1, ModelUsageCost.OUTPUT, 2));
-			return EnterpriseUsageUtils.report(Source.MODEL, view, "2024-03-01", "2024-03-31", "", "", "", dimension,
-					limit, 0);
-		}
-	}
-
-	private static Object cost(Map<?, ?> row, String column) {
-		return row.get(column) instanceof Number number ? number.longValue() : row.get(column);
-	}
-
-	@Test
-	void costIsWhatCallsRecordedAndTheOlderCallsAtCurrentPrices() throws Exception {
-		recordCostedCall();
-		var summary = (Map<?, ?>) ((List<?>) pricedReport(View.SUMMARY, null, 1).get("rows")).get(0);
-		// the costed call recorded 2,500; model-1's older calls are 300 input and
-		// 100 output tokens, 300 + 200 at its current prices; model-2 has none
-		assertEquals(2500L, cost(summary, "RECORDED_COST_MICROS"));
-		assertEquals(500L, cost(summary, "ESTIMATED_COST_MICROS"));
-		assertEquals(3000L, cost(summary, "COST_MICROS"));
-		assertEquals(1L, cost(summary, "COSTED_REQUESTS"));
-		assertEquals(3L, cost(summary, "PRICED_REQUESTS"));
-		assertEquals(4L, cost(summary, "REQUESTS"));
-
-		var days = new LinkedHashMap<String, Map<?, ?>>();
-		for (Object row : (List<?>) pricedReport(View.TREND, null, 366).get("rows")) {
-			days.put(String.valueOf(((Map<?, ?>) row).get("DAY")), (Map<?, ?>) row);
-		}
-		assertEquals(180L, cost(days.get("2024-03-01"), "COST_MICROS"));
-		assertEquals(2500L, cost(days.get("2024-03-15"), "COST_MICROS"));
-		assertNull(days.get("2024-03-15").get("ESTIMATED_COST_MICROS"));
-		assertEquals(320L, cost(days.get("2024-03-31"), "COST_MICROS"));
-		// a day with only a model with no known prices has no cost
-		assertNull(days.get("2024-03-02").get("COST_MICROS"));
-
-		var apps = new LinkedHashMap<Object, Map<?, ?>>();
-		for (Object row : (List<?>) pricedReport(View.RANKING, "app", 20).get("rows")) {
-			apps.put(((Map<?, ?>) row).get("ENTITY_ID"), (Map<?, ?>) row);
-		}
-		assertEquals(3000L, cost(apps.get("app-1"), "COST_MICROS"));
-		// the unattributed calls are model-2's, which has no known prices
-		assertTrue(apps.containsKey(null));
-		assertNull(apps.get(null).get("COST_MICROS"));
-		assertEquals(0L, cost(apps.get(null), "PRICED_REQUESTS"));
-	}
-
-	@Test
-	void messagesListTheirTokenPartsCostAndWhomTheyWereBilledTo() throws Exception {
-		recordCostedCall();
-		var messages = new LinkedHashMap<String, Map<String, Object>>();
-		for (var row : rows(EnterpriseUsageUtils.reportQuery(Source.MODEL, View.LOGS, "2024-03-15", "2024-03-15", "",
-				"", "", null, 25, 0))) {
-			messages.put((String) row.get("MESSAGE_TYPE"), row);
-		}
-		var input = messages.get("INPUT");
-		assertEquals(600, input.get("CACHE_READ_TOKENS"));
-		assertEquals(100, input.get("CACHE_CREATION_TOKENS"));
-		assertNull(input.get("COST_MICROS"));
-		var response = messages.get("RESPONSE");
-		assertEquals(120, response.get("THINKING_TOKENS"));
-		assertEquals(2500L, ((Number) response.get("COST_MICROS")).longValue());
-		for (var row : messages.values()) {
-			assertEquals("NATIVE", row.get("USER_TYPE"));
-			assertEquals("TEAM", row.get("BILLED_SOURCE_TYPE"));
-			assertEquals("Ops", row.get("BILLED_SUBJECT_ID"));
-			assertEquals("CUSTOM", row.get("BILLED_SUBJECT_TYPE"));
-		}
-	}
-
-	@Test
-	void activityEventsNameTheLoginTypeOfTheirUser() throws Exception {
-		var types = new LinkedHashMap<Object, Object>();
-		for (var row : rows(query(Source.ACTIVITY, View.LOGS, "", "", null, 25, 0))) {
-			types.put(row.get("LOG_ID"), row.get("USER_TYPE"));
-		}
-		assertEquals(3, types.size());
-		assertEquals("NATIVE", types.get("log-1"));
-		assertEquals("SAML", types.get("log-2"));
-		assertNull(types.get("log-3"));
-	}
-
-	@Test
-	void rankedUsersNameTheirLoginTypeOnlyWhenTheIdHasOne() throws Exception {
-		recordCostedCall();
-		assertEquals("NATIVE", rankedLoginTypes().get("u-1"));
-		// no message of u-2 recorded a login type
-		assertNull(rankedLoginTypes().get("u-2"));
-		org.h2.tools.RunScript.execute(connection, new java.io.StringReader(
-				"""
-						INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_TOKENS, MESSAGE_METHOD, DATE_CREATED, AGENT_ID, ROOM_ID, USER_ID, USER_NAME, USER_TYPE) VALUES
-						 ('i-saml','tx-saml','INPUT',10,'ask','2024-03-16 00:00:00','model-1','room-1','u-1','O''Brien','SAML');
-						"""));
-		var types = rankedLoginTypes();
-		assertEquals(2, types.size());
-		assertNull(types.get("u-1"));
-		assertFalse(rows(query(Source.MODEL, View.RANKING, "", "", "model", 20, 0)).get(0).containsKey("ENTITY_TYPE"));
-	}
-
-	/** The login type of each user in the user ranking, by their id. */
-	private Map<Object, Object> rankedLoginTypes() throws Exception {
-		var types = new LinkedHashMap<Object, Object>();
-		for (var row : rows(query(Source.MODEL, View.RANKING, "", "", "user", 20, 0))) {
-			types.put(row.get("ENTITY_ID"), row.get("ENTITY_TYPE"));
-		}
-		return types;
 	}
 
 	@Test

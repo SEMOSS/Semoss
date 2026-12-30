@@ -36,12 +36,10 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -51,9 +49,6 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.date.SemossDate;
 import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.engine.impl.model.usage.ModelUsageCost;
-import prerna.engine.impl.model.usage.ModelUsageReport;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.IQueryFilter;
 import prerna.query.querystruct.filters.OrQueryFilter;
@@ -96,14 +91,9 @@ public final class EnterpriseUsageUtils {
 			AuditEventType.PERMISSION_UPDATE, AuditEventType.PERMISSION_DELETE, AuditEventType.PERMISSION_BULK_GRANT,
 			AuditEventType.PERMISSION_BATCH_APPLY, AuditEventType.ACCESS_REQUEST_APPROVE,
 			AuditEventType.ACCESS_REQUEST_REJECT);
-	/**
-	 * The app and engine setting changes the audit source reads: renames, display
-	 * names, public and discoverable access, templates and metadata
-	 */
-	private static final Set<AuditEventType> SETTING_EVENTS = AuditEventType.SETTING_CHANGES;
 	/** Every change the audit source reads */
 	private static final Set<AuditEventType> CHANGE_EVENTS = Stream
-			.of(USAGE_LIMIT_EVENTS.stream(), ACCESS_EVENTS.stream(), SETTING_EVENTS.stream()).flatMap(events -> events)
+			.concat(USAGE_LIMIT_EVENTS.stream(), ACCESS_EVENTS.stream())
 			.collect(Collectors.toCollection(() -> EnumSet.noneOf(AuditEventType.class)));
 	/**
 	 * What the audit source's logs show of each event, with the action a denied
@@ -122,21 +112,14 @@ public final class EnterpriseUsageUtils {
 			"ERROR_CODE", "ERROR_MESSAGE");
 	/** The counts of the audit source's summary */
 	private static final List<String> AUDIT_METRICS = List.of("EVENTS", "USAGE_LIMIT_CHANGES", "ACCESS_CHANGES",
-			"SETTING_CHANGES", "DENIALS", "ACTORS", "PEOPLE_DENIED", "PEOPLE_AFFECTED");
+			"DENIALS", "ACTORS", "PEOPLE_DENIED", "PEOPLE_AFFECTED");
 
-	// ROOM and AGENT are cut to one row per id before the joins, so each message
-	// joins one room row and one agent row at most and is counted once
 	private static final String MODEL_FROM = """
 			FROM MESSAGE m
 			 LEFT JOIN (SELECT ROOM_ID, MAX(PROJECT_ID) AS PROJECT_ID, MAX(PROJECT_NAME) AS PROJECT_NAME FROM ROOM GROUP BY ROOM_ID) r ON m.ROOM_ID = r.ROOM_ID
 			 LEFT JOIN (SELECT AGENT_ID, MAX(AGENT_NAME) AS AGENT_NAME FROM AGENT GROUP BY AGENT_ID) a ON m.AGENT_ID = a.AGENT_ID
 			        """;
 
-	// INPUT_TOKENS, OUTPUT_TOKENS and TOKENS are 0 when no message of their kind
-	// is in range, and NULL when some are but none recorded tokens. TOKEN_ROWS,
-	// CACHE_ROWS and THINKING_ROWS count the messages that recorded each count. A
-	// model is a message's AGENT_ID, and a negative response time is left out of
-	// the latency
 	private static final String MODEL_METRICS = """
 			COALESCE(SUM(CASE WHEN m.MESSAGE_TYPE = 'INPUT' THEN 1 ELSE 0 END), 0) AS REQUESTS,
 			 COUNT(DISTINCT m.USER_ID) AS USERS, COUNT(DISTINCT r.PROJECT_ID) AS APPS,
@@ -150,26 +133,8 @@ public final class EnterpriseUsageUtils {
 			 SUM(m.CACHE_CREATION_TOKENS) AS CACHE_CREATION_TOKENS,
 			 COALESCE(SUM(m.THINKING_TOKENS), 0) AS THINKING_TOKENS,
 			 COUNT(m.THINKING_TOKENS) AS THINKING_ROWS,
-			 SUM(m.COST_MICROS) AS RECORDED_COST_MICROS, COUNT(m.COST_MICROS) AS COSTED_REQUESTS,
 			 AVG(CASE WHEN m.MESSAGE_TYPE = 'RESPONSE' AND m.RESPONSE_TIME >= 0 THEN m.RESPONSE_TIME ELSE NULL END) AS LATENCY_MS
 			        """;
-
-	/**
-	 * The requests and token counts of the model messages logged before calls
-	 * recorded their login type and cost, the parts {@link ModelUsageCost} prices a
-	 * call by, as the usage limits' cost counters read them
-	 */
-	private static final String BEFORE_COST_TOTALS = """
-			COALESCE(SUM(CASE WHEN m.MESSAGE_TYPE = 'INPUT' THEN 1 ELSE 0 END), 0) AS REQUESTS,
-			 COALESCE(SUM(CASE WHEN m.MESSAGE_TYPE = 'INPUT' THEN m.MESSAGE_TOKENS ELSE 0 END), 0) AS PROMPT_TOKENS,
-			 COALESCE(SUM(CASE WHEN m.MESSAGE_TYPE = 'RESPONSE' THEN m.MESSAGE_TOKENS ELSE 0 END), 0) AS RESPONSE_TOKENS,
-			 COALESCE(SUM(CASE WHEN m.MESSAGE_TYPE = 'INPUT' THEN m.CACHE_READ_TOKENS ELSE 0 END), 0) AS CACHE_READ_TOKENS,
-			 COALESCE(SUM(CASE WHEN m.MESSAGE_TYPE = 'INPUT' THEN m.CACHE_CREATION_TOKENS ELSE 0 END), 0) AS CACHE_WRITE_TOKENS,
-			 COALESCE(SUM(CASE WHEN m.MESSAGE_TYPE = 'RESPONSE' THEN m.THINKING_TOKENS ELSE 0 END), 0) AS THINKING_TOKENS
-			        """;
-
-	/** The model views that report a cost */
-	private static final Set<View> COSTED_VIEWS = EnumSet.of(View.SUMMARY, View.TREND, View.RANKING);
 
 	private static final String ACTIVITY_METRICS = """
 			COUNT(*) AS EVENTS, COUNT(DISTINCT l.USER_ID) AS USERS,
@@ -268,8 +233,6 @@ public final class EnterpriseUsageUtils {
 		if (value.isBlank()) {
 			return;
 		}
-		// =id matches the exact id. Anything else matches a fragment of the id or the
-		// name, in any case, with the LIKE wildcards % and _ escaped by !
 		if (value.startsWith("=")) {
 			sql.append(" AND ").append(id).append(" = ?");
 			params.add(value.substring(1));
@@ -314,7 +277,6 @@ public final class EnterpriseUsageUtils {
 
 	/** Rejects a page beyond the bounds every source allows. */
 	private static void pagination(int limit, int offset) {
-		// The offset is capped so offset plus limit stays within an int
 		if (limit < 1 || limit > MAX_LIMIT || offset < 0 || offset > Integer.MAX_VALUE - MAX_LIMIT) {
 			throw new IllegalArgumentException("Invalid pagination value");
 		}
@@ -329,8 +291,6 @@ public final class EnterpriseUsageUtils {
 		params.add(period.start());
 		params.add(period.end());
 		if (source == Source.MODEL) {
-			// The prompts and responses of model calls only, not the vector database
-			// searches logged as nearestNeighbor
 			sql.append(
 					" AND m.MESSAGE_TYPE IN ('INPUT', 'RESPONSE') AND (m.MESSAGE_METHOD IS NULL OR m.MESSAGE_METHOD <> 'nearestNeighbor')");
 			search(sql, params, "m.USER_ID", "m.USER_NAME", user);
@@ -368,22 +328,17 @@ public final class EnterpriseUsageUtils {
 			bound = 1;
 		}
 		case TREND -> {
-			String day = day(source);
-			// DAY is reserved on H2 2.x
-			sql = "SELECT " + day + " AS \"DAY\", " + metrics + " " + scope + " GROUP BY " + day + " ORDER BY " + day;
+			String day = "CAST(" + (source == Source.MODEL ? "m.DATE_CREATED" : "l.LOG_TIMESTAMP") + " AS DATE)";
+			sql = "SELECT " + day + " AS DAY, " + metrics + " " + scope + " GROUP BY " + day + " ORDER BY " + day;
 			bound = 366;
 		}
 		case LATENCY -> {
-			// The 95th percentile by nearest rank: the response time at position
-			// CEILING(N * 0.95) of the responses sorted by response time
 			sql = "SELECT MIN(LATENCY_MS) AS P95_MS FROM (SELECT m.RESPONSE_TIME AS LATENCY_MS, ROW_NUMBER() OVER (ORDER BY m.RESPONSE_TIME) AS RN, COUNT(*) OVER () AS N "
 					+ scope
 					+ " AND m.MESSAGE_TYPE = 'RESPONSE' AND m.RESPONSE_TIME >= 0) ranked WHERE RN >= CEILING(N * 0.95)";
 			bound = 1;
 		}
 		case FEEDBACK -> {
-			// Each rated response in range counts once, and as positive when any of its
-			// ratings is
 			sql = "SELECT COUNT(*) AS RATINGS, COALESCE(SUM(f.POSITIVE), 0) AS POSITIVE FROM (SELECT m.MESSAGE_ID, m.MESSAGE_TYPE "
 					+ scope
 					+ " AND m.MESSAGE_TYPE = 'RESPONSE' GROUP BY m.MESSAGE_ID, m.MESSAGE_TYPE) messages INNER JOIN (SELECT MESSAGE_ID, MESSAGE_TYPE, MAX(CASE WHEN RATING = TRUE THEN 1 ELSE 0 END) AS POSITIVE FROM FEEDBACK WHERE RATING IS NOT NULL GROUP BY MESSAGE_ID, MESSAGE_TYPE) f ON messages.MESSAGE_ID = f.MESSAGE_ID AND messages.MESSAGE_TYPE = f.MESSAGE_TYPE";
@@ -391,31 +346,27 @@ public final class EnterpriseUsageUtils {
 		}
 		case RANKING -> {
 			Dimension group = option(Dimension.class, dimension);
-			String id = rankingId(group);
+			String id = switch (group) {
+			case USER -> "m.USER_ID";
+			case APP -> "r.PROJECT_ID";
+			case MODEL -> "m.AGENT_ID";
+			};
 			String name = switch (group) {
 			case USER -> "m.USER_NAME";
 			case APP -> "r.PROJECT_NAME";
 			case MODEL -> "a.AGENT_NAME";
 			};
-			// A ranked user is everyone with that id, so their login type is known only
-			// when the id's messages all used the same one
-			String type = group == Dimension.USER
-					? "CASE WHEN MIN(m.USER_TYPE) = MAX(m.USER_TYPE) THEN MAX(m.USER_TYPE) END AS ENTITY_TYPE, "
-					: "";
-			sql = "SELECT " + id + " AS ENTITY_ID, MAX(" + name + ") AS ENTITY_NAME, " + type + metrics + " " + scope
+			sql = "SELECT " + id + " AS ENTITY_ID, MAX(" + name + ") AS ENTITY_NAME, " + metrics + " " + scope
 					+ " GROUP BY " + id + " ORDER BY TOKENS DESC, REQUESTS DESC, " + id;
-			// The bound is the most rows the statement returns, so a ranking stops at the
-			// top 100 at most
 			bound = Math.min(limit, 100);
 		}
 		case LOGS -> {
 			String columns = source == Source.MODEL
-					? "m.DATE_CREATED AS TIME, m.MESSAGE_ID, m.TRANSACTION_ID, m.MESSAGE_TYPE, m.USER_ID, m.USER_NAME, m.AGENT_ID AS MODEL_ID, a.AGENT_NAME AS MODEL_NAME, r.PROJECT_ID AS APP_ID, r.PROJECT_NAME AS APP_NAME, m.ROOM_ID, m.MESSAGE_METHOD AS METHOD, m.MESSAGE_TOKENS AS TOKENS, m.CACHE_READ_TOKENS, m.CACHE_CREATION_TOKENS, m.THINKING_TOKENS, m.RESPONSE_TIME AS LATENCY_MS, m.COST_MICROS, m.USER_TYPE, m.BILLED_SOURCE_TYPE, m.BILLED_SUBJECT_ID, m.BILLED_SUBJECT_TYPE"
-					: "l.LOG_TIMESTAMP AS TIME, l.LOG_ID, l.REQUEST_ID, l.USER_ID, l.USER_NAME, l.USER_TYPE, l.PROJECT_ID AS APP_ID, l.PROJECT_NAME AS APP_NAME, l.ENGINE_ID, l.ENGINE_NAME, l.ENGINE_TYPE, l.ROOM_ID, l.METHOD_NAME AS METHOD, l.IS_SUCCESS, l.LOG_LEVEL";
+					? "m.DATE_CREATED AS TIME, m.MESSAGE_ID, m.TRANSACTION_ID, m.MESSAGE_TYPE, m.USER_ID, m.USER_NAME, m.AGENT_ID AS MODEL_ID, a.AGENT_NAME AS MODEL_NAME, r.PROJECT_ID AS APP_ID, r.PROJECT_NAME AS APP_NAME, m.ROOM_ID, m.MESSAGE_METHOD AS METHOD, m.MESSAGE_TOKENS AS TOKENS, m.RESPONSE_TIME AS LATENCY_MS"
+					: "l.LOG_TIMESTAMP AS TIME, l.LOG_ID, l.REQUEST_ID, l.USER_ID, l.USER_NAME, l.PROJECT_ID AS APP_ID, l.PROJECT_NAME AS APP_NAME, l.ENGINE_ID, l.ENGINE_NAME, l.ENGINE_TYPE, l.ROOM_ID, l.METHOD_NAME AS METHOD, l.IS_SUCCESS, l.LOG_LEVEL";
 			String order = source == Source.MODEL
 					? "m.DATE_CREATED DESC, m.MESSAGE_ID, m.MESSAGE_TYPE, m.AGENT_ID, m.USER_ID"
 					: "l.LOG_TIMESTAMP DESC, l.LOG_ID";
-			// A page is the rows numbered past the offset, up to offset plus limit
 			sql = "SELECT * FROM (SELECT " + columns + ", ROW_NUMBER() OVER (ORDER BY " + order + ") AS ROW_NUM "
 					+ scope + ") page_rows WHERE ROW_NUM > ? AND ROW_NUM <= ? ORDER BY ROW_NUM";
 			params.add(offset);
@@ -427,10 +378,7 @@ public final class EnterpriseUsageUtils {
 		return new ParameterizedQuery(sql, params, bound);
 	}
 
-	/**
-	 * Executes a fixed analytics view, with a capped result and timeout. A model
-	 * summary, trend or ranking also says what its calls cost ({@link #addCost}).
-	 */
+	/** Executes a fixed analytics view, with a capped result and timeout. */
 	public static Map<String, Object> report(Source source, View view, String from, String to, String user, String app,
 			String engineFilter, String dimension, int limit, int offset) {
 		if (source == Source.AUDIT) {
@@ -448,149 +396,21 @@ public final class EnterpriseUsageUtils {
 				return rows;
 			});
 		}
-		ParameterizedQuery query = reportQuery(source, view, from, to, user, app, engineFilter, dimension, limit,
-				offset);
-		// A cost adds the costs the calls recorded to an estimate for the calls logged
-		// before costs were recorded, matched to the rows by day in a trend and by
-		// the ranked id in a ranking
-		if (source == Source.MODEL && COSTED_VIEWS.contains(view)) {
-			return execute(source, query.limit(), engine -> {
-				List<Map<String, Object>> rows = readRows(engine, query);
-				ParameterizedQuery beforeCost = beforeCostQuery(view, from, to, user, app, engineFilter, dimension,
-						rows);
-				addCost(rows, view == View.SUMMARY ? null : view == View.TREND ? "DAY" : "ENTITY_ID",
-						beforeCost == null ? List.of() : readRows(engine, beforeCost));
-				return rows;
-			});
-		}
-		return execute(source, query);
-	}
-
-	/**
-	 * The day a model message or an activity event is grouped by in a trend, the
-	 * date of the time its log keeps.
-	 */
-	private static String day(Source source) {
-		return "CAST(" + (source == Source.MODEL ? "m.DATE_CREATED" : "l.LOG_TIMESTAMP") + " AS DATE)";
-	}
-
-	/** The id a ranking groups the model messages by. */
-	private static String rankingId(Dimension group) {
-		return switch (group) {
-		case USER -> "m.USER_ID";
-		case APP -> "r.PROJECT_ID";
-		case MODEL -> "m.AGENT_ID";
-		};
-	}
-
-	/**
-	 * Builds the read of the model messages a summary, trend or ranking covers that
-	 * were logged before calls recorded their login type and cost: for each model,
-	 * and each day of a trend or each consumer ranked, their requests and the token
-	 * counts a call is priced by. A ranking reads only the consumers it ranks.
-	 *
-	 * @param ranked the rows of the report, whose consumers a ranking reads
-	 * @return the read, or null for a ranking with no rows
-	 * @throws IllegalArgumentException for another view, or invalid dates or
-	 *                                  filters
-	 */
-	static ParameterizedQuery beforeCostQuery(View view, String from, String to, String user, String app,
-			String engineFilter, String dimension, List<Map<String, Object>> ranked) {
-		List<Object> params = new ArrayList<>();
-		StringBuilder scope = new StringBuilder(scope(Source.MODEL, from, to, user, app, engineFilter, params));
-		scope.append(" AND ").append(ModelInferenceLogsUtils.loggedBeforeCost("m."));
-		String group = switch (view) {
-		case SUMMARY -> null;
-		case TREND -> day(Source.MODEL);
-		case RANKING -> rankingId(option(Dimension.class, dimension));
-		default -> throw new IllegalArgumentException("Only a summary, trend or ranking reports a cost");
-		};
-		// A ranking reads only the consumers it ranks; a ranked row with no id matches
-		// the messages that have none
-		if (view == View.RANKING) {
-			if (ranked.isEmpty()) {
-				return null;
-			}
-			List<Object> ids = ranked.stream().map(row -> row.get("ENTITY_ID")).filter(id -> id != null).toList();
-			List<String> matches = new ArrayList<>();
-			if (!ids.isEmpty()) {
-				matches.add(group + " IN (" + ids.stream().map(id -> "?").collect(Collectors.joining(", ")) + ")");
-				params.addAll(ids);
-			}
-			if (ids.size() < ranked.size()) {
-				matches.add(group + " IS NULL");
-			}
-			scope.append(" AND (").append(String.join(" OR ", matches)).append(")");
-		}
-		String sql = "SELECT " + (group == null ? "" : group + " AS GROUP_KEY, ") + "m.AGENT_ID AS MODEL_ID, "
-				+ BEFORE_COST_TOTALS + " " + scope + " GROUP BY " + (group == null ? "" : group + ", ") + "m.AGENT_ID";
-		return new ParameterizedQuery(sql, params, 0);
-	}
-
-	/**
-	 * Adds each row's cost, in millionths of a dollar:
-	 * {@code RECORDED_COST_MICROS}, what its calls recorded when they were billed;
-	 * {@code ESTIMATED_COST_MICROS}, the calls logged before costs were recorded,
-	 * priced at their model's current base rates, as the usage limits' cost
-	 * counters price them; and {@code COST_MICROS}, the two together. Each is null
-	 * when nothing in the row was priced. {@code PRICED_REQUESTS} counts the
-	 * requests either covers; the calls of a model with no known prices have no
-	 * cost.
-	 *
-	 * @param rows       the report's rows
-	 * @param key        the column each row is matched to the messages logged
-	 *                   before costs were recorded by, or null for a summary
-	 * @param beforeCost those messages' totals, by {@code GROUP_KEY} and model
-	 */
-	static void addCost(List<Map<String, Object>> rows, String key, List<Map<String, Object>> beforeCost) {
-		Map<String, long[]> estimates = new HashMap<>();
-		for (Map<String, Object> totals : beforeCost) {
-			Map<String, Object> prices = ModelUsageCost.priceEntry(Objects.toString(totals.get("MODEL_ID"), null));
-			if (prices == null) {
-				continue;
-			}
-			// the rows are added up per model, so the base rates are used, as no
-			// one call's prompt picks a tier
-			long micros = ModelUsageCost.costMicrosAtBaseRates(prices,
-					new ModelUsageReport(count(totals, "PROMPT_TOKENS"), count(totals, "RESPONSE_TOKENS"),
-							count(totals, "CACHE_READ_TOKENS"), count(totals, "CACHE_WRITE_TOKENS"),
-							count(totals, "THINKING_TOKENS"), 0));
-			// Each group's estimate adds up the costs and requests of its models
-			estimates.merge(Objects.toString(totals.get("GROUP_KEY"), null),
-					new long[] { micros, count(totals, "REQUESTS") },
-					(a, b) -> new long[] { a[0] + b[0], a[1] + b[1] });
-		}
-		// A summary has no group key, so its one row takes the estimate kept under null
-		for (Map<String, Object> row : rows) {
-			long[] estimate = estimates.get(key == null ? null : Objects.toString(row.get(key), null));
-			Long recorded = row.get("RECORDED_COST_MICROS") instanceof Number number ? number.longValue() : null;
-			Long estimated = estimate == null ? null : estimate[0];
-			row.put("RECORDED_COST_MICROS", recorded);
-			row.put("ESTIMATED_COST_MICROS", estimated);
-			row.put("COST_MICROS", recorded == null && estimated == null ? null
-					: (recorded == null ? 0 : recorded) + (estimated == null ? 0 : estimated));
-			row.put("PRICED_REQUESTS", count(row, "COSTED_REQUESTS") + (estimate == null ? 0 : estimate[1]));
-		}
-	}
-
-	/** A count in a row, 0 when it has none. */
-	private static long count(Map<String, Object> row, String column) {
-		return row.get(column) instanceof Number number ? number.longValue() : 0;
+		return execute(source, reportQuery(source, view, from, to, user, app, engineFilter, dimension, limit, offset));
 	}
 
 	/**
 	 * Builds the audit source's summary or a page of its logs: the usage limit
-	 * changes, the access changes, the app and engine setting changes and the
-	 * denied requests in the audit trail, recorded on the report's dates. The dates
-	 * are days in the server's time zone, as on the activity logs, and the audit
-	 * trail keeps UTC times, so the dates' bounds are read in UTC: a change counts
-	 * on the server's day it was made, even when its UTC time falls on another day.
-	 * A denied request is any event with the {@code DENIED} status, such as
-	 * {@code AUTHORIZATION_DENIED} or a denied audit read. The user filter matches
-	 * the person who made the change or was denied, or the person a change was for;
-	 * the app and engine filters match the app or engine it was on. As on the logs,
-	 * {@code =id} matches an exact id and anything else a fragment of an id or
-	 * name, case-insensitive.
+	 * changes, the access changes and the denied requests in the audit trail,
+	 * recorded on the report's dates. The dates are days in the server's time zone,
+	 * as on the activity logs, and the audit trail keeps UTC times, so the dates'
+	 * bounds are read in UTC: a change counts on the server's day it was made, even
+	 * when its UTC time falls on another day. A denied request is any event with
+	 * the {@code DENIED} status, such as {@code AUTHORIZATION_DENIED} or a denied
+	 * audit read. The user filter matches the person who made the change or was
+	 * denied, or the person a change was for; the app and engine filters match the
+	 * app or engine it was on. As on the logs, {@code =id} matches an exact id and
+	 * anything else a fragment of an id or name, case-insensitive.
 	 *
 	 * @param zone the server's time zone, which the dates are days in
 	 * @return a structured read with every value bound
@@ -609,7 +429,6 @@ public final class EnterpriseUsageUtils {
 			qs.addSelector(count("EVENTS", new QueryColumnSelector(AuditReadQuerySupport.column("EVENT_ID")), false));
 			qs.addSelector(count("USAGE_LIMIT_CHANGES", when(eventTypeIn(USAGE_LIMIT_EVENTS), "EVENT_ID"), false));
 			qs.addSelector(count("ACCESS_CHANGES", when(eventTypeIn(ACCESS_EVENTS), "EVENT_ID"), false));
-			qs.addSelector(count("SETTING_CHANGES", when(eventTypeIn(SETTING_EVENTS), "EVENT_ID"), false));
 			qs.addSelector(count("DENIALS", when(denied(), "EVENT_ID"), false));
 			qs.addSelector(count("ACTORS", when(eventTypeIn(CHANGE_EVENTS), "ACTOR_USER_ID"), true));
 			qs.addSelector(count("PEOPLE_DENIED", when(denied(), "ACTOR_USER_ID"), true));
@@ -785,7 +604,6 @@ public final class EnterpriseUsageUtils {
 		List<Object> params = new ArrayList<>();
 		StringBuilder where = new StringBuilder(" FROM (").append(catalog)
 				.append(") entities WHERE ENTITY_ID IS NOT NULL");
-		// An id asks for that exact entry, and the search term is then not used
 		if (!text(id).isBlank()) {
 			search(where, params, "ENTITY_ID", "ENTITY_NAME", "=" + id);
 		} else {

@@ -12,34 +12,10 @@ from gaas_tcp_server_thread_local import smss_clear_app_imports, smss_get_runtim
 logger = logging.getLogger("SocketServer")
 
 
-def _ensure_home_dir() -> None:
-    # sandboxed launches (env -i, uid without a passwd entry) leave no home; never point it at the room
-    if os.path.expanduser("~") != "~":
-        return
-    import tempfile
-
-    os.environ["HOME"] = tempfile.mkdtemp(prefix="smss-home-")
-
-
-def _use_real_hf_cache() -> None:
-    # a sandbox relocates HOME, so docling would download its models into it; reuse the account's own cache
-    if os.environ.get("HF_HUB_CACHE") or os.environ.get("HF_HOME"):
-        return
-    try:
-        import pwd
-
-        real_home = pwd.getpwuid(os.getuid()).pw_dir
-    except (ImportError, KeyError):
-        return
-    hub = os.path.join(real_home, ".cache", "huggingface", "hub")
-    if os.path.expanduser("~") != real_home and os.access(hub, os.R_OK):
-        os.environ["HF_HUB_CACHE"] = hub
-
-
 def get_document_markdown(
     file_path: str | os.PathLike,
     *,
-    max_file_bytes: int = 100 * 1024 * 1024,
+    max_file_bytes: int = 20 * 1024 * 1024,
     max_pages: int = 200,
     max_chars: int = 1_000_000,
 ) -> str:
@@ -54,10 +30,6 @@ def get_document_markdown(
     by that timeout. Native readers remain necessary for exact Office semantics.
     """
     from pathlib import Path
-
-    # docling resolves Path.home() on import; give it a private temp home when there is none
-    _ensure_home_dir()
-    _use_real_hf_cache()
     from genai_client.message_builders.semoss_base.document_input import (
         DocumentInputProcessor,
     )
@@ -1027,7 +999,7 @@ def generate_mcp(
                                 if isinstance(deco.args[0].value, str):
                                     mcp_execution_mode = deco.args[0].value
 
-            if mcp_execution_mode != "disabled" and mcp_execution_mode != "auto":
+            if mcp_execution_mode not in ("disabled", "auto", "ask", "yesno"):
                 mcp_execution_mode = "ask"
 
             cleaned_mcp_ui_map: dict = {}
@@ -1148,10 +1120,9 @@ def generate_mcp(
 def smss_multimodal_response(blocks: list) -> dict:
     """Wrap multimodal content blocks for SEMOSS model providers.
 
-    Returns a SEMOSSMultimodalToolResponse dict. Java resolves each image file
-    reference to the file's checked path before the message reaches the model,
-    and the model's Python client reads the file, so the tool designer only
-    needs to supply root-relative file paths.
+    Returns a SEMOSSMultimodalToolResponse dict. Java resolves any image file
+    references to inline base64 before the message reaches the model — the
+    tool designer only needs to supply root-relative file paths.
 
     Valid block types:
         {"type": "text",  "text": "..."}
@@ -1366,12 +1337,12 @@ def mcp_response(*parts: dict) -> dict:
 
 
 @deprecated(
-    reason="Use @mcp_metadata({'execution':'auto'|'ask'|'disabled'}) instead",
+    reason="Use @mcp_metadata({'execution':'auto'|'ask'|'yesno'|'disabled'}) instead",
     version="5.1.0",
 )
 def mcp_execution(arg: str):
     """
-    Decorator factory to mark a function for MCP execution. Usage: @mcp_execution('auto'|'ask'|'disabled')
+    Decorator factory to mark a function for MCP execution. Usage: @mcp_execution('auto'|'ask'|'yesno'|'disabled')
     """
 
     def _decorator(func):
@@ -1389,7 +1360,7 @@ def mcp_execution(arg: str):
 def mcp_metadata(_mcp_metadata: dict):
     """
     Decorator factory to add metadata to MCP functions.
-    Usage: @mcp_metadata({'loadingMessage': 'Loading...', 'resourceURI': null, 'execution':'auto'|'ask'|'disabled', 'displayLocation': 'inline'|'sidebar'|'hidden', 'component': 'email-compose', 'autoOpen': True, 'deferred': True})
+    Usage: @mcp_metadata({'loadingMessage': 'Loading...', 'resourceURI': null, 'execution':'auto'|'ask'|'yesno'|'disabled', 'displayLocation': 'inline'|'sidebar'|'hidden', 'component': 'email-compose', 'autoOpen': True, 'deferred': True})
     """
 
     def _decorator(func):

@@ -1,30 +1,3 @@
-/*******************************************************************************
- * Copyright 2015 Defense Health Agency (DHA)
- *
- * If your use of this software does not include any GPLv2 components:
- * 	Licensed under the Apache License, Version 2.0 (the "License");
- * 	you may not use this file except in compliance with the License.
- * 	You may obtain a copy of the License at
- *
- * 	  http://www.apache.org/licenses/LICENSE-2.0
- *
- * 	Unless required by applicable law or agreed to in writing, software
- * 	distributed under the License is distributed on an "AS IS" BASIS,
- * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * 	See the License for the specific language governing permissions and
- * 	limitations under the License.
- * ----------------------------------------------------------------------------
- * If your use of this software includes any GPLv2 components:
- * 	This program is free software; you can redistribute it and/or
- * 	modify it under the terms of the GNU General Public License
- * 	as published by the Free Software Foundation; either version 2
- * 	of the License, or (at your option) any later version.
- *
- * 	This program is distributed in the hope that it will be useful,
- * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
- * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * 	GNU General Public License for more details.
- *******************************************************************************/
 package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,8 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static prerna.auth.utils.UnitTestUsageLimits.tokensADay;
 
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.javatuples.Pair;
@@ -47,13 +21,16 @@ import prerna.auth.access.ModelUsageLimitRule;
 import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 /**
  * The copy of the four limit columns into MODELUSAGELIMIT, run again as a
  * second server starting at the same time would
  */
-class ModelUsageLimitColumnMigrationUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+@SuppressWarnings("deprecation")
+class ModelUsageLimitColumnMigrationUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String[][] ENGINE_LIMIT_COLUMNS = { { "USAGERESTRICTION", "VARCHAR(255)" },
 			{ "USAGEFREQUENCY", "VARCHAR(255)" }, { "MAXTOKENS", "INTEGER" }, { "MAXRESPONSETIME", "DOUBLE" } };
@@ -62,8 +39,13 @@ class ModelUsageLimitColumnMigrationUnitTests extends AbstractClearedSecurityDbU
 	private static final String INSERT_GRANT = "INSERT INTO ENGINEPERMISSION (USERID, PERMISSION, ENGINEID, "
 			+ "USAGERESTRICTION, USAGEFREQUENCY, MAXTOKENS) VALUES (?,?,?,?,?,?)";
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
+
 	@BeforeEach
 	void setup() throws Exception {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		for (String[] column : ENGINE_LIMIT_COLUMNS) {
 			securityDb.insertData(
 					securityDb.getQueryUtil().alterTableAddColumn("ENGINEPERMISSION", column[0], column[1]));
@@ -72,9 +54,11 @@ class ModelUsageLimitColumnMigrationUnitTests extends AbstractClearedSecurityDbU
 
 	@AfterEach
 	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		for (String[] column : ENGINE_LIMIT_COLUMNS) {
 			securityDb.insertData("ALTER TABLE ENGINEPERMISSION DROP COLUMN IF EXISTS " + column[0]);
 		}
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -88,7 +72,7 @@ class ModelUsageLimitColumnMigrationUnitTests extends AbstractClearedSecurityDbU
 		assertEquals(1L, count("SELECT COUNT(*) FROM MODELUSAGELIMIT WHERE SUBJECTID = 'alice'"));
 		assertEquals(1L, count("SELECT COUNT(*) FROM MODELUSAGELIMITRULE"));
 		assertEquals(ModelUsageLimitColumnMigration.COPIED_BY_ID,
-				queryValue("SELECT MODIFIEDBYID FROM MODELUSAGELIMIT"));
+				UnitTestGroupTables.queryValue(securityDb, "SELECT MODIFIEDBYID FROM MODELUSAGELIMIT"));
 		assertEquals(5000L, amountOf(ModelUsageLimitKey.direct("model", "alice", null)));
 	}
 
@@ -184,8 +168,24 @@ class ModelUsageLimitColumnMigrationUnitTests extends AbstractClearedSecurityDbU
 				() -> ModelUsageLimitColumnMigration.readLimit("requests", "DAY", 10, null));
 	}
 
+	private void execute(String sql, Object... values) throws Exception {
+		QueryExecutionUtility.executeUpdate(securityDb, sql, ps -> {
+			for (int i = 0; i < values.length; i++) {
+				ps.setObject(i + 1, values[i]);
+			}
+		});
+	}
+
+	private long count(String sql) throws SQLException {
+		return ((Number) UnitTestGroupTables.queryValue(securityDb, sql)).longValue();
+	}
+
 	private static long amountOf(ModelUsageLimitKey key) {
 		return SecurityModelUsageLimitUtils.getLimit(key).getRules().get(0).getAmount();
 	}
 
+	private static ModelUsageLimit tokensADay(long amount) {
+		return ModelUsageLimit
+				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.EACH_PERSON)));
+	}
 }

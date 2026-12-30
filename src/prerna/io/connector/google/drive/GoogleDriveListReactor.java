@@ -36,12 +36,10 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.User;
 import prerna.io.connector.google.AbstractGoogleReactor;
 import prerna.io.connector.google.GoogleLoginUtils;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 public class GoogleDriveListReactor extends AbstractGoogleReactor {
 
@@ -61,7 +59,7 @@ public class GoogleDriveListReactor extends AbstractGoogleReactor {
 		}
 		int limit;
 		try {
-			limit = ValueUtils.parseWholeNumber(limitStr);
+			limit = Integer.parseInt(limitStr);
 		} catch (NumberFormatException e) {
 			classLogger.error("Invalid Google Drive list limit '{}'", limitStr, e);
 			throw new SemossPixelException("Limit must be a positive integer.");
@@ -86,8 +84,15 @@ public class GoogleDriveListReactor extends AbstractGoogleReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("List files from the user's Google Drive.")
-				.key(ReactorKeysEnum.LIMIT, key -> key.minimum(1).description("Maximum number of files to return."));
+	public String getReactorDescription() {
+		return "List files from the user's Google Drive.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "Maximum number of files to return.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

@@ -80,11 +80,6 @@ public class ReadOnlyAccessToken extends AccessToken implements Serializable {
 	}
 
 	@Override
-	public void setRefresh_token(String refreshToken) {
-		throw new IllegalArgumentException("This object cannot be modified");
-	}
-
-	@Override
 	public void setInstance_url(String instanceUrl) {
 		throw new IllegalArgumentException("This object cannot be modified");
 	}

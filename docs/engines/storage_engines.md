@@ -12,10 +12,8 @@ This interface defines the standard operations for storage engines:
 *   `listDetails(String path)`: Provides a more detailed listing of assets, typically including names, sizes, types (file/folder), and last modified timestamps. Returns a list of maps, where each map represents an asset.
 *   `syncLocalToStorage(String localPath, String storagePath, Map<String, Object> metadata)`: Synchronizes a local directory or file to a specified path in the storage engine. `metadata` can provide additional context.
 *   `syncStorageToLocal(String storagePath, String localPath)`: Synchronizes an asset or directory from the storage engine to the local file system.
-*   `syncStorageToLocalRequireAllFiles(String storagePath, String localPath)`: Synchronizes like `syncStorageToLocal`, and throws an `IncompleteDownloadException` naming the files when a stored file could not be downloaded. Available on the Azure Blob, S3, MinIO, Google Cloud Storage and local file system engines.
 *   `copyToStorage(String localFilePath, String storageFolderPath, Map<String, Object> metadata)`: Copies a single local file to a specified folder path in the storage engine.
 *   `copyToLocal(String storageFilePath, String localFolderPath)`: Copies a single file from the storage engine to a local folder.
-*   `copyToLocalRequireAllFiles(String storageFilePath, String localFolderPath)`: Copies like `copyToLocal`, and throws an `IncompleteDownloadException` naming the files when a stored file could not be downloaded. Available on the same engines.
 *   `deleteFromStorage(String storagePath)` / `deleteFolderFromStorage(String storageFolderPath)`: Deletes a file or an entire folder (recursively) from the storage engine.
 *   `getStorageType()`: Returns a `StorageTypeEnum` (e.g., `LOCAL_FS`, `AWS_S3`, `AZURE_BLOB_STORAGE`) indicating the type of storage system.
 *   Other methods may include creating folders, checking existence, retrieving file streams, etc.
@@ -37,7 +35,7 @@ To add support for a new storage system:
 3.  **Implement Core Methods**: Provide concrete implementations for all methods defined in `IStorageEngine` (e.g., `list`, `copyToStorage`, `copyToLocal`, `deleteFromStorage`). This will involve using the target storage system's Java SDK or REST API client.
 4.  **Authentication and Credentials**:
     *   Securely manage authentication. Read necessary credentials (API keys, connection strings, tokens) from the SMSS properties. These properties can be backed by SEMOSS's secret store for enhanced security.
-    *   Implement any necessary client initialization or authentication handshake logic in the `openEngine(CaseInsensitiveProperties smssProp)` method, after calling `super.openEngine(smssProp)`.
+    *   Implement any necessary client initialization or authentication handshake logic in the `open(Properties smssProp)` method.
 5.  **Path Conventions**: Handle differences in path conventions between local file systems and the target object storage system (e.g., object keys vs. file paths, use of delimiters).
 6.  **Error Handling**: Implement robust error handling for API calls, network issues, and permission problems.
 7.  **SMSS Properties**: Define the necessary SMSS properties for your engine (e.g., endpoint URL, bucket name, API key names).
@@ -69,4 +67,4 @@ To add support for a new storage system:
 
 A storage engine exposed to a user or agent is a configured catalog resource. Central storage for the platform's own project, engine, and room files is a separate deployment responsibility, even when it uses the same kind of provider.
 
-Consult [IStorageEngine](../../src/prerna/engine/api/IStorageEngine.java) for current operations and provider-specific support, including optional versioning. Use [storage examples](../../docker-compose-examples/engines/storage.md) for local connections, [central storage](../cloud_and_cluster/central_cloud_storage.md) for deployment assets, and [skills](../agents/skills/skills_doc.md) for instructions used by storage-aware agents. SharePoint and Teams catalogs need setup in the Microsoft tenant first, which [SharePoint and Teams storage setup](sharepoint_teams_storage_setup.md) walks through.
+Consult [IStorageEngine](../../src/prerna/engine/api/IStorageEngine.java) for current operations and provider-specific support, including optional versioning. Use [storage examples](../../docker-compose-examples/engines/storage.md) for local connections, [central storage](../cloud_and_cluster/central_cloud_storage.md) for deployment assets, and [skills](../agents/skills/skills_doc.md) for instructions used by storage-aware agents.

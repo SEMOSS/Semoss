@@ -31,67 +31,44 @@ import java.util.Iterator;
 
 import prerna.algorithm.api.SemossDataType;
 
-/**
- * Reads the rows that a query returns, each with a value for every column. A
- * row has clean values, which a frame can hold, and raw values, which are the
- * ones that the database returned. For example, the raw value of an RDF node is
- * its full URI, and its clean value is the last part of that URI.
- */
 public interface IRawSelectWrapper extends IEngineWrapper, Iterator<IHeadersDataRow> {
 
 	/**
-	 * Gets the names of the columns. They can be read after the query runs.
-	 *
-	 * @return the names, in the order of the query
+	 * Get the names of the returns
 	 */
 	String[] getHeaders();
-
+	
 	/**
-	 * Gets the types of the columns. They can be read after the query runs.
-	 *
-	 * @return the types, in the order of the query
+	 * Get the types for each return
 	 */
+	//TODO: move to pixel data type
 	SemossDataType[] getTypes();
 
 	/**
-	 * Counts the rows that the query returns.
-	 *
-	 * @return the number of rows
-	 * @throws Exception if the rows cannot be counted
+	 * Get the number of rows
+	 * @return
 	 */
 	long getNumRows() throws Exception;
-
+	
 	/**
-	 * Counts the values that the query returns.
-	 *
-	 * @return the number of rows times the number of columns
-	 * @throws Exception if the rows cannot be counted
+	 * Get the size of the return
 	 */
 	long getNumRecords() throws Exception;
-
+	
 	/**
-	 * Goes back to the first row. A wrapper that does not keep its rows runs the
-	 * query again.
-	 *
-	 * @throws Exception if the query cannot run again
+	 * Reset the iterator
 	 */
 	void reset() throws Exception;
-
+	
 	/**
-	 * Checks whether the whole result can be read as text with {@link #flush()}. A
-	 * caller that gets false reads the rows one by one.
-	 *
-	 * @return true if it can
+	 * Can the full result set be flushed directly from the object
+	 * @return
 	 */
 	boolean flushable();
-
+	
 	/**
-	 * Reads the whole result as text. Call this only when {@link #flushable()}
-	 * returns true.
-	 *
-	 * @return the rows as a JSON array, or null when the wrapper cannot give them
-	 *         as text
+	 * Return data flushed as a string 
+	 * @return
 	 */
 	String flush();
-
 }

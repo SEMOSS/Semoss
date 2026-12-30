@@ -51,22 +51,12 @@ public class ThemeOwlCreator extends AbstractOwlCreator {
 		this.allSchemas = new ArrayList<>();
 
 		// @formatter:off
-		// a theme an admin saved for the platform's UI: THEME_NAME and THEME_MAP, the theme's
-		// settings as JSON, which also hold the playground settings PlaygroundThemeUtils reads,
-		// such as playground.globalSystemPrompt. IS_ACTIVE marks the one theme in use, and with
-		// none active the UI shows its base theme
 		addTable("ADMIN_THEME", Arrays.asList(
 				Pair.with("ID", VARCHAR_255),
 				Pair.with("THEME_NAME", VARCHAR_255),
 				Pair.with("THEME_MAP", CLOB_DATATYPE_NAME),
 				Pair.with("IS_ACTIVE", BOOLEAN_DATATYPE_NAME)));
 
-		// a block in the blocks library: its NAME, the SECTION of the library that lists it (upper
-		// case), its HOVER_TEXT and BLOCK_JSON, the block's definition, with when it was added and
-		// the login that added it (CREATED_BY and CREATED_BY_TYPE, its user id and login type).
-		// Admins add blocks (AdminAddBlockReactor) and delete them
-		// (AdminDeleteBlockReactor), which keeps the row and sets IS_LATEST false unless asked for
-		// a hard delete, and GetClientBlocksReactor lists them
 		addTable("BLOCKS_TABLE", Arrays.asList(
 				Pair.with("ID", VARCHAR_255),
 				Pair.with("NAME", VARCHAR_255),
@@ -75,16 +65,7 @@ public class ThemeOwlCreator extends AbstractOwlCreator {
 				Pair.with("BLOCK_JSON", CLOB_DATATYPE_NAME),
 				Pair.with("DATE_ADDED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("IS_LATEST", BOOLEAN_DATATYPE_NAME),
-				Pair.with("CREATED_BY", VARCHAR_255),
-				Pair.with("CREATED_BY_TYPE", VARCHAR_255)));
-
-		// ADMIN_THEME.ID is how ThemeSeeder and every theme call find a theme, so no two rows share one
-		addIndex(OwlIndex.unique("ADMIN_THEME_ID_UNIQUE", "ADMIN_THEME", "ID"));
-
-		// the one row that remembers which seed set (the top-level "id" of default-themes.json) was
-		// last applied, so ThemeSeeder seeds again only when that id changes
-		addTable("THEME_SEED", Arrays.asList(
-				Pair.with("SEED_ID", VARCHAR_255)));
+				Pair.with("CREATED_BY", VARCHAR_255)));
 		// @formatter:on
 	}
 }

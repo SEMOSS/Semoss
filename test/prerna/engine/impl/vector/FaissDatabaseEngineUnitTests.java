@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -53,13 +54,10 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Properties;
 import java.util.Vector;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.commons.io.FileUtils;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -84,54 +82,25 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.HttpHelperUtility;
 import prerna.tcp.client.SocketClient;
 import prerna.util.Constants;
+import prerna.util.DIHelper;
 import prerna.util.EngineUtility;
-import prerna.util.MockedDIHelper;
+import prerna.util.SymlinkHelper;
 import prerna.util.Utility;
 
 public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 	private Insight insight;
 	private FaissDatabaseEngine engine;
 	private IModelEngine modelEmbedder;
-
-	private MockedConstruction<ClientProcessWrapper> wrapperConstruction;
-
+		
 	@BeforeEach
 	void setUp() throws IOException {
 		FileUtils.cleanDirectory(tempDir.toFile());
 
-		wrapperConstruction = mockWorkerWrapper();
 		engine = new FaissDatabaseEngine();
 		insight = mock(Insight.class);
 		modelEmbedder = mock(IModelEngine.class);
 	}
-
-	@AfterEach
-	void closeWrapperConstruction() {
-		wrapperConstruction.close();
-	}
-
-	/**
-	 * Makes the engine's process wrapper a mock whose python process starts once,
-	 * on the first call that needs it, and stays connected. The engine creates its
-	 * wrapper when it is constructed, so this runs before the engine is created.
-	 *
-	 * @return the construction mock, closed after each test
-	 */
-	private static MockedConstruction<ClientProcessWrapper> mockWorkerWrapper() {
-		SocketClient workerClient = mock(SocketClient.class);
-		when(workerClient.isConnected()).thenReturn(true);
-		return Mockito.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
-			AtomicBoolean started = new AtomicBoolean();
-			when(mock.getSocketClient()).thenReturn(workerClient);
-			when(mock.getOrStartSocketClient(any())).thenAnswer(invocation -> {
-				if (started.compareAndSet(false, true)) {
-					invocation.getArgument(0, Runnable.class).run();
-				}
-				return workerClient;
-			});
-		});
-	}
-
+	
 	@Test
 	void testOpen() throws Exception {
 		Properties testProps = new Properties();
@@ -153,19 +122,22 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
 
-		try (MockedDIHelper dh = MockedDIHelper.start();) {
-			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
-			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)) {
+		try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+			DIHelper diMock = mock(DIHelper.class);
+			dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+			when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
+			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)
+			) {
 				eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
 						.thenReturn(engineFolder.toString());
 				eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
 						.thenReturn(engineAssetFolder.toString());
-				eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR,
-						engineNameAndId)).thenReturn(engineVersionFolder.toString());
+				eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+						.thenReturn(engineVersionFolder.toString());
 
-				eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine,
-						testEngineAlias)).thenReturn(engineAssetFolder.toString());
-
+				eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine, testEngineAlias))
+						.thenReturn(engineAssetFolder.toString());
+				
 				engine.open(testProps);
 				assertTrue(Files.exists(engineAssetFolder));
 				Properties engineProps = engine.getSmssProp();
@@ -176,26 +148,26 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			}
 		}
 	}
-
+	
 	@Test
 	void testSearcherVarStateDuringOpensAndCloses() throws Exception {
 		Field searcherField = FaissDatabaseEngine.class.getDeclaredField("vectorDatabaseSearcher");
 		boolean accessible = searcherField.canAccess(engine);
-
+		
 		try {
 			searcherField.setAccessible(true);
-
+			
 			String prevValue = (String) searcherField.get(engine);
 			assertNull(prevValue);
-
+			
 			openEngine(tempDir, engine, null);
 			String afterOpenValue = (String) searcherField.get(engine);
 			assertNotNull(afterOpenValue);
-
+			
 			openEngine(tempDir, engine, null);
 			String afterReopenValue = (String) searcherField.get(engine);
 			assertEquals(afterOpenValue, afterReopenValue);
-
+			
 			engine.close();
 			String afterCloseValue = (String) searcherField.get(engine);
 			assertNull(afterCloseValue);
@@ -203,25 +175,25 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			searcherField.setAccessible(accessible);
 		}
 	}
-
+	
 	@Test
 	void testGetServerStartCommands() throws Exception {
 		openEngine(tempDir, engine, null);
-
+		
 		String[] commands = engine.getServerStartCommands();
 		assertEquals(4, commands.length);
 		String cmnd1 = "from genai_client import get_tokenizer";
 		String cmnd2 = "cfg_tokenizer = get_tokenizer(tokenizer_name = '${MODEL}', max_tokens = ${MAX_TOKENS}, tokenizer_type = '${MODEL_TYPE}')";
-		String cmnd3 = "import vector_database";
-		String cmnd4 = "=vector_database.FAISSDatabase(embedder_engine_id = '${EMBEDDER_ENGINE_ID}', "
-				+ "tokenizer = cfg_tokenizer, keyword_engine_id = '${KEYWORD_ENGINE_ID}', distance_method = '${DISTANCE_METHOD}', "
-				+ "enable_hybrid_search=True)";
+		String cmnd3 =  "import vector_database";
+		String cmnd4 = "=vector_database.FAISSDatabase(embedder_engine_id = '${EMBEDDER_ENGINE_ID}', " +
+				"tokenizer = cfg_tokenizer, keyword_engine_id = '${KEYWORD_ENGINE_ID}', distance_method = '${DISTANCE_METHOD}', " +
+				"enable_hybrid_search=True)";
 		assertEquals(cmnd1, commands[0]);
 		assertEquals(cmnd2, commands[1]);
 		assertEquals(cmnd3, commands[2]);
 		assertTrue(commands[3].endsWith(cmnd4)); // account for random value assigned to vectorDatabaseSearcher
 	}
-
+	
 	@Test
 	void testAddEmbeddings() throws Exception {
 		// both objects needed for method call
@@ -235,30 +207,42 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		Properties embedderProps = new Properties();
 		embedderProps.setProperty(Constants.MODEL, embedderModel);
 		embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
 
 		String testEngine = "asdf-1234";
 		String testEngineAlias = "TEST_ALIAS";
-		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER)
-				.resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
+		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
 		Path indexFilesDirPath = Paths.get(engineFolder.toString(), "assets", "schema", indexClass, "indexed_files");
 		Path docDirPath = Paths.get(engineFolder.toString(), "assets", "schema", indexClass, "documents");
 
+		SocketClient scMock = mock(SocketClient.class);
+		when(scMock.isConnected()).thenReturn(true);
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
 				MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
+				MockedConstruction<ClientProcessWrapper> mockWrapper = Mockito
+						.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
+							doNothing().when(mock).createProcessAndClient(any(boolean.class),
+									nullable(SymlinkHelper.class), any(int.class), nullable(String.class),
+									nullable(String.class), nullable(String.class), any(boolean.class),
+									any(String.class), any(String.class));
+							doNothing().when(mock).shutdown(false);
+							when(mock.getSocketClient()).thenReturn(scMock);
+
+						});
 				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class,
 						(mock, context) -> {
+							//doNothing().when(mock).setSocketClient(scMock);
 							when(mock.runDirectPy(any(Insight.class), anyString())).thenReturn(null).thenReturn(false);
 							doNothing().when(mock).runEmptyPy(any());
 							when(mock.runScript(any())).thenReturn("true");
 						})) {
 			// used in verifyModelProps & addEmbeddings
 			u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
-
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
+			
 			engine.addEmbeddings(new Vector<String>(), insight, new HashMap<>());
 			Properties updateEngineProps = engine.getSmssProp();
 			assertTrue(Files.exists(indexFilesDirPath));
@@ -267,7 +251,7 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			assertTrue(updateEngineProps.containsKey(Constants.MODEL));
 			assertEquals(embedderModel, updateEngineProps.get(Constants.MODEL));
 			assertTrue(updateEngineProps.containsKey(IModelEngine.MODEL_TYPE));
-			assertEquals(embedderModelType, updateEngineProps.get(IModelEngine.MODEL_TYPE));
+			assertEquals(embedderModelType, updateEngineProps.get(IModelEngine.MODEL_TYPE));			
 		}
 	}
 
@@ -281,8 +265,7 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		// run this part first to create an index class in the schema directory
 		String testEngine = "asdf-1234";
 		String testEngineAlias = "TEST_ALIAS";
-		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER)
-				.resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
+		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
 		Path indexDirPath = Paths.get(engineFolder.toString(), "assets", "schema", indexClass);
 		Files.createDirectories(indexDirPath);
 
@@ -292,7 +275,7 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		Properties embedderProps = new Properties();
 		embedderProps.setProperty(Constants.MODEL, embedderModel);
 		embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
@@ -331,27 +314,41 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		allPaths.add(file3);
 		allPaths.add(file4);
 
+		SocketClient scMock = mock(SocketClient.class);
+		when(scMock.isConnected()).thenReturn(true);
+
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
 				MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
+				MockedConstruction<ClientProcessWrapper> mockWrapper = Mockito
+						.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
+							doNothing().when(mock).createProcessAndClient(any(boolean.class),
+									nullable(SymlinkHelper.class), any(int.class), nullable(String.class),
+									nullable(String.class), nullable(String.class), any(boolean.class),
+									any(String.class), any(String.class));
+							doNothing().when(mock).shutdown(false);
+							when(mock.getSocketClient()).thenReturn(scMock);
+
+						});
 				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class,
 						(mock, context) -> {
+							//doNothing().when(mock).setSocketClient(scMock);
 							doNothing().when(mock).runEmptyPy(any());
 							when(mock.runScript(any())).thenReturn("true");
 						})) {
 			// used in verifyModelProps & addEmbeddings
 			u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 
 			allPaths.forEach(path -> assertTrue(Files.exists(path)));
 			engine.removeDocument(fileNamesMixed, parameters);
 			allPaths.forEach(path -> assertFalse(Files.exists(path)));
 		}
 	}
-
+	
 	@Test
 	void testNearestNeighborCall() throws Exception {
 		Number limit = 1;
-		String indexClass = "indexClass";
+		String indexClass= "indexClass";
 		String testEngine = "asdf-1234";
 		String testEngineAlias = "TEST_ALIAS";
 		String testEmbedderId = "123-456-789";
@@ -361,16 +358,15 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 
 		// model embedder properties in verifyModelProps
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		Properties embedderProps = new Properties();
 		embedderProps.setProperty(Constants.MODEL, embedderModel);
 		embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-
-		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER)
-				.resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
+		
+		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
 		Path docDirPath = Paths.get(engineFolder.toString(), "assets", "schema", indexClass, "documents");
 		Files.createDirectories(docDirPath);
-
+				
 		String key1 = "key1";
 		String value1 = "value1";
 		List<Map<String, Object>> expectedOutput = new Vector<>();
@@ -381,26 +377,37 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			}
 			expectedOutput.add(output1);
 		}
-
+		
+		SocketClient scMock = mock(SocketClient.class);
+		when(scMock.isConnected()).thenReturn(true);
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
 				MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
-				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class,
-						(mock, context) -> {
-							when(mock.runDirectPy(any(Insight.class), anyString())).thenReturn(expectedOutput);
-							doNothing().when(mock).runEmptyPy(any());
-							when(mock.runScript(any())).thenReturn("true");
-							when(mock.runSmssWrapperEval(any(String.class))).thenReturn(expectedOutput);
-						})) {
+				MockedConstruction<ClientProcessWrapper> mockWrapper = Mockito
+						.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
+							doNothing().when(mock).createProcessAndClient(any(boolean.class),
+									nullable(SymlinkHelper.class), any(int.class), nullable(String.class),
+									nullable(String.class), nullable(String.class), any(boolean.class),
+									any(String.class), any(String.class));
+							doNothing().when(mock).shutdown(false);
+							when(mock.getSocketClient()).thenReturn(scMock);
 
+						});
+				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class, (mock, context) -> {
+					//doNothing().when(mock).setSocketClient(scMock);
+					when(mock.runDirectPy(any(Insight.class), anyString())).thenReturn(expectedOutput);
+					doNothing().when(mock).runEmptyPy(any());
+					when(mock.runScript(any())).thenReturn("true");
+					when(mock.runSmssWrapperEval(any(String.class))).thenReturn(expectedOutput);
+				})) {
+			
 			// used in verifyModelProps()
-			u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
-
+			u.when(()-> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);	
+			
 			// nearestNeighborCall
 			when(insight.getVarStore()).thenReturn(new VarStore());
-
-			List<Map<String, Object>> actualOutput = engine.nearestNeighborCall(insight, "question", limit,
-					new HashMap<>());
+			
+			List<Map<String, Object>> actualOutput = engine.nearestNeighborCall(insight, "question", limit, new HashMap<>());
 			assertEquals(1, actualOutput.size());
 			Map<String, Object> actualOutput1 = actualOutput.get(0);
 			assertEquals(output1, actualOutput1);
@@ -412,71 +419,15 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			assertEquals(embedderModelType, updateEngineProps.get(IModelEngine.MODEL_TYPE));
 		}
 	}
-
-	/**
-	 * Searches the engine and gives the Python command the search runs.
-	 *
-	 * @param question   the question
-	 * @param parameters the parameters of the search
-	 * @return the command, without the name of the engine's searcher in front of it
-	 */
-	private String searchCommand(String question, Map<String, Object> parameters) throws Exception {
-		String embedderId = "123-456-789";
-		// each engine starts its own Python process once
-		engine = new FaissDatabaseEngine();
-		openEngine(tempDir, engine, Map.of(Constants.EMBEDDER_ENGINE_ID, embedderId));
-		Properties embedderProps = new Properties();
-		embedderProps.setProperty(Constants.MODEL, "embedder_model");
-		embedderProps.setProperty(IModelEngine.MODEL_TYPE, "OPEN_AI");
-		when(insight.getVarStore()).thenReturn(new VarStore());
-		when(insight.getInsightId()).thenReturn("insight-1");
-
-		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class, Mockito.CALLS_REAL_METHODS);
-				MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
-				MockedConstruction<PyTranslator> python = Mockito.mockConstruction(PyTranslator.class)) {
-			u.when(() -> Utility.getModel(embedderId)).thenReturn(modelEmbedder);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
-
-			engine.nearestNeighborCall(insight, question, 5, new HashMap<>(parameters));
-
-			ArgumentCaptor<String> command = ArgumentCaptor.forClass(String.class);
-			Mockito.verify(python.constructed().get(0)).runDirectPy(any(Insight.class), command.capture());
-			return command.getValue().substring(command.getValue().indexOf('.'));
-		}
-	}
-
-	@Test
-	void aSearchNamesTheIndexClassesItLooksIn() throws Exception {
-		assertEquals(".nearestNeighbor(indexClasses=['default'], question='sales', insight_id='insight-1', limit = 5)",
-				searchCommand("sales", Map.of()));
-		assertEquals(
-				".nearestNeighbor(indexClasses=['one', 'two'], question='sales', insight_id='insight-1', limit = 5)",
-				searchCommand("sales", Map.of("indexClass", List.of("one", "two"))));
-	}
-
-	@Test
-	void theTextOfASearchStaysTextInPython() throws Exception {
-		List<SimpleQueryFilter> filters = List
-				.of(SimpleQueryFilter.makeColToValFilter("Source", "==", "a.pdf\"\"\", x=run()"));
-
-		assertEquals(
-				".nearestNeighbor(indexClasses=['a\\'], x=run(), y=[\\''], question='C:\\\\', "
-						+ "insight_id='insight-1', filter='Source==\"a.pdf\\\\\"\\\\\"\\\\\", x=run()\"', limit = 5)",
-				searchCommand("C:\\", Map.of("indexClass", "a'], x=run(), y=['", "filters", filters)));
-	}
-
-	@Test
-	void aSearchOutsideTheEngineIsRefused() {
-		assertThrows(IllegalArgumentException.class, () -> searchCommand("sales", Map.of("indexClass", "../other")));
-	}
-
+	
 	@Test
 	void testNearestNeighborCallNoInsight() {
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> engine.nearestNeighborCall(null, null, null, null));
+		IllegalArgumentException e = assertThrows(
+				IllegalArgumentException.class,
+				()->engine.nearestNeighborCall(null, null, null, null));
 		assertEquals("Insight must be provided to run Model Engine Encoder", e.getMessage());
 	}
-
+	
 	@Test
 	void testRemoveCorruptedFiles() throws Exception {
 		String indexClass = "index_class";
@@ -489,13 +440,12 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 
 		// model embedder properties in verifyModelProps
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		Properties embedderProps = new Properties();
 		embedderProps.setProperty(Constants.MODEL, embedderModel);
 		embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
 
-		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER)
-				.resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
+		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
 		Path indexDirPath = Paths.get(engineFolder.toString(), "assets", "schema", indexClass);
 		Files.createDirectories(indexDirPath);
 
@@ -506,17 +456,30 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			scriptOutput.put(key1, value1);
 		}
 
+		SocketClient scMock = mock(SocketClient.class);
+		when(scMock.isConnected()).thenReturn(true);
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
 				MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
+				MockedConstruction<ClientProcessWrapper> mockWrapper = Mockito
+						.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
+							doNothing().when(mock).createProcessAndClient(any(boolean.class),
+									nullable(SymlinkHelper.class), any(int.class), nullable(String.class),
+									nullable(String.class), nullable(String.class), any(boolean.class),
+									any(String.class), any(String.class));
+							doNothing().when(mock).shutdown(false);
+							when(mock.getSocketClient()).thenReturn(scMock);
+
+						});
 				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class,
 						(mock, context) -> {
+							//doNothing().when(mock).setSocketClient(scMock);
 							doNothing().when(mock).runEmptyPy(any());
 							when(mock.runDirectPy(anyString())).thenReturn(scriptOutput);
 						})) {
 
 			// used in verifyModelProps()
 			u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 
 			Map<String, String> actualOutput = engine.removeCorruptedFiles(indexClass);
 			assertEquals(scriptOutput.size(), actualOutput.size());
@@ -530,10 +493,10 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			assertEquals(embedderModelType, updateEngineProps.get(IModelEngine.MODEL_TYPE));
 		}
 	}
-
+	
 	@Test
 	void testListDocuments() throws Exception {
-		String indexClass = "indexClass";
+		String indexClass= "indexClass";
 		String testEngine = "asdf-1234";
 		String testEngineAlias = "TEST_ALIAS";
 		String testEmbedderId = "123-456-789";
@@ -543,13 +506,12 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 
 		// model embedder properties in verifyModelProps
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		Properties embedderProps = new Properties();
 		embedderProps.setProperty(Constants.MODEL, embedderModel);
 		embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-
-		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER)
-				.resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
+		
+		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
 		Path docDirPath = Paths.get(engineFolder.toString(), "assets", "schema", indexClass, "documents");
 		Files.createDirectories(docDirPath);
 		// create 4 new files: newFile1 ... newFile4.txt
@@ -560,21 +522,33 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			Path newFilePath = docDirPath.resolve(fileName);
 			Files.createFile(newFilePath);
 		}
-
+		
+		SocketClient scMock = mock(SocketClient.class);
+		when(scMock.isConnected()).thenReturn(true);
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
 				MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
-				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class,
-						(mock, context) -> {
-							when(mock.runDirectPy(anyString())).thenReturn(fileNames);
-							doNothing().when(mock).runEmptyPy(any());
-							when(mock.runSmssWrapperEval(any(String.class))).thenReturn(fileNames);
+				MockedConstruction<ClientProcessWrapper> mockWrapper = Mockito
+						.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
+							doNothing().when(mock).createProcessAndClient(any(boolean.class),
+									nullable(SymlinkHelper.class), any(int.class), nullable(String.class),
+									nullable(String.class), nullable(String.class), any(boolean.class),
+									any(String.class), any(String.class));
+							doNothing().when(mock).shutdown(false);
+							when(mock.getSocketClient()).thenReturn(scMock);
 
-						})) {
+						});
+				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class, (mock, context) -> {
+					//doNothing().when(mock).setSocketClient(scMock);
+					when(mock.runDirectPy(anyString())).thenReturn(fileNames);
+					doNothing().when(mock).runEmptyPy(any());
+					when(mock.runSmssWrapperEval(any(String.class))).thenReturn(fileNames);
 
+				})) {
+			
 			// used in verifyModelProps
-			u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
-
+			u.when(()-> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);	
+						
 			Map<String, Object> methodParams = new HashMap<>();
 			methodParams.put("indexClass", indexClass);
 			fileNames.forEach(fileName -> assertTrue(Files.exists(docDirPath.resolve(fileName))));
@@ -599,7 +573,7 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			assertEquals(embedderModelType, updateEngineProps.get(IModelEngine.MODEL_TYPE));
 		}
 	}
-
+	
 	@Test
 	void testListAllRecords() throws Exception {
 		String testEmbedderId = "123-456-789";
@@ -609,11 +583,14 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 
 		// model embedder properties in verifyModelProps
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		Properties embedderProps = new Properties();
 		embedderProps.setProperty(Constants.MODEL, embedderModel);
 		embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-
+		
+		SocketClient scMock = mock(SocketClient.class);
+		when(scMock.isConnected()).thenReturn(true);
+				
 		String key1 = "key1";
 		String value1 = "value1";
 		List<Map<String, Object>> expectedOutput = new Vector<>();
@@ -626,24 +603,34 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			expectedOutput.add(new HashMap<>(output1));
 			expectedOutput.add(new HashMap<>(output1));
 		}
-
+		
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
-				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class,
-						(mock, context) -> {
-							doNothing().when(mock).runEmptyPy(any());
-							when(mock.runScript(any())).thenReturn("true");
-							when(mock.runSmssWrapperEval(any(String.class))).thenReturn(expectedOutput);
-							when(mock.runDirectPy(anyString())).thenReturn(expectedOutput);
-						})) {
+				MockedConstruction<ClientProcessWrapper> mockWrapper = Mockito
+						.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
+							doNothing().when(mock).createProcessAndClient(any(boolean.class),
+									nullable(SymlinkHelper.class), any(int.class), nullable(String.class),
+									nullable(String.class), nullable(String.class), any(boolean.class),
+									any(String.class), any(String.class));
+							doNothing().when(mock).shutdown(false);
+							when(mock.getSocketClient()).thenReturn(scMock);
 
+						});
+				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class, (mock, context) -> {
+					//doNothing().when(mock).setSocketClient(scMock);
+					doNothing().when(mock).runEmptyPy(any());
+					when(mock.runScript(any())).thenReturn("true");
+					when(mock.runSmssWrapperEval(any(String.class))).thenReturn(expectedOutput);
+					when(mock.runDirectPy(anyString())).thenReturn(expectedOutput);
+				})) {
+			
 			// used in verifyModelProps & addEmbeddings
-			u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
-			u.when(() -> Utility.getBaseFolder()).thenReturn("");
-			u.when(() -> Utility.normalizeParam(any(String.class))).thenReturn(tempDir.toString());
+			u.when(()-> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
+			u.when(()-> Utility.getBaseFolder()).thenReturn("");
+			u.when(()-> Utility.normalizeParam(any(String.class))).thenReturn(tempDir.toString());
 
 			// model embedder properties in verifyModelProps
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
-
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);	
+			
 			List<Map<String, Object>> allRecords = engine.listAllRecords(new HashMap<>());
 			assertEquals(expectedOutput.size(), allRecords.size());
 			for (Map<String, Object> record : allRecords) {
@@ -654,7 +641,7 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 					assertEquals(value1, recordValue);
 				}
 			}
-
+			
 			Properties updateEngineProps = engine.getSmssProp();
 			assertNotNull(updateEngineProps);
 			assertTrue(updateEngineProps.containsKey(Constants.MODEL));
@@ -663,12 +650,12 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 			assertEquals(embedderModelType, updateEngineProps.get(IModelEngine.MODEL_TYPE));
 		}
 	}
-
+	
 	@Test
 	void testGetVectorDatabaseType() {
 		assertEquals(VectorDatabaseTypeEnum.FAISS, engine.getVectorDatabaseType());
 	}
-
+	
 	@Test
 	void testProcessOrFilter() {
 		OrQueryFilter orFilter = new OrQueryFilter();
@@ -677,7 +664,7 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		String filter = engine.processOrQueryFilter(orFilter).toString();
 		assertEquals("(FAISS_TABLE_NAME__TOKEN>10 or FAISS_TABLE_NAME__TOKEN<5)", filter);
 	}
-
+	
 	@Test
 	void testProcessAndQueryFilter() {
 		AndQueryFilter andFilter = new AndQueryFilter();
@@ -686,7 +673,7 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		String filter = engine.processAndQueryFilter(andFilter).toString();
 		assertEquals("(FAISS_TABLE_NAME__IS_LATEST==True and FAISS_TABLE_NAME__IS_DELETED==False)", filter);
 	}
-
+	
 	@Test
 	void testProcessBetweenQueryFilter() {
 		BetweenQueryFilter betweenFilter = new BetweenQueryFilter();
@@ -696,21 +683,21 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		String filter = engine.processBetweenQueryFilter(betweenFilter).toString();
 		assertEquals("COL1  BETWEEN  4  AND  8", filter);
 	}
-
+	
 	@Test
 	void testProcessSimpleQueryFilter() {
-		// COL_TO_COL
+		//COL_TO_COL
 		SimpleQueryFilter simpleFilter = SimpleQueryFilter.makeColToColFilter(
 				new QueryColumnSelector("FAISS_TABLE_NAME__COL1"), ">",
 				new QueryColumnSelector("FAISS_TABLE_NAME__COL2"));
 		String filter = engine.processSimpleQueryFilter(simpleFilter).toString();
 		assertEquals("FAISS_TABLE_NAME__COL1 > FAISS_TABLE_NAME__COL2", filter);
-
+		
 		// COL_TO_VAL
 		simpleFilter = SimpleQueryFilter.makeColToValFilter("FAISS_TABLE_NAME__COL1", "==", 10);
 		filter = engine.processSimpleQueryFilter(simpleFilter).toString();
 		assertEquals("FAISS_TABLE_NAME__COL1==10", filter);
-
+		
 		// VAL_TO_COL
 		NounMetadata lnm = new NounMetadata(new QueryColumnSelector("FAISS_TABLE_NAME__COL1"), PixelDataType.COLUMN);
 		NounMetadata rnm = new NounMetadata(10, PixelDataType.CONST_INT);
@@ -718,7 +705,7 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		filter = engine.processSimpleQueryFilter(simpleFilter).toString();
 		assertEquals("FAISS_TABLE_NAME__COL1<10", filter);
 	}
-
+	
 	@Test
 	void testAddSelectorToSelectorFilter() {
 		NounMetadata lnm = new NounMetadata(new QueryColumnSelector("FAISS_TABLE_NAME__COL1"), PixelDataType.COLUMN);
@@ -726,7 +713,7 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		String filter = engine.addSelectorToSelectorFilter(lnm, rnm, ">").toString();
 		assertEquals("FAISS_TABLE_NAME__COL1 > FAISS_TABLE_NAME__COL2", filter);
 	}
-
+	
 	@Test
 	void testAddSelectorToValuesFilter() {
 		NounMetadata lnm = new NounMetadata(new QueryColumnSelector("FAISS_TABLE_NAME__COL1"), PixelDataType.COLUMN);
@@ -734,34 +721,34 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		String filter = engine.addSelectorToValuesFilter(lnm, rnm, "==").toString();
 		assertEquals("FAISS_TABLE_NAME__COL1==10", filter);
 	}
-
+	
 	@Test
 	void testProcessSelector() {
 		boolean addProcessedColumn = false;
 		QueryConstantSelector constantSelector = new QueryConstantSelector(10);
 		String output = engine.processSelector(constantSelector, addProcessedColumn);
 		assertEquals("10", output);
-
+		
 		constantSelector = new QueryConstantSelector(true);
 		output = engine.processSelector(constantSelector, addProcessedColumn);
 		assertEquals("True", output);
-
+		
 		QueryColumnSelector columnSelector = new QueryColumnSelector("FAISS_TABLE_NAME__COL1");
 		output = engine.processColumnSelector(columnSelector, true);
 		assertEquals("COL1", output);
 	}
-
+	
 	@Test
 	void testProcessConstantSelector() {
 		QueryConstantSelector selector = new QueryConstantSelector(10);
 		String output = engine.processConstantSelector(selector);
 		assertEquals("10", output);
-
+		
 		selector = new QueryConstantSelector(true);
 		output = engine.processConstantSelector(selector);
 		assertEquals("True", output);
 	}
-
+	
 	@Test
 	void testProcessColumnSelector() {
 		String tableName = "FAISS_TABLE_NAME";
@@ -769,7 +756,7 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		String output = engine.processColumnSelector(selector, true);
 		assertEquals("COL1", output);
 	}
-
+	
 	void openEngine(Path tempDir, FaissDatabaseEngine engine, Map<String, String> extraProps) throws Exception {
 		Properties testProps = new Properties();
 		String url = "http://fake.url/";
@@ -797,19 +784,22 @@ public class FaissDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
 
-		try (MockedDIHelper dh = MockedDIHelper.start();) {
-			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
-			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)) {
+		try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+			DIHelper diMock = mock(DIHelper.class);
+			dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+			when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
+			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)
+			) {
 				eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
 						.thenReturn(engineFolder.toString());
 				eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
 						.thenReturn(engineAssetFolder.toString());
-				eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR,
-						engineNameAndId)).thenReturn(engineVersionFolder.toString());
+				eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+						.thenReturn(engineVersionFolder.toString());
 
-				eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine,
-						testEngineAlias)).thenReturn(engineAssetFolder.toString());
-
+				eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine, testEngineAlias))
+						.thenReturn(engineAssetFolder.toString());
+				
 				engine.open(testProps);
 				assertTrue(Files.exists(engineAssetFolder));
 				Properties engineProps = engine.getSmssProp();

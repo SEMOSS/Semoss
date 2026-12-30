@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Map;
 import java.util.Properties;
 import java.util.stream.Stream;
 
@@ -41,17 +42,15 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IGuardrailReactorFunctionEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.function.AbstractReactorFunctionEngine;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
-import prerna.io.connector.secrets.SecretsUtility;
-import prerna.security.SecretRedactor;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.UploadUtilities;
+import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
 public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractReactorFunctionEngine
@@ -69,13 +68,26 @@ public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractRea
 	protected boolean isMCPEnabled = false;
 
 	/**
-	 * Reads the settings every guardrail shares and prepares its folders.
-	 *
-	 * @param smssProp the guardrail's settings
-	 * @throws Exception if the guardrail cannot be opened
+	 * Init the general smss values
+	 * 
+	 * @param builder
+	 * @throws Exception
 	 */
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+	public void open(String smssFilePath) throws Exception {
+		setSmssFilePath(smssFilePath);
+		this.open(Utility.loadProperties(smssFilePath));
+	}
+
+	/**
+	 * Init the general smss values
+	 * 
+	 * @param builder
+	 * @throws Exception
+	 */
+	@Override
+	public void open(Properties smssProp) throws Exception {
+		setSmssProp(smssProp);
 		// this is because of some silly stuff on databases
 		if (this.smssProp.isEmpty()) {
 			return;
@@ -87,8 +99,17 @@ public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractRea
 
 		String engineIdAndName = SmssUtilities.getUniqueName(engineName, engineId);
 
-		this.smssProp.putAll(SecretsUtility.getEngineSettings(getCatalogType(), this.engineId, this.engineName));
-		SecretRedactor.recordSecrets(this.engineId, this.smssProp);
+		ISecrets secretStore = SecretsFactory.getSecretConnector();
+		if (secretStore != null) {
+			Map<String, Object> engineSecrets = secretStore.getEngineSecrets(getCatalogType(), this.engineId,
+					this.engineName);
+			if (engineSecrets == null || engineSecrets.isEmpty()) {
+				classLogger.info("No secrets found for {}", engineIdAndName);
+			} else {
+				classLogger.info("Successfully pulled secrets for {}", engineIdAndName);
+				this.smssProp.putAll(engineSecrets);
+			}
+		}
 
 		IEngine.CATALOG_TYPE eType = getCatalogType();
 		this.engineBaseFolder = EngineUtility.getSpecificEngineBaseFolder(eType, engineIdAndName);

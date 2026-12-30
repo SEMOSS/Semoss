@@ -46,10 +46,6 @@ import static prerna.usertracking.AuditSeverity.HIGH;
 import static prerna.usertracking.AuditSeverity.LOW;
 import static prerna.usertracking.AuditSeverity.MEDIUM;
 
-import java.util.Collections;
-import java.util.EnumSet;
-import java.util.Set;
-
 /**
  * Every kind of event the audit trail records, stored in
  * {@code USER_AUDIT_EVENTS.EVENT_TYPE}. Each type names its category and the
@@ -69,11 +65,6 @@ public enum AuditEventType {
 	LOGOUT(AUTH, LOW),
 	/** A login did not succeed */
 	LOGIN_FAILED(AUTH, MEDIUM),
-	/**
-	 * A user signed in for the first time, ending their account's wait for its
-	 * first sign in
-	 */
-	USER_FIRST_LOGIN(AUTH, MEDIUM),
 
 	// access
 
@@ -126,8 +117,6 @@ public enum AuditEventType {
 	GROUP_DELETE(GROUP_ADMIN, HIGH),
 	/** A member was added to a custom team */
 	GROUP_MEMBER_ADD(GROUP_ADMIN, MEDIUM),
-	/** The end date of a member of a custom team was changed or removed */
-	GROUP_MEMBER_UPDATE(GROUP_ADMIN, MEDIUM),
 	/** A member was removed from a custom team */
 	GROUP_MEMBER_REMOVE(GROUP_ADMIN, MEDIUM),
 	/** A manager was added to a custom team */
@@ -146,42 +135,12 @@ public enum AuditEventType {
 
 	/** A project was created */
 	PROJECT_CREATE(PROJECT, LOW),
-	/**
-	 * A project was changed. No code records this type; it is kept so stored events
-	 * of this type still read.
-	 */
-	@Deprecated
+	/** A project was changed */
 	PROJECT_UPDATE(PROJECT, MEDIUM),
-	/** A project was renamed */
-	PROJECT_RENAME(PROJECT, MEDIUM),
-	/** A project's display name was changed */
-	PROJECT_DISPLAY_NAME_UPDATE(PROJECT, LOW),
-	/** A project was made public or private */
-	PROJECT_GLOBAL_UPDATE(PROJECT, HIGH),
-	/** A project's discoverable setting was turned on or off */
-	PROJECT_DISCOVERABLE_UPDATE(PROJECT, MEDIUM),
-	/** A project was made a template, or stopped being one */
-	PROJECT_TEMPLATE_UPDATE(PROJECT, MEDIUM),
-	/**
-	 * A project was marked as having its own login page, so its portal is served to
-	 * signed out visitors, or the mark was taken off
-	 */
-	PROJECT_CUSTOM_LOGIN_UPDATE(PROJECT, HIGH),
-	/** A project's metadata was set or loaded */
-	PROJECT_METADATA_UPDATE(PROJECT, LOW),
-	/** A project's app blocks were saved */
-	PROJECT_BLOCKS_UPDATE(PROJECT, LOW),
 	/** A project was deleted */
 	PROJECT_DELETE(PROJECT, HIGH),
 	/** A project was uploaded */
 	PROJECT_UPLOAD(PROJECT, MEDIUM),
-	/** An existing project's files were replaced by an upload */
-	PROJECT_REPLACE(PROJECT, MEDIUM),
-	/**
-	 * A project was exported for download, whole or as its app's files: a copy of
-	 * it leaves the platform
-	 */
-	PROJECT_EXPORT(PROJECT, HIGH),
 	/** A project was opened; recorded when it is refused */
 	PROJECT_VIEW(PROJECT, LOW),
 
@@ -200,55 +159,17 @@ public enum AuditEventType {
 	WORKSPACE_UPDATE(WORKSPACE, LOW),
 	/** A workspace was deleted */
 	WORKSPACE_DELETE(WORKSPACE, MEDIUM),
-	/**
-	 * An admin closed a user's room with an agent, and its subagents' rooms,
-	 * cancelling every run in them that had not finished
-	 */
-	AGENT_ROOM_CLOSE(WORKSPACE, HIGH),
 
 	// engines
 
 	/** An engine was created or uploaded */
 	ENGINE_CREATE(ENGINE, LOW),
-	/**
-	 * An engine was changed. No code records this type; it is kept so stored events
-	 * of this type still read.
-	 */
-	@Deprecated
+	/** An engine was changed */
 	ENGINE_UPDATE(ENGINE, MEDIUM),
-	/** An engine was renamed */
-	ENGINE_RENAME(ENGINE, MEDIUM),
-	/** An engine's display name was changed */
-	ENGINE_DISPLAY_NAME_UPDATE(ENGINE, LOW),
-	/** An engine was made public or private */
-	ENGINE_GLOBAL_UPDATE(ENGINE, HIGH),
-	/** An engine's discoverable setting was turned on or off */
-	ENGINE_DISCOVERABLE_UPDATE(ENGINE, MEDIUM),
-	/** An engine's metadata was set or loaded */
-	ENGINE_METADATA_UPDATE(ENGINE, LOW),
-	/** A user showed or hid an engine in their own lists */
-	ENGINE_VISIBILITY_UPDATE(ENGINE, LOW),
 	/** An engine was deleted */
 	ENGINE_DELETE(ENGINE, HIGH),
-	/**
-	 * An engine was exported for download, with its files, settings and metadata: a
-	 * copy of it, and of any data it holds, leaves the platform
-	 */
-	ENGINE_EXPORT(ENGINE, HIGH),
 	/** A model engine was created */
 	MODEL_CREATE(ENGINE, LOW),
-	/** A model served by KServe or Run:ai was started */
-	MODEL_SERVING_START(ENGINE, MEDIUM),
-	/** A model served by KServe or Run:ai was stopped */
-	MODEL_SERVING_STOP(ENGINE, MEDIUM),
-	/** A served model's replicas or compute resources were scaled */
-	MODEL_SERVING_SCALE(ENGINE, MEDIUM),
-	/** A model was defined for KServe from the serving catalog */
-	MODEL_SERVING_DEFINE(ENGINE, MEDIUM),
-	/** A model SEMOSS defined for KServe was removed */
-	MODEL_SERVING_REMOVE(ENGINE, HIGH),
-	/** A model engine was linked to, or unlinked from, a model served by KServe */
-	MODEL_SERVING_ENGINE_LINK(ENGINE, LOW),
 	/** A vector database engine was created */
 	VECTOR_CREATE(ENGINE, LOW),
 	/** A storage engine was created */
@@ -257,24 +178,6 @@ public enum AuditEventType {
 	FUNCTION_CREATE(ENGINE, LOW),
 	/** A guardrail engine was created */
 	GUARDRAIL_CREATE(ENGINE, LOW),
-	/** SQL or a query struct changed a database */
-	DATABASE_WRITE(ENGINE, MEDIUM),
-	/** A guardrail check stopped an engine call */
-	GUARDRAIL_BLOCK(ENGINE, MEDIUM),
-	/** A guardrail check masked an engine call's input, which then ran */
-	GUARDRAIL_MASK(ENGINE, LOW),
-	/** A guardrail check answered with its own message in place of the engine */
-	GUARDRAIL_RESPOND(ENGINE, LOW),
-	/** A room was closed after its guardrail hits reached a limit */
-	GUARDRAIL_ROOM_CLOSE(ENGINE, HIGH),
-	/**
-	 * A user was locked out of an engine after their guardrail hits reached a limit
-	 */
-	GUARDRAIL_USER_LOCK(ENGINE, HIGH),
-	/** An engine call was refused because the user is locked out of the engine */
-	GUARDRAIL_LOCKED_REQUEST(ENGINE, MEDIUM),
-	/** An engine's editor ended a user's guardrail lock early */
-	GUARDRAIL_LOCK_CLEAR(ENGINE, MEDIUM),
 
 	// automations
 
@@ -336,18 +239,6 @@ public enum AuditEventType {
 	AUDIT_EXPORT(AUDIT, HIGH),
 	/** The audit trail's chain of hashes was verified */
 	AUDIT_VERIFY(AUDIT, LOW);
-
-	/**
-	 * The changes to a project's or an engine's own settings: its name, display
-	 * name, public and discoverable access, template setting, custom login page and
-	 * metadata, and a model engine's link to a served model. Saving a project's
-	 * blocks and a user showing or hiding an engine in their own lists are not
-	 * settings of the project or engine.
-	 */
-	public static final Set<AuditEventType> SETTING_CHANGES = Collections.unmodifiableSet(EnumSet.of(PROJECT_RENAME,
-			PROJECT_DISPLAY_NAME_UPDATE, PROJECT_GLOBAL_UPDATE, PROJECT_DISCOVERABLE_UPDATE, PROJECT_TEMPLATE_UPDATE,
-			PROJECT_CUSTOM_LOGIN_UPDATE, PROJECT_METADATA_UPDATE, ENGINE_RENAME, ENGINE_DISPLAY_NAME_UPDATE,
-			ENGINE_GLOBAL_UPDATE, ENGINE_DISCOVERABLE_UPDATE, ENGINE_METADATA_UPDATE, MODEL_SERVING_ENGINE_LINK));
 
 	private final AuditCategory category;
 	private final AuditSeverity severity;
