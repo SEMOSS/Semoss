@@ -27,49 +27,40 @@
  *******************************************************************************/
 package prerna.om;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.util.Hashtable;
 import java.util.Set;
+import java.util.StringTokenizer;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.openrdf.model.Literal;
 
-import prerna.query.parsers.RdfLiteralParser;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
 /**
- * An edge of a graph. It goes from the out vertex to the in vertex, and it
- * holds its properties by name.
+ * 
+ * @author pkapaleeswaran Something that expresses the edge
+ * @version $Revision: 1.0 $
  */
 public class SEMOSSEdge {
 
-	/**
-	 * The vertex that the edge points to. It is not part of the serialized edge.
-	 */
 	transient public SEMOSSVertex inVertex = null;
-	/**
-	 * The vertex where the edge starts. It is not part of the serialized edge.
-	 */
 	transient public SEMOSSVertex outVertex = null;
 	String uri = null;
-	/** The URI of the out vertex, where the edge starts. */
 	String source = null;
-	/** The URI of the in vertex, where the edge ends. */
 	String target = null;
 
-	public Map<String, Object> propHash = new HashMap<>();
+	transient Hashtable uriHash = new Hashtable();
+	public Hashtable<String, Object> propHash = new Hashtable();
 	static final Logger classLogger = LogManager.getLogger(SEMOSSEdge.class.getName());
 
 	/**
-	 * Creates an edge from one vertex to another and adds it to both of them. In
-	 * {@code outVertex -------> inVertex} it is an out edge of the first vertex and
-	 * an in edge of the second one. The type and the name of the edge are read from
-	 * its URI.
-	 *
-	 * @param outVertex the vertex where the edge starts
-	 * @param inVertex  the vertex that the edge points to
-	 * @param uri       the URI of the edge, which ends in type/name
+	 * 
+	 * @param inVertex
+	 * @param outVertex
+	 * @param uri       Vertex1 (OutVertex) -------> Vertex2 (InVertex) (OutEdge)
+	 *                  (InEdge)
 	 */
 	public SEMOSSEdge(SEMOSSVertex outVertex, SEMOSSVertex inVertex, String uri) {
 		this.uri = uri;
@@ -83,108 +74,131 @@ public class SEMOSSEdge {
 		this.inVertex = inVertex;
 		this.outVertex = outVertex;
 
-		// Both vertices keep a list and a count of their edges. They read the vertices
-		// of the edge, so those are set first.
+		// in vertex
 		inVertex.addInEdge(this);
 
+		// out vertex
 		outVertex.addOutEdge(this);
+
 	}
 
 	/**
-	 * Returns the URI of the edge.
-	 *
-	 * @return the URI
+	 * Method getURI.
+	 * 
+	 * @return String
 	 */
 	public String getURI() {
 		return uri;
 	}
 
 	/**
-	 * Returns one property of the edge.
-	 *
-	 * @param arg0 the name of the property
-	 * @return the value, or null when the edge does not have the property
+	 * Method getProperty.
+	 * 
+	 * @param arg0 String
+	 * 
+	 * @return Object
 	 */
 	public Object getProperty(String arg0) {
 		return propHash.get(arg0);
 	}
 
 	/**
-	 * Returns the properties of the edge. This is the map of the edge itself, so a
-	 * change to it changes the edge.
-	 *
-	 * @return the properties by name
+	 * Method getProperty.
+	 * 
+	 * @return Hashtable<String,Object>
 	 */
-	public Map<String, Object> getProperty() {
+	public Hashtable<String, Object> getProperty() {
 		return propHash;
 	}
 
 	/**
-	 * Returns the names of the properties of the edge.
-	 *
-	 * @return the property names
+	 * Method getPropertyKeys.
+	 * 
+	 * @return Set<String>
 	 */
 	public Set<String> getPropertyKeys() {
 		return propHash.keySet();
 	}
 
 	/**
-	 * Removes one property from the edge.
-	 *
-	 * @param arg0 the name of the property
-	 * @return the value that was removed, or null when the edge did not have the
-	 *         property
+	 * Method removeProperty.
+	 * 
+	 * @param arg0 String
+	 * 
+	 * @return Object
 	 */
 	public Object removeProperty(String arg0) {
 		return propHash.remove(arg0);
 	}
 
 	/**
-	 * Saves a property of the edge under the last part of its URI. An RDF number is
-	 * saved as a double. Every other value is saved as it is, also a number that
-	 * cannot be read, which is logged.
-	 *
-	 * @param propNameURI the URI of the property
-	 * @param propValue   the value, which can be an RDF4J or a Jena literal
+	 * Method setProperty.
+	 * 
+	 * @param propNameURI String
+	 * @param propValue   Object
 	 */
 	public void setProperty(String propNameURI, Object propValue) {
+		// one is a p
+		StringTokenizer tokens = new StringTokenizer(propNameURI + "", "/");
+		int totalTok = tokens.countTokens();
+		String className = Utility.getClassName(propNameURI);
 		String instanceName = Utility.getInstanceName(propNameURI);
 
-		boolean converted = false;
-		// An RDF4J literal is a number when its text reads as a double.
-		if (propValue instanceof org.eclipse.rdf4j.model.Literal literal
-				&& RdfLiteralParser.readsAsDouble(literal.getLabel())) {
-			try {
-				propHash.put(instanceName, literal.doubleValue());
-				converted = true;
-			} catch (RuntimeException e) {
-				classLogger.error("Could not read property {} on edge {} as a double", instanceName, uri, e);
+		for (int tokIndex = 0; tokIndex <= totalTok && tokens.hasMoreElements(); tokIndex++) {
+			if (tokIndex + 2 == totalTok) {
+				className = tokens.nextToken();
+			} else if (tokIndex + 1 == totalTok) {
+				instanceName = tokens.nextToken();
+			} else {
+				tokens.nextToken();
 			}
 		}
-		// A Jena literal is a number when its Java value is one. getValue fails when
-		// the text does not fit the type of the literal.
-		if (propValue instanceof org.apache.jena.rdf.model.Literal literal) {
-			try {
-				if (literal.getValue() instanceof Number number) {
-					propHash.put(instanceName, number.doubleValue());
+		uriHash.put(instanceName, propNameURI);
+		// I need to convert these decimals and other BS into a proper value
+		// awesome !!
+		// will come to this in a bit
+		// only 2 possibilities for us at this point
+		// double value or a string
+		// TODO incorporate the same for jena too
+
+		boolean converted = false;
+		try {
+			if (propValue instanceof Literal) {
+				// classLogger.info("This is a literal impl >>>>>> " +
+				// ((Literal)propValue).doubleValue());
+				propHash.put(instanceName, ((Literal) propValue).doubleValue());
+				converted = true;
+			}
+		} catch (RuntimeException ex) {
+			classLogger.debug(ex);
+		}
+		try {
+			if (propValue instanceof org.apache.jena.rdf.model.Literal) {
+				classLogger.info("Class is " + propValue.getClass());
+				String prop = (String) ((org.apache.jena.rdf.model.Literal) propValue).getValue();
+
+				if (prop.contains("XMLSchema#double")) {
+					String[] split = prop.split("\"");
+					Double val = Double.parseDouble(split[1]);
+					propHash.put(instanceName, val);
 					converted = true;
 				}
-			} catch (RuntimeException e) {
-				classLogger.error("Could not read the value of property {} on edge {}", instanceName, uri, e);
+
 			}
+		} catch (RuntimeException ex) {
+			classLogger.debug(ex);
 		}
-		// Not a number, so keep the value as it is.
 		if (!converted) {
 			propHash.put(instanceName, propValue);
 		}
-		classLogger.debug("Edge {} has property {} with value {}", uri, instanceName, propValue);
+		classLogger.debug(uri + "<>" + instanceName + "<>" + propValue);
 	}
 
 	/**
-	 * Saves a text property of the edge under the given name.
-	 *
-	 * @param propName  the name of the property
-	 * @param propValue the value
+	 * Method putProperty.
+	 * 
+	 * @param propName  String
+	 * @param propValue String
 	 */
 	public void putProperty(String propName, String propValue) {
 		propHash.put(propName, propValue);

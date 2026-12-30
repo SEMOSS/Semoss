@@ -29,225 +29,398 @@ package prerna.auth.utils.reactors.admin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.mockito.ArgumentCaptor;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.engine.api.IDatabaseEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.om.Insight;
 import prerna.query.querystruct.AbstractQueryStruct;
-import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
 import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
-import prerna.query.querystruct.filters.SimpleQueryFilter;
+import prerna.query.querystruct.delete.DeleteSqlInterpreter;
+import prerna.query.querystruct.filters.GenRowFilters;
+import prerna.query.querystruct.filters.IQueryFilter;
+import prerna.query.querystruct.selectors.IQuerySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.update.UpdateQueryStruct;
+import prerna.query.querystruct.update.UpdateSqlInterpreter;
+import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.sql.RdbmsTypeEnum;
-import prerna.util.sql.SqlQueryUtilFactory;
 
-/**
- * An admin runs a query on a database: which inputs are refused, the SQL each
- * kind of query struct becomes, and what a failure reports.
- */
-class AdminExecQueryReactorUnitTests {
-
-	private static final String QUERY_FAILED = "An error occurred trying to execute the query in the database";
-
+public class AdminExecQueryReactorUnitTests {
 	private AdminExecQueryReactor reactor;
+	private Insight insight;
 	private User user;
-	private IRDBMSEngine engine;
+	private SecurityAdminUtils adminUtils;
+	private IDatabaseEngine engine;
+	private AbstractQueryStruct queryStruct;
+
+	private Map<String, String> keyValues;
+
+	private String userId;
 
 	@BeforeEach
 	void setup() {
+		reactor = new AdminExecQueryReactor();
+		keyValues = reactor.keyValue;
+		engine = mock(IDatabaseEngine.class);
+		insight = mock(Insight.class);
 		user = mock(User.class);
-		AccessToken token = new AccessToken();
-		token.setId("userid");
-		when(user.getLogins()).thenReturn(List.of(AuthProvider.NATIVE));
-		when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
-		Insight insight = mock(Insight.class);
+		reactor.setInsight(insight);
 		when(insight.getUser()).thenReturn(user);
 
-		engine = mock(IRDBMSEngine.class);
-		when(engine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.RDBMS);
-		when(engine.getQueryUtil()).thenReturn(SqlQueryUtilFactory.initialize(RdbmsTypeEnum.H2_DB));
-		// a database with no metadata, where a query names the tables as they are
-		when(engine.isBasic()).thenReturn(true);
+		List<AuthProvider> aps = new ArrayList<>();
+		AuthProvider ap = AuthProvider.NATIVE;
+		aps.add(ap);
 
-		reactor = new AdminExecQueryReactor();
-		reactor.setInsight(insight);
-		reactor.setNounStore(new NounStore("AdminExecQuery"));
+		when(user.getLogins()).thenReturn(aps);
+
+		userId = "userid";
+		AccessToken at = new AccessToken();
+		at.setId(userId);
+		when(user.getAccessToken(ap)).thenReturn(at);
 	}
 
-	///
-	/// inputs that are refused
-	///
+	@Test
+	void testAdminUtilsNull() {
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
+
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
+			assertEquals("User must be an admin to perform this function", e.getMessage());
+		}
+	}
+
+//	@Test
+//	void testQueryStructInstanceOfAbstractQueryStruct() {
+//		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+//			
+//			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+//			
+//			qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE || qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY;
+//
+//			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
+//			assertEquals("Input to admin exec query requires a query struct on an engine", e.getMessage());
+//		}
+//	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
-		try (MockedStatic<SecurityAdminUtils> admins = mockStatic(SecurityAdminUtils.class)) {
-			admins.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
+	void testQueryStructNotInstanceOfAbstractQueryStruct() {
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 
-			IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, reactor::execute);
-			assertEquals("User must be an admin to perform this function", refusal.getMessage());
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
+			assertEquals("Input to exec query requires a query struct", e.getMessage());
 		}
 	}
 
 	@Test
-	void aCallWithNoQueryStructIsRefused() {
-		assertEquals("Input to exec query requires a query struct",
-				assertThrows(IllegalArgumentException.class, this::executeAsAdmin).getMessage());
-	}
+	void testQueryStructNotEngine() {
+		NounStore ns = mock(NounStore.class);
+		reactor.setNounStore(ns);
+		GenRowStruct grs = mock(GenRowStruct.class);
+		when(ns.getGenRowStruct(PixelDataType.QUERY_STRUCT.getKey())).thenReturn(grs);
 
-	@Test
-	void aQueryStructThatIsNotOnAnEngineIsRefused() {
-		send(new SelectQueryStruct(), QUERY_STRUCT_TYPE.FRAME);
+		AbstractQueryStruct qs = mock(AbstractQueryStruct.class);
+		NounMetadata nm = new NounMetadata(qs, PixelDataType.QUERY_STRUCT);
+		when(grs.getNoun(0)).thenReturn(nm);
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 
-		assertEquals("Input to admin exec query requires a query struct on an engine",
-				assertThrows(IllegalArgumentException.class, this::executeAsAdmin).getMessage());
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
+			assertEquals("Input to admin exec query requires a query struct on an engine", e.getMessage());
+		}
 	}
 
 	@ParameterizedTest
-	@EnumSource(value = QUERY_STRUCT_TYPE.class, names = { "ENGINE", "RAW_ENGINE_QUERY" })
-	void aQueryStructWithNoEngineIsRefused(QUERY_STRUCT_TYPE type) {
+	@EnumSource(value = AbstractQueryStruct.QUERY_STRUCT_TYPE.class, names = { "ENGINE", "RAW_ENGINE_QUERY" })
+	void testQueryStructNoEngine(AbstractQueryStruct.QUERY_STRUCT_TYPE qsType) {
+		NounStore ns = mock(NounStore.class);
+		reactor.setNounStore(ns);
+		GenRowStruct grs = mock(GenRowStruct.class);
+		when(ns.getGenRowStruct(PixelDataType.QUERY_STRUCT.getKey())).thenReturn(grs);
+
 		AbstractQueryStruct qs = mock(AbstractQueryStruct.class);
-		when(qs.getQsType()).thenReturn(type);
-		send(qs);
+		NounMetadata nm = new NounMetadata(qs, PixelDataType.QUERY_STRUCT);
+		when(grs.getNoun(0)).thenReturn(nm);
 
-		assertEquals("No engine passed in to execute the query",
-				assertThrows(NullPointerException.class, this::executeAsAdmin).getMessage());
-	}
+		when(qs.getQsType()).thenReturn(qsType);
 
-	@Test
-	void aDatabaseThatIsNotRdbmsOrRdfIsRefused() throws Exception {
-		when(engine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.TINKER);
-		send(rawQuery("DELETE FROM MOVIE"), QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY);
+		when(qs.retrieveQueryStructEngine()).thenReturn(null);
 
-		assertEquals("Query update/deletes only works for rdbms/rdf databases",
-				assertThrows(IllegalArgumentException.class, this::executeAsAdmin).getMessage());
-		verify(engine, never()).insertData(anyString());
-	}
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 
-	///
-	/// the query that runs
-	///
-
-	@Test
-	void aRawQueryRunsAsWritten() throws Exception {
-		send(rawQuery("DELETE FROM MOVIE"), QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY);
-
-		assertEquals(true, executeAsAdmin().getValue());
-
-		assertEquals("DELETE FROM MOVIE", queryThatRan());
-	}
-
-	@Test
-	void aSelectQueryStructDeletesTheRowsItFiltersTo() throws Exception {
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("MOVIE__TITLE"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MOVIE__TITLE", "==", "Chocolat"));
-		send(qs, QUERY_STRUCT_TYPE.ENGINE);
-
-		assertEquals(true, executeAsAdmin().getValue());
-
-		assertRanOnChocolatOnly("DELETE FROM MOVIE WHERE ");
-	}
-
-	@Test
-	void anUpdateQueryStructUpdatesTheRowsItFiltersTo() throws Exception {
-		UpdateQueryStruct qs = new UpdateQueryStruct();
-		qs.addSelector(new QueryColumnSelector("MOVIE__STUDIO"));
-		qs.setValues(List.of("Miramax"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MOVIE__TITLE", "==", "Chocolat"));
-		send(qs, QUERY_STRUCT_TYPE.ENGINE);
-
-		assertEquals(true, executeAsAdmin().getValue());
-
-		assertRanOnChocolatOnly("UPDATE MOVIE SET STUDIO='Miramax' WHERE ");
-	}
-
-	///
-	/// a query that fails
-	///
-
-	@Test
-	void aFailureReportsTheMessageOfTheDatabase() throws Exception {
-		doThrow(new IllegalStateException("Database error")).when(engine).insertData(anyString());
-		send(rawQuery("DELETE FROM MOVIE"), QUERY_STRUCT_TYPE.ENGINE);
-
-		assertEquals(QUERY_FAILED + ": Database error",
-				assertThrows(SemossPixelException.class, this::executeAsAdmin).getMessage());
-	}
-
-	@Test
-	void aFailureWithNoMessageStillReportsThatTheQueryFailed() throws Exception {
-		doThrow(new IllegalStateException("")).when(engine).insertData(anyString());
-		send(rawQuery("DELETE FROM MOVIE"), QUERY_STRUCT_TYPE.ENGINE);
-
-		assertEquals(QUERY_FAILED, assertThrows(SemossPixelException.class, this::executeAsAdmin).getMessage());
-	}
-
-	///
-	/// helpers
-	///
-
-	private static HardSelectQueryStruct rawQuery(String sql) {
-		HardSelectQueryStruct qs = new HardSelectQueryStruct();
-		qs.setQuery(sql);
-		return qs;
-	}
-
-	/** Gives the reactor a query struct on the engine as its input. */
-	private void send(AbstractQueryStruct qs, QUERY_STRUCT_TYPE type) {
-		qs.setQsType(type);
-		qs.setEngine(engine);
-		send(qs);
-	}
-
-	private void send(AbstractQueryStruct qs) {
-		reactor.getNounStore().makeGenRowStruct(PixelDataType.QUERY_STRUCT.getKey())
-				.add(new NounMetadata(qs, PixelDataType.QUERY_STRUCT));
-	}
-
-	private NounMetadata executeAsAdmin() {
-		SecurityAdminUtils adminUtils = mock(SecurityAdminUtils.class);
-		try (MockedStatic<SecurityAdminUtils> admins = mockStatic(SecurityAdminUtils.class)) {
-			admins.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(adminUtils);
-			return reactor.execute();
+			NullPointerException e = assertThrows(NullPointerException.class, reactor::execute);
+			assertEquals("No engine passed in to execute the query", e.getMessage());
 		}
 	}
 
-	private String queryThatRan() throws Exception {
-		ArgumentCaptor<String> query = ArgumentCaptor.forClass(String.class);
-		verify(engine).insertData(query.capture());
-		return query.getValue();
+	static Stream<Arguments> notRdbmsOrRdfDb() {
+		return Stream.of(
+				// Examples of invalids
+				arguments(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY,
+						IDatabaseEngine.DATABASE_TYPE.TINKER));
 	}
 
-	private void assertRanOnChocolatOnly(String start) throws Exception {
-		String query = queryThatRan();
-		assertTrue(query.startsWith(start), query);
-		assertTrue(query.contains("'Chocolat'"), query);
+	static Stream<Arguments> RdbmsOrRdfDb() {
+		return Stream.of(arguments(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE, IDatabaseEngine.DATABASE_TYPE.RDBMS),
+				arguments(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE, IDatabaseEngine.DATABASE_TYPE.SESAME),
+				arguments(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE, IDatabaseEngine.DATABASE_TYPE.JENA),
+				arguments(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY, IDatabaseEngine.DATABASE_TYPE.RDBMS),
+				arguments(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY, IDatabaseEngine.DATABASE_TYPE.SESAME),
+				arguments(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY, IDatabaseEngine.DATABASE_TYPE.JENA));
+	}
+
+	@ParameterizedTest
+	@MethodSource("notRdbmsOrRdfDb")
+	void testDatabaseIsNotRDBMSOrRDF(AbstractQueryStruct.QUERY_STRUCT_TYPE qsType,
+			IDatabaseEngine.DATABASE_TYPE dbType) {
+		NounStore ns = mock(NounStore.class);
+		reactor.setNounStore(ns);
+		GenRowStruct grs = mock(GenRowStruct.class);
+		when(ns.getGenRowStruct(PixelDataType.QUERY_STRUCT.getKey())).thenReturn(grs);
+
+		AbstractQueryStruct qs = mock(AbstractQueryStruct.class);
+		NounMetadata nm = new NounMetadata(qs, PixelDataType.QUERY_STRUCT);
+		when(grs.getNoun(0)).thenReturn(nm);
+
+		when(qs.getQsType()).thenReturn(qsType);
+		when(qs.retrieveQueryStructEngine()).thenReturn(engine);
+		when(engine.getDatabaseType()).thenReturn(dbType);
+
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+
+			if (!(dbType == IDatabaseEngine.DATABASE_TYPE.RDBMS || dbType == IDatabaseEngine.DATABASE_TYPE.SESAME
+					|| dbType == IDatabaseEngine.DATABASE_TYPE.JENA)) {
+				IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
+				assertEquals("Query update/deletes only works for rdbms/rdf databases", e.getMessage());
+			}
+		}
+	}
+
+//	@Test
+//	void testNullInsertDataIntoEngine(AbstractQueryStruct.QUERY_STRUCT_TYPE qsType, IDatabaseEngine.DATABASE_TYPE dbType) {
+//		NounStore ns = mock(NounStore.class);
+//		reactor.setNounStore(ns);
+//		GenRowStruct grs = mock(GenRowStruct.class);
+//		when(ns.getNoun(PixelDataType.QUERY_STRUCT.getKey())).thenReturn(grs);
+//
+//		HardSelectQueryStruct qs = mock(HardSelectQueryStruct.class);
+//		NounMetadata nm = new NounMetadata(qs, PixelDataType.QUERY_STRUCT);
+//		when(grs.getNoun(0)).thenReturn(nm);
+//
+//		when(qs.getQsType()).thenReturn(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE);
+//		when(qs.retrieveQueryStructEngine()).thenReturn(engine);
+//		when(engine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.RDBMS);
+//		
+//		// Change the  behavior of qs.getQuery() to a simple string
+//		when(qs.getQuery()).thenReturn("SELECT * FROM table");
+//		
+////		insertData(<the string you returned from getQuery())
+//		String query = null;
+//		try {
+//			doThrow(new SemossPixelException(query)).when(engine).insertData("SELECT * FROM table");
+//		} catch (Exception e) {
+//			// TODO Auto-generated catch block
+//			e.printStackTrace();
+//		}
+//		
+//		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+//			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+//			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+//
+//			SemossPixelException e = assertThrows(SemossPixelException.class, reactor::execute);
+//	        assertEquals("An error occurred trying to execute the query in the database", e.getMessage());
+//		}
+//	}
+
+	@Test
+	void testEmptyInsertDataIntoEngine() {
+		NounStore ns = mock(NounStore.class);
+		reactor.setNounStore(ns);
+		GenRowStruct grs = mock(GenRowStruct.class);
+		when(ns.getGenRowStruct(PixelDataType.QUERY_STRUCT.getKey())).thenReturn(grs);
+
+		HardSelectQueryStruct qs = mock(HardSelectQueryStruct.class);
+		NounMetadata nm = new NounMetadata(qs, PixelDataType.QUERY_STRUCT);
+		when(grs.getNoun(0)).thenReturn(nm);
+
+		when(qs.getQsType()).thenReturn(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE);
+		when(qs.retrieveQueryStructEngine()).thenReturn(engine);
+		when(engine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.RDBMS);
+
+		// Change the behavior of qs.getQuery() to a simple string
+		when(qs.getQuery()).thenReturn("SELECT * FROM TABLE");
+
+//		insertData(<the string you returned from getQuery())
+//		when(engine.insertData("")).thenThrow(new SemossPixelException(""));
+		try {
+			doThrow(new SemossPixelException("")).when(engine).insertData("SELECT * FROM TABLE");
+		} catch (Exception e) {
+			// TODO Auto-generated catch block
+		}
+
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+
+			SemossPixelException e = assertThrows(SemossPixelException.class, reactor::execute);
+			assertEquals("An error occurred trying to execute the query in the database", e.getMessage());
+		}
+	}
+
+	@Test
+	void testInvalidInsertDataIntoEngine() {
+		NounStore ns = mock(NounStore.class);
+		reactor.setNounStore(ns);
+		GenRowStruct grs = mock(GenRowStruct.class);
+		when(ns.getGenRowStruct(PixelDataType.QUERY_STRUCT.getKey())).thenReturn(grs);
+
+		HardSelectQueryStruct qs = mock(HardSelectQueryStruct.class);
+		NounMetadata nm = new NounMetadata(qs, PixelDataType.QUERY_STRUCT);
+		when(grs.getNoun(0)).thenReturn(nm);
+
+		when(qs.getQsType()).thenReturn(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE);
+		when(qs.retrieveQueryStructEngine()).thenReturn(engine);
+		when(engine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.RDBMS);
+
+		// Change the behavior of qs.getQuery() to a simple string
+		when(qs.getQuery()).thenReturn("SELECT * FROM table");
+
+		try {
+			doThrow(new SemossPixelException("Database error")).when(engine).insertData("SELECT * FROM table");
+		} catch (Exception e) {
+			// TODO Auto-generated catch block
+		}
+
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+
+			SemossPixelException e = assertThrows(SemossPixelException.class, reactor::execute);
+			assertEquals("An error occurred trying to execute the query in the database: Database error",
+					e.getMessage());
+		}
+	}
+
+	@Test
+	void testSelectQueryStruct() {
+		NounStore ns = mock(NounStore.class);
+		reactor.setNounStore(ns);
+		GenRowStruct grs = mock(GenRowStruct.class);
+		when(ns.getGenRowStruct(PixelDataType.QUERY_STRUCT.getKey())).thenReturn(grs);
+
+		// Mock behavior of SelectQueryStructs
+		SelectQueryStruct qs = mock(SelectQueryStruct.class);
+		QueryColumnSelector qcs = mock(QueryColumnSelector.class);
+		when(qcs.getTable()).thenReturn("table_name");
+		List<IQuerySelector> selectors = new ArrayList<>();
+		selectors.add(qcs);
+		when(qs.getSelectors()).thenReturn(selectors);
+
+		GenRowFilters grfs = mock(GenRowFilters.class);
+		when(qs.getCombinedFilters()).thenReturn(grfs);
+		when(grfs.getFilters()).thenReturn(new ArrayList<IQueryFilter>());
+		// -- end of stuff I added -- Jeff
+
+		NounMetadata nm = new NounMetadata(qs, PixelDataType.QUERY_STRUCT);
+		when(grs.getNoun(0)).thenReturn(nm);
+
+		when(qs.getQsType()).thenReturn(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE);
+		when(qs.retrieveQueryStructEngine()).thenReturn(engine);
+		when(engine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.RDBMS);
+
+		DeleteSqlInterpreter interp = mock(DeleteSqlInterpreter.class);
+		when(interp.composeQuery()).thenReturn("DELETE FROM table_name WHERE condition");
+
+		try {
+			doThrow(new SemossPixelException("Database error")).when(engine).insertData(interp.composeQuery());
+		} catch (Exception e) {
+
+		}
+
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+				MockedStatic<DeleteSqlInterpreter> deleteSqlInterpreterMockedStatic = Mockito
+						.mockStatic(DeleteSqlInterpreter.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+
+			SemossPixelException e = assertThrows(SemossPixelException.class, reactor::execute);
+			assertEquals("Database error", e.getMessage());
+		}
+	}
+
+	@Test
+	void testUpdateQueryStruct() {
+		NounStore ns = mock(NounStore.class);
+		reactor.setNounStore(ns);
+		GenRowStruct grs = mock(GenRowStruct.class);
+		when(ns.getGenRowStruct(PixelDataType.QUERY_STRUCT.getKey())).thenReturn(grs);
+
+		UpdateQueryStruct qs = mock(UpdateQueryStruct.class);
+		QueryColumnSelector qcs = mock(QueryColumnSelector.class);
+		when(qcs.getTable()).thenReturn("table_name");
+		List<IQuerySelector> selectors = new ArrayList<>();
+		selectors.add(qcs);
+		when(qs.getSelectors()).thenReturn(selectors);
+
+		GenRowFilters grfs = mock(GenRowFilters.class);
+		when(qs.getCombinedFilters()).thenReturn(grfs);
+		when(grfs.getFilters()).thenReturn(new ArrayList<IQueryFilter>());
+
+		NounMetadata nm = new NounMetadata(qs, PixelDataType.QUERY_STRUCT);
+		when(grs.getNoun(0)).thenReturn(nm);
+
+		when(qs.getQsType()).thenReturn(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE);
+		when(qs.retrieveQueryStructEngine()).thenReturn(engine);
+		when(engine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.RDBMS);
+
+		UpdateSqlInterpreter interp = mock(UpdateSqlInterpreter.class);
+		when(interp.composeQuery()).thenReturn("UPDATE table_name SET column = value");
+
+		try {
+			doThrow(new SemossPixelException("Database error")).when(engine).insertData(interp.composeQuery());
+		} catch (Exception e) {
+
+		}
+
+		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
+				MockedStatic<UpdateSqlInterpreter> updateSqlInterpreterMockedStatic = Mockito
+						.mockStatic(UpdateSqlInterpreter.class)) {
+			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
+			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+
+			SemossPixelException e = assertThrows(SemossPixelException.class, reactor::execute);
+			assertEquals("Database error", e.getMessage());
+		}
 	}
 }

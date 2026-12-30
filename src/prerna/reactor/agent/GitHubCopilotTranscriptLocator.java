@@ -27,11 +27,11 @@
  *******************************************************************************/
 package prerna.reactor.agent;
 
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
-import prerna.engine.impl.model.Room;
 import prerna.util.Utility;
 
 
@@ -45,11 +45,11 @@ public class GitHubCopilotTranscriptLocator {
 	}
 
 	public static Path findJsonlFile(String roomId) {
-		if (!Utility.isSafePathSegment(roomId)) {
+		if (roomId == null || roomId.isEmpty()) {
 			return null;
 		}
 
-		String roomFolderPath = Room.roomFolderPath(roomId);
+		String roomFolderPath = Utility.getBaseFolder() + File.separator + "room" + File.separator + roomId;
 		Path eventsLog = Paths.get(roomFolderPath, "session-state", roomId, "events.jsonl");
 		return Files.exists(eventsLog) ? eventsLog : null;
 	}

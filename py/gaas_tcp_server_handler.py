@@ -133,61 +133,20 @@ def _asset_aware_import(name, _globals=None, _locals=None, fromlist=(), level=0)
                     spec.loader.exec_module(mod)
                     return mod
     mod = _orig_import(name, _globals, _locals, fromlist, level)
-    # Patch the libraries we adapt as soon as they appear, so a plt.show() or an
-    # OpenAI() in the very same execution that imported the package is already
-    # covered. matplotlib also catches seaborn, whose own "import
-    # matplotlib.pyplot" routes back through here.
+    # Patch the display libraries as soon as they appear, so a plt.show() in
+    # the very same execution that imported matplotlib is already covered.
+    # matplotlib also catches seaborn, whose own "import matplotlib.pyplot"
+    # routes back through here.
     #
-    # Every check is a comparison against a root package name and each one stops
-    # firing once its patch is installed, which keeps this off the hot path for
-    # the import heavy libraries (torch and friends) that dominate startup.
+    # Both checks are a set lookup against a root package name and both stop
+    # firing once everything is installed, which keeps this off the hot path
+    # for the import heavy libraries (torch and friends) that dominate startup.
     root = name.partition(".")[0]
     if root == "matplotlib" and not smss_inline_display.is_installed():
         smss_inline_display.maybe_install()
     elif root in smss_headless_guards.pending_roots():
         smss_headless_guards.maybe_install(root)
-    elif root == "openai":
-        _internal_openai()
     return mod
-
-
-# Which client connection the current thread is serving; see TCPServerHandler.current().
-_current_handler = threading.local()
-
-
-def _is_engine_owned_process():
-    """
-    Whether this process runs an engine's own python rather than a user's
-    python code. Set from the --engine_owned flag the engines launch with.
-    """
-    handler = TCPServerHandler.current()
-    server = getattr(handler, "server", None) if handler is not None else None
-    return bool(getattr(server, "engine_owned", False))
-
-
-def _internal_openai():
-    """
-    Point the openai SDK at the insight socket the first time it is imported,
-    so `from openai import OpenAI` reaches the platform's models without a key.
-
-    Skipped in an engine owned process. The model engines build their own
-    clients out of this same openai package, and a client of theirs is one the
-    platform is serving rather than one it should serve. smss_openai already
-    refuses to route any client handed a credential, which covers them; this is
-    the second of two locks rather than the only one.
-    """
-    if _is_engine_owned_process():
-        return
-
-    try:
-        import smss_openai
-
-        if not smss_openai.is_installed():
-            smss_openai.install(sys.modules.get("openai"))
-    except Exception:
-        # patching the SDK must never break the import that triggered it; the
-        # next openai import retries
-        pass
 
 
 _builtins_mod.__import__ = _asset_aware_import
@@ -241,11 +200,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
     # Class attribute to hold a singleton instance
     da_server = None
     CANCELLED_MESSAGE = "The request was cancelled by the user"
-
-    @staticmethod
-    def current():
-        """The handler whose request this thread is serving, else the latest client."""
-        return getattr(_current_handler, "handler", None) or TCPServerHandler.da_server
 
     def log_level_mapper(self, log_level_name: str) -> int:
         """
@@ -314,10 +268,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
         self.residue = None
 
         TCPServerHandler.da_server = self
-        live = getattr(self.server, "live_handlers", None)
-        if live is not None:
-            with self.server.monitor:
-                live.add(self)
 
         # a lock to serialise all socket writes. HuggingFace (and similar libraries)
         # download files in parallel worker threads that all write tqdm progress to
@@ -380,17 +330,8 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
             socket_handler=self,
         )
 
-        # Track filesystem changes so the host can pull back only what a block wrote.
-        # Absent module or an unsupported kernel just means the host falls back to a
-        # full reconcile, so this must never be able to break startup.
-        # The watcher is created lazily on the first CHANGES call: at setup time the
-        # session's project tree has not been materialised into the sandbox yet, so
-        # arming here yields zero roots and pins the host to the slow path forever.
-        self.change_watcher = None
-
-        # per connection: a class-level one is replaced by every new client, wiping the
-        # payload of requests still running on other connections to a persistent worker
-        self.thread_local = threading.local()
+        # set the thread local
+        TCPServerHandler.thread_local = threading.local()
 
         # Sometimes the debugger is not effective or cannot handle certain troubleshooting scenarios.
         # This is where you can use the custom_log() method. It writes to the log txt file, ensuring the file exists, creates a new line, adds the message, and flushes the log.
@@ -434,59 +375,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
         """
         if self.logger:
             self.logger.info(message)
-
-    def _watcher_roots(self):
-        """Project/room/user roots that exist *now* (the worker starts without --prefix)."""
-        bases = []
-        if self.prefix:
-            bases.append(self.prefix)
-        base_folder = os.environ.get("SEMOSS_HOME") or "/opt/semosshome"
-        if base_folder not in bases:
-            bases.append(base_folder)
-        for base in bases:
-            roots = [
-                os.path.join(base, name)
-                for name in ("project", "room", "user")
-                if os.path.isdir(os.path.join(base, name))
-            ]
-            if roots:
-                return roots
-        return []
-
-    def handle_changes(self):
-        """Return the files that changed since the last snapshot.
-
-        The host calls this after operations that can write, then pulls exactly those
-        paths. The watcher is created here rather than in ``setup()`` because the
-        session's project tree is not materialised yet when the first connection is
-        accepted -- arming that early yields zero roots and pins the host to the slow
-        path forever. Overflow, or a set past the cap, is reported so the host falls
-        back to a full reconcile instead of trusting a partial list.
-        """
-        try:
-            from gaas_change_watcher import shared_watcher
-
-            # Re-evaluated on every call: room/ and user/ appear only when the session
-            # first touches one, which is usually after the first CHANGES.
-            self.change_watcher = shared_watcher(self._watcher_roots())
-        except Exception as e:
-            # an unsupported kernel returns None without raising, so this is a real fault
-            if self.logger:
-                self.logger.warning(
-                    f"Change watcher failed, host falls back to a full reconcile: {e}",
-                    exc_info=True,
-                )
-            self.change_watcher = None
-        if self.change_watcher is None:
-            snapshot = {
-                "changes": [],
-                "overflow": True,
-                "baseline": False,
-                "watched": 0,
-            }
-        else:
-            snapshot = self.change_watcher.snapshot()
-        self.send_output(snapshot, operation="CHANGES", response=True)
 
     def handle(self):
         """
@@ -605,9 +493,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
             epoc (Optional[str]): The epoc associated with the request. Defaults to None.
         """
         self.log_data(data)
-        # Code run for this request calls back to Java over this connection, not over
-        # whichever client connected last: a persistent worker serves several.
-        _current_handler.handler = self
 
         payload = ""
         # payload = data
@@ -709,9 +594,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
             elif payload["operation"] == "PYTHON":
                 insight_id = payload.get("insightId")
                 self.handle_python(command, insight_id)
-            # host asks which files changed since the last snapshot (write-back)
-            elif payload["operation"] == "CHANGES":
-                self.handle_changes()
             # this is when it is a response
             elif payload["response"]:
                 self.handle_response()
@@ -1001,16 +883,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
     def stop_request(self):
         """Stops the request and closes the connection."""
         if not self.stop:
-            live = getattr(self.server, "live_handlers", None)
-            if live is not None:
-                # Other connection threads add and remove concurrently; iterating the
-                # set unguarded can raise "set changed size during iteration".
-                with self.server.monitor:
-                    live.discard(self)
-                    # A persistent worker keeps serving other clients; callbacks with no
-                    # request of their own must not keep pointing at a closed socket.
-                    if TCPServerHandler.da_server is self:
-                        TCPServerHandler.da_server = next(iter(live), None)
             self.server.remove_handler()
             self.server.stop_it()
             self.request.close()
@@ -1210,12 +1082,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
         def smss_stream_func(
             data: Any, stream_type: str = "content", interim: bool = True
         ):
-            """Send one streamed chunk to Java, or raise ExecutionCancelled once
-            the execution is cancelled. Model clients stream every chunk through
-            here, so a cancelled model call stops reading from its provider at
-            the next chunk, with or without the cancel trace."""
-            if any(event.is_set() for event in cancel_events):
-                raise ExecutionCancelled(self.CANCELLED_MESSAGE)
             structured_output = {"stream_type": stream_type, "data": data}
             self.send_output(
                 structured_output,
@@ -1260,9 +1126,9 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
                 ), contextlib.redirect_stderr(self.console):
                     insight_globals["core_server"] = self
                     # Engine-owned python processes (model / vector / etc.) set
-                    # disableCancelTrace. Skipping sys.settrace avoids its large
-                    # overhead on import-heavy init / ask scripts; a cancel still
-                    # stops their streams at the next smss_stream chunk.
+                    # disableCancelTrace because their executions can never be
+                    # cancelled by a user. Skipping sys.settrace avoids its large
+                    # overhead on import-heavy init / ask scripts.
                     disable_cancel_trace = bool(payload.get("disableCancelTrace"))
                     previous_trace = sys.gettrace()
                     rendered = []

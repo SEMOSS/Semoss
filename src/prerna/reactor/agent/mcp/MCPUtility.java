@@ -27,15 +27,11 @@
  *******************************************************************************/
 package prerna.reactor.agent.mcp;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -45,28 +41,25 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import javax.ws.rs.WebApplicationException;
+import javax.ws.rs.core.StreamingOutput;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.apache.tika.mime.MimeTypeException;
-import org.apache.tika.mime.MimeTypes;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import org.json.JSONTokener;
 
 import com.google.gson.Gson;
 
-import jakarta.ws.rs.WebApplicationException;
-import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.cluster.util.ClusterUtil;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.IEngine;
@@ -74,19 +67,14 @@ import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IMCP;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
-import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.InternalMCP;
 import prerna.engine.impl.MCPFactory;
-import prerna.engine.impl.model.Room;
-import prerna.engine.impl.model.message.MessageInputMedia;
 import prerna.engine.impl.model.message.ResponseMessage;
-import prerna.engine.impl.model.responses.AskModelEngineResponse;
-import prerna.engine.impl.pipeline.AgentRunOperation;
 import prerna.om.Insight;
 import prerna.project.api.IProject;
+import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
-import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossMCPException;
@@ -94,34 +82,24 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.AbstractTask;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.sablecc2.om.task.ITask;
-import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
-import prerna.util.MimeTypeUtility;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 import prerna.util.gson.GsonUtility;
-import prerna.util.sandbox.SandboxPaths;
 
 public final class MCPUtility {
 
 	private static final Logger classLogger = LogManager.getLogger(MCPUtility.class);
 
 	private static final Gson GSON = GsonUtility.getDefaultGson();
-	private static final Set<String> BASE64_FILE_REACTORS = Set.of("GetInsightAssetsBase64", "GetRoomAssetsBase64",
-			"GetAppAssetsBase64", "GetEngineAssetsBase64", "GetUserAssetsBase64", "GetStorageFileAsBase64");
 
 	public static final String SMSS_ENGINE_ID = "SMSS_ENGINE_ID";
 	public static final String SMSS_ENGINE_NAME = "SMSS_ENGINE_NAME";
 	public static final String SMSS_ENGINE_TYPE = "SMSS_ENGINE_TYPE";
 	public static final String SMSS_MCP_EXECUTION = "SMSS_MCP_EXECUTION";
-	public static final String SMSS_MCP_DEFERRED = "SMSS_MCP_DEFERRED";
 	public static final String SMSS_FUNCTION_NAME = "SMSS_FUNCTION_NAME";
 	public static final String SMSS_ORIGINAL_TOOL_NAME = "SMSS_ORIGINAL_TOOL_NAME";
-	// Display-only label for a pending action; never used to execute the tool.
-	public static final String SMSS_TOOL_TITLE = "SMSS_TOOL_TITLE";
 	public static final String SMSS_MCP_UI = "SMSS_MCP_UI";
-	public static final String SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY = "SEMOSSMultimodalToolResponse";
 
 	/**
 	 * Records which generator produced a tool. A generator replaces tools carrying
@@ -133,25 +111,6 @@ public final class MCPUtility {
 	public static final String UI_LOADING_MESSAGE = "loadingMessage";
 	public static final String UI_DISPLAY_LOCATION = "displayLocation";
 	public static final String UI_AUTO_OPEN = "autoOpen";
-	/**
-	 * Starts a {@link #UI_RESOURCE_URI} naming one of the client's own components
-	 * as the tool's view, such as {@code component://mail/list?provider=google},
-	 * which the client renders in the page rather than loading a portal.
-	 */
-	public static final String UI_COMPONENT_SCHEME = "component://";
-	/**
-	 * What a tool call holds, so a page can show it with a native element: a chat
-	 * card, or a panel such as a query editor. Pages that do not know the name show
-	 * the generic tool view.
-	 */
-	public static final String UI_COMPONENT = "component";
-
-	/** Names for {@link #UI_COMPONENT}; one name per kind of content. */
-	public static final String COMPONENT_EMAIL_COMPOSE = "email-compose";
-	public static final String COMPONENT_EMAIL_DRAFT = "email-draft";
-	public static final String COMPONENT_CALENDAR_EVENT = "calendar-event";
-	public static final String COMPONENT_MEMORY = "memory";
-	public static final String COMPONENT_ORG_CHART = "org-chart";
 
 	/**
 	 * @deprecated Use {@link #SMSS_ENGINE_ID}, which is set for every engine type
@@ -194,12 +153,6 @@ public final class MCPUtility {
 	 */
 	public static final String ROOM_MCP_TYPE = "ROOM";
 
-	// Pixel tool definition path relative to an asset folder.
-	public static final String PIXEL_MCP_RELATIVE_PATH = "/mcp/pixel_mcp.json";
-
-	// Python tool definitions, relative to an assets folder.
-	public static final String PY_MCP_RELATIVE_PATH = "/mcp/py_mcp.json";
-
 	public static final String MCP_PY_FILE_NAME = "mcp_driver.py";
 	public static final String MCP_NOTEBOOK_NAME = "mcp_driver";
 
@@ -209,14 +162,12 @@ public final class MCPUtility {
 	public static final String LEGACY_MCP_NOTEBOOK_NAME = "smss_driver";
 
 	// Regex pattern for "a" + UUID + "_"
-	// UUID format: 8-4-4-4-12 hexadecimal digits. Separators may be "-" (legacy
-	// names persisted before LLM-name sanitization) or "_" (sanitized names).
-	private static final Pattern UUID_PREFIX_PATTERN = Pattern.compile(
-			"^a([0-9a-fA-F]{8})[-_]([0-9a-fA-F]{4})[-_]([0-9a-fA-F]{4})[-_]([0-9a-fA-F]{4})[-_]([0-9a-fA-F]{12})_");
+	// UUID format: 8-4-4-4-12 hexadecimal digits
+	private static final Pattern UUID_PREFIX_PATTERN = Pattern
+			.compile("^a[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_");
 
 	// Default maximum tool name length (matches OpenAI's 64-char limit)
 	public static final int DEFAULT_MAX_TOOL_NAME_LENGTH = 64;
-	public static final int OPENAI_RESPONSES_MAX_TOOL_NAME_LENGTH = 128;
 
 	// SMSS property key to override tool name length per engine instance
 	public static final String MAX_TOOL_NAME_CHAR = "MAX_TOOL_NAME_CHAR";
@@ -345,16 +296,13 @@ public final class MCPUtility {
 			Object propValue = null;
 			if (paramMap != null && paramMap.containsKey(propName)) {
 				propValue = paramMap.get(propName);
-			} else {
-				// the default is any JSON value, and null when there is none. toMap gives a
-				// list or a map in its Java form, which determineStringType writes as Python
-				propValue = thisProp.toMap().get("default");
+			} else if (thisProp.has("default")) {
+				propValue = thisProp.getString("default");
 			}
 			paramString.append(propName).append("=").append(PyUtils.determineStringType(propValue));
 		}
 
 		PyTranslator pyt = null;
-		boolean useUserSandbox = false;
 		if (engine instanceof IProject) {
 			String pyEngine = "user";
 			if (engine.getSmssProp().containsKey(Constants.USE_PYTHON)) {
@@ -368,17 +316,11 @@ public final class MCPUtility {
 			// so that the python process can access the files
 			User user = insight.getUser();
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-				user.getSandbox().grantProject(user, engine.getEngineId());
-				useUserSandbox = (pyt == null);
+				user.getUserSymlinkHelper().symlinkProject(user, engine.getEngineId());
 			}
 		}
 		if (pyt == null) {
 			pyt = insight.getPyTranslator();
-		}
-		// Resolve after the worker is started so
-		// cold-start deposits have been replayed.
-		if (useUserSandbox) {
-			pyFolderLoc = insight.getUser().getSandbox().resolvePath(pyFolderLoc).replace("\\", "/");
 		}
 
 		// Use a scope-namespaced alias so concurrent calls for different scopes
@@ -501,10 +443,9 @@ public final class MCPUtility {
 			// get the value
 			if (paramMap != null && paramMap.containsKey(propName)) {
 				propValue = paramMap.get(propName);
-			} else if (!thisProp.isNull("default")) {
-				// the default is any JSON value, such as a number or a list, and toPixelJson
-				// writes it as that type
-				propValue = thisProp.get("default");
+			} else if (thisProp.has("default")) {
+				// get the default value
+				propValue = thisProp.getString("default");
 			}
 			// if we have a value, add it
 			if (propValue != null) {
@@ -514,9 +455,15 @@ public final class MCPUtility {
 					paramString.append(", ");
 				}
 
-				// the model can send any text, so the value is written for the reactor
-				// to read back unchanged
-				paramString.append(propName).append("=").append(PixelUtility.toPixelJson(propValue));
+				paramString.append(propName).append("=");
+
+				// handle json by simple tostring
+				if (propValue instanceof JSONObject || propValue instanceof JSONArray) {
+					paramString.append(propValue.toString());
+				} else {
+					// use GSON
+					paramString.append(GSON.toJson(propValue));
+				}
 			}
 		}
 
@@ -631,44 +578,22 @@ public final class MCPUtility {
 	}
 
 	/**
-	 * Returns the first 8 hex characters of the engineId (using a UUID string -
-	 * dashes removed; unless platform project/engine which usually do not).
+	 * Returns the first 8 hex characters of a UUID string (dashes removed).
 	 */
 	public static String computeShortEngineId(String engineId) {
-		String retId = engineId;
-		if (retId.contains("-")) {
-			retId = retId.replace("-", "");
-		}
-		if (retId.length() > 8) {
-			retId = retId.substring(0, 8);
-		}
-		return retId;
+		return engineId.replace("-", "").substring(0, 8);
 	}
 
 	/**
-	 * Returns the maximum tool name length for the given model engine, from
-	 * {@link IModelEngine#getMaxToolNameLength()}.
-	 *
-	 * @param modelEngine the model, or null
-	 * @return the longest tool name, in characters
+	 * Returns the maximum tool name length for the given model engine. Checks
+	 * MAX_TOOL_NAME_CHAR in the engine's SMSS first, then falls back to the
+	 * per-provider default.
 	 */
 	public static int getMaxToolNameLength(IModelEngine modelEngine) {
 		if (modelEngine == null) {
 			return DEFAULT_MAX_TOOL_NAME_LENGTH;
 		}
-		return modelEngine.getMaxToolNameLength();
-	}
-
-	/**
-	 * Returns the maximum tool name length for a model from its own settings.
-	 * Checks MAX_TOOL_NAME_CHAR first, then falls back to the per-provider default.
-	 *
-	 * @param smssProp  the model's settings, or null
-	 * @param modelType the model's type, or null
-	 * @param engineId  the model's id, for the log
-	 * @return the longest tool name, in characters
-	 */
-	public static int getMaxToolNameLength(java.util.Properties smssProp, ModelTypeEnum modelType, String engineId) {
+		java.util.Properties smssProp = modelEngine.getSmssProp();
 		if (smssProp != null) {
 			String smssValue = smssProp.getProperty(MAX_TOOL_NAME_CHAR);
 			if (smssValue != null && !smssValue.isBlank()) {
@@ -676,16 +601,11 @@ public final class MCPUtility {
 					return Integer.parseInt(smssValue.trim());
 				} catch (NumberFormatException e) {
 					classLogger.warn("Invalid {} value '{}' in SMSS for engine {} - falling back to provider default",
-							MAX_TOOL_NAME_CHAR, smssValue, engineId);
+							MAX_TOOL_NAME_CHAR, smssValue, modelEngine.getEngineId());
 				}
 			}
 		}
-		// OpenAI's Responses API allows 128-char tool names; Chat Completions stays at
-		// 64
-		if (modelType == ModelTypeEnum.OPEN_AI && smssProp != null
-				&& "responses".equalsIgnoreCase(smssProp.getProperty("CHAT_TYPE", "").trim())) {
-			return OPENAI_RESPONSES_MAX_TOOL_NAME_LENGTH;
-		}
+		ModelTypeEnum modelType = modelEngine.getModelType();
 		return getMaxToolNameLength(modelType != null ? modelType.name() : null);
 	}
 
@@ -716,41 +636,26 @@ public final class MCPUtility {
 	 * skip truncation.
 	 */
 	public static JSONObject appendEngineIdToToolsMethodName(String engineId, JSONObject jsonToolsMap, int maxLength) {
-		return appendEngineIdToToolsMethodName(engineId, jsonToolsMap, maxLength, false);
-	}
-
-	/**
-	 * Appends engine ID prefix to each tool name, truncating to maxLength. When
-	 * sanitizeForLLM is true the injected prefix is restricted to [a-zA-Z0-9_] (see
-	 * {@link #requiresLLMNameSanitization}); other providers keep the raw engine id
-	 * so existing LLM-facing names are unchanged.
-	 */
-	public static JSONObject appendEngineIdToToolsMethodName(String engineId, JSONObject jsonToolsMap, int maxLength,
-			boolean sanitizeForLLM) {
 		if (jsonToolsMap == null || !jsonToolsMap.has("tools")) {
 			return jsonToolsMap;
 		}
 
 		JSONArray toolsArray = jsonToolsMap.getJSONArray("tools");
-		String idForPrefix = sanitizeForLLM ? sanitizeEngineIdForLLMName(engineId) : engineId;
-		String shortIdForPrefix = sanitizeForLLM ? sanitizeEngineIdForLLMName(computeShortEngineId(engineId))
-				: computeShortEngineId(engineId);
 
 		if (maxLength == Integer.MAX_VALUE) {
 			// No length limit: use the full UUID prefix (preserves existing behavior)
-			String fullPrefix = "a" + idForPrefix + "_";
 			for (int i = 0; i < toolsArray.length(); i++) {
 				JSONObject toolMap = toolsArray.getJSONObject(i);
 				String currentName = toolMap.getString("name");
-				toolMap.put("name", fullPrefix + currentName);
+				toolMap.put("name", "a" + engineId + "_" + currentName);
 			}
 			return jsonToolsMap;
 		}
 
 		// Length-limited provider: prefer full UUID prefix when it fits, otherwise
 		// fall back to short 8-hex prefix and truncate if still needed.
-		String fullPrefix = "a" + idForPrefix + "_";
-		String shortPrefix = "a" + shortIdForPrefix + "_";
+		String fullPrefix = "a" + engineId + "_";
+		String shortPrefix = "a" + computeShortEngineId(engineId) + "_";
 
 		for (int i = 0; i < toolsArray.length(); i++) {
 			JSONObject toolMap = toolsArray.getJSONObject(i);
@@ -773,40 +678,13 @@ public final class MCPUtility {
 	}
 
 	/**
-	 * LLM-facing tool names must stay within [a-zA-Z0-9_]. Amazon Nova (Bedrock)
-	 * deterministically fails with "Model produced invalid sequence as part of
-	 * ToolUse" whenever a tool name contains a hyphen (e.g. from a hyphenated
-	 * engine id), and underscores are accepted by every provider. Only the
-	 * SEMOSS-injected prefix is sanitized; the author's tool name is appended
-	 * untouched.
-	 */
-	public static String sanitizeEngineIdForLLMName(String engineId) {
-		return engineId == null ? null : engineId.replaceAll("[^a-zA-Z0-9_]", "_");
-	}
-
-	/**
-	 * Whether LLM-facing tool names must be sanitized for the given model engine.
-	 * Only Bedrock engines opt in: Amazon Nova is the model family that rejects
-	 * hyphenated tool names, and scoping the rename here keeps every other
-	 * provider's tool names byte-identical to their historical form.
-	 */
-	public static boolean requiresLLMNameSanitization(IModelEngine modelEngine) {
-		return modelEngine != null && ModelTypeEnum.BEDROCK == modelEngine.getModelType();
-	}
-
-	/**
 	 * Strips the engine ID prefix from a tool function name. Tries the short prefix
-	 * (a{8hex}_) first, then the sanitized full prefix, then falls back to the
-	 * legacy raw full prefix (names persisted before LLM-name sanitization).
+	 * (a{8hex}_) first, then falls back to the legacy full-UUID prefix.
 	 */
 	public static String removeEngineIdFromToolsMethodName(String engineId, String functionName) {
-		String shortPrefix = "a" + sanitizeEngineIdForLLMName(computeShortEngineId(engineId)) + "_";
+		String shortPrefix = "a" + computeShortEngineId(engineId) + "_";
 		if (functionName.startsWith(shortPrefix)) {
 			return functionName.substring(shortPrefix.length());
-		}
-		String sanitizedFullPrefix = "a" + sanitizeEngineIdForLLMName(engineId) + "_";
-		if (functionName.startsWith(sanitizedFullPrefix)) {
-			return functionName.substring(sanitizedFullPrefix.length());
 		}
 		String fullPrefix = "a" + engineId + "_";
 		if (functionName.startsWith(fullPrefix)) {
@@ -826,10 +704,9 @@ public final class MCPUtility {
 
 		Matcher matcher = UUID_PREFIX_PATTERN.matcher(input);
 		if (matcher.find()) {
-			// rebuild the canonical hyphenated UUID regardless of which separator
-			// ("-" legacy, "_" sanitized) appeared in the LLM-facing name
-			String prefix = matcher.group(1) + "-" + matcher.group(2) + "-" + matcher.group(3) + "-" + matcher.group(4)
-					+ "-" + matcher.group(5);
+			String prefix = matcher.group();
+			// remove the "a" and the "_" after the project id
+			prefix = prefix.substring(1, prefix.length() - 1);
 			String remaining = input.substring(matcher.end());
 			return new String[] { prefix, remaining };
 		}
@@ -854,27 +731,11 @@ public final class MCPUtility {
 	}
 
 	/**
-	 * The one listed tool whose name after its engine prefix equals the called
-	 * name's: models misspell the prefix ("apixaber_" for "apixabay_") but keep the
-	 * function. Null when the call has no prefix or several tools share the name.
-	 */
-	static String sameFunctionName(Map<String, Map<String, Object>> listed, String called) {
-		int prefixEnd = called == null ? -1 : called.indexOf('_');
-		if (prefixEnd < 0) {
-			return null;
-		}
-		String function = called.substring(prefixEnd + 1);
-		List<String> matches = listed.keySet().stream()
-				.filter(name -> name.indexOf('_') >= 0 && name.substring(name.indexOf('_') + 1).equals(function))
-				.toList();
-		return matches.size() == 1 ? matches.get(0) : null;
-	}
-
-	/**
 	 * Updates the tool response with engine/tool metadata. Uses llmNameToToolJson
 	 * for direct lookup (short-prefix names) when provided, falling back to
 	 * UUID-regex parsing for legacy full-UUID-prefix names.
 	 */
+	@SuppressWarnings("unchecked")
 	public static void updateToolResponseWithProjectMeta(ResponseMessage response,
 			Map<String, JSONObject> mcpToolsJsonCache, Map<String, Map<String, Object>> llmNameToToolJson) {
 		if (mcpToolsJsonCache == null) {
@@ -885,37 +746,22 @@ public final class MCPUtility {
 			Map<String, Object> responseToolMap = toolResponses.get(toolResponseIndex);
 			String llmFacingName = (String) responseToolMap.get("name");
 
-			if (hasText(llmFacingName) && !hasText(responseToolMap.get("title"))) {
-				responseToolMap.put("title", llmFacingName);
-			}
-
-			String listedName = llmNameToToolJson == null || llmNameToToolJson.containsKey(llmFacingName)
-					? llmFacingName
-					: sameFunctionName(llmNameToToolJson, llmFacingName);
-			if (llmNameToToolJson != null && listedName != null && llmNameToToolJson.containsKey(listedName)) {
-				Map<String, Object> toolEntry = llmNameToToolJson.get(listedName);
+			if (llmNameToToolJson != null && llmNameToToolJson.containsKey(llmFacingName)) {
+				Map<String, Object> toolEntry = llmNameToToolJson.get(llmFacingName);
 				Object rawMeta = toolEntry.get("_meta");
-				Map<String, Object> enrichedMeta = ValueUtils.toStringKeyMap(rawMeta);
-				if (enrichedMeta == null) {
-					enrichedMeta = new HashMap<>();
-				}
+				Map<String, Object> enrichedMeta = (rawMeta instanceof Map) ? (Map<String, Object>) rawMeta
+						: new HashMap<>();
 
 				String origFunctionName = (String) enrichedMeta.get(SMSS_FUNCTION_NAME);
 				if (origFunctionName == null) {
-					origFunctionName = listedName;
+					origFunctionName = llmFacingName;
 				}
 
 				responseToolMap.put("_tool_found", true);
 				responseToolMap.put("original_name", origFunctionName);
 
-				Object declaredTitle = toolEntry.get("title");
-				if (hasText(declaredTitle)) {
-					responseToolMap.put("title", declaredTitle);
-				} else {
-					// No declared title, so label the tool with the name it declared before
-					// the engine-id prefix was appended (and possibly truncated) for the LLM
-					Object originalToolName = enrichedMeta.get(SMSS_ORIGINAL_TOOL_NAME);
-					responseToolMap.put("title", hasText(originalToolName) ? originalToolName : origFunctionName);
+				if (toolEntry.containsKey("title")) {
+					responseToolMap.put("title", toolEntry.get("title"));
 				}
 				if (toolEntry.containsKey("description")) {
 					responseToolMap.put("description", toolEntry.get("description"));
@@ -971,11 +817,8 @@ public final class MCPUtility {
 				responseToolMap.put("_tool_found", true);
 				responseToolMap.put("original_name", origFunctionName);
 
-				if (mcpTool != null && hasText(mcpTool.opt("title"))) {
+				if (mcpTool != null && mcpTool.has("title")) {
 					responseToolMap.put("title", mcpTool.getString("title"));
-				} else {
-					// origFunctionName is already the name with the engine-id prefix removed
-					responseToolMap.put("title", origFunctionName);
 				}
 				if (mcpTool != null && mcpTool.has("description")) {
 					responseToolMap.put("description", mcpTool.getString("description"));
@@ -985,11 +828,11 @@ public final class MCPUtility {
 					responseToolMap.put("_meta", mcpToolsJson.getJSONObject("_meta").toMap());
 				}
 
-				Map<String, Object> currentMeta = ValueUtils.toStringKeyMap(responseToolMap.get("_meta"));
+				Map<String, Object> currentMeta = (Map<String, Object>) responseToolMap.get("_meta");
 				if (currentMeta == null) {
 					currentMeta = new HashMap<>();
+					responseToolMap.put("_meta", currentMeta);
 				}
-				responseToolMap.put("_meta", currentMeta);
 
 				if (mcpTool != null && mcpTool.has("_meta")) {
 					Map<String, Object> toolMetaMap = mcpTool.getJSONObject("_meta").toMap();
@@ -1006,39 +849,35 @@ public final class MCPUtility {
 	}
 
 	/**
-	 * Whether the value is a non-blank string. Tool metadata arrives from JSON, so
-	 * a key can be present while holding null, a blank string, or a non-string.
-	 */
-	private static boolean hasText(Object value) {
-		return value instanceof String && !((String) value).isBlank();
-	}
-
-	/**
 	 * Materializes schema defaults that a model omitted from a tool call. JSON
 	 * Schema's {@code default} is only an annotation, so not every provider echoes
 	 * pinned routing inputs such as recording_file and project_id. Applying only
 	 * missing top-level values preserves every value the model/user supplied.
 	 */
+	@SuppressWarnings("unchecked")
 	private static void applyMissingArgumentDefaults(Map<String, Object> responseToolMap,
 			Map<String, Object> toolEntry) {
-		if (!(toolEntry.get("inputSchema") instanceof Map<?, ?> schema)
-				|| !(schema.get("properties") instanceof Map<?, ?> properties)) {
+		Object rawSchema = toolEntry.get("inputSchema");
+		if (!(rawSchema instanceof Map)) {
+			return;
+		}
+		Object rawProperties = ((Map<String, Object>) rawSchema).get("properties");
+		if (!(rawProperties instanceof Map)) {
 			return;
 		}
 
-		Map<String, Object> arguments = ValueUtils.toStringKeyMap(responseToolMap.get("arguments"));
-		if (arguments == null) {
-			arguments = new HashMap<>();
-		}
-		for (Map.Entry<?, ?> propertyEntry : properties.entrySet()) {
-			String name = String.valueOf(propertyEntry.getKey());
-			if (arguments.containsKey(name) || !(propertyEntry.getValue() instanceof Map<?, ?> property)) {
+		Object rawArguments = responseToolMap.get("arguments");
+		Map<String, Object> arguments = rawArguments instanceof Map ? (Map<String, Object>) rawArguments
+				: new HashMap<>();
+		for (Map.Entry<String, Object> propertyEntry : ((Map<String, Object>) rawProperties).entrySet()) {
+			if (arguments.containsKey(propertyEntry.getKey()) || !(propertyEntry.getValue() instanceof Map)) {
 				continue;
 			}
+			Map<String, Object> property = (Map<String, Object>) propertyEntry.getValue();
 			if (property.containsKey("default")) {
-				arguments.put(name, property.get("default"));
+				arguments.put(propertyEntry.getKey(), property.get("default"));
 			} else if (property.containsKey("const")) {
-				arguments.put(name, property.get("const"));
+				arguments.put(propertyEntry.getKey(), property.get("const"));
 			}
 		}
 		responseToolMap.put("arguments", arguments);
@@ -1047,7 +886,7 @@ public final class MCPUtility {
 	/**
 	 * Converts camelCase, PascalCase, or snake_case strings to title case with
 	 * spaces Useful for pretty version of name -> title in MCP Tool schema
-	 *
+	 * 
 	 * @param input
 	 * @return
 	 */
@@ -1114,7 +953,7 @@ public final class MCPUtility {
 	public static JSONObject findPythonToolWithCellId(IEngine engine, String cellId) {
 		String assetsFolder = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());
-		String pythonJsonFileLoc = assetsFolder + MCPUtility.PY_MCP_RELATIVE_PATH;
+		String pythonJsonFileLoc = assetsFolder + "/mcp/py_mcp.json";
 
 		JSONArray existingTools = MCPUtility.getNode(pythonJsonFileLoc, "tools");
 		for (int i = 0; i < existingTools.length(); i++) {
@@ -1144,7 +983,7 @@ public final class MCPUtility {
 	public static boolean removePythonFunctionFromMCPJson(IEngine engine, String functionName) {
 		String assetsFolder = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());
-		String pythonJsonFileLoc = assetsFolder + MCPUtility.PY_MCP_RELATIVE_PATH;
+		String pythonJsonFileLoc = assetsFolder + "/mcp/py_mcp.json";
 
 		JSONObject mcpJson = MCPUtility.readJsonFile(pythonJsonFileLoc);
 		if (!mcpJson.has("tools")) {
@@ -1267,7 +1106,7 @@ public final class MCPUtility {
 				import smssutil
 				filePath = '''%s'''
 				smssutil.get_all_function_names_from_file(filePath)
-				""".formatted(SandboxPaths.toWorkerPath(insight.getUser(), filePath, true).replace("'", "\\'"));
+				""".formatted(filePath.replace("'", "\\'"));
 		List<String> functionNames = (List<String>) insight.getPyTranslator().runDirectPy(script);
 		return functionNames;
 	}
@@ -1286,8 +1125,7 @@ public final class MCPUtility {
 				filePath = '''%s'''
 				function_name = '%s'
 				smssutil.remove_function_from_file(filePath, function_name)
-				""".formatted(SandboxPaths.toWorkerPath(insight.getUser(), filePath.replace("\\", "/"), true),
-				functionName);
+				""".formatted(filePath.replace("\\", "/"), functionName);
 		return (boolean) insight.getPyTranslator().runDirectPy(script);
 	}
 
@@ -1357,27 +1195,11 @@ public final class MCPUtility {
 			validUiJson.put(UI_DISPLAY_LOCATION, displayString);
 		}
 
-		copyUiHints(uiJson.toMap(), validUiJson);
+		if (uiJson.has(UI_AUTO_OPEN) && !uiJson.isNull(UI_AUTO_OPEN)) {
+			validUiJson.put(UI_AUTO_OPEN, uiJson.getBoolean(UI_AUTO_OPEN));
+		}
 
 		return validUiJson;
-	}
-
-	/**
-	 * Copies the {@link #UI_COMPONENT} and {@link #UI_AUTO_OPEN} hints, the UI keys
-	 * every tool builder passes through as they are.
-	 */
-	public static void copyUiHints(Map<String, ?> from, JSONObject to) {
-		if (from == null) {
-			return;
-		}
-		Object component = from.get(UI_COMPONENT);
-		if (component instanceof String && !((String) component).isBlank()) {
-			to.put(UI_COMPONENT, ((String) component).trim());
-		}
-		Object autoOpen = from.get(UI_AUTO_OPEN);
-		if (autoOpen instanceof Boolean || autoOpen instanceof String) {
-			to.put(UI_AUTO_OPEN, Boolean.parseBoolean(String.valueOf(autoOpen)));
-		}
 	}
 
 	/**
@@ -1481,13 +1303,11 @@ public final class MCPUtility {
 	}
 
 	/**
-	 * Add the MCP tag to an existing engine (engine and project). The user needs to
-	 * be able to edit it.
+	 * Add the MCP tag to an existing engine (engine and project)
 	 *
-	 * @param user   the signed in user
-	 * @param engine the engine or project
+	 * @param engine
 	 */
-	public static void addMCPTag(User user, IEngine engine) {
+	public static void addMCPTag(IEngine engine) {
 		Map<String, Object> metadata = null;
 		boolean isProject = engine.getCatalogType() == IEngine.CATALOG_TYPE.PROJECT;
 		if (isProject) {
@@ -1512,9 +1332,9 @@ public final class MCPUtility {
 			tags.add("MCP");
 			metadata.put("tag", tags);
 			if (isProject) {
-				SecurityProjectUtils.updateProjectMetadata(user, engine.getEngineId(), metadata);
+				SecurityProjectUtils.updateProjectMetadata(engine.getEngineId(), metadata);
 			} else {
-				SecurityEngineUtils.updateEngineMetadata(user, engine.getEngineId(), metadata);
+				SecurityEngineUtils.updateEngineMetadata(engine.getEngineId(), metadata);
 			}
 		}
 	}
@@ -1556,263 +1376,21 @@ public final class MCPUtility {
 		return mcp.callTool(toolName, paramMap, insight);
 	}
 
-	/**
-	 * Typed adapter for agent callers. The established direct execution path and
-	 * its exception behavior remain unchanged.
-	 */
-	public static ToolExecutionResult executeToolResult(String engineId, String toolName, Map<String, Object> paramMap,
-			Insight insight) {
-		try {
-			return ToolExecutionResult.success(executeTool(engineId, toolName, paramMap, insight));
-		} catch (RuntimeException e) {
-			// the error is the model's tool result and is kept in the room's history, so
-			// a token a failed connector call quoted is taken out first
-			String message = e.getMessage() != null ? SecretRedactor.redactError(e.getMessage())
-					: e.getClass().getSimpleName();
-			return ToolExecutionResult.error(message, message);
-		}
-	}
-
-	/**
-	 * Moves inline media out of a tool result and into the room that records it.
-	 * <p>
-	 * A tool can hand back a model response that carries generated media, such as
-	 * an image model called through the LLM reactor. Left as is, that result is
-	 * megabytes of base64 text: too large for the browser to post back, far more
-	 * than the calling model should read, and replayed with every later turn of the
-	 * room.
-	 * <p>
-	 * Each MEDIA part holding base64 data is written to the room folder, and the
-	 * result is replaced by a {@code SEMOSSMultimodalToolResponse} envelope that
-	 * names those files relative to the room. Image and PDF references are turned
-	 * into the files' checked absolute paths only in the payload sent to the model,
-	 * where the model's Python client reads them (see
-	 * {@code MessageUtils#toJsonArrayWithImageData}); other media is named in the
-	 * text only. Pixel response wrappers retain their other outputs and metadata in
-	 * a text block, with the inline media replaced by room file references. Raw
-	 * base64 returned by Pixel file readers follows the same media path.
-	 *
-	 * @param toolOutput the tool result, as returned by
-	 *                   {@link #executeTool(String, String, Map, Insight)}
-	 * @param room       the room the result is recorded in
-	 * @return the envelope JSON when media was moved, otherwise {@code toolOutput}
-	 *         unchanged
-	 */
-	public static String externalizeToolResultMedia(String toolOutput, Room room) {
-		// Only model media and Pixel result envelopes can contain media we recognize.
-		if (toolOutput == null || room == null
-				|| !toolOutput.contains("\"base64Data\"") && !toolOutput.contains("\"pixelReturn\"")) {
-			return toolOutput;
-		}
-		Object result;
-		try {
-			result = new JSONTokener(toolOutput).nextValue();
-		} catch (JSONException e) {
-			return toolOutput;
-		}
-		JSONArray parts = new JSONArray();
-		collectToolResultParts(result, parts);
-		if (parts.isEmpty()) {
-			return toolOutput;
-		}
-		boolean wrapped = result instanceof JSONArray
-				|| result instanceof JSONObject object && object.has("pixelReturn");
-
-		String roomFolder = room.getRoomFolderPath() != null ? room.getRoomFolderPath()
-				: Room.roomFolderPath(room.getId());
-		List<String> textChunks = new ArrayList<>();
-		List<String> savedFiles = new ArrayList<>();
-		List<String> modelVisibleFiles = new ArrayList<>();
-		int unsaved = 0;
-		for (int i = 0; i < parts.length(); i++) {
-			JSONObject part = parts.optJSONObject(i);
-			if (part == null) {
-				continue;
-			}
-			String partType = part.optString("type");
-			if ("TEXT".equals(partType)) {
-				String text = part.optString("text", "");
-				if (!text.isBlank()) {
-					textChunks.add(text.trim());
-				}
-				continue;
-			}
-			if (!"MEDIA".equals(partType)) {
-				continue;
-			}
-			JSONObject media = part.optJSONObject("mediaInfo");
-			if (media == null) {
-				media = part.optJSONObject("media_info");
-			}
-			String base64Data = media == null ? null : media.optString("base64Data", null);
-			if (base64Data == null || base64Data.isBlank()) {
-				continue;
-			}
-			media.remove("base64Data");
-			try {
-				String fileName = writeToolMediaToRoom(roomFolder, media, base64Data);
-				media.put("fileName", fileName).put("fileLocation", fileName).put("mediaInputType", "FILE");
-				String mimeType = media.optString("mimeType", "");
-				if (mimeType.isBlank()) {
-					mimeType = MessageInputMedia.guessMimeType(fileName, MessageInputMedia.extractFormat(fileName));
-				}
-				savedFiles.add(fileName + " (" + mimeType + ")");
-				if (mimeType.startsWith("image/") || "application/pdf".equals(mimeType)) {
-					modelVisibleFiles.add(fileName);
-				}
-			} catch (IOException | RuntimeException e) {
-				unsaved++;
-				part.remove("mediaInfo");
-				part.remove("media_info");
-				part.put("type", "TEXT").put("text", "Media output could not be saved.");
-				classLogger.warn("Could not save media from a tool result to room {}", room.getId(), e);
-			}
-		}
-		if (savedFiles.isEmpty() && unsaved == 0) {
-			return toolOutput;
-		}
-		if (!savedFiles.isEmpty()) {
-			ClusterUtil.pushRoomAsync(room.getId());
-		}
-
-		// the model's own words come first, then what became of the media
-		Object response = result instanceof JSONObject object ? object.opt(AskModelEngineResponse.RESPONSE) : null;
-		String responseText = response instanceof String ? ((String) response).trim() : "";
-		StringBuilder text = new StringBuilder(
-				wrapped ? "" : responseText.isEmpty() ? String.join("\n\n", textChunks) : responseText);
-		if (text.length() > 0) {
-			text.append("\n\n");
-		}
-		if (!savedFiles.isEmpty()) {
-			text.append("Media output saved to this room: ").append(String.join(", ", savedFiles)).append('.');
-		}
-		if (unsaved > 0) {
-			text.append(savedFiles.isEmpty() ? "" : " ").append(unsaved)
-					.append(" media output(s) could not be saved and were left out of this result.");
-		}
-
-		List<Map<String, Object>> blocks = new ArrayList<>();
-		if (wrapped) {
-			blocks.add(MCPResponseBuilder.textPart(result.toString()));
-		}
-		blocks.add(MCPResponseBuilder.textPart(text.toString()));
-		if (!modelVisibleFiles.isEmpty()) {
-			blocks.add(MCPResponseBuilder.imagePart(modelVisibleFiles.toArray(new String[0])));
-		}
-		classLogger.info("Moved {} media file(s) from a tool result into room {}", savedFiles.size(), room.getId());
-		return GSON.toJson(MCPResponseBuilder.response(blocks));
-	}
-
-	private static void collectToolResultParts(Object result, JSONArray parts) {
-		if (result instanceof JSONArray array) {
-			for (int i = 0; i < array.length(); i++) {
-				collectToolResultParts(array.get(i), parts);
-			}
-		} else if (result instanceof JSONObject object) {
-			JSONArray modelParts = object.optJSONArray(AskModelEngineResponse.PARTS);
-			if (modelParts != null) {
-				for (int i = 0; i < modelParts.length(); i++) {
-					parts.put(modelParts.get(i));
-				}
-			}
-			JSONArray pixelReturn = object.optJSONArray("pixelReturn");
-			if (pixelReturn != null) {
-				for (int i = 0; i < pixelReturn.length(); i++) {
-					JSONObject pixel = pixelReturn.optJSONObject(i);
-					if (pixel != null) {
-						normalizePixelFileMedia(pixel);
-						collectToolResultParts(pixel.opt("output"), parts);
-					}
-				}
-			}
-		}
-	}
-
-	private static void normalizePixelFileMedia(JSONObject pixel) {
-		if (!(pixel.opt("output") instanceof String output) || output.isBlank()) {
-			return;
-		}
-		String expression = pixel.optString("pixelExpression", "");
-		int openParen = expression.indexOf('(');
-		if (openParen < 0 || !BASE64_FILE_REACTORS.contains(expression.substring(0, openParen).trim())) {
-			return;
-		}
-		JSONArray operations = pixel.optJSONArray("operationType");
-		if (operations != null && operations.toList().contains(PixelOperationType.ERROR.toString())) {
-			return;
-		}
-		try {
-			byte[] data = Base64.getDecoder().decode(output);
-			String mimeType = MimeTypeUtility.detectMimeType(new ByteArrayInputStream(data), null);
-			if (mimeType == null) {
-				mimeType = MimeTypeUtility.DEFAULT_MIME_TYPE;
-			}
-			String extension = MimeTypes.getDefaultMimeTypes().forName(mimeType).getExtension();
-			JSONObject media = new JSONObject().put("base64Data", output).put("mimeType", mimeType).put("fileFormat",
-					extension.startsWith(".") ? extension.substring(1) : extension);
-			JSONObject part = new JSONObject().put("type", "MEDIA").put("mediaInfo", media);
-			pixel.put("output", new JSONObject().put(AskModelEngineResponse.PARTS, new JSONArray().put(part)));
-		} catch (IllegalArgumentException | MimeTypeException e) {
-			// A failed file read can return ordinary text instead of encoded bytes.
-		}
-	}
-
-	/**
-	 * Writes one tool media part into the room folder under its own file name, or a
-	 * generated one when it has none. An existing file is never replaced, since
-	 * earlier turns may still reference it.
-	 *
-	 * @param roomFolder the room folder
-	 * @param media      the part's media info
-	 * @param base64Data the part's base64 payload, optionally as a data URI
-	 * @return the room-relative name the file was written under
-	 * @throws IOException when the file cannot be written
-	 */
-	private static String writeToolMediaToRoom(String roomFolder, JSONObject media, String base64Data)
-			throws IOException {
-		Path roomDir = Path.of(roomFolder).toAbsolutePath().normalize();
-		Files.createDirectories(roomDir);
-
-		String fileName = MessageInputMedia.extractFileName(media.optString("fileName", "")).trim();
-		if (fileName.isEmpty() || ".".equals(fileName) || "..".equals(fileName)) {
-			String format = media.optString("fileFormat", "").trim();
-			fileName = "media_" + UUID.randomUUID().toString().substring(0, 8) + "."
-					+ (format.isEmpty() ? "bin" : format);
-		}
-		Path target = roomDir.resolve(fileName).normalize();
-		if (!roomDir.equals(target.getParent())) {
-			throw new IllegalArgumentException("Unsafe media file name: " + fileName);
-		}
-		if (Files.exists(target)) {
-			int dot = fileName.lastIndexOf('.');
-			String stem = dot > 0 ? fileName.substring(0, dot) : fileName;
-			String extension = dot > 0 ? fileName.substring(dot) : "";
-			fileName = stem + "_" + UUID.randomUUID().toString().substring(0, 8) + extension;
-			target = roomDir.resolve(fileName);
-		}
-
-		String payload = base64Data.trim();
-		int comma = payload.indexOf(',');
-		if (payload.startsWith("data:") && comma > 0) {
-			payload = payload.substring(comma + 1);
-		}
-		Files.write(target, Base64.getMimeDecoder().decode(payload), StandardOpenOption.CREATE_NEW);
-		return fileName;
-	}
-
+	// mirrors AbstractReactor.checkEngineEditSecurity for non-reactor callers
 	private static void checkEngineAccess(IEngine engine, User user) {
 		if (engine == null) {
 			throw new NullPointerException("Engine/Project is null");
 		}
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			AbstractReactor.throwAnonymousUserError();
+		}
 		if (engine instanceof IProject) {
-			if (!SecurityProjectUtils.userCanViewProject(user, engine.getEngineId())
-					&& !AgentRunOperation.runningAgentCanUse(engine.getEngineId(), true)) {
+			if (!SecurityProjectUtils.userCanViewProject(user, engine.getEngineId())) {
 				throw new IllegalArgumentException(
 						"Project " + engine.getEngineId() + " does not exist or user does not have access");
 			}
 		} else {
-			if (!SecurityEngineUtils.userCanViewEngine(user, engine.getEngineId())
-					&& !AgentRunOperation.runningAgentCanUse(engine.getEngineId(), false)) {
+			if (!SecurityEngineUtils.userCanViewEngine(user, engine.getEngineId())) {
 				throw new IllegalArgumentException(
 						"Engine " + engine.getEngineId() + " does not exist or user does not have access");
 			}

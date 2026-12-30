@@ -45,10 +45,6 @@ public class RemoteBrowserInputEvent {
 	/** Correlates non-input requests with their WebSocket response. */
 
 	private String requestId;
-	/** Page URL captured when an automated action was generated. */
-	private String expectedUrl;
-	/** Live tab id captured when an automated action was generated. */
-	private String expectedTabId;
 
 	// ---- mouse / wheel ----
 	private Double x;
@@ -108,9 +104,7 @@ public class RemoteBrowserInputEvent {
 	private String tabId;
 	/** Internal popup tab detected while dispatching this event. */
 	private String triggeredTabId;
-	/**
-	 * Whether playback should bind tab-1 to the active tab instead of a fresh tab.
-	 */
+	/** Whether playback should bind tab-1 to the active tab instead of a fresh tab. */
 	private Boolean reuseActiveTab;
 	/** Recorded child-tab ID expected from a replayed popup-triggering action. */
 	private String replayTriggerTabId;
@@ -131,22 +125,6 @@ public class RemoteBrowserInputEvent {
 
 	public void setRequestId(String requestId) {
 		this.requestId = requestId;
-	}
-
-	public String getExpectedUrl() {
-		return expectedUrl;
-	}
-
-	public void setExpectedUrl(String expectedUrl) {
-		this.expectedUrl = expectedUrl;
-	}
-
-	public String getExpectedTabId() {
-		return expectedTabId;
-	}
-
-	public void setExpectedTabId(String expectedTabId) {
-		this.expectedTabId = expectedTabId;
 	}
 
 	public Double getX() {

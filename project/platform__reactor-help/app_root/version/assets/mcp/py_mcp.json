@@ -1,7 +1,8 @@
 {
     "_meta": {
         "last_modified_date": "2026-03-23",
-        "file_last_modified_date": "2026-03-23"
+        "file_last_modified_date": "2026-03-23",
+        "source_file": "/Users/rweiler/Documents/SEMOSS/workspace/Semoss/project/ReactorHelpMCP__4b4e1df8-cff6-4345-863b-5631a0e51000/app_root/version/assets/py/mcp_driver.py"
     },
     "tools": [
         {
@@ -24,7 +25,7 @@
             },
             "_meta": {
                 "generated_on": "2026-04-22",
-                "SMSS_MCP_EXECUTION": "ask",
+                "SMSS_MCP_EXECUTION": "auto",
                 "SMSS_MCP_UI": {},
                 "SMSS_FUNCTION_NAME": "runPixel"
             },
@@ -50,7 +51,7 @@
             },
             "_meta": {
                 "generated_on": "2026-03-23",
-                "SMSS_MCP_EXECUTION": "auto",
+                "SMSS_MCP_EXECUTION": "ask",
                 "SMSS_MCP_UI": {},
                 "SMSS_FUNCTION_NAME": "runPixelHelp"
             },

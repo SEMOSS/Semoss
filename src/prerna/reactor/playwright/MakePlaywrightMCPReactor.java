@@ -40,14 +40,17 @@ import org.apache.logging.log4j.Logger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+
 import prerna.auth.AccessToken;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -77,6 +80,8 @@ public class MakePlaywrightMCPReactor extends AbstractReactor {
 	 */
 	private static final String GENERATOR_ID = "MakePlaywrightMCP";
 
+	private final ObjectMapper json = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+
 	public MakePlaywrightMCPReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.COMMENT_KEY.getKey() };
 		this.keyRequired = new int[] { 1, 0 };
@@ -85,7 +90,12 @@ public class MakePlaywrightMCPReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
+
 		User user = this.insight.getUser();
+		// check if user is logged in
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		String projectId = this.keyValue.get(this.keysToGet[0]);
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
@@ -110,7 +120,7 @@ public class MakePlaywrightMCPReactor extends AbstractReactor {
 		JSONArray toolsArray = new JSONArray();
 		for (File file : files) {
 			try {
-				StepsEnvelope envelope = PlaywrightUtility.readStepsEnvelope(file);
+				StepsEnvelope envelope = json.readValue(file, StepsEnvelope.class);
 				toolsArray.put(PlaywrightMCPToolBuilder.buildProjectPlaybackTool(envelope, file.getName(), projectId));
 			} catch (Exception e) {
 				classLogger.error("Failed to process Playwright recording file '{}'", file.getName(), e);
@@ -125,7 +135,7 @@ public class MakePlaywrightMCPReactor extends AbstractReactor {
 		// Replace only tools owned by this generator. Hand-authored tools and tools
 		// written by other generators remain untouched.
 		MCPUtility.stampGenerator(toolsArray, GENERATOR_ID);
-		String outputFileLoc = projectAssetFolder + MCPUtility.PIXEL_MCP_RELATIVE_PATH;
+		String outputFileLoc = projectAssetFolder + PlaywrightMCPToolBuilder.MCP_OUTPUT_REL;
 		JSONArray mergedTools = MCPUtility.mergeGeneratedTools(MCPUtility.readMcpJson(outputFileLoc), toolsArray,
 				GENERATOR_ID, true);
 		JSONObject mcpJson = PlaywrightMCPToolBuilder.wrapMcpJson(mergedTools);
@@ -147,7 +157,7 @@ public class MakePlaywrightMCPReactor extends AbstractReactor {
 		// Make the selected app discoverable as an MCP toolbox in Playground. This
 		// preserves any existing tags and is the same registration used by the
 		// standard project MCP generators.
-		MCPUtility.addMCPTag(user, project);
+		MCPUtility.addMCPTag(project);
 
 		// Git operations
 		String versionGitFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT,
@@ -161,7 +171,7 @@ public class MakePlaywrightMCPReactor extends AbstractReactor {
 
 		// Add file to git
 		List<String> gitRelativeFilePaths = new ArrayList<>();
-		gitRelativeFilePaths.add(Constants.ASSETS_FOLDER + MCPUtility.PIXEL_MCP_RELATIVE_PATH);
+		gitRelativeFilePaths.add(Constants.ASSETS_FOLDER + PlaywrightMCPToolBuilder.MCP_OUTPUT_REL);
 
 		// Get the user's email
 		AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
@@ -180,10 +190,17 @@ public class MakePlaywrightMCPReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Generates a mcp/pixel_mcp.json file from Playwright recording scripts")
-				.key(ReactorKeysEnum.PROJECT, "The unique id for the project/app").key(ReactorKeysEnum.COMMENT_KEY,
-						"Comment to add while saving the files within the git repository for the project");
+	public String getReactorDescription() {
+		return "Generates a mcp/pixel_mcp.json file from Playwright recording scripts";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
+			return "The unique id for the project/app";
+		} else if (key.equals(ReactorKeysEnum.COMMENT_KEY.getKey())) {
+			return "Comment to add while saving the files within the git repository for the project";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

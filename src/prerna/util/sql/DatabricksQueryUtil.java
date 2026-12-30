@@ -126,7 +126,7 @@ public class DatabricksQueryUtil extends AnsiSqlQueryUtil {
 		if (port != null && !port.isEmpty()) {
 			port = ":" + port;
 		} else {
-			port = ":443";
+			port = "443";
 		}
 
 		if (this.httpPath == null || this.httpPath.isEmpty()) {
@@ -144,7 +144,13 @@ public class DatabricksQueryUtil extends AnsiSqlQueryUtil {
 		this.connectionUrl = this.dbType.getUrlPrefix() + "://" + this.hostname + port + ";httpPath=" + this.httpPath
 				+ ";UID=" + this.uid + ";PWD=" + this.pwd;
 
-		this.connectionUrl = appendAdditionalProps(this.connectionUrl);
+		if (this.additionalProps != null && !this.additionalProps.isEmpty()) {
+			if (!this.additionalProps.startsWith(";") && !this.additionalProps.startsWith("&")) {
+				this.connectionUrl += ";" + this.additionalProps;
+			} else {
+				this.connectionUrl += this.additionalProps;
+			}
+		}
 
 		return this.connectionUrl;
 	}
