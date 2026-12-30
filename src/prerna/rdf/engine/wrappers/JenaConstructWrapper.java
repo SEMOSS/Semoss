@@ -30,67 +30,68 @@ package prerna.rdf.engine.wrappers;
 import java.io.IOException;
 
 import org.apache.jena.rdf.model.Model;
-import org.apache.jena.rdf.model.Property;
 import org.apache.jena.rdf.model.RDFNode;
 import org.apache.jena.rdf.model.Resource;
+import org.apache.jena.rdf.model.Statement;
 import org.apache.jena.rdf.model.StmtIterator;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-import  org.apache.jena.rdf.model.*;
 
 import prerna.engine.api.IConstructStatement;
 import prerna.engine.api.IConstructWrapper;
 import prerna.util.Utility;
 
+/**
+ * Reads the statements of a SPARQL construct query that a Jena engine runs. A
+ * node without a URI gets a new id.
+ */
 public class JenaConstructWrapper extends AbstractWrapper implements IConstructWrapper {
-	
-	private static final Logger LOGGER = LogManager.getLogger(JenaConstructWrapper.class.getName());
-	
-	transient Model model = null;
-	transient StmtIterator si = null;
 
-	@Override
-	public IConstructStatement next() {
-		IConstructStatement thisSt = new ConstructStatement();
+	/** The statements that are left to read. */
+	private transient StmtIterator si = null;
 
-		org.apache.jena.rdf.model.Statement stmt = si.next();
-		LOGGER.debug("Adding a JENA statement ");
-		Resource sub = stmt.getSubject();
-		Property pred = stmt.getPredicate();
-		RDFNode node = stmt.getObject();
-		if(node.isAnon())
-			thisSt.setPredicate(Utility.getNextID());
-		else 	
-			thisSt.setPredicate(stmt.getPredicate() + "");
-
-		if(sub.isAnon())
-			thisSt.setSubject(Utility.getNextID());
-		else
-			thisSt.setSubject(stmt.getSubject()+"");
-		
-		if(node.isAnon())
-			thisSt.setObject(Utility.getNextID());
-		else
-			thisSt.setObject(stmt.getObject());
-		
-		return thisSt;
-	}
-
+	/**
+	 * Runs the construct query. Jena returns a graph in memory, and its statements
+	 * are read one by one.
+	 */
 	@Override
 	public void execute() throws Exception {
-		model = (Model) engine.execQuery(query);
-		si = model.listStatements();
+		this.si = runQuery(Model.class).listStatements();
 	}
 
+	/**
+	 * Checks whether the graph has another statement.
+	 */
 	@Override
 	public boolean hasNext() {
-		// TODO Auto-generated method stub
-		return si.hasNext();
+		return this.si.hasNext();
 	}
-	
+
+	/**
+	 * Reads the next statement. The object is the Jena node itself, so a caller can
+	 * see whether it is a URI or a value. A blank node has no URI, so it gets a new
+	 * id each time it is read.
+	 */
+	@Override
+	public IConstructStatement next() {
+		Statement triple = this.si.next();
+		Resource subject = triple.getSubject();
+		RDFNode object = triple.getObject();
+
+		IConstructStatement statement = new ConstructStatement();
+		statement.setSubject(subject.isAnon() ? Utility.getNextID() : subject.toString());
+		statement.setPredicate(triple.getPredicate().toString());
+		statement.setObject(object.isAnon() ? Utility.getNextID() : object);
+		return statement;
+	}
+
+	/**
+	 * Closes the iterator over the statements. A wrapper that never ran has nothing
+	 * to close.
+	 */
 	@Override
 	public void close() throws IOException {
-		si.close();
+		if (this.si != null) {
+			this.si.close();
+		}
 	}
 
 }

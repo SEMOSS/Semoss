@@ -37,6 +37,7 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.ds.rdbms.AbstractRdbmsFrame;
 import prerna.engine.api.IDatabaseEngine;
+import prerna.engine.api.IRDFDatabase;
 import prerna.query.querystruct.AbstractQueryStruct;
 import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -93,8 +94,7 @@ public class ExecQueryReactor extends AbstractReactor {
 					|| qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY) {
 				engine = qs.retrieveQueryStructEngine();
 				if (!(engine.getDatabaseType() == IDatabaseEngine.DATABASE_TYPE.RDBMS
-						|| engine.getDatabaseType() == IDatabaseEngine.DATABASE_TYPE.SESAME
-						|| engine.getDatabaseType() == IDatabaseEngine.DATABASE_TYPE.JENA)) {
+						|| IRDFDatabase.isRDFDbType(engine.getDatabaseType()))) {
 					throw new IllegalArgumentException("Query update/deletes only works for rdbms/rdf databases");
 				}
 
