@@ -27,29 +27,21 @@
  *******************************************************************************/
 package prerna.engine.impl.model.inferencetracking.reactors;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.collaboration.CollaborationUtils;
 import prerna.engine.impl.model.Room;
-import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.agent.AgentRunner;
-import prerna.reactor.agent.RoomSkillFolder;
-import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 public class UpdateRoomOptionsReactor extends AbstractReactor {
 
@@ -64,63 +56,38 @@ public class UpdateRoomOptionsReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		User user = requireUser();
+		User user = this.insight.getUser();
+		if (user == null) {
+			throw new IllegalArgumentException("You are not properly logged in");
+		}
 
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 
 		// Create Room in memory if doesn't exist, add options
 		Room room = RoomUtils.createRoomIfNotExists(roomId, this.insight, null, null);
 		Map<String, Object> roomOptions = getRoomOptionsMap();
-		if (roomOptions == null) {
-			roomOptions = new HashMap<>();
-		}
-		boolean skillsChanged;
-		try (var ignored = RoomMessageStore.acquireOptionsLock(room)) {
-			// Preserve server-owned state while serializing settings updates with tool
-			// loads.
-			preserveInternalOption(roomOptions, room.getOptionsMap(), AgentRunner.ROOM_OPTION_WORKING_DIR);
-			preserveInternalOption(roomOptions, room.getOptionsMap(), AgentRunner.ROOM_OPTION_WORKING_DIR_SOURCE_ROOM);
-			for (String key : CollaborationUtils.SERVER_OWNED_ROOM_OPTIONS) {
-				preserveInternalOption(roomOptions, room.getOptionsMap(), key);
-			}
-			DeferredAgentTools.preserveLoadedState(room, roomOptions);
-			Set<String> skillsBefore = RoomSkillFolder.attachedSkillIds(room);
-			ModelInferenceLogsUtils.setRoomOptions(roomId, User.getPrimaryUserIdAndTypePair(user), roomOptions);
-			room.setOptionsMap(roomOptions);
-			skillsChanged = !skillsBefore.equals(RoomSkillFolder.attachedSkillIds(room));
-		}
-		// Copying files can take longer than another save waits for the lock, so it is
-		// done after the lock is released
-		if (skillsChanged) {
-			RoomSkillFolder.sync(room, this.insight);
-		}
-		return new NounMetadata(true, PixelDataType.BOOLEAN);
-	}
+		ModelInferenceLogsUtils.setRoomOptions(roomId, user.getPrimaryLoginToken().getId(), roomOptions);
 
-	private static void preserveInternalOption(Map<String, Object> requestedOptions,
-			Map<String, Object> existingOptions, String key) {
-		if (existingOptions != null && existingOptions.containsKey(key)) {
-			requestedOptions.put(key, existingOptions.get(key));
-		} else {
-			requestedOptions.remove(key);
-		}
+		room.setOptionsMap(roomOptions);
+		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
 
 	/**
 	 * 
 	 * @return
 	 */
+	@SuppressWarnings("unchecked")
 	private Map<String, Object> getRoomOptionsMap() {
 		GenRowStruct mapGrs = this.store.getGenRowStruct(keysToGet[1]);
 		if (mapGrs != null && !mapGrs.isEmpty()) {
 			List<NounMetadata> mapInputs = mapGrs.getNounsOfType(PixelDataType.MAP);
 			if (mapInputs != null && !mapInputs.isEmpty()) {
-				return ValueUtils.toStringKeyMap(mapInputs.get(0).getValue());
+				return (Map<String, Object>) mapInputs.get(0).getValue();
 			}
 		}
 		List<NounMetadata> mapInputs = this.curRow.getNounsOfType(PixelDataType.MAP);
 		if (mapInputs != null && !mapInputs.isEmpty()) {
-			return ValueUtils.toStringKeyMap(mapInputs.get(0).getValue());
+			return (Map<String, Object>) mapInputs.get(0).getValue();
 		}
 		return null;
 	}

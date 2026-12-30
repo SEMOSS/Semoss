@@ -9,9 +9,6 @@ class OpenAiClientController:
     def ask(self, **kwargs) -> Dict:
         return self.openai_class.ask(**kwargs)
 
-    def decisions(self, **kwargs) -> Dict:
-        return self.openai_class.decisions(**kwargs)
-
     def embeddings(self, **kwargs) -> List[float]:
         return self.openai_class.embeddings(**kwargs)
 
@@ -39,9 +36,6 @@ class AzureOpenAiClientController:
 
     def ask(self, **kwargs) -> Dict:
         return self.azure_openai_class.ask(**kwargs)
-
-    def decisions(self, **kwargs) -> Dict:
-        return self.azure_openai_class.decisions(**kwargs)
 
     def embeddings(self, **kwargs) -> List[float]:
         return self.azure_openai_class.embeddings(**kwargs)

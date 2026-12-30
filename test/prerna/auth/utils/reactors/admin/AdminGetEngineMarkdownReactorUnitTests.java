@@ -42,10 +42,7 @@ import prerna.auth.utils.SecurityAdminUtils;
 import prerna.om.Insight;
 import prerna.sablecc2.om.NounStore;
 
-/**
- * An admin reads the markdown description of an engine.
- */
-class AdminGetEngineMarkdownReactorUnitTests {
+public class AdminGetEngineMarkdownReactorUnitTests {
 
 	private AdminGetEngineMarkdownReactor reactor;
 	private Insight insight;
@@ -67,7 +64,7 @@ class AdminGetEngineMarkdownReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testAdminUtilsNull() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -77,7 +74,7 @@ class AdminGetEngineMarkdownReactorUnitTests {
 	}
 
 	@Test
-	void aCallWithNoEngineIsRefused() {
+	void testEngineIdNull() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);

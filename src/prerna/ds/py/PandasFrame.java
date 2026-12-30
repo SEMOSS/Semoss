@@ -41,7 +41,6 @@ import java.util.UUID;
 
 import javax.crypto.Cipher;
 
-import org.apache.commons.text.StringEscapeUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -59,9 +58,6 @@ import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.HeadersException;
 import prerna.om.IStringExportProcessor;
 import prerna.om.Insight;
-import prerna.om.ThreadStore;
-import prerna.auth.User;
-import prerna.util.insight.InsightUtility;
 import prerna.poi.main.helper.excel.ExcelSheetFileIterator;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.interpreters.PandasInterpreter;
@@ -73,22 +69,22 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.transform.QSAliasToPhysicalConverter;
 import prerna.reactor.imports.ImportUtility;
 import prerna.sablecc2.om.task.BasicIteratorTask;
+import prerna.ui.components.playsheets.datamakers.DataMakerComponent;
 import prerna.util.Constants;
+import prerna.util.Settings;
 import prerna.util.Utility;
-import prerna.util.sandbox.SandboxPaths;
 
 public class PandasFrame extends AbstractTableDataFrame {
 
 	private static final Logger classLogger = LogManager.getLogger(PandasFrame.class);
+
+	public static final String DATA_MAKER_NAME = "PandasFrame";
 
 	public static final String PANDAS_IMPORT_VAR = "pd";
 	public static final String PANDAS_IMPORT_STRING = "import pandas as " + PANDAS_IMPORT_VAR;
 
 	public static final String NUMPY_IMPORT_VAR = "np";
 	public static final String NUMPY_IMPORT_STRING = "import numpy as " + NUMPY_IMPORT_VAR;
-
-	/** Folder in a session's cache folder where the worker writes a query export. */
-	static final String EXPORT_FOLDER = "_export";
 
 	static Map<String, SemossDataType> pyS = new HashMap<>();
 	static Map<String, Object> pyJ = new HashMap<>();
@@ -101,22 +97,15 @@ public class PandasFrame extends AbstractTableDataFrame {
 
 	public String sqliteConnectionName = null;
 
+	// list of caches
+	public List<Object> keyCache = new ArrayList<>();
+
 	static {
 		pyS.put("object", SemossDataType.STRING);
-		// pandas 3 reports string columns as "str" ("string" is the opt-in pd.NA
-		// variant)
-		pyS.put("str", SemossDataType.STRING);
-		pyS.put("string", SemossDataType.STRING);
 		pyS.put("category", SemossDataType.STRING);
 		pyS.put("int64", SemossDataType.INT);
 		pyS.put("float64", SemossDataType.DOUBLE);
 		pyS.put("datetime64", SemossDataType.DATE);
-		// real pandas dtype names always carry a resolution, so the bare key above
-		// never matched
-		pyS.put("datetime64[ns]", SemossDataType.TIMESTAMP);
-		pyS.put("datetime64[us]", SemossDataType.TIMESTAMP);
-		pyS.put("datetime64[ms]", SemossDataType.TIMESTAMP);
-		pyS.put("datetime64[s]", SemossDataType.TIMESTAMP);
 		pyS.put("bool", SemossDataType.BOOLEAN);
 
 		pyJ.put("object", java.lang.String.class);
@@ -131,7 +120,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		spy.put(SemossDataType.DOUBLE, "np.float64");
 		spy.put(SemossDataType.DATE, "np.datetime32");
 		spy.put(SemossDataType.TIMESTAMP, "np.datetime32");
-		// spy.put(SemossDataType.BOOLEAN, "np.bool");
+//		spy.put(SemossDataType.BOOLEAN, "np.bool");
 
 		spy.put("float64", "np.float32");
 		spy.put("int64", "np.int32");
@@ -141,9 +130,9 @@ public class PandasFrame extends AbstractTableDataFrame {
 		spy.put("dtype('float64')", "float32");
 	}
 
-	// public PandasFrame() {
-	// this(null);
-	// }
+//	public PandasFrame() {
+//		this(null);
+//	}
 
 	public PandasFrame(PyTranslator pyTranslator) {
 		this(null, pyTranslator);
@@ -227,7 +216,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 				String insightFolder = in.getInsightFolder();
 				new File(Utility.normalizePath(insightFolder)).mkdirs();
 				if (in.getUser() != null) {
-					in.getUser().getSandbox().grantFolder(insightFolder);
+					in.getUser().getUserSymlinkHelper().symlinkFolder(insightFolder);
 				}
 				newFileLoc = insightFolder + "/" + Utility.getRandomString(6) + ".json";
 			}
@@ -244,18 +233,12 @@ public class PandasFrame extends AbstractTableDataFrame {
 			String importNumpyS = new StringBuilder(NUMPY_IMPORT_STRING).toString();
 			// generate the script
 			String fileLocation = newFile.getAbsolutePath();
-			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-				Insight in = this.pyTranslator.getGlobalStoreInsight();
-				if (in != null && in.getUser() != null) {
-					prerna.util.sandbox.ISandbox sandbox = in.getUser().getSandbox();
-					if (sandbox.capabilities().needsSync()) {
-						sandbox.grantFolder(fileLocation);
-					}
-					fileLocation = sandbox.resolvePath(fileLocation);
-				}
-			}
 			String loadS = PandasSyntaxHelper.getJsonFileRead(PANDAS_IMPORT_VAR, NUMPY_IMPORT_VAR, fileLocation,
 					tableName, dataTypeMap);
+			// String loadS = PandasSyntaxHelper.getCsvFileRead(PANDAS_IMPORT_VAR,
+			// NUMPY_IMPORT_VAR,
+			// fileLocation, tableName, ",", "\"", "\\\\", pyt.getCurEncoding(),
+			// dataTypeMap);
 
 			// what if its not above 10,000 but there is still a limit
 			if (limit > -1) {
@@ -284,7 +267,12 @@ public class PandasFrame extends AbstractTableDataFrame {
 
 			String makeWrapper = PandasSyntaxHelper.makeWrapper(PandasSyntaxHelper.createFrameWrapperName(tableName),
 					tableName);
+			// execute the script
+			// pyt.runScript(importS, loadS);
+			// pyt.runScript(makeWrapper);
+
 			pyTranslator.runEmptyPy(importPandasS, importNumpyS, loadS, modHeaders, makeWrapper);
+			// delete the generated file
 
 			Long rowCount = pyTranslator.getLong(tableName + ".shape[0]");
 			if (rowCount == 0) {
@@ -293,12 +281,17 @@ public class PandasFrame extends AbstractTableDataFrame {
 				this.pyTranslator.runScript(createDataFrame);
 			}
 
-			// delete the generated file
+			// dont delete.. we probably need to test the file py
 			newFile.delete();
 		}
 
+//		if(isEmpty(tableName)) {
+//			throw new EmptyIteratorException("Unable to load data into pandas frame");
+//		}
+
 		syncHeaders();
 		// need to get a pandas frame types and then see if this is the same as
+
 		if (!isEmpty(tableName)) {
 			adjustDataTypes(tableName, dataTypeMap);
 		}
@@ -315,7 +308,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		CsvQueryStruct qs = it.getQs();
 		String importPandasS = new StringBuilder(PANDAS_IMPORT_STRING).toString();
 		String importNumpyS = new StringBuilder(NUMPY_IMPORT_STRING).toString();
-		String fileLocation = workerPath(new File(it.getFileLocation()));
+		String fileLocation = it.getFileLocation();
 		// apply limit for import
 		long limit = qs.getLimit();
 		String loadS = PandasSyntaxHelper.getCsvFileRead(PANDAS_IMPORT_VAR, NUMPY_IMPORT_VAR, fileLocation, tableName,
@@ -329,6 +322,9 @@ public class PandasFrame extends AbstractTableDataFrame {
 		String cleanHeaders = PandasSyntaxHelper.cleanFrameHeaders(tableName, colNames);
 		pyTranslator.runEmptyPy(cleanHeaders);
 
+		// De-select section
+		// Need to do
+		// proper logic first
 		Map<String, String> newHeaders = qs.getNewHeaderNames();
 		String[] selectedHeaders = it.getHeaders();
 		String[] cleanNewHeaders = selectedHeaders;
@@ -386,6 +382,9 @@ public class PandasFrame extends AbstractTableDataFrame {
 		String cleanHeaders = PandasSyntaxHelper.cleanFrameHeaders(tableName, colNames);
 		pyTranslator.runEmptyPy(cleanHeaders);
 
+		// De-select section
+		// Need to do
+		// proper logic first
 		Map<String, String> newHeaders = qs.getNewHeaderNames();
 		String[] selectedHeaders = it.getHeaders();
 		String[] cleanNewHeaders = new String[selectedHeaders.length];
@@ -419,7 +418,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		ParquetQueryStruct qs = it.getQs();
 		String importPandasS = new StringBuilder(PANDAS_IMPORT_STRING).toString();
 		String importNumpyS = new StringBuilder(NUMPY_IMPORT_STRING).toString();
-		String fileLocation = workerPath(new File(it.getFileLocation()));
+		String fileLocation = it.getFileLocation();
 		String loadS = PandasSyntaxHelper.getParquetFileRead(PANDAS_IMPORT_VAR, NUMPY_IMPORT_VAR, fileLocation,
 				tableName);
 		// apply limit for import
@@ -435,8 +434,10 @@ public class PandasFrame extends AbstractTableDataFrame {
 		String cleanHeaders = PandasSyntaxHelper.cleanFrameHeaders(tableName, colNames);
 		pyTranslator.runEmptyPy(cleanHeaders);
 
+		// De-select section
 		Map<String, String> newHeaders = qs.getNewHeaderNames();
 		String[] selectedHeaders = it.getHeaders();
+
 		String[] cleanNewHeaders = new String[selectedHeaders.length];
 		int i = 0;
 		for (String newColName : selectedHeaders) {
@@ -520,9 +521,9 @@ public class PandasFrame extends AbstractTableDataFrame {
 		String colScript = PandasSyntaxHelper.getColumns(wrapperTableName + ".cache['data']");
 		String typeScript = PandasSyntaxHelper.getTypes(wrapperTableName + ".cache['data']");
 
-		List<String> headerList = toStrings(pyTranslator.getList(colScript));
+		List<String> headerList = (List) pyTranslator.getList(colScript);
 		String[] headers = headerList.toArray(new String[headerList.size()]);
-		List<String> types = toStrings(pyTranslator.getList(typeScript));
+		List<String> types = (List) pyTranslator.getList(typeScript);
 
 		StringBuffer allTypes = new StringBuffer();
 		// here we run and see if the types are good
@@ -548,17 +549,21 @@ public class PandasFrame extends AbstractTableDataFrame {
 
 			if (proposedType != null && pyproposedType != null && !pyproposedType.equalsIgnoreCase(colType)) {
 				// create and execute the type
-				if (proposedType == SemossDataType.DATE || proposedType == SemossDataType.TIMESTAMP) {
-					// pandas 3 removed to_datetime(errors='ignore'), so leave the column as-is when
-					// it will not parse
-					String dateSuffix = proposedType == SemossDataType.DATE ? ".dt.date" : "";
-					String typeChanger = "try:\n    " + tableName + "['" + colName + "'] = pd.to_datetime(" + tableName
-							+ "['" + colName + "'])" + dateSuffix + "\nexcept (ValueError, TypeError):\n    pass";
+				if (proposedType == SemossDataType.DATE) {
+					String typeChanger = tableName + "['" + colName + "'] = pd.to_datetime(" + tableName + "['"
+							+ colName + "'], errors='ignore').dt.date";
 					allTypes.append(typeChanger).append("\n");
+					// pyt.runScript(typeChanger);
+				} else if (proposedType == SemossDataType.TIMESTAMP) {
+					String typeChanger = tableName + "['" + colName + "'] = pd.to_datetime(" + tableName + "['"
+							+ colName + "'], errors='ignore')";
+					allTypes.append(typeChanger).append("\n");
+					// pyt.runScript(typeChanger);
 				} else {
 					String typeChanger = tableName + "['" + colName + "'] = " + tableName + "['" + colName
 							+ "'].astype(" + pyproposedType + ", errors='ignore')";
 					allTypes.append(typeChanger).append("\n");
+					// pyt.runScript(typeChanger);
 				}
 			}
 		}
@@ -579,32 +584,23 @@ public class PandasFrame extends AbstractTableDataFrame {
 		return sync;
 	}
 
-	/**
-	 * Returns the text of each value in a list that python returned, such as column
-	 * names or types, keeping nulls.
-	 *
-	 * @param values the values
-	 * @return the text of each value
-	 */
-	private static List<String> toStrings(List<?> values) {
-		return values.stream().map(value -> value == null ? null : value.toString()).toList();
-	}
-
 	// get the types of headers
 	public Object[] getHeaderAndTypes(String targetFrame) {
 		String colScript = PandasSyntaxHelper.getColumns(targetFrame);
 		String typeScript = PandasSyntaxHelper.getTypes(targetFrame);
 
-		List<String> headerList = toStrings(pyTranslator.getList(colScript));
+		List<String> headerList = (List) pyTranslator.getList(colScript);
 		String[] headers = new String[headerList.size()];
 		headerList.toArray(headers);
 
 		SemossDataType[] stypes = new SemossDataType[headerList.size()];
 
-		List<String> types = toStrings(pyTranslator.getList(typeScript));
+		List<String> types = (List) pyTranslator.getList(typeScript);
 
 		for (int colIndex = 0; colIndex < headers.length; colIndex++) {
+			String colName = headers[colIndex];
 			String colType = types.get(colIndex);
+
 			SemossDataType pysColType = pyS.get(colType);
 			stypes[colIndex] = pysColType;
 		}
@@ -612,6 +608,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		Object[] retObject = new Object[2];
 		retObject[0] = stypes;
 		retObject[1] = headers;
+
 		return retObject;
 	}
 
@@ -635,6 +632,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		interp.setDataTableName(this.frameName, this.wrapperFrameName + ".cache['data']");
 		interp.setDataTypeMap(this.metaData.getHeaderToTypeMap());
 		interp.setQueryStruct(qs);
+		interp.setKeyCache(keyCache);
 		// I should also possibly set up pytranslator so I can run command for creating
 		// filter
 		interp.setPyTranslator(pyTranslator);
@@ -643,15 +641,16 @@ public class PandasFrame extends AbstractTableDataFrame {
 		return processInterpreter(interp, qs);
 	}
 
+	@SuppressWarnings("unchecked")
 	@Override
 	public IRawSelectWrapper query(String query) {
-		// NOTE: this only works if you have an interp!
+		// TODO: this only works if you have an interp!
 
 		// need to redo this when you have a pandas script you want to run
 		// need to grab the headers and types via the output object
 
 		Object output = pyTranslator.runScript(query);
-		List<?> response = null;
+		List<Object> response = null;
 
 		PandasInterpreter interp = new PandasInterpreter();
 		String[] headers = interp.getHeaders();
@@ -661,15 +660,23 @@ public class PandasFrame extends AbstractTableDataFrame {
 		boolean sync = true;
 		// get the types for headers also
 		if (interp.isScalar()) {
-			response = new ArrayList<>(List.of(Arrays.asList(output)));
-		} else if (output instanceof HashMap<?, ?> map) {
-			response = map.get("data") instanceof List<?> data ? data : null;
+			List<Object> val = new ArrayList<Object>();
+			val.add(output);
+			response = new ArrayList<Object>();
+			response.add(val);
+
+		} else if (output instanceof HashMap) {
+			Map<String, Object> map = (Map<String, Object>) output;
+			response = (List<Object>) map.get("data");
 
 			// get the columns
-			actHeaders = mapColumns(interp, map.get("columns") instanceof List<?> columns ? columns : List.of());
+			List<Object> columns = (List<Object>) map.get("columns");
+			actHeaders = mapColumns(interp, columns);
 			sync = sync(headers, actHeaders);
-		} else if (output instanceof List<?> list) {
-			response = list;
+		}
+
+		else if (output instanceof List) {
+			response = (List<Object>) output;
 			actHeaders = null;
 			sync = true;
 		}
@@ -696,6 +703,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		interp.setDataTableName(this.frameName, this.wrapperFrameName + ".cache['data']");
 		interp.setDataTypeMap(this.metaData.getHeaderToTypeMap());
 		interp.setQueryStruct(qs);
+		interp.setKeyCache(keyCache);
 		// I should also possibly set up pytranslator so I can run command for creating
 		// filter
 		interp.setPyTranslator(pyTranslator);
@@ -710,13 +718,17 @@ public class PandasFrame extends AbstractTableDataFrame {
 		return newFrame;
 	}
 
+	@SuppressWarnings("unchecked")
 	private IRawSelectWrapper processInterpreter(PandasInterpreter interp, SelectQueryStruct qs) {
+
 		String query = null;
 		// make it into a full frame
 		String targetFrame = Utility.getRandomString(6);
 
-		if (qs instanceof HardSelectQueryStruct) {
+		if (qs instanceof HardSelectQueryStruct) // this is a hard select query struct
+		{
 			// escape the quotes
+
 			String sql = ((HardSelectQueryStruct) qs).getQuery();
 			sql = sql.replace("\"", "\\\"");
 			boolean pandasImported = this.pyTranslator.getBoolean("'pd' in dir()");
@@ -724,6 +736,9 @@ public class PandasFrame extends AbstractTableDataFrame {
 				this.pyTranslator.runEmptyPy("import pandas as pd");
 			}
 			String frameMaker = targetFrame + " = pd.read_sql(\"" + sql + "\", " + getSQLite() + ")";
+//			String loadsqlDF = "from pandasql import sqldf";
+//			this.pyt.runEmptyPy(loadsqlDF);
+//			query = targetFrame + "= sqldf('" + ((HardSelectQueryStruct)qs).getQuery() + "')";
 			this.pyTranslator.runEmptyPy(frameMaker);
 			query = targetFrame + ".to_dict('split')";
 		} else {
@@ -750,6 +765,13 @@ public class PandasFrame extends AbstractTableDataFrame {
 			// run the query
 			Object output = pyTranslator.runDirectPy(query);
 
+			// if using native py server, and cant'structure output, try convert.
+			if (Utility.getDIHelperProperty(Settings.NATIVE_PY_SERVER) != null
+					&& Utility.getDIHelperProperty(Settings.NATIVE_PY_SERVER).equalsIgnoreCase("true")
+					&& output instanceof String) {
+				output = PandasTimestampDeserializer.MAPPER.convertValue(output, Object.class);
+			}
+
 			// need to see if this is a parquet format as well
 			String format = "grid";
 			if (qs.getPragmap() != null && qs.getPragmap().containsKey("format")) {
@@ -760,34 +782,45 @@ public class PandasFrame extends AbstractTableDataFrame {
 			SemossDataType[] types = interp.getTypes();
 
 			if (format.equalsIgnoreCase("grid")) {
-				List<?> response = null;
+				List<Object> response = null;
 				List<String> actHeaders = null;
 
 				boolean sync = true;
 				// get the types for headers also
-				if (interp.isScalar()) {
-					response = new ArrayList<>(List.of(Arrays.asList(output)));
+				if (interp.isScalar()) // not much to do here
+				{
+					List<Object> val = new ArrayList<Object>();
+					val.add(output);
+					response = new ArrayList<Object>();
+					response.add(val);
+
 				}
-				// this is our main map
-				else if (output instanceof Map<?, ?> map) {
-					response = map.get("data") instanceof List<?> data ? data : null;
+				// else if(output instanceof HashMap) // this is our main map
+				else if (output instanceof Map) // this is our main map
+				{
+
+					Map<String, Object> map = (Map<String, Object>) output;
+					response = (List<Object>) map.get("data");
 
 					// get the columns
-					actHeaders = mapColumns(interp,
-							map.get("columns") instanceof List<?> columns ? columns : List.of());
+					List<Object> columns = (List<Object>) map.get("columns");
+					actHeaders = mapColumns(interp, columns);
 
-					if (headers != null) {
-						// regular compose query
+					if (headers != null) { // regular compose query
 						sync = sync(headers, actHeaders);
 					} else if (qs instanceof HardSelectQueryStruct) {
 						Object[] typesAndHeaders = getHeaderAndTypes(targetFrame);
+
 						// types and headers
 						types = (SemossDataType[]) typesAndHeaders[0];
 						headers = (String[]) typesAndHeaders[1];
+
 						sync = true;
 					}
-				} else if (output instanceof List<?> list) {
-					response = list;
+				}
+
+				else if (output instanceof List) {
+					response = (List<Object>) output;
 					actHeaders = null;
 					sync = true;
 				}
@@ -798,15 +831,14 @@ public class PandasFrame extends AbstractTableDataFrame {
 				RawPandasWrapper rpw = new RawPandasWrapper();
 				rpw.setPandasIterator(pi);
 				retWrapper = rpw;
-			} else {
-				// handling parquet format here
+			} else // handling parquet format here
+			{
 				PandasParquetIterator ppi = new PandasParquetIterator(headers, output, types);
 				ppi.setQuery(query);
 				RawPandasParquetWrapper rpw = new RawPandasParquetWrapper();
 				rpw.setPandasParquetIterator(ppi);
 				retWrapper = rpw;
 			}
-
 			// clear it if it was !cache
 			if (!cache) {
 				// clean up the cache
@@ -825,14 +857,16 @@ public class PandasFrame extends AbstractTableDataFrame {
 		return retWrapper;
 	}
 
-	private List<String> mapColumns(PandasInterpreter interp, List<?> columns) {
+	@SuppressWarnings("unchecked")
+	private List<String> mapColumns(PandasInterpreter interp, List<Object> columns) {
 		List<String> newHeaders = new ArrayList<String>();
 		Map<String, String> funcMap = interp.functionMap();
 
 		for (int colIndex = 0; colIndex < columns.size(); colIndex++) {
 			// every element here is List
 			Object item = columns.get(colIndex);
-			if (item instanceof List<?> elem) {
+			if (item instanceof List) {
+				List<Object> elem = (List<Object>) columns.get(colIndex);
 				String key = elem.get(1) + "" + elem.get(0);
 				if (funcMap.containsKey(key)) {
 					newHeaders.add(funcMap.get(key));
@@ -862,7 +896,20 @@ public class PandasFrame extends AbstractTableDataFrame {
 	 * @return
 	 */
 	public Object runScript(String script) {
+		/*
+		 * py.command = script; Object monitor = py.getMonitor(); Object response =
+		 * null; synchronized(monitor) { try { monitor.notify(); monitor.wait(); } catch
+		 * (Exception ignored) {
+		 * 
+		 * } if(script.length == 1) { response = py.response.get(script[0]); } else {
+		 * response = py.response; } }
+		 * 
+		 * commands.add(script[0]); return response;
+		 */
+		// if(script.length == 1)
 		return pyTranslator.runScript(script);
+		// else
+		// return pyt.runScript(script);
 	}
 
 	@Override
@@ -903,12 +950,17 @@ public class PandasFrame extends AbstractTableDataFrame {
 		cf.setFrameCacheLocation(frameFilePath);
 
 		// trying to write the pickle instead
-		File pickleFile = new File(frameFilePath.replace("\\", "/"));
+		frameFilePath = frameFilePath.replace("\\\\", "/");
 
+		/*
+		 * 
+		 * pyt.runScript("import pickle"); String command =
+		 * PandasSyntaxHelper.getWritePandasToPickle("pickle", this.frameName,
+		 * frameFilePath); pyt.runScript(command);
+		 */
 		String[] commands = new String[] { "import pickle",
-				PandasSyntaxHelper.getWritePandasToPickle("pickle", this.frameName, workerPath(pickleFile)) };
+				PandasSyntaxHelper.getWritePandasToPickle("pickle", this.frameName, frameFilePath) };
 		pyTranslator.runEmptyPy(commands);
-		pullFromWorker(pickleFile);
 
 		// also save the meta details
 		this.saveMeta(cf, folderDir, this.frameName, cipher);
@@ -924,8 +976,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		// set the wrapper frame name once the frame name is set
 		this.wrapperFrameName = getWrapperName();
 		String[] commands = new String[] { PANDAS_IMPORT_STRING, "import pickle", "import smssutil",
-				PandasSyntaxHelper.getReadPickleToPandas(PANDAS_IMPORT_VAR,
-						workerPath(new File(cf.getFrameCacheLocation())), this.frameName),
+				PandasSyntaxHelper.getReadPickleToPandas(PANDAS_IMPORT_VAR, cf.getFrameCacheLocation(), this.frameName),
 				PandasSyntaxHelper.makeWrapper(this.wrapperFrameName, this.frameName) };
 
 		pyTranslator.runEmptyPy(commands);
@@ -948,6 +999,29 @@ public class PandasFrame extends AbstractTableDataFrame {
 	@Override
 	public DataFrameTypeEnum getFrameType() {
 		return DataFrameTypeEnum.PYTHON;
+	}
+
+	@Override
+	public String getDataMakerName() {
+		return DATA_MAKER_NAME;
+	}
+
+	///////////////////////////////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////
+
+	@Override
+	public void addRow(Object[] cleanCells, String[] headers) {
+	}
+
+	@Override
+	public void removeColumn(String columnHeader) {
+	}
+
+	@Override
+	public void processDataMakerComponent(DataMakerComponent component) {
 	}
 
 	/**
@@ -989,12 +1063,13 @@ public class PandasFrame extends AbstractTableDataFrame {
 		pyTranslator.runScript(wrapperFrameName + ".cache['data'] = " + frameName);
 	}
 
+	@SuppressWarnings("unchecked")
 	@Override
 	public Object querySQL(String sql) {
 		// columns
 		// types
 		// data
-		sql = StringEscapeUtils.unescapeHtml3(sql);
+		sql = org.apache.commons.text.StringEscapeUtils.unescapeHtml3(sql);
 
 		if (sql.startsWith("NLP:") || sql.startsWith("nlp:")) {
 			// convert this to sql
@@ -1012,6 +1087,12 @@ public class PandasFrame extends AbstractTableDataFrame {
 			String connName = getSQLite();
 			makeNewFrame = tempFrameName + " = pd.read_sql(\"" + sql + "\", " + connName + ")";
 
+			/********/
+			// dont load sql df everytime
+			// loadsqlDF = "from pandasql import sqldf";
+			// makeNewFrame = tempFrameName + "= sqldf(\"" + sql.replace("\"", "\\\"") +
+			// "\")";
+
 			String addColumnTypes = tempFrameName + "_types = " + tempFrameName + ".dtypes.to_dict()";
 			String dict = tempFrameName + "_dict = " + tempFrameName + ".to_dict('split')";
 			String dictColumns = tempFrameName + "_dict['types'] = " + tempFrameName + "_types";
@@ -1025,26 +1106,32 @@ public class PandasFrame extends AbstractTableDataFrame {
 			// will delete later
 			pyTranslator.runEmptyPy(deleteAll);
 
-			if (!(retObject instanceof Map<?, ?> retObjectMap)) {
-				throw new IllegalStateException("Could not read the result of the SQL query");
+			if (retObject instanceof Map) {
+				classLogger.debug("Valid Output");
+				retMap = (Map<String, Object>) retObject;
 			}
-			classLogger.debug("Valid Output");
-			retObjectMap.forEach((key, value) -> retMap.put(String.valueOf(key), value));
-
 			// convert types to java object
-			Map<String, Object> typeMap = new HashMap<>();
-			if (retMap.get("types") instanceof Map<?, ?> pyTypes) {
-				pyTypes.forEach((column, value) -> typeMap.put(String.valueOf(column),
-						pyJ.getOrDefault(String.valueOf(value), java.lang.String.class)));
+			Map<String, Object> typeMap = (Map<String, Object>) retMap.get("types");
+			Iterator<String> keys = typeMap.keySet().iterator();
+			while (keys.hasNext()) {
+				String column = keys.next();
+				String value = (String) typeMap.get(column);
+
+				if (pyJ.containsKey(value)) {
+					typeMap.put(column, pyJ.get(value));
+				} else {
+					typeMap.put(column, java.lang.String.class);
+				}
 			}
 
-			List<?> columns = retMap.get("columns") instanceof List<?> list ? list : List.of();
+			List<String> columns = null;
+			columns = (List<String>) retMap.get("columns");
 
 			String[] colArray = new String[columns.size()];
 			Object[] typesArray = new Object[columns.size()];
 
 			for (int columnIndex = 0; columnIndex < columns.size(); columnIndex++) {
-				String thisColumn = String.valueOf(columns.get(columnIndex));
+				String thisColumn = columns.get(columnIndex);
 				Object colType = typeMap.get(thisColumn);
 				typesArray[columnIndex] = colType;
 				colArray[columnIndex] = thisColumn;
@@ -1080,50 +1167,9 @@ public class PandasFrame extends AbstractTableDataFrame {
 		}
 	}
 
-	/** The path to give the Python worker for a host file, deposited in a sandbox that needs it. */
-	private String workerPath(File file) {
-		Insight in = this.pyTranslator.getGlobalStoreInsight();
-		return SandboxPaths.toWorkerPath(in == null ? null : in.getUser(), file.getAbsolutePath(), true);
-	}
-
-	/** Brings a file the Python worker wrote into the host path, for a sandbox with its own copies. */
-	private void pullFromWorker(File file) {
-		Insight in = this.pyTranslator.getGlobalStoreInsight();
-		SandboxPaths.pullFromWorker(in == null ? null : in.getUser(), file.getAbsolutePath());
-	}
-
-	/**
-	 * Where the Python worker writes a query export for Java to read back. Without a sandbox that is the
-	 * insight cache. With one the worker only reaches folders it was granted, not the cache root, so
-	 * the export goes in a folder of the user's own session, which is granted to it. That folder is
-	 * still under the cache root, which the CSV download checks for.
-	 *
-	 * @return the folder, created if needed
-	 */
-	File exportFolder() {
-		String cache = Utility.getInsightCacheDir();
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-			Insight in = this.pyTranslator.getGlobalStoreInsight();
-			User user = in == null ? null : in.getUser();
-			if (user != null) {
-				// A request with no session (the JDBC CSV endpoint) must not fall back to one folder
-				// every user shares, so it gets a folder of this insight alone.
-				String sessionId = ThreadStore.getSessionId();
-				String owner = sessionId != null ? InsightUtility.getFolderDirSessionId(sessionId)
-						: "no-session-" + in.getInsightId();
-				File folder = new File(Utility.normalizePath(cache + "/" + owner + "/" + EXPORT_FOLDER));
-				folder.mkdirs();
-				// asking again for a folder already granted does nothing
-				user.getSandbox().grantFolder(folder.getAbsolutePath());
-				return folder;
-			}
-		}
-		return new File(cache);
-	}
-
 	@Override
 	public Object queryCSV(String sql) {
-		sql = StringEscapeUtils.unescapeHtml3(sql);
+		sql = org.apache.commons.text.StringEscapeUtils.unescapeHtml3(sql);
 
 		if (sql.startsWith("NLP:") || sql.startsWith("nlp:")) {
 			// convert this to sql
@@ -1133,9 +1179,17 @@ public class PandasFrame extends AbstractTableDataFrame {
 		if (sql.toUpperCase().startsWith("SELECT")) {
 			try {
 				String frameName = Utility.getRandomString(5);
-				File fileName = new File(exportFolder(), frameName + ".csv");
+				File fileName = new File(Utility.getInsightCacheDir(), frameName + ".csv");
 
-				String fileNameStr = workerPath(fileName);
+				String fileNameStr = fileName.getAbsolutePath().replace("\\", "/");
+
+				// old way
+				String loadsqlDF = "";
+				// String loadsqlDF = "from pandasql import sqldf";
+				// String newFrame = "sqldf('" + sql + "').to_csv('" + fileNameStr + "',
+				// index=False)";
+
+				/* alternate to use sqlite directly */
 
 				// new way
 				sql = sql.replace("\"", "\\\"");
@@ -1143,11 +1197,15 @@ public class PandasFrame extends AbstractTableDataFrame {
 				String newFrame = "pd.read_sql(\"" + sql + "\", " + connName + ").to_csv('" + fileNameStr
 						+ "', index=False)";
 
-				pyTranslator.runEmptyPy(newFrame);
-				pullFromWorker(fileName);
+				// nothing to delete
+				pyTranslator.runEmptyPy(loadsqlDF, newFrame);
 				if (fileName.exists()) {
+					// retObject = new String(Files.readAllBytes(fileName.toPath())); // get the
+					// dictionary back
+					// fileName.delete(); // delete the generated file
 					return fileName;
 				}
+				// return retObject;
 			} catch (Exception ex) {
 				classLogger.error("Failed to execute pandas SQL query and write insight cache CSV file", ex);
 			}
@@ -1155,7 +1213,8 @@ public class PandasFrame extends AbstractTableDataFrame {
 			String frameName = Utility.getRandomString(5);
 			File fileName = new File(Utility.getInsightCacheDir(), frameName + ".csv");
 
-			try (PrintWriter bw = new PrintWriter(new FileWriter(fileName))) {
+			try {
+				PrintWriter bw = new PrintWriter(new FileWriter(fileName));
 				bw.write("Command, Output");
 				bw.println();
 
@@ -1170,6 +1229,8 @@ public class PandasFrame extends AbstractTableDataFrame {
 					bw.print(output);
 					bw.println();
 				}
+				bw.flush();
+				bw.close();
 			} catch (IOException e) {
 				classLogger.error("Failed to write command output to CSV file {}", fileName, e);
 			}
@@ -1186,7 +1247,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		// columns
 		// types
 		// data
-		sql = StringEscapeUtils.unescapeHtml3(sql);
+		sql = org.apache.commons.text.StringEscapeUtils.unescapeHtml3(sql);
 
 		if (sql.startsWith("NLP:") || sql.startsWith("nlp:")) {
 			// convert this to sql
@@ -1194,19 +1255,31 @@ public class PandasFrame extends AbstractTableDataFrame {
 		}
 
 		if (sql.toUpperCase().startsWith("SELECT")) {
-			File fileName = new File(exportFolder(), frameName + ".json");
-			String fileNameStr = workerPath(fileName);
+			File fileName = new File(Utility.getInsightCacheDir(), frameName + ".json");
+			String fileNameStr = fileName.getAbsolutePath().replace("\\", "/");
 
+			// String loadsqlDF = "from pandasql import sqldf";
+			// String frameName = Utility.getRandomString(5);
+			// String newFrame = frameName + "= sqldf('" + sql + "')";
+			// String deleteAll = "delete " + frameName;
+			// pyt.runEmptyPy(loadsqlDF, newFrame, dict);
+			// String dict = frameName + ".to_json('" + fileNameStr + "',
+			// orient='records')";
+			// pyt.runEmptyPy(deleteAll);
+
+			// new way
 			sql = sql.replace("\"", "\\\"");
 			String connName = getSQLite();
 			String newFrame = "pd.read_sql(\"" + sql + "\", " + connName + ").to_json('" + fileNameStr
 					+ "', orient='records')";
 			pyTranslator.runEmptyPy(newFrame);
-			pullFromWorker(fileName);
+
 			if (fileName.exists()) {
 				return fileName;
 			}
+
 		} else {
+
 			Map<String, Object> retMap = new HashMap<>();
 
 			String[] commands = sql.split("\\R");
@@ -1269,6 +1342,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 	}
 
 	private String getSQLFromNLP(String query) {
+		// ITableDataFrame thisFrame = frameIterator.next();
 		query = query.substring(query.indexOf(":") + 1);
 
 		StringBuffer finalDbString = new StringBuffer();
@@ -1301,15 +1375,8 @@ public class PandasFrame extends AbstractTableDataFrame {
 		String sqlDFQuery = output.toString().trim();
 		// remove the new line
 		sqlDFQuery = sqlDFQuery.replace("\n", " ");
+
 		return sqlDFQuery;
-	}
-
-	@Override
-	public void addRow(Object[] cleanCells, String[] headers) {
-	}
-
-	@Override
-	public void removeColumn(String columnHeader) {
 	}
 
 }

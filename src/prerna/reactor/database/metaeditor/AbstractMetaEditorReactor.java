@@ -38,7 +38,7 @@ import java.util.stream.Collectors;
 
 import org.apache.jena.vocabulary.OWL;
 import org.apache.logging.log4j.Logger;
-import org.eclipse.rdf4j.model.vocabulary.RDFS;
+import org.semarglproject.vocab.RDFS;
 
 import prerna.ds.r.RDataTable;
 import prerna.ds.r.RSyntaxHelper;
@@ -59,45 +59,26 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
-/**
- * Base class of the reactors that read and edit the OWL metadata of a database,
- * such as its tables, columns, descriptions and relationships. It holds the
- * steps that several of them share: choosing the tables to look at, removing a
- * triple, and keeping the relationship edits of the user in an R frame.
- * <p>
- * The R frame is passed with the {@code store} key. Each of its rows is one
- * edit, with the columns {@code sourceTable}, {@code sourceCol},
- * {@code targetTable}, {@code targetCol} and {@code action}.
- */
 public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 
-	/**
-	 * The predicates whose object is a plain value and not a URI, see
-	 * {@link #objectIsLiteral(String)}.
-	 */
 	protected static Set<String> literalPreds = new HashSet<String>();
 	static {
-		literalPreds.add(RDFS.LABEL.toString());
-		literalPreds.add(RDFS.DOMAIN.toString());
+		literalPreds.add(RDFS.LABEL);
+		literalPreds.add(RDFS.DOMAIN);
 		literalPreds.add(OWL.sameAs.toString());
-		literalPreds.add(RDFS.COMMENT.toString());
+		literalPreds.add(RDFS.COMMENT);
 		literalPreds.add(AbstractOWLEngine.SEMOSS_URI_PREFIX + AbstractOWLEngine.DEFAULT_PROP_CLASS + "/UNIQUE");
 		literalPreds.add(AbstractOWLEngine.CONCEPTUAL_RELATION_URI);
 	}
 
-	/** The key of the parameter with the conceptual name of a table or column. */
 	protected static final String CONCEPTUAL_NAME = "conceptual";
-	/** The key of the parameter with the names of the tables to look at. */
 	protected static final String TABLES_FILTER = ReactorKeysEnum.TABLES.getKey();
-	/**
-	 * The key of the parameter with the R frame that stores the edits of the user.
-	 */
 	protected static final String STORE_VALUES_FRAME = "store";
 
 	/**
-	 * Gets the base folder of the application.
-	 *
-	 * @return the folder, or null when it cannot be read
+	 * Get the base folder
+	 * 
+	 * @return
 	 */
 	protected String getBaseFolder() {
 		String baseFolder = null;
@@ -110,22 +91,18 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Removes one triple from the OWL. The triple is a row of a query on the OWL.
-	 *
-	 * @param headerRows the row, with the subject, the predicate and the object in
-	 *                   this order
-	 * @param owlEngine  the write engine of the OWL that holds the triple
+	 * Execute a remove statement based on if the object is a literal or not
+	 * 
+	 * @param headerRows
+	 * @param owlEngine
 	 */
 	protected void executeRemoveQuery(IHeadersDataRow headerRows, WriteOWLEngine owlEngine) {
 		Object[] raw = headerRows.getRawValues();
 		String s = raw[0].toString();
 		String p = raw[1].toString();
 		String o = raw[2].toString();
-		// The last element of the triple tells the engine whether the object is a URI
 		boolean isLiteral = objectIsLiteral(p);
 		if (isLiteral) {
-			// The raw form of a literal has quotes and can carry its data type, so the
-			// plain value is used
 			owlEngine.removeFromBaseEngine(new Object[] { s, p, headerRows.getValues()[2], !isLiteral });
 		} else {
 			owlEngine.removeFromBaseEngine(new Object[] { s, p, o, !isLiteral });
@@ -133,13 +110,9 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Reads the tables that the user wants to look at from the {@code tables}
-	 * parameter.
-	 *
-	 * @return the table names, or an empty list when the parameter is missing,
-	 *         which stands for every table
-	 * @throws IllegalArgumentException if exactly one table is given, since a
-	 *                                  relationship needs two
+	 * Get a list of tables to run certain routines
+	 * 
+	 * @return
 	 */
 	protected List<String> getTableFilters() {
 		List<String> filters = new ArrayList<>();
@@ -158,14 +131,9 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Lists the columns of a database as two lists that belong together. The first
-	 * list has the table and the second list the column, so the same index in both
-	 * describes one column. A table is repeated for each of its columns.
-	 *
-	 * @param database     the database whose metadata is read
-	 * @param tableFilters the names of the tables to include, or an empty list for
-	 *                     every table
-	 * @return an array with the list of tables, then the list of columns
+	 * Get an array of lists The first list contains the tables The second list
+	 * contains the column But the first list table will repeat for each column so
+	 * that they match based on index
 	 */
 	protected List<String>[] getTablesAndColumnsList(IDatabaseEngine database, List<String> tableFilters) {
 		// store 2 lists
@@ -179,9 +147,11 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 		for (String cUri : concepts) {
 			String tableName = Utility.getInstanceName(cUri);
 
-			// An empty list means that no tables were chosen, so every table is used
+			// if this is empty
+			// no filters have been defined
 			if (!tableFilters.isEmpty()) {
-				// Skip a table that was not chosen
+				// now if the table isn't included
+				// ignore it
 				if (!tableFilters.contains(tableName)) {
 					continue;
 				}
@@ -190,8 +160,6 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 			List<String> properties = database.getPropertyUris4PhysicalUri(cUri);
 			for (String pUri : properties) {
 				tableNamesList.add(tableName);
-				// The URI of a column ends with the column and then the table, so the column is
-				// the part before the last one
 				columnNamesList.add(Utility.getClassName(pUri));
 			}
 		}
@@ -200,18 +168,15 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Builds a query for the most frequent values of one column, without null and
-	 * empty values. Each row of the result has a value and how often it occurs,
-	 * with the most frequent value first.
-	 *
-	 * @param qsName the column, written as {@code TABLE__COLUMN}
-	 * @param limit  the largest number of values to return
-	 * @return the query, which has no engine or frame set yet
+	 * Generate a query struct to query a single column ignoring empty values
+	 * 
+	 * @param qsName
+	 * @param limit
+	 * @return
 	 */
 	protected SelectQueryStruct getMostOccuringSingleColumnNonEmptyQs(String qsName, int limit) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(qsName));
-		// Count how often each value occurs
 		QueryFunctionSelector cSelector = new QueryFunctionSelector();
 		cSelector.addInnerSelector(new QueryColumnSelector(qsName));
 		cSelector.setFunction("count");
@@ -223,14 +188,12 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 		qs.addGroupBy(new QueryColumnSelector(qsName));
 		qs.setLimit(limit);
 
-		// Leave out the rows without a value
 		{
 			NounMetadata lComparison = new NounMetadata(new QueryColumnSelector(qsName), PixelDataType.COLUMN);
 			NounMetadata rComparison = new NounMetadata(null, PixelDataType.NULL_VALUE);
 			SimpleQueryFilter f = new SimpleQueryFilter(lComparison, "!=", rComparison);
 			qs.addExplicitFilter(f);
 		}
-		// Leave out the rows with an empty text
 		{
 			NounMetadata lComparison = new NounMetadata(new QueryColumnSelector(qsName), PixelDataType.COLUMN);
 			NounMetadata rComparison = new NounMetadata("", PixelDataType.CONST_STRING);
@@ -242,10 +205,9 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Gets the R frame that stores the edits of the user, from the {@code store}
-	 * parameter.
-	 *
-	 * @return the frame, or null when the parameter is missing or is not a frame
+	 * Get the frame we are using to store existing results
+	 * 
+	 * @return
 	 */
 	protected RDataTable getStore() {
 		GenRowStruct grs = this.store.getGenRowStruct(STORE_VALUES_FRAME);
@@ -260,13 +222,11 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Builds the text of an R vector that repeats one value, such as
-	 * {@code c("added","added")}. The value is written between the quotes as it is,
-	 * without escaping.
-	 *
-	 * @param value the value to repeat
-	 * @param size  how many times the value is in the vector
-	 * @return the R vector, which is empty for a size of zero or less
+	 * Generate an R vector for a constant value
+	 * 
+	 * @param value
+	 * @param size
+	 * @return
 	 */
 	protected String getRColumnOfSameValue(String value, int size) {
 		if (size <= 0) {
@@ -282,17 +242,13 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Adds relationship edits that all have the same action to the store frame.
-	 * Nothing happens when the user did not pass a store frame. The four lists have
-	 * the same length, and the same index in each of them describes one edit.
-	 *
-	 * @param logger     the logger for the R connection
-	 * @param startTList the table that each relationship starts from
-	 * @param startCList the column that each relationship starts from
-	 * @param endTList   the table that each relationship points to
-	 * @param endCList   the column that each relationship points to
-	 * @param action     what was done with every relationship, such as
-	 *                   {@code added} or {@code removed}
+	 * Store user input results based on the input values
+	 * 
+	 * @param logger
+	 * @param startTList
+	 * @param startCList
+	 * @param endTList
+	 * @param endCList
 	 */
 	protected void storeUserInputs(Logger logger, List<String> startTList, List<String> startCList,
 			List<String> endTList, List<String> endCList, String action) {
@@ -302,8 +258,6 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 			IRJavaTranslator rJavaTranslator = this.insight.getRJavaTranslator(logger);
 			rJavaTranslator.startR();
 
-			// Build an R table with one row for each edit, with the action repeated for
-			// each row
 			StringBuilder tableCreationBuilder = new StringBuilder();
 			tableCreationBuilder.append("data.table(").append(RSyntaxHelper.createStringRColVec(startTList)).append(",")
 					.append(RSyntaxHelper.createStringRColVec(startCList)).append(",")
@@ -316,17 +270,13 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Adds relationship edits to the store frame, each with its own action. Nothing
-	 * happens when the user did not pass a store frame. The five lists have the
-	 * same length, and the same index in each of them describes one edit.
-	 *
-	 * @param logger     the logger for the R connection
-	 * @param startTList the table that each relationship starts from
-	 * @param startCList the column that each relationship starts from
-	 * @param endTList   the table that each relationship points to
-	 * @param endCList   the column that each relationship points to
-	 * @param actionList what was done with each relationship, such as {@code added}
-	 *                   or {@code removed}
+	 * Store user input results based on the input values
+	 * 
+	 * @param logger
+	 * @param startTList
+	 * @param startCList
+	 * @param endTList
+	 * @param endCList
 	 */
 	protected void storeUserInputs(Logger logger, List<String> startTList, List<String> startCList,
 			List<String> endTList, List<String> endCList, List<String> actionList) {
@@ -336,7 +286,6 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 			IRJavaTranslator rJavaTranslator = this.insight.getRJavaTranslator(logger);
 			rJavaTranslator.startR();
 
-			// Build an R table with one row for each edit
 			StringBuilder tableCreationBuilder = new StringBuilder();
 			tableCreationBuilder.append("data.table(").append(RSyntaxHelper.createStringRColVec(startTList)).append(",")
 					.append(RSyntaxHelper.createStringRColVec(startCList)).append(",")
@@ -349,49 +298,42 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Writes new edits into the store frame. An empty frame is created from the
-	 * edits, and a frame with rows gets the edits that it does not have yet.
-	 *
-	 * @param storeFrame       the frame that stores the edits
-	 * @param rJavaTranslator  the connection to R, which is already started
-	 * @param newValuesBuilder the R command that builds a table with the new edits,
-	 *                         which ends with a semicolon
+	 * Store the user entered edits
+	 * 
+	 * @param storeFrame
+	 * @param rJavaTranslator
+	 * @param newValuesBuilder
+	 * @param randomVar
 	 */
 	private void execQueryStore(RDataTable storeFrame, IRJavaTranslator rJavaTranslator,
 			StringBuilder newValuesBuilder) {
 		String frameName = storeFrame.getName();
 		if (storeFrame.isEmpty()) {
-			// The frame has no rows yet, so the new edits become the frame
+			// frame has not been set
+			// we will override it
 			rJavaTranslator.runR(frameName + "<-" + newValuesBuilder.toString());
 			rJavaTranslator.runR("names(" + frameName + ")<-" + RSyntaxHelper.createStringRColVec(
 					new String[] { "sourceTable", "sourceCol", "targetTable", "targetCol", "action" }));
-			// Register the columns in the metadata of the frame
 			ImportUtility.parseTableColumnsAndTypesToFlatTable(storeFrame.getMetaData(),
 					new String[] { "sourceTable", "sourceCol", "targetTable", "targetCol", "action" },
 					new String[] { "STRING", "STRING", "STRING", "STRING", "STRING" }, frameName);
 		} else {
-			// Load the new edits into a temporary R variable, add them with funion, which
-			// leaves out duplicate rows, and remove the variable
+			// note, string builder already ends with ";"
+			// do a union
+			// remove the random var
 			String randomVar = "storeDataFrame_" + Utility.getRandomString(6);
 			String rename = "names(" + randomVar + ")<-" + RSyntaxHelper.createStringRColVec(
 					new String[] { "sourceTable", "sourceCol", "targetTable", "targetCol", "action" });
-			rJavaTranslator.runR(randomVar + "<-" + newValuesBuilder.toString() + ";" + rename + ";"
+			rJavaTranslator.runR(randomVar + "<-" + newValuesBuilder.toString() + ";" + rename + ";" 
 					+ storeFrame.getName() + "<-funion(" + frameName + "," + randomVar + ");rm(" + randomVar + ");");
 		}
 	}
 
 	/**
-	 * Filters the rows of a results frame against the edits in the store frame that
-	 * have one of the given actions. The R filter compares the rows by position,
-	 * and it drops a row when its two tables and two columns all differ from those
-	 * of the stored edit. Nothing happens when the user did not pass a store frame.
-	 *
-	 * @param resultsFrame       the name of the R variable with the results, which
-	 *                           is changed
-	 * @param storeTypesToRemove the actions of the stored edits to compare with,
-	 *                           such as {@code added}
-	 * @param logger             the logger for the progress messages and the R
-	 *                           connection
+	 * Removed previously stored values
+	 * 
+	 * @param resultsFrame
+	 * @param logger
 	 */
 	protected void removeStoredValues(String resultsFrame, Object[] storeTypesToRemove, Logger logger) {
 		RDataTable storeFrame = getStore();
@@ -407,8 +349,6 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 			IRJavaTranslator rJavaTranslator = this.insight.getRJavaTranslator(logger);
 			rJavaTranslator.startR();
 
-			// First take the stored edits with one of the given actions, then filter the
-			// results against them
 			String script = subsetVar + "<-" + storeFrameName + "[" + storeFrameName + "$action %in% " + filter + "];"
 //					+ indexVar + "<- !("
 //					+ "match(" + resultsFrame + "$sourceTable," + subsetVar + "$sourceTable) "
@@ -418,8 +358,7 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 					+ resultsFrame + "<-" + resultsFrame + "[ !( " + resultsFrame + "$sourceTable != " + subsetVar
 					+ "$sourceTable " + "& " + resultsFrame + "$sourceCol != " + subsetVar + "$sourceCol " + "& "
 					+ resultsFrame + "$targetTable != " + subsetVar + "$targetTable " + "& " + resultsFrame
-					+ "$targetCol != " + subsetVar + "$targetCol " + ") ];" + "gc(" + subsetVar + ");";
-//					," + indexVar + ");";
+					+ "$targetCol != " + subsetVar + "$targetCol " + ") ];" + "gc(" + subsetVar + ");";//," + indexVar + ");";
 			rJavaTranslator.runR(script);
 
 			logger.info("Finsihed removing previously mastered data from the results");
@@ -427,35 +366,30 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Determines whether the object of a triple is a plain value, based on the
-	 * predicate of the triple.
-	 *
-	 * @param predicate the URI of the predicate
-	 * @return true when the object is a literal, false when it is a URI
+	 * Determine if the predicate points to a literal
+	 * 
+	 * @param predicate
+	 * @return
 	 */
 	protected boolean objectIsLiteral(String predicate) {
 		return literalPreds.contains(predicate);
 	}
 
 	/**
-	 * Picks up to n distinct values from a list and sorts them from the most to the
-	 * least frequent. The method starts with any n distinct values and tracks one
-	 * of them. Each further value takes the place of the tracked value when it
-	 * occurs more often, or when it occurs equally often and is shorter.
-	 *
-	 * @param results the values, where a value can occur many times
-	 * @param n       the largest number of values to return
-	 * @return the picked values, with the most frequent value first
+	 * Get the top n most occurring values
+	 * 
+	 * @param results
+	 * @return
 	 */
 	protected static List<String> getTopNResults(List<String> results, int n) {
-		// Count how often each value occurs
+		// get the frequency
 		Map<String, Integer> freqMap = new HashMap<>();
 		for (String value : results) {
 			Integer freq = freqMap.get(value);
 			freqMap.put(value, (freq == null) ? 1 : freq + 1);
 		}
 
-		// Pick the values, and track the one that is replaced next
+		// now loop through and store the top N
 		boolean init = true;
 		String minValue = null;
 		int minFreq = 0;
@@ -465,14 +399,15 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 			if (topN.keySet().size() < n) {
 				// we just add
 				topN.put(value, freq);
-				// While there is space, the tracked value is the one with the highest count so
-				// far
+				// keep track of lowest
 				if (init) {
 					minValue = value;
 					minFreq = freq;
 					init = false;
 				} else {
 					if (minFreq < freq) {
+						// this is a new low...
+						// even for you!
 						minFreq = freq;
 						minValue = value;
 					}
@@ -486,8 +421,8 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 					topN.remove(minValue);
 					topN.put(value, freq);
 
-					// Track the least frequent of the picked values, since that one is replaced
-					// next
+					// reset the values
+					// need to determine what the new lowest min is
 					String findNewMinValue = null;
 					int findNewMinFreq = 0;
 					for (String minV : topN.keySet()) {
@@ -502,11 +437,13 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 				} else if (freq == minFreq) {
 					// let us compare to get the thing that has the least # of characters
 					if (minValue != null && minValue.length() > value.length()) {
-						// The new value is shorter, so it takes the place of the tracked one
+						// the new input has less words
+						// lets go with that instead
 						topN.remove(minValue);
 						topN.put(value, freq);
 
-						// Track the least frequent of the picked values again
+						// reset the values
+						// need to determine what the new lowest min is
 						String findNewMinValue = null;
 						int findNewMinFreq = 0;
 						for (String minV : topN.keySet()) {
@@ -523,7 +460,6 @@ public abstract class AbstractMetaEditorReactor extends AbstractReactor {
 			}
 		}
 
-		// Sort by the count, with the highest count first
 		List<String> sortedTopN = topN.entrySet().stream()
 				.sorted(Collections.reverseOrder(Map.Entry.comparingByValue())).map(p -> p.getKey())
 				.collect(Collectors.toList());

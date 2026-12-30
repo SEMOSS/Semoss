@@ -36,7 +36,6 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.LoadState;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -100,13 +99,13 @@ public class ScreenshotReactor extends AbstractReactor {
 	 */
 	public static ScreenshotResponse screenshot(PlaywrightSession playwrightSession, String tabId) {
 		playwrightSession.getOperationLock().lock();
-
 		try {
-			Page page = requireOpenPage(playwrightSession, tabId);
+			Page page = playwrightSession.tabPages.get(tabId);
 			waitForStablePage(page);
 			playwrightSession.refreshTrackedUrl(tabId);
 			byte[] buf = page.screenshot(new Page.ScreenshotOptions().setFullPage(false));
 			String b64 = java.util.Base64.getEncoder().encodeToString(buf);
+
 			int vpW = page.viewportSize().width;
 			int vpH = page.viewportSize().height;
 
@@ -135,11 +134,11 @@ public class ScreenshotReactor extends AbstractReactor {
 	public static ScreenshotResponse croppedScreenshot(PlaywrightSession playwrightSession, String tabId, int startX,
 			int startY, int endX, int endY) {
 		playwrightSession.getOperationLock().lock();
-
 		try {
-			Page page = requireOpenPage(playwrightSession, tabId);
+			Page page = playwrightSession.tabPages.get(tabId);
 			waitForStablePage(page);
 			playwrightSession.refreshTrackedUrl(tabId);
+
 			int x = Math.min(startX, endX);
 			int y = Math.min(startY, endY);
 			int width = Math.abs(endX - startX);
@@ -153,14 +152,6 @@ public class ScreenshotReactor extends AbstractReactor {
 		} finally {
 			playwrightSession.getOperationLock().unlock();
 		}
-	}
-
-	private static Page requireOpenPage(PlaywrightSession playwrightSession, String tabId) {
-		Page page = playwrightSession.getPage(tabId);
-		if (page == null || page.isClosed()) {
-			throw new IllegalStateException("Recorded tab " + tabId + " is not bound to an open browser page");
-		}
-		return page;
 	}
 
 	/**
@@ -184,10 +175,18 @@ public class ScreenshotReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Reactor that that return a fresh screenshot for a session")
-				.key("sessionId", "The id of the current session of the playwright")
-				.key("tabId", "The id of the current tab of the playwright");
+	public String getReactorDescription() {
+		return "Reactor that that return a fresh screenshot for a session";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals("sessionId")) {
+			return "The id of the current session of the playwright";
+		} else if (key.equals("tabId")) {
+			return "The id of the current tab of the playwright";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

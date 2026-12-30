@@ -30,17 +30,20 @@ package prerna.reactor.export;
 import java.awt.Color;
 import java.awt.Rectangle;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.commons.io.FileUtils;
+import org.apache.commons.io.IOUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.hslf.usermodel.HSLFPictureData;
@@ -91,9 +94,9 @@ import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.engine.api.IHeadersDataRow;
-import prerna.om.Insight;
 import prerna.om.InsightFile;
 import prerna.om.InsightPanel;
+import prerna.om.InsightSheet;
 import prerna.om.ThreadStore;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.IQuerySelector;
@@ -107,7 +110,6 @@ import prerna.sablecc2.om.task.ITask;
 import prerna.sablecc2.om.task.options.TaskOptions;
 import prerna.util.ChromeDriverUtility;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 import prerna.util.insight.InsightUtility;
 
 public class ExportToPPTReactor extends AbstractReactor {
@@ -126,10 +128,8 @@ public class ExportToPPTReactor extends AbstractReactor {
 	private static final String COLOR_ARRAY = "tools.shared.color";
 	private static final String CHART_TITLE = "tools.shared.chartTitle.text";
 
-	private Object driver = null;
-	private ChromeDriverUtility util = null;
-	/** The panels that are exported as a picture, when none can be taken. */
-	private final List<String> panelsLeftOut = new ArrayList<>();
+	Object driver = null;
+	ChromeDriverUtility util = null;
 
 	public ExportToPPTReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.TASK.getKey(), ReactorKeysEnum.FILE_NAME.getKey(),
@@ -140,7 +140,7 @@ public class ExportToPPTReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		User user = this.insight.getUser();
-		// throw error if user doesn't have rights to export data
+		// throw error is user doesn't have rights to export data
 		if (AbstractSecurityUtils.adminSetExporter() && !SecurityQueryUtils.userIsExporter(user)) {
 			AbstractReactor.throwUserNotExporterError();
 		}
@@ -150,20 +150,34 @@ public class ExportToPPTReactor extends AbstractReactor {
 		InsightFile insightFile = new InsightFile();
 		insightFile.setFileKey(downloadKey);
 
-		// build the export file name from the requested file name
+		// get a random file name
 		String prefixName = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
 		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "pptx");
-		// a file saved in a folder the caller asked for is kept when the insight closes
-		String folder = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-		String fileLocation = getExportFile(folder, exportName).getPath();
-		insightFile.setDeleteOnInsightClose(ValueUtils.isBlank(folder));
+		// grab file path to write the file
+		String fileLocation = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey()));
+		// if the file location is not defined generate a random path and set
+		// location so that the front end will download
+		if (fileLocation == null) {
+			String insightFolder = this.insight.getInsightFolder();
+			File f = new File(insightFolder);
+			if (!f.exists()) {
+				f.mkdirs();
+			}
+			fileLocation = insightFolder + DIR_SEPARATOR + exportName;
+			insightFile.setDeleteOnInsightClose(true);
+		} else {
+			fileLocation += DIR_SEPARATOR + exportName;
+			insightFile.setDeleteOnInsightClose(false);
+		}
 		insightFile.setFilePath(fileLocation);
 
 		Map<String, InsightPanel> panelMap = this.insight.getInsightPanels();
-
+		Map<String, InsightSheet> sheetMap = this.insight.getInsightSheets();
+		// create Powerpoint slideshow
+		XMLSlideShow slideshow = new XMLSlideShow();
 		// Map sheet to the list of panels it contains so we can group panels in
 		// the same sheet together
-		Map<String, List<InsightPanel>> sheetToPanelMap = new HashMap<String, List<InsightPanel>>();
+		HashMap<String, List<InsightPanel>> sheetToPanelMap = new HashMap<String, List<InsightPanel>>();
 		for (String panelId : panelMap.keySet()) {
 			InsightPanel panel = panelMap.get(panelId);
 			String sheetId = panel.getSheetId();
@@ -173,43 +187,34 @@ public class ExportToPPTReactor extends AbstractReactor {
 			List<InsightPanel> panelList = sheetToPanelMap.get(sheetId);
 			panelList.add(panel);
 		}
-
-		// create Powerpoint slideshow
-		try (XMLSlideShow slideshow = new XMLSlideShow()) {
-			// Process each panel and try to plot each chart
-			for (List<InsightPanel> panelList : sheetToPanelMap.values()) {
-				for (InsightPanel panel : panelList) {
-					// for each panel get the task and task options
-					SelectQueryStruct qs = panel.getLastQs();
-					TaskOptions taskOptions = panel.getLastTaskOptions();
-					if (qs == null || taskOptions == null) {
-						continue;
-					}
-					IQuerySelector firstSelector = qs.getSelectors().get(0);
-					if (firstSelector.getSelectorType() == SELECTOR_TYPE.COLUMN) {
-						qs.addOrderBy(firstSelector.getQueryStructName(), "ASC");
-					} else {
-						qs.addOrderBy(firstSelector.getAlias(), null, "ASC");
-					}
-					try (ITask task = InsightUtility.constructTaskFromQs(this.insight, qs)) {
-						task.setLogger(this.getLogger(ExportToPPTReactor.class.getName()));
-						task.setTaskOptions(taskOptions);
-
-						processTask(user, slideshow, task, panel);
-					}
+		// Process each panel and try to plot each chart
+		for (String sheetId : sheetToPanelMap.keySet()) {
+			List<InsightPanel> panelList = sheetToPanelMap.get(sheetId);
+			for (InsightPanel panel : panelList) {
+				// for each panel get the task and task options
+				SelectQueryStruct qs = panel.getLastQs();
+				TaskOptions taskOptions = panel.getLastTaskOptions();
+				if (qs == null || taskOptions == null) {
+					continue;
 				}
-			}
+				IQuerySelector firstSelector = qs.getSelectors().get(0);
+				if (firstSelector.getSelectorType() == SELECTOR_TYPE.COLUMN) {
+					qs.addOrderBy(firstSelector.getQueryStructName(), "ASC");
+				} else {
+					qs.addOrderBy(firstSelector.getAlias(), null, "ASC");
+				}
+				ITask task = InsightUtility.constructTaskFromQs(this.insight, qs);
+				task.setLogger(this.getLogger(ExportToExcelReactor.class.getName()));
+				task.setTaskOptions(taskOptions);
 
-			// Add Semoss Logo to bottom right corner of each slide
-			addLogo(slideshow);
-
-			try (OutputStream out = new FileOutputStream(fileLocation)) {
-				slideshow.write(out);
+				processTask(user, slideshow, task, panel);
 			}
-		} catch (IOException e) {
-			classLogger.error("Failed to write the slideshow {}", fileLocation, e);
-			throw new IllegalStateException("Could not write the PowerPoint file", e);
 		}
+
+		// Add Semoss Logo to bottom right corner of each slide
+		addLogo(slideshow);
+
+		writeToFile(slideshow, fileLocation);
 
 		// store the insight file
 		// in the insight so the FE can download it
@@ -219,10 +224,6 @@ public class ExportToPPTReactor extends AbstractReactor {
 		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
 				PixelOperationType.FILE_DOWNLOAD);
 		retNoun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully generated the ppt file"));
-		if (!this.panelsLeftOut.isEmpty()) {
-			retNoun.addAdditionalReturn(NounMetadata.getWarningNounMessage("The export does not show these panels: "
-					+ String.join(", ", this.panelsLeftOut) + ". " + Insight.NO_WEB_ADDRESS));
-		}
 		return retNoun;
 	}
 
@@ -233,10 +234,11 @@ public class ExportToPPTReactor extends AbstractReactor {
 			if (logo.exists()) {
 				byte[] picture = null;
 				try {
-					picture = Files.readAllBytes(logo.toPath());
+					picture = IOUtils.toByteArray(new FileInputStream(semossLogoPath));
+				} catch (FileNotFoundException e) {
+					classLogger.error("Could not find the Semoss logo image at {}", semossLogoPath, e);
 				} catch (IOException e) {
-					classLogger.error("Failed to read the logo {}, so it is left out of the export", logo, e);
-					return;
+					classLogger.error("Error reading the Semoss logo image bytes from {}", semossLogoPath, e);
 				}
 				XSLFPictureData pictureData = slideshow.addPicture(picture, PictureType.PNG);
 				Rectangle lowerRightCornerBounds = createStandardPowerPointSemossLogoBounds();
@@ -270,12 +272,7 @@ public class ExportToPPTReactor extends AbstractReactor {
 			} else if (plotType.equals("Grid")) {
 				insertGridChart(options, slideshow, task, panel);
 			} else if (!plotType.equals("PivotTable")) {
-				// the picture is taken of the page of the insight
-				if (this.insight.getBaseURL() == null) {
-					this.panelsLeftOut.add(panelId);
-				} else {
-					insertImage(user, options, slideshow, task, panel);
-				}
+				insertImage(user, options, slideshow, task, panel);
 			}
 		} catch (Exception ex) {
 			classLogger.error("Error building the PPT chart for panel {}", panelId, ex);
@@ -426,6 +423,8 @@ public class ExportToPPTReactor extends AbstractReactor {
 
 		XSLFSlide slide = slideshow.createSlide();
 		XSLFChart chart = slideshow.createChart(slide);
+//		XDDFChartLegend legend = chart.getOrAddLegend();
+//		legend.setPosition(LegendPosition.TOP_RIGHT);
 
 		XDDFValueAxis bottomAxis = chart.createValueAxis(AxisPosition.BOTTOM);
 		XDDFValueAxis leftAxis = chart.createValueAxis(AxisPosition.LEFT);
@@ -838,6 +837,21 @@ public class ExportToPPTReactor extends AbstractReactor {
 	}
 
 	private void insertGridChart(Map<String, Object> options, XMLSlideShow slideshow, ITask task, InsightPanel panel) {
+
+//		// retrieve ornaments
+//		Boolean toggleStack = Boolean.parseBoolean(panel.getMapInput(panel.getOrnaments(), "tools.shared.toggleStack") + "");
+//		Boolean flipAxis = Boolean.parseBoolean(panel.getMapInput(panel.getOrnaments(), "tools.shared.rotateAxis") + "");
+//		Boolean gridOnX = Boolean.parseBoolean(panel.getMapInput(panel.getOrnaments(), GRID_ON_X) + "");
+//		Boolean gridOnY = Boolean.parseBoolean(panel.getMapInput(panel.getOrnaments(), GRID_ON_Y) + "");
+//		Boolean displayValues = Boolean.parseBoolean(panel.getMapInput(panel.getOrnaments(), DISPLAY_VALUES) + "");
+//		String displayValuesPosition = panel.getMapInput(panel.getOrnaments(), "tools.shared.customizeBarLabel.position") + "";
+//		String yAxisFlag = panel.getMapInput(panel.getOrnaments(), SHOW_Y_AXIS_TITLE) + "";
+//		String xAxisFlag = panel.getMapInput(panel.getOrnaments(), SHOW_X_AXIS_TITLE) + "";
+//		Boolean showYAxisTitle = !panel.getOrnaments().isEmpty() && !yAxisFlag.isEmpty() && !yAxisFlag.equals("null") ? Boolean.parseBoolean(yAxisFlag) : true;
+//		Boolean showXAxisTitle = !panel.getOrnaments().isEmpty() && !xAxisFlag.isEmpty() && !xAxisFlag.equals("null") ? Boolean.parseBoolean(xAxisFlag) : true;
+//		String yAxisTitleName = !panel.getOrnaments().isEmpty() ? panel.getMapInput(panel.getOrnaments(), Y_AXIS_TITLE_NAME) + "" : "";
+//		String xAxisTitleName = !panel.getOrnaments().isEmpty() ? panel.getMapInput(panel.getOrnaments(), X_AXIS_TITLE_NAME) + "" : "";
+
 		XSLFSlide slide = slideshow.createSlide();
 		XSLFTable table = slide.createTable();
 		table.setAnchor(new Rectangle(50, 50, 800, 800));
@@ -845,9 +859,14 @@ public class ExportToPPTReactor extends AbstractReactor {
 		int maxRows = 50;
 		int counter = 0;
 		boolean first = true;
-		while (task.hasNext()) {
+		MAX_TABLE_SIZE: while (task.hasNext()) {
 			if (counter++ > maxRows) {
-				break;
+				try {
+					task.close();
+				} catch (IOException e) {
+					classLogger.error("Error closing the task after reaching the max grid table size", e);
+				}
+				break MAX_TABLE_SIZE;
 			}
 			IHeadersDataRow headerRow = task.next();
 			Object[] dataValues = headerRow.getValues();
@@ -953,6 +972,24 @@ public class ExportToPPTReactor extends AbstractReactor {
 		return bounds;
 	}
 
+	private void writeToFile(XMLSlideShow slideshow, String path) {
+		try {
+			OutputStream out = new FileOutputStream(path);
+			slideshow.write(out);
+		} catch (FileNotFoundException e) {
+			classLogger.error("Could not open the output file to write the PPT to {}", path, e);
+		} catch (IOException e) {
+			classLogger.error("Error writing the PPT to the output file {}", path, e);
+		}
+	}
+
+	/**
+	 * 
+	 * @param options
+	 * @param slideshow
+	 * @param task
+	 * @param panel
+	 */
 	private void insertImage(User user, Map<String, Object> options, XMLSlideShow slideshow, ITask task,
 			InsightPanel panel) {
 		String baseUrl = this.insight.getBaseURL();
@@ -968,17 +1005,27 @@ public class ExportToPPTReactor extends AbstractReactor {
 		util.captureImagePersistent(driver, baseUrl, imageUrl + sheetAppender + panelAppender, imageLocation, sessionId,
 				800);
 
+		InputStream inputStream = null;
 		try {
-			byte[] bytes = Files.readAllBytes(Path.of(imageLocation));
-			Files.delete(Path.of(imageLocation));
+			inputStream = new FileInputStream(imageLocation);
+			byte[] bytes = IOUtils.toByteArray(inputStream);
+			inputStream.close();
+			FileUtils.forceDelete(new File(imageLocation));
 			XSLFPictureData hslfPictureData = slideshow.addPicture(bytes, HSLFPictureData.PictureType.PNG);
 			XSLFSlide blankSlide = slideshow.createSlide();
 			XSLFPictureShape pic = blankSlide.createPicture(hslfPictureData);
 			pic.setAnchor(new Rectangle(0, 0, 800, 600));
 		} catch (Exception e) {
-			classLogger.error("Failed to add the image {} of panel {} to its slide", imageLocation, panel.getPanelId(),
+			classLogger.error("Error capturing the panel image and adding it to the PPT slide from {}", imageLocation,
 					e);
 		} finally {
+			if (inputStream != null) {
+				try {
+					inputStream.close();
+				} catch (IOException e) {
+					classLogger.error("Error closing the panel image input stream", e);
+				}
+			}
 			if (driver != null && driver instanceof ChromeDriver) {
 				((ChromeDriver) driver).quit();
 			}

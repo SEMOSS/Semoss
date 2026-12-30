@@ -357,6 +357,7 @@ public abstract class AbstractRJavaTranslator implements IRJavaTranslator {
 	public void setInsight(Insight insight) {
 		this.insight = insight;
 		this.env = "a" + Utility.makeAlphaNumeric(insight.getInsightId());
+		// initREnv();
 	}
 
 	/**
@@ -366,6 +367,7 @@ public abstract class AbstractRJavaTranslator implements IRJavaTranslator {
 	@Override
 	public Insight getInsight() {
 		return this.insight;
+		// initREnv();
 	}
 
 	/**
@@ -414,13 +416,23 @@ public abstract class AbstractRJavaTranslator implements IRJavaTranslator {
 
 		// use an iterator to get the instance values from the qs
 		// we will use these instance values to construct a new r data frame
-		try (IRawSelectWrapper it = frame.query(qs)) {
+		IRawSelectWrapper it = null;
+		try {
+			it = frame.query(qs);
 			while (it.hasNext()) {
 				Object[] values = it.next().getRawValues();
 				instanceList.add(values);
 			}
 		} catch (Exception e) {
 			classLogger.error("Failed to query frame while generating R data.table variable", e);
+		} finally {
+			if (it != null) {
+				try {
+					it.close();
+				} catch (IOException e) {
+					classLogger.error("Failed to close query iterator while generating R data.table variable", e);
+				}
+			}
 		}
 
 		// now that we have the instance values, we can use them to build a string to
@@ -553,7 +565,7 @@ public abstract class AbstractRJavaTranslator implements IRJavaTranslator {
 			}
 			try {
 				// you only have this if you are logged in
-				if (this.insight.getUser() != null) {
+				if (this.insight.getUser() != null && !this.insight.getUser().isAnonymous()) {
 					userRootPath = AssetUtility.getRootFolderPath(this.insight, AssetUtility.USER_SPACE_KEY, false);
 					userRootPath = userRootPath.replace('\\', '/');
 					userRootAssignment = "USER_ROOT <- '" + userRootPath.replace("'", "\\'") + "';";
@@ -633,7 +645,7 @@ public abstract class AbstractRJavaTranslator implements IRJavaTranslator {
 			}
 			try {
 				// you only have this if you are logged in
-				if (this.insight.getUser() != null) {
+				if (this.insight.getUser() != null && !this.insight.getUser().isAnonymous()) {
 					userRootPath = AssetUtility.getRootFolderPath(this.insight, AssetUtility.USER_SPACE_KEY, false);
 					userRootPath = userRootPath.replace('\\', '/');
 					userRootAssignment = "USER_ROOT <- '" + userRootPath.replace("'", "\\'") + "';";
