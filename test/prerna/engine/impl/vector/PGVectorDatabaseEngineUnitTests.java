@@ -33,14 +33,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -61,11 +60,9 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Properties;
 import java.util.Vector;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import org.apache.commons.io.FileUtils;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
@@ -93,9 +90,10 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.security.HttpHelperUtility;
 import prerna.tcp.client.SocketClient;
 import prerna.util.Constants;
+import prerna.util.DIHelper;
 import prerna.util.EngineUtility;
-import prerna.util.MockedDIHelper;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SymlinkHelper;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.H2QueryUtil;
@@ -108,44 +106,14 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	private PGVectorDatabaseEngine engine;
 	private IModelEngine modelEmbedder;
 
-	private MockedConstruction<ClientProcessWrapper> wrapperConstruction;
-
 	@BeforeEach
 	void setUp() throws IOException {
 		FileUtils.cleanDirectory(tempDir.toFile());
 
 		user = mock(User.class);
-		wrapperConstruction = mockWorkerWrapper();
 		engine = new PGVectorDatabaseEngine();
 		insight = mock(Insight.class);
 		modelEmbedder = mock(IModelEngine.class);
-	}
-
-	@AfterEach
-	void closeWrapperConstruction() {
-		wrapperConstruction.close();
-	}
-
-	/**
-	 * Makes the engine's process wrapper a mock whose python process starts once,
-	 * on the first call that needs it, and stays connected. The engine creates its
-	 * wrapper when it is constructed, so this runs before the engine is created.
-	 *
-	 * @return the construction mock, closed after each test
-	 */
-	private static MockedConstruction<ClientProcessWrapper> mockWorkerWrapper() {
-		SocketClient workerClient = mock(SocketClient.class);
-		when(workerClient.isConnected()).thenReturn(true);
-		return Mockito.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
-			AtomicBoolean started = new AtomicBoolean();
-			when(mock.getSocketClient()).thenReturn(workerClient);
-			when(mock.getOrStartSocketClient(any())).thenAnswer(invocation -> {
-				if (started.compareAndSet(false, true)) {
-					invocation.getArgument(0, Runnable.class).run();
-				}
-				return workerClient;
-			});
-		});
 	}
 
 	@Test
@@ -187,8 +155,6 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				when(queryUtilMock.getConnectionUserKey()).thenReturn("user_key");
 				when(queryUtilMock.getConnectionPasswordKey()).thenReturn("password_key");
 				when(queryUtilMock.setConnectionDetailsFromSMSS(any())).thenReturn(null);
-				when(queryUtilMock.fillFileParameterizedConnectionUrl(nullable(String.class), nullable(String.class),
-						nullable(String.class))).thenReturn(url);
 			}
 			squf.when(() -> SqlQueryUtilFactory.initialize(any())).thenReturn(queryUtilMock);
 			Connection mockConn = mock();
@@ -203,8 +169,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			when(mockConn.createStatement()).thenReturn(mockStm);// RDBMSNativeEngine.open() -> used in initSQL() ->
 																	// execCreateStatement()
 
-			try (MockedDIHelper dh = MockedDIHelper.start();) {
-				dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+			try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+				DIHelper diMock = mock(DIHelper.class);
+				dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+				when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 				try (MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
 						MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)) {
 
@@ -273,8 +241,6 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				when(queryUtilMock.getConnectionUserKey()).thenReturn("user_key");
 				when(queryUtilMock.getConnectionPasswordKey()).thenReturn("password_key");
 				when(queryUtilMock.setConnectionDetailsFromSMSS(any())).thenReturn(null);
-				when(queryUtilMock.fillFileParameterizedConnectionUrl(nullable(String.class), nullable(String.class),
-						nullable(String.class))).thenReturn(url);
 			}
 			squf.when(() -> SqlQueryUtilFactory.initialize(any())).thenReturn(queryUtilMock);
 			Connection mockConn = mock();
@@ -289,8 +255,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			when(mockConn.createStatement()).thenReturn(mockStm);// RDBMSNativeEngine.open() -> used in initSQL() ->
 																	// execCreateStatement()
 
-			try (MockedDIHelper dh = MockedDIHelper.start();) {
-				dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+			try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+				DIHelper diMock = mock(DIHelper.class);
+				dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+				when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 				try (MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
 						MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class);) {
 
@@ -350,8 +318,6 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				when(queryUtilMock.getConnectionUserKey()).thenReturn("user_key");
 				when(queryUtilMock.getConnectionPasswordKey()).thenReturn("password_key");
 				when(queryUtilMock.setConnectionDetailsFromSMSS(any())).thenReturn(null);
-				when(queryUtilMock.fillFileParameterizedConnectionUrl(nullable(String.class), nullable(String.class),
-						nullable(String.class))).thenReturn(url);
 			}
 			squf.when(() -> SqlQueryUtilFactory.initialize(any())).thenReturn(queryUtilMock);
 			Connection mockConn = mock();
@@ -366,8 +332,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			when(mockConn.createStatement()).thenReturn(mockStm);// RDBMSNativeEngine.open() -> used in initSQL() ->
 																	// execCreateStatement()
 
-			try (MockedDIHelper dh = MockedDIHelper.start();) {
-				dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+			try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+				DIHelper diMock = mock(DIHelper.class);
+				dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+				when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 				try (MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
 						MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class);) {
 
@@ -409,7 +377,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
 
 		// Create a temporary database file
@@ -419,8 +387,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		// Set up the database
 		try (Connection connection = DriverManager.getConnection(dbUrl);
 				MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);
-				MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
-				MockedStatic<PGvector> pgv = Mockito.mockStatic(PGvector.class);) {
+				MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);) {
 
 			try (Statement statement = connection.createStatement()) {
 				statement.execute(createVectorTableQuery);
@@ -446,7 +413,6 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			when(outputMock.getResponse()).thenReturn(allEmbeddings);
 
 			engine.addEmbeddings(dataTable, insight, parameters);
-			pgv.verify(() -> PGvector.addVectorType(connection));
 
 			// Verify data
 			try (Statement statement = connection.createStatement()) {
@@ -508,7 +474,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
 
 		// Create a temporary database file
@@ -574,7 +540,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
 
 		PreparedStatement psMock = mock(PreparedStatement.class);
@@ -726,7 +692,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
 
 		List<List<Double>> allEmbeddings = new Vector<>();
@@ -889,7 +855,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	void testAddDocument() throws Exception {
 		String testEmbedderId = "123-456-789";
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		Map<String, String> extraProps = new HashMap<>();
 		extraProps.put(Constants.EMBEDDER_ENGINE_ID, testEmbedderId);
 		openEngine(tempDir, engine, extraProps); // set initial properties
@@ -928,12 +894,26 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		fileNames.add(file1.toString());
 		fileNames.add(file2.toString());
 
-		try (MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class, // used in
+		SocketClient scMock = mock(SocketClient.class); // used in addDocument()->checkSocketStatus()->startServer()
+		when(scMock.isConnected()).thenReturn(true);
+		try (MockedConstruction<ClientProcessWrapper> mockWrapper = Mockito// used in
+																			// addDocument()->checkSocketStatus()->startServer()
+				.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
+					doNothing().when(mock).createProcessAndClient(any(boolean.class), nullable(SymlinkHelper.class),
+							any(int.class), nullable(String.class), nullable(String.class), nullable(String.class),
+							any(boolean.class), any(String.class), any(String.class));
+					doNothing().when(mock).shutdown(false);
+					when(mock.getSocketClient()).thenReturn(scMock);
+
+				});
+				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class, // used in
 																										// addDocument()->checkSocketStatus()->startServer()
-				(mock, context) -> {
-					doNothing().when(mock).runEmptyPy(any());
-					when(mock.runScript(any())).thenReturn("true");
-				}); MockedStatic<VectorDatabaseCSVTable> vdcsvt = Mockito.mockStatic(VectorDatabaseCSVTable.class);) {
+						(mock, context) -> {
+							// doNothing().when(mock).setSocketClient(scMock);
+							doNothing().when(mock).runEmptyPy(any());
+							when(mock.runScript(any())).thenReturn("true");
+						});
+				MockedStatic<VectorDatabaseCSVTable> vdcsvt = Mockito.mockStatic(VectorDatabaseCSVTable.class);) {
 
 			// used for addEmbeddings() portion
 			VectorDatabaseCSVTable vectorCsvTableMock = mock();
@@ -952,9 +932,11 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				when(mockConn.prepareStatement(any())).thenReturn(psMock);
 				when(psMock.executeBatch()).thenReturn(new int[0]);
 
+//				printDirContents(tempDir);
 				assertTrue(Files.exists(file1));
 				assertTrue(Files.exists(file2));
 				engine.addDocument(fileNames, parameters);
+//				printDirContents(tempDir);
 				assertFalse(Files.exists(file1)); // deleted from insight folder
 				assertFalse(Files.exists(file2)); // deleted from insight folder
 				assertTrue(Files.exists(docDirPath.resolve(fileName1))); // moved to doc folder
@@ -963,49 +945,19 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
-	@Test
-	void anUploadUsesItsChunkingStrategyOrTheOneSetOnTheVectorDatabase() throws Exception {
-		Map<String, String> pageByPage = Map.of(Constants.CHUNKING_STRATEGY, "PAGE_BY_PAGE");
-
-		assertChunkingStrategy("ALL", Map.of(), Map.of());
-		assertChunkingStrategy("PAGE_BY_PAGE", pageByPage, Map.of());
-		assertChunkingStrategy("MARKDOWN", pageByPage, Map.of("chunkingStrategy", "MARKDOWN"));
-	}
-
-	private void assertChunkingStrategy(String expected, Map<String, String> settings,
-			Map<String, Object> uploadParameters) throws Exception {
-		String embedderId = "123-456-789";
-		Map<String, String> allSettings = new HashMap<>(settings);
-		allSettings.put(Constants.EMBEDDER_ENGINE_ID, embedderId);
-		PGVectorDatabaseEngine vectorDatabase = new PGVectorDatabaseEngine();
-		openEngine(tempDir, vectorDatabase, allSettings);
-		verifyModelProps(vectorDatabase, embedderId, "embedder_model", "OPEN_AI");
-
-		Map<String, Object> parameters = new HashMap<>(uploadParameters);
-		parameters.put("indexClass", "index_class");
-		parameters.put(Constants.INSIGHT, insight);
-		Path file = Files.createDirectories(tempDir.resolve("insight")).resolve("notes.txt");
-		Files.writeString(file, "some text");
-
-		try (MockedConstruction<PyTranslator> translators = Mockito.mockConstruction(PyTranslator.class);
-				MockedStatic<VectorDatabaseCSVTable> tables = Mockito.mockStatic(VectorDatabaseCSVTable.class);
-				MockedStatic<Utility> utility = Mockito.mockStatic(Utility.class);
-				MockedStatic<AbstractSqlQueryUtil> queryUtils = Mockito.mockStatic(AbstractSqlQueryUtil.class)) {
-			VectorDatabaseCSVTable table = mock(VectorDatabaseCSVTable.class);
-			tables.when(() -> VectorDatabaseCSVTable.initCSVTable(any())).thenReturn(table);
-			utility.when(() -> Utility.getModel(embedderId)).thenReturn(modelEmbedder);
-			utility.when(() -> Utility.normalizePath(file.toString())).thenReturn(file.toString());
-			Connection connection = mock(Connection.class);
-			PreparedStatement statement = mock(PreparedStatement.class);
-			queryUtils.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class),
-					any(String.class), any(CaseInsensitiveProperties.class))).thenReturn(connection);
-			when(connection.prepareStatement(any())).thenReturn(statement);
-			when(statement.executeBatch()).thenReturn(new int[0]);
-
-			vectorDatabase.addDocument(List.of(file.toString()), parameters);
-
-			verify(translators.constructed().get(0))
-					.runScriptNoCancelTrace(contains("chunking_strategy = \"" + expected + "\","));
+	/*
+	 * Used for debugging file directory contents
+	 */
+	private void printDirContents(Path path) {
+		System.out.println(path.toAbsolutePath());
+		if (Files.isDirectory(path)) {
+			try (DirectoryStream<Path> stream = Files.newDirectoryStream(path)) {
+				for (Path entry : stream) {
+					printDirContents(entry);
+				}
+			} catch (IOException e) {
+				e.printStackTrace();
+			}
 		}
 	}
 
@@ -1017,18 +969,16 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
 
 		Map<String, Object> parameters = new HashMap<>();
 		String indexClass = "TEST_INDEX_CLASS";
 		parameters.put("indexClass", indexClass);
 
-		try (MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class)) {
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-					() -> engine.addDocument(new Vector<>(), parameters));
-			assertEquals("Insight must be provided to run Model Engine Encoder", e.getMessage());
-		}
+		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+				() -> engine.addDocument(new Vector<>(), parameters));
+		assertEquals("Insight must be provided to run Model Engine Encoder", e.getMessage());
 	}
 
 	@Test
@@ -1066,7 +1016,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	void testUserCanAccessEmbeddingModels() throws Exception {
 		String testEmbedderId = "123-456-789";
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		Map<String, String> extraProps = new HashMap<>();
 		extraProps.put(Constants.EMBEDDER_ENGINE_ID, testEmbedderId);
 		openEngine(tempDir, engine, extraProps); // set initial properties
@@ -1130,7 +1080,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 
 			// model embedder properties
 			Properties embedderProps = new Properties();
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> engine.verifyModelProps());
 			assertEquals("Embedder engine exists but does not contain key " + Constants.MODEL, e.getMessage());
@@ -1188,8 +1138,6 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				when(queryUtilMock.getConnectionUserKey()).thenReturn("user_key");
 				when(queryUtilMock.getConnectionPasswordKey()).thenReturn("password_key");
 				when(queryUtilMock.setConnectionDetailsFromSMSS(any())).thenReturn(null);
-				when(queryUtilMock.fillFileParameterizedConnectionUrl(nullable(String.class), nullable(String.class),
-						nullable(String.class))).thenReturn(url);
 			}
 			squf.when(() -> SqlQueryUtilFactory.initialize(any())).thenReturn(queryUtilMock);
 			Connection mockConn = mock();
@@ -1204,8 +1152,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			when(mockConn.createStatement()).thenReturn(mockStm);// RDBMSNativeEngine.open() -> used in initSQL() ->
 																	// execCreateStatement()
 
-			try (MockedDIHelper dh = MockedDIHelper.start();) {
-				dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+			try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+				DIHelper diMock = mock(DIHelper.class);
+				dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+				when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 				try (MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
 						MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class);) {
 
@@ -1243,7 +1193,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			Properties embedderProps = new Properties();
 			embedderProps.setProperty(Constants.MODEL, embedderModel);
 			embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 			engine.verifyModelProps();
 		}
 	}

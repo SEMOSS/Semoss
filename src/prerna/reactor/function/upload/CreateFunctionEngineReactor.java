@@ -29,6 +29,7 @@ package prerna.reactor.function.upload;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -37,11 +38,9 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -51,7 +50,6 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -70,8 +68,8 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 	private static final Logger classLogger = LogManager.getLogger(CreateFunctionEngineReactor.class);
 
 	public CreateFunctionEngineReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.FUNCTION.getKey(),
-				ReactorKeysEnum.FUNCTION_DETAILS.getKey(), ReactorKeysEnum.FILE_PATH.getKey() };
+		this.keysToGet = new String[] { ReactorKeysEnum.FUNCTION.getKey(), ReactorKeysEnum.FUNCTION_DETAILS.getKey(),
+				ReactorKeysEnum.FILE_PATH.getKey() };
 		this.keyRequired = new int[] { 1, 1, 0 };
 	}
 
@@ -84,15 +82,13 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		// When adding function engines is kept for admins, a user who is not an
-		// admin is refused
-		if (CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyFunctionAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
 		organizeKeys();
 
-		String functionName = this.keyValue.get(ReactorKeysEnum.CATALOG_NAME.getKey());
+		String functionName = getStringFromKeyOrCurRowStringValue(ReactorKeysEnum.FUNCTION.getKey());
 		if (functionName == null || (functionName = functionName.trim()).isEmpty()) {
 			throw new NullPointerException("Must define the name of the new function engine");
 		}
@@ -129,8 +125,6 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			specificEngineAssetsFolder = UploadUtilities
 					.generateSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.FUNCTION, functionId, functionName);
 
-			// Only a LOCAL_PYTHON function takes the uploaded files, moved from the
-			// insight folder into the engine's assets folder
 			if (functionType == FunctionTypeEnum.LOCAL_PYTHON) {
 				moveFilesToEngineFolder(specificEngineAssetsFolder);
 			}
@@ -150,13 +144,12 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			tempSmss.delete();
 			function.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(functionId, functionName, function, smssFile);
-			// The engine is added to the security database as private, then the
-			// engines its details name are saved as its dependencies
 			SecurityEngineUtils.addEngine(functionId, false, user);
-			CatalogDependencyDerivation.syncSmss(user, functionId, IEngine.CATALOG_TYPE.FUNCTION.name(),
-					functionDetails);
 
-			SecurityEngineUtils.addEngineOwner(user, functionId);
+			List<AuthProvider> logins = user.getLogins();
+			for (AuthProvider ap : logins) {
+				SecurityEngineUtils.addEngineOwner(functionId, user.getAccessToken(ap).getId());
+			}
 
 			// Initialize git and commit initial engine files
 			try {
@@ -176,9 +169,6 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {
 			classLogger.error("Unable to create function engine '{}' ({})", functionName, functionId, e);
-			// Closes the engine and deletes its smss files, its assets folder, its
-			// DIHelper entries and its stored secrets; the error comes back as the
-			// result instead of being thrown
 			UploadUtilities.cleanUpCreateNewError(function, functionId, tempSmss, smssFile, specificEngineAssetsFolder);
 			return new NounMetadata(e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 		}
@@ -214,7 +204,7 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 				Create and register a function engine from the supplied function metadata. The reactor validates the
 				engine type, creates its assets and SMSS configuration, assigns the caller as an owner, initializes
 				version control, and synchronizes the engine to the cluster.
-				""").key(ReactorKeysEnum.CATALOG_NAME,
+				""").key(ReactorKeysEnum.FUNCTION,
 				"The catalog name for the new function engine. The name must be unique and contain only supported engine-name characters.")
 				.key(ReactorKeysEnum.FUNCTION_DETAILS, """
 						The function-engine SMSS properties. The map must include FUNCTION_TYPE and the configuration

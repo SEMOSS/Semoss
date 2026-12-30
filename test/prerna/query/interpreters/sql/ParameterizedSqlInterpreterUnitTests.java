@@ -326,7 +326,7 @@ public class ParameterizedSqlInterpreterUnitTests {
 		};
 		assertTrue(compiled.sql().endsWith(ending), compiled.sql());
 		String quote = switch (dialect) {
-		case BIG_QUERY, HIVE, IMPALA, SPARK, DATABRICKS, MYSQL, MARIADB, OPEN_SEARCH -> "`";
+		case BIG_QUERY, HIVE, IMPALA, SPARK, DATABRICKS, MYSQL, MARIADB -> "`";
 		default -> "\"";
 		};
 		assertTrue(compiled.sql().contains(" AS " + quote + "id" + quote));
@@ -372,15 +372,9 @@ public class ParameterizedSqlInterpreterUnitTests {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ITEMS__ID", "?like", "12"));
 		var search = interpreter.compile(qs);
 		assertEquals(List.of("%12%"), search.parameters());
-		// these quote every column name
-		String column = switch (dialect) {
-		case OPEN_SEARCH -> "t0.`ID`";
-		case ELASTIC_SEARCH, TRINO, ATHENA -> "t0.\"ID\"";
-		default -> "t0.ID";
-		};
-		assertTrue(search.sql().contains("CAST(" + column + " AS "), search.sql());
+		assertTrue(search.sql().contains("CAST(t0.ID AS "));
 		if (List.of(RdbmsTypeEnum.BIG_QUERY, RdbmsTypeEnum.HIVE, RdbmsTypeEnum.IMPALA, RdbmsTypeEnum.SPARK,
-				RdbmsTypeEnum.DATABRICKS, RdbmsTypeEnum.OPEN_SEARCH, RdbmsTypeEnum.ELASTIC_SEARCH).contains(dialect)) {
+				RdbmsTypeEnum.DATABRICKS).contains(dialect)) {
 			assertTrue(search.sql().contains(" AS STRING)"));
 		}
 	}
@@ -472,16 +466,6 @@ public class ParameterizedSqlInterpreterUnitTests {
 		midnight.addSelector(new QueryConstantSelector(
 				new SemossDate(LocalDateTime.of(2026, 10, 1, 0, 0), ZoneOffset.UTC), "midnight"));
 		assertInstanceOf(Timestamp.class, interpreter.compile(midnight).parameters().get(0));
-		// a date whose pattern has no time is its day, whatever moment it was made from
-		SelectQueryStruct day = query();
-		day.addSelector(new QueryConstantSelector(
-				new SemossDate(LocalDateTime.of(2026, 10, 1, 12, 0).atZone(ZoneOffset.UTC), "yyyy-MM-dd"), "day"));
-		day.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter(new QueryTypedColumnSelector("ITEMS__V", SemossDataType.TIMESTAMP),
-						">=", new SemossDate(LocalDateTime.of(2026, 10, 1, 12, 0).atZone(ZoneOffset.UTC), "yyyy-MM-dd"),
-						PixelDataType.CONST_DATE));
-		assertEquals(List.of(java.sql.Date.valueOf("2026-10-01"), Timestamp.valueOf("2026-10-01 00:00:00")),
-				interpreter.compile(day).parameters());
 
 		qs.addImplicitFilter(SimpleQueryFilter.makeColToValFilter("ITEMS__V", "==", "implicit"));
 		qs.setOverrideImplicit(true);
@@ -575,40 +559,6 @@ public class ParameterizedSqlInterpreterUnitTests {
 			when(db.engine.isBasic()).thenReturn(true);
 			when(db.engine.getDatabaseZoneId()).thenReturn(ZoneOffset.UTC);
 			roundTrip(db.engine);
-		}
-	}
-
-	@Test
-	void h2ArithmeticKeepsFractionalDigitsInBothInterpreters() throws Exception {
-		try (var db = new JdbcTestDatabase()) {
-			when(db.engine.isBasic()).thenReturn(true);
-			when(db.engine.getDatabaseZoneId()).thenReturn(ZoneOffset.UTC);
-			db.execute("CREATE TABLE ITEMS (ID INT, PRICE DOUBLE)", "INSERT INTO ITEMS VALUES (1, 1.75)");
-			QueryArithmeticSelector doubled = new QueryArithmeticSelector();
-			doubled.setLeftSelector(new QueryColumnSelector("ITEMS__PRICE"));
-			doubled.setRightSelector(new QueryConstantSelector(2));
-			doubled.setMathExpr("*");
-			doubled.setAlias("doubled");
-			QueryArithmeticSelector half = new QueryArithmeticSelector();
-			half.setLeftSelector(new QueryColumnSelector("ITEMS__ID"));
-			half.setRightSelector(new QueryConstantSelector(2));
-			half.setMathExpr("/");
-			half.setAlias("half");
-			SelectQueryStruct qs = new SelectQueryStruct();
-			qs.addSelector(doubled);
-			qs.addSelector(half);
-			try (var wrapper = new ParameterizedSqlInterpreter(db.engine).execute(qs)) {
-				Object[] row = wrapper.next().getValues();
-				assertEquals(3.5, ((Number) row[0]).doubleValue(), 0.000001);
-				assertEquals(0.5, ((Number) row[1]).doubleValue(), 0.000001);
-			}
-			var legacy = db.engine.getQueryUtil().getInterpreter(db.engine);
-			legacy.setQueryStruct(qs);
-			List<Object[]> legacyRows = QueryExecutionUtility.queryList(db.engine, legacy.composeQuery(),
-					QueryExecutionUtility.NO_PARAMETERS, rs -> new Object[] { rs.getObject(1), rs.getObject(2) });
-			assertEquals(1, legacyRows.size());
-			assertEquals(3.5, ((Number) legacyRows.get(0)[0]).doubleValue(), 0.000001);
-			assertEquals(0.5, ((Number) legacyRows.get(0)[1]).doubleValue(), 0.000001);
 		}
 	}
 

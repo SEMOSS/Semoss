@@ -93,21 +93,6 @@ Detaching does not delete the source skill. Legacy `platform_skills` and `platfo
 
 `GetWorkspace` enriches attached skills with `type="SKILL"`, name, slug, and description when available, alongside the configuration JSON. Use it to check catalog attachments before inspecting the staged files.
 
-## Attaching skills to a room
-
-A skill can be attached to one conversation at any point, with or without an agent. The attachments are the room's `options.skills`, saved with the rest of the room's options:
-
-```json
-{"skills":[{"skill_id":"<skill-id>","name":"Quarterly reports"}]}
-```
-
-`UpdateRoomOptions` replaces the room's whole options object, so start from what `GetRoomOptions` returns. The change applies from the next message. `name` is for display; the skill is found by `skill_id`, which must be a skill project the signed-in user can view.
-
-Each way of answering reads the attached skills in its own way:
-
-- **An agent run** stages them with the agent's own skills and opens them with `LoadSkill`, as described in [runtime staging and loading](#runtime-staging-and-loading). `UpdateRoomOptions` also stages the room's skills in its folder when a save attaches or detaches one, so the room's files show the change before the next run; the agent's own are staged when a run starts. While a run works in the room, a save leaves the files as they are, and the next run to start brings them up to date. A run that resumes after a pause adds newly attached skills and removes none.
-- **A Playground chat** gives the model two built-in tools, `skill_list` and `skill_load`. They read the skill project directly with [`ListSkillFiles`](../../../src/prerna/reactor/agent/skill/ListSkillFilesReactor.java) and [`ReadSkillFile`](../../../src/prerna/reactor/agent/skill/ReadSkillFileReactor.java), so nothing is staged.
-
 ## ListSkills
 
 `ListSkills` scans a selected working directory for conventional skill folders. It reads files rather than catalog rows, so manually copied skills can also appear.
@@ -139,9 +124,9 @@ Results contain `name`, `path`, `directory`, and `description`. Paths are relati
 <working-directory>/.claude/skills/<slug>/
 ```
 
-The first attached skill resolving to a slug wins, with the agent's own skills ahead of the room's. The run shows each one it leaves out as a "Skill Not Loaded" step with the reason. A `.skill-meta` sidecar records source identity, a fingerprint of the files' content, and whether the room attached the skill. On a detected source change, staging replaces the existing copy. Treat the project package as the source; edits to a staged copy can be overwritten.
+The first attached skill resolving to a slug wins; duplicates are skipped with a warning. A `.skill-meta` sidecar records source identity and a modification-time fingerprint. On a detected source change, staging replaces the existing copy. Treat the project package as the source; edits to a staged copy can be overwritten.
 
-Staging is best effort: failures are logged and do not automatically fail the run. In the room's own folder, a run first removes the staged copies of skills the room attached and has since detached, and so does a save that detaches one ([RoomSkillFolder](../../../src/prerna/reactor/agent/RoomSkillFolder.java)). While a subagent works in that folder they stay, and a later run removes them. A project folder can serve several rooms, so the copies in it stay, and the scanner discovers every copy present in a target. Check both attachments and physical files when investigating stale skill behavior. Although configuration references can carry `pinned_version`, the current stager resolves the available project content; do not assume it checks out a historical version.
+Staging is best effort: failures are logged and do not automatically fail the run. Detachment is not a filesystem cleanup operation, and the scanner can still discover copies already present in a target. Check both attachments and physical files when investigating stale skill behavior. Although configuration references can carry `pinned_version`, the current stager resolves the available project content; do not assume it checks out a historical version.
 
 The harness advertises discovered skill summaries. The native tool calls use the discovered folder name:
 

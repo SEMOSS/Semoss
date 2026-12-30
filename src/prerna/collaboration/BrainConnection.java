@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.collaboration;
 
-import java.sql.Timestamp;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -41,12 +40,6 @@ import prerna.io.connector.ms.MicrosoftGraphCredentialStore;
 
 /** The owner's Microsoft connection as Settings shows it: sign-in, linked mailbox, background access. */
 public final class BrainConnection {
-
-	// SETUP_DONE_AT shipped on 2026-11-06 and reached servers over the next days; a setup that ended before then
-	// was never recorded. UTC, as COLLAB_JOB.STARTED_AT is.
-	// shortcut: a server still on an older build sends the owners it imports after this date to setup once when
-	// it upgrades; move the date if one shows up
-	private static final Timestamp SETUP_RECORDED_SINCE = Timestamp.valueOf("2026-11-11 00:00:00");
 
 	private BrainConnection() {
 	}
@@ -76,24 +69,18 @@ public final class BrainConnection {
 		// signed in to a different Microsoft account than the one the Brain reads
 		background.put("otherAccount", session != null && mailboxId != null && !mailboxId.equals(session.getId()));
 
-		boolean brainEnabled = CollaborationUtils.brainEnabled();
 		Map<String, Object> result = new LinkedHashMap<>();
-		result.put("brainEnabled", brainEnabled);
 		result.put("microsoft", microsoft);
 		result.put("mailbox", mailbox.get("upn"));
 		result.put("background", background);
 		result.put("sources", CollaborationSourceUtils.getSourceStatuses(owner.getValue0(), owner.getValue1()));
 		// a finished import, so turning mail off reads as paused rather than never set up
-		result.put("imported", brainEnabled && BrainSync.lastRun(owner.getValue0(), owner.getValue1()) != null);
+		result.put("imported", BrainSync.lastRun(owner.getValue0(), owner.getValue1()) != null);
 		// until the owner opens Work at the end of setup or skips it, Today sends them back to setup
 		result.put("setupDone", CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_SETTINGS WHERE OWNER_ID = ? "
-				+ "AND OWNER_TYPE = ? AND SETUP_DONE_AT IS NOT NULL", owner.getValue0(), owner.getValue1())
-				// a setup from before its end was recorded: the finished import was the whole of it
-				|| (brainEnabled && CollaborationDbUtils.exists("SELECT 1 FROM COLLAB_JOB WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
-						+ "AND KIND = ? AND STATUS = ? AND STARTED_AT < ?", owner.getValue0(), owner.getValue1(),
-						BrainMailImport.KIND, CollaborationJobUtils.DONE, SETUP_RECORDED_SINCE)));
+				+ "AND OWNER_TYPE = ? AND SETUP_DONE_AT IS NOT NULL", owner.getValue0(), owner.getValue1()));
 		// which Outlook folders mail is read from, and how many topics stand for one
-		result.put("folders", brainEnabled ? BrainMailFolders.summary(owner.getValue0(), owner.getValue1()) : Map.of());
+		result.put("folders", BrainMailFolders.summary(owner.getValue0(), owner.getValue1()));
 		return result;
 	}
 
@@ -104,8 +91,6 @@ public final class BrainConnection {
 		BrainProfileUtils.getSettings(owner.getValue0(), owner.getValue1());
 		CollaborationDbUtils.update("UPDATE BRAIN_SETTINGS SET SETUP_DONE_AT = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
 				CollaborationDbUtils.now(), owner.getValue0(), owner.getValue1());
-		// the notes the assistant saves to for the owner start empty, with their structure in place
-		CollaborationWikiUtils.startNotes(user);
 		return status(user);
 	}
 

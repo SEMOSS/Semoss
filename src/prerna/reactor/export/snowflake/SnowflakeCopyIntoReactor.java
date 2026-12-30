@@ -44,12 +44,13 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.ConnectionUtils;
+import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.sql.RdbmsTypeEnum;
 
 public class SnowflakeCopyIntoReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(SnowflakeCopyIntoReactor.class);
+	private static final Logger classLogger = LogManager.getLogger(SnowflakePutReactor.class);
 
 	public SnowflakeCopyIntoReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.DATABASE.getKey(), ReactorKeysEnum.TABLE.getKey(), "userStage",
@@ -157,11 +158,11 @@ public class SnowflakeCopyIntoReactor extends AbstractReactor {
 
 		IDatabaseEngine snowflake = Utility.getDatabase(databaseId);
 		if (!(snowflake instanceof IRDBMSEngine)) {
-			throw new IllegalArgumentException("Database is not a Snowflake database");
+			throw new IllegalArgumentException("Database is not a snowlfake db");
 		}
 		IRDBMSEngine snowflakeRdbms = (IRDBMSEngine) snowflake;
 		if (snowflakeRdbms.getDbType() != RdbmsTypeEnum.SNOWFLAKE) {
-			throw new IllegalArgumentException("Database is not a Snowflake database");
+			throw new IllegalArgumentException("Database is not a snowlfake db");
 		}
 
 		Statement stmt = null;
@@ -171,7 +172,7 @@ public class SnowflakeCopyIntoReactor extends AbstractReactor {
 			int updatedRows = stmt.getUpdateCount();
 			return new NounMetadata("Updated rows = " + updatedRows, PixelDataType.CONST_STRING);
 		} catch (Exception e) {
-			classLogger.error("Could not run the Snowflake COPY INTO on database {}", databaseId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException("A SQL exception was thrown. Detailed error = " + e.getMessage());
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(snowflakeRdbms, stmt);

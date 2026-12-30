@@ -125,14 +125,11 @@ public class MicrosoftOneDriveShareFileReactor extends AbstractMicrosoftOneDrive
 						"Id of the item to share, as returned by the OneDrive listings. Not needed when a path is given.")
 				.key(PATH,
 						"Path of the item to share, relative to the drive root. Not needed when an item id is given.")
-				.key(LINK_TYPE,
-						key -> key.allowedValues(MicrosoftOneDriveHelper.LINK_TYPES)
-								.description("Optional kind of link, one of view, edit or embed. Defaults to view."))
-				.key(SCOPE, key -> key.allowedValues(MicrosoftOneDriveHelper.LINK_SCOPES).description(
-						"Optional reach of the link, one of anonymous, organization or users. Defaults to organization, which keeps the link inside the tenant."))
+				.key(LINK_TYPE, "Optional kind of link, one of view, edit or embed. Defaults to view.")
+				.key(SCOPE,
+						"Optional reach of the link, one of anonymous, organization or users. Defaults to organization, which keeps the link inside the tenant.")
 				.key(RECIPIENTS,
-						key -> key.list(String.class).description(
-								"Email addresses the link is for, as a list. Required when the scope is users."))
+						"Email addresses the link is for, required when the scope is users, passed as several values or as one comma separated value.")
 				.key(PASSWORD, "Optional password the link asks for before it opens the item.")
 				.key(EXPIRATION_DATE_TIME,
 						"Optional moment the link stops working, as an ISO 8601 date and time such as 2026-12-31T23:59:59Z.");

@@ -51,7 +51,6 @@ import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.AssetUtility;
-import prerna.util.Utility;
 
 /**
  * Creates a new skill.
@@ -94,8 +93,7 @@ public class CreateSkillReactor extends AbstractReactor {
 	private static final String SKILL_CONTENT = "skillContent";
 
 	public CreateSkillReactor() {
-		this.keysToGet = new String[] { SKILL_CONTENT,
-				ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.NAME.getKey(),
+		this.keysToGet = new String[] { SKILL_CONTENT, ReactorKeysEnum.NAME.getKey(),
 				ReactorKeysEnum.DESCRIPTION.getKey(), };
 		this.keyRequired = new int[] { 1, 0, 0 };
 	}
@@ -105,7 +103,7 @@ public class CreateSkillReactor extends AbstractReactor {
 		organizeKeys();
 
 		Map<String, Object> response = create(this.insight.getUser(), this.keyValue.get(SKILL_CONTENT),
-				this.keyValue.get(ReactorKeysEnum.CATALOG_NAME.getKey()),
+				this.keyValue.get(ReactorKeysEnum.NAME.getKey()),
 				this.keyValue.get(ReactorKeysEnum.DESCRIPTION.getKey()));
 		return new NounMetadata(response, PixelDataType.MAP, PixelOperationType.OPERATION);
 	}
@@ -131,10 +129,8 @@ public class CreateSkillReactor extends AbstractReactor {
 			throw new IllegalArgumentException(
 					"name is required: provide a 'name' input, or include 'name' in the SKILL.md frontmatter");
 		}
-		// a skill is a project, so its name follows the rule for a new project's name
-		if (!Utility.validateName(name)) {
-			throw new IllegalArgumentException(
-					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
+		if (name.contains("/") || name.contains("\\") || name.contains("..")) {
+			throw new IllegalArgumentException("Skill name must not contain path separators or '..'");
 		}
 		if (description == null) {
 			throw new IllegalArgumentException("description is required: provide a 'description' input, "
@@ -190,9 +186,8 @@ public class CreateSkillReactor extends AbstractReactor {
 				.key(SKILL_CONTENT,
 						"SKILL.md body, with or without a YAML frontmatter block. "
 								+ "A frontmatter block will be synthesized from 'name' and 'description' if absent")
-				.key(ReactorKeysEnum.CATALOG_NAME,
-						"The skill's name, which starts with a letter and holds only letters, numbers, spaces, _ "
-								+ "and -. Wins over the SKILL.md frontmatter's 'name' when supplied; "
+				.key(ReactorKeysEnum.NAME,
+						"Display name. Wins over the SKILL.md frontmatter's 'name' when supplied; "
 								+ "frontmatter is the fallback only when this param is omitted entirely")
 				.key(ReactorKeysEnum.DESCRIPTION,
 						"Description. Wins over the SKILL.md frontmatter's 'description' when supplied; "

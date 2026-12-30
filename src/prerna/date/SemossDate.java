@@ -31,8 +31,8 @@ import java.io.Serializable;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
@@ -40,514 +40,399 @@ import java.time.temporal.ChronoField;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import com.google.gson.annotations.JsonAdapter;
-
 import prerna.util.Utility;
-import prerna.util.gson.SemossDateAdapter;
 
-/**
- * A date, or a date and time, in a zone, with the pattern it is written in,
- * such as {@code yyyy-MM-dd}.
- *
- * <p>
- * A date never changes once it is made, so the same one can be used in several
- * queries, frames and threads without copying it:
- * </p>
- * <ul>
- * <li>The class is final, so no subclass can add a value that changes.</li>
- * <li>Every field is set once, when the date is made, and holds a type that
- * never changes itself. The one exception is {@link #formattedDate}, which
- * keeps the text {@link #getFormattedDate()} works out on first use; that text
- * is the same every time, so nobody sees it change.</li>
- * <li>No method changes the date. One that needs another date makes a new
- * one.</li>
- * </ul>
- *
- * <p>
- * A date made from text that cannot be read with its pattern is not valid. It
- * has no date and time, and {@link #getZonedDateTime()},
- * {@link #getFormattedDate()} and the other getters of its value return null.
- * </p>
- */
-@JsonAdapter(SemossDateAdapter.class)
-public final class SemossDate implements Comparable<SemossDate>, Serializable {
-
-	private static final long serialVersionUID = 1L;
+public class SemossDate implements Comparable<SemossDate>, Serializable {
 
 	private static final Logger classLogger = LogManager.getLogger(SemossDate.class);
 
-	private static final String DATE_PATTERN = "yyyy-MM-dd";
-	private static final String TIMESTAMP_PATTERN = "yyyy-MM-dd HH:mm:ss";
-
-	/** Writes a date and time, and its fraction of a second when it has one */
-	private static final DateTimeFormatter TIMESTAMP_FORMATTER = new DateTimeFormatterBuilder()
-			.appendPattern(TIMESTAMP_PATTERN).appendFraction(ChronoField.NANO_OF_SECOND, 0, 9, true)
-			.toFormatter(Locale.ENGLISH);
-
-	/**
-	 * The text the date was made from, as it was given, or null for a date made
-	 * from a time. Java serialization writes the fields by name, so a date that is
-	 * already saved needs the names to stay as they are.
+	/*
+	 * So we do not recalculate all these combinations every time
 	 */
-	private final String strDate;
-	/** The pattern the date is written in */
-	private final String pattern;
-	/** The zone the date is in */
-	private final ZoneId zoneId;
-	/** The date and time in the zone, or null when the text is not a date */
-	private final ZonedDateTime zdt;
-	/**
-	 * The date written in its pattern, kept once {@link #getFormattedDate()} works
-	 * it out, or null until then
-	 */
-	private transient String formattedDate;
+	private static transient List<String[]> datesWithSlash;
+	private static transient List<String[]> datesWithDash;
+	private static transient List<String[]> datesWithLetters;
+	private static transient List<String[]> timeStampsWithSlash;
+	private static transient List<String[]> timeStampsWithDash;
+
+	static {
+		datesWithSlash = DatePatternGenerator.getBasicDateFormats("/");
+		datesWithDash = DatePatternGenerator.getBasicDateFormats("-");
+		datesWithLetters = DatePatternGenerator.getPartialMonthDateFormats();
+		timeStampsWithSlash = DatePatternGenerator.getDateTimeFormats("/", ":");
+		timeStampsWithDash = DatePatternGenerator.getDateTimeFormats("-", ":");
+	}
+
+	private String strDate;
+	private String pattern;
+	private ZoneId zoneId;
+
+	private transient ZonedDateTime zdt;
 
 	/*
-	 * Constructors that name the zone. The ones on text, on an instant with a
-	 * pattern, and on a ZonedDateTime set the fields; the others call one of them.
+	 * This is just a basic wrapper around a date so we can store the pattern with
+	 * the date
 	 */
 
 	/**
-	 * Makes a date from text, such as {@code 2024-03-15} with the pattern
-	 * {@code yyyy-MM-dd}. An hour, minute or second that the pattern or the end of
-	 * the text leaves out is 0. Text that cannot be read with the pattern, or that
-	 * names a day its month does not have, makes a date that is not valid.
-	 *
-	 * @param dateVal the text; null or empty makes a date that is not valid
-	 * @param pattern the pattern the text is written in
-	 * @param zoneId  the zone the date is in, or null for the application's
+	 * 
+	 * @param d
 	 */
-	public SemossDate(String dateVal, String pattern, ZoneId zoneId) {
-		this.strDate = dateVal;
-		this.pattern = pattern;
-		this.zoneId = zoneOrApplicationZone(zoneId);
-		this.zdt = parse(dateVal, pattern, this.zoneId);
+	@Deprecated
+	public SemossDate(Date d) {
+		this(Instant.ofEpochMilli(d.getTime()), ZoneId.of(Utility.getApplicationZoneId()));
 	}
 
 	/**
-	 * Makes a date from a moment in time, written in the pattern given.
-	 *
-	 * @param instant the moment
-	 * @param zoneId  the zone the date is in, or null for the application's
-	 * @param pattern the pattern to write the date in; null or blank for
-	 *                {@code yyyy-MM-dd} when the moment is midnight in the zone,
-	 *                and {@code yyyy-MM-dd HH:mm:ss} otherwise
+	 * 
+	 * @param dateVal
+	 * @param pattern
 	 */
-	public SemossDate(Instant instant, ZoneId zoneId, String pattern) {
-		this.strDate = null;
-		this.zdt = instant.atZone(zoneOrApplicationZone(zoneId));
-		this.zoneId = this.zdt.getZone();
-		if (pattern != null && !pattern.isBlank()) {
-			this.pattern = pattern;
-		} else if (this.zdt.getHour() == 0 && this.zdt.getMinute() == 0 && this.zdt.getSecond() == 0) {
-			this.pattern = DATE_PATTERN;
-		} else {
-			this.pattern = TIMESTAMP_PATTERN;
-		}
+	@Deprecated
+	public SemossDate(String dateVal, String pattern) {
+		this(dateVal, pattern, ZoneId.of(Utility.getApplicationZoneId()));
 	}
 
 	/**
-	 * Makes a date from a date and time that has its zone, written in the pattern
-	 * given.
-	 *
-	 * @param zonedDateTime the date and time
-	 * @param pattern       the pattern to write the date in
+	 * 
+	 * @param d
+	 * @param pattern
 	 */
-	public SemossDate(ZonedDateTime zonedDateTime, String pattern) {
-		this.strDate = null;
-		this.zdt = zonedDateTime;
-		this.zoneId = zonedDateTime.getZone();
-		this.pattern = pattern;
+	@Deprecated
+	public SemossDate(Date d, String pattern) {
+		this(Instant.ofEpochMilli(d.getTime()), ZoneId.of(Utility.getApplicationZoneId()), pattern);
 	}
 
 	/**
-	 * Makes a date from a date and time that has its zone, written as
-	 * {@code yyyy-MM-dd HH:mm:ss}.
-	 *
-	 * @param zonedDateTime the date and time
+	 * 
+	 * @param instant
 	 */
-	public SemossDate(ZonedDateTime zonedDateTime) {
-		this(zonedDateTime, TIMESTAMP_PATTERN);
+	@Deprecated
+	public SemossDate(Instant instant) {
+		this(instant, ZoneId.of(Utility.getApplicationZoneId()));
 	}
 
 	/**
-	 * Makes a date from a moment in time, written as {@code yyyy-MM-dd} when it is
-	 * midnight in the zone and as {@code yyyy-MM-dd HH:mm:ss} otherwise.
-	 *
-	 * @param instant the moment
-	 * @param zoneId  the zone the date is in, or null for the application's
+	 * 
+	 * @param time
 	 */
-	public SemossDate(Instant instant, ZoneId zoneId) {
-		this(instant, zoneId, null);
+	@Deprecated
+	public SemossDate(Long time) {
+		this(Instant.ofEpochMilli(time), ZoneId.of(Utility.getApplicationZoneId()));
 	}
 
 	/**
-	 * Makes a date from a {@link Date}, written in the pattern given.
-	 *
-	 * @param d       the date; later changes to it do not reach this one
-	 * @param pattern the pattern to write the date in; null or blank picks one as
-	 *                {@link #SemossDate(Instant, ZoneId, String)} does
-	 * @param zoneId  the zone the date is in, or null for the application's
+	 * 
+	 * @param time
+	 * @param timestamp
+	 */
+	@Deprecated
+	public SemossDate(Long time, boolean timestamp) {
+		this(time, timestamp, ZoneId.of(Utility.getApplicationZoneId()));
+	}
+
+	/**
+	 * 
+	 * @param time
+	 * @param pattern
+	 */
+	@Deprecated
+	public SemossDate(Long time, String pattern) {
+		this(time, pattern, ZoneId.of(Utility.getApplicationZoneId()));
+	}
+
+	/**
+	 * Date from localDate
+	 * 
+	 * @param localDate
+	 */
+	@Deprecated
+	public SemossDate(LocalDate localDate) {
+		this(localDate, ZoneId.of(Utility.getApplicationZoneId()));
+	}
+
+	/**
+	 * Date from localDateTime
+	 * 
+	 * @param localDateTime
+	 */
+	@Deprecated
+	public SemossDate(LocalDateTime localDateTime) {
+		this(localDateTime, ZoneId.of(Utility.getApplicationZoneId()));
+	}
+
+	/**
+	 * 
+	 * @param d
+	 * @param pattern
+	 * @param zoneId
 	 */
 	public SemossDate(Date d, String pattern, ZoneId zoneId) {
 		this(Instant.ofEpochMilli(d.getTime()), zoneId, pattern);
 	}
 
 	/**
-	 * Makes a date from a database timestamp. The timestamp's own date and time are
-	 * kept and read as being in the zone, with no conversion between zones.
-	 *
-	 * @param dbTimestamp the timestamp; later changes to it do not reach this date
-	 * @param zoneId      the zone the database stores its times in, or null for the
-	 *                    application's
-	 * @param pattern     the pattern to write the date in
+	 * String date + format to parse
+	 * 
+	 * @param date
 	 */
-	public SemossDate(java.sql.Timestamp dbTimestamp, ZoneId zoneId, String pattern) {
-		this(dbTimestamp.toLocalDateTime().atZone(zoneOrApplicationZone(zoneId)), pattern);
+	public SemossDate(String dateVal, String pattern, ZoneId zoneId) {
+		this.strDate = dateVal;
+		this.pattern = pattern;
+		if (zoneId == null) {
+			classLogger.debug("Semoss Date being created without having a valid zone id");
+			zoneId = ZoneId.of(Utility.getApplicationZoneId());
+		}
+		this.zoneId = zoneId;
+		getZonedDateTime();
 	}
 
 	/**
-	 * Makes a date from a time in milliseconds, written as {@code yyyy-MM-dd} when
-	 * it is midnight in the zone and as {@code yyyy-MM-dd HH:mm:ss} otherwise.
-	 *
-	 * @param time   the time, in milliseconds since 1970-01-01 UTC
-	 * @param zoneId the zone the date is in, or null for the application's
+	 * 
+	 * @param instant
+	 * @param zoneId
+	 */
+	public SemossDate(Instant instant, ZoneId zoneId) {
+		if (zoneId == null) {
+			classLogger.debug("Semoss Date being created without having a valid zone id");
+			zoneId = ZoneId.of(Utility.getApplicationZoneId());
+		}
+		this.zoneId = zoneId;
+		this.zdt = ZonedDateTime.ofInstant(instant, zoneId);
+		if (this.zdt.getHour() == 0 && this.zdt.getMinute() == 0 && this.zdt.getSecond() == 0) {
+			this.pattern = "yyyy-MM-dd";
+		} else {
+			this.pattern = "yyyy-MM-dd HH:mm:ss";
+		}
+	}
+
+	/**
+	 * 
+	 * @param instant
+	 * @param zoneId
+	 * @param pattern
+	 */
+	public SemossDate(Instant instant, ZoneId zoneId, String pattern) {
+		if (zoneId == null) {
+			classLogger.debug("Semoss Date being created without having a valid zone id");
+			zoneId = ZoneId.of(Utility.getApplicationZoneId());
+		}
+		this.zoneId = zoneId;
+		this.zdt = ZonedDateTime.ofInstant(instant, zoneId);
+		if (pattern != null && !pattern.isBlank()) {
+			this.pattern = pattern;
+		} else {
+			if (this.zdt.getHour() == 0 && this.zdt.getMinute() == 0 && this.zdt.getSecond() == 0) {
+				this.pattern = "yyyy-MM-dd";
+			} else {
+				this.pattern = "yyyy-MM-dd HH:mm:ss";
+			}
+		}
+	}
+
+	/**
+	 * 
+	 * @param dbTimestamp
+	 * @param zoneId
+	 * @param pattern
+	 */
+	public SemossDate(java.sql.Timestamp dbTimestamp, ZoneId zoneId, String pattern) {
+		if (zoneId == null) {
+			classLogger.debug("Semoss Date being created without having a valid zone id");
+			zoneId = ZoneId.of(Utility.getApplicationZoneId());
+		}
+		// assume the timestamp is at the offset of this zoneId
+		ZoneOffset zoneOffset = ZonedDateTime.now(zoneId).getOffset();
+		Instant instant = dbTimestamp.toLocalDateTime().toInstant(zoneOffset);
+		this.zdt = ZonedDateTime.ofInstant(instant, zoneId);
+		this.pattern = pattern;
+	}
+
+	/**
+	 * 
+	 * @param time
+	 * @param zoneId
 	 */
 	public SemossDate(Long time, ZoneId zoneId) {
 		this(Instant.ofEpochMilli(time), zoneId);
 	}
 
 	/**
-	 * Makes a date from a time in milliseconds, written with or without its time of
-	 * day.
-	 *
-	 * @param time      the time, in milliseconds since 1970-01-01 UTC
-	 * @param timestamp whether to write the time of day: true for
-	 *                  {@code yyyy-MM-dd HH:mm:ss}, false for {@code yyyy-MM-dd}
-	 * @param zoneId    the zone the date is in, or null for the application's
+	 * 
+	 * @param time
+	 * @param timestamp
+	 * @param zoneId
 	 */
 	public SemossDate(Long time, boolean timestamp, ZoneId zoneId) {
-		this(Instant.ofEpochMilli(time).atZone(zoneOrApplicationZone(zoneId)),
-				timestamp ? TIMESTAMP_PATTERN : DATE_PATTERN);
+		if (zoneId == null) {
+			classLogger.debug("Semoss Date being created without having a valid zone id");
+			zoneId = ZoneId.of(Utility.getApplicationZoneId());
+		}
+		this.zoneId = zoneId;
+		this.zdt = Instant.ofEpochMilli(time).atZone(zoneId);
+		if (timestamp) {
+			this.pattern = "yyyy-MM-dd HH:mm:ss";
+		} else {
+			this.pattern = "yyyy-MM-dd";
+		}
 	}
 
 	/**
-	 * Makes a date from a time in milliseconds, written in the pattern given.
-	 *
-	 * @param time    the time, in milliseconds since 1970-01-01 UTC
-	 * @param pattern the pattern to write the date in
-	 * @param zoneId  the zone the date is in, or null for the application's
-	 * @throws IllegalArgumentException when the pattern is not a date pattern
+	 * 
+	 * @param time
+	 * @param pattern
+	 * @param zoneId
 	 */
 	public SemossDate(Long time, String pattern, ZoneId zoneId) {
-		this(Instant.ofEpochMilli(time).atZone(zoneOrApplicationZone(zoneId)), pattern);
-		// Writes the date now, so a pattern that cannot write it is refused here
-		// rather than when the date is first used
+		if (zoneId == null) {
+			classLogger.debug("Semoss Date being created without having a valid zone id");
+			zoneId = ZoneId.of(Utility.getApplicationZoneId());
+		}
+		this.zoneId = zoneId;
+		this.zdt = Instant.ofEpochMilli(time).atZone(zoneId);
+		this.pattern = pattern;
 		getFormattedDate();
 	}
 
 	/**
-	 * Makes a date from a day, at the start of that day in the zone, written as
-	 * {@code yyyy-MM-dd}.
-	 *
-	 * @param localDate the day
-	 * @param zoneId    the zone the date is in, or null for the application's
+	 * 
+	 * @param localDate
+	 * @param zoneId
 	 */
 	public SemossDate(LocalDate localDate, ZoneId zoneId) {
-		this(localDate.atStartOfDay(zoneOrApplicationZone(zoneId)), DATE_PATTERN);
-	}
-
-	/**
-	 * Makes a date from a date and time in the zone, written as
-	 * {@code yyyy-MM-dd HH:mm:ss}.
-	 *
-	 * @param localDateTime the date and time
-	 * @param zoneId        the zone the date is in, or null for the application's
-	 */
-	public SemossDate(LocalDateTime localDateTime, ZoneId zoneId) {
-		this(localDateTime.atZone(zoneOrApplicationZone(zoneId)), TIMESTAMP_PATTERN);
-	}
-
-	/*
-	 * Constructors that take the application's zone. They stay for the queries and
-	 * the projects' own code that call them; new code names the zone.
-	 */
-
-	/**
-	 * Makes a date from a {@link Date} in the application's zone.
-	 *
-	 * @param d the date
-	 * @deprecated use {@link #SemossDate(Instant, ZoneId)}, which names the zone
-	 */
-	@Deprecated
-	public SemossDate(Date d) {
-		this(Instant.ofEpochMilli(d.getTime()), applicationZone());
-	}
-
-	/**
-	 * Makes a date from text in the application's zone.
-	 *
-	 * @param dateVal the text
-	 * @param pattern the pattern the text is written in
-	 * @deprecated use {@link #SemossDate(String, String, ZoneId)}, which names the
-	 *             zone
-	 */
-	@Deprecated
-	public SemossDate(String dateVal, String pattern) {
-		this(dateVal, pattern, applicationZone());
-	}
-
-	/**
-	 * Makes a date from a {@link Date} in the application's zone, written in the
-	 * pattern given.
-	 *
-	 * @param d       the date
-	 * @param pattern the pattern to write the date in
-	 * @deprecated use {@link #SemossDate(Date, String, ZoneId)}, which names the
-	 *             zone
-	 */
-	@Deprecated
-	public SemossDate(Date d, String pattern) {
-		this(Instant.ofEpochMilli(d.getTime()), applicationZone(), pattern);
-	}
-
-	/**
-	 * Makes a date from a moment in time in the application's zone.
-	 *
-	 * @param instant the moment
-	 * @deprecated use {@link #SemossDate(Instant, ZoneId)}, which names the zone
-	 */
-	@Deprecated
-	public SemossDate(Instant instant) {
-		this(instant, applicationZone());
-	}
-
-	/**
-	 * Makes a date from a time in milliseconds in the application's zone.
-	 *
-	 * @param time the time, in milliseconds since 1970-01-01 UTC
-	 * @deprecated use {@link #SemossDate(Long, ZoneId)}, which names the zone
-	 */
-	@Deprecated
-	public SemossDate(Long time) {
-		this(Instant.ofEpochMilli(time), applicationZone());
-	}
-
-	/**
-	 * Makes a date from a time in milliseconds in the application's zone, written
-	 * with or without its time of day.
-	 *
-	 * @param time      the time, in milliseconds since 1970-01-01 UTC
-	 * @param timestamp whether to write the time of day
-	 * @deprecated use {@link #SemossDate(Long, boolean, ZoneId)}, which names the
-	 *             zone
-	 */
-	@Deprecated
-	public SemossDate(Long time, boolean timestamp) {
-		this(time, timestamp, applicationZone());
-	}
-
-	/**
-	 * Makes a date from a time in milliseconds in the application's zone, written
-	 * in the pattern given.
-	 *
-	 * @param time    the time, in milliseconds since 1970-01-01 UTC
-	 * @param pattern the pattern to write the date in
-	 * @deprecated use {@link #SemossDate(Long, String, ZoneId)}, which names the
-	 *             zone
-	 */
-	@Deprecated
-	public SemossDate(Long time, String pattern) {
-		this(time, pattern, applicationZone());
-	}
-
-	/**
-	 * Makes a date from a day in the application's zone.
-	 *
-	 * @param localDate the day
-	 * @deprecated use {@link #SemossDate(LocalDate, ZoneId)}, which names the zone
-	 */
-	@Deprecated
-	public SemossDate(LocalDate localDate) {
-		this(localDate, applicationZone());
-	}
-
-	/**
-	 * Makes a date from a date and time in the application's zone.
-	 *
-	 * @param localDateTime the date and time
-	 * @deprecated use {@link #SemossDate(LocalDateTime, ZoneId)}, which names the
-	 *             zone
-	 */
-	@Deprecated
-	public SemossDate(LocalDateTime localDateTime) {
-		this(localDateTime, applicationZone());
-	}
-
-	/**
-	 * Reads the zone the application runs in, from its settings.
-	 *
-	 * @return the zone
-	 */
-	private static ZoneId applicationZone() {
-		return ZoneId.of(Utility.getApplicationZoneId());
-	}
-
-	/**
-	 * Picks the zone of a date that may have been made without one.
-	 *
-	 * @param zoneId the zone given, or null
-	 * @return the zone given, or the application's when there is none
-	 */
-	private static ZoneId zoneOrApplicationZone(ZoneId zoneId) {
 		if (zoneId == null) {
 			classLogger.debug("Semoss Date being created without having a valid zone id");
-			return applicationZone();
+			zoneId = ZoneId.of(Utility.getApplicationZoneId());
 		}
-		return zoneId;
+		this.zoneId = zoneId;
+		this.zdt = localDate.atStartOfDay(zoneId);
+		this.pattern = "yyyy-MM-dd";
 	}
 
 	/**
-	 * Reads text as a date and time, as {@link DateTextReader} does.
-	 *
-	 * @param dateVal the text
-	 * @param pattern the pattern the text is written in
-	 * @param zoneId  the zone the date is in
-	 * @return the date and time, or null when the text is null, empty or cannot be
-	 *         read with the pattern
+	 * 
+	 * @param localDateTime
+	 * @param zoneId
 	 */
-	private static ZonedDateTime parse(String dateVal, String pattern, ZoneId zoneId) {
-		// do not even attempt if empty or null
-		if (dateVal == null || dateVal.isEmpty()) {
-			return null;
+	public SemossDate(LocalDateTime localDateTime, ZoneId zoneId) {
+		if (zoneId == null) {
+			classLogger.debug("Semoss Date being created without having a valid zone id");
+			zoneId = ZoneId.of(Utility.getApplicationZoneId());
 		}
-		ZonedDateTime dateTime = null;
-		try {
-			dateTime = DateTextReader.read(dateVal, pattern, zoneId);
-		} catch (RuntimeException e) {
-			// The pattern is missing or is not a date pattern, or part of the text is
-			// out of range, such as month 13
-			classLogger.debug("Failed to read the date with the format {}", pattern, e);
-		}
-		if (dateTime == null) {
-			classLogger.warn("Could not parse the date {} with the format {}", Utility.cleanLogString(dateVal),
-					pattern);
-		}
-		return dateTime;
+		this.zoneId = zoneId;
+		this.zdt = localDateTime.atZone(zoneId);
+		this.pattern = "yyyy-MM-dd HH:mm:ss";
 	}
 
 	/**
-	 * Java serialization calls this with the date it has read, and uses the date
-	 * this returns. A saved date can hold only its text and no date and time, so
-	 * its text is read again here.
-	 *
-	 * @return this date, or one made from its text when it has no date and time
+	 * Date from localDateTime
+	 * 
+	 * @param localDateTime
 	 */
-	private Object readResolve() {
-		if (this.zdt == null && this.strDate != null) {
-			return new SemossDate(this.strDate, this.pattern, this.zoneId);
-		}
-		return this;
+	public SemossDate(ZonedDateTime zonedDateTime) {
+		this(zonedDateTime, "yyyy-MM-dd HH:mm:ss");
 	}
 
 	/**
-	 * The pattern the date is formatted with, such as {@code yyyy-MM-dd}.
-	 *
-	 * @return the pattern
+	 * Date from localDateTime
+	 * 
+	 * @param localDateTime
+	 */
+	public SemossDate(ZonedDateTime zonedDateTime, String pattern) {
+		this.zdt = zonedDateTime;
+		this.zoneId = this.zdt.getZone();
+		this.pattern = pattern;
+	}
+
+	/**
+	 * 
+	 * @return
 	 */
 	public String getPattern() {
 		return this.pattern;
 	}
 
 	/**
-	 * The zone the date is in.
-	 *
-	 * @return the zone
-	 */
-	public ZoneId getZoneId() {
-		return this.zoneId;
-	}
-
-	/**
-	 * The date written in its pattern. A date made from text is written the way it
-	 * was given.
-	 *
-	 * @return the formatted date, or null when the date is not valid
+	 * Get the string version of the date
+	 * 
+	 * @return
 	 */
 	public String getFormattedDate() {
 		if (this.zdt == null) {
 			return null;
 		}
-		if (this.strDate != null) {
-			return this.strDate;
+		if (this.strDate == null) {
+			getZonedDateTime();
+			DateTimeFormatter formatter = DateTimeFormatter.ofPattern(this.pattern, Locale.ENGLISH);
+			this.strDate = this.zdt.format(formatter);
 		}
-		// Two threads can both find no text yet and both work it out, which is
-		// harmless since they get the same text. The field is read once, into a
-		// variable, so what is returned is what was checked.
-		String formatted = this.formattedDate;
-		if (formatted == null) {
-			formatted = this.zdt.format(DateTimeFormatter.ofPattern(this.pattern, Locale.ENGLISH));
-			this.formattedDate = formatted;
-		}
-		return formatted;
+		return this.strDate;
 	}
 
 	/**
-	 * The date and time in the date's zone.
-	 *
-	 * @return the date and time, or null when the date is not valid
+	 * Get the formal date object
+	 * 
+	 * @return
 	 */
 	public ZonedDateTime getZonedDateTime() {
+		if (this.zdt == null) {
+			if (this.strDate == null || this.strDate.isEmpty()) {
+				// do not even attempt if empty or null
+				return null;
+			}
+			try {
+				DateTimeFormatter formatter = new DateTimeFormatterBuilder().appendPattern(this.pattern)
+						.parseDefaulting(ChronoField.HOUR_OF_DAY, 0).parseDefaulting(ChronoField.MINUTE_OF_HOUR, 0)
+						.parseDefaulting(ChronoField.SECOND_OF_MINUTE, 0).toFormatter(Locale.ENGLISH);
+				LocalDateTime localDateTime = LocalDateTime.parse(this.strDate, formatter);
+
+				this.zdt = localDateTime.atZone(this.zoneId);
+			} catch (Exception e) {
+				classLogger.warn("Could not parse the date " + Utility.cleanLogString(this.strDate)
+						+ " with the format " + this.pattern);
+			}
+		}
 		return this.zdt;
 	}
 
 	/**
-	 * The moment as a new {@link Date}, which the caller may change.
-	 *
-	 * @return the date, or null when this one is not valid
+	 * 
+	 * @return
 	 */
 	@Deprecated
 	public Date getDate() {
-		return this.zdt == null ? null : Date.from(this.zdt.toInstant());
-	}
-
-	/**
-	 * The date and time in the date's zone, without the zone.
-	 *
-	 * @return the date and time, or null when the date is not valid
-	 */
-	public LocalDateTime getLocalDateTime() {
-		return this.zdt == null ? null : this.zdt.toLocalDateTime();
-	}
-
-	/**
-	 * The day in the date's zone, without the time or the zone.
-	 *
-	 * @return the day, or null when the date is not valid
-	 */
-	public LocalDate getLocalDate() {
-		return this.zdt == null ? null : this.zdt.toLocalDate();
-	}
-
-	/**
-	 * The date and time a query compares with this date. A date whose pattern has
-	 * no time of day, such as {@code yyyy-MM-dd}, stands for its day, so it is the
-	 * start of that day even when the date was made from a moment later in it. Any
-	 * other date is its own date and time.
-	 *
-	 * @return the date and time in the date's zone, or null when the date is not
-	 *         valid
-	 */
-	public LocalDateTime getQueryDateTime() {
-		if (this.zdt == null) {
+		if (getZonedDateTime() == null) {
 			return null;
 		}
-		return patternHasTime() ? getLocalDateTime() : getLocalDate().atStartOfDay();
+		return Date.from(zdt.toInstant());
+	}
+
+	/**
+	 * 
+	 * @return
+	 */
+	public LocalDateTime getLocalDateTime() {
+		if (getZonedDateTime() == null) {
+			return null;
+		}
+		return zdt.toLocalDateTime();
+	}
+
+	/**
+	 * 
+	 * @return
+	 */
+	public LocalDate getLocalDate() {
+		if (getZonedDateTime() == null) {
+			return null;
+		}
+		return zdt.toLocalDate();
 	}
 
 	/**
@@ -565,17 +450,6 @@ public final class SemossDate implements Comparable<SemossDate>, Serializable {
 				.parseDefaulting(ChronoField.HOUR_OF_DAY, 0).parseDefaulting(ChronoField.MINUTE_OF_HOUR, 0)
 				.parseDefaulting(ChronoField.SECOND_OF_MINUTE, 0).toFormatter(Locale.ENGLISH);
 		return getZonedDateTime().format(formatter);
-	}
-
-	/**
-	 * The date and time written as {@code yyyy-MM-dd HH:mm:ss}, with the fraction
-	 * of a second after it when it has one, such as
-	 * {@code 2024-03-15 10:30:45.123}.
-	 *
-	 * @return the date and time, or null when the date is not valid
-	 */
-	public String getFormattedTimestamp() {
-		return this.zdt == null ? null : this.zdt.format(TIMESTAMP_FORMATTER);
 	}
 
 	/**
@@ -601,16 +475,14 @@ public final class SemossDate implements Comparable<SemossDate>, Serializable {
 	}
 
 	/**
-	 * Whether the date has a time of day other than midnight, so 09:30:00 has one
-	 * and 00:00:00 does not.
-	 *
-	 * @return true when any of the hour, minute, second or nanosecond is not zero
+	 * 
+	 * @return
 	 */
 	public boolean dateHasTimeNotZero() {
 		if (getZonedDateTime() == null) {
 			return false;
 		}
-		return !this.zdt.toLocalTime().equals(LocalTime.MIDNIGHT);
+		return this.zdt.getHour() != 0 && this.zdt.getMinute() != 0 && this.zdt.getSecond() != 0;
 	}
 
 	@Override
@@ -619,24 +491,12 @@ public final class SemossDate implements Comparable<SemossDate>, Serializable {
 	}
 
 	/**
-	 * The date's text and its pattern, to check how a date was read. A date that is
-	 * not valid shows the text it was made from. The text is null when the pattern
-	 * cannot write the date.
-	 *
-	 * @return the text and the pattern, such as {@code 2024-03-15 ::: yyyy-MM-dd}
+	 * Using this to test the string value + pattern
+	 * 
+	 * @return
 	 */
 	public String testToString() {
-		String text = this.strDate;
-		if (text == null) {
-			try {
-				text = getFormattedDate();
-			} catch (RuntimeException e) {
-				// The pattern is missing or is not a date pattern. It is shown beside the
-				// missing text, which is what this method is for.
-				classLogger.debug("Could not write the date with the format {}", this.pattern, e);
-			}
-		}
-		return text + " ::: " + this.pattern;
+		return this.strDate + " ::: " + this.pattern;
 	}
 
 	//////////////////////////////////////////////////////
@@ -742,22 +602,22 @@ public final class SemossDate implements Comparable<SemossDate>, Serializable {
 	}
 
 	/**
-	 * Reads text as a date and time, or a date at the start of its day, and gives
-	 * its time in milliseconds.
-	 *
-	 * @param strInput the text
-	 * @param format   the pattern the text is written in, or null or empty to work
-	 *                 it out from the text
-	 * @param zoneId   the zone the date is in
-	 * @return the time, in milliseconds since 1970-01-01 UTC, or null when the text
-	 *         is not a date
+	 * 
+	 * @param strInput
+	 * @param format
+	 * @param zoneId
+	 * @return
 	 */
 	@Deprecated
 	public static Long getTimeForTimestamp(String strInput, String format, ZoneId zoneId) {
-		if (format == null || format.isEmpty()) {
-			return getTimeForTimestamp(strInput, zoneId);
+		SemossDate dateValue = null;
+		if (format != null && !format.isEmpty()) {
+			dateValue = new SemossDate(strInput, format);
+		} else {
+			dateValue = SemossDate.genTimeStampDateObj(strInput, zoneId);
 		}
-		return getTimeForTimestamp(new SemossDate(strInput, format, zoneId));
+
+		return getTimeForTimestamp(dateValue);
 	}
 
 	/**
@@ -773,17 +633,22 @@ public final class SemossDate implements Comparable<SemossDate>, Serializable {
 	}
 
 	/**
-	 * Reads text as a date and time, or a date at the start of its day, and gives
-	 * its time in milliseconds.
-	 *
-	 * @param strInput the text
-	 * @param zoneId   the zone the date is in
-	 * @return the time, in milliseconds since 1970-01-01 UTC, or null when the text
-	 *         is not a date
+	 * Try to parse the date and get the time for it
+	 * 
+	 * @param strInput
+	 * @param zoneId
+	 * @return
 	 */
 	@Deprecated
 	public static Long getTimeForTimestamp(String strInput, ZoneId zoneId) {
-		return getTimeForTimestamp(genDateOrTimeStampObj(strInput, zoneId));
+		SemossDate d = genDateObj(strInput, zoneId);
+		if (d != null) {
+			if (d.getZonedDateTime() != null) {
+				return d.getZonedDateTime().toInstant().toEpochMilli();
+			}
+		}
+
+		return null;
 	}
 
 	/**
@@ -804,84 +669,107 @@ public final class SemossDate implements Comparable<SemossDate>, Serializable {
 	}
 
 	/**
-	 * Makes a date from text that has no time of day, in the application's zone.
-	 *
-	 * @param input the text
-	 * @return the date, or null when the text is not a date or has a time of day
-	 * @deprecated use {@link #genDateObj(String, ZoneId)}, which names the zone
+	 * Method to get a semoss date from string input
+	 * 
+	 * @param input
+	 * @return
 	 */
 	@Deprecated
 	public static SemossDate genDateObj(String input) {
 		classLogger.debug("Semoss Date being created without having a valid zone id");
-		return genDateObj(input, applicationZone());
+		return genDateObj(input, ZoneId.of(Utility.getApplicationZoneId()));
 	}
 
 	/**
-	 * Makes a date from text that has no time of day, such as {@code 2024-03-15},
-	 * {@code 3/15/2024} or {@code Mar 15, 2024}. Its pattern is worked out from the
-	 * text. Text that fits both orders, such as {@code 3/4/2024}, is read with the
-	 * month first; {@link DateColumnFormat} finds the order a whole column uses.
-	 *
-	 * @param input  the text
-	 * @param zoneId the zone the date is in, or null for the application's
-	 * @return the date, or null when the text is not a date or has a time of day
+	 * Method to get a semoss date from string input
+	 * 
+	 * @param input
+	 * @return
 	 */
 	public static SemossDate genDateObj(String input, ZoneId zoneId) {
-		SemossDate date = genDateOrTimeStampObj(input, zoneId);
-		return date == null || date.patternHasTime() ? null : date;
+		if (input == null) {
+			return null;
+		}
+		input = input.trim();
+
+		// this does a check for anything that
+		// number, a slash, or a dash
+		// not exactly contains alpha, but most likely...
+		boolean containsAlpha = !input.matches("[0-9/\\-]+");
+
+		if (!containsAlpha && (input.contains("/") && !input.startsWith("/"))) {
+			return testCombinations(input, datesWithSlash, zoneId);
+		} else if (!containsAlpha && (input.contains("-") && !input.startsWith("-"))) {
+			return testCombinations(input, datesWithDash, zoneId);
+		} else {
+			// this is checking that it doesn't only contain numbers and / and -
+			return testCombinations(input, datesWithLetters, zoneId);
+		}
 	}
 
 	/**
-	 * Makes a date from text that has a time of day, in the application's zone.
-	 *
-	 * @param input the text
-	 * @return the date, or null when the text is not a date or has no time of day
-	 * @deprecated use {@link #genTimeStampDateObj(String, ZoneId)}, which names the
-	 *             zone
+	 * Method to get a semoss date from string input
+	 * 
+	 * @param input
+	 * @return
 	 */
 	@Deprecated
 	public static SemossDate genTimeStampDateObj(String input) {
 		classLogger.debug("Semoss Date being created without having a valid zone id");
-		return genTimeStampDateObj(input, applicationZone());
+		return genTimeStampDateObj(input, ZoneId.of(Utility.getApplicationZoneId()));
 	}
 
 	/**
-	 * Makes a date from text that has a time of day, such as
-	 * {@code 2024-03-15 10:30:00}, {@code 2024-03-15T10:30:00.123Z} or
-	 * {@code 3/15/2024 2:30 PM}. Its pattern is worked out from the text, as
-	 * {@link #genDateObj(String, ZoneId)} does. A time with an offset is the same
-	 * moment in the zone given.
-	 *
-	 * @param input  the text
-	 * @param zoneId the zone the date is in, or null for the application's
-	 * @return the date, or null when the text is not a date or has no time of day
+	 * Method to get a semoss date from string input
+	 * 
+	 * @param input
+	 * @return
 	 */
 	public static SemossDate genTimeStampDateObj(String input, ZoneId zoneId) {
-		SemossDate date = genDateOrTimeStampObj(input, zoneId);
-		return date == null || !date.patternHasTime() ? null : date;
-	}
-
-	/**
-	 * Makes a date from text with or without a time of day, for a value of a
-	 * timestamp column, where a date alone is the start of its day. The text is
-	 * read as {@link #genDateObj(String, ZoneId)} and
-	 * {@link #genTimeStampDateObj(String, ZoneId)} read theirs.
-	 *
-	 * @param input  the text
-	 * @param zoneId the zone the date is in, or null for the application's
-	 * @return the date, or null when the text is not a date
-	 */
-	public static SemossDate genDateOrTimeStampObj(String input, ZoneId zoneId) {
 		if (input == null) {
 			return null;
 		}
-		String text = input.trim();
-		List<DateTextFormat> formats = DateTextFormat.findAll(text);
-		if (formats.isEmpty()) {
-			return null;
+		input = input.trim();
+
+		// this does a check for anything that
+		// number, a slash, or a dash
+		// not exactly contains alpha, but most likely...
+		boolean containsAlpha = !input.matches("[0-9/\\-:.\\s]+");
+
+		if (!containsAlpha && (input.contains("/") && !input.startsWith("/"))) {
+			return testCombinations(input, timeStampsWithSlash, zoneId);
+		} else if (!containsAlpha && (input.contains("-") && !input.startsWith("-"))) {
+			return testCombinations(input, timeStampsWithDash, zoneId);
 		}
-		SemossDate date = new SemossDate(text, formats.get(0).pattern(), zoneId);
-		return date.getZonedDateTime() == null ? null : date;
+
+		return null;
+	}
+
+	/**
+	 * Try to match with inputs that contain a /
+	 * 
+	 * @param input
+	 * @return
+	 */
+	private static SemossDate testCombinations(String input, List<String[]> dateMatches, ZoneId zoneId) {
+		SemossDate semossdate = null;
+		int numFormats = dateMatches.size();
+		;
+		FIND_DATE: for (int i = 0; i < numFormats; i++) {
+			String[] match = dateMatches.get(i);
+			Pattern p = Pattern.compile(match[0]);
+			Matcher m = p.matcher(input);
+			if (m.matches()) {
+				// yay! we found a match
+				semossdate = new SemossDate(input, match[1], zoneId);
+				if (semossdate.getZonedDateTime() != null) {
+					break FIND_DATE;
+				}
+				semossdate = null;
+			}
+		}
+
+		return semossdate;
 	}
 
 	@Override
@@ -915,9 +803,7 @@ public final class SemossDate implements Comparable<SemossDate>, Serializable {
 
 	@Override
 	public int hashCode() {
-		// a date that is not valid equals any other that is not valid, so they all
-		// have the same hash code
-		return Objects.hashCode(this.zdt);
+		return getZonedDateTime().hashCode();
 	}
 
 //	public static void main(String[] args) throws Exception {

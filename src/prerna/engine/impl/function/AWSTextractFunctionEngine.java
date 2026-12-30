@@ -48,7 +48,7 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.StorageTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.engine.impl.storage.S3StorageEngine;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.util.Constants;
@@ -74,15 +74,14 @@ import software.amazon.awssdk.services.textract.model.StartDocumentTextDetection
 
 public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 
-	private static final Logger classLogger = LogManager.getLogger(AWSTextractFunctionEngine.class);
+	private static final Logger classLogger = LogManager.getLogger(AWSTextractCustomEmbeddingsFunctionEngine.class);
 
 	protected static final String DIR_SEPARATOR = "/";
 
 	protected static final String ACCESS_KEY = "ACCESS_KEY";
 	protected static final String SECRET_KEY = "SECRET_KEY";
 	protected static final String REGION = "REGION";
-	/** The smss key of the storage engine this function reads its bucket from */
-	public static final String BUCKETENGINEID = "S3BUCKETENGINEID";
+	protected static final String BUCKETENGINEID = "S3BUCKETENGINEID";
 	protected static final String PAGE_LENGTH = "PAGE_LENGTH";
 	protected static final String OBJECT_PATH = "OBJECT_PATH";
 	protected static final String STORAGE_TYPE = "STORAGE_TYPE";
@@ -98,12 +97,12 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 	protected TextractClient textractClient = null;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+	public void open(Properties smssProp) throws Exception {
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY, "AWS Textract Engines");
 		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute AWS Textract");
 
-		super.openEngine(smssProp);
+		super.open(smssProp);
 
 		this.accessKey = smssProp.getProperty(ACCESS_KEY);
 		this.secretKey = smssProp.getProperty(SECRET_KEY);
@@ -138,16 +137,15 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 					.credentialsProvider(StaticCredentialsProvider.create(awsCreds)).build();
 
 			IStorageEngine storageEngine = Utility.getStorage(this.storageEngineId);
-			if (storageEngine.getStorageType() == StorageTypeEnum.S3
-					|| storageEngine.getStorageType() == StorageTypeEnum.AMAZON_S3
+			if (storageEngine.getStorageType() == StorageTypeEnum.AMAZON_S3
 					|| storageEngine.getStorageType() == StorageTypeEnum.AMAZON_S3_NATIVE) {
-				this.bucketName = storageEngine.getBucketName();
+				this.bucketName = storageEngine.getSmssProp().getProperty(S3StorageEngine.S3_BUCKET_KEY);
 			} else {
 				throw new IllegalArgumentException("Storage engine is not an Amazon S3 implementation.");
 			}
 
 		} catch (Exception e) {
-			classLogger.error("Failed to connect function engine {} to Textract", this.engineId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw e;
 		}
 	}
@@ -220,7 +218,7 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 			}
 
 		} catch (Exception e) {
-			classLogger.error("Failed to extract the text of {} with Textract", documentKeyName, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException(e);
 		}
 		return extractedTextFromDoc;
@@ -265,7 +263,7 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 
 			extractedTextFromDoc.addAll(pageTexts);
 		} catch (Exception e) {
-			classLogger.error("Failed to extract the text of {}", fileToProcess.getName(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw (e);
 		}
 		return extractedTextFromDoc;
@@ -336,7 +334,7 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 			} while (nextToken != null && !nextToken.isEmpty());
 
 		} catch (Exception e) {
-			classLogger.error("Failed to extract the text of {} in bucket {}", documentPath, bucketName, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException(e);
 		}
 		return extractedTextFromDoc;

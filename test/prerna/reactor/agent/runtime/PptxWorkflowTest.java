@@ -65,7 +65,6 @@ import prerna.collaboration.CollaborationUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
-import prerna.om.Insight;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.config.AgentConfig;
 
@@ -551,8 +550,8 @@ class PptxWorkflowTest {
 		String savedHash = PptxWorkflow.hash(root.resolve("deck.pptx"));
 		var room = mock(Room.class);
 		var messages = new ArrayList<AbstractMessage>();
-		messages.add(ResponseMessage.toolResponses(List.of(new HashMap<>(
-				Map.of("id", "read-generator", "name", "ReadFile", "input", Map.of("path", "build-deck.js"))))));
+		messages.add(ResponseMessage.toolResponses(
+				List.of(Map.of("id", "read-generator", "name", "ReadFile", "input", Map.of("path", "build-deck.js")))));
 		when(room.getMessages()).thenReturn(messages);
 		when(room.getOptionsMap()).thenReturn(new HashMap<>());
 		when(room.getSystemPromptForModel()).thenReturn("Stable PPTX author instructions");
@@ -566,8 +565,6 @@ class PptxWorkflowTest {
 		});
 		var ctx = mock(AgentRunContext.class);
 		when(ctx.getRoom()).thenReturn(room);
-		// a run always belongs to an insight, whose user decides which skills are offered
-		when(ctx.getInsight()).thenReturn(mock(Insight.class));
 		when(ctx.getParamMap()).thenReturn(Map.of());
 		when(ctx.isResumeMode()).thenReturn(true);
 		when(ctx.getMaxTurns()).thenReturn(40);

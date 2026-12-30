@@ -28,8 +28,6 @@
 package prerna.reactor.qs.source;
 
 import java.io.File;
-import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 
 import prerna.query.querystruct.AbstractFileQueryStruct;
@@ -98,8 +96,7 @@ public class FileReadReactor extends AbstractQueryStructReactor {
 		boolean isExcel = false;
 		boolean isParquet = false;
 		if (fileLocation.contains(".")) {
-			fileExtension = fileLocation.substring(fileLocation.lastIndexOf('.'), fileLocation.length())
-					.toLowerCase(Locale.ROOT);
+			fileExtension = fileLocation.substring(fileLocation.lastIndexOf('.'), fileLocation.length());
 			if (fileExtension.equals(".xls") || fileExtension.equals(".xlsx") || fileExtension.equals(".xlsm")) {
 				isExcel = true;
 			} else if (fileExtension.equals(".parquet")) {
@@ -137,15 +134,9 @@ public class FileReadReactor extends AbstractQueryStructReactor {
 	 ************************************* INPUT METHODS***********************************************
 	 **************************************************************************************************/
 
-	/**
-	 * The headers to rename; empty when the pixel gives none, so every file
-	 * iterator and frame reads a map.
-	 *
-	 * @return the headers to rename
-	 */
 	private Map<String, String> getHeaders() {
 		GenRowStruct headersGRS = this.store.getGenRowStruct(HEADER_NAMES);
-		Map<String, String> headers = new HashMap<>();
+		Map<String, String> headers = null;
 		NounMetadata dataNoun;
 		if (headersGRS != null) {
 			dataNoun = headersGRS.getNoun(0);
@@ -191,15 +182,9 @@ public class FileReadReactor extends AbstractQueryStructReactor {
 		return excelPassword;
 	}
 
-	/**
-	 * The column types; empty when the pixel gives none, so the file's types are
-	 * predicted.
-	 *
-	 * @return the column types
-	 */
 	private Map<String, String> getDataTypes() {
 		GenRowStruct dataTypeGRS = this.store.getGenRowStruct(DATA_TYPES);
-		Map<String, String> dataTypes = new HashMap<>();
+		Map<String, String> dataTypes = null;
 		NounMetadata dataNoun;
 		if (dataTypeGRS != null) {
 			dataNoun = dataTypeGRS.getNoun(0);
@@ -208,15 +193,9 @@ public class FileReadReactor extends AbstractQueryStructReactor {
 		return dataTypes;
 	}
 
-	/**
-	 * The additional column types, such as a date column's pattern; empty when the
-	 * pixel gives none.
-	 *
-	 * @return the additional column types
-	 */
 	private Map<String, String> getAdditionalDataTypes() {
 		GenRowStruct dataTypeGRS = this.store.getGenRowStruct(ADDITIONAL_DATA_TYPES);
-		Map<String, String> dataTypes = new HashMap<>();
+		Map<String, String> dataTypes = null;
 		NounMetadata dataNoun;
 		if (dataTypeGRS != null) {
 			dataNoun = dataTypeGRS.getNoun(0);
@@ -313,8 +292,7 @@ public class FileReadReactor extends AbstractQueryStructReactor {
 		boolean isExcel = false;
 		boolean isParquet = false;
 		if (fileLocation.contains(".")) {
-			fileExtension = fileLocation.substring(fileLocation.indexOf('.'), fileLocation.length())
-					.toLowerCase(Locale.ROOT);
+			fileExtension = fileLocation.substring(fileLocation.indexOf('.'), fileLocation.length());
 			if (fileExtension.equals(".xls") || fileExtension.equals(".xlsx") || fileExtension.equals(".xlsm")) {
 				isExcel = true;
 			} else if (fileExtension.equals(".parquet")) {

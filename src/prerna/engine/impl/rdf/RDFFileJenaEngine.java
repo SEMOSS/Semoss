@@ -36,6 +36,7 @@ import java.util.Hashtable;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Vector;
 
 import org.apache.jena.datatypes.xsd.XSDDatatype;
@@ -61,48 +62,39 @@ import org.apache.jena.update.UpdateRequest;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.engine.api.IConstructWrapper;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDFDatabase;
-import prerna.engine.api.IRawSelectWrapper;
-import prerna.engine.api.ISelectWrapper;
 import prerna.engine.impl.AbstractDatabaseEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
-import prerna.engine.impl.SmssUtilities;
-import prerna.rdf.engine.wrappers.JenaConstructWrapper;
-import prerna.rdf.engine.wrappers.JenaSelectCheater;
-import prerna.rdf.engine.wrappers.JenaSelectWrapper;
-import prerna.rdf.engine.wrappers.RawJenaSelectWrapper;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
 /**
- * Reads an RDF file into memory with Jena and runs SPARQL, the query language
- * of RDF, on it. The statements are held in a Jena model. A statement, also
- * called a triple, is a subject, a predicate and an object. A change is made in
- * memory only and is not written to the file.
+ * References the RDF source and uses the Jena API to query a database stored in an RDF file
  */
 public class RDFFileJenaEngine extends AbstractDatabaseEngine implements IRDFDatabase {
-
+	
 	private static final Logger classLogger = LogManager.getLogger(RDFFileJenaEngine.class);
 
-	/** The statements that the engine reads and changes. */
 	private Model jenaModel = null;
+	private String propFile = null;
 	private boolean connected = false;
-
+	
 	private String fileLocation = null;
-	/** The URI that the relative URIs in the file start from. */
 	private String baseURI = null;
 	private String rdfFileType = null;
 	private Lang type = null;
-
+	
 	/**
-	 * Reads the RDF file into a new model in memory. The settings give the file,
-	 * its base URI and its type, see {@link #determineLang(String)}.
+	 * Opens a database as defined by its properties file.  What is included in the properties file is dependent on the type of 
+	 * engine that is being initiated.  This is the function that first initializes an engine with the property file at the very 
+	 * least defining the data store.
+	 * @param smssProp contains all information regarding the data store and how the engine should be instantiated.  Dependent on 
+	 * what type of engine is being instantiated.
+	 * @throws Exception 
 	 */
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 		this.fileLocation = smssProp.getProperty(Constants.RDF_FILE_NAME);
 		this.baseURI = smssProp.getProperty(Constants.RDF_FILE_BASE_URI);
 		this.rdfFileType = smssProp.getProperty(Constants.RDF_FILE_TYPE);
@@ -111,50 +103,54 @@ public class RDFFileJenaEngine extends AbstractDatabaseEngine implements IRDFDat
 		RDFDataMgr.read(this.jenaModel, this.fileLocation, this.baseURI, this.type);
 		this.connected = true;
 	}
-
+	
 	/**
-	 * Closes the model, after the OWL database of the engine. Changes in memory are
-	 * lost.
+	 * Closes the data base associated with the engine.  This will prevent further changes from being made in the data store and 
+	 * safely ends the active transactions and closes the engine.
+	 * @throws IOException 
 	 */
 	@Override
 	public void close() throws IOException {
 		super.close();
 		this.jenaModel.close();
-		classLogger.info("Closed the database {}", SmssUtilities.getUniqueName(this.engineName, this.engineId));
+		classLogger.info("Closing the database to the file " + Utility.cleanLogString(propFile));		
 	}
 
 	/**
-	 * Runs a SPARQL query. The type of the result depends on the kind of query: a
-	 * {@link ResultSet} for SELECT, a {@link Model} for CONSTRUCT, and a Boolean
-	 * for ASK. A query that fails throws the exception of Jena.
-	 *
-	 * @param query the SPARQL query
-	 * @return the result, or null for any other kind of query, such as DESCRIBE
-	 */
+	 * Runs the passed string query against the engine as a SELECT query.  The query passed must be in the structure of a SELECT 
+	 * SPARQL query and the result format will depend on the engine type.
+	 * @param query the string version of the SELECT query to be run against the engine
+	
+	 * @return triple query results that can be displayed as a grid */
 	@Override
 	public Object execQuery(String query) {
-		Query q2 = QueryFactory.create(query);
-		QueryExecution qexec = QueryExecutionFactory.create(q2, jenaModel);
-		// each kind of query has its own method to run it
-		if (q2.isSelectType()) {
+		Query q2 = QueryFactory.create(query); 
+		QueryExecution qexec = QueryExecutionFactory.create(q2, jenaModel) ;
+		if(q2.isSelectType()){
 			ResultSet rs = qexec.execSelect();
 			return rs;
-		} else if (q2.isConstructType()) {
-			Model resultModel = qexec.execConstruct();
-			classLogger.info("Ran the CONSTRUCT query {} on the RDF file", Utility.cleanLogString(query));
+		}
+		else if(q2.isConstructType()){
+			Model resultModel = qexec.execConstruct() ;
+			classLogger.info("Executing the RDF File Graph Query " + Utility.cleanLogString(query));
 			return resultModel;
-		} else if (q2.isAskType()) {
-			Boolean bool = qexec.execAsk();
-			classLogger.info("Ran the ASK query {} on the RDF file", Utility.cleanLogString(query));
+		}
+		else if(q2.isAskType()){
+			Boolean bool = qexec.execAsk() ;
+			classLogger.info("Executing the RDF File ASK Query " + Utility.cleanLogString(query));
 			return bool;
-		} else {
+		}
+		else {
 			return null;
 		}
 	}
 
 	/**
-	 * Runs a SPARQL update, such as INSERT DATA or DELETE DATA, on the model in
-	 * memory.
+	 * Runs the passed string query against the engine as an INSERT query.  The query passed must be in the structure of an INSERT 
+	 * SPARQL query or an INSERT DATA SPARQL query 
+	 * and there are no returned results.  The query will result in the specified triples getting added to the 
+	 * data store.
+	 * @param query the INSERT or INSERT DATA SPARQL query to be run against the engine
 	 */
 	@Override
 	public void insertData(String query) {
@@ -163,229 +159,139 @@ public class RDFFileJenaEngine extends AbstractDatabaseEngine implements IRDFDat
 		UpdateAction.execute(request, this.jenaModel);
 	}
 
-	/**
-	 * Runs a SPARQL update that removes statements. An update can both add and
-	 * remove, so this does the same as {@link #insertData(String)}.
-	 */
 	@Override
 	public void removeData(String query) {
 		UpdateRequest request = UpdateFactory.create();
 		request.add(query);
 		UpdateAction.execute(request, this.jenaModel);
 	}
-
-	/**
-	 * Returns {@code JENA}, the type of a database that Jena reads.
-	 */
+	
 	@Override
 	public DATABASE_TYPE getDatabaseType() {
 		return IDatabaseEngine.DATABASE_TYPE.JENA;
 	}
-
-	/**
-	 * Creates the wrapper that reads the rows of a SELECT query from Jena.
-	 */
-	@Override
-	public IRawSelectWrapper createRawSelectWrapper() {
-		return new RawJenaSelectWrapper();
-	}
-
-	/**
-	 * Creates the wrapper that reads a SELECT query from Jena as statements with a
-	 * value for each variable.
-	 *
-	 * @deprecated use {@link #createRawSelectWrapper()}
-	 */
-	@Deprecated
-	@Override
-	public ISelectWrapper createSelectWrapper() {
-		return new JenaSelectWrapper();
-	}
-
-	/**
-	 * Creates the wrapper that reads the statements of a CONSTRUCT query from Jena.
-	 *
-	 * @deprecated the platform does not use construct queries, and nothing replaces
-	 *             this method
-	 */
-	@Deprecated
-	@Override
-	public IConstructWrapper createConstructWrapper() {
-		return new JenaConstructWrapper();
-	}
-
-	/**
-	 * Creates the wrapper that reads a SELECT query from Jena as if it was a
-	 * CONSTRUCT query.
-	 *
-	 * @deprecated use {@link #createRawSelectWrapper()}
-	 */
-	@Deprecated
-	@Override
-	public IConstructWrapper createSelectAsConstructWrapper() {
-		return new JenaSelectCheater();
-	}
-
-	/**
-	 * Returns true, so that callers close the engine before they copy or export its
-	 * files.
-	 */
+	
 	@Override
 	public boolean holdsFileLocks() {
 		return true;
 	}
 
 	/**
-	 * Runs a SELECT query and collects the values of its first variable as text. A
-	 * URI is returned in full, so that the value can be put into another query as
-	 * it is. The text of a number or a date also holds its datatype, such as
-	 * {@code "3.5"^^xsd:double}.
-	 *
-	 * @param sparqlQuery the SELECT query
-	 * @return the text of the first variable in each row
-	 */
-	public Vector<Object> getCleanSelect(String sparqlQuery) {
-		Vector<Object> retString = new Vector<Object>();
-		ResultSet rs = (ResultSet) execQuery(sparqlQuery);
-
+	 * Processes a SELECT query just like {@link #execSelectQuery(String)} but gets the results in the exact format that the database stores them.
+	 * This is important for things like param values so that we can take the returned value and fill the main query without needing modification
+	 * @param sparqlQuery the SELECT SPARQL query to be run against the engine
+	 * @return the Vector of Strings representing the full uris of all of the query results */
+	public Vector<Object> getCleanSelect(String sparqlQuery)
+	{
+		// run the query 
+		// convert to string
+		Vector <Object> retString = new Vector<Object>();
+		ResultSet rs = (ResultSet)execQuery(sparqlQuery);
+		
 		// gets only the first variable
 		Iterator<String> varIterator = rs.getResultVars().iterator();
 		String varName = varIterator.next();
-		while (rs.hasNext()) {
+		while(rs.hasNext())
+		{
 			QuerySolution row = rs.next();
-			retString.addElement(row.get(varName) + "");
+			retString.addElement(row.get(varName)+"");
 		}
 		return retString;
 	}
-
+	
 	/**
-	 * Finds everything of one type, such as every movie for the URI of Movie. The
-	 * query is the {@code TYPE_QUERY} setting of the engine, or the one in
-	 * RDF_Map.prop when the engine has none.
-	 *
-	 * @param type the full URI of the type
-	 * @return the full URI of each instance
-	 */
-	public Vector<Object> getEntityOfType(String type) {
+	 * Uses a type URI to get the URIs of all instances of that type. These instance URIs are returned as the Vector of Strings.
+	 * @param type The full URI of the node type that we want to get the instances of
+	 * @return the Vector of Strings representing the full uris of all of the instances of the passed in type */
+	public Vector<Object> getEntityOfType(String type)
+	{
 		// Get query from smss
 		// If the query is not there, get from RDFMap
 		// Fill query with type
 		// run through getCleanSelect()
 		String query = this.getProperty(Constants.TYPE_QUERY);
-		if (query == null) {
+		if(query == null){
 			query = Utility.getDIHelperProperty(Constants.TYPE_QUERY);
 		}
-		// the query holds @entity@ where the type goes, and fillParam replaces it with
-		// the first value of the list
 		Map<String, List<Object>> paramHash = new Hashtable<String, List<Object>>();
 		List<Object> retList = new ArrayList<Object>();
 		retList.add(type);
 		paramHash.put("entity", retList);
 		query = Utility.fillParam(query, paramHash);
-
+		
 		return getCleanSelect(query);
 	}
 
 	/**
-	 * Tells whether the RDF file was read. It stays true after {@link #close()}.
-	 */
+	 * Returns whether or not an engine is currently connected to the data store.  The connection becomes true when {@link #open(String)} 
+	 * is called and the connection becomes false when {@link #close()} is called.
+	
+	 * @return true if the engine is connected to its data store and false if it is not */
 	@Override
 	public boolean isConnected() {
 		return connected;
 	}
 
 	/**
-	 * Finds the Jena format for the name of a file type. It is not private so that
-	 * tests can call it.
-	 *
-	 * @param rdfFileType the name of the file type, in upper or lower case
-	 * @return the format, or null for a name that is not listed here
+	 * not private for testing
+	 * @param rdfFileType
+	 * @return
 	 */
 	Lang determineLang(String rdfFileType) {
-		// these are the names that the RDF_FILE_TYPE setting can hold
-		if (rdfFileType.equalsIgnoreCase("RDF/XML"))
-			return Lang.RDFXML;
-		else if (rdfFileType.equalsIgnoreCase("TURTLE"))
-			return Lang.TURTLE;
-		else if (rdfFileType.equalsIgnoreCase("N3"))
-			return Lang.N3;
-		else if (rdfFileType.equalsIgnoreCase("NTRIPLES"))
-			return Lang.NTRIPLES;
-		else if (rdfFileType.equalsIgnoreCase("TRIG"))
-			return Lang.TRIG;
-		else if (rdfFileType.equalsIgnoreCase("TRIX"))
-			return Lang.TRIX;
-
+		if(rdfFileType.equalsIgnoreCase("RDF/XML")) return Lang.RDFXML;
+		else if(rdfFileType.equalsIgnoreCase("TURTLE")) return Lang.TURTLE;
+		else if(rdfFileType.equalsIgnoreCase("N3")) return Lang.N3;
+		else if(rdfFileType.equalsIgnoreCase("NTRIPLES")) return Lang.NTRIPLES;
+		else if(rdfFileType.equalsIgnoreCase("TRIG")) return Lang.TRIG;
+		else if(rdfFileType.equalsIgnoreCase("TRIX")) return Lang.TRIX;
+		
 		return null;
 	}
-
-	/**
-	 * Commits the transaction of the model.
-	 *
-	 * @throws UnsupportedOperationException if the model has no transactions, such
-	 *                                       as the default model that Jena creates
-	 *                                       in memory
-	 */
+	
 	@Override
 	public void commit() {
 		this.jenaModel.commit();
 	}
 
-	/**
-	 * Adds one statement to the model, given as
-	 * {@code {subject, predicate, object, isUri}}. Nothing is committed.
-	 */
 	@Override
 	public void addStatement(Object[] args) {
 		processStatement(args, true);
 	}
-
-	/**
-	 * Removes one statement from the model, given as
-	 * {@code {subject, predicate, object, isUri}}. Nothing is committed.
-	 */
+	
 	@Override
 	public void removeStatement(Object[] args) {
 		processStatement(args, false);
 	}
-
-	/**
-	 * Adds many statements to the model, each given as
-	 * {@code {subject, predicate, object, isUri}}. Nothing is committed.
-	 */
+	
 	@Override
 	public void bulkInsert(List<Object[]> args) {
-		for (Object[] obj : args) {
+		for(Object[] obj : args) {
 			processStatement(obj, true);
 		}
 	}
 
-	/**
-	 * Removes many statements from the model, each given as
-	 * {@code {subject, predicate, object, isUri}}. Nothing is committed.
-	 */
 	@Override
 	public void bulkRemoval(List<Object[]> args) {
-		for (Object[] obj : args) {
+		for(Object[] obj : args) {
 			processStatement(obj, false);
-		}
+		}		
 	}
-
+	
 	/**
-	 * Adds one statement to the model or removes it.
-	 *
-	 * @param args the statement as {@code {subject, predicate, object, isUri}}. The
-	 *             subject and the predicate are URIs. The last value is a Boolean:
-	 *             true when the object is also a URI (a concept), false when it is
-	 *             a plain value (a literal)
-	 * @param add  true to add the statement, false to remove it
+	 * Adds or removes a triple from the sail connection
+	 * @param args array contains the following
+	 * 				subject String - RDF Subject
+	 * 				predicate String - RDF Predicate
+	 * 				object Object - RDF Object
+	 * 				concept boolean - True if the statement is a concept (URI), False if it is a property (Literal)
+	 * @param add	if we are adding or removing the triple
 	 */
 	private void processStatement(Object[] args, boolean add) {
-		String subject = args[0] + "";
-		String predicate = args[1] + "";
+		String subject = args[0]+"";
+		String predicate = args[1]+"";
 		Object object = args[2];
 		Boolean concept = (Boolean) args[3];
-
+			
 		Resource newSub = null;
 		Property newPred = null;
 		String subString = null;
@@ -393,8 +299,6 @@ public class RDFFileJenaEngine extends AbstractDatabaseEngine implements IRDFDat
 		String sub = subject.trim();
 		String pred = predicate.trim();
 
-		// cleanString replaces what a URI cannot hold, such as spaces and angle
-		// brackets. The false keeps the forward slashes, which are part of a URI.
 		subString = Utility.cleanString(sub, false);
 		newSub = this.jenaModel.createResource(subString);
 
@@ -403,77 +307,53 @@ public class RDFFileJenaEngine extends AbstractDatabaseEngine implements IRDFDat
 
 		RDFNode newObject = null;
 
-		if (concept) {
+		if(concept) {
 			String objString = Utility.cleanString((object + "").trim(), false);
 			newObject = this.jenaModel.createResource(objString);
 		} else {
-			// A literal is a text with a datatype. Every number is saved as a double, a
-			// date and a boolean keep a datatype of their own, and any other value is saved
-			// as its text.
-			if (object instanceof Number) {
-				classLogger.debug("Found Double {}", object);
-				newObject = ResourceFactory.createTypedLiteral(((Number) object).doubleValue());
-			} else if (object instanceof Date) {
-				classLogger.debug("Found Date {}", object);
-				// no zone is written, so this is the local time of the server
+			if(object instanceof Number) {
+				classLogger.debug("Found Double " + object);
+		        newObject = ResourceFactory.createTypedLiteral( ((Number) object).doubleValue() );
+			} else if(object instanceof Date) {
+				classLogger.debug("Found Date " + object);
 				DateFormat df = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss");
 				String date = df.format(object);
-				newObject = ResourceFactory.createTypedLiteral(date, XSDDatatype.XSDdateTime);
-			} else if (object instanceof Boolean) {
-				classLogger.debug("Found Boolean {}", object);
-				newObject = ResourceFactory.createTypedLiteral((Boolean) object);
+		        newObject = ResourceFactory.createTypedLiteral(date, XSDDatatype.XSDdateTime);
+			} else if(object instanceof Boolean) {
+				classLogger.debug("Found Boolean " + object);
+		        newObject = ResourceFactory.createTypedLiteral((Boolean) object);
 			} else {
-				classLogger.debug("Found String {}", object);
-				newObject = ResourceFactory.createTypedLiteral(object + "");
+				classLogger.debug("Found String " + object);
+				newObject = ResourceFactory.createTypedLiteral(object+"");
 			}
 		}
-
-		if (add) {
+		
+		if(add) {
 			this.jenaModel.add(newSub, newPred, newObject);
 		} else {
 			this.jenaModel.remove(newSub, newPred, newObject);
 		}
 	}
-
-	/**
-	 * Gets the model that holds the statements of the file.
-	 *
-	 * @return the model, or null before the engine is opened
-	 */
+	
 	public Model getJenaModel() {
 		return this.jenaModel;
 	}
 
-	/**
-	 * Removes every statement from the model. The file is not changed.
-	 */
-	@Override
-	public void deleteAllStatements() {
-		this.jenaModel.removeAll();
-	}
-
-	/**
-	 * Adds the inferred statements to the model, so that queries see them. Nobody
-	 * added those, but they follow from the RDF Schema rules: when Movie is a
-	 * subclass of Title, everything of type Movie is also of type Title. It ends
-	 * with a {@link #commit()}.
-	 */
 	@Override
 	public void infer() {
-		// the reasoner is the part of Jena that knows the RDF Schema rules
+		// Create an RDFS reasoner
 		Reasoner reasoner = ReasonerRegistry.getRDFSReasoner();
-		// this model shows both the statements of the file and the inferred ones
+		// Create an inferred model by binding the reasoner to the TDB2 model
 		Model inferredModel = ModelFactory.createInfModel(reasoner, this.jenaModel);
 		// Add inferred triples to the base model
 		this.jenaModel.add(inferredModel);
 		this.jenaModel.commit();
 	}
 
-	/**
-	 * Does nothing, so changes in memory are not written to the file.
-	 */
 	@Override
 	public void exportDB() throws Exception {
+		// TODO Auto-generated method stub
+		
 	}
-
+	
 }

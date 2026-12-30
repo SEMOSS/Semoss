@@ -69,7 +69,6 @@ public final class ConnectorScopeAccess {
 		MICROSOFT_CALENDAR(AuthProvider.MICROSOFT, "calendar",
 				List.of(List.of("Calendars.Read", "Calendars.ReadWrite", "Calendars.Read.Shared",
 						"Calendars.ReadWrite.Shared"))),
-		MICROSOFT_TODO(AuthProvider.MICROSOFT, "todo", List.of(List.of("Tasks.Read", "Tasks.ReadWrite"))),
 		ONEDRIVE(AuthProvider.MICROSOFT, "onedrive",
 				List.of(List.of("Files.Read", "Files.ReadWrite", "Files.Read.All", "Files.ReadWrite.All"))),
 		// teams, channels, and chats each have their own permission; any one of them
@@ -183,15 +182,15 @@ public final class ConnectorScopeAccess {
 	 * them.
 	 *
 	 * @param provider the provider
-	 * @param key      its key in social.properties, such as {@code microsoft}
+	 * @param key      its key in social.properties, such as {@code ms}
 	 * @return the scopes, normalized
 	 */
 	private static Set<String> getRequestedScopes(AuthProvider provider, String key) {
-		String providerKey = AuthProvider.getSocialPrefixForPath(key);
+		String prefix = AuthProvider.getSocialPrefixForPath(key) + "_";
 		IAccessTokenFiller filler = provider.newTokenFiller();
 		String scope = filler instanceof AbstractOAuthTokenFiller
-				? ((AbstractOAuthTokenFiller) filler).getRequestedScope(providerKey)
-				: SocialPropertiesUtil.getInstance().getProviderProperty(providerKey, "scope");
+				? ((AbstractOAuthTokenFiller) filler).getRequestedScope(prefix)
+				: SocialPropertiesUtil.getInstance().getProperty(prefix + "scope");
 
 		Set<String> requested = new HashSet<>();
 		if (scope == null) {

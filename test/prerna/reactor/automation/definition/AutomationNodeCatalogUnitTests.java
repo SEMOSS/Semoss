@@ -94,6 +94,31 @@ public class AutomationNodeCatalogUnitTests {
 	}
 
 	@Test
+	void transformIsOfferedWithAFieldsList() {
+		AutomationNodeDefinition definition = find(AutomationConstants.NODE_DATA_TRANSFORM);
+		assertNotNull(definition);
+		assertEquals("data", definition.toMap().get("category"));
+		Set<Object> fieldKeys = new HashSet<>();
+		for (AutomationNodeDefinition.ConfigField field : definition.configFields()) {
+			fieldKeys.add(field.key());
+		}
+		assertTrue(fieldKeys.contains("fields"));
+	}
+
+	/** Declares named fields directly into scope, instead of building Transform's single result object. */
+	@Test
+	void declareVariableIsOfferedInTheDataCategoryWithAFieldsList() {
+		AutomationNodeDefinition definition = find(AutomationConstants.NODE_DATA_DECLARE_VARIABLE);
+		assertNotNull(definition);
+		assertEquals("data", definition.toMap().get("category"));
+		Set<Object> fieldKeys = new HashSet<>();
+		for (AutomationNodeDefinition.ConfigField field : definition.configFields()) {
+			fieldKeys.add(field.key());
+		}
+		assertTrue(fieldKeys.contains("fields"));
+	}
+
+	@Test
 	void storageDownloadAdvertisesItsStructuredResult() {
 		AutomationNodeDefinition definition = find(AutomationConstants.NODE_STORAGE_DOWNLOAD);
 		assertNotNull(definition);
@@ -128,20 +153,6 @@ public class AutomationNodeCatalogUnitTests {
 		assertEquals("textarea", fieldsByKey.get(AutomationConstants.CONFIG_SOURCE).get("type"));
 		assertEquals("string", fieldsByKey.get(AutomationConstants.CONFIG_PATH).get("type"));
 		assertEquals("auto", definition.defaultConfig().get(AutomationConstants.CONFIG_FORMAT));
-		assertEquals(false, definition.nodeType().supportsCustomCode());
-	}
-
-	@Test
-	void templatePptxAdvertisesTemplateAndReplacements() {
-		AutomationNodeDefinition definition = find(AutomationConstants.NODE_EXPORT_TEMPLATE_PPTX);
-		assertNotNull(definition);
-		assertEquals("app", definition.toMap().get("category"));
-		assertEquals("", definition.defaultConfig().get("templateFile"));
-		assertEquals(List.of(), definition.defaultConfig().get("replacements"));
-		// every setting the run reads is in the schema clients are sent
-		assertEquals("", definition.defaultConfig().get("outputFileName"));
-		assertEquals(List.of("templateFile", "replacements", "outputFileName"), definition.configFields().stream()
-				.map(AutomationNodeDefinition.ConfigField::key).toList());
 		assertEquals(false, definition.nodeType().supportsCustomCode());
 	}
 

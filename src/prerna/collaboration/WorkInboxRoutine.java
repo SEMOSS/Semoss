@@ -120,16 +120,9 @@ public final class WorkInboxRoutine {
 	}
 
 	private static Map<String, Object> inputs(Map<String, Object> row, Map<String, Object> config) {
-		Map<String, Object> inputs = new LinkedHashMap<>();
-		inputs.put("lookback_hours", ((Number) config.get("lookbackHours")).intValue());
-		inputs.put("sections", config.get("sections"));
-		inputs.put("priority_count", ((Number) config.get("priorityCount")).intValue());
-		inputs.put("write_drafts", config.get("writeDrafts"));
-		// Keep the daily brief's existing exclusion for approval requests.
-		inputs.put("skip_reply_subjects", List.of("Meeting Approval", "Business Approval"));
-		// the routines the owner added as sections run under their own time limit; the brief waits that and a minute
-		inputs.put("section_wait_seconds", WorkRoutine.timeoutMinutes() * 60 + 60);
-		inputs.put("brain_enabled", CollaborationUtils.brainEnabled());
-		return inputs;
+		return Map.of("lookback_hours", ((Number) config.get("lookbackHours")).intValue(), "sections", config.get("sections"),
+				"priority_count", ((Number) config.get("priorityCount")).intValue(), "write_drafts", config.get("writeDrafts"),
+				// approval requests get a review for the owner, never a drafted answer to the requester
+				"skip_reply_subjects", WorkExpenseRoutine.SUBJECTS);
 	}
 }

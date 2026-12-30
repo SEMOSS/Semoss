@@ -110,8 +110,7 @@ public class MicrosoftOneDriveCreateFolderReactor extends AbstractMicrosoftOneDr
 				.key(PATH,
 						"Optional path of the folder to create inside, relative to the drive root, or relative to the folder the item id names when both are given.")
 				.key(CONFLICT_BEHAVIOR,
-						key -> key.allowedValues(MicrosoftOneDriveHelper.CONFLICT_BEHAVIORS).description(
-								"Optional behavior when a folder of the same name is already there: fail, rename or replace. Defaults to fail, which leaves the existing folder and its contents alone."));
+						"Optional behavior when a folder of the same name is already there: fail, rename or replace. Defaults to fail, which leaves the existing folder and its contents alone.");
 	}
 
 	@Override

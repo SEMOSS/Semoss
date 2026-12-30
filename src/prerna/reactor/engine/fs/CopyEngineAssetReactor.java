@@ -44,16 +44,16 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
-import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
 public class CopyEngineAssetReactor extends AbstractReactor {
 
+	private static final String OVERRIDE = ReactorKeysEnum.OVERRIDE.getKey();
+
 	public CopyEngineAssetReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
-				ReactorKeysEnum.NEW_VALUE.getKey(), ReactorKeysEnum.COMMENT_KEY.getKey(),
-				ReactorKeysEnum.OVERRIDE.getKey() };
+				ReactorKeysEnum.NEW_VALUE.getKey(), ReactorKeysEnum.COMMENT_KEY.getKey(), OVERRIDE };
 		this.keyRequired = new int[] { 1, 1, 1, 0, 0 };
 	}
 
@@ -88,18 +88,17 @@ public class CopyEngineAssetReactor extends AbstractReactor {
 				engine.getEngineName());
 		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());
-
-		boolean override = getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false);
-		SavedAsset savedAsset = FileSystemUtil.copyAsset(assetFolder, sourceFileName, destFileName, override);
-
 		String comment = this.keyValue.get(this.keysToGet[3]);
 		if (comment == null) {
-			comment = "copy: Copying " + sourceFileName + " to " + savedAsset.savedPath();
+			comment = "copy: Copying " + sourceFileName + " to " + destFileName;
 		}
+
+		boolean override = getBoolean(OVERRIDE, false);
+		FileSystemUtil.copyAsset(assetFolder, sourceFileName, destFileName, override);
 
 		// handle pushing to git and the cloud
 		List<String> toAdd = new ArrayList<>();
-		toAdd.add(Constants.ASSETS_FOLDER + DIR_SEPARATOR + savedAsset.savedPath());
+		toAdd.add(Constants.ASSETS_FOLDER + DIR_SEPARATOR + destFileName);
 
 		GitRepoUtils.addSpecificFiles(gitFolder, toAdd);
 
@@ -113,7 +112,8 @@ public class CopyEngineAssetReactor extends AbstractReactor {
 		// handle synchronization to the cloud
 		ClusterUtil.pushEngineFolder(engine, assetFolder);
 
-		return FileSystemUtil.savedAssetsAsNounMetadata(List.of(savedAsset));
+		NounMetadata retNoun = NounMetadata.getSuccessNounMessage("Success!");
+		return retNoun;
 	}
 
 	@Override
@@ -124,18 +124,17 @@ public class CopyEngineAssetReactor extends AbstractReactor {
 				.key(ReactorKeysEnum.FILE_PATH,
 						"The source file or directory to copy. This relative path should assume the prefix of '/version/assets/' and not include the prefix in the string value.")
 				.key(ReactorKeysEnum.NEW_VALUE,
-						"The destination path for the copy, with the same character restrictions you would expect on a typical file system. When something already exists there, override decides whether it is replaced or the copy is written beside it under the next copy number.")
+						"The destination path for the copy. This cannot be an existing file or directory unless override is true and has the same character restrictions you would expect on a typical file system.")
 				.key(ReactorKeysEnum.COMMENT_KEY,
 						"Comment to add while saving the files within the git repository for the engine")
-				.key(ReactorKeysEnum.OVERRIDE,
-						key -> key.type(Boolean.class).description(FileSystemUtil.OVERRIDE_KEEP_DESCRIPTION))
-				.outputList(SavedAsset.class, FileSystemUtil.SAVED_ASSETS_OUTPUT_DESCRIPTION);
+				.key(OVERRIDE, key -> key.type(Boolean.class).description(
+						"Whether to delete an existing file or directory at the destination before copying. Defaults to false."));
 	}
 
 	@Override
 	public JSONObject getMcpProperties() {
 		JSONObject properties = super.getMcpProperties();
-		properties.getJSONObject(ReactorKeysEnum.OVERRIDE.getKey()).put("default", false);
+		properties.getJSONObject(OVERRIDE).put("default", false);
 		return properties;
 	}
 

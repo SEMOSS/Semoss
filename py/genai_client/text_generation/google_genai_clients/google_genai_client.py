@@ -1,4 +1,4 @@
-import json, base64, threading, uuid
+import json, base64, uuid
 from typing import List, Optional, Dict, Any, Tuple
 from types import SimpleNamespace
 from pydantic import BaseModel
@@ -61,7 +61,6 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
         safety_settings: Optional[dict] = None,
         batch_region: Optional[str] = None,
         gcp_batch_region: Optional[str] = None,
-        generation_api: str = "generate_content",
         **kwargs,
     ):
         super().__init__(
@@ -82,11 +81,6 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             batch_region=batch_region or gcp_batch_region,
         )
         self.google_client = GoogleClient(config=self.client_config).genai_client
-        if generation_api not in {"generate_content", "interactions"}:
-            raise ValueError("generation_api must be generate_content or interactions")
-        self.generation_api = generation_api
-        self._interactions_client = None
-        self._interactions_client_lock = threading.Lock()
         self.video_client = GoogleGenAiVideoClient(parent_client=self)
 
         self.safety_settings = safety_settings
@@ -125,19 +119,6 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
 
             if self.model_settings.model_type == "video":
                 return self.video_client.ask_call(semoss_messages=semoss_messages)
-
-            # A room keeps its protocol across engine setting changes. Existing
-            # unsigned conversations stay on GenerateContent until a new context.
-            native_history = any(
-                m.google_interactions is not None for m in semoss_messages
-            )
-            existing_history = any(m.io == "OUTPUT" for m in semoss_messages)
-            if native_history or (
-                self.generation_api == "interactions" and not existing_history
-            ):
-                from .google_interactions import ask_interactions
-
-                return ask_interactions(self, semoss_messages, inline_citations_enabled)
 
             try:
                 response = GoogleGenAIMessageBuilder().build_messages(
@@ -307,12 +288,6 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             return 512, True
         return 1, True
 
-    def count_request_tokens(self, semoss_messages) -> Optional[PromptCount]:
-        """Count the request these messages build, with the same counter as the usage ceiling."""
-        copies = [message.model_copy(deep=True) for message in semoss_messages]
-        built = GoogleGenAIMessageBuilder().build_messages(copies, self.model_settings)
-        return self._count_prompt_tokens(built["messages"], built["provider_config"])
-
     def _count_prompt_tokens(
         self, contents: List[types.Content], config: types.GenerateContentConfig
     ) -> PromptCount:
@@ -475,7 +450,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
         body.pop("_url", None)
         return body
 
-    def submit_batch_call(self, requests, **kwargs) -> Dict[str, Any]:
+    def submit_batch(self, requests, **kwargs) -> Dict[str, Any]:
         self._ensure_batch_supported()
         input_uri = kwargs.pop("inputUri", None)
         output_uri_prefix = kwargs.pop("outputUriPrefix", None)
@@ -529,7 +504,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             "raw": {"jsonl_content": jsonl_content},
         }
 
-    def get_batch_status_call(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
+    def get_batch_status(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
         from ...clients.vertex_batch_client import job_output_uri, normalize_job_state
 
         self._ensure_batch_supported()
@@ -547,9 +522,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             },
         }
 
-    def get_batch_results_call(
-        self, provider_batch_id: str, **kwargs
-    ) -> Dict[str, Any]:
+    def get_batch_results(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
         """outputFiles are the local copies of every output shard Java already
         downloaded through the storage engine -- this method only normalizes
         their lines into the SEMOSS shape; it never touches GCS itself. jobId is
@@ -574,7 +547,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             "results": items,
         }
 
-    def list_batches_call(self, limit: int = 20, **kwargs) -> Dict[str, Any]:
+    def list_batches(self, limit: int = 20, **kwargs) -> Dict[str, Any]:
         """Lists Vertex AI batch jobs for this project/region. Each returned
         provider_batch_id is the bare Vertex job name (no storageEngineId
         prefix), same caveat as AnthropicTextClient._list_batches_vertex."""
@@ -595,7 +568,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             )
         return {"batches": batches}
 
-    def cancel_batch_call(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
+    def cancel_batch(self, provider_batch_id: str, **kwargs) -> Dict[str, Any]:
         from ...clients.vertex_batch_client import normalize_job_state
 
         self._ensure_batch_supported()

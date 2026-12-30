@@ -36,7 +36,6 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.algorithm.api.SemossDataType;
@@ -46,11 +45,10 @@ import prerna.reactor.task.TaskBuilderReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
 public abstract class AbstractExportTxtReactor extends TaskBuilderReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(AbstractExportTxtReactor.class);
 
 	protected static final String APPEND_TIMESTAMP = "appendTimestamp";
 
@@ -58,7 +56,7 @@ public abstract class AbstractExportTxtReactor extends TaskBuilderReactor {
 	protected Logger logger;
 	protected String delimiter;
 	protected boolean appendTimestamp = true;
-
+	
 	/**
 	 * Set the delimiter for the export
 	 * 
@@ -70,41 +68,39 @@ public abstract class AbstractExportTxtReactor extends TaskBuilderReactor {
 
 	/**
 	 * Get the file name
-	 * 
 	 * @param customName
 	 * @param extension
 	 * @param appendTimestamp
 	 * @return
 	 */
 	public static String getExportFileName(User user, String customName, String extension, boolean appendTimestamp) {
-		if (appendTimestamp) {
-			return getExportFileName(user, customName, extension);
-		} else if (customName != null && !customName.trim().isEmpty()) {
+		if(appendTimestamp) {
+			return getExportFileName(user, customName,  extension);
+		} else if(customName != null && !customName.trim().isEmpty()) {
 			return Utility.normalizePath(customName.trim()) + "." + extension;
 		}
 		return Utility.normalizePath("SEMOSS_Export") + "." + extension;
 	}
-
+	
 	protected boolean appendTimeStamp() {
 		GenRowStruct boolGrs = this.store.getGenRowStruct(APPEND_TIMESTAMP);
-		if (boolGrs != null) {
-			if (boolGrs.size() > 0) {
+		if(boolGrs != null) {
+			if(boolGrs.size() > 0) {
 				List<Object> val = boolGrs.getValuesOfType(PixelDataType.BOOLEAN);
 				return (boolean) val.get(0);
 			}
 		}
-
+		
 		List<NounMetadata> booleanInput = this.curRow.getNounsOfType(PixelDataType.BOOLEAN);
-		if (booleanInput != null && !booleanInput.isEmpty()) {
+		if(booleanInput != null && !booleanInput.isEmpty()) {
 			return (boolean) booleanInput.get(0).getValue();
 		}
-
+		
 		return true;
 	}
-
+	
 	/**
 	 * Get the file name and always append the timestamp
-	 * 
 	 * @param customName
 	 * @param extension
 	 * @return
@@ -112,17 +108,25 @@ public abstract class AbstractExportTxtReactor extends TaskBuilderReactor {
 	public static String getExportFileName(User user, String customName, String extension) {
 		// get a random file name
 		ZonedDateTime currentDateTime = Utility.getCurrentZonedDateTimeForUser(user);
-		// Define a custom DateTimeFormatter
-		DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss-Z");
-		String dateFormatted = currentDateTime.format(formatter);
-		if (customName != null && !customName.trim().isEmpty()) {
+		 // Define a custom DateTimeFormatter
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss-Z");
+        String dateFormatted = currentDateTime.format(formatter);
+		if(customName != null && !customName.trim().isEmpty()) {
 			return Utility.normalizePath(customName.trim() + "_" + dateFormatted) + "." + extension;
 		}
 		return Utility.normalizePath("SEMOSS_Export_" + dateFormatted) + "." + extension;
 	}
-
+	
 	@Override
 	protected void buildTask() {
+		// TODO: consolidate with Utility writeResultToFile?
+		// TODO: consolidate with Utility writeResultToFile?
+		// TODO: consolidate with Utility writeResultToFile?
+		// TODO: consolidate with Utility writeResultToFile?
+		// TODO: consolidate with Utility writeResultToFile?
+		// TODO: consolidate with Utility writeResultToFile?
+		// TODO: consolidate with Utility writeResultToFile?
+		
 		if (delimiter == null) {
 			throw new IllegalArgumentException("Delimiter has not been defined for output");
 		}
@@ -132,13 +136,25 @@ public abstract class AbstractExportTxtReactor extends TaskBuilderReactor {
 			try {
 				this.task.optimizeQuery(-1);
 			} catch (Exception e) {
-				classLogger.error("Failed to optimize the query of task {}", this.task.getId(), e);
+				logger.error(Constants.STACKTRACE, e);
 				throw new IllegalArgumentException("Error occurred generating the query to write to the file");
 			}
-
+			
 			long start = System.currentTimeMillis();
 
-			try (BufferedWriter bufferedWriter = new BufferedWriter(new FileWriter(f))) {
+			try {
+				f.createNewFile();
+			} catch (IOException e) {
+				logger.error(Constants.STACKTRACE, e);
+			}
+
+			FileWriter writer = null;
+			BufferedWriter bufferedWriter = null;
+
+			try {
+				writer = new FileWriter(f);
+				bufferedWriter = new BufferedWriter(writer);
+
 				// store some variables and just reset
 				// should be faster than creating new ones each time
 				int i = 0;
@@ -166,12 +182,10 @@ public abstract class AbstractExportTxtReactor extends TaskBuilderReactor {
 							builder.append(this.delimiter);
 						}
 
-						if (headerInfo.get(i).containsKey("dataType")) {
-							typesArr[i] = SemossDataType
-									.convertStringToDataType(headerInfo.get(i).get("dataType").toString());
-						} else if (headerInfo.get(i).containsKey("type")) {
-							typesArr[i] = SemossDataType
-									.convertStringToDataType(headerInfo.get(i).get("type").toString());
+						if(headerInfo.get(i).containsKey("dataType")) {
+							typesArr[i] = SemossDataType.convertStringToDataType(headerInfo.get(i).get("dataType").toString());
+						} else if(headerInfo.get(i).containsKey("type")) {
+							typesArr[i] = SemossDataType.convertStringToDataType(headerInfo.get(i).get("type").toString());
 						} else {
 							typesArr[i] = SemossDataType.STRING;
 						}
@@ -184,7 +198,7 @@ public abstract class AbstractExportTxtReactor extends TaskBuilderReactor {
 					builder = new StringBuilder();
 					i = 0;
 					for (; i < size; i++) {
-						if (Utility.isNullValue(dataRow[i])) {
+						if(Utility.isNullValue(dataRow[i])) {
 							builder.append("null");
 						} else {
 							if (typesArr[i] == SemossDataType.STRING) {
@@ -210,7 +224,7 @@ public abstract class AbstractExportTxtReactor extends TaskBuilderReactor {
 					builder = new StringBuilder();
 					i = 0;
 					for (; i < size; i++) {
-						if (Utility.isNullValue(dataRow[i])) {
+						if(Utility.isNullValue(dataRow[i])) {
 							builder.append("null");
 						} else {
 							if (typesArr[i] == SemossDataType.STRING) {
@@ -227,25 +241,41 @@ public abstract class AbstractExportTxtReactor extends TaskBuilderReactor {
 					bufferedWriter.write(builder.append("\n").toString());
 
 					if (counter % 10_000 == 0) {
-						logger.info("Finished writing line {}", counter);
+						logger.info("Finished writing line " + counter);
 					}
 					counter++;
+				}
+
+			} catch (IOException e) {
+				logger.error(Constants.STACKTRACE, e);
+			} finally {
+				try {
+					if (bufferedWriter != null) {
+						bufferedWriter.close();
+					}
+					if (writer != null) {
+						writer.close();
+					}
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
 				}
 			}
 
 			long end = System.currentTimeMillis();
-			logger.info("Time to output file = {} ms", (end - start));
+			logger.info("Time to output file = " + (end - start) + " ms");
 		} catch (Exception e) {
-			classLogger.error("Failed to write the export to {}", f, e);
-			// a file that is missing rows is not kept
 			if (f.exists()) {
 				f.delete();
 			}
-			// the message of a failed write names a folder on the server
-			String message = e instanceof IOException ? "Could not write the export file" : e.getMessage();
-			throw new IllegalArgumentException(message, e);
+			throw new IllegalArgumentException(e.getMessage(), e);
 		} finally {
-			closeTask();
+			if(this.task != null) {
+				try {
+					this.task.close();
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
 	}
 

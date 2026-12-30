@@ -36,7 +36,6 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -49,11 +48,11 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Properties;
 import java.util.Vector;
-import org.apache.commons.io.FileUtils;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import com.google.gson.Gson;
@@ -67,8 +66,8 @@ import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.om.Insight;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
+import prerna.util.DIHelper;
 import prerna.util.EngineUtility;
-import prerna.util.MockedDIHelper;
 import prerna.util.Utility;
 
 public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
@@ -78,9 +77,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	private IModelEngine modelEmbedder;
 		
 	@BeforeEach
-	void setUp() throws IOException {
-		// The tests share this folder, and some of them make the same files in it
-		FileUtils.cleanDirectory(tempDir.toFile());
+	void setUp() {
 		user = mock(User.class);
 		engine = new PineConeVectorDatabaseEngine();
 		insight = mock(Insight.class);
@@ -110,8 +107,10 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
 
-		try (MockedDIHelper dh = MockedDIHelper.start();) {
-			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+		try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+			DIHelper diMock = mock(DIHelper.class);
+			dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+			when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)
 			) {
 				eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
@@ -156,8 +155,10 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
 
-		try (MockedDIHelper dh = MockedDIHelper.start();) {
-			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+		try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+			DIHelper diMock = mock(DIHelper.class);
+			dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+			when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class);
 				 MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);) {
 				eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
@@ -181,7 +182,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	@Test
 	void testAddEmbeddings() throws Exception {
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		String testEmbedderId = "123-456-789";
 		
 		Properties testProps = new Properties();
@@ -206,8 +207,10 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
 
-		try (MockedDIHelper dh = MockedDIHelper.start();) {
-			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+		try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+			DIHelper diMock = mock(DIHelper.class);
+			dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+			when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)
 				) {
 				eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
@@ -229,7 +232,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				Properties embedderProps = new Properties();
 				embedderProps.setProperty(Constants.MODEL, embedderModel);
 				embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-				EmbedderStubs.answerFrom(modelEmbedder, embedderProps);			
+				when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);			
 				engine.verifyModelProps();
 				// used in addEmbeddings()
 				VectorDatabaseCSVTable vectorCsvTableMock = mock();
@@ -258,7 +261,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	@Test
 	void testAddEmbeddingsNoInsight() throws Exception {
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		String testEmbedderId = "123-456-789";
 		
 		Properties testProps = new Properties();
@@ -283,8 +286,10 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
 
-		try (MockedDIHelper dh = MockedDIHelper.start();) {
-			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+		try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+			DIHelper diMock = mock(DIHelper.class);
+			dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+			when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class);
 				 MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);) {
 				eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
@@ -310,7 +315,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	@Test
 	void removeDocument() throws Exception {
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		String testEmbedderId = "123-456-789";
 		String indexClass = "default";
 		
@@ -343,8 +348,10 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Files.createFile(newFilePath);
 		Path engineVersionFolder = engineFolder.resolve("version");
 
-		try (MockedDIHelper dh = MockedDIHelper.start();) {
-			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+		try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+			DIHelper diMock = mock(DIHelper.class);
+			dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+			when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)
 			) {
 				eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
@@ -366,7 +373,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 					Properties embedderProps = new Properties();
 					embedderProps.setProperty(Constants.MODEL, embedderModel);
 					embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-					EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+					when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 					engine.verifyModelProps();
 					
 					hhu.when(() -> HttpHelperUtility.getRequest(any(String.class), any(Map.class),
@@ -385,7 +392,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Number limit = 1;
 		String searchStatement = "searchStatement";
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		String testEmbedderId = "123-456-789";
 		
 		Properties testProps = new Properties();
@@ -410,8 +417,10 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
 
-		try (MockedDIHelper dh = MockedDIHelper.start();) {
-			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+		try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+			DIHelper diMock = mock(DIHelper.class);
+			dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+			when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)
 			) {
 				eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
@@ -433,7 +442,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 					Properties embedderProps = new Properties();
 					embedderProps.setProperty(Constants.MODEL, embedderModel);
 					embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-					EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+					when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 					engine.verifyModelProps();
 					
 					EmbeddingsModelEngineResponse embResMock = mock();
@@ -488,7 +497,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 						assertEquals(testModality, metadata.get(VectorDatabaseCSVTable.MODALITY));
 						assertEquals(testDivider, metadata.get(VectorDatabaseCSVTable.DIVIDER));
 						assertEquals(testPart, metadata.get(VectorDatabaseCSVTable.PART));
-						assertEquals(Long.valueOf(testTokens), metadata.get(VectorDatabaseCSVTable.TOKENS));
+						assertEquals(testTokens, ((Double)metadata.get(VectorDatabaseCSVTable.TOKENS)).intValue());
 						assertEquals(testContent, metadata.get(VectorDatabaseCSVTable.CONTENT));
 						assertEquals(testScore, metadata.get("Score"));
 						assertEquals(testId, metadata.get("Id"));
@@ -542,8 +551,10 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			Files.createFile(newFilePath);
 		}
 
-		try (MockedDIHelper dh = MockedDIHelper.start();) {
-			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+		try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+			DIHelper diMock = mock(DIHelper.class);
+			dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+			when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class);
 				 MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);) {
 				eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
@@ -636,8 +647,10 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
 
-		try (MockedDIHelper dh = MockedDIHelper.start();) {
-			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+		try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+			DIHelper diMock = mock(DIHelper.class);
+			dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+			when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class);
 				 MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class)) {
 
@@ -728,7 +741,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			Properties embedderProps = new Properties();
 			embedderProps.setProperty(Constants.MODEL, embedderModel);
 			embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);			
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);			
 			engine.verifyModelProps();
 		}
 	}

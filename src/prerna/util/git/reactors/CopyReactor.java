@@ -39,7 +39,6 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 import org.json.JSONObject;
 
 import prerna.auth.AccessToken;
@@ -48,7 +47,6 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.collaboration.WorkTwinFiles;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -94,6 +92,8 @@ public class CopyReactor extends AbstractReactor {
 	private static final String TARGET = "target";
 	private static final String TARGET_TYPE = "targetType";
 	private static final String TARGET_FILE_PATH = "targetFilePath";
+	private static final String OVERRIDE = ReactorKeysEnum.OVERRIDE.getKey();
+	private static final String COMMENT = ReactorKeysEnum.COMMENT_KEY.getKey();
 
 	private enum SpaceType {
 		INSIGHT, ROOM, PROJECT, ENGINE, USER;
@@ -126,7 +126,7 @@ public class CopyReactor extends AbstractReactor {
 
 	public CopyReactor() {
 		this.keysToGet = new String[] { SOURCE, SOURCE_TYPE, SOURCE_FILE_PATH, TARGET, TARGET_TYPE, TARGET_FILE_PATH,
-				ReactorKeysEnum.OVERRIDE.getKey(), ReactorKeysEnum.COMMENT_KEY.getKey() };
+				OVERRIDE, COMMENT };
 		this.keyRequired = new int[] { 0, 1, 1, 0, 1, 1, 0, 0 };
 	}
 
@@ -145,8 +145,8 @@ public class CopyReactor extends AbstractReactor {
 		String sourceAbsolute = absolutePath(source.assetFolder, sourceRelative);
 		String targetAbsolute = absolutePath(target.assetFolder, targetRelative);
 
-		boolean override = getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false);
-		String comment = this.keyValue.get(ReactorKeysEnum.COMMENT_KEY.getKey());
+		boolean override = getBoolean(OVERRIDE, false);
+		String comment = this.keyValue.get(COMMENT);
 		if (comment == null || comment.trim().isEmpty()) {
 			comment = "copy: " + sourceRelative + " (" + sourceType + ") to " + targetRelative + " (" + targetType
 					+ ")";
@@ -158,39 +158,33 @@ public class CopyReactor extends AbstractReactor {
 			lock.lock();
 		}
 		try {
-			if (targetType == SpaceType.PROJECT) {
-				// a Digital Twin's files are capped; a copy that replaces a file adds only what it grows by
-				WorkTwinFiles.requireRoom(target.project,
-						new File(sourceAbsolute).length() - (override ? new File(targetAbsolute).length() : 0));
-			}
-			File written = FileSystemUtil.copyResolvedFile(sourceAbsolute, targetAbsolute, override);
-			String writtenRelative = FileSystemUtil.siblingPath(targetRelative, written.getName());
+			long size = FileSystemUtil.copyResolvedFile(sourceAbsolute, targetAbsolute, override);
 
 			if (target.gitFolder != null) {
 				// Version history on asset folders is bookkeeping. The file is on disk;
 				// a git problem must not turn a successful copy into a failed pixel.
 				try {
 					List<String> toAdd = new ArrayList<>();
-					toAdd.add(Constants.ASSETS_FOLDER + "/" + writtenRelative);
+					toAdd.add(Constants.ASSETS_FOLDER + "/" + targetRelative);
 					GitRepoUtils.addSpecificFiles(target.gitFolder, toAdd);
 					AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
 					GitRepoUtils.commitAddedFiles(target.gitFolder, comment, accessToken.getResolvedUsername(),
 							accessToken.getEmail());
 				} catch (RuntimeException e) {
-					classLogger.error("Copied {} into {} {} but could not record it in git", writtenRelative,
-							targetType, target.id, e);
+					classLogger.error("Copied {} into {} {} but could not record it in git", targetRelative, targetType,
+							target.id, e);
 				}
 			}
 
-			push(target, written.getAbsolutePath());
+			push(target, targetAbsolute);
 
 			Map<String, Object> result = new HashMap<>();
 			result.put(TARGET_TYPE, targetType.name());
 			if (target.id != null) {
 				result.put(TARGET, target.id);
 			}
-			result.put(TARGET_FILE_PATH, writtenRelative);
-			result.put("size", written.length());
+			result.put(TARGET_FILE_PATH, targetRelative);
+			result.put("size", size);
 			result.put("versioned", target.gitFolder != null);
 			return new NounMetadata(result, PixelDataType.MAP, PixelOperationType.OPERATION);
 		} finally {
@@ -220,8 +214,8 @@ public class CopyReactor extends AbstractReactor {
 		case ROOM: {
 			requireId(type, id);
 			AccessToken token = user.getPrimaryLoginToken();
-			Pair<String, String> userIdAndType = token == null ? null : User.getPrimaryUserIdAndTypePair(user);
-			if (userIdAndType == null || ModelInferenceLogsUtils.getUserActiveRooms(id, userIdAndType).isEmpty()) {
+			String userId = token == null ? null : token.getId();
+			if (userId == null || ModelInferenceLogsUtils.getUserActiveRooms(id, userId).isEmpty()) {
 				throw new IllegalArgumentException(
 						"Room " + id + " does not exist, is not active, or the user is not its owner");
 			}
@@ -382,18 +376,16 @@ public class CopyReactor extends AbstractReactor {
 						"Id of the target location: room id, project id, or engine id. Ignored for INSIGHT and USER.")
 				.key(TARGET_TYPE, "One of INSIGHT, ROOM, PROJECT, ENGINE, USER.")
 				.key(TARGET_FILE_PATH,
-						"Destination path, relative to the target location's assets folder. Parent folders are created as needed. "
-								+ "The result's targetFilePath is the path written, which carries a copy number when the destination was taken.")
-				.key(ReactorKeysEnum.OVERRIDE,
-						key -> key.type(Boolean.class).description(FileSystemUtil.OVERRIDE_KEEP_DESCRIPTION))
-				.key(ReactorKeysEnum.COMMENT_KEY,
-						"Git commit message used when the target is a project, engine, or user location.");
+						"Destination path, relative to the target location's assets folder. Parent folders are created as needed.")
+				.key(OVERRIDE, key -> key.type(Boolean.class).description(
+						"Whether to replace an existing destination file. Defaults to false, in which case an existing destination is an error."))
+				.key(COMMENT, "Git commit message used when the target is a project, engine, or user location.");
 	}
 
 	@Override
 	public JSONObject getMcpProperties() {
 		JSONObject properties = super.getMcpProperties();
-		properties.getJSONObject(ReactorKeysEnum.OVERRIDE.getKey()).put("default", false);
+		properties.getJSONObject(OVERRIDE).put("default", false);
 		return properties;
 	}
 

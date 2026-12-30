@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityQueryUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -54,6 +55,7 @@ public class GetUsageStatisticsReactor extends AbstractReactor {
 		organizeKeys();
 
 		String agentId = this.keyValue.get(AGENT_ID);
+		agentId = SecurityQueryUtils.testUserEngineIdForAlias(this.insight.getUser(), agentId);
 		if (!SecurityEngineUtils.userCanViewEngine(this.insight.getUser(), agentId)) {
 			throw new IllegalArgumentException("Model does not exist or user does not have access to view the model");
 		}

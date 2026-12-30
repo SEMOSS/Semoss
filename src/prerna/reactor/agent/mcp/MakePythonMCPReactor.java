@@ -29,6 +29,7 @@ package prerna.reactor.agent.mcp;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -49,7 +50,6 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
-import prerna.util.sandbox.SandboxPaths;
 
 public class MakePythonMCPReactor extends AbstractReactor {
 
@@ -116,7 +116,7 @@ public class MakePythonMCPReactor extends AbstractReactor {
 //				}
 //				modelEngine = Utility.getModel(modelId);
 //			}
-//			INotebookHelper helper = ((IProject) engine).getBlocksNotebookHelper();
+//			INotebookHelper helper = ((IProject) engine).getNotebookHelper();
 //			functionNameToCellId = helper.transformNotebookToMcpDriver(
 //					engineAssetsFolder + "/py/" + MCPUtility.MCP_PY_FILE_NAME, modelEngine, this.insight);
 //			// add file to git
@@ -154,20 +154,20 @@ public class MakePythonMCPReactor extends AbstractReactor {
 //			script = "smssutil.gen_mcp(src_file='" + mcpPyFileLoc + "', dest_file='" + outputFileLoc
 //					+ "', function_name_to_cell=" + (new Gson().toJson(functionNameToCellId)) + ")";
 //		}
-		// a sandboxed worker needs the deposited paths
-		String workerSrc = SandboxPaths.toWorkerPath(user, mcpPyFileLoc, true);
-		String workerDest = SandboxPaths.toWorkerPath(user, outputFileLoc, true);
-		String script = "smssutil.gen_mcp(src_file='" + workerSrc + "', dest_file='" + workerDest + "')";
+		String script = "smssutil.gen_mcp(src_file='" + mcpPyFileLoc + "', dest_file='" + outputFileLoc + "')";
 		Map<String, Object> mcpJson = (Map<String, Object>) insight.getPyTranslator().runScript(script);
 
 		// add tags
-		MCPUtility.addMCPTag(user, engine);
+		MCPUtility.addMCPTag(engine);
 		// update smss of engine
 		boolean mcpEnabled = engine.isMCPEnabled();
 		if (!mcpEnabled && engineType != CATALOG_TYPE.PROJECT) {
+			String smssFilePath = engine.getSmssFilePath();
+			Map<String, String> mcpEnabledMap = new HashMap<>();
+			mcpEnabledMap.put(Constants.MCP_ENABLED, "true");
 			try {
-				engine.updateSetting(Constants.MCP_ENABLED, "true");
-				engine.reload();
+				Utility.changePropertiesFileValue(smssFilePath, mcpEnabledMap, false);
+				engine.open(smssFilePath);
 			} catch (Exception e) {
 				throw new IllegalArgumentException("Error enabling mcp in smss");
 			}
