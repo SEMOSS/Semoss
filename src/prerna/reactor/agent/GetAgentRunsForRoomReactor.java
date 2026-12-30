@@ -13,7 +13,7 @@
  * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * 	See the License for the specific language governing permissions and
  * 	limitations under the License.
- * ----------------------------------------------------------------------------
+ * -----------------------------------------------------------------------------
  * If your use of this software includes any GPLv2 components:
  * 	This program is free software; you can redistribute it and/or
  * 	modify it under the terms of the GNU General Public License
@@ -35,8 +35,7 @@ import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.run.AgentRunService;
+import prerna.reactor.agent.run.AgentRuntimeManager;
 import prerna.reactor.agent.run.AgentRunStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -66,20 +65,16 @@ public class GetAgentRunsForRoomReactor extends AbstractReactor {
 		}
 		boolean includeMessages = Boolean.parseBoolean(this.keyValue.get(INCLUDE_MESSAGES_KEY));
 
-		List<Map<String, Object>> runs = AgentRunStore.getRunsForRoom(this.insight, roomId);
+		List<Map<String, Object>> runs = new AgentRunStore().getRunsForRoom(this.insight, roomId);
 		// The store is newest-first for activity logs. Conversation playback is
 		// chronological and only needs top-level runs; children are loaded through
 		// GetSubagentRuns using the durable parentRunId relationship.
 		runs.removeIf(run -> run.get("parentRunId") != null);
 		Collections.reverse(runs);
-		// One reconciliation pass per room; runs is already scoped to the caller.
-		if (!runs.isEmpty()) {
-			AgentRunService.get().queueChildCompletionsForRoom(roomId, this.insight);
-		}
 		if (includeMessages) {
 			List<Map<String, Object>> enriched = new ArrayList<>(runs.size());
 			for (Map<String, Object> run : runs) {
-				enriched.add(AgentRunService.get().getRun(String.valueOf(run.get("runId")), this.insight, true));
+				enriched.add(AgentRuntimeManager.get().getRun(String.valueOf(run.get("runId")), this.insight, true));
 			}
 			runs = enriched;
 		}
@@ -91,11 +86,18 @@ public class GetAgentRunsForRoomReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"Returns the current user's durable top-level AgentRun rows for a room in chronological order.")
-				.key(ROOM_ID_KEY, "The room whose top-level agent runs should be returned.")
-				.key(INCLUDE_MESSAGES_KEY, "When true, includes the messages associated with each run.");
+	public String getReactorDescription() {
+		return "Returns the current user's durable top-level AgentRun rows for a room in chronological order.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (ROOM_ID_KEY.equals(key)) {
+			return "The room whose top-level agent runs should be returned.";
+		}
+		if (INCLUDE_MESSAGES_KEY.equals(key)) {
+			return "When true, includes the messages associated with each run.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

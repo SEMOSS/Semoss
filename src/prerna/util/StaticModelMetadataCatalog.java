@@ -60,8 +60,6 @@ import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.utils.SecurityModelMetadataUtils;
-import prerna.engine.api.ModelCapabilityEnum;
-import prerna.engine.api.ModelModalityEnum;
 
 /**
  * Read-only view over the curated model catalog stored in meta/model.json.
@@ -82,29 +80,6 @@ public final class StaticModelMetadataCatalog {
 	}.getType();
 	private static final Object CACHE_LOCK = new Object();
 
-	/**
-	 * Serving providers a SEMOSS model engine can actually connect to (OPEN_AI,
-	 * AZURE_OPEN_AI, VERTEX, BEDROCK, ANTHROPIC), in the normalized form produced
-	 * by {@link StaticBuiltinToolsCatalog#normalizeProviderKey(String)}.
-	 */
-	private static final Set<String> CONNECTABLE_SERVING_PROVIDERS = Set.of("openai", "azure", "google", "bedrock",
-			"anthropic");
-
-	/**
-	 * The catalog's name for the Gemini API. Google engines are created on Vertex
-	 * AI, which the catalog names {@code google-vertex}
-	 */
-	private static final String GEMINI_API_HOST = "google";
-
-	/**
-	 * What the models that are not chat models do, by their catalog {@code type}.
-	 * The catalog lists these with a text output, so their modalities look like a
-	 * chat model's and only the type tells them apart
-	 */
-	private static final Map<String, ModelCapabilityEnum> CAPABILITY_BY_TYPE = Map.of("embedding",
-			ModelCapabilityEnum.EMBEDDING, "reranking", ModelCapabilityEnum.RERANKING, "transcription",
-			ModelCapabilityEnum.TRANSCRIPTION, "moderation", ModelCapabilityEnum.MODERATION);
-
 	private static final Pattern QUALIFIER_PREFIX_PATTERN = Pattern.compile("^[a-z][a-z-]*\\.(?=.)");
 	private static final Pattern VERSION_SUFFIX_PATTERN = Pattern.compile("-v\\d+(?::\\d+)?$");
 	private static final Pattern DATE_SUFFIX_PATTERN = Pattern.compile("-\\d{4}-?\\d{2}-?\\d{2}$");
@@ -121,17 +96,6 @@ public final class StaticModelMetadataCatalog {
 	private static final Comparator<Map<String, Object>> MATCH_ORDER = Comparator
 			.comparingDouble((Map<String, Object> match) -> ((Number) match.get(MATCH_SCORE)).doubleValue()).reversed()
 			.thenComparing(match -> String.valueOf(match.get(MATCH_KEY)), String.CASE_INSENSITIVE_ORDER);
-
-	/**
-	 * Token limits below this are the catalog's 0/1 "unknown" placeholders, not
-	 * real values, and must not become form defaults.
-	 */
-	private static final long MINIMUM_REAL_TOKEN_LIMIT = 2;
-
-	private static final Comparator<Map<String, Object>> IMPORTABLE_MODEL_ORDER = Comparator
-			.comparing((Map<String, Object> entry) -> String.valueOf(entry.getOrDefault("releaseDate", "")),
-					Comparator.reverseOrder())
-			.thenComparing(entry -> String.valueOf(entry.get("modelId")), String.CASE_INSENSITIVE_ORDER);
 
 	private static volatile MetadataCache metadataCache;
 
@@ -165,8 +129,8 @@ public final class StaticModelMetadataCatalog {
 	/**
 	 * Fill in any MODELMETADATA property the caller did not supply using the
 	 * catalog entry for {@link Constants#CATALOG_MODEL_KEY} when one was picked by
-	 * hand, falling back to the model id held in {@link Constants#MODEL}. Values
-	 * the caller did supply are never overwritten, and a catalog value that fails
+	 * hand, falling back to the model id held in {@link Constants#MODEL}. Values the
+	 * caller did supply are never overwritten, and a catalog value that fails
 	 * validation is skipped rather than failing the whole call - the catalog is
 	 * hand-maintained data and must not be able to break model creation.
 	 *
@@ -188,9 +152,8 @@ public final class StaticModelMetadataCatalog {
 			return;
 		}
 
-		String catalogModelKey = ValueUtils.trimToNull(modelDetails.get(Constants.CATALOG_MODEL_KEY));
-		String modelId = catalogModelKey != null ? catalogModelKey
-				: ValueUtils.trimToNull(modelDetails.get(Constants.MODEL));
+		String catalogModelKey = trimToNull(modelDetails.get(Constants.CATALOG_MODEL_KEY));
+		String modelId = catalogModelKey != null ? catalogModelKey : trimToNull(modelDetails.get(Constants.MODEL));
 		if (modelId == null) {
 			return;
 		}
@@ -208,7 +171,7 @@ public final class StaticModelMetadataCatalog {
 
 		List<String> applied = new ArrayList<>();
 		for (Map.Entry<String, Object> entry : defaults.entrySet()) {
-			if (ValueUtils.trimToNull(modelDetails.get(entry.getKey())) == null) {
+			if (trimToNull(modelDetails.get(entry.getKey())) == null) {
 				modelDetails.put(entry.getKey(), entry.getValue());
 				applied.add(entry.getKey());
 			}
@@ -264,9 +227,7 @@ public final class StaticModelMetadataCatalog {
 		putLong(defaults, Constants.CONTEXT_WINDOW, limit, "context", 1);
 		putLong(defaults, Constants.MAX_TOKENS, limit, "output", 2);
 
-		ModelCapabilityEnum declared = declaredCapability(model);
-		String capability = declared != null ? declared.name()
-				: inferCapability(inputModalities, outputModalities, hasPlaceholderOutputLimit(limit));
+		String capability = inferCapability(inputModalities, outputModalities, hasPlaceholderOutputLimit(limit));
 		if (capability != null) {
 			defaults.put(Constants.MODEL_CAPABILITY, capability);
 		}
@@ -279,11 +240,6 @@ public final class StaticModelMetadataCatalog {
 			defaults.put(Constants.SUPPORTED_PARAMETERS, supportedParameters);
 		}
 		putJson(defaults, Constants.REASONING_CONFIG, openRouter, "reasoning");
-
-		JsonArray pricing = buildOrderedPricing(model);
-		if (pricing != null) {
-			defaults.put(Constants.PRICING, GSON.toJson(pricing));
-		}
 
 		return normalizeIndividually(modelId, defaults);
 	}
@@ -309,64 +265,41 @@ public final class StaticModelMetadataCatalog {
 	}
 
 	/**
-	 * What a model does by its catalog {@code type}, for the types whose modalities
-	 * do not say.
-	 *
-	 * @param model the catalog entry
-	 * @return the capability, or null when the type is missing or another one
-	 */
-	private static ModelCapabilityEnum declaredCapability(JsonObject model) {
-		JsonElement type = model.get("type");
-		if (type == null || !type.isJsonPrimitive()) {
-			return null;
-		}
-		return CAPABILITY_BY_TYPE.get(type.getAsString().trim().toLowerCase(Locale.ROOT));
-	}
-
-	/**
 	 * Best-effort capability from the declared modalities, mirroring the inference
 	 * the model import screen makes so a model created through the API lands on the
 	 * same capability as one created through the wizard.
 	 * <p>
-	 * Some embedding, reranking, and moderation models declare a text output and no
-	 * {@code type} in the catalog, so a text output alone is not enough to call
-	 * something a text generator. What sets them apart is the placeholder output
-	 * limit. When nothing is conclusive the capability is left for the caller to
-	 * supply.
+	 * Embedding, reranking, and moderation models all declare a text output in the
+	 * catalog, so a text output alone is not enough to call something a text
+	 * generator. What sets them apart is the placeholder output limit. When nothing
+	 * is conclusive the capability is left for the caller to supply.
 	 */
 	private static String inferCapability(List<String> inputModalities, List<String> outputModalities,
 			boolean placeholderOutputLimit) {
 		if (outputModalities.isEmpty()) {
 			return null;
 		}
-		if (containsModality(outputModalities, ModelModalityEnum.VIDEO)) {
-			return ModelCapabilityEnum.VIDEO_GENERATION.name();
+		if (outputModalities.contains("video")) {
+			return "VIDEO_GENERATION";
 		}
-		if (containsModality(outputModalities, ModelModalityEnum.IMAGE)) {
-			return ModelCapabilityEnum.IMAGE_GENERATION.name();
+		if (outputModalities.contains("image")) {
+			return "IMAGE_GENERATION";
 		}
-		if (containsModality(outputModalities, ModelModalityEnum.AUDIO)) {
-			return containsModality(inputModalities, ModelModalityEnum.TEXT)
-					? ModelCapabilityEnum.SPEECH_SYNTHESIS.name()
-					: ModelCapabilityEnum.TRANSCRIPTION.name();
+		if (outputModalities.contains("audio")) {
+			return inputModalities.contains("text") ? "SPEECH_SYNTHESIS" : "TRANSCRIPTION";
 		}
-		if (containsModality(outputModalities, ModelModalityEnum.VECTOR)) {
-			return ModelCapabilityEnum.EMBEDDING.name();
+		if (outputModalities.contains("vector")) {
+			return "EMBEDDING";
 		}
-		if (containsModality(outputModalities, ModelModalityEnum.TEXT)) {
-			if (!containsModality(inputModalities, ModelModalityEnum.TEXT)
-					&& containsModality(inputModalities, ModelModalityEnum.AUDIO)) {
-				return ModelCapabilityEnum.TRANSCRIPTION.name();
+		if (outputModalities.contains("text")) {
+			if (!inputModalities.contains("text") && inputModalities.contains("audio")) {
+				return "TRANSCRIPTION";
 			}
-			if (containsModality(inputModalities, ModelModalityEnum.TEXT) && !placeholderOutputLimit) {
-				return ModelCapabilityEnum.TEXT_GENERATION.name();
+			if (inputModalities.contains("text") && !placeholderOutputLimit) {
+				return "TEXT_GENERATION";
 			}
 		}
 		return null;
-	}
-
-	private static boolean containsModality(List<String> modalities, ModelModalityEnum modality) {
-		return modalities.contains(modality.getCatalogName());
 	}
 
 	/**
@@ -444,122 +377,11 @@ public final class StaticModelMetadataCatalog {
 	}
 
 	/**
-	 * The catalog models importable through each of the requested serving
-	 * providers, keyed by the normalized provider key the caller asked for (see
-	 * {@link StaticBuiltinToolsCatalog#normalizeProviderKey(String)}). A model is
-	 * listed under a provider when the catalog's pricing object names that provider
-	 * as a serving host - the pricing entry's inner key is the exact model id that
-	 * host serves, which is what an import form needs to submit. Google engines are
-	 * created on Vertex AI, so Google's models are the ones Vertex AI serves, and a
-	 * model that only the Gemini API serves is left out.
-	 * <p>
-	 * Only text-output models are returned. Embedding, reranking, transcription and
-	 * moderation entries are left out by their {@code type}, since each needs a
-	 * form of its own; they are curated by hand, as image and video models are,
-	 * where they are supported at all. Token limits are dropped when the catalog
-	 * holds a 0/1 placeholder rather than a real value. Entries are sorted newest
-	 * release first. Hosts with no catalog models map to an empty list so the
-	 * caller can tell "no models" from "unknown host".
-	 */
-	public static Map<String, List<Map<String, Object>>> listImportableModels(Path metadataFile,
-			Set<String> normalizedHosts) {
-		Map<String, List<Map<String, Object>>> modelsByHost = new LinkedHashMap<>();
-		if (normalizedHosts == null || normalizedHosts.isEmpty()) {
-			return modelsByHost;
-		}
-		for (String host : normalizedHosts) {
-			modelsByHost.put(host, new ArrayList<>());
-		}
-		if (!Files.isRegularFile(metadataFile)) {
-			return modelsByHost;
-		}
-
-		// several catalog hosts can normalize to one provider, so drop repeat model
-		// ids per host
-		Map<String, Set<String>> seenByHost = new LinkedHashMap<>();
-		for (String host : normalizedHosts) {
-			seenByHost.put(host, new LinkedHashSet<>());
-		}
-
-		JsonObject allMetadata = loadMetadata(metadataFile);
-		for (Map.Entry<String, JsonElement> catalogEntry : allMetadata.entrySet()) {
-			if (!catalogEntry.getValue().isJsonObject()) {
-				continue;
-			}
-			JsonObject model = catalogEntry.getValue().getAsJsonObject();
-			JsonObject modalities = getObject(model, "modalities");
-			List<String> outputModalities = getStringList(modalities, "output");
-			if (!outputModalities.contains("text") || declaredCapability(model) != null) {
-				continue;
-			}
-			JsonObject pricing = getObject(model, "pricing");
-			if (pricing == null) {
-				continue;
-			}
-			for (String servingKey : pricing.keySet()) {
-				// Google serves models through two services, and the catalog prices a
-				// model under the key of each service that has it:
-				// - "google" is the Gemini API, called with an API key
-				// - "google-vertex" is Vertex AI, called with a Google Cloud project,
-				// region and service account
-				//
-				// A Google engine always calls Vertex AI (ModelTypeEnum.VERTEX), and each
-				// service has models the other does not. An engine made from a model that
-				// is only under "google" would fail on its first call, so that key never
-				// puts a model in the list. A model that both services have is listed
-				// through its "google-vertex" key.
-				//
-				// This runs before normalizeProviderKey, which turns both keys into
-				// "google". That is right for costs and built-in tools, where both are the
-				// same provider, but after it the two services look the same
-				if (GEMINI_API_HOST.equals(servingKey)) {
-					continue;
-				}
-				String normalized = StaticBuiltinToolsCatalog.normalizeProviderKey(servingKey);
-				List<Map<String, Object>> hostModels = normalized == null ? null : modelsByHost.get(normalized);
-				if (hostModels == null) {
-					continue;
-				}
-				JsonObject ratesByModelId = getObject(pricing, servingKey);
-				if (ratesByModelId == null) {
-					continue;
-				}
-				for (String servingModelId : ratesByModelId.keySet()) {
-					if (!seenByHost.get(normalized).add(servingModelId)) {
-						continue;
-					}
-					Map<String, Object> entry = new LinkedHashMap<>();
-					entry.put("key", catalogEntry.getKey());
-					entry.put("modelId", servingModelId);
-					putString(entry, "name", model, "name");
-					putString(entry, "description", model, "description");
-					putString(entry, "family", model, "family");
-					putString(entry, "provider", model, "provider");
-					putString(entry, "releaseDate", model, "release_date");
-					JsonObject limit = getObject(model, "limit");
-					putLong(entry, "contextLimit", limit, "context", MINIMUM_REAL_TOKEN_LIMIT);
-					putLong(entry, "outputLimit", limit, "output", MINIMUM_REAL_TOKEN_LIMIT);
-					entry.put("inputModalities", getStringList(modalities, "input"));
-					entry.put("outputModalities", outputModalities);
-					putBoolean(entry, "reasoning", model, "reasoning");
-					putBoolean(entry, "toolCall", model, "tool_call");
-					hostModels.add(entry);
-				}
-			}
-		}
-
-		for (List<Map<String, Object>> hostModels : modelsByHost.values()) {
-			hostModels.sort(IMPORTABLE_MODEL_ORDER);
-		}
-		return modelsByHost;
-	}
-
-	/**
 	 * The catalog entries that most resemble the given model id, best first, capped
-	 * at {@code limit}. Meant for the case where {@link #findModelKey} came up
-	 * empty and the user has to pick an entry themselves, so the returned maps
-	 * carry enough to render a suggestion - key, id, name, provider, family -
-	 * alongside the score they were ranked on.
+	 * at {@code limit}. Meant for the case where {@link #findModelKey} came up empty
+	 * and the user has to pick an entry themselves, so the returned maps carry
+	 * enough to render a suggestion - key, id, name, provider, family - alongside
+	 * the score they were ranked on.
 	 * <p>
 	 * Entries that look nothing like the id are left out entirely, so an id with no
 	 * plausible neighbour returns an empty list rather than the arbitrary head of
@@ -657,7 +479,8 @@ public final class StaticModelMetadataCatalog {
 
 		int longest = Math.max(left.length(), right.length());
 		Integer distance = EDIT_DISTANCE.apply(left, right);
-		double characterScore = distance == null || longest == 0 ? 0 : Math.max(0, 1 - ((double) distance / longest));
+		double characterScore = distance == null || longest == 0 ? 0
+				: Math.max(0, 1 - ((double) distance / longest));
 
 		double score = TOKEN_WEIGHT * tokenScore + (1 - TOKEN_WEIGHT) * characterScore;
 		if (left.startsWith(right) || right.startsWith(left)) {
@@ -835,70 +658,6 @@ public final class StaticModelMetadataCatalog {
 		}
 	}
 
-	/**
-	 * Flatten the catalog's pricing object - serving provider to model id to rates
-	 * - into an array ordered for display: the model maker's own pricing first,
-	 * then the serving providers a SEMOSS engine can connect to, alphabetically.
-	 * Aggregator pricing is dropped. Entries keep the original catalog provider key
-	 * (e.g. "amazon-bedrock") so the stored value can be traced back to the file;
-	 * matching runs on the normalized form.
-	 */
-	private static JsonArray buildOrderedPricing(JsonObject model) {
-		JsonObject pricing = getObject(model, "pricing");
-		if (pricing == null) {
-			return null;
-		}
-
-		String modelProvider = null;
-		JsonElement provider = model.get("provider");
-		if (provider != null && provider.isJsonPrimitive()) {
-			modelProvider = StaticBuiltinToolsCatalog.normalizeProviderKey(provider.getAsString());
-		}
-
-		List<String> ownKeys = new ArrayList<>();
-		List<String> hostKeys = new ArrayList<>();
-		for (String servingKey : pricing.keySet()) {
-			if (!pricing.get(servingKey).isJsonObject()) {
-				continue;
-			}
-			String normalized = StaticBuiltinToolsCatalog.normalizeProviderKey(servingKey);
-			if (normalized == null) {
-				continue;
-			}
-			if (normalized.equals(modelProvider)) {
-				ownKeys.add(servingKey);
-			} else if (CONNECTABLE_SERVING_PROVIDERS.contains(normalized)) {
-				hostKeys.add(servingKey);
-			}
-		}
-		ownKeys.sort(Comparator.naturalOrder());
-		hostKeys.sort(Comparator.naturalOrder());
-
-		List<String> orderedKeys = new ArrayList<>(ownKeys);
-		orderedKeys.addAll(hostKeys);
-
-		JsonArray entries = new JsonArray();
-		for (String servingKey : orderedKeys) {
-			JsonObject ratesByModelId = pricing.getAsJsonObject(servingKey);
-			for (Map.Entry<String, JsonElement> rateEntry : ratesByModelId.entrySet()) {
-				if (!rateEntry.getValue().isJsonObject()) {
-					continue;
-				}
-				JsonObject entry = new JsonObject();
-				entry.addProperty("servingProvider", servingKey);
-				entry.addProperty("modelId", rateEntry.getKey());
-				for (Map.Entry<String, JsonElement> rate : rateEntry.getValue().getAsJsonObject().entrySet()) {
-					if ("servingProvider".equals(rate.getKey()) || "modelId".equals(rate.getKey())) {
-						continue;
-					}
-					entry.add(rate.getKey(), rate.getValue().deepCopy());
-				}
-				entries.add(entry);
-			}
-		}
-		return entries.size() == 0 ? null : entries;
-	}
-
 	private static void putJson(Map<String, Object> target, String targetKey, JsonObject source, String sourceKey) {
 		if (source == null) {
 			return;
@@ -935,6 +694,14 @@ public final class StaticModelMetadataCatalog {
 			}
 		}
 		return values;
+	}
+
+	private static String trimToNull(Object value) {
+		if (value == null) {
+			return null;
+		}
+		String stringValue = value.toString().trim();
+		return stringValue.isEmpty() ? null : stringValue;
 	}
 
 	private static JsonObject loadMetadata(Path metadataFile) {

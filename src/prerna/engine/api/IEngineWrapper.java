@@ -28,64 +28,49 @@
 package prerna.engine.api;
 
 import java.io.Closeable;
+import java.io.IOException;
 
-/**
- * Runs a query against an engine and holds its results until it is closed.
- *
- * <p>
- * Read a wrapper in a try-with-resources block, and keep what the read produces
- * in a local declared before the block, returning that local after it. The
- * wrapper closes as control leaves the block, so a {@code return} inside it
- * would let a failure to close reach the catch and replace the value read with
- * the fallback:
- * </p>
- *
- * <pre>{@code
- * boolean exists = false;
- * try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(engine, qs)) {
- * 	exists = wrapper.hasNext();
- * } catch (Exception e) {
- * 	classLogger.error("Failed to check whether the row exists", e);
- * }
- * return exists;
- * }</pre>
- */
 public interface IEngineWrapper extends Closeable {
 
 	/**
-	 * Runs the query. The results can be read only after this. The engine and the
-	 * query must be set first, which {@code WrapperManager} does for its callers.
-	 *
-	 * @throws Exception if the query cannot run
+	 * This method needs to be called to actually run the query
 	 */
 	void execute() throws Exception;
 
 	/**
-	 * Sets the query to run.
-	 *
-	 * @param query the query, in the language of the engine
+	 * Set the query
+	 * @param query
 	 */
 	void setQuery(String query);
-
+	
 	/**
-	 * Gets the query to run.
-	 *
-	 * @return the query, or null when none is set
+	 * Get the set query
+	 * @return
 	 */
 	String getQuery();
-
+	
 	/**
-	 * Sets the engine that runs the query.
-	 *
-	 * @param engine the engine
+	 * Set the engine
+	 * @param engine
 	 */
 	void setEngine(IDatabaseEngine engine);
 
 	/**
-	 * Gets the engine that runs the query.
-	 *
-	 * @return the engine, or null when none is set
+	 * Get the engine
+	 * @return
 	 */
-	IDatabaseEngine getEngine();
+	public IDatabaseEngine getEngine();
 
+//	/**
+//	 * 
+//	 * @param val
+//	 */
+//	void setTimeZone(TimeZone val);
+//
+//	/**
+//	 * 
+//	 * @return
+//	 */
+//	TimeZone getTimeZone();
+	
 }

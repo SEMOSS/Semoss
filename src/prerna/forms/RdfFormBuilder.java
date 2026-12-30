@@ -41,8 +41,8 @@ import java.util.Vector;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.eclipse.rdf4j.model.vocabulary.RDF;
-import org.eclipse.rdf4j.model.vocabulary.RDFS;
+import org.openrdf.model.vocabulary.RDF;
+import org.openrdf.model.vocabulary.RDFS;
 
 import prerna.date.SemossDate;
 import prerna.engine.api.IDatabaseEngine;
@@ -54,59 +54,42 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
-/**
- * Saves the data of a form into an RDF database, and can rename, delete or
- * certify an instance in it. The changes are also written to the audit log of
- * the engine.
- */
 public class RdfFormBuilder extends AbstractFormBuilder {
 
 	protected static final Logger classLogger = LogManager.getLogger(RdfFormBuilder.class);
 
-	//////////////////////////////// RDF CODE ////////////////////////////////
+	/////////////////////////////////////////////RDF CODE/////////////////////////////////////////////
 
-	/**
-	 * Creates a form builder for an engine and makes sure that its audit log table
-	 * exists.
-	 *
-	 * @param engine the RDF engine to change
-	 */
 	protected RdfFormBuilder(IDatabaseEngine engine) {
 		super(engine);
 	}
 
 	/**
-	 * Saves the data of a form into the RDF database. It first removes
-	 * relationships, then removes nodes or some of their properties, then adds
-	 * relationships with their properties, and last adds nodes with their
-	 * properties.
-	 * <p>
-	 * The audit log gets a row for every relationship and property that is added or
-	 * removed, and for every node that is removed.
-	 *
-	 * @param baseURI             the start of the URI of every instance, without a
-	 *                            slash at the end
-	 * @param conceptBaseURI      not read by this method
-	 * @param relationBaseURI     the URI of the general relation, which is the
-	 *                            parent of every relation type
-	 * @param propertyBaseURI     the URI that is the type of every property
-	 * @param nodes               the nodes to add, each with {@code conceptName},
-	 *                            {@code conceptValue} and maybe {@code properties}
-	 * @param relationships       the relationships to add, each with
-	 *                            {@code startNodeType}, {@code startNodeVal},
-	 *                            {@code endNodeType}, {@code endNodeVal},
-	 *                            {@code relType} and maybe {@code properties}
-	 * @param removeNodes         the nodes to remove. A node is removed completely
-	 *                            when its {@code removeNode} value is true,
-	 *                            otherwise only the properties in its list are
-	 *                            removed
-	 * @param removeRelationships the relationships to remove, with the same keys as
-	 *                            the ones to add
+	 * 
+	 * @param engine
+	 * @param baseURI
+	 * @param relationBaseURI
+	 * @param conceptBaseURI
+	 * @param propertyBaseURI
+	 * @param nodes
+	 * @param relationships
+	 * 
+	 * Save data from the form to a RDF Database
+	 * @param auditLogTableName 
+	 * @param formEng 
+	 * @param user 
 	 */
-	protected void saveFormData(String baseURI, String conceptBaseURI, String relationBaseURI, String propertyBaseURI,
-			List<HashMap<String, Object>> nodes, List<HashMap<String, Object>> relationships,
-			List<HashMap<String, Object>> removeNodes, List<HashMap<String, Object>> removeRelationships) {
-		// The loops below share these variables.
+	protected void saveFormData(
+			String baseURI,
+			String conceptBaseURI,
+			String relationBaseURI, 
+			String propertyBaseURI, 
+			List<HashMap<String, Object>> nodes, 
+			List<HashMap<String, Object>> relationships, 
+			List<HashMap<String, Object>> removeNodes, 
+			List<HashMap<String, Object>> removeRelationships)
+	{
+		// get all the necessary values
 		String startNode;
 		String endNode;
 		String subject;
@@ -124,312 +107,258 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 		String propertyURI;
 
 		// for deleting existing relationships
-		for (int i = 0; i < removeRelationships.size(); i++) {
+		for(int i = 0; i < removeRelationships.size(); i++) {
 			Map<String, Object> deleteRelationships = removeRelationships.get(i);
-			// The names become part of a URI, so clean them first: spaces become
-			// underscores and slashes become dashes.
 			startNode = Utility.cleanString(deleteRelationships.get("startNodeVal").toString(), true);
 			endNode = Utility.cleanString(deleteRelationships.get("endNodeVal").toString(), true);
 			subject = deleteRelationships.get("startNodeType").toString();
-			object = deleteRelationships.get("endNodeType").toString();
+			object =  deleteRelationships.get("endNodeType").toString(); 
 			instanceSubjectURI = baseURI + "/Concept/" + Utility.getInstanceName(subject) + "/" + startNode;
-			instanceObjectURI = baseURI + "/Concept/" + Utility.getInstanceName(object) + "/" + endNode;
+			instanceObjectURI = baseURI + "/Concept/" + Utility.getInstanceName(object) + "/" +endNode;
 
 			relationType = Utility.getInstanceName(deleteRelationships.get("relType").toString());
 			baseRelationshipURI = relationBaseURI + "/" + relationType;
-			// The relation between two instances has its own URI, which ends in start:end.
 			instanceRel = startNode + ":" + endNode;
-			instanceRelationshipURI = baseURI + "/Relation/" + relationType + "/" + instanceRel;
+			instanceRelationshipURI =  baseURI + "/Relation/" + relationType + "/" + instanceRel;
 
 			overrideRDFRelationship(instanceSubjectURI, subject, instanceObjectURI, object, baseRelationshipURI);
 		}
 
 		// for deleting existing concepts
-		for (int i = 0; i < removeNodes.size(); i++) {
+		for(int i = 0; i < removeNodes.size(); i++) {
 			Map<String, Object> deleteConcept = removeNodes.get(i);
 			conceptType = deleteConcept.get("conceptName").toString();
 			conceptValue = Utility.cleanString(deleteConcept.get("conceptValue").toString(), true);
 			instanceConceptURI = baseURI + "/Concept/" + Utility.getInstanceName(conceptType) + "/" + conceptValue;
 
-			// With removeNode the whole node goes, without it only the properties in the
-			// list.
 			boolean removeConcept = false;
-			if (deleteConcept.get("removeNode") != null) {
+			if(deleteConcept.get("removeNode") != null) {
 				removeConcept = Boolean.parseBoolean(deleteConcept.get("removeNode").toString());
 			}
 
-			if (removeConcept) {
+			if(removeConcept){
 				// need to delete all properties before deleting concept
 				Set<String> uriBindingList = new HashSet<String>();
 				uriBindingList.add(instanceConceptURI);
 				deleteAllRDFConnectionsToConcept(uriBindingList);
 				removeRDFNodeAndAllProps(uriBindingList);
-			} else if (deleteConcept.containsKey("properties")) {
+			} else if(deleteConcept.containsKey("properties")) {
 				List<Map<String, Object>> properties = (List<Map<String, Object>>) deleteConcept.get("properties");
 
-				for (int j = 0; j < properties.size(); j++) {
+				for(int j = 0; j < properties.size(); j++) {
 					Map<String, Object> property = properties.get(j);
 					propertyURI = property.get("propertyName").toString();
 					propertyValue = property.get("propertyValue");
-
+					
 					// if it is null, there is nothing to remove
-					if (propertyValue == null) {
+					if(propertyValue == null) {
 						continue;
 					}
+					
+					// TODO: trying to account for more FE issues - delete original value being sent
+					// TODO: trying to account for more FE issues - delete original value being sent
+					// TODO: trying to account for more FE issues - delete original value being sent
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{instanceConceptURI, propertyURI, propertyValue, false});
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{instanceConceptURI, propertyURI, Utility.cleanString(propertyValue.toString(), true, false, true), false});
 
-					// The stored value can be the text of the form, the cleaned text, a date or a
-					// number. Remove each of these forms. A statement is an array of subject,
-					// predicate, object and a flag, which is true when the object is a URI and
-					// false when it is a plain value.
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-							new Object[] { instanceConceptURI, propertyURI, propertyValue, false });
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-							new Object[] { instanceConceptURI, propertyURI,
-									Utility.cleanString(propertyValue.toString(), true, false, true), false });
-
-					if (propertyValue instanceof String) {
+					if(propertyValue instanceof String) {
 						// check if string val is a date
-						// Three date formats are tried, one after the other. Not lenient means that a
-						// date that does not exist, such as month 13, is not accepted.
 						SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'");
 						try {
 							dateFormat.setLenient(false);
-							propertyValue = (Date) dateFormat.parse(((String) propertyValue).trim());
+							propertyValue= (Date) dateFormat.parse(((String) propertyValue).trim());
 						} catch (ParseException e) {
-							// The next two formats have underscores, because cleaned text has underscores
-							// where the spaces were.
+							// TODO: trying to account for more FE issues
+							// TODO: trying to account for more FE issues
+							// TODO: trying to account for more FE issues
 							try {
 								dateFormat = new SimpleDateFormat("yyyy-MM-dd_HH:mm:ss");
 								dateFormat.setLenient(false);
-								propertyValue = (Date) dateFormat.parse(((String) propertyValue).trim());
+								propertyValue= (Date) dateFormat.parse(((String) propertyValue).trim());
 							} catch (ParseException e2) {
-								// The last format is for a date such as Jan_05,_2015.
 								dateFormat = new SimpleDateFormat("MMM_dd,_yyyy");
 								try {
 									dateFormat.setLenient(false);
-									propertyValue = (Date) dateFormat.parse(((String) propertyValue).trim());
-								} catch (ParseException e4) {
-									// Not a date, so keep the text.
+									propertyValue= (Date) dateFormat.parse(((String) propertyValue).trim());
+								} catch (ParseException e4) {									
 									propertyValue = propertyValue.toString();
 								}
 							}
 						}
 					}
 
-					if (propertyValue instanceof Date) {
-						// A date of a node is saved with the hour 12. Remove the date with its own
-						// hour, with hour 12 and with hour 0. setHours changes this Date object itself.
+					if(propertyValue instanceof Date) {
 						Date propDateValue = (Date) propertyValue;
-						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-								new Object[] { instanceConceptURI, propertyURI, propDateValue, false });
+						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{instanceConceptURI, propertyURI, propDateValue, false});
 						propDateValue.setHours(12);
-						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-								new Object[] { instanceConceptURI, propertyURI, propDateValue, false });
+						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{instanceConceptURI, propertyURI, propDateValue, false});
 						propDateValue.setHours(0);
-						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-								new Object[] { instanceConceptURI, propertyURI, propDateValue, false });
+						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{instanceConceptURI, propertyURI, propDateValue, false});
 					} else {
-						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-								new Object[] { instanceConceptURI, propertyURI, propertyValue, false });
+						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{instanceConceptURI, propertyURI, propertyValue, false});
 					}
-
-					if (propertyValue instanceof String) {
-						// Text that reads as a number is saved as a number, so remove the number too.
+					
+					if(propertyValue instanceof String) {
+						// TODO: trying to account for more FE issues
+						// TODO: trying to account for more FE issues
+						// TODO: trying to account for more FE issues
 						try {
 							Double maybeThisIsANumber = Double.parseDouble(propertyValue.toString().trim());
-							this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-									new Object[] { instanceConceptURI, propertyURI, maybeThisIsANumber, false });
-						} catch (NumberFormatException e) {
+							this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{instanceConceptURI, propertyURI, maybeThisIsANumber, false});
+						} catch(NumberFormatException e) {
 							// do nothing
 						}
 					}
-					// The stored value can have underscores where the form sends spaces, so remove
-					// the cleaned text too.
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-							new Object[] { instanceConceptURI, propertyURI,
-									Utility.cleanString(propertyValue.toString(), true, false, true), false });
+					// ugh... we need to push forms
+					// values being passed are not properly keeping track of things that have underscores and things that don't
+					// just going to try both versions
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{instanceConceptURI, propertyURI, Utility.cleanString(propertyValue.toString(), true, false, true), false});
 
 					// add audit log statement
 					Calendar cal = Calendar.getInstance();
 					String currTime = DATE_DF.format(cal.getTime());
 					addAuditLog(REMOVE, instanceConceptURI, "", "", propertyURI, propertyValue + "", currTime);
-					// Remove the statement that gives the predicate the type property.
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-							new Object[] { propertyURI, RDF.TYPE, propertyBaseURI, true });
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{propertyURI, RDF.TYPE, propertyBaseURI, true});
 				}
 			}
 		}
 
 		// for adding new relationships
-		for (int i = 0; i < relationships.size(); i++) {
+		for(int i = 0; i < relationships.size(); i++) {
 			Map<String, Object> relationship = relationships.get(i);
 			startNode = Utility.cleanString(relationship.get("startNodeVal").toString(), true);
 			endNode = Utility.cleanString(relationship.get("endNodeVal").toString(), true);
 			subject = relationship.get("startNodeType").toString();
-			object = relationship.get("endNodeType").toString();
+			object =  relationship.get("endNodeType").toString(); 
 			instanceSubjectURI = baseURI + "/Concept/" + Utility.getInstanceName(subject) + "/" + startNode;
-			instanceObjectURI = baseURI + "/Concept/" + Utility.getInstanceName(object) + "/" + endNode;
+			instanceObjectURI = baseURI + "/Concept/" + Utility.getInstanceName(object) + "/" +endNode;
 
 			relationType = Utility.getInstanceName(relationship.get("relType").toString());
 			baseRelationshipURI = relationBaseURI + "/" + relationType;
 			instanceRel = startNode + ":" + endNode;
-			instanceRelationshipURI = baseURI + "/Relation/" + relationType + "/" + instanceRel;
+			instanceRelationshipURI =  baseURI + "/Relation/" + relationType + "/" + instanceRel;
 
-			// Give both nodes their type. Then link them three times: with the general
-			// relation, with the relation type and with the relation of this pair. A query
-			// can use any of the three.
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceSubjectURI, RDF.TYPE, subject, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceObjectURI, RDF.TYPE, object, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceSubjectURI, relationBaseURI, instanceObjectURI, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceSubjectURI, baseRelationshipURI, instanceObjectURI, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceSubjectURI, instanceRelationshipURI, instanceObjectURI, true });
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceSubjectURI, RDF.TYPE, subject, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceObjectURI, RDF.TYPE, object, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceSubjectURI, relationBaseURI, instanceObjectURI, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceSubjectURI, baseRelationshipURI, instanceObjectURI, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceSubjectURI, instanceRelationshipURI, instanceObjectURI, true});
 			// add audit log statement
 			Calendar cal = Calendar.getInstance();
 			String currTime = DATE_DF.format(cal.getTime());
 			addAuditLog(ADD, instanceSubjectURI, baseRelationshipURI, instanceObjectURI, "", "", currTime);
-			// Describe the relation type and the relation of this pair. The relation of the
-			// pair is a child of its type and of the general relation, and its label is
-			// start:end.
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { baseRelationshipURI, RDFS.SUBPROPERTYOF, relationBaseURI, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceRelationshipURI, RDFS.SUBPROPERTYOF, baseRelationshipURI, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceRelationshipURI, RDFS.SUBPROPERTYOF, relationBaseURI, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceRelationshipURI, RDF.TYPE, RDF.PROPERTY, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceRelationshipURI, RDFS.LABEL, instanceRel, false });
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{baseRelationshipURI, RDFS.SUBPROPERTYOF, relationBaseURI, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceRelationshipURI, RDFS.SUBPROPERTYOF, baseRelationshipURI, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceRelationshipURI, RDFS.SUBPROPERTYOF, relationBaseURI, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceRelationshipURI, RDF.TYPE, RDF.PROPERTY, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceRelationshipURI, RDFS.LABEL, instanceRel, false});
+
 
 			// add relationship properties
-			if (relationship.containsKey("properties")) {
+			if(relationship.containsKey("properties")) {
 				List<Map<String, Object>> properties = (List<Map<String, Object>>) relationship.get("properties");
-				for (int j = 0; j < properties.size(); j++) {
+				for(int j = 0; j < properties.size(); j++) {
 					Map<String, Object> property = properties.get(j);
 					propertyValue = property.get("propertyValue");
-					if (propertyValue instanceof String) {
+					if(propertyValue instanceof String) {
 						// check if string val is a date
 						SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'");
 						try {
-							// Lenient means that a date that does not exist rolls over, so month 13 becomes
-							// January of the next year.
 							dateFormat.setLenient(true);
-							propertyValue = (Date) dateFormat.parse(((String) propertyValue).trim());
+							propertyValue= (Date) dateFormat.parse(((String) propertyValue).trim());
 							((Date) propertyValue).setHours(12);
 						} catch (ParseException e) {
-							// Not a date, so keep the text.
 							propertyValue = propertyValue.toString();
 						}
 					}
 					propertyURI = property.get("propertyName").toString();
 
-					// The property belongs to the relation of this pair, so that relation is the
-					// subject.
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-							new Object[] { instanceRelationshipURI, propertyURI, propertyValue, false });
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceRelationshipURI, propertyURI, propertyValue, false});
 					// add audit log statement
 					cal = Calendar.getInstance();
 					currTime = DATE_DF.format(cal.getTime());
 					addAuditLog(ADD, "", instanceRelationshipURI, "", propertyURI, propertyValue + "", currTime);
-					// Give the predicate the type property. The queries in this class find
-					// properties by this type.
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-							new Object[] { propertyURI, RDF.TYPE, propertyBaseURI, true });
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{propertyURI, RDF.TYPE, propertyBaseURI, true});
 				}
 			}
 		}
 
-		// for adding concepts and properties of nodes
-		for (int i = 0; i < nodes.size(); i++) {
+		//for adding concepts and properties of nodes
+		for(int i = 0; i < nodes.size(); i++) {
 			Map<String, Object> concept = nodes.get(i);
 			conceptType = concept.get("conceptName").toString();
 			conceptValue = Utility.cleanString(concept.get("conceptValue").toString(), true);
 
 			instanceConceptURI = baseURI + "/Concept/" + Utility.getInstanceName(conceptType) + "/" + conceptValue;
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceConceptURI, RDF.TYPE, conceptType, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-					new Object[] { instanceConceptURI, RDFS.LABEL, conceptValue, false });
-			if (concept.containsKey("properties")) {
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceConceptURI, RDF.TYPE, conceptType, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceConceptURI, RDFS.LABEL, conceptValue, false});
+			if(concept.containsKey("properties")) {
 				List<HashMap<String, Object>> properties = (List<HashMap<String, Object>>) concept.get("properties");
 
-				for (int j = 0; j < properties.size(); j++) {
+				for(int j = 0; j < properties.size(); j++) {
 					Map<String, Object> property = properties.get(j);
 					propertyValue = property.get("propertyValue");
-					if (propertyValue instanceof String) {
+					if(propertyValue instanceof String) {
 						// check if string val is a date
-						// parse only needs the start of the text to match, so more text after the
-						// seconds is fine.
 						SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss");
 						try {
 							dateFormat.setLenient(true);
-							propertyValue = (Date) dateFormat.parse(((String) propertyValue).trim());
-							// getYear counts from 1900, so 99 is the year 1999.
-							if (((Date) propertyValue).getYear() < 99) {
-								// A date before 1999 is not saved.
+							propertyValue= (Date) dateFormat.parse(((String) propertyValue).trim());
+							if(((Date) propertyValue).getYear() < 99) { // 99 because the rule is 1999 but getYear returns the value minus 1990
+								// TODO: this is a FE bug on forms
+								// just ignore old dates and don't save them
 								continue;
 							}
 							// always set the time to 12
 							((Date) propertyValue).setHours(12);
 						} catch (ParseException e) {
-							// Not a date, so keep the text.
 							propertyValue = propertyValue.toString();
 						}
 					}
-					if (propertyValue instanceof String) {
-						// Save text that reads as a number as a number.
+					if(propertyValue instanceof String) {
+						// TODO: trying to account for more FE issues
+						// TODO: trying to account for more FE issues
+						// TODO: trying to account for more FE issues
 						try {
 							propertyValue = Double.parseDouble(propertyValue.toString().trim());
-						} catch (NumberFormatException e) {
+						} catch(NumberFormatException e) {
 							// do nothing
 						}
 					}
 					propertyURI = property.get("propertyName").toString();
 
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-							new Object[] { instanceConceptURI, propertyURI, propertyValue, false });
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{instanceConceptURI, propertyURI, propertyValue, false});
 					// add audit log statement
 					Calendar cal = Calendar.getInstance();
 					String currTime = DATE_DF.format(cal.getTime());
 					addAuditLog(ADD, instanceConceptURI, "", "", propertyURI, propertyValue + "", currTime);
-					// Give the predicate the type property.
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
-							new Object[] { propertyURI, RDF.TYPE, propertyBaseURI, true });
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, new Object[]{propertyURI, RDF.TYPE, propertyBaseURI, true});
 				}
 			}
 		}
 	}
 
 	/**
-	 * Deletes the relationships of one type between two instances. The properties
-	 * and the label of a relation are only deleted when no other statement uses
-	 * that relation.
-	 *
-	 * @param instanceSubjectURI  the URI of the instance where the relationship
-	 *                            starts
-	 * @param subjectTypeURI      the type of that instance, which is not read by
-	 *                            this method
-	 * @param instanceObjectURI   the URI of the instance where the relationship
-	 *                            ends
-	 * @param objectTypeURI       the type of that instance, which is not read by
-	 *                            this method
-	 * @param baseRelationshipURI the URI of the relation type
+	 * Deletes the relationship and relationship properties that exist between an instance and all other instances of a specified type
+	 * @param instanceSubjectURI
+	 * @param subjectTypeURI
+	 * @param instanceObjectURI
+	 * @param objectTypeURI
+	 * @param baseRelationshipURI
 	 */
-	private void overrideRDFRelationship(String instanceSubjectURI, String subjectTypeURI, String instanceObjectURI,
-			String objectTypeURI, String baseRelationshipURI) {
-		// Find the relationships between the two instances. ?PRED is a relation below
-		// the given relation type. The label and the properties are optional, and every
-		// property is a row of its own.
+	private void overrideRDFRelationship(
+			String instanceSubjectURI,
+			String subjectTypeURI,
+			String instanceObjectURI,
+			String objectTypeURI,
+			String baseRelationshipURI)
+	{
+		// generate the query to override existing rdf relationships
 		StringBuilder query = new StringBuilder("SELECT DISTINCT ?SUB ?PRED ?OBJ ?LABEL ?PROP ?VAL WHERE { ");
 		query.append("BIND(<" + instanceSubjectURI + "> AS ?SUB) ");
 		query.append("BIND(<" + instanceObjectURI + "> AS ?OBJ) ");
-//		query.append("{?SUB <").append(RDF.TYPE).append("> <" + subjectTypeURI + ">} ");
-//		query.append("{?OBJ <").append(RDF.TYPE).append("> <" + objectTypeURI + ">} ");
+		//         query.append("{?SUB <").append(RDF.TYPE).append("> <" + subjectTypeURI + ">} ");
+		//         query.append("{?OBJ <").append(RDF.TYPE).append("> <" + objectTypeURI + ">} ");
 		query.append("{?PRED <").append(RDFS.SUBPROPERTYOF).append("> <" + baseRelationshipURI + ">} ");
 		query.append("{?SUB ?PRED ?OBJ} ");
 		query.append("OPTIONAL{ ?PRED <").append(RDFS.LABEL).append("> ?LABEL} ");
@@ -439,10 +368,9 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 		query.append("} }");
 
 		ISelectWrapper wrapper = WrapperManager.getInstance().getSWrapper(this.engine, query.toString());
-		// The columns have the order of the SELECT: SUB, PRED, OBJ, LABEL, PROP, VAL.
 		String[] names = wrapper.getVariables();
 		String baseRelationURI = "http://semoss.org/ontologies/Relation";
-		while (wrapper.hasNext()) {
+		while(wrapper.hasNext()) {
 			ISelectStatement ss = wrapper.next();
 			String subURI = ss.getRawVar(names[0]) + "";
 			String predURI = ss.getRawVar(names[1]) + "";
@@ -451,28 +379,20 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 			Object propURI = ss.getRawVar(names[4]);
 			Object propVal = ss.getVar(names[5]);
 
-			// Remove all three links between the instances: with the relation of this pair,
-			// with the relation type and with the general relation.
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-					new Object[] { subURI, predURI, objURI, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-					new Object[] { subURI, baseRelationshipURI, objURI, true });
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-					new Object[] { subURI, baseRelationURI, objURI, true });
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{subURI, predURI, objURI, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{subURI, baseRelationshipURI, objURI, true});
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{subURI, baseRelationURI, objURI, true});
 			// add audit log statement
 			Calendar cal = Calendar.getInstance();
 			String currTime = DATE_DF.format(cal.getTime());
 			addAuditLog(REMOVE, subURI, baseRelationshipURI, objURI, "", "", currTime);
-
-			// A URI like .../Relation/type is the relation type itself. Other instances use
-			// it too, so keep its description.
-			if (predURI.startsWith("http://semoss.org/ontologies/Relation/")
-					&& Utility.getClassName(predURI).equals("Relation")) {
+			
+			// do not delete predUris if not instance lvl
+			if(predURI.startsWith("http://semoss.org/ontologies/Relation/") && Utility.getClassName(predURI).equals("Relation")) {
 				continue;
 			}
-			// The URI of an instance relation only has the names of the two nodes in it, so
-			// nodes of other types with the same names can share it. Look for other
-			// statements that use it.
+			// gotta be smart since instance lvl preds are not actually unique
+			// run a query and see
 			StringBuilder miniQ = new StringBuilder("select distinct ?s ?p ?o where {");
 			miniQ.append("bind(<").append(predURI).append("> as ?p)");
 			miniQ.append("{?s ?p ?o} }");
@@ -481,39 +401,30 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 			IRawSelectWrapper wrapper2 = null;
 			try {
 				wrapper2 = WrapperManager.getInstance().getRawWrapper(this.engine, miniQ.toString());
-				if (wrapper2.hasNext()) {
+				if(wrapper2.hasNext()) {
 					otherUris = true;
 				}
 			} catch (Exception e) {
-				classLogger.error("Failed to check whether other statements use the relation {}",
-						Utility.cleanLogString(predURI), e);
+				classLogger.error(Constants.STACKTRACE, e);
 			} finally {
-				if (wrapper2 != null) {
+				if(wrapper2 != null) {
 					try {
 						wrapper2.close();
 					} catch (IOException e) {
-						classLogger.error("Failed to close the query on the relation {}",
-								Utility.cleanLogString(predURI), e);
+						classLogger.error(Constants.STACKTRACE, e);
 					}
 				}
 			}
-
-			if (!otherUris) {
-				// No other statement uses the relation, so remove the statements that describe
-				// it.
-				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-						new Object[] { predURI, RDFS.SUBPROPERTYOF, baseRelationshipURI, true });
-				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-						new Object[] { predURI, RDFS.SUBPROPERTYOF, baseRelationURI, true });
-				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-						new Object[] { predURI, RDF.TYPE, RDF.PROPERTY, true });
-				if (label != null && !label.toString().isEmpty()) {
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-							new Object[] { predURI, RDFS.LABEL, label.toString(), false });
+			
+			if(!otherUris) {
+				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{predURI, RDFS.SUBPROPERTYOF, baseRelationshipURI, true});
+				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{predURI, RDFS.SUBPROPERTYOF, baseRelationURI, true});
+				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{predURI, RDF.TYPE, RDF.PROPERTY, true});
+				if(label != null && !label.toString().isEmpty()) {
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{predURI, RDFS.LABEL, label.toString(), false});
 				}
-				if (propURI != null && !propURI.toString().isEmpty()) {
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-							new Object[] { predURI, propURI.toString(), propVal, false });
+				if(propURI != null && !propURI.toString().isEmpty()) {
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{predURI, propURI.toString(), propVal, false});
 					// add audit log statement
 					currTime = DATE_DF.format(cal.getTime());
 					addAuditLog(REMOVE, "", predURI, "", propURI.toString(), propVal + "", currTime);
@@ -522,29 +433,19 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 		}
 	}
 
-	/**
-	 * Deletes concepts with all their relationships in both directions, the
-	 * properties of those relationships and the properties of the concepts.
-	 *
-	 * @param uriBindingList the URIs of the concepts to delete. Nothing happens
-	 *                       when it is empty
-	 */
 	private void deleteAllRDFConnectionsToConcept(Set<String> uriBindingList) {
-		// The first query finds the relationships that start at the concepts, the
-		// second one those that end at them.
-		String[] queries = new String[] { generateDeleteAllRDFConnectionsToConceptQuery(uriBindingList, true),
-				generateDeleteAllRDFConnectionsToConceptQuery(uriBindingList, false) };
+		String[] queries = new String[]{
+				generateDeleteAllRDFConnectionsToConceptQuery(uriBindingList, true),
+				generateDeleteAllRDFConnectionsToConceptQuery(uriBindingList, false)};
 
 		String baseRel = "http://semoss.org/ontologies/Relation";
-		for (String query : queries) {
-			if (query == null) {
-				// There is no query when the list of concepts is empty.
+		for(String query : queries) {
+			if(query == null) {
 				continue;
 			}
 			ISelectWrapper wrapper = WrapperManager.getInstance().getSWrapper(this.engine, query);
-			// The columns have the order of the SELECT: SUB, PRED, OBJ, LABEL, PROP, VAL.
 			String[] names = wrapper.getVariables();
-			while (wrapper.hasNext()) {
+			while(wrapper.hasNext()) {
 				ISelectStatement ss = wrapper.next();
 				String subURI = ss.getRawVar(names[0]) + "";
 				String predURI = ss.getRawVar(names[1]) + "";
@@ -553,48 +454,40 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 				Object propURI = ss.getRawVar(names[4]);
 				Object propVal = ss.getVar(names[5]);
 
-				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-						new Object[] { subURI, predURI, objURI, true });
+				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{subURI, predURI, objURI, true});
 				// add audit log statement
 				Calendar cal = Calendar.getInstance();
 				String currTime = DATE_DF.format(cal.getTime());
 				addAuditLog(REMOVE, subURI, predURI, objURI, "", "", currTime);
-				if (label != null && !label.toString().isEmpty()) {
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-							new Object[] { predURI, RDFS.LABEL, label, false });
+				if(label != null && !label.toString().isEmpty()) {
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{predURI, RDFS.LABEL, label, false});
 				}
-				if (propURI != null && !propURI.toString().isEmpty()) {
-					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-							new Object[] { predURI, propURI, propVal, false });
+				if(propURI != null && !propURI.toString().isEmpty()) {
+					this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{predURI, propURI, propVal, false});
 					// add audit log statement
 					cal = Calendar.getInstance();
 					currTime = DATE_DF.format(cal.getTime());
 					addAuditLog(REMOVE, "", predURI, "", propURI.toString(), propVal + "", currTime);
 				}
 
-				// Remove the statements that describe the relation. The general relation is
-				// shared by all nodes, so skip it.
-				if (!predURI.equals(baseRel)) {
-					// The regular expression cuts off everything up to and including
-					// "ontologies/Relation/". What is left is type/start:end for the relation of a
-					// pair, and only the type for a relation type.
+				// need to do a lot of stuff for relationships
+				// ignore the base Relation
+				if(!predURI.equals(baseRel)) {
+					// remove the prefix so we only get RelType/Instance
+					// assuming the instance is there..
 					String suffix = predURI.replaceAll(".*ontologies/Relation/", "");
-					if (suffix.contains("/")) {
+					if(suffix.contains("/")) {
 						String[] split = suffix.split("/");
 						String relType = split[0];
 
 						// delete the sub properties around the instance
 						String baseRelationURI = baseRel + "/" + relType;
-						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-								new Object[] { predURI, RDFS.SUBPROPERTYOF, baseRel, true });
-						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-								new Object[] { predURI, RDFS.SUBPROPERTYOF, baseRelationURI, true });
-						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-								new Object[] { predURI, RDF.TYPE, RDF.PROPERTY, true });
+						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{predURI, RDFS.SUBPROPERTYOF, baseRel, true});
+						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{predURI, RDFS.SUBPROPERTYOF, baseRelationURI, true});
+						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{predURI, RDF.TYPE, RDF.PROPERTY, true});
 
 						// and delete the base rel directly between the subject and object
-						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-								new Object[] { subURI, baseRelationURI, objURI, true });
+						this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{subURI, baseRelationURI, objURI, true});
 					}
 				}
 			}
@@ -604,23 +497,16 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 	}
 
 	/**
-	 * Builds the query that finds the relationships of the given concepts in one
-	 * direction. The columns are the start node, the relation, the end node, the
-	 * label of the relation, and a property of the relation with its value.
-	 *
-	 * @param conceptURI the URIs of the concepts
-	 * @param downstream true for relationships that start at the concepts, false
-	 *                   for relationships that end at them
-	 * @return the SPARQL query, or null when there are no concepts
+	 * 
+	 * @param conceptURI
+	 * @param downstream
+	 * @return
 	 */
 	private String generateDeleteAllRDFConnectionsToConceptQuery(Set<String> conceptURI, boolean downstream) {
-		if (conceptURI.isEmpty()) {
+		if(conceptURI.isEmpty()) {
 			return null;
 		}
 		StringBuilder query = new StringBuilder("SELECT DISTINCT ?SUB ?PRED ?OBJ ?LABEL ?PROP ?VAL WHERE { ");
-		// The part before UNION finds every relationship and its label. The part after
-		// UNION finds only relationships that have properties, with one property per
-		// row.
 		query.append("{ ");
 		query.append("{?PRED <").append(RDFS.SUBPROPERTYOF).append("> <http://semoss.org/ontologies/Relation>} ");
 		query.append("{?SUB ?PRED ?OBJ} ");
@@ -632,15 +518,12 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 		query.append("{?PROP <").append(RDF.TYPE).append("> <http://semoss.org/ontologies/Relation/Contains>} ");
 		query.append("{?PRED ?PROP ?VAL} ");
 		query.append("} }");
-		// BINDINGS lists the values that a variable can have, here the URIs of the
-		// concepts. The variable decides the direction: ?SUB is the start of the
-		// relationship and ?OBJ is the end.
-		if (downstream) {
+		if(downstream) {
 			query.append("BINDINGS ?SUB {");
 		} else {
 			query.append("BINDINGS ?OBJ {");
 		}
-		for (String concept : conceptURI) {
+		for(String concept : conceptURI) {
 			query.append("(<");
 			query.append(concept);
 			query.append(">)");
@@ -650,14 +533,8 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 		return query.toString();
 	}
 
-	/**
-	 * Deletes the properties, the type and the label of the given nodes. The
-	 * relationships of the nodes are not touched.
-	 *
-	 * @param uriBindingList the URIs of the nodes. Nothing happens when it is empty
-	 */
 	private void removeRDFNodeAndAllProps(Set<String> uriBindingList) {
-		if (uriBindingList.isEmpty()) {
+		if(uriBindingList.isEmpty()) {
 			return;
 		}
 
@@ -665,9 +542,8 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 		StringBuilder query = new StringBuilder("SELECT DISTINCT ?NODE ?PROP ?VAL WHERE { ");
 		query.append("{?PROP <").append(RDF.TYPE).append("> <http://semoss.org/ontologies/Relation/Contains>} ");
 		query.append("{?NODE ?PROP ?VAL} } ");
-		// BINDINGS limits ?NODE to the given nodes.
 		query.append("BINDINGS ?NODE {");
-		for (String concept : uriBindingList) {
+		for(String concept : uriBindingList) {
 			query.append("(<");
 			query.append(concept);
 			query.append(">)");
@@ -676,14 +552,13 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 
 		ISelectWrapper wrapper = WrapperManager.getInstance().getSWrapper(this.engine, query.toString());
 		String[] names = wrapper.getVariables();
-		while (wrapper.hasNext()) {
+		while(wrapper.hasNext()) {
 			ISelectStatement ss = wrapper.next();
 			String nodeURI = ss.getRawVar(names[0]) + "";
 			String propURI = ss.getRawVar(names[1]) + "";
 			Object propVal = ss.getVar(names[2]);
 
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-					new Object[] { nodeURI, propURI, propVal, false });
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{nodeURI, propURI, propVal, false});
 			// add audit log statement
 			Calendar cal = Calendar.getInstance();
 			String currTime = DATE_DF.format(cal.getTime());
@@ -692,106 +567,87 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 
 		// deletes the instances
 		String semossBaseConcept = "http://semoss.org/ontologies/Concept";
-		for (String nodeURI : uriBindingList) {
-			// The type name is the part of the node URI before the last one, as in
-			// .../Concept/type/name.
+		for(String nodeURI : uriBindingList) {
 			String typeURI = semossBaseConcept + "/" + Utility.getClassName(nodeURI);
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-					new Object[] { nodeURI, RDF.TYPE, typeURI, true });
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{nodeURI, RDF.TYPE, typeURI, true});
 			// add audit log statement
 			Calendar cal = Calendar.getInstance();
 			String currTime = DATE_DF.format(cal.getTime());
 			addAuditLog(REMOVE, nodeURI, "", "", "", "", currTime);
-			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT,
-					new Object[] { nodeURI, RDFS.LABEL, Utility.getInstanceName(nodeURI), false });
+			this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, new Object[]{nodeURI, RDFS.LABEL, Utility.getInstanceName(nodeURI), false});
 		}
 	}
 
 	/**
-	 * Gives an instance a new URI in every statement of the database, or deletes
-	 * all its statements, and commits the change. A query that fails is logged, and
-	 * the statements that were read are still changed.
-	 *
-	 * @param origName              the full URI of the instance
-	 * @param newName               the full new URI, whose last part becomes the
-	 *                              new label
-	 * @param deleteInstanceBoolean true to delete the statements and not add them
-	 *                              again with the new URI
+	 * Since this is an RDF engine, the inputs are full URIs
+	 * @param origName
+	 * @param newName
+	 * @param deleteInstanceBoolean
 	 */
 	@Override
 	public void modifyInstanceValue(String origName, String newName, boolean deleteInstanceBoolean) {
 		String newInstanceName = Utility.getInstanceName(newName);
 
-		// Read the statements that have the instance as subject: its properties, type,
-		// label and the relationships that start at it.
+		// get all the subjects
 		List<Object[]> upTriples = new Vector<Object[]>();
-		String upQuery = "SELECT DISTINCT ?s ?p ?o WHERE {" + "BIND(<" + origName + "> AS ?s)" + "{?s ?p ?o}" + "}";
+		String upQuery = "SELECT DISTINCT ?s ?p ?o WHERE {"
+				+ "BIND(<" + origName + "> AS ?s)"
+				+ "{?s ?p ?o}"
+				+ "}";
 		IRawSelectWrapper upIt = null;
 		try {
-			upIt = WrapperManager.getInstance().getRawWrapper(this.engine, upQuery);
+			upIt = WrapperManager.getInstance().getRawWrapper(this.engine , upQuery);
 			storeValues(upIt, upTriples);
 		} catch (Exception e) {
-			classLogger.error("Failed to read the statements that have {} as subject", Utility.cleanLogString(origName),
-					e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
-			if (upIt != null) {
+			if(upIt != null) {
 				try {
 					upIt.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close the query on the statements that have {} as subject",
-							Utility.cleanLogString(origName), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
 
-		// Read the statements that have the instance as object, such as the
-		// relationships that end at it.
+		// get all the objects
 		List<Object[]> downTriples = new Vector<Object[]>();
-		String downQuery = "SELECT DISTINCT ?s ?p ?o WHERE {" + "BIND(<" + origName + "> AS ?o)" + "{?s ?p ?o}" + "}";
+		String downQuery = "SELECT DISTINCT ?s ?p ?o WHERE {"
+				+ "BIND(<" + origName + "> AS ?o)"
+				+ "{?s ?p ?o}"
+				+ "}";
 
 		IRawSelectWrapper downIt = null;
 		try {
-			downIt = WrapperManager.getInstance().getRawWrapper(this.engine, downQuery);
+			downIt = WrapperManager.getInstance().getRawWrapper(this.engine , downQuery);
 			storeValues(downIt, downTriples);
 		} catch (Exception e) {
-			classLogger.error("Failed to read the statements that have {} as object", Utility.cleanLogString(origName),
-					e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
-			if (downIt != null) {
+			if(downIt != null) {
 				try {
 					downIt.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close the query on the statements that have {} as object",
-							Utility.cleanLogString(origName), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
 
-		// Remove the statements first. deleteTriples also turns date texts in these
-		// lists into Date objects, and the lists are used again below.
+		// now go through and modify where necessary
 		deleteTriples(upTriples);
 		deleteTriples(downTriples);
 
-		if (!deleteInstanceBoolean) {
+		if(!deleteInstanceBoolean) {
 			addUpTriples(upTriples, newName, newInstanceName);
 			addDownTriples(downTriples, newName);
 		}
 
-		this.engine.commit();
+		this.engine.commit();		
 	}
 
-	/**
-	 * Adds the statements of an instance again with a new subject. The label is
-	 * replaced with the new name.
-	 *
-	 * @param triples the statements, each an array of subject, predicate, object
-	 *                and a flag that is true when the object is a URI
-	 * @param newUri  the new URI of the instance
-	 * @param newName the new label of the instance
-	 */
 	protected void addUpTriples(List<Object[]> triples, String newUri, String newName) {
 		int size = triples.size();
-		for (int i = 0; i < size; i++) {
+		for(int i = 0; i < size; i++) {
 			Object[] data = triples.get(i);
 			// we replace the subject with the new uri we are adding
 			Object[] statement = new Object[4];
@@ -800,8 +656,7 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 			statement[2] = data[2];
 			statement[3] = data[3];
 
-			// The engine only saves a date as a date when it gets a Date object. If the
-			// object is not a text or does not parse as a date, it stays as it is.
+			//handles if the instance of the object is a date. The doAction (used for add and delete, needs a specific date object for dates)
 			try {
 				statement[2] = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.sss'Z'").parse((String) statement[2]);
 			} catch (Exception e) {
@@ -809,7 +664,7 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 			}
 
 			// need to take into consideration if this is the label we add for each node
-			if (statement[1].toString().equals(RDFS.LABEL.stringValue())) {
+			if(statement[1].toString().equals(RDFS.LABEL.stringValue())) {
 				statement[2] = newName;
 				statement[3] = false;
 			}
@@ -819,21 +674,13 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 			// add audit log statement
 			Calendar cal = Calendar.getInstance();
 			String currTime = DATE_DF.format(cal.getTime());
-			addAuditLog(ADD, statement[0].toString(), statement[1].toString(), statement[2].toString(), "", "",
-					currTime);
+			addAuditLog(ADD, statement[0].toString(), statement[1].toString(), statement[2].toString(), "", "", currTime);
 		}
 	}
 
-	/**
-	 * Adds the statements that point to an instance again with a new object.
-	 *
-	 * @param triples the statements, each an array of subject, predicate, object
-	 *                and a flag that is true when the object is a URI
-	 * @param newUri  the new URI of the instance
-	 */
 	protected void addDownTriples(List<Object[]> triples, String newUri) {
 		int size = triples.size();
-		for (int i = 0; i < size; i++) {
+		for(int i = 0; i < size; i++) {
 			Object[] data = triples.get(i);
 			// we replace the object with the new uri we are adding
 			Object[] statement = new Object[4];
@@ -847,31 +694,21 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 			// add audit log statement
 			Calendar cal = Calendar.getInstance();
 			String currTime = DATE_DF.format(cal.getTime());
-			// The flag is true for a relationship and false for a property. The audit log
-			// has different columns for the two.
-			if ((boolean) statement[3] == true) {
-				addAuditLog(ADD, statement[0].toString(), statement[1].toString(), statement[2].toString(), "", "",
-						currTime);
+			// determine if we are deleting a concept or a property
+			// true means it is a relationship
+			if((boolean) statement[3] == true ) {	
+				addAuditLog(ADD, statement[0].toString(), statement[1].toString(), statement[2].toString(), "", "", currTime);
 			} else {
-				addAuditLog(ADD, statement[0].toString(), "", "", statement[1].toString(), statement[2].toString(),
-						currTime);
+				addAuditLog(ADD, statement[0].toString(), "", "", statement[1].toString(), statement[2].toString(), currTime);
 			}
 		}
 	}
 
-	/**
-	 * Removes statements from the database. A date text in the object of a
-	 * statement is replaced with a {@link Date} in the given array too.
-	 *
-	 * @param triples the statements, each an array of subject, predicate, object
-	 *                and a flag that is true when the object is a URI
-	 */
 	protected void deleteTriples(List<Object[]> triples) {
 		int size = triples.size();
-		for (int i = 0; i < size; i++) {
+		for(int i = 0; i < size; i++) {
 			Object[] statement = triples.get(i);
-			// The engine only finds a stored date when it gets a Date object. If the object
-			// is not a text or does not parse as a date, it stays as it is.
+			//handles if the instance of the object is a date. The doAction (used for add and delete, needs a specific date object for dates)
 			try {
 				statement[2] = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.sss'Z'").parse((String) statement[2]);
 			} catch (Exception e) {
@@ -882,50 +719,43 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 			// add audit log statement
 			Calendar cal = Calendar.getInstance();
 			String currTime = DATE_DF.format(cal.getTime());
-			// The flag is true for a relationship and false for a property. The audit log
-			// has different columns for the two.
-			if ((boolean) statement[3] == true) {
-				addAuditLog(REMOVE, statement[0].toString(), statement[1].toString(), statement[2].toString(), "", "",
-						currTime);
+			// determine if we are deleting a concept or a property
+			// true means it is a relationship
+			if((boolean) statement[3] == true ) {
+				addAuditLog(REMOVE, statement[0].toString(), statement[1].toString(), statement[2].toString(), "", "", currTime);
 			} else {
-				addAuditLog(REMOVE, statement[0].toString(), "", "", statement[1].toString(), statement[2].toString(),
-						currTime);
+				addAuditLog(REMOVE, statement[0].toString(), "", "", statement[1].toString(), statement[2].toString(), currTime);
 			}
 		}
 	}
 
 	/**
-	 * Reads all rows of a query for subject, predicate and object, and adds each
-	 * row to the list as an array of four values. The fourth value is false when
-	 * the object is a plain value and true when it is a URI. The iterator is not
-	 * closed.
-	 *
-	 * @param it        the rows of the query
-	 * @param listToAdd the list that gets the statements
+	 * Go through the iterator and add it to the list
+	 * @param it
+	 * @param listToAdd
 	 */
 	protected void storeValues(IRawSelectWrapper it, List<Object[]> listToAdd) {
-		while (it.hasNext()) {
+		while(it.hasNext()) {
 			IHeadersDataRow datarow = it.next();
-			// instance uri
+			//instance uri
 			Object[] rawTriple = datarow.getRawValues();
-			// only instance name
+			//only instance name
 			Object[] cleanTriple = datarow.getValues();
 
 			// we need to also consider
 			// if the last thing is a literal
 			// or if it is a uri
 			Object[] adjustedTriple = new Object[4];
-			for (int i = 0; i < 3; i++) {
+			for(int i = 0; i < 3; i++) {
 				adjustedTriple[i] = rawTriple[i];
 			}
 
 			// if its a literal
 			// use the clean value
 			// checks the relationship to see if this a property or an RDF label
-			// NOTE: There is a "/" after contains, because some concepts have the
-			// relationship: contains, so need to make sure just properties are grabbed
-			if (adjustedTriple[1].toString().startsWith("http://semoss.org/ontologies/Relation/Contains/")
-					|| adjustedTriple[1].toString().equals(RDFS.LABEL.toString())) {
+			// NOTE: There is a "/" after contains, because some concepts have the relationship: contains, so need to make sure just properties are grabbed
+			if(adjustedTriple[1].toString().startsWith("http://semoss.org/ontologies/Relation/Contains/") 
+					|| adjustedTriple[1].toString().equals(RDFS.LABEL.toString()) ) {
 				adjustedTriple[2] = cleanTriple[2];
 				adjustedTriple[3] = false;
 			} else {
@@ -936,20 +766,8 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 		}
 	}
 
-	/**
-	 * Certifies an instance: raises its certification version by one, sets the date
-	 * and the user of the certification, and commits. The first version is 1. The
-	 * values that were there are removed, and the certification is also written to
-	 * the audit log.
-	 *
-	 * @param conceptType  the name of the concept, which is added to the base URI
-	 *                     of the engine
-	 * @param instanceName the name of the instance, which is the last part of its
-	 *                     URI
-	 */
 	@Override
 	public void certifyInstance(String conceptType, String instanceName) {
-		// All dates and log rows of this certification use this one time.
 		Calendar cal = Calendar.getInstance();
 		String currTime = null;
 
@@ -960,20 +778,20 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 
 		// 1) delete old values
 		Double oldVersion = null;
-		// A row is only found when the instance has all three properties.
-		String getPrevValuesQuery = "select distinct ?i ?v ?t ?u where {BIND(<" + instanceUri + "> as ?i) " + "{?i <"
-				+ versionPropUri + "> ?v}" + "{?i <" + timePropUri + "> ?t}" + "{?i <" + userPropUri + "> ?u}" + "}";
+		String getPrevValuesQuery = "select distinct ?i ?v ?t ?u where {BIND(<" + instanceUri + "> as ?i) "
+				+ "{?i <" + versionPropUri + "> ?v}"
+				+ "{?i <" + timePropUri + "> ?t}"
+				+ "{?i <" + userPropUri + "> ?u}"
+				+ "}";
 
 		IRawSelectWrapper wrapper = null;
 		try {
 			wrapper = WrapperManager.getInstance().getRawWrapper(this.engine, getPrevValuesQuery);
-			while (wrapper.hasNext()) {
+			while(wrapper.hasNext()) {
 				IHeadersDataRow row = wrapper.next();
 				Object[] uris = row.getRawValues();
 				Object[] clean = row.getValues();
 
-				// A statement is an array of subject, predicate, object and a flag that is
-				// false for a plain value. The array is used again for the next property.
 				Object[] statement = new Object[4];
 				statement[0] = uris[0];
 				statement[1] = versionPropUri;
@@ -984,13 +802,11 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, statement);
 				// audit
 				currTime = DATE_DF.format(cal.getTime());
-				addAuditLog(REMOVE, statement[0].toString(), "", "", statement[1].toString(), statement[2].toString(),
-						currTime);
+				addAuditLog(REMOVE, statement[0].toString(), "", "", statement[1].toString(), statement[2].toString(), currTime);
 
 				// repeat for all the props
 				statement[1] = timePropUri;
-				// The engine only finds a stored date when it gets a Date object.
-				if (clean[2] instanceof SemossDate) {
+				if(clean[2] instanceof SemossDate) {
 					statement[2] = ((SemossDate) clean[2]).getDate();
 				} else {
 					statement[2] = clean[2];
@@ -998,36 +814,32 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, statement);
 				// audit
 				currTime = DATE_DF.format(cal.getTime());
-				addAuditLog(REMOVE, statement[0].toString(), "", "", statement[1].toString(), statement[2].toString(),
-						currTime);
+				addAuditLog(REMOVE, statement[0].toString(), "", "", statement[1].toString(), statement[2].toString(), currTime);
 
 				statement[1] = userPropUri;
 				statement[2] = clean[3];
 				this.engine.doAction(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, statement);
 				// audit
 				currTime = DATE_DF.format(cal.getTime());
-				addAuditLog(REMOVE, statement[0].toString(), "", "", statement[1].toString(), statement[2].toString(),
-						currTime);
+				addAuditLog(REMOVE, statement[0].toString(), "", "", statement[1].toString(), statement[2].toString(), currTime);
 
 				// get the old version so we can update it
 				oldVersion = Double.parseDouble(clean[1] + "");
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to remove the saved version, time and user of instance {}",
-					Utility.cleanLogString(instanceUri), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
-			if (wrapper != null) {
+			if(wrapper != null) {
 				try {
 					wrapper.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close the query on the saved version of instance {}",
-							Utility.cleanLogString(instanceUri), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
 
-		// 2) add new values
-		if (oldVersion == null) {
+		// 2)  add new values
+		if(oldVersion == null) {
 			oldVersion = 0.0;
 		}
 		Double newVersion = oldVersion + 1;
@@ -1048,7 +860,7 @@ public class RdfFormBuilder extends AbstractFormBuilder {
 		this.engine.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, statement);
 		// audit
 		currTime = DATE_DF.format(cal.getTime());
-		addAuditLog(ADD, instanceUri, "", "", userPropUri, this.user, currTime);
+		addAuditLog(ADD,instanceUri, "", "", userPropUri, this.user, currTime);
 
 		statement[1] = timePropUri;
 		statement[2] = cal.getTime();

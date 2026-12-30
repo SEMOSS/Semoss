@@ -35,10 +35,8 @@ import java.util.Map;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
-import prerna.engine.api.IGuardrailReactorFunctionEngine;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -56,7 +54,6 @@ public class GetEngineUsageReactor extends AbstractReactor {
 	private static final String JAVA = "java";
 	private static final String JAVASCRIPT = "javascript";
 	private static final String PIXEL = "pixel";
-	private static final String GUARDRAIL = "guardrail";
 	private static final String LANGCHAIN = "LANGCHAIN";
 	private static final String OPENAI = "OPENAI";
 	private static final String ANTHROPIC = "ANTHROPIC";
@@ -73,9 +70,8 @@ public class GetEngineUsageReactor extends AbstractReactor {
 	private static final String PYTHON_LABEL = "How to use in Python";
 	private static final String JAVA_LABEL = "How to use in Java";
 	private static final String JAVASCRIPT_LABEL = "How to use in JavaScript/TypeScript with the @semoss/sdk";
-	private static final String GUARDRAIL_LABEL = "How to configure the guardrail pipeline JSON";
 	private static final String LANGCHAIN_LABEL = "How to use with LangChain API";
-	private static final String OPENAI_LABEL = "How to use with the OpenAI API";
+	private static final String OPENAI_LABEL = "How to use externally with OpenAI API";
 	private static final String ANTHROPIC_LABEL = "How to use externally with Anthropic API";
 	private static final String OLLAMA_LABEL = "How to use externally with Ollama API";
 
@@ -88,12 +84,10 @@ public class GetEngineUsageReactor extends AbstractReactor {
 
 			Every engine is addressed by its `engineId` and does the same work no matter which channel calls it. Pick the tab that matches where your code runs:
 
-			| Tab | Where it runs | What it calls |
-			| --- | --- | --- |
-			| Pixel | anywhere that can make a REST call | the platform's server-side scripting language, submitted to the `runPixel` endpoint. Every other channel wraps it, so this tab is the reference for what each operation actually does |
-			| JavaScript/TypeScript | app front ends | `runPixel` from the `@semoss/sdk` package |
-			| Python | notebooks and server-side scripts | engine classes from the `ai_server` package, which build the Pixel and hand back a plain dict |
-			| Java | reactors and other server-side code | `Utility` helpers |
+			- **Pixel** - the platform's server-side scripting language, submitted to the `runPixel` REST endpoint. Every other channel is a wrapper around it, so this tab is the reference for what each operation actually does.
+			- **JavaScript/TypeScript** - `runPixel` from the `@semoss/sdk` package, for app front ends.
+			- **Python** - engine classes from the `ai_server` package, which build the Pixel and hand back a plain dict.
+			- **Java** - `Utility` helpers, for reactors and other server-side code.
 
 			Some engine types add further tabs, for example LangChain adapters or an OpenAI-compatible endpoint for a Model engine.
 
@@ -101,12 +95,10 @@ public class GetEngineUsageReactor extends AbstractReactor {
 
 			`runPixel` returns a JSON envelope rather than a bare result:
 
-			| Field | What it tells you |
-			| --- | --- |
-			| `pixelReturn[i].output` | the result of the i-th expression you submitted. This is the payload each tab documents |
-			| `pixelReturn[i].operationType` | `["ERROR"]` means that expression failed and its `output` is the error message |
-			| `pixelReturn[i].isMeta` | `true` marks a bookkeeping entry; skip them |
-			| `insightID` | identifies the session the Pixel ran under. Reuse it to keep server-side state across calls |
+			- `pixelReturn[i].output` holds the result of the i-th expression you submitted. This is the payload each tab documents.
+			- `pixelReturn[i].operationType` of `["ERROR"]` means that expression failed and its `output` is the error message.
+			- Entries with `isMeta` set to `true` are bookkeeping; skip them.
+			- `insightID` identifies the session the Pixel ran under. Reuse it to keep server-side state across calls.
 
 			The SDKs unwrap most of that for you. The Python engine classes return `pixelReturn[0].output` directly, and `runPixel` from `@semoss/sdk` returns the parsed envelope alongside an `errors` array it pre-collects from every `ERROR` entry, so one check covers both transport and application failures.
 
@@ -183,8 +175,6 @@ public class GetEngineUsageReactor extends AbstractReactor {
 			return getVectorUsage(engineId);
 		case FUNCTION:
 			return getFunctionUsage(engineId);
-		case GUARDRAIL:
-			return getGuardrailUsage(engineId);
 		default:
 			return getPendingUsage();
 		}
@@ -198,22 +188,17 @@ public class GetEngineUsageReactor extends AbstractReactor {
 
 						## What you can do
 
-						| Capability | How |
-						| --- | --- |
-						| Generate text | send a prompt and get the model's answer back |
-						| Hold a conversation | chat calls are stateful by default; a *room* holds the history so follow-up turns build on earlier ones |
-						| Send media | pass a public URL or an uploaded file of any type (image, pdf, document, spreadsheet, audio, video); what the model can actually read depends on the model |
-						| Constrain the output | pass a JSON schema and get schema-valid JSON back |
-						| Create embeddings | turn text into vectors, usually to store in a Vector engine |
-						| Rerank | order search results or texts by how well each one answers a question, with a reranking model |
+						- **Generate text** - send a prompt and get the model's answer back.
+						- **Hold a conversation** - chat calls are stateful by default; a *room* holds the history so follow-up turns build on earlier ones.
+						- **Send images** - pass a public URL or an uploaded file to a vision-capable model.
+						- **Constrain the output** - pass a JSON schema and get schema-valid JSON back.
+						- **Create embeddings** - turn text into vectors, usually to store in a Vector engine.
 
 						## Key concepts
 
-						| Concept | What to know |
-						| --- | --- |
-						| Rooms | pass a `roomId` (Pixel, JavaScript) or `room_id` (Python) to keep a thread going. Omit it and the current insight id is used as the room identifier |
-						| schemaVersion 2 responses | `response` is the concatenated text kept for convenience; `parts` is the full ordered content and can mix modalities in one turn (text, thinking, tool_call, tool_result, media). `messageType` (`CHAT`, `TOOL`, `IMAGE`) summarizes the turn |
-						| Token accounting | every response carries `numberOfTokensInPrompt` and `numberOfTokensInResponse`, plus cache and thinking counts when the provider reports them |
+						- **Rooms.** Pass a `roomId` (Pixel, JavaScript) or `room_id` (Python) to keep a thread going. Omit it and the current insight id is used as the room identifier.
+						- **schemaVersion 2 responses.** `response` is the concatenated text kept for convenience; `parts` is the full ordered content and can mix modalities in one turn (text, thinking, tool_call, tool_result, media). `messageType` (`CHAT`, `TOOL`, `IMAGE`) summarizes the turn.
+						- **Token accounting.** Every response carries `numberOfTokensInPrompt` and `numberOfTokensInResponse`, plus cache and thinking counts when the provider reports them.
 
 						"""
 						+ PLATFORM_INTRODUCTION,
@@ -290,13 +275,11 @@ public class GetEngineUsageReactor extends AbstractReactor {
 						]
 						```
 
-						Generation with Media
-
-						`media` takes the name of a file already uploaded to the insight or room, or a base64 data uri. Any file type is accepted - image, pdf, document, spreadsheet, audio, video - and what the model can read depends on the model.
+						Generation with Image
 
 						```
-						LLM(engine = "<engineid>", roomId = "my_room_id", command = "<encode>Sample Question With Media</encode>", url = "https://your_image_url.com");
-						LLM(engine = "<engineid>", roomId = "my_room_id", command = "<encode>Sample Question With Media</encode>", media = "myReport.pdf");
+						LLM(engine = "<engineid>", roomId = "my_room_id", command = "<encode>Sample Question With Image</encode>", url = "https://your_image_url.com");
+						LLM(engine = "<engineid>", roomId = "my_room_id", command = "<encode>Sample Question With Image</encode>", image = "myImage.png");
 						```
 
 						Example Output
@@ -356,84 +339,6 @@ public class GetEngineUsageReactor extends AbstractReactor {
 						    ]
 						}
 						```
-
-						Reranking (Rerank engines)
-
-						Only for model engines registered with `MODEL_TYPE` `RERANK`. Instead of generating text, the model reads the question with each text and scores how well the text answers it. Scores compare within one call only.
-
-						`Rerank` takes the results of a vector database search and returns the best ones first, each with its `Rerank_Score`. Search for more results than needed, then keep the best few.
-
-						```
-						VectorDatabaseQuery(engine = "<your vector engine id>", command = "<encode>Who wrote the report?</encode>", limit = [50])
-						    | Rerank(engine = "<engineid>", command = "<encode>Who wrote the report?</encode>", limit = [5]);
-						```
-
-						`RerankDocuments` orders any list of texts. Each result has the `index` of the text in `values` and its `score`.
-
-						```
-						RerankDocuments(engine = "<engineid>", command = "<encode>Who wrote the report?</encode>", values = ["The sky is blue.", "Ana wrote the report."], limit = [1]);
-						```
-
-						Example Output
-
-						Same envelope; the ranking is at `pixelReturn[0].output.response`.
-
-						```json
-						"output": {
-						    "response": [{"index": 1, "score": 0.94}],
-						    "numberOfTokensInPrompt": 14,
-						    "numberOfTokensInResponse": 0
-						}
-						```
-
-						Decisions (TypeSafe engines)
-
-						Only for model engines registered with `MODEL_TYPE` `TYPESAFE` (for example Jev). Instead of generating text, the model answers named questions about `state` with calibrated values. It creates no chat messages and uses no room. Pixel is the only way to call it for now; the Python, JavaScript, and LangChain clients do not wrap it yet.
-
-						```
-						TypeSafe(engine = "<engineid>", state = [{"ticket": "I was charged twice and need a refund today."}], questions = [{
-						    "department": {"type": "choice", "instructions": "Which team should handle this ticket?", "criteria": {"billing": "Payments and refunds", "technical": "Bugs and errors"}},
-						    "frustration": {"type": "score", "instructions": "How frustrated is the customer?", "criteria": ["Calm", "Frustrated but civil", "Very angry"]},
-						    "is_urgent": {"type": "noul", "instructions": "Does this require action today?"}
-						}], paramValues = [{"timeout": 30, "max_retries": 2}]);
-						```
-
-						| Argument | What to pass |
-						| --- | --- |
-						| `state` | text, a map, or a list to judge. Put a list inside a map (`{"records": [...]}`) to keep its shape |
-						| `questions` | a map of answer names to questions. `type` is `choice` (criteria is a map of option to description), `score` (criteria is a list of levels, lowest first), or `noul` (yes/no, no criteria) |
-						| `images` | optional; a map of alias to image. The value is an insight file name, a `data:` URI, or raw base64. Refer to the alias in `state` or an instruction |
-						| `paramValues` | optional; only `timeout` (seconds) and `max_retries`. The engine owns the model and credentials |
-
-						With an image, name it in `images` and point at its alias from the state or a question. The model must accept images.
-
-						```
-						TypeSafe(engine = "<engineid>", state = [{"claim_photo": "<image_1>", "note": "Photo sent with the claim."}], questions = [{
-						    "damage": {"type": "choice", "instructions": "What does <image_1> show?", "criteria": {"vehicle": "A damaged vehicle", "property": "Damaged property", "none": "No visible damage"}},
-						    "is_legible": {"type": "noul", "instructions": "Is <image_1> clear enough to review?"}
-						}], images = [{"<image_1>": "claim_photo.png"}]);
-						```
-
-						Example Output
-
-						Same envelope; `pixelReturn[0].output.response.answers` is keyed by your question names.
-
-						```json
-						"output": {
-						    "response": {
-						        "model": "jev-1.13.0",
-						        "answers": {
-						            "department": {"type": "choice", "choice": "billing", "confidence": 0.8, "probabilities": {"billing": 0.9, "technical": 0.1}},
-						            "frustration": {"type": "score", "score": 0.75, "confidence": 0.6, "legend": {"0": "Calm", "1": "Frustrated but civil", "2": "Very angry"}},
-						            "is_urgent": {"type": "noul", "noul": 0.99}
-						        }
-						    },
-						    "numberOfTokensInPrompt": 425,
-						    "numberOfTokensInResponse": 73
-						}
-						```
-
-						`score` is the level index, counting from 0 and possibly fractional (`legend` maps each index to its level); `noul` is the probability of yes. OpenAI models with the Decisions API use the separate `OpenAIDecisions(engine, input, questions, paramValues)` reactor, which takes OpenAI's native question format.
 
 						Additional parameters: [OpenAI Parameter Spec](https://platform.openai.com/docs/api-reference/chat/create)
 						""",
@@ -500,13 +405,12 @@ public class GetEngineUsageReactor extends AbstractReactor {
 						LLM(engine="${MODEL_ID}", command=["Sample Question"], paramValues=[{"schema": {"type":"object","properties":{"sample_property":{"type":"string"}},"required":["sample_property"]}}]);
 						```
 
-						Generation with Media
+						Generation with Image
 
-						Pass either a public `url` or a server-accessible `media` filename as a top-level argument. Any file type is accepted - image, pdf, document, spreadsheet, audio, video - and what the model can read depends on the model. Use `roomId` to thread several media turns into one conversation.
+						Pass either a public `url` or a server-accessible `image` filename as a top-level argument. Use `roomId` to thread several image turns into one conversation.
 
 						```
 						LLM(engine="${MODEL_ID}", roomId="my_room_id", command=["What is in this image?"], url="https://your_image_url.com");
-						LLM(engine="${MODEL_ID}", roomId="my_room_id", command=["What is in this file?"], media="myReport.pdf");
 						```
 
 						Attaching Uploaded Files
@@ -638,8 +542,8 @@ public class GetEngineUsageReactor extends AbstractReactor {
 						`command` (str): prompt sent to the model.<br/>
 						`room_id` (Optional[str]): conversation identifier.<br/>
 						`context` (Optional[str]): system prompt context.<br/>
-						`media` (Optional[List]): file names already uploaded to the insight or room, or base64 payload(s). Any file type - image, pdf, document, spreadsheet, audio, video.<br/>
-						`url` (Optional[List]): media URL(s).<br/>
+						`image` (Optional[List]): base64 image payload(s).<br/>
+						`url` (Optional[List]): image URL(s).<br/>
 						`use_history` (Optional[bool]): include history for this call.<br/>
 						`param_dict` (Optional[Dict]): model/provider parameters.<br/>
 						`insight_id` (Optional[str]): insight identifier.<br/>
@@ -701,14 +605,14 @@ public class GetEngineUsageReactor extends AbstractReactor {
 						]
 						```
 
-						Generation with Media
+						Generation with Image / Vision
 
-						`media` accepts file names already uploaded to the insight or room, or base64 data. Any file type is accepted - image, pdf, document, spreadsheet, audio, video - and what the model can read depends on the model, so use this only with a model that supports the type you are sending.
+						Use only for models that support image input.
 
 						```python
-						prompt = 'Sample Command With Media'
+						prompt = 'Sample Command With Image'
 						output = model.ask(command = prompt, url=['https://your_image_url.com'], param_dict={'max_completion_tokens':2000,'temperature':0.3})
-						output = model.ask(command = prompt, media=['myReport.pdf'], param_dict={'max_completion_tokens':2000,'temperature':0.3})
+						output = model.ask(command = prompt, image=['base64_of_image'], param_dict={'max_completion_tokens':2000,'temperature':0.3})
 						```
 
 						Example Output
@@ -844,200 +748,130 @@ public class GetEngineUsageReactor extends AbstractReactor {
 				```
 				""", engineId);
 
-		addUsage(usage, OPENAI, OPENAI_LABEL,
-				"""
-						## In the platform
-						Client Setup
-						```python
-						# Python running in the platform is already authenticated, so there is no api key and no base url to set.
-						# Which models you can reach is decided based on the user's access, the same as everywhere else in the platform.
-						from openai import OpenAI
+		addUsage(usage, OPENAI, OPENAI_LABEL, """
+				Direct Client Setup (without sdk)
+				```python
+				from openai import OpenAI
 
-						client = OpenAI()
-						```
+				# access key + secret key format
+				client = OpenAI(
+				    api_key="<accesskey>:<secretkey>",
+				    base_url="<openaiendpoint>"
+				)
+				```
 
-						Chat Completions
-						```python
-						response = client.chat.completions.create(
-						    model="<engineid>",
-						    messages=[
-						        {"role": "system", "content": "You are a helpful assistant."},
-						        {"role": "user", "content": "Who won the world series in 2020?"}
-						    ]
-						)
-						response.choices[0].message.content
-						```
+				Chat Completions (without sdk)
+				```python
+				response = client.chat.completions.create(
+				    model="<engineid>",
+				    messages=[
+				        {"role": "system", "content": "You are a helpful assistant."},
+				        {"role": "user", "content": "Who won the world series in 2020?"}
+				    ]
+				)
+				print(response.choices[0].message.content)
+				```
 
-						Streaming
-						```python
-						for chunk in client.chat.completions.create(
-						    model="<engineid>",
-						    messages=[{"role": "user", "content": "Count from 1 to 5."}],
-						    stream=True
-						):
-						    if chunk.choices and chunk.choices[0].delta.content:
-						        print(chunk.choices[0].delta.content, end="")
-						```
+				Responses API (without sdk)
+				```python
+				response = client.responses.create(
+				    model="<engineid>",
+				    instructions="You are a helpful assistant.",
+				    input="Who won the world series in 2020?"
+				)
+				print(response.output[0].text)
+				```
 
-						Responses API
-						```python
-						response = client.responses.create(
-						    model="<engineid>",
-						    instructions="You are a helpful assistant.",
-						    input="Who won the world series in 2020?"
-						)
-						response.output_text
-						```
+				Legacy Completions (Deprecated by OpenAI, without sdk)
+				```python
+				response = client.completions.create(
+				    model="<engineid>",
+				    prompt="Write a tagline for an ice cream shop.",
+				    extra_body={"insight_id":"<optional insight id>"}
+				)
+				```
 
-						Embeddings
-						```python
-						embeddings = client.embeddings.create(
-						    model="<engineid>",
-						    input=["Your text string goes here"]
-						)
-						```
+				Embeddings (without sdk)
+				```python
+				embeddings = client.embeddings.create(
+				    model="<engineid>",
+				    input=["Your text string goes here"]
+				)
+				```
 
-						Continuing a conversation
-						```python
-						# Each call starts a new room unless you name one to carry the history.
-						response = client.chat.completions.create(
-						    model="<engineid>",
-						    messages=[{"role": "user", "content": "Where was it played?"}],
-						    extra_body={"room_id": "<your room id>"}
-						)
-						```
+				Client Setup (with sdk)
 
-						Listing the models you can reach
-						```python
-						[model.id for model in client.models.list().data]
-						```
+				SDK package: [ai-server-sdk on PyPI](https://pypi.org/project/ai-server-sdk/)
+				```python
+				# Requires user access/secret, service account, or bearer token
+				import ai_server
+				server_connection=ai_server.ServerClient(
+				    base="<apiendpoint>",
+				    access_key="<your access key>",
+				    secret_key="<your secret key>"
+				)
 
-						## External, direct OpenAI client
-						Client Setup
-						```python
-						from openai import OpenAI
+				# Configure the OpenAI client to route through this Semoss instance
+				from openai import OpenAI
+				import httpx as httpx
+				http_client = httpx.Client()
+				http_client.cookies=server_connection.cookies
 
-						# access key + secret key format
-						client = OpenAI(
-						    api_key="<accesskey>:<secretkey>",
-						    base_url="<openaiendpoint>"
-						)
-						```
+				client = OpenAI(
+				    api_key="EMPTY",
+				    base_url=server_connection.get_openai_endpoint(),
+				    default_headers=server_connection.get_auth_headers(),
+				    http_client=http_client
+				)
+				```
 
-						Chat Completions
-						```python
-						response = client.chat.completions.create(
-						    model="<engineid>",
-						    messages=[
-						        {"role": "system", "content": "You are a helpful assistant."},
-						        {"role": "user", "content": "Who won the world series in 2020?"}
-						    ]
-						)
-						print(response.choices[0].message.content)
-						```
+				Chat Completions (with sdk)
+				```python
+				response = client.chat.completions.create(
+				    model="<engineid>",
+				    messages=[
+				        {"role": "system", "content": "You are a helpful assistant."},
+				        {"role": "user", "content": "Who won the world series in 2020?"},
+				        {"role": "assistant", "content": "The Los Angeles Dodgers won the World Series in 2020."},
+				        {"role": "user", "content": "Where was it played?"}
+				    ],
+				    # Only difference vs a standard OpenAI call: pass the current insight id in extra_body.
+				    extra_body={"insight_id":server_connection.cur_insight}
+				)
+				```
 
-						Responses API
-						```python
-						response = client.responses.create(
-						    model="<engineid>",
-						    instructions="You are a helpful assistant.",
-						    input="Who won the world series in 2020?"
-						)
-						print(response.output[0].text)
-						```
+				Responses API (with sdk)
+				```python
+				response = client.responses.create(
+				    model="<engineid>",
+				    instructions="You are a helpful assistant.",
+				    input="Who won the world series in 2020?",
+					# Only difference vs a standard OpenAI call: pass the current insight id in extra_body.
+				    extra_body={"insight_id":server_connection.cur_insight}
+				)
+				print(response.output[0].text)
+				```
 
-						Legacy Completions (Deprecated by OpenAI)
-						```python
-						response = client.completions.create(
-						    model="<engineid>",
-						    prompt="Write a tagline for an ice cream shop.",
-						    extra_body={"insight_id":"<optional insight id>"}
-						)
-						```
+				Legacy Completions (Deprecated by OpenAI, with sdk)
+				```python
+				response = client.completions.create(
+				    model="<engineid>",
+				    prompt="Write a tagline for an ice cream shop.",
+				    # Only difference vs a standard OpenAI call: pass the current insight id in extra_body.
+				    extra_body={"insight_id":server_connection.cur_insight}
+				)
+				```
 
-						Embeddings
-						```python
-						embeddings = client.embeddings.create(
-						    model="<engineid>",
-						    input=["Your text string goes here"]
-						)
-						```
-
-						## External, with the ai-server-sdk
-						Client Setup
-
-						SDK package: [ai-server-sdk on PyPI](https://pypi.org/project/ai-server-sdk/)
-						```python
-						# Requires user access/secret, service account, or bearer token
-						import ai_server
-						server_connection=ai_server.ServerClient(
-						    base="<apiendpoint>",
-						    access_key="<your access key>",
-						    secret_key="<your secret key>"
-						)
-
-						# Configure the OpenAI client to route through this Semoss instance
-						from openai import OpenAI
-						import httpx as httpx
-						http_client = httpx.Client()
-						http_client.cookies=server_connection.cookies
-
-						client = OpenAI(
-						    api_key="EMPTY",
-						    base_url=server_connection.get_openai_endpoint(),
-						    default_headers=server_connection.get_auth_headers(),
-						    http_client=http_client
-						)
-						```
-
-						Chat Completions
-						```python
-						response = client.chat.completions.create(
-						    model="<engineid>",
-						    messages=[
-						        {"role": "system", "content": "You are a helpful assistant."},
-						        {"role": "user", "content": "Who won the world series in 2020?"},
-						        {"role": "assistant", "content": "The Los Angeles Dodgers won the World Series in 2020."},
-						        {"role": "user", "content": "Where was it played?"}
-						    ],
-						    # Only difference vs a standard OpenAI call: pass the current insight id in extra_body.
-						    extra_body={"insight_id":server_connection.cur_insight}
-						)
-						```
-
-						Responses API
-						```python
-						response = client.responses.create(
-						    model="<engineid>",
-						    instructions="You are a helpful assistant.",
-						    input="Who won the world series in 2020?",
-							# Only difference vs a standard OpenAI call: pass the current insight id in extra_body.
-						    extra_body={"insight_id":server_connection.cur_insight}
-						)
-						print(response.output[0].text)
-						```
-
-						Legacy Completions (Deprecated by OpenAI)
-						```python
-						response = client.completions.create(
-						    model="<engineid>",
-						    prompt="Write a tagline for an ice cream shop.",
-						    # Only difference vs a standard OpenAI call: pass the current insight id in extra_body.
-						    extra_body={"insight_id":server_connection.cur_insight}
-						)
-						```
-
-						Embeddings
-						```python
-						embeddings = client.embeddings.create(
-						    model="<engineid>",
-						    input=["Your text string goes here"],
-						    # Only difference vs a standard OpenAI call: pass the current insight id in extra_body.
-						    extra_body={"insight_id":server_connection.cur_insight}
-						)
-						```
-						""",
-				engineId);
+				Embeddings (with sdk)
+				```python
+				embeddings = client.embeddings.create(
+				    model="<engineid>",
+				    input=["Your text string goes here"],
+				    # Only difference vs a standard OpenAI call: pass the current insight id in extra_body.
+				    extra_body={"insight_id":server_connection.cur_insight}
+				)
+				```
+				""", engineId);
 
 		addUsage(usage, ANTHROPIC, ANTHROPIC_LABEL, """
 				Direct Client Setup
@@ -1225,21 +1059,7 @@ public class GetEngineUsageReactor extends AbstractReactor {
 
 						Example Output (transfer + delete operations)
 
-						`PullFromStorage`, `PushToStorage`, `SyncStorageToLocal`, and `DeleteFromStorage` all return a boolean `true` in `output` on success (they throw an error, surfaced as `operationType` `["ERROR"]`, on failure).
-
-						`SyncLocalToStorage` instead returns the outcome of the sync, so a run where only some files made it can be told apart from a clean one:
-
-						```json
-						{
-						    "storagePath": "your/storage/path",
-						    "status": "SUCCESS",
-						    "uploadedFiles": ["your/storage/path/a.csv"],
-						    "skippedFiles": ["your/storage/path/b.csv"],
-						    "failedFiles": []
-						}
-						```
-
-						`status` is `SUCCESS` when nothing failed, `PARTIAL` when some files made it and others did not, and `FAILED` when none did. `skippedFiles` are files already in storage and unchanged, so they were not rewritten. Engines that hand the whole transfer off in a single call cannot name individual files and report `SUCCESS` with empty lists, so an empty `uploadedFiles` means "not reported", not "nothing uploaded".
+						`PullFromStorage`, `PushToStorage`, `SyncStorageToLocal`, `SyncLocalToStorage`, and `DeleteFromStorage` all return a boolean `true` in `output` on success (they throw an error, surfaced as `operationType` `["ERROR"]`, on failure).
 
 						```json
 						{
@@ -1481,9 +1301,7 @@ public class GetEngineUsageReactor extends AbstractReactor {
 		List<Map<String, Object>> usage = new ArrayList<>();
 		addUsage(usage, INTRODUCTION, INTRODUCTION_LABEL,
 				"""
-						A **Database** engine is a connected data source (RDBMS, RDF, graph, NoSQL, and others).
-						Choose a supported query route for the actual engine: SqlQuery for relational engines, SparqlQuery for RDF SELECTs, and structured Database | Select | Collect pipelines for Tinker graph engines.
-						Tinker engines translate structured queries to Gremlin internally
+						A **Database** engine is a connected data source (RDBMS, RDF, graph, NoSQL, and others) queried behind one consistent interface. The examples below assume SQL; substitute SPARQL, Gremlin, or whichever dialect the underlying database speaks.
 
 						## What you can do
 
@@ -1519,23 +1337,6 @@ public class GetEngineUsageReactor extends AbstractReactor {
 						```
 						SqlQuery(database = "<engineid>", query = "<encode> SELECT * FROM table_name </encode>", limit = 500);
 						SqlQuery(database = "<engineid>", query = "<encode> UPDATE table_name SET column1 = value1 WHERE condition </encode>", commit = true);
-						```
-
-						Multiple SQL Statements<br/>
-						`SqlQuery` splits a multi-statement script, verifies database access for every
-						statement before execution, and executes the statements in order. It returns an ordered array in
-						`pixelReturn[0].output`. Each item includes `statement`, normalized `query`, `route`, `status`,
-						`type`, `timeToRun`, and either table `output` or a `message`. Execution stops on the first error;
-						later entries are marked `SKIPPED`.
-						A batch is not atomic: with `commit = true`, each successful write uses the normal committed write
-						path, so earlier writes remain committed if a later statement fails.
-						```
-						SqlQuery(
-						  database = "<engineid>",
-						  query = "<encode> SELECT COUNT(*) AS before_count FROM orders; INSERT INTO orders(id) VALUES (42); SELECT COUNT(*) AS after_count FROM orders; </encode>",
-						  limit = 500,
-						  commit = true
-						);
 						```
 
 						Example Output (select query)
@@ -1622,30 +1423,6 @@ public class GetEngineUsageReactor extends AbstractReactor {
 						const { headers, values } = pixelReturn[0].output.data;
 						// headers: ["ID", "AGE", "GENDER"]
 						// values:  [["1000", 59, "female"], ["1001", 68, "female"]]
-						```
-
-						For multiple statements, read the result array instead:
-
-						```typescript
-						const sql = `
-						  SELECT COUNT(*) AS before_count FROM orders;
-						  INSERT INTO orders(id) VALUES (42);
-						  SELECT COUNT(*) AS after_count FROM orders;
-						`;
-
-						const { errors, pixelReturn } = await runPixel(
-						  `SqlQuery(database="${DATABASE_ID}", query="<encode>${sql}</encode>", limit=500, commit=true);`,
-						);
-
-						if (errors.length) throw new Error(errors[0]);
-
-						for (const result of pixelReturn[0].output) {
-						  if (result.type === "TABLE") {
-						    console.log(result.output.headers, result.output.values);
-						  } else {
-						    console.log(result.status, result.message);
-						  }
-						}
 						```
 
 						`errors` already contains any expression the server flagged with `operationType` `["ERROR"]`, so this one check is enough. `output` is the same map documented in the Pixel section (`data.values`, `data.headers`, `data.rawHeaders`, `headerInfo`, `sources`, `numCollected`).
@@ -2414,6 +2191,22 @@ public class GetEngineUsageReactor extends AbstractReactor {
 		return usage;
 	}
 
+	private List<Map<String, Object>> getPendingUsage() {
+		List<Map<String, Object>> usage = new ArrayList<>();
+		addUsage(usage, INTRODUCTION, INTRODUCTION_LABEL,
+				"""
+						Detailed usage examples for this engine type have not been written yet. The platform notes below still apply - every engine is reachable the same way, whichever type it is.
+
+						"""
+						+ PLATFORM_INTRODUCTION,
+				null);
+		addUsage(usage, PIXEL, PIXEL_LABEL, "Documentation pending", null);
+		addUsage(usage, JAVASCRIPT, JAVASCRIPT_LABEL, "Documentation pending", null);
+		addUsage(usage, PYTHON, PYTHON_LABEL, "Documentation pending", null);
+		addUsage(usage, JAVA, JAVA_LABEL, "Documentation pending", null);
+		return usage;
+	}
+
 	private List<FunctionParameter> getFunctionParameters(IFunctionEngine functionEngine) {
 		List<FunctionParameter> parameters = functionEngine.getParameters();
 		return parameters == null ? new ArrayList<>() : parameters;
@@ -2460,114 +2253,6 @@ public class GetEngineUsageReactor extends AbstractReactor {
 			return "\"string\"";
 		}
 		return type;
-	}
-
-	private List<Map<String, Object>> getGuardrailUsage(String engineId) {
-		List<Map<String, Object>> usage = new ArrayList<>();
-		List<FunctionParameter> parameters;
-		List<String> requiredParameters;
-		String pipelineUsage;
-		if (SAMPLE_ENGINE_ID.equals(engineId)) {
-			parameters = List.of(new FunctionParameter("prompt", "String", "The text to evaluate"));
-			requiredParameters = List.of("prompt");
-			pipelineUsage = "Select a guardrail engine to view its default pipeline configuration.";
-		} else {
-			IGuardrailReactorFunctionEngine guardrailEngine = Utility.getGuardrailEngine(engineId);
-			parameters = getFunctionParameters(guardrailEngine);
-			requiredParameters = getRequiredFunctionParameters(guardrailEngine);
-			pipelineUsage = guardrailEngine.getDefaultMarkdown();
-			if (pipelineUsage == null || pipelineUsage.trim().isEmpty()) {
-				pipelineUsage = "This guardrail engine does not define a default pipeline configuration.";
-			}
-		}
-		List<Map<String, Object>> paramInfo = buildFunctionParamInfo(parameters, requiredParameters);
-		String testArguments = buildGuardrailTestArguments(parameters, requiredParameters);
-
-		addUsage(usage, INTRODUCTION, INTRODUCTION_LABEL,
-				"""
-						A **Guardrail** engine evaluates selected input or output from another engine and returns a pass, block, mask, or replacement-response decision. Guardrails are normally referenced from another engine's `pipeline.json` rather than called directly.
-
-						## Pipeline placement
-
-						Save `pipeline.json` in the protected engine's assets folder and set `PIPELINE pipeline.json` in that engine's SMSS. The top-level `pipelines` map is keyed by intercepted Java method name, such as `askRoom` for model chat or `execute` for a function engine. Use `*` to apply a pipeline to every intercepted method.
-
-						## Execution order
-
-						- `input` guardrails run before the protected engine method. They can block, mask an argument, return a guardrail-provided response, or close a model room after a block.
-						- `output` guardrails run after the protected engine method. They can block the result or close a model room after a block.
-						- Entries run in list order. A failed blocking guardrail stops the remaining work.
-
-						## Tool-result continuations
-
-						`askRoom` carries both a user's turn and the agent loop's tool results, so a guardrail meant for user-typed text also screens every tool result. These optional `params` on an input guardrail let a mount skip the tool turns:
-
-						- `skipOnToolContinuationForAllTools` (boolean) skips every tool-result continuation and ignores the allowlist below.
-						- `skipOnToolContinuationForTools` (list) skips only when every tool result on the message names a listed tool. Names are the ones the model was given, so a tool served by another engine carries that engine's prefix, such as `a<engineid>_search`.
-						- `toolContinuationArg` (string, default `arg0`) names the argument holding the message, for an intercepted method that does not take it first.
-
-						A turn carrying user-written text is always screened, whatever these are set to. Skipping is not free: tool output is untrusted content, and a mount that skips it stops protecting the boundary where a web search or a file read can carry an injection. Prefer the allowlist, and keep a screening mount attached for the rest.
-						""",
-				engineId);
-
-		addUsage(usage, GUARDRAIL, GUARDRAIL_LABEL, pipelineUsage, engineId, paramInfo);
-		addUsage(usage, PIXEL, PIXEL_LABEL,
-				"""
-						## Test the guardrail directly
-
-						`ExecuteGuardrailEngine` runs the guardrail by itself so you can test its decision and returned details before attaching it to another engine. This call does not exercise the input/output pipeline behavior such as blocking, masking, replacing a response, or closing a room.
-
-						```
-						ExecuteGuardrailEngine(engine = "<engineid>"<testarguments>);
-						```
-						"""
-						.replace("<testarguments>", testArguments),
-				engineId, paramInfo);
-		return usage;
-	}
-
-	private String buildGuardrailTestArguments(List<FunctionParameter> parameters, List<String> requiredParameters) {
-		List<FunctionParameter> testParameters = new ArrayList<>();
-		for (FunctionParameter parameter : parameters) {
-			if (requiredParameters.contains(parameter.getParameterName())) {
-				testParameters.add(parameter);
-			}
-		}
-		if (testParameters.isEmpty() && !parameters.isEmpty()) {
-			testParameters.add(parameters.get(0));
-		}
-
-		StringBuilder arguments = new StringBuilder();
-		for (FunctionParameter parameter : testParameters) {
-			arguments.append(", ").append(parameter.getParameterName()).append(" = ")
-					.append(getGuardrailTestValue(parameter));
-		}
-		return arguments.toString();
-	}
-
-	private String getGuardrailTestValue(FunctionParameter parameter) {
-		String type = parameter.getParameterType();
-		if ("string".equalsIgnoreCase(type)) {
-			if ("prompt".equalsIgnoreCase(parameter.getParameterName())) {
-				return "\"<encode>Sample text to evaluate</encode>\"";
-			}
-			return "\"sample value\"";
-		}
-		if ("boolean".equalsIgnoreCase(type)) {
-			return "true";
-		}
-		if ("double".equalsIgnoreCase(type) || "float".equalsIgnoreCase(type)) {
-			return "0.7";
-		}
-		if ("integer".equalsIgnoreCase(type) || "long".equalsIgnoreCase(type)) {
-			return "1";
-		}
-		if (type != null && type.toLowerCase().startsWith("list")) {
-			return "[\"sample value\"]";
-		}
-		if (type != null && type.toLowerCase().startsWith("map")) {
-			return "{}";
-		}
-		return "null";
 	}
 
 	/**
@@ -2625,61 +2310,46 @@ public class GetEngineUsageReactor extends AbstractReactor {
 		return usageMap;
 	}
 
-	private List<Map<String, Object>> getPendingUsage() {
-		List<Map<String, Object>> usage = new ArrayList<>();
-		addUsage(usage, INTRODUCTION, INTRODUCTION_LABEL,
-				"""
-						Detailed usage examples for this engine type have not been written yet. The platform notes below still apply - every engine is reachable the same way, whichever type it is.
+	@Override
+	public String getReactorDescription() {
+		return """
+				Builds tutorial-style usage snippets for a selected engine across Pixel, JavaScript/TypeScript, Python, Java, and optional integrations (for example LangChain or OpenAI-compatible usage when supported).
 
-						"""
-						+ PLATFORM_INTRODUCTION,
-				null);
-		addUsage(usage, PIXEL, PIXEL_LABEL, "Documentation pending", null);
-		addUsage(usage, JAVASCRIPT, JAVASCRIPT_LABEL, "Documentation pending", null);
-		addUsage(usage, PYTHON, PYTHON_LABEL, "Documentation pending", null);
-		addUsage(usage, JAVA, JAVA_LABEL, "Documentation pending", null);
-		return usage;
+				Platform context (useful for both human readers and machine consumers): on the Semoss AI Server platform every capability is an *engine* registered in a shared catalog - Model (LLMs), Vector (semantic search), Database (SQL/graph), Storage (files), and Function (callable tools) - addressed by a stable `engineId`. Pixel is the server-side scripting language executed through the `runPixel` REST endpoint; the `@semoss/sdk` JavaScript package, the `ai_server` Python SDK, and the Java `Utility` helpers call the same engines. Model/chat calls are stateful via a *room* (insight) that holds conversation history.
+
+				- Input resolution order is: `engine` first, then `type` if `engine` is not provided.
+				- When only `type` is supplied, snippets are generated with `SAMPLE_ENGINE_ID` as the placeholder engine identifier.
+				- The returned vector contains one object per usage channel with `type`, `label`, and `code`.
+				- The first channel is always `type = "introduction"`: a markdown primer explaining what this engine type does plus a shared "how to reach this engine" platform section. The remaining channels (`pixel`, `javascript`, `python`, `java`, ...) are per-integration.
+				- Each integration channel's `code` is markdown with per-operation example calls, each followed by an "Example Output" block showing the JSON/dict payload it returns. Pixel outputs show the full `runPixel` envelope (`pixelReturn[i].output`); Python SDK outputs show the unwrapped payload.
+				- The `javascript` channel covers the `@semoss/sdk` front-end package: `runPixel` (which returns the parsed envelope plus a pre-collected `errors` array), insight sessions, engine discovery via `MyEngines`, and, for Model engines, room-threaded chat, file uploads, and streaming through `runPixelAsync`/`getPixelJobStreaming`.
+				- Model responses are schemaVersion 2: `response` is the convenience concatenated text while `parts` is the full ordered content (text, tool_call, media, etc.) that can mix modalities in one turn.
+				- Function-engine responses also include `parameters`, where each item contains `name`, `type`, `description`, and `required`.
+				""";
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"""
-								Builds tutorial-style usage snippets for a selected engine across Pixel, JavaScript/TypeScript, Python, Java, Guardrail pipeline JSON, and optional integrations (for example LangChain or OpenAI-compatible usage when supported).
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
+			return """
+					Engine ID used to derive both the catalog type and engine-specific usage examples.
 
-								Platform context (useful for both human readers and machine consumers): on the Semoss AI Server platform every capability is an *engine* registered in a shared catalog - Model (LLMs), Vector (semantic search), Database (SQL/graph), Storage (files), Function (callable tools), and Guardrail (input/output policy checks) - addressed by a stable `engineId`. Pixel is the server-side scripting language executed through the `runPixel` REST endpoint; the `@semoss/sdk` JavaScript package, the `ai_server` Python SDK, and the Java `Utility` helpers call the same engines. Model/chat calls are stateful via a *room* (insight) that holds conversation history.
+					- If both `engine` and `type` are provided, this value takes precedence.
+					""";
+		} else if (key.equals(ReactorKeysEnum.TYPE.getKey())) {
+			String validValues = String.join(", ", IEngine.CATALOG_TYPE.DATABASE.toString(),
+					IEngine.CATALOG_TYPE.STORAGE.toString(), IEngine.CATALOG_TYPE.MODEL.toString(),
+					IEngine.CATALOG_TYPE.VECTOR.toString(), IEngine.CATALOG_TYPE.FUNCTION.toString());
+			return """
+					Fallback engine catalog type used only when `engine` is not provided.
 
-								- Input resolution order is: `engine` first, then `type` if `engine` is not provided.
-								- When only `type` is supplied, snippets are generated with `SAMPLE_ENGINE_ID` as the placeholder engine identifier.
-								- The returned vector contains one object per usage channel with `type`, `label`, and `code`.
-								- The first channel is always `type = "introduction"`: a markdown primer explaining what this engine type does. The remaining channels (`pixel`, `javascript`, `python`, `java`, `guardrail`, ...) are per-integration or configuration format.
-								- Each integration channel's `code` is markdown with per-operation example calls, each followed by an "Example Output" block showing the JSON/dict payload it returns. Pixel outputs show the full `runPixel` envelope (`pixelReturn[i].output`); Python SDK outputs show the unwrapped payload.
-								- The `javascript` channel covers the `@semoss/sdk` front-end package: `runPixel` (which returns the parsed envelope plus a pre-collected `errors` array), insight sessions, engine discovery via `MyEngines`, and, for Model engines, room-threaded chat, file uploads, and streaming through `runPixelAsync`/`getPixelJobStreaming`.
-								- Model responses are schemaVersion 2: `response` is the convenience concatenated text while `parts` is the full ordered content (text, tool_call, media, etc.) that can mix modalities in one turn.
-								- Function-engine responses also include `parameters`, where each item contains `name`, `type`, `description`, and `required`.
-								""")
-				.key(ReactorKeysEnum.ENGINE, """
-						Engine ID used to derive both the catalog type and engine-specific usage examples.
-
-						- If both `engine` and `type` are provided, this value takes precedence.
-						""").key(ReactorKeysEnum.TYPE, typeDescription());
-	}
-
-	/** The type key's description, listing the catalog types it accepts. */
-	private static String typeDescription() {
-		String validValues = String.join(", ", IEngine.CATALOG_TYPE.DATABASE.toString(),
-				IEngine.CATALOG_TYPE.STORAGE.toString(), IEngine.CATALOG_TYPE.MODEL.toString(),
-				IEngine.CATALOG_TYPE.VECTOR.toString(), IEngine.CATALOG_TYPE.FUNCTION.toString(),
-				IEngine.CATALOG_TYPE.GUARDRAIL.toString());
-		return """
-				Fallback engine catalog type used only when `engine` is not provided.
-
-				- Values are case-insensitive. If valid, examples are generated with `SAMPLE_ENGINE_ID`.
-				- Valid values: %s.
-				- If neither a valid `engine` nor a valid `type` is provided, the reactor throws an `IllegalArgumentException`.
-				"""
-				.formatted(validValues);
+					- Values are case-insensitive. If valid, examples are generated with `SAMPLE_ENGINE_ID`.
+					- Valid values: %s.
+					- If neither a valid `engine` nor a valid `type` is provided, the reactor throws an `IllegalArgumentException`.
+					"""
+					.formatted(validValues);
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

@@ -33,21 +33,16 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.google.gson.Gson;
 
 import prerna.cluster.util.ClusterUtil;
-import prerna.collaboration.CollaborationAgentTools;
-import prerna.collaboration.WorkTwinFiles;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.RoomUtils;
-import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.message.AbstractMessage;
-import prerna.engine.impl.model.message.AgentRunMessageContext;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.MessagePart;
 import prerna.engine.impl.model.message.ToolResultMessagePart;
@@ -56,15 +51,13 @@ import prerna.om.Insight;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.agent.run.AgentRunActionStore;
 import prerna.reactor.agent.run.AgentRunRecord;
-import prerna.reactor.agent.run.AgentRunService;
 import prerna.reactor.agent.run.AgentRunStatus;
 import prerna.reactor.agent.run.AgentRunStore;
-import prerna.reactor.agent.run.HumanDelegationService;
+import prerna.reactor.agent.run.AgentRuntimeManager;
+import prerna.reactor.agent.runtime.SemossAgentHarness;
 import prerna.reactor.agent.stream.AgentRunStreamService;
 import prerna.reactor.agent.stream.AgentStreamItems;
-import prerna.security.SecretRedactor;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 /**
  * Handles a HITL decision (approve/edit/reject/respond) on a paused agent tool
@@ -102,41 +95,8 @@ public final class AgentToolDecisionHandler {
 	 */
 	public String handleDecision(String actionId, String decision, String passthroughResult, String toolStatus,
 			Map<String, Object> callerParams, Map<String, String> callerContext) {
-		return handleDecision(actionId, decision, passthroughResult, toolStatus, callerParams, callerContext, false,
-				null);
-	}
-
-	/**
-	 * Applies a decision through Automation's trace-authorized edit route.
-	 *
-	 * @param actionId          agent action identifier
-	 * @param expectedRunId     agent run identifier already verified by Automation
-	 * @param decision          requested approval decision
-	 * @param passthroughResult result supplied for reject or respond decisions
-	 * @param toolStatus        optional tool status
-	 * @param callerParams      optional edited tool parameters
-	 * @return tool result written to the room
-	 */
-	public String handleAutomationDecision(String actionId, String expectedRunId, String decision,
-			String passthroughResult, String toolStatus, Map<String, Object> callerParams) {
-		Map<String, String> context = new HashMap<>();
-		context.put(CTX_RUN_ID, expectedRunId);
-		return handleDecision(actionId, decision, passthroughResult, toolStatus, callerParams, context, true,
-				expectedRunId);
-	}
-
-	private String handleDecision(String actionId, String decision, String passthroughResult, String toolStatus,
-			Map<String, Object> callerParams, Map<String, String> callerContext, boolean automationAuthorized,
-			String expectedRunId) {
-		Pair<String, String> requestingUser = this.insight != null ? this.insight.getUserIdAndType() : null;
-		Map<String, Object> pendingAction = loadAndValidateAction(actionId, requestingUser, automationAuthorized,
-				expectedRunId);
-		String actionOwnerId = ValueUtils.trimToNull(pendingAction.get("userId"));
-		if (actionOwnerId == null) {
-			throw new IllegalStateException("Agent HITL action has no durable owner actionId=" + actionId);
-		}
-		Pair<String, String> actionOwner = Pair.with(actionOwnerId,
-				ValueUtils.trimToNull(pendingAction.get("userType")));
+		String userId = this.insight != null ? this.insight.getUserId() : null;
+		Map<String, Object> pendingAction = loadAndValidateAction(actionId, userId);
 		String normalizedDecision = normalizeDecision(decision);
 
 		// derive the run context from the row, validating caller-supplied values
@@ -150,19 +110,18 @@ public final class AgentToolDecisionHandler {
 		// idempotent replay: the action was already decided (retry/duplicate call)
 		if (isDecidedAction(pendingAction)) {
 			return replayDecidedAction(pendingAction, runId, roomId, toolCallId, parentMessageId, toolStatus, actionId,
-					normalizedDecision, actionOwner, automationAuthorized);
+					normalizedDecision, userId);
 		}
 
 		// reject/respond record a manual result without executing the tool
 		if (!decisionExecutesTool(normalizedDecision)) {
-			String manualResult = resolveManualDecisionResult(normalizedDecision, passthroughResult,
-					ValueUtils.trimToNull(pendingAction.get("toolName")));
+			String manualResult = resolveManualDecisionResult(normalizedDecision, passthroughResult);
 			writeToRoomAndResume(runId, roomId, toolCallId, parentMessageId, manualResult,
 					toolStatus != null ? toolStatus : toolStatusForDecision(normalizedDecision), actionId,
 					normalizedDecision, resolveToolParamsForDecision(pendingAction, callerParams), pendingAction,
-					actionOwner, true, automationAuthorized);
-			publishDecisionToolItem(runId, toolCallId, ValueUtils.trimToNull(pendingAction.get("toolName")),
-					resolveDisplayTitle(pendingAction), resolveToolParamsForDecision(pendingAction, callerParams),
+					userId, true);
+			publishDecisionToolItem(runId, toolCallId, stringValue(pendingAction.get("toolName")),
+					resolveToolParamsForDecision(pendingAction, callerParams),
 					DECISION_REJECT.equals(normalizedDecision) ? AgentStreamItems.TOOL_REJECTED
 							: AgentStreamItems.TOOL_COMPLETED,
 					manualResult, null);
@@ -175,120 +134,46 @@ public final class AgentToolDecisionHandler {
 					"mcpToolResult is only valid for HITL decision=reject or decision=respond");
 		}
 
-		String toolName = ValueUtils.trimToNull(pendingAction.get("toolName"));
-		// Delegation tools are platform actions, not MCP tools, so they have no engine.
-		boolean delegationSubmit = HumanDelegationService.SUBMIT_TOOL_NAME.equals(toolName);
-		boolean delegationRequest = HumanDelegationService.TOOL_NAME.equals(toolName);
-		// Collaboration tools run their reactor directly; they have no engine either.
-		Map<String, Object> storedToolMeta = parseStoredMap(pendingAction.get("toolMeta"));
-		boolean collaborationTool = CollaborationAgentTools.isTool(toolName)
-				&& CollaborationAgentTools.isToolMeta(storedToolMeta);
-		boolean twinFile = collaborationTool && CollaborationAgentTools.isTwinFileTool(toolName);
-		if (twinFile && (roomId == null || roomId.isBlank())) {
-			throw new IllegalStateException("This approval has no persona chat. Request the change again.");
-		}
-		String engineId = delegationSubmit || delegationRequest || collaborationTool ? null
-				: AbstractReactor.resolveContextEngineId(engineIdFromPendingAction(pendingAction), this.insight);
+		String engineId = AbstractReactor.resolveContextEngineId(engineIdFromPendingAction(pendingAction), this.insight);
+		String toolName = stringValue(pendingAction.get("toolName"));
 		Map<String, Object> paramMap = resolveToolParamsForDecision(pendingAction, callerParams);
-		Room executionRoom = null;
 		if (roomId != null && !roomId.isBlank()) {
-			executionRoom = loadRoom(roomId, actionOwner, automationAuthorized);
-			if (executionRoom == null) {
-				throw new IllegalStateException(
-						"Cannot execute the agent tool call because room was not found roomId=" + roomId);
-			}
-			if (twinFile) {
-				Object expectedTwin = storedToolMeta.get(CollaborationAgentTools.TWIN_APPROVAL_PROJECT);
-				if (expectedTwin == null && "SaveToDigitalTwin".equals(toolName)) {
-					// Additions pending before the tool stored its
-					// target can use the original run's workspace.
-					Map<String, Object> run = AgentRunStore.getRunMap(runId, this.insight);
-					expectedTwin = run == null ? null : run.get("workspaceId");
-				}
-				if (!WorkTwinFiles.approvalMatches(executionRoom, expectedTwin)) {
-					throw new IllegalStateException("The persona in this chat changed. Request the change again.");
-				}
-			}
-			if (twinFile || MCPUtility.ROOM_MCP_ID.equals(engineId)) {
+			Room executionRoom = RoomUtils.getOrLoadRoom(roomId, this.insight);
+			if (MCPUtility.ROOM_MCP_ID.equals(engineId)) {
 				this.insight.setRoomForInsight(executionRoom);
 			}
-			// Collaboration/delegation tools run by the raw name they were matched on.
-			// For MCP tools, a reloaded room may not have rebuilt its alias lookup
-			// yet, so fall back to the original name persisted with the action.
-			if (!delegationSubmit && !delegationRequest && !collaborationTool) {
-				String resolvedToolName = executionRoom.resolveOriginalToolName(toolName);
-				String originalToolName = storedToolMeta != null
-						? ValueUtils.trimToNull(storedToolMeta.get(MCPUtility.SMSS_ORIGINAL_TOOL_NAME))
-						: null;
-				toolName = resolvedToolName != null && !resolvedToolName.equals(toolName) ? resolvedToolName
-						: originalToolName != null ? originalToolName : toolName;
-			}
+			// The stored action holds the aliased name the model produced; undo it
+			// from the room's own map. See Room#resolveOriginalToolName.
+			toolName = executionRoom.resolveOriginalToolName(toolName);
 		}
 
-		if (!AgentRunActionStore.claimForExecution(actionId, runId, actionOwner)) {
-			Map<String, Object> latestAction = automationAuthorized
-					? AgentRunActionStore.getActionByIdForAutomation(actionId)
-					: AgentRunActionStore.getActionById(actionId, actionOwner);
+		AgentRunActionStore actionStore = new AgentRunActionStore();
+		if (!actionStore.claimForExecution(actionId, runId, userId)) {
+			Map<String, Object> latestAction = actionStore.getActionById(actionId, userId);
 			if (isDecidedAction(latestAction)) {
 				// a concurrent handler already decided it; replay the stored result
 				return replayDecidedAction(latestAction, runId, roomId, toolCallId, parentMessageId, toolStatus,
-						actionId, normalizedDecision, actionOwner, automationAuthorized);
+						actionId, normalizedDecision, userId);
 			}
 			throw new IllegalStateException("Agent HITL action is already being handled actionId=" + actionId);
 		}
 
-		ToolExecutionResult toolResult = delegationSubmit
-				? HumanDelegationService.submitFromTool(this.insight, executionRoom, paramMap)
-				: delegationRequest ? HumanDelegationService.delegateFromTool(this.insight, runId, paramMap)
-						: collaborationTool ? CollaborationAgentTools.execute(toolName, paramMap, this.insight)
-								: MCPUtility.executeToolResult(engineId, toolName, paramMap, this.insight);
+		ToolExecutionResult toolResult = MCPUtility.executeToolResult(engineId, toolName, paramMap, this.insight);
 		String resultStr = toolResultContent(toolResult);
-		if (executionRoom != null) {
-			// generated media goes to the room as files, not into history as base64
-			resultStr = MCPUtility.externalizeToolResultMedia(resultStr, executionRoom);
-		}
 		String executedToolStatus = toolResult.getStatusValue();
 		try {
 			writeToRoomAndResume(runId, roomId, toolCallId, parentMessageId, resultStr, executedToolStatus, actionId,
-					normalizedDecision, paramMap, pendingAction, actionOwner, true, automationAuthorized);
+					normalizedDecision, paramMap, pendingAction, userId, true);
 		} catch (RuntimeException e) {
 			// release the claim so a retry is not wedged on EXECUTING; the tool already
 			// ran, so the retry replays via the decided/claim-race path if it was marked
-			AgentRunActionStore.releaseExecutionClaim(actionId, runId, actionOwner);
+			actionStore.releaseExecutionClaim(actionId, runId, userId);
 			throw e;
 		}
-		publishDecisionToolItem(runId, toolCallId, toolName, resolveDisplayTitle(pendingAction), paramMap,
+		publishDecisionToolItem(runId, toolCallId, toolName, paramMap,
 				toolResult.isSuccess() ? AgentStreamItems.TOOL_COMPLETED : AgentStreamItems.TOOL_FAILED,
 				toolResult.isSuccess() ? resultStr : null, toolResult.isSuccess() ? null : resultStr);
 		return resultStr;
-	}
-
-	/**
-	 * Resolve a human-readable title for a pending action's tool. The row only ever
-	 * stores the raw, engine-id-prefixed {@code toolName}; the display name lives
-	 * in {@code toolMeta.SMSS_ORIGINAL_TOOL_NAME}, persisted by
-	 * SemossAgentHarness#persistPendingActions from the already-resolved
-	 * ResponseMessage tool-call map.
-	 */
-	private static String resolveDisplayTitle(Map<String, Object> pendingAction) {
-		Object toolMetaObj = pendingAction.get("toolMeta");
-		Map<String, Object> toolMeta = ValueUtils.toStringKeyMap(toolMetaObj);
-		if (toolMeta == null && toolMetaObj instanceof String json && !json.isBlank()) {
-			try {
-				toolMeta = ValueUtils.toStringKeyMap(GSON.fromJson(json, Object.class));
-			} catch (Exception e) {
-				// fall through to raw toolName below
-			}
-		}
-		if (toolMeta != null) {
-			for (String key : List.of(MCPUtility.SMSS_TOOL_TITLE, MCPUtility.SMSS_ORIGINAL_TOOL_NAME)) {
-				Object title = toolMeta.get(key);
-				if (title != null && !title.toString().isBlank()) {
-					return title.toString();
-				}
-			}
-		}
-		return ValueUtils.trimToNull(pendingAction.get("toolName"));
 	}
 
 	private static String toolResultContent(ToolExecutionResult result) {
@@ -298,18 +183,17 @@ public final class AgentToolDecisionHandler {
 		return result.getOutput() != null ? result.getOutput().toString() : "";
 	}
 
-	private static void publishDecisionToolItem(String runId, String toolCallId, String toolName, String title,
+	private static void publishDecisionToolItem(String runId, String toolCallId, String toolName,
 			Map<String, Object> args, String status, String output, String error) {
 		if (runId == null || runId.isBlank() || toolCallId == null || toolCallId.isBlank()) {
 			return;
 		}
-		Map<String, Object> item = AgentStreamItems.toolItem(toolCallId, toolName, title, args, null, status);
+		Map<String, Object> item = AgentStreamItems.toolItem(toolCallId, toolName, args, null, status);
 		String boundedOutput = AgentStreamItems.truncate(output, AgentStreamItems.MAX_TOOL_OUTPUT_CHARS);
 		if (boundedOutput != null && !boundedOutput.isBlank()) {
 			item.put("output", boundedOutput);
 		}
-		String boundedError = AgentStreamItems.truncate(SecretRedactor.redactError(error),
-				AgentStreamItems.MAX_TOOL_OUTPUT_CHARS);
+		String boundedError = AgentStreamItems.truncate(error, AgentStreamItems.MAX_TOOL_OUTPUT_CHARS);
 		if (boundedError != null && !boundedError.isBlank()) {
 			item.put("error", boundedError);
 		}
@@ -320,20 +204,19 @@ public final class AgentToolDecisionHandler {
 	 * Replays the stored result of an already-decided action without re-executing.
 	 */
 	private String replayDecidedAction(Map<String, Object> action, String runId, String roomId, String toolCallId,
-			String parentMessageId, String toolStatus, String actionId, String normalizedDecision,
-			Pair<String, String> userIdAndType, boolean automationAuthorized) {
-		String storedResult = ValueUtils.trimToNull(action.get("result"));
+			String parentMessageId, String toolStatus, String actionId, String normalizedDecision, String userId) {
+		String storedResult = stringValue(action.get("result"));
 		if (storedResult == null) {
 			throw new IllegalStateException(
 					"Agent HITL action is decided but has no stored result actionId=" + actionId);
 		}
 		Map<String, Object> retryParams = resolveRetryToolParams(action);
-		String storedToolStatus = ValueUtils.trimToNull(action.get("toolStatus"));
+		String storedToolStatus = stringValue(action.get("toolStatus"));
 		writeToRoomAndResume(runId, roomId, toolCallId, parentMessageId, storedResult,
 				storedToolStatus != null ? storedToolStatus
 						: (toolStatus != null ? toolStatus
-								: toolStatusForActionStatus(ValueUtils.trimToNull(action.get("status")))),
-				actionId, normalizedDecision, retryParams, action, userIdAndType, false, automationAuthorized);
+								: toolStatusForActionStatus(stringValue(action.get("status")))),
+				actionId, normalizedDecision, retryParams, action, userId, false);
 		return storedResult;
 	}
 
@@ -344,12 +227,11 @@ public final class AgentToolDecisionHandler {
 	 */
 	private void writeToRoomAndResume(String runId, String roomId, String toolCallId, String parentMessageId,
 			String toolResult, String toolStatus, String actionId, String decision, Map<String, Object> toolParams,
-			Map<String, Object> pendingAction, Pair<String, String> userIdAndType, boolean markActionDecided,
-			boolean automationAuthorized) {
+			Map<String, Object> pendingAction, String userId, boolean markActionDecided) {
 		if (pendingAction == null) {
 			throw new IllegalArgumentException("pendingAction is required to resume an agent HITL tool call");
 		}
-		Room room = loadRoom(roomId, userIdAndType, automationAuthorized);
+		Room room = RoomUtils.getOrLoadRoom(roomId, this.insight);
 		if (room == null) {
 			throw new IllegalStateException("Cannot resume agent run because room was not found roomId=" + roomId);
 		}
@@ -357,10 +239,10 @@ public final class AgentToolDecisionHandler {
 		// Resolve the model engine from the room or the agent run record.
 		String modelId = room.getModelId();
 		if (modelId == null || modelId.trim().isEmpty()) {
-			AgentRunRecord record = automationAuthorized ? AgentRunStore.getRunForAutomation(runId, this.insight)
-					: AgentRunStore.getRun(runId, this.insight);
-			if (record != null && record.request() != null) {
-				modelId = record.request().getEngineIdFallback();
+			AgentRunStore runStore = new AgentRunStore();
+			AgentRunRecord record = runStore.getRun(runId, this.insight);
+			if (record != null && record.getRequest() != null) {
+				modelId = record.getRequest().getEngineIdFallback();
 			}
 		}
 		IModelEngine modelEngine = null;
@@ -377,16 +259,17 @@ public final class AgentToolDecisionHandler {
 		boolean argsChanged = storedArgs == null ? (toolParams != null && !toolParams.isEmpty())
 				: !storedArgs.equals(toolParams);
 		Object editedArgs = (DECISION_EDIT.equalsIgnoreCase(decision) || argsChanged) ? toolParams : null;
+		AgentRunActionStore actionStore = new AgentRunActionStore();
 		if (markActionDecided) {
-			boolean marked = AgentRunActionStore.markDecided(actionId, runId, userIdAndType, editedArgs, toolResult,
-					actionStatus, toolStatus);
+			boolean marked = actionStore.markDecided(actionId, runId, userId, editedArgs, toolResult, actionStatus,
+					toolStatus);
 			if (!marked) {
 				throw new IllegalStateException("Pending action was not updated for actionId=" + actionId);
 			}
 		}
 
 		Map<String, Object> paramMapForRoom = new HashMap<>();
-		String roomToolName = ValueUtils.trimToNull(pendingAction.get("toolName"));
+		String roomToolName = stringValue(pendingAction.get("toolName"));
 		if (findToolResultMessage(room, parentMessageId, toolCallId) == null) {
 			room.addToolExecutionResultWithoutModel(toolCallId, roomToolName, toolResult,
 					toolParams != null ? toolParams : paramMapForRoom, parentMessageId, modelEngine, this.insight,
@@ -394,20 +277,21 @@ public final class AgentToolDecisionHandler {
 		}
 		InputMessage toolResultMessage = findToolResultMessage(room, parentMessageId, toolCallId);
 		if (toolResultMessage != null) {
-			toolResultMessage.setAgentRun(new AgentRunMessageContext(runId, "tool_result"));
-			RoomMessageStore.persist(room, userIdAndType);
+			toolResultMessage.setOrnament(SemossAgentHarness.ORNAMENT_AGENT_RUN_ID, runId);
+			toolResultMessage.setOrnament(SemossAgentHarness.ORNAMENT_AGENT_RUN_ROLE, "tool_result");
+			RoomMessageStore.persist(room, userId);
 		}
 
 		// Transition the run from INPUT_REQUIRED to SUBMITTED once ALL pending
 		// actions in the batch are decided. For N>1 tool calls, the run must
 		// not re-queue until every tool has a result; the resumed harness performs
 		// the model continuation once the batch is complete.
-		if (AgentRunActionStore.allActionsDecided(runId)) {
-			boolean resumed = AgentRunStore.markResumed(runId, runId);
+		if (actionStore.allActionsDecided(runId)) {
+			AgentRunStore runStore = new AgentRunStore();
+			boolean resumed = runStore.markResumed(runId, runId);
 			if (!resumed) {
-				AgentRunRecord record = automationAuthorized ? AgentRunStore.getRunForAutomation(runId, this.insight)
-						: AgentRunStore.getRun(runId, this.insight);
-				AgentRunStatus status = record != null ? record.status() : null;
+				AgentRunRecord record = runStore.getRun(runId, this.insight);
+				AgentRunStatus status = record != null ? record.getStatus() : null;
 				if (status == AgentRunStatus.INPUT_REQUIRED) {
 					throw new IllegalStateException(
 							"Agent run was not resumed because it is still INPUT_REQUIRED: " + runId);
@@ -415,11 +299,7 @@ public final class AgentToolDecisionHandler {
 				logger.info("AgentToolDecisionHandler: runId={} already resumed or terminal status={}", runId, status);
 				return;
 			}
-			if (automationAuthorized) {
-				AgentRunService.get().signalWorkerForAutomationResume(runId, this.insight, room);
-			} else {
-				AgentRunService.get().signalWorkerForResume(runId, this.insight);
-			}
+			AgentRuntimeManager.get().signalWorkerForResume(runId, this.insight);
 			logger.info("AgentToolDecisionHandler: resumed agent runId={} roomId={} toolCallId={}", runId, roomId,
 					toolCallId);
 		} else {
@@ -437,26 +317,19 @@ public final class AgentToolDecisionHandler {
 		}
 	}
 
-	private Map<String, Object> loadAndValidateAction(String actionId, Pair<String, String> user,
-			boolean automationAuthorized, String expectedRunId) {
+	private Map<String, Object> loadAndValidateAction(String actionId, String userId) {
 		if (actionId == null || actionId.trim().isEmpty()) {
 			throw new IllegalArgumentException("actionId is required to resume an agent HITL tool call");
 		}
-		String userId = user == null ? null : ValueUtils.trimToNull(user.getValue0());
-		if (userId == null || "-1".equals(userId)) {
+		if (userId == null || userId.trim().isEmpty() || "-1".equals(userId)) {
 			throw new SecurityException("Agent HITL resume requires an authenticated user");
 		}
-		Map<String, Object> action = automationAuthorized
-				? AgentRunActionStore.getActionByIdForAutomation(actionId.trim())
-				: AgentRunActionStore.getActionById(actionId.trim(), Pair.with(userId, user.getValue1()));
-		// Delegations are answered only through SubmitDelegationResponse.
-		if (action == null || HumanDelegationService.isDelegationAction(action)) {
+		AgentRunActionStore actionStore = new AgentRunActionStore();
+		Map<String, Object> action = actionStore.getActionById(actionId.trim(), userId.trim());
+		if (action == null) {
 			throw new SecurityException("No agent action found for actionId=" + actionId);
 		}
-		if (expectedRunId != null) {
-			requireEquals(CTX_RUN_ID, expectedRunId, ValueUtils.trimToNull(action.get(CTX_RUN_ID)));
-		}
-		String status = ValueUtils.trimToNull(action.get("status"));
+		String status = stringValue(action.get("status"));
 		if (STATUS_EXECUTING.equals(status)) {
 			throw new IllegalStateException("Agent HITL action is already being handled actionId=" + actionId);
 		}
@@ -466,22 +339,13 @@ public final class AgentToolDecisionHandler {
 		return action;
 	}
 
-	private Room loadRoom(String roomId, Pair<String, String> owner, boolean automationAuthorized) {
-		Room room = automationAuthorized ? ModelInferenceLogsUtils.getRoomById(roomId, owner)
-				: RoomUtils.getOrLoadRoom(roomId, this.insight);
-		if (room != null) {
-			room.setInsight(this.insight);
-		}
-		return room;
-	}
-
 	/**
 	 * Resolve a run-context field from the stored action row. If the caller
 	 * supplied a value, it must match the row (defensive check); otherwise the
 	 * stored value is used.
 	 */
 	private String resolveFromRow(String field, String provided, Map<String, Object> pendingAction) {
-		String stored = ValueUtils.trimToNull(pendingAction.get(field));
+		String stored = stringValue(pendingAction.get(field));
 		if (provided == null || provided.trim().isEmpty()) {
 			return stored;
 		}
@@ -493,6 +357,7 @@ public final class AgentToolDecisionHandler {
 		return callerContext != null ? callerContext.get(key) : null;
 	}
 
+	@SuppressWarnings("unchecked")
 	private Map<String, Object> resolveToolParamsForDecision(Map<String, Object> pendingAction,
 			Map<String, Object> callerParams) {
 		// Prefer caller-supplied params: the UI may add args the model omitted
@@ -503,8 +368,17 @@ public final class AgentToolDecisionHandler {
 		if (pendingAction == null) {
 			return callerParams;
 		}
-		Map<String, Object> storedArgs = parseStoredMap(pendingAction.get("toolArgs"));
-		return storedArgs != null ? storedArgs : callerParams;
+		Object storedArgs = pendingAction.get("toolArgs");
+		if (storedArgs instanceof Map) {
+			return (Map<String, Object>) storedArgs;
+		}
+		if (storedArgs instanceof String && !((String) storedArgs).trim().isEmpty()) {
+			Object parsed = GSON.fromJson((String) storedArgs, Object.class);
+			if (parsed instanceof Map) {
+				return (Map<String, Object>) parsed;
+			}
+		}
+		return callerParams;
 	}
 
 	private Map<String, Object> resolveRetryToolParams(Map<String, Object> action) {
@@ -546,11 +420,18 @@ public final class AgentToolDecisionHandler {
 		return null;
 	}
 
+	@SuppressWarnings("unchecked")
 	private Map<String, Object> parseStoredMap(Object value) {
-		if (value instanceof String json && !json.trim().isEmpty()) {
-			return ValueUtils.toStringKeyMap(GSON.fromJson(json, Object.class));
+		if (value instanceof Map) {
+			return (Map<String, Object>) value;
 		}
-		return ValueUtils.toStringKeyMap(value);
+		if (value instanceof String && !((String) value).trim().isEmpty()) {
+			Object parsed = GSON.fromJson((String) value, Object.class);
+			if (parsed instanceof Map) {
+				return (Map<String, Object>) parsed;
+			}
+		}
+		return null;
 	}
 
 	private String engineIdFromPendingAction(Map<String, Object> pendingAction) {
@@ -561,16 +442,16 @@ public final class AgentToolDecisionHandler {
 		if (toolMeta == null) {
 			return null;
 		}
-		String engineId = ValueUtils.trimToNull(toolMeta.get(MCPUtility.SMSS_ENGINE_ID));
+		String engineId = stringValue(toolMeta.get(MCPUtility.SMSS_ENGINE_ID));
 		if (engineId == null) {
-			engineId = ValueUtils.trimToNull(toolMeta.get(MCPUtility.SMSS_PROJECT_ID));
+			engineId = stringValue(toolMeta.get(MCPUtility.SMSS_PROJECT_ID));
 		}
 		return engineId;
 	}
 
 	private static void requireEquals(String field, String provided, Object stored) {
-		String providedValue = ValueUtils.trimToNull(provided);
-		String storedValue = ValueUtils.trimToNull(stored);
+		String providedValue = stringValue(provided);
+		String storedValue = stringValue(stored);
 		if (providedValue == null || storedValue == null || !providedValue.equals(storedValue)) {
 			throw new SecurityException("Invalid agent HITL " + field);
 		}
@@ -590,7 +471,7 @@ public final class AgentToolDecisionHandler {
 	}
 
 	private static boolean isDecidedAction(Map<String, Object> action) {
-		return action != null && isDecidedStatus(ValueUtils.trimToNull(action.get("status")));
+		return action != null && isDecidedStatus(stringValue(action.get("status")));
 	}
 
 	private static boolean isDecidedStatus(String status) {
@@ -599,7 +480,7 @@ public final class AgentToolDecisionHandler {
 	}
 
 	private static String normalizeDecision(String decision) {
-		String normalized = ValueUtils.trimToNull(decision);
+		String normalized = stringValue(decision);
 		if (normalized == null) {
 			return DECISION_APPROVE;
 		}
@@ -616,15 +497,14 @@ public final class AgentToolDecisionHandler {
 		return DECISION_APPROVE.equals(normalized) || DECISION_EDIT.equals(normalized);
 	}
 
-	private static String resolveManualDecisionResult(String decision, String toolExecutionResult, String toolName) {
-		String result = ValueUtils.trimToNull(toolExecutionResult);
+	private static String resolveManualDecisionResult(String decision, String toolExecutionResult) {
+		String result = stringValue(toolExecutionResult);
 		if (result != null) {
 			return result;
 		}
 		String normalized = normalizeDecision(decision);
 		if (DECISION_REJECT.equals(normalized)) {
-			String delegation = HumanDelegationService.rejectedResult(toolName);
-			return delegation != null ? delegation : "Tool call rejected by user.";
+			return "Tool call rejected by user.";
 		}
 		throw new IllegalArgumentException("mcpToolResult is required for HITL decision=" + normalized);
 	}
@@ -642,6 +522,14 @@ public final class AgentToolDecisionHandler {
 			return "cancelled";
 		}
 		return "success";
+	}
+
+	private static String stringValue(Object value) {
+		if (value == null) {
+			return null;
+		}
+		String s = String.valueOf(value).trim();
+		return s.isEmpty() ? null : s;
 	}
 
 }

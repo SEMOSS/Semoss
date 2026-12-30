@@ -49,7 +49,6 @@ import com.azure.core.util.polling.SyncPoller;
 import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IFunctionEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
 import prerna.reactor.export.pdf.PDFUtility;
 import prerna.util.Constants;
@@ -71,13 +70,13 @@ public class AzureDocumentIntelligenceCustomEmbeddingsFuntionEngine extends Abst
 	private DocumentAnalysisClient documentAnalysisClient = null;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+	public void open(Properties smssProp) throws Exception {
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY,
 				"Azure Document Intelligence - For Use With Vector Database Engines");
 		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute Azure Document Intelligence");
 
-		super.openEngine(smssProp);
+		super.open(smssProp);
 
 		this.connectionUrl = smssProp.getProperty(URL);
 		this.apiKey = smssProp.getProperty(Constants.API_KEY);
@@ -98,7 +97,7 @@ public class AzureDocumentIntelligenceCustomEmbeddingsFuntionEngine extends Abst
 			this.documentAnalysisClient = new DocumentAnalysisClientBuilder()
 					.credential(new AzureKeyCredential(this.apiKey)).endpoint(this.connectionUrl).buildClient();
 		} catch (Exception e) {
-			classLogger.error("Failed to connect function engine {} to Azure Document Intelligence", this.engineId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw e;
 		}
 	}
@@ -116,7 +115,7 @@ public class AzureDocumentIntelligenceCustomEmbeddingsFuntionEngine extends Abst
 			try {
 				return PDFUtility.pdfContainsImages(fileToProcess.getAbsolutePath());
 			} catch (IOException e) {
-				classLogger.error("Failed to check whether {} contains images", fileToProcess.getName(), e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 
