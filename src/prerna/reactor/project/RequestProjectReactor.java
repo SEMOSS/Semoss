@@ -27,25 +27,23 @@
  *******************************************************************************/
 package prerna.reactor.project;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.notifications.NotificationDbUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EmailUtility;
 import prerna.util.NotificationConstants;
 import prerna.util.Utility;
 
 public class RequestProjectReactor extends AbstractReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(RequestProjectReactor.class);
-
 	public RequestProjectReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.PERMISSION.getKey(),
 				ReactorKeysEnum.COMMENT_KEY.getKey() };
@@ -57,18 +55,31 @@ public class RequestProjectReactor extends AbstractReactor {
 		String projectId = this.keyValue.get(this.keysToGet[0]);
 		String permission = this.keyValue.get(this.keysToGet[1]);
 		String requestComment = this.keyValue.get(this.keysToGet[2]);
-		User user = requireUser();
-		// a level that is not one of the levels is refused, before anything is read or
-		// saved
-		AccessPermissionEnum requestedLevel = AccessPermissionEnum.requireValidLevelByNameOrId(permission);
-		int requestPermission = requestedLevel.getId();
+		User user = this.insight.getUser();
+		if (user == null) {
+			NounMetadata noun = new NounMetadata("User must be signed into an account in order to request a project",
+					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
+			SemossPixelException err = new SemossPixelException(noun);
+			err.setContinueThreadOfExecution(false);
+			throw err;
+		}
+
+		// throw error if user is anonymous
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
-		String userType = token.getProvider().toString();
 		// check user permission for the project
-		Integer currentUserPermission = SecurityProjectUtils.getUserProjectPermission(userId, userType, projectId);
+		Integer currentUserPermission = SecurityProjectUtils.getUserProjectPermission(userId, projectId);
 		// make sure requesting new level of permission
+		int requestPermission = -1;
+		try {
+			requestPermission = Integer.parseInt(permission);
+		} catch (NumberFormatException ignore) {
+			requestPermission = AccessPermissionEnum.getPermissionByValue(permission).getId();
+		}
 		if (currentUserPermission != null && requestPermission == currentUserPermission) {
 			throw new IllegalArgumentException(
 					"This user already has access to this project with the given permission level");
@@ -76,35 +87,28 @@ public class RequestProjectReactor extends AbstractReactor {
 
 		// check user pending permission
 		Integer currentPendingUserPermission = SecurityProjectUtils.getUserAccessRequestProjectPermission(userId,
-				userType, projectId);
+				projectId);
 		if (currentPendingUserPermission != null && requestPermission == currentPendingUserPermission) {
 			throw new IllegalArgumentException(
 					"This user has already requested access to this project with the given permission level");
 		}
 		// checking to make sure you can request access
 		boolean canRequest = SecurityProjectUtils.canRequestProject(projectId)
-				|| SecurityProjectUtils.getCurrentUserProjectLevel(user, projectId) != null;
+				|| SecurityProjectUtils.userHasExplicitAccess(user, projectId);
 		if (canRequest) {
+			String userType = token.getProvider().toString();
 			SecurityProjectUtils.setUserAccessRequest(userId, userType, projectId, requestComment, requestPermission,
 					user);
 
 			if (Utility.isNotificationDatabaseEnabled()) {
-				// the request is saved, so failing to tell the owners is logged and does
-				// not fail it
-				try {
-					String priority = AccessPermissionEnum.isOwner(requestPermission)
-							? NotificationConstants.Priority.HIGH
-							: NotificationConstants.Priority.MEDIUM;
-					NotificationDbUtils.createNotification(user, userId, userType, projectId,
-							NotificationConstants.Type.USER_REQUEST, NotificationConstants.APP_CATALOG, priority, null,
-							requestedLevel.getLevelName(), NotificationConstants.DisplaySurface.BELL);
+				String priority = AccessPermissionEnum.isOwner(requestPermission) ? NotificationConstants.Priority.HIGH
+						: NotificationConstants.Priority.MEDIUM;
+				NotificationDbUtils.createNotification(user, userId, userType, projectId,
+						NotificationConstants.Type.USER_REQUEST, NotificationConstants.APP_CATALOG, priority, null,
+						permission);
 
-					EmailUtility.sendAccessRequestEmailNotification(user, projectId, requestedLevel.getLevelName(),
-							requestComment, EmailUtility.RESOURCE_TYPE.PROJECT);
-				} catch (Exception e) {
-					classLogger.warn("Could not tell the owners of project {} that {} asked for access", projectId,
-							userId, e);
-				}
+				EmailUtility.sendAccessRequestEmailNotification(user, projectId, permission, requestComment,
+						EmailUtility.RESOURCE_TYPE.PROJECT);
 			}
 			return NounMetadata.getSuccessNounMessage("Successfully requested the project '" + projectId + "'");
 		} else {

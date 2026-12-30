@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.engine.impl.function.mail.policy;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -45,8 +46,6 @@ import jakarta.mail.internet.InternetAddress;
 import prerna.engine.impl.function.mail.config.MailProperties;
 import prerna.engine.impl.function.mail.model.OutboundMail;
 import prerna.om.Insight;
-import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 /**
  * What a sending engine is willing to send, and on whose behalf.
@@ -119,16 +118,16 @@ public final class SendMailPolicy {
 	 *                                  same SMSS allows
 	 */
 	public static SendMailPolicy from(Properties properties) {
-		String sender = ValueUtils.trimToNull(properties.getProperty(MailProperties.SMTP_SENDER));
+		String sender = MailProperties.trimToNull(properties.getProperty(MailProperties.SMTP_SENDER));
 		if (sender != null) {
 			validateEmailAddress(sender, MailProperties.SMTP_SENDER);
 		}
-		String senderName = ValueUtils.trimToNull(properties.getProperty(MailProperties.SMTP_SENDER_NAME));
-		boolean allowOverride = ValueUtils.parseBoolean(properties.getProperty(MailProperties.ALLOW_SENDER_OVERRIDE),
+		String senderName = MailProperties.trimToNull(properties.getProperty(MailProperties.SMTP_SENDER_NAME));
+		boolean allowOverride = MailProperties
+				.parseBoolean(properties.getProperty(MailProperties.ALLOW_SENDER_OVERRIDE), false);
+		boolean allowAttachments = MailProperties.parseBoolean(properties.getProperty(MailProperties.ALLOW_ATTACHMENTS),
 				false);
-		boolean allowAttachments = ValueUtils.parseBoolean(properties.getProperty(MailProperties.ALLOW_ATTACHMENTS),
-				false);
-		boolean html = ValueUtils.parseBoolean(properties.getProperty(MailProperties.HTML), false);
+		boolean html = MailProperties.parseBoolean(properties.getProperty(MailProperties.HTML), false);
 
 		Set<String> domains = normalizedDomains(properties.getProperty(MailProperties.ALLOWED_RECIPIENT_DOMAINS));
 		List<String> defaultTo = MailProperties.splitList(properties.getProperty(MailProperties.DEFAULT_TO));
@@ -139,7 +138,7 @@ public final class SendMailPolicy {
 		validateRecipients(defaultBcc, MailProperties.DEFAULT_BCC, domains);
 
 		return new SendMailPolicy(sender, senderName, allowOverride, domains, defaultTo, defaultCc, defaultBcc,
-				ValueUtils.trimToNull(properties.getProperty(MailProperties.SUBJECT_PREFIX)), html,
+				MailProperties.trimToNull(properties.getProperty(MailProperties.SUBJECT_PREFIX)), html,
 				Math.max(1, NumberUtils.toInt(properties.getProperty(MailProperties.MAX_RECIPIENTS), 25)),
 				allowAttachments);
 	}
@@ -267,10 +266,9 @@ public final class SendMailPolicy {
 	 * <p>
 	 * Attachments are read out of the calling insight's own folder and the resolved
 	 * path is checked to still be inside it, so a caller cannot walk out of the
-	 * insight and mail an arbitrary file off the server.
-	 * {@link Utility#resolveContainedFile} checks the real path rather than the
-	 * requested one, which is what makes a symlink or a {@code ..} no different
-	 * from any other way of naming a file.
+	 * insight and mail an arbitrary file off the server. That check is on the
+	 * canonical path rather than the requested one, which is what makes a symlink
+	 * or a {@code ..} no different from any other way of naming a file.
 	 *
 	 * @param value   the attachments the call asked for, or null
 	 * @param insight the insight this call is running under, or null
@@ -292,19 +290,25 @@ public final class SendMailPolicy {
 					"Attachments can only be sent from within an insight that holds the files");
 		}
 
-		List<String> attachments = new ArrayList<>();
-		for (String fileName : MailProperties.splitList(value)) {
-			try {
-				attachments.add(Utility
-						.resolveContainedFile(insight.getInsightFolder(), fileName.replaceFirst("^/+", "")).toString());
-			} catch (IOException e) {
-				throw new IllegalArgumentException("Could not find the attachment " + fileName + " in this insight", e);
-			} catch (IllegalArgumentException e) {
-				throw new IllegalArgumentException(
-						"The attachment " + fileName + " is not a file in this insight and cannot be sent", e);
+		try {
+			File insightFolder = new File(insight.getInsightFolder()).getCanonicalFile();
+			List<String> attachments = new ArrayList<>();
+			for (String fileName : MailProperties.splitList(value)) {
+				File attachment = new File(insightFolder, fileName).getCanonicalFile();
+				if (!attachment.toPath().startsWith(insightFolder.toPath())) {
+					throw new IllegalArgumentException(
+							"The attachment " + fileName + " is not a file in this insight and cannot be sent");
+				}
+				if (!attachment.isFile()) {
+					throw new IllegalArgumentException(
+							"Could not find the attachment " + fileName + " in this insight");
+				}
+				attachments.add(attachment.getPath());
 			}
+			return attachments;
+		} catch (IOException e) {
+			throw new IllegalArgumentException("Could not resolve the insight folder or an attachment", e);
 		}
-		return attachments;
 	}
 
 	/**
@@ -380,7 +384,7 @@ public final class SendMailPolicy {
 	 */
 	private static String stringParameter(Map<String, Object> parameters, String key, String defaultValue) {
 		Object value = parameters == null ? null : parameters.get(key);
-		String text = value == null ? null : ValueUtils.trimToNull(value.toString());
+		String text = value == null ? null : MailProperties.trimToNull(value.toString());
 		return text == null ? defaultValue : text;
 	}
 

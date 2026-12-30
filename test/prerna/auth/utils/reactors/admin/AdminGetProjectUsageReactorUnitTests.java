@@ -50,10 +50,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-/**
- * An admin reads the usage of a project.
- */
-class AdminGetProjectUsageReactorUnitTests {
+public class AdminGetProjectUsageReactorUnitTests {
 
 	private AdminGetProjectUsageReactor reactor;
 	private Insight insight;
@@ -72,13 +69,13 @@ class AdminGetProjectUsageReactorUnitTests {
 	}
 
 	@Test
-	void itTakesOnlyAProject() {
+	void testKeysToGet() {
 		assertEquals(1, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.PROJECT.getKey(), reactor.keysToGet[0]);
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testNonAdminThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -88,7 +85,7 @@ class AdminGetProjectUsageReactorUnitTests {
 	}
 
 	@Test
-	void aMissingProjectIdIsRefused() {
+	void testNullProjectIdThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -99,7 +96,7 @@ class AdminGetProjectUsageReactorUnitTests {
 	}
 
 	@Test
-	void anEmptyProjectIdIsRefused() {
+	void testEmptyProjectIdThrowsException() {
 		reactor.keyValue.put(ReactorKeysEnum.PROJECT.getKey(), "");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -112,7 +109,7 @@ class AdminGetProjectUsageReactorUnitTests {
 	}
 
 	@Test
-	void anAdminGetsTheUsageOfTheProject() {
+	void testSuccess() {
 		reactor.keyValue.put(ReactorKeysEnum.PROJECT.getKey(), "proj123");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);

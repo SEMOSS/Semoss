@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.remoteviewer.service;
 
+import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -43,22 +44,24 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.google.gson.Gson;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.ConsoleMessage;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.Request;
+import com.microsoft.playwright.Response;
 import com.microsoft.playwright.options.ScreenshotType;
 import com.microsoft.playwright.options.WaitUntilState;
 
-import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.reactor.playwright.PlaywrightBrowserProvider;
+import prerna.reactor.playwright.PlaywrightDownloadRegistry;
 import prerna.reactor.playwright.PlaywrightSession;
+import prerna.remoteviewer.model.RemoteBrowserDebugEvent;
 import prerna.remoteviewer.model.RemoteBrowserInputEvent;
 import prerna.remoteviewer.security.RemoteBrowserUrlSafetyValidator;
-import prerna.util.ValueUtils;
 
 /**
  * Singleton that manages all active remote browser sessions.
@@ -80,11 +83,8 @@ public class RemoteBrowserSessionManager {
 	/** All active sessions keyed by sessionId. */
 	private final Map<String, RemoteBrowserSession> sessions = new ConcurrentHashMap<>();
 
-	/**
-	 * Canonical remote PlaywrightSession id per logged-in user, keyed by their
-	 * primary login's user id and login type.
-	 */
-	private final Map<Pair<String, String>, String> userRemoteSessionIds = new ConcurrentHashMap<>();
+	/** Canonical remote PlaywrightSession id per logged-in user. */
+	private final Map<String, String> userRemoteSessionIds = new ConcurrentHashMap<>();
 
 	/**
 	 * Background event loop: drains the event queue and (when a viewer is
@@ -99,6 +99,13 @@ public class RemoteBrowserSessionManager {
 	private final int maxSessionsPerUser;
 	private static final String DEFAULT_START_URL = "https://example.com";
 	private static final double FRAME_CAPTURE_TIMEOUT_MS = 2_000;
+	private static final int MAX_DEBUG_EVENTS_PER_BATCH = 100;
+	private static final int MAX_DEBUG_URL_LENGTH = 2_048;
+	private static final int MAX_DEBUG_TEXT_LENGTH = 4_096;
+	private final Map<Request, DebugRequestTrace> debugRequestTraces = new ConcurrentHashMap<>();
+
+	private record DebugRequestTrace(String sessionId, String requestId, long startedAt) {
+	}
 	private static final String JS_PAGE_SCROLL_METRICS = """
 			() => {
 			  const root = document.scrollingElement || document.documentElement || document.body;
@@ -144,17 +151,14 @@ public class RemoteBrowserSessionManager {
 	 * @return the active viewer/control {@link RemoteBrowserSession}
 	 */
 	public RemoteBrowserSession createSession(User user, String url, int width, int height) {
-		AccessToken login = user.getPrimaryLoginToken();
-		String userId = login.getId();
-		String userType = login.getProvider().getLabel();
-		Pair<String, String> owner = Pair.with(userId, userType);
+		String userId = user.getPrimaryLoginToken().getId();
 		String requestedUrl = url == null ? "" : url.trim();
 		boolean hasRequestedUrl = !requestedUrl.isBlank();
 		if (hasRequestedUrl) {
 			RemoteBrowserUrlSafetyValidator.validate(requestedUrl);
 		}
 
-		String sessionId = userRemoteSessionIds.get(owner);
+		String sessionId = userRemoteSessionIds.get(userId);
 		PlaywrightSession playwrightSession = null;
 		if (sessionId != null) {
 			try {
@@ -162,7 +166,7 @@ public class RemoteBrowserSessionManager {
 			} catch (IllegalArgumentException e) {
 				classLogger.debug("User remote Playwright session {} was not found/reusable: {}", sessionId,
 						e.getMessage());
-				userRemoteSessionIds.remove(owner, sessionId);
+				userRemoteSessionIds.remove(userId, sessionId);
 				sessionId = null;
 			}
 		}
@@ -187,7 +191,8 @@ public class RemoteBrowserSessionManager {
 		}
 
 		if (playwrightSession == null) {
-			long userCount = sessions.values().stream().filter(s -> !s.isClosed() && s.isOwnedBy(user)).count();
+			long userCount = sessions.values().stream().filter(s -> !s.isClosed() && userId.equals(s.getUserId()))
+					.count();
 			if (userCount >= maxSessionsPerUser) {
 				throw new IllegalStateException(
 						"Maximum concurrent sessions (" + maxSessionsPerUser + ") reached for this user");
@@ -199,13 +204,13 @@ public class RemoteBrowserSessionManager {
 			Browser browser = PlaywrightBrowserProvider.getBrowser();
 
 			Browser.NewContextOptions ctxOpts = new Browser.NewContextOptions().setViewportSize(vpWidth, vpHeight)
-					.setDeviceScaleFactor(1.0);
+					.setDeviceScaleFactor(1.0).setAcceptDownloads(true);
 			BrowserContext context = user.getOrCreateSharedPlaywrightContext(browser, ctxOpts);
 			page = context.newPage();
 
 			sessionId = UUID.randomUUID().toString();
 			playwrightSession = PlaywrightSession.forRemoteViewer(user, sessionId, context, page);
-			userRemoteSessionIds.put(owner, sessionId);
+			userRemoteSessionIds.put(userId, sessionId);
 			if (!hasRequestedUrl) {
 				requestedUrl = DEFAULT_START_URL;
 				hasRequestedUrl = true;
@@ -226,8 +231,21 @@ public class RemoteBrowserSessionManager {
 			}
 		}
 
-		RemoteBrowserSession session = new RemoteBrowserSession(sessionId, userId, userType, playwrightSession, vpWidth,
+		RemoteBrowserSession session = new RemoteBrowserSession(sessionId, userId, playwrightSession, vpWidth,
 				vpHeight);
+		PlaywrightDownloadRegistry downloadRegistry = playwrightSession.getDownloadRegistry();
+		downloadRegistry.beginRun();
+		downloadRegistry.addRecordListener(record -> {
+			if (record == null || !"ready".equals(record.getStatus())) {
+				return;
+			}
+			if (record.getTriggerStepId() != null) {
+				session.markDownloadExpected(record.getTriggerStepId());
+			} else if (session.isRecordingEnabled()) {
+				session.markLatestDownloadExpected();
+			}
+		});
+		downloadRegistry.setRecordListener(record -> sendDownloadReady(session, record));
 
 		// Store before navigating so the session is findable immediately
 		sessions.put(sessionId, session);
@@ -295,6 +313,9 @@ public class RemoteBrowserSessionManager {
 				return;
 			}
 			try {
+				// Register immediately so the download listener is attached before a
+				// popup can emit a native download during its initial load.
+				String newTabId = ps.registerPage(newPage, null);
 				registerNavigationListener(session, newPage);
 				try {
 					newPage.waitForLoadState(com.microsoft.playwright.options.LoadState.LOAD,
@@ -313,7 +334,6 @@ public class RemoteBrowserSessionManager {
 				} catch (Exception ignored) {
 				}
 
-				String newTabId = ps.registerPage(newPage, null);
 				session.markNewlyOpenedTab(newTabId);
 				newPage.onClose(closedPage -> {
 					ps.removeReplayBindings(closedPage);
@@ -352,6 +372,7 @@ public class RemoteBrowserSessionManager {
 		}
 		page.onRequest(request -> {
 			try {
+				handleDebugRequest(session, page, request);
 				if (!session.isClosed() && request.isNavigationRequest() && request.frame() == page.mainFrame()
 						&& page == session.getActivePage()) {
 					sendNavigationLoading(session, true);
@@ -368,6 +389,7 @@ public class RemoteBrowserSessionManager {
 		});
 		page.onRequestFailed(request -> {
 			try {
+				handleDebugRequestFailed(session, page, request);
 				if (!session.isClosed() && request.isNavigationRequest() && request.frame() == page.mainFrame()
 						&& page == session.getActivePage()) {
 					sendNavigationLoading(session, false);
@@ -382,6 +404,152 @@ public class RemoteBrowserSessionManager {
 				sendNavigationLoading(session, false);
 			}
 		});
+		page.onResponse(response -> handleDebugResponse(session, page, response));
+		page.onRequestFinished(request -> removeDebugRequestTrace(session, request));
+		page.onConsoleMessage(message -> handleDebugConsole(session, page, message));
+		page.onPageError(message -> handleDebugPageError(session, page, message));
+	}
+
+	private void handleDebugRequest(RemoteBrowserSession session, Page page, Request request) {
+		if (session.isClosed() || !session.isDebugEnabled()) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		String requestId = "request-" + session.nextDebugEventId();
+		debugRequestTraces.put(request, new DebugRequestTrace(session.getSessionId(), requestId, now));
+		session.enqueueDebugEvent(RemoteBrowserDebugEvent.network(session.nextDebugEventId(), "request", requestId,
+				now, debugTabId(session, page), truncate(request.method(), 32), sanitizeDebugUrl(request.url()),
+				truncate(request.resourceType(), 64), null, null, null, null));
+	}
+
+	private void handleDebugResponse(RemoteBrowserSession session, Page page, Response response) {
+		Request request = response.request();
+		DebugRequestTrace trace = getDebugRequestTrace(session, request);
+		if (session.isClosed() || !session.isDebugEnabled()) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		String requestId = trace == null ? "request-" + session.nextDebugEventId() : trace.requestId();
+		Long durationMs = trace == null ? null : Math.max(0, now - trace.startedAt());
+		session.enqueueDebugEvent(RemoteBrowserDebugEvent.network(session.nextDebugEventId(), "response", requestId,
+				now, debugTabId(session, page), truncate(request.method(), 32), sanitizeDebugUrl(response.url()),
+				truncate(request.resourceType(), 64), response.status(), truncate(response.statusText(), 256), durationMs,
+				null));
+	}
+
+	private void handleDebugRequestFailed(RemoteBrowserSession session, Page page, Request request) {
+		DebugRequestTrace trace = removeDebugRequestTrace(session, request);
+		if (session.isClosed() || !session.isDebugEnabled()) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		String requestId = trace == null ? "request-" + session.nextDebugEventId() : trace.requestId();
+		Long durationMs = trace == null ? null : Math.max(0, now - trace.startedAt());
+		session.enqueueDebugEvent(RemoteBrowserDebugEvent.network(session.nextDebugEventId(), "failed", requestId,
+				now, debugTabId(session, page), truncate(request.method(), 32), sanitizeDebugUrl(request.url()),
+				truncate(request.resourceType(), 64), null, null, durationMs,
+				truncate(request.failure(), MAX_DEBUG_TEXT_LENGTH)));
+	}
+
+	private void handleDebugConsole(RemoteBrowserSession session, Page page, ConsoleMessage consoleMessage) {
+		if (session.isClosed() || !session.isDebugEnabled()) {
+			return;
+		}
+		session.enqueueDebugEvent(RemoteBrowserDebugEvent.console(session.nextDebugEventId(),
+				System.currentTimeMillis(), debugTabId(session, page), truncate(consoleMessage.type(), 32),
+				truncate(consoleMessage.text(), MAX_DEBUG_TEXT_LENGTH), sanitizeDebugLocation(consoleMessage.location())));
+	}
+
+	private void handleDebugPageError(RemoteBrowserSession session, Page page, String message) {
+		if (session.isClosed() || !session.isDebugEnabled()) {
+			return;
+		}
+		session.enqueueDebugEvent(RemoteBrowserDebugEvent.pageError(session.nextDebugEventId(),
+				System.currentTimeMillis(), debugTabId(session, page), truncate(message, MAX_DEBUG_TEXT_LENGTH)));
+	}
+
+	private DebugRequestTrace removeDebugRequestTrace(RemoteBrowserSession session, Request request) {
+		DebugRequestTrace trace = getDebugRequestTrace(session, request);
+		if (trace != null) {
+			debugRequestTraces.remove(request, trace);
+		}
+		return trace;
+	}
+
+	private DebugRequestTrace getDebugRequestTrace(RemoteBrowserSession session, Request request) {
+		DebugRequestTrace trace = debugRequestTraces.get(request);
+		if (trace == null || !session.getSessionId().equals(trace.sessionId())) {
+			return null;
+		}
+		return trace;
+	}
+
+	private static String debugTabId(RemoteBrowserSession session, Page page) {
+		String tabId = session.getPlaywrightSession().findTabId(page);
+		return tabId == null || tabId.isBlank() ? session.getActiveTabId() : tabId;
+	}
+
+	private static String sanitizeDebugUrl(String rawUrl) {
+		if (rawUrl == null || rawUrl.isBlank()) {
+			return "";
+		}
+		try {
+			URI uri = URI.create(rawUrl);
+			String scheme = uri.getScheme();
+			if (scheme != null && ("data".equalsIgnoreCase(scheme) || "javascript".equalsIgnoreCase(scheme))) {
+				return scheme.toLowerCase() + ":[redacted]";
+			}
+			if (uri.getHost() != null) {
+				String base = new URI(scheme, null, uri.getHost(), uri.getPort(), uri.getPath(), null, null).toString();
+				String query = redactQuery(uri.getRawQuery());
+				return truncate(query.isEmpty() ? base : base + "?" + query, MAX_DEBUG_URL_LENGTH);
+			}
+		} catch (Exception ignored) {
+		}
+		return truncate(stripFragmentAndQuery(rawUrl), MAX_DEBUG_URL_LENGTH);
+	}
+
+	private static String redactQuery(String query) {
+		if (query == null || query.isBlank()) {
+			return "";
+		}
+		StringBuilder redacted = new StringBuilder();
+		for (String part : query.split("&")) {
+			if (redacted.length() > 0) {
+				redacted.append('&');
+			}
+			int equals = part.indexOf('=');
+			String name = equals < 0 ? part : part.substring(0, equals);
+			redacted.append(name).append("=REDACTED");
+		}
+		return redacted.toString();
+	}
+
+	private static String sanitizeDebugLocation(String location) {
+		return truncate(stripFragmentAndQuery(location), MAX_DEBUG_URL_LENGTH);
+	}
+
+	private static String stripFragmentAndQuery(String value) {
+		if (value == null) {
+			return "";
+		}
+		int question = value.indexOf('?');
+		int fragment = value.indexOf('#');
+		int end = value.length();
+		if (question >= 0) {
+			end = Math.min(end, question);
+		}
+		if (fragment >= 0) {
+			end = Math.min(end, fragment);
+		}
+		return value.substring(0, end);
+	}
+
+	private static String truncate(String value, int maximum) {
+		if (value == null || value.length() <= maximum) {
+			return value;
+		}
+		return value.substring(0, maximum);
 	}
 
 	private void sendNavigationLoading(RemoteBrowserSession session, boolean loading) {
@@ -424,6 +592,31 @@ public class RemoteBrowserSessionManager {
 		sender.send(LOOP_GSON.toJson(payload));
 	}
 
+	/** Sends the current run's download metadata to a newly connected viewer. */
+	public void sendDownloadState(RemoteBrowserSession session) {
+		if (session == null) {
+			return;
+		}
+		for (PlaywrightDownloadRegistry.DownloadRecord record : session.getPlaywrightSession()
+				.getDownloadRegistry().getActiveRunRecords()) {
+			sendDownloadReady(session, record);
+		}
+	}
+
+	private void sendDownloadReady(RemoteBrowserSession session, PlaywrightDownloadRegistry.DownloadRecord record) {
+		if (session == null || record == null) {
+			return;
+		}
+		RemoteBrowserFrameSender sender = session.getRemoteBrowserFrameSender();
+		if (sender == null || !session.isWsConnected()) {
+			return;
+		}
+		Map<String, Object> payload = new LinkedHashMap<>();
+		payload.put("type", "download-ready");
+		payload.put("download", record.toMap());
+		sender.send(LOOP_GSON.toJson(payload));
+	}
+
 	private static String safeTitle(Page page) {
 		try {
 			return page.title();
@@ -459,10 +652,18 @@ public class RemoteBrowserSessionManager {
 				while ((event = session.eventQueue.poll()) != null) {
 					classLogger.info("Remote viewer event dequeued session={} queueRemaining={} type={}",
 							session.getSessionId(), session.eventQueue.size(), event.getType());
-					if ("selected-text-context".equals(event.getType())) {
+					if ("debug-control".equals(event.getType())) {
+						handleDebugControl(session, event);
+					} else if ("selected-text-context".equals(event.getType())) {
 						handleSelectedTextContext(session, event);
+					} else if ("full-page-text-context".equals(event.getType())) {
+						handleFullPageTextContext(session, event);
 					} else if (isRecordingControl(event)) {
 						try {
+							Boolean recordingEnabled = event.getRecording() != null ? event.getRecording() : event.getRecord();
+							if (Boolean.TRUE.equals(recordingEnabled)) {
+								session.getPlaywrightSession().getDownloadRegistry().beginRun();
+							}
 							RemoteBrowserRecordingService.record(session, event);
 							sendRecordingControlResult(session, event, true, null);
 						} catch (RuntimeException e) {
@@ -474,12 +675,37 @@ public class RemoteBrowserSessionManager {
 						event.setTabId(session.getActiveTabId());
 						session.clearNewlyOpenedTab();
 						Map<String, Object> executionResult;
+						PlaywrightDownloadRegistry downloadRegistry = session.getPlaywrightSession().getDownloadRegistry();
+						boolean recordingDownloadCandidate = session.isRecordingEnabled()
+								&& "mouse-click".equals(event.getType());
+						if (recordingDownloadCandidate) {
+							session.beginDownloadClickCandidate();
+						}
 						session.getPlaywrightSession().getOperationLock().lock();
 						try {
+							if ("prepare-replay".equals(event.getType())) {
+								downloadRegistry.beginRun();
+							}
+							downloadRegistry.setActiveTrigger(new PlaywrightDownloadRegistry.DownloadTrigger(
+									event.getRequestId(), event.getStepId()));
 							if (!isTabControl(event)) {
 								RemoteBrowserSelectorService.enrich(session, event);
 							}
 							executionResult = RemoteBrowserInputService.dispatch(session, event);
+							if (Boolean.TRUE.equals(executionResult.get("success"))
+									&& "mouse-click".equals(event.getType())
+									&& Boolean.TRUE.equals(event.getDownloadExpected())) {
+								PlaywrightDownloadRegistry.DownloadTrigger trigger = new PlaywrightDownloadRegistry.DownloadTrigger(
+										event.getRequestId(), event.getStepId());
+								boolean observed = downloadRegistry.awaitDownload(session.getActivePage(),
+										downloadRegistry.getActiveRunId(), trigger,
+										PlaywrightDownloadRegistry.replayWaitTimeoutMs());
+								executionResult.put("downloadWaitTimedOut", !observed);
+								if (!observed) {
+									executionResult.put("downloadWaitError",
+											"No browser download was observed for replay step " + event.getStepId());
+								}
+							}
 							if ("mouse-move".equals(event.getType())) {
 								sendCursorState(session, event);
 							}
@@ -494,11 +720,15 @@ public class RemoteBrowserSessionManager {
 								RemoteBrowserRecordingService.record(session, event);
 							}
 						} finally {
+							if (recordingDownloadCandidate) {
+								session.finishDownloadClickCandidate();
+							}
+							downloadRegistry.clearActiveTrigger();
 							session.getPlaywrightSession().getOperationLock().unlock();
 						}
 						if (isTabControl(event)) {
 							sendTabControlResult(session, event, Boolean.TRUE.equals(executionResult.get("success")),
-									ValueUtils.toStringOrNull(executionResult.get("error")));
+									stringValue(executionResult.get("error")));
 							sendTabState(session);
 						} else {
 							sendReplayStepResult(session, event, executionResult);
@@ -506,6 +736,7 @@ public class RemoteBrowserSessionManager {
 					}
 					session.touchActivity();
 				}
+				sendDebugEvents(session);
 
 				Page page = session.getActivePage();
 				if (page == null || page.isClosed()) {
@@ -585,6 +816,12 @@ public class RemoteBrowserSessionManager {
 		response.put("url", executionResult.get("url"));
 		if (executionResult.get("error") != null) {
 			response.put("error", executionResult.get("error"));
+		}
+		if (executionResult.get("downloadWaitTimedOut") != null) {
+			response.put("downloadWaitTimedOut", executionResult.get("downloadWaitTimedOut"));
+		}
+		if (executionResult.get("downloadWaitError") != null) {
+			response.put("downloadWaitError", executionResult.get("downloadWaitError"));
 		}
 		sender.send(LOOP_GSON.toJson(response));
 	}
@@ -690,10 +927,57 @@ public class RemoteBrowserSessionManager {
 		return "recording".equals(event.getType()) || "recording-control".equals(event.getType());
 	}
 
+	private void handleDebugControl(RemoteBrowserSession session, RemoteBrowserInputEvent event) {
+		if (Boolean.TRUE.equals(event.getClear())) {
+			session.clearDebugEvents();
+		}
+		if (event.getDebugEnabled() != null) {
+			session.setDebugEnabled(event.getDebugEnabled());
+			if (!event.getDebugEnabled()) {
+				debugRequestTraces.entrySet()
+						.removeIf(entry -> session.getSessionId().equals(entry.getValue().sessionId()));
+			}
+		}
+		RemoteBrowserFrameSender sender = session.getRemoteBrowserFrameSender();
+		if (sender == null || !session.isWsConnected()) {
+			return;
+		}
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("type", "debug-control-result");
+		response.put("requestId", event.getRequestId());
+		response.put("success", true);
+		response.put("enabled", session.isDebugEnabled());
+		sender.send(LOOP_GSON.toJson(response));
+	}
+
+	private static void sendDebugEvents(RemoteBrowserSession session) {
+		if (!session.isDebugEnabled()) {
+			return;
+		}
+		RemoteBrowserFrameSender sender = session.getRemoteBrowserFrameSender();
+		if (sender == null || !session.isWsConnected()) {
+			return;
+		}
+		List<RemoteBrowserDebugEvent> events = session.drainDebugEvents(MAX_DEBUG_EVENTS_PER_BATCH);
+		long droppedCount = session.consumeDroppedDebugEvents();
+		if (events.isEmpty() && droppedCount == 0) {
+			return;
+		}
+		Map<String, Object> payload = new LinkedHashMap<>();
+		payload.put("type", "debug-events");
+		payload.put("events", events);
+		payload.put("droppedCount", droppedCount);
+		sender.send(LOOP_GSON.toJson(payload));
+	}
+
 	private static boolean isTabControl(RemoteBrowserInputEvent event) {
 		String type = event == null ? null : event.getType();
 		return "new-tab".equals(type) || "switch-tab".equals(type) || "switch-replay-tab".equals(type)
 				|| "prepare-replay".equals(type) || "close-tab".equals(type);
+	}
+
+	private static String stringValue(Object value) {
+		return value == null ? null : String.valueOf(value);
 	}
 
 	private void sendTabControlResult(RemoteBrowserSession session, RemoteBrowserInputEvent event, boolean success,
@@ -781,6 +1065,36 @@ public class RemoteBrowserSessionManager {
 		sender.send(LOOP_GSON.toJson(response));
 	}
 
+	private static void handleFullPageTextContext(RemoteBrowserSession session, RemoteBrowserInputEvent event) {
+		RemoteBrowserFrameSender sender = session.getRemoteBrowserFrameSender();
+		if (sender == null || !session.isWsConnected()) {
+			return;
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("type", "full-page-text-context-result");
+		response.put("requestId", event.getRequestId());
+		session.getPlaywrightSession().getOperationLock().lock();
+		try {
+			if (event.getExpectedTabId() != null && !event.getExpectedTabId().isBlank()
+					&& !event.getExpectedTabId().equals(session.getActiveTabId())) {
+				throw new IllegalStateException("Full-page text belongs to " + event.getExpectedTabId()
+						+ ", but the active browser tab is " + session.getActiveTabId());
+			}
+			response.put("context", RemoteBrowserSelectedTextService.captureFullPage(session));
+			response.put("success", true);
+		} catch (Exception e) {
+			classLogger.warn("Full-page text capture failed for session {}: {}", session.getSessionId(), e.getMessage());
+			response.put("success", false);
+			response.put("error", e.getMessage() == null || e.getMessage().isBlank()
+					? "Could not capture full-page website text"
+					: e.getMessage());
+		} finally {
+			session.getPlaywrightSession().getOperationLock().unlock();
+		}
+		sender.send(LOOP_GSON.toJson(response));
+	}
+
 	private void closeViewerTransport(RemoteBrowserSession s) {
 		// Interrupt the session loop thread if running
 		Thread t = s.getSessionThread();
@@ -788,6 +1102,8 @@ public class RemoteBrowserSessionManager {
 			t.interrupt();
 		}
 		RemoteBrowserRecordingService.discardRecording(s);
+		s.setDebugEnabled(false);
+		debugRequestTraces.entrySet().removeIf(entry -> s.getSessionId().equals(entry.getValue().sessionId()));
 		s.setRemoteBrowserFrameSender(null);
 		s.setWsConnected(false);
 		classLogger.info("Closed remote browser viewer transport {}; Playwright session remains user-owned",

@@ -44,21 +44,20 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.IModelEngine;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.run.AgentRunService;
+import prerna.reactor.agent.run.AgentRuntimeManager;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
 /**
- * LLM-as-judge assessment of one agent run. Combines the deterministic metrics
- * from {@link AgentEffectivenessCalculator} with a rendered transcript of the
- * run's message history and asks a judge model for a structured qualitative
- * evaluation (goal achievement, tool use quality, efficiency, skill
- * utilization, communication). The judge sees the precomputed metrics so it can
- * focus on judgment calls the deterministic pass cannot make, and is asked to
- * flag any disagreement with those numbers.
+ * LLM-as-judge assessment of one agent run. Combines the deterministic
+ * metrics from {@link AgentEffectivenessCalculator} with a rendered transcript
+ * of the run's message history and asks a judge model for a structured
+ * qualitative evaluation (goal achievement, tool use quality, efficiency,
+ * skill utilization, communication). The judge sees the precomputed metrics so
+ * it can focus on judgment calls the deterministic pass cannot make, and is
+ * asked to flag any disagreement with those numbers.
  *
  * The judge ask goes straight through IModelEngine.ask with no Room attached,
  * so it does not append to the room history or pollute the room's inference
@@ -85,41 +84,6 @@ public class AssessAgentEffectivenessReactor extends AbstractReactor {
 
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 
-	private static final String JUDGE_INSTRUCTIONS = """
-			You are an expert evaluator of AI agent runs. Assess how effectively the agent below \
-			completed its task. You are given (1) deterministic metrics precomputed from the \
-			transcript, (2) run context, and (3) the transcript itself (possibly truncated). \
-			Trust the transcript over the metrics if they conflict, and report any conflict.
-
-			Score each dimension 0-10 (10 = flawless):
-			- goalAchievement: did the final output actually satisfy the user's request?
-			- toolUseQuality: right tools, well-formed arguments, sensible reaction to tool errors?
-			- efficiency: minimal redundant calls, no wasted turns, direct path to the goal?
-			- skillUtilization: were available skills loaded when relevant and actually applied?
-			- communicationQuality: is the final response clear, faithful to the work done, complete?
-
-			""";
-
-	private static final String JUDGE_OUTPUT_CONTRACT = """
-			Return ONLY a JSON object, no markdown fences, exactly this shape:
-			{
-			  "goalAchievement": {"score": 0, "rationale": "..."},
-			  "toolUseQuality": {"score": 0, "rationale": "..."},
-			  "efficiency": {"score": 0, "rationale": "..."},
-			  "skillUtilization": {"score": 0, "rationale": "..."},
-			  "communicationQuality": {"score": 0, "rationale": "..."},
-			  "overallScore": 0,
-			  "verdict": "one short paragraph",
-			  "topIssues": ["..."],
-			  "recommendations": ["..."],
-			  "metricsDisagreements": ["..."]
-			}
-			overallScore is 0-100 and should reflect your dimension scores, weighted toward \
-			goalAchievement. skillUtilization: if no skills were available or relevant, score it \
-			10 and say so in the rationale.
-
-			""";
-
 	public AssessAgentEffectivenessReactor() {
 		this.keysToGet = new String[] { RUN_ID_KEY, JUDGE_MODEL_KEY, MAX_TRANSCRIPT_CHARS_KEY, FOCUS_KEY };
 		this.keyRequired = new int[] { 1, 0, 0, 0 };
@@ -140,7 +104,7 @@ public class AssessAgentEffectivenessReactor extends AbstractReactor {
 		}
 
 		// ownership is enforced by the run store - only the current user's runs resolve
-		Map<String, Object> run = AgentRunService.get().getRun(runId, this.insight, true);
+		Map<String, Object> run = AgentRuntimeManager.get().getRun(runId, this.insight, true);
 		Map<String, Object> metrics = AgentEffectivenessCalculator.computeRunMetrics(run);
 
 		String judgeModelId = StringUtils.trimToNull(this.keyValue.get(JUDGE_MODEL_KEY));
@@ -148,7 +112,8 @@ public class AssessAgentEffectivenessReactor extends AbstractReactor {
 			judgeModelId = StringUtils.trimToNull(stringValue(run.get("modelId")));
 		}
 		if (judgeModelId == null) {
-			throw new IllegalArgumentException("judgeModelId is required because this run has no modelId of its own");
+			throw new IllegalArgumentException(
+					"judgeModelId is required because this run has no modelId of its own");
 		}
 		IModelEngine judge = Utility.getModel(judgeModelId);
 		if (judge == null) {
@@ -198,8 +163,8 @@ public class AssessAgentEffectivenessReactor extends AbstractReactor {
 	// ------------------------------------------------------------------
 
 	/**
-	 * Builds the full judge prompt: rubric and output contract, the deterministic
-	 * metrics, run context, and the budgeted transcript.
+	 * Builds the full judge prompt: rubric and output contract, the
+	 * deterministic metrics, run context, and the budgeted transcript.
 	 *
 	 * @param run                run map including its messages
 	 * @param metrics            precomputed metrics for the same run
@@ -207,36 +172,63 @@ public class AssessAgentEffectivenessReactor extends AbstractReactor {
 	 * @param focus              optional extra evaluation emphasis from the caller
 	 * @return complete prompt text
 	 */
-	public static String buildJudgePrompt(Map<String, Object> run, Map<String, Object> metrics, int maxTranscriptChars,
-			String focus) {
-		String emphasis = focus == null ? "" : "Caller-requested emphasis: " + focus + "\n\n";
+	public static String buildJudgePrompt(Map<String, Object> run, Map<String, Object> metrics,
+			int maxTranscriptChars, String focus) {
+		StringBuilder sb = new StringBuilder();
+		sb.append("You are an expert evaluator of AI agent runs. Assess how effectively the agent below\n");
+		sb.append("completed its task. You are given (1) deterministic metrics precomputed from the\n");
+		sb.append("transcript, (2) run context, and (3) the transcript itself (possibly truncated).\n");
+		sb.append("Trust the transcript over the metrics if they conflict, and report any conflict.\n\n");
+		sb.append("Score each dimension 0-10 (10 = flawless):\n");
+		sb.append("- goalAchievement: did the final output actually satisfy the user's request?\n");
+		sb.append("- toolUseQuality: right tools, well-formed arguments, sensible reaction to tool errors?\n");
+		sb.append("- efficiency: minimal redundant calls, no wasted turns, direct path to the goal?\n");
+		sb.append("- skillUtilization: were available skills loaded when relevant and actually applied?\n");
+		sb.append("- communicationQuality: is the final response clear, faithful to the work done, complete?\n\n");
+		if (focus != null) {
+			sb.append("Caller-requested emphasis: ").append(focus).append("\n\n");
+		}
+		sb.append("Return ONLY a JSON object, no markdown fences, exactly this shape:\n");
+		sb.append("{\n");
+		sb.append("  \"goalAchievement\": {\"score\": 0, \"rationale\": \"...\"},\n");
+		sb.append("  \"toolUseQuality\": {\"score\": 0, \"rationale\": \"...\"},\n");
+		sb.append("  \"efficiency\": {\"score\": 0, \"rationale\": \"...\"},\n");
+		sb.append("  \"skillUtilization\": {\"score\": 0, \"rationale\": \"...\"},\n");
+		sb.append("  \"communicationQuality\": {\"score\": 0, \"rationale\": \"...\"},\n");
+		sb.append("  \"overallScore\": 0,\n");
+		sb.append("  \"verdict\": \"one short paragraph\",\n");
+		sb.append("  \"topIssues\": [\"...\"],\n");
+		sb.append("  \"recommendations\": [\"...\"],\n");
+		sb.append("  \"metricsDisagreements\": [\"...\"]\n");
+		sb.append("}\n");
+		sb.append("overallScore is 0-100 and should reflect your dimension scores, weighted toward\n");
+		sb.append("goalAchievement. skillUtilization: if no skills were available or relevant, score it\n");
+		sb.append("10 and say so in the rationale.\n\n");
+
+		sb.append("=== DETERMINISTIC METRICS ===\n");
+		sb.append(GSON.toJson(metrics)).append("\n\n");
+
+		sb.append("=== RUN CONTEXT ===\n");
+		sb.append("status: ").append(stringValue(run.get("status"))).append("\n");
+		sb.append("harness: ").append(stringValue(run.get("harnessType"))).append("\n");
 		String errorMessage = stringValue(run.get("errorMessage"));
-		String errorLine = errorMessage == null ? ""
-				: "errorMessage: " + truncate(errorMessage, CONTEXT_FIELD_CAP) + "\n";
-		return JUDGE_INSTRUCTIONS + emphasis + JUDGE_OUTPUT_CONTRACT
-				+ """
-						=== DETERMINISTIC METRICS ===
-						%s
+		if (errorMessage != null) {
+			sb.append("errorMessage: ").append(truncate(errorMessage, CONTEXT_FIELD_CAP)).append("\n");
+		}
+		sb.append("userRequest: ").append(truncate(stringValue(run.get("input")), CONTEXT_FIELD_CAP)).append("\n");
+		sb.append("finalOutput: ").append(truncate(stringValue(run.get("finalText")), CONTEXT_FIELD_CAP))
+				.append("\n\n");
 
-						=== RUN CONTEXT ===
-						status: %s
-						harness: %s
-						%suserRequest: %s
-						finalOutput: %s
-
-						=== TRANSCRIPT ===
-						%s""".formatted(GSON.toJson(metrics), stringValue(run.get("status")),
-						stringValue(run.get("harnessType")), errorLine,
-						truncate(stringValue(run.get("input")), CONTEXT_FIELD_CAP),
-						truncate(stringValue(run.get("finalText")), CONTEXT_FIELD_CAP),
-						renderTranscript(asListOfMaps(run.get("messages")), maxTranscriptChars));
+		sb.append("=== TRANSCRIPT ===\n");
+		sb.append(renderTranscript(asListOfMaps(run.get("messages")), maxTranscriptChars));
+		return sb.toString();
 	}
 
 	/**
-	 * Renders the message history as readable plain text within a character budget.
-	 * Messages are never cut mid-block: when the full rendering exceeds the budget,
-	 * the head and tail of the run are kept (the head shows intent and setup, the
-	 * tail shows resolution) with an omission marker between.
+	 * Renders the message history as readable plain text within a character
+	 * budget. Messages are never cut mid-block: when the full rendering exceeds
+	 * the budget, the head and tail of the run are kept (the head shows intent
+	 * and setup, the tail shows resolution) with an omission marker between.
 	 *
 	 * @param messages           normalized message maps
 	 * @param maxTranscriptChars total character budget
@@ -275,7 +267,8 @@ public class AssessAgentEffectivenessReactor extends AbstractReactor {
 		for (int i = 0; i < headEnd; i++) {
 			sb.append(blocks.get(i));
 		}
-		sb.append("\n[... ").append(tailStart - headEnd).append(" of ").append(blocks.size())
+		sb.append("\n[... ").append(tailStart - headEnd)
+				.append(" of ").append(blocks.size())
 				.append(" messages omitted for length ...]\n\n");
 		for (int i = tailStart; i < blocks.size(); i++) {
 			sb.append(blocks.get(i));
@@ -285,11 +278,10 @@ public class AssessAgentEffectivenessReactor extends AbstractReactor {
 
 	private static String renderMessage(int index, Map<String, Object> message) {
 		StringBuilder sb = new StringBuilder();
-		Map<String, Object> agentRun = asMap(message.get("agentRun"));
-		String role = agentRun == null ? null : stringValue(agentRun.get("role"));
-		if (role == null) {
-			Map<String, Object> ornaments = asMap(message.get("ornaments"));
-			role = ornaments == null ? null : stringValue(ornaments.get("agentRunRole"));
+		String role = null;
+		Map<String, Object> ornaments = asMap(message.get("ornaments"));
+		if (ornaments != null) {
+			role = stringValue(ornaments.get("agentRunRole"));
 		}
 		if (role == null) {
 			role = "OUTPUT".equalsIgnoreCase(stringValue(message.get("io"))) ? "assistant" : "input";
@@ -315,16 +307,18 @@ public class AssessAgentEffectivenessReactor extends AbstractReactor {
 					sb.append("\n");
 				}
 			} else if ("TOOL_RESULT".equalsIgnoreCase(type)) {
-				Map<String, Object> toolResult = asMap(firstNonNull(part.get("toolResult"), part.get("tool_result")));
+				Map<String, Object> toolResult = asMap(
+						firstNonNull(part.get("toolResult"), part.get("tool_result")));
 				if (toolResult != null) {
 					sb.append("  tool_result ")
-							.append(stringValue(firstNonNull(toolResult.get("toolName"), toolResult.get("tool_name"))));
-					sb.append(" id=")
-							.append(stringValue(firstNonNull(toolResult.get("toolCallId"), toolResult.get("id"))));
-					sb.append(" status=").append(
-							stringValue(firstNonNull(toolResult.get("toolStatus"), toolResult.get("tool_status"))));
-					sb.append("\n    output: ").append(truncate(stringValue(toolResult.get("output")), OUTPUT_CAP))
-							.append("\n");
+							.append(stringValue(firstNonNull(toolResult.get("toolName"),
+									toolResult.get("tool_name"))));
+					sb.append(" id=").append(stringValue(
+							firstNonNull(toolResult.get("toolCallId"), toolResult.get("id"))));
+					sb.append(" status=").append(stringValue(
+							firstNonNull(toolResult.get("toolStatus"), toolResult.get("tool_status"))));
+					sb.append("\n    output: ")
+							.append(truncate(stringValue(toolResult.get("output")), OUTPUT_CAP)).append("\n");
 				}
 			}
 		}
@@ -418,16 +412,27 @@ public class AssessAgentEffectivenessReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Runs an LLM-as-judge assessment of one agent run: combines the deterministic effectiveness "
-						+ "metrics with the run's message history and asks a judge model to score goal achievement, "
-						+ "tool use quality, efficiency, skill utilization, and communication quality with rationales.")
-				.key(RUN_ID_KEY, "The agent run to assess.")
-				.key(JUDGE_MODEL_KEY, "Model engine id used as the judge. Defaults to the model that executed the run.")
-				.key(MAX_TRANSCRIPT_CHARS_KEY,
-						"Character budget for the transcript sent to the judge. Defaults to 60000; head and "
-								+ "tail of the run are kept when truncation is needed.")
-				.key(FOCUS_KEY, "Optional extra evaluation emphasis, e.g. 'focus on tool argument quality'.");
+	public String getReactorDescription() {
+		return "Runs an LLM-as-judge assessment of one agent run: combines the deterministic effectiveness "
+				+ "metrics with the run's message history and asks a judge model to score goal achievement, "
+				+ "tool use quality, efficiency, skill utilization, and communication quality with rationales.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (RUN_ID_KEY.equals(key)) {
+			return "The agent run to assess.";
+		}
+		if (JUDGE_MODEL_KEY.equals(key)) {
+			return "Model engine id used as the judge. Defaults to the model that executed the run.";
+		}
+		if (MAX_TRANSCRIPT_CHARS_KEY.equals(key)) {
+			return "Character budget for the transcript sent to the judge. Defaults to 60000; head and "
+					+ "tail of the run are kept when truncation is needed.";
+		}
+		if (FOCUS_KEY.equals(key)) {
+			return "Optional extra evaluation emphasis, e.g. 'focus on tool argument quality'.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

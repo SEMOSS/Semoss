@@ -33,7 +33,6 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -60,17 +59,14 @@ import org.apache.logging.log4j.Logger;
 
 import com.google.api.gax.paging.Page;
 import com.google.auth.oauth2.GoogleCredentials;
-import com.google.cloud.ServiceOptions;
 import com.google.cloud.storage.Blob;
 import com.google.cloud.storage.BlobId;
 import com.google.cloud.storage.BlobInfo;
 import com.google.cloud.storage.Bucket;
 import com.google.cloud.storage.Storage;
-import com.google.cloud.storage.StorageException;
 import com.google.cloud.storage.StorageOptions;
 
 import prerna.engine.api.StorageTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
 public class GoogleCloudStorageEngine extends AbstractStorageEngine {
@@ -109,8 +105,8 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	private transient Bucket bucket;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		migrateLegacyProperties(smssProp);
 
@@ -123,17 +119,15 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		if (this.BUCKET == null || this.BUCKET.isEmpty()) {
 			throw new IllegalArgumentException("Bucket name is missing in properties.");
 		}
+		if (this.PROJECT_ID == null || this.PROJECT_ID.isEmpty()) {
+			throw new IllegalArgumentException("Project ID is missing in properties.");
+		}
 		boolean hasInlineJson = this.GCP_SERVICE_ACCOUNT_JSON != null
 				&& !this.GCP_SERVICE_ACCOUNT_JSON.trim().isEmpty();
 		boolean hasFile = this.GCP_SERVICE_ACCOUNT_FILE != null && !this.GCP_SERVICE_ACCOUNT_FILE.trim().isEmpty();
-		// no key set means Application Default Credentials (Workload Identity on GKE)
-		boolean useDefaultCredentials = !hasInlineJson && !hasFile;
-		if ((this.PROJECT_ID == null || this.PROJECT_ID.isEmpty()) && useDefaultCredentials) {
-			// the metadata server knows the project when running keyless on GCP
-			this.PROJECT_ID = ServiceOptions.getDefaultProjectId();
-		}
-		if (this.PROJECT_ID == null || this.PROJECT_ID.isEmpty()) {
-			throw new IllegalArgumentException("Project ID is missing in properties.");
+		if (!hasInlineJson && !hasFile) {
+			throw new IllegalArgumentException("Set the service account credential with either "
+					+ GCS_SERVICE_ACCOUNT_JSON_KEY + " or " + GCS_SERVICE_ACCOUNT_FILE_KEY + ".");
 		}
 		// Create service client
 		createServiceClient();
@@ -236,35 +230,20 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 	public void createServiceClient() throws FileNotFoundException, IOException {
 		String json = readServiceAccountJson(this.GCP_SERVICE_ACCOUNT_JSON, this.GCP_SERVICE_ACCOUNT_FILE);
-		StorageOptions.Builder builder = StorageOptions.newBuilder().setProjectId(this.PROJECT_ID);
 		if (json == null) {
-			// no key configured: Application Default Credentials
-			// (Workload Identity on GKE, gcloud ADC locally)
-			builder.setCredentials(GoogleCredentials.getApplicationDefault());
-			classLogger.info("No service account key set, using Application Default Credentials.");
-		} else {
-			try (InputStream credentialStream = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))) {
-				builder.setCredentials(GoogleCredentials.fromStream(credentialStream));
-			}
+			throw new IllegalArgumentException("Set the service account credential with either "
+					+ GCS_SERVICE_ACCOUNT_JSON_KEY + " or " + GCS_SERVICE_ACCOUNT_FILE_KEY + ".");
 		}
-		this.storage = builder.build().getService();
+		try (InputStream credentialStream = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))) {
+			this.storage = StorageOptions.newBuilder().setProjectId(this.PROJECT_ID)
+					.setCredentials(GoogleCredentials.fromStream(credentialStream)).build().getService();
+		}
 		classLogger.info("Google cloud storage Service client created successfully.");
-	}
-
-	@Override
-	public String toExternalUri(String storagePath) {
-		String normalized = normalizeStoragePrefixPath(storagePath);
-		return normalized.isEmpty() ? "gs://" + this.BUCKET : "gs://" + this.BUCKET + "/" + normalized;
 	}
 
 	@Override
 	public StorageTypeEnum getStorageType() {
 		return StorageTypeEnum.GOOGLE_CLOUD_STORAGE;
-	}
-
-	@Override
-	public String getBucketName() {
-		return this.smssProp == null ? null : this.smssProp.getProperty(GCS_BUCKET_KEY);
 	}
 
 	@Override
@@ -296,7 +275,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 		retryOperation(() -> {
 			storage.get(blobId).toBuilder().setMetadata(flatMetadata).build().update();
-			classLogger.debug("Updated metadata for: {}", blobPath);
+			classLogger.info("Updated metadata for: {}", blobPath);
 		}, "Updating metadata for: " + blobPath);
 	}
 
@@ -436,7 +415,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			for (Path file : localFiles) {
 				String blobName = buildBlobName(storagePath, file, localBasePath);
 				if (!needsUpload(file, alreadyStored.get(blobName))) {
-					classLogger.debug("Skipping file (No changes detected): {}", blobName);
+					classLogger.info("Skipping file (No changes detected): {}", blobName);
 					skippedFiles.add(blobName);
 					continue;
 				}
@@ -466,45 +445,23 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 
 		if (uploadedFiles.isEmpty()) {
-			classLogger.debug("No files were uploaded.");
+			classLogger.info("No files were uploaded.");
 		} else {
-			classLogger.debug("Successfully uploaded {} files to: {}", uploadedFiles.size(), storagePath);
+			classLogger.info("Successfully uploaded {} files to: {}", uploadedFiles.size(), storagePath);
 		}
 		if (!skippedFiles.isEmpty()) {
-			classLogger.debug("Skipped {} unchanged files", skippedFiles.size());
+			classLogger.info("Skipped {} unchanged files", skippedFiles.size());
 		}
 		if (!failedFiles.isEmpty()) {
 			classLogger.error("Failed to sync: {}", failedFiles);
 		}
-		classLogger.debug(found ? "Sync completed successfully for: {}" : "No files found to sync for: {}",
-				storagePath);
+		classLogger.info(found ? "Sync completed successfully for: {}" : "No files found to sync for: {}", storagePath);
 
 		return StorageSyncStatus.of(storagePath, uploadedFiles, skippedFiles, failedFiles);
 	}
 
 	@Override
 	public void syncStorageToLocal(String storagePath, String localPath) throws Exception {
-		syncStorageToLocalWithOutcomes(storagePath, localPath);
-	}
-
-	@Override
-	public void syncStorageToLocalRequireAllFiles(String storagePath, String localPath) throws Exception {
-		throwIfAnyFileFailed(storagePath, localPath, syncStorageToLocalWithOutcomes(storagePath, localPath));
-	}
-
-	/**
-	 * Makes a local folder a mirror of a storage folder: new and changed files are
-	 * downloaded, and local files that storage does not have are deleted. One file
-	 * that fails does not stop the others.
-	 *
-	 * @param storagePath the storage folder
-	 * @param localPath   the local folder
-	 * @return what happened to each file that had to be downloaded
-	 * @throws Exception if storage cannot be listed or the local folder cannot be
-	 *                   written
-	 */
-	private List<TransferOutcome> syncStorageToLocalWithOutcomes(String storagePath, String localPath)
-			throws Exception {
 		Path localDirectory = Paths.get(localPath);
 		Files.createDirectories(localDirectory);
 		Set<String> cloudFiles = new HashSet<>();
@@ -537,8 +494,13 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 			transfers.add(() -> {
 				try {
-					retryOperation(() -> downloadFile(blob, localFilePath), "Syncing file to local: " + blob.getName());
-					classLogger.debug(fileExists ? "Updated file: {}" : "Downloaded new file: {}", localFilePath);
+					retryOperation(() -> {
+						// downloadTo streams to the file. getContent would pull the whole
+						// object into the heap, which does not survive several of these
+						// running at once
+						blob.downloadTo(localFilePath);
+					}, "Syncing file to local: " + blob.getName());
+					classLogger.info(fileExists ? "Updated file: {}" : "Downloaded new file: {}", localFilePath);
 					return new TransferOutcome(blob.getName(), null);
 				} catch (Exception e) {
 					classLogger.error("Failed to sync file: {}", blob.getName(), e);
@@ -548,8 +510,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			});
 		}
 
-		List<TransferOutcome> outcomes = runTransfersInParallel(transfers);
-		for (TransferOutcome outcome : outcomes) {
+		for (TransferOutcome outcome : runTransfersInParallel(transfers)) {
 			if (outcome.failure() == null) {
 				downloadedFiles.add(outcome.fileKey());
 			} else {
@@ -563,7 +524,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 					.forEach(localFile -> {
 						try {
 							Files.delete(localFile);
-							classLogger.debug("Deleted extra local file: {}", localFile);
+							classLogger.info("Deleted extra local file: {}", localFile);
 						} catch (IOException e) {
 							classLogger.error("Failed to delete extra file: {}", localFile, e);
 						}
@@ -573,17 +534,15 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		deleteLocalEmptyDirectories(localDirectory);
 
 		if (downloadedFiles.isEmpty()) {
-			classLogger.debug("No files were downloaded.");
+			classLogger.info("No files were downloaded.");
 		} else {
-			classLogger.debug("Successfully downloaded files: {}", downloadedFiles);
+			classLogger.info("Successfully downloaded files: {}", downloadedFiles);
 		}
 		if (!failedFiles.isEmpty()) {
 			classLogger.error("Some files failed to sync. Rolling back...");
 			rollbackDownloads(failedFiles, localDirectory);
 		}
-		classLogger.debug(found ? "Sync completed successfully for: {}" : "No files found to sync for: {}",
-				storagePath);
-		return outcomes;
+		classLogger.info(found ? "Sync completed successfully for: {}" : "No files found to sync for: {}", storagePath);
 	}
 
 	@Override
@@ -653,41 +612,17 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		deleteEmptyBlobs(storageFolderPath);
 
 		if (uploadedFiles.isEmpty()) {
-			classLogger.debug("No files were uploaded.");
+			classLogger.info("No files were uploaded.");
 		} else {
-			classLogger.debug("Successfully uploaded files: {}", uploadedFiles);
+			classLogger.info("Successfully uploaded files: {}", uploadedFiles);
 		}
-		classLogger.debug(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
+		classLogger.info(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
 				storageFolderPath);
 		return lastVersionId.get();
 	}
 
 	@Override
 	public void copyToLocal(String storageFilePath, String localFolderPath, String versionId) throws Exception {
-		copyToLocalWithOutcomes(storageFilePath, localFolderPath, versionId);
-	}
-
-	@Override
-	public void copyToLocalRequireAllFiles(String storageFilePath, String localFolderPath) throws Exception {
-		throwIfAnyFileFailed(storageFilePath, localFolderPath,
-				copyToLocalWithOutcomes(storageFilePath, localFolderPath, null));
-	}
-
-	/**
-	 * Copies storage files or folders into a local folder, leaving out the files
-	 * whose local copy is already as new. One file that fails does not stop the
-	 * others.
-	 *
-	 * @param storageFilePath the storage files or folders, comma separated
-	 * @param localFolderPath the local folder their files are copied into
-	 * @param versionId       the version of the file to fetch, or null for the
-	 *                        current one
-	 * @return what happened to each file that had to be downloaded
-	 * @throws Exception if storage cannot be listed or the local folder cannot be
-	 *                   written
-	 */
-	private List<TransferOutcome> copyToLocalWithOutcomes(String storageFilePath, String localFolderPath,
-			String versionId) throws Exception {
 		Path localDirectory = Paths.get(localFolderPath);
 		// Ensure local directory exists
 		Files.createDirectories(localDirectory);
@@ -710,8 +645,8 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			// always fetched, since the local timestamp says nothing about which
 			// generation is sitting there
 			downloadFile(blob, localFilePath);
-			classLogger.debug("Downloaded versioned file: {} (generation={})", localFilePath, requestedVersionId);
-			return Collections.emptyList();
+			classLogger.info("Downloaded versioned file: {} (generation={})", localFilePath, requestedVersionId);
+			return;
 		}
 
 		List<String> paths = parseStorageObjectPaths(storageFilePath);
@@ -733,7 +668,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 				if (!needsDownload(localFilePath, blob.getUpdateTimeOffsetDateTime() == null ? null
 						: blob.getUpdateTimeOffsetDateTime().toInstant().toEpochMilli())) {
-					classLogger.debug("Skipping file (No changes detected): {}", blobName);
+					classLogger.info("Skipping file (No changes detected): {}", blobName);
 					continue;
 				}
 
@@ -744,7 +679,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 				transfers.add(() -> {
 					try {
 						retryOperation(() -> downloadFile(blob, localFilePath), "Downloading file: " + blobName);
-						classLogger.debug("Downloaded file: {}", localFilePath);
+						classLogger.info("Downloaded file: {}", localFilePath);
 						return new TransferOutcome(blobName, null);
 					} catch (Exception e) {
 						classLogger.error("Failed to download: {}", blobName, e);
@@ -755,8 +690,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			}
 		}
 
-		List<TransferOutcome> outcomes = runTransfersInParallel(transfers);
-		for (TransferOutcome outcome : outcomes) {
+		for (TransferOutcome outcome : runTransfersInParallel(transfers)) {
 			if (outcome.failure() == null) {
 				downloadedFiles.add(outcome.fileKey());
 			} else {
@@ -765,9 +699,9 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 
 		if (downloadedFiles.isEmpty()) {
-			classLogger.debug("No files were downloaded.");
+			classLogger.info("No files were downloaded.");
 		} else {
-			classLogger.debug("Successfully downloaded files: {}", downloadedFiles);
+			classLogger.info("Successfully downloaded files: {}", downloadedFiles);
 		}
 
 		if (!failedFiles.isEmpty()) {
@@ -775,9 +709,8 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			rollbackDownloads(failedFiles, localDirectory);
 		}
 
-		classLogger.debug(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
+		classLogger.info(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
 				storageFilePath);
-		return outcomes;
 	}
 
 	@Override
@@ -811,9 +744,9 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 
 		if (deletedFiles.isEmpty()) {
-			classLogger.debug("No files were deleted.");
+			classLogger.info("No files were deleted.");
 		} else {
-			classLogger.debug("Successfully deleted files: {}", deletedFiles);
+			classLogger.info("Successfully deleted files: {}", deletedFiles);
 		}
 
 		if (!failedFiles.isEmpty()) {
@@ -836,7 +769,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			BlobId blobId = BlobId.of(this.BUCKET, folderPath);
 			BlobInfo blobInfo = BlobInfo.newBuilder(blobId).build();
 			storage.create(blobInfo, "".getBytes(StandardCharsets.UTF_8));
-			classLogger.debug("Preserved folder structure: {}", folderPath);
+			classLogger.info("Preserved folder structure: {}", folderPath);
 		}
 	}
 
@@ -849,7 +782,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 		boolean folderExists = false;
 
-		classLogger.debug(storageFolderPath.isEmpty() ? "Folder path is empty. Deleting all files in bucket: {}"
+		classLogger.info(storageFolderPath.isEmpty() ? "Folder path is empty. Deleting all files in bucket: {}"
 				: "Deleting folder: {}", storageFolderPath.isEmpty() ? this.bucket : storageFolderPath);
 
 		// the trailing slash bounds the listing to this folder. A bare prefix of "dir"
@@ -867,7 +800,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 				retryOperation(() -> {
 					boolean deleted = blob.delete();
 					if (deleted) {
-						classLogger.debug("Deleted file: {}", blobName);
+						classLogger.info("Deleted file: {}", blobName);
 						deletedFiles.add(blobName);
 					}
 				}, "Deleting file: " + blobName);
@@ -878,16 +811,16 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 
 		if (deletedFiles.isEmpty()) {
-			classLogger.debug("No files were deleted.");
+			classLogger.info("No files were deleted.");
 		} else {
-			classLogger.debug("Successfully deleted files: {}", deletedFiles);
+			classLogger.info("Successfully deleted files: {}", deletedFiles);
 		}
 		if (!failedFiles.isEmpty()) {
 			classLogger.error("Some files failed to delete. Retrying...");
 			retryDelete(failedFiles, this.bucket);
 		}
 
-		classLogger.debug(folderExists ? "Successfully deleted folder: {}" : "No files found in directory: {}",
+		classLogger.info(folderExists ? "Successfully deleted folder: {}" : "No files found in directory: {}",
 				storageFolderPath);
 
 	}
@@ -931,7 +864,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 				} else {
 					blob = storage.createFrom(blobInfo, file, UPLOAD_CHUNK_SIZE_BYTES);
 				}
-				classLogger.debug("Uploaded file to GCS: {}", blobName);
+				classLogger.info("Uploaded file to GCS: {}", blobName);
 				if (blob.getGeneration() != null) {
 					generationRef.set(String.valueOf(blob.getGeneration()));
 				}
@@ -1008,7 +941,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		try {
 			retryOperation(() -> {
 				if (blob.delete()) {
-					classLogger.debug("Deleted file: {}", blob.getName());
+					classLogger.info("Deleted file: {}", blob.getName());
 				}
 			}, "Deleting file: " + blob.getName());
 			return true;
@@ -1037,13 +970,9 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
-	@Override
-	protected boolean isFileNotFoundError(Throwable failure) {
-		return failure instanceof StorageException e && e.getCode() == HttpURLConnection.HTTP_NOT_FOUND;
-	}
-
 	private void retryOperation(Runnable operation, String actionDescription) {
 		int maxRetries = 3;
+		int baseDelay = 2000;
 
 		for (int attempt = 1; attempt <= maxRetries; attempt++) {
 			try {
@@ -1058,7 +987,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 							"Operation failed after " + maxRetries + " retries: " + actionDescription, e);
 				}
 				try {
-					long sleepTime = this.retryDelayMillis * (long) Math.pow(2, attempt - 1); // Exponential backoff
+					long sleepTime = baseDelay * (long) Math.pow(2, attempt - 1); // Exponential backoff
 					Thread.sleep(sleepTime);
 				} catch (InterruptedException ie) {
 					Thread.currentThread().interrupt();
@@ -1095,7 +1024,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 				// a placeholder has no local counterpart anyway
 				if (!Files.exists(localFilePath)) {
 					storage.delete(blob.getBlobId());
-					classLogger.debug("Deleted storage file not found in local: {}", blobName);
+					classLogger.info("Deleted storage file not found in local: {}", blobName);
 				}
 			} catch (Exception e) {
 				classLogger.error("Failed to delete blob: {}", blobName, e);
@@ -1131,7 +1060,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		for (Blob blob : blobs.iterateAll()) {
 			if (isFolderPlaceholder(blob.getName(), blob.getSize())) {
 				storage.delete(blob.getBlobId());
-				classLogger.debug("Deleted folder placeholder: {}", blob.getName());
+				classLogger.info("Deleted folder placeholder: {}", blob.getName());
 			}
 		}
 	}
@@ -1143,16 +1072,11 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	 * whole object as a byte array first, which does not survive several concurrent
 	 * downloads of large files.
 	 *
-	 * The file is then given the blob's update time, so a named generation gets its
-	 * own time rather than the time of the download.
-	 *
 	 * @param blob          the blob to fetch
 	 * @param localFilePath where to write it
 	 */
 	private void downloadFile(Blob blob, Path localFilePath) {
 		blob.downloadTo(localFilePath);
-		applyStoredLastModified(localFilePath, blob.getUpdateTimeOffsetDateTime() == null ? null
-				: blob.getUpdateTimeOffsetDateTime().toInstant().toEpochMilli());
 	}
 
 	@Override
