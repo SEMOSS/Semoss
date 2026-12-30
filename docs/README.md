@@ -19,7 +19,6 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 - [The SEMOSS harness](agents/semoss_harness.md): model/tool loop, prompt composition, budgets, compaction, hooks, and delegation.
 - [Agent configuration](agents/agent_configuration.md): create a workspace, select models and execution targets, attach tools and skills, and configure limits.
 - [Run lifecycle and streaming](agents/agent_runs.md): durable states, asynchronous submission, approvals, cancellation, event polling, and cluster boundaries.
-- [MCP tools and `_meta` options](agents/mcp_tools.md): tool sources, execution modes, deferred loading, UI hints, and Pixel vs Python support.
 - [Agent skills](agents/skills/skills_doc.md): project-backed skills, authoring, discovery, attachment, staging, and loading.
 - [Workbench default agents](agents/workbench-default-agents.md): frontend defaults, saved conversations, and deployment of system agents.
 - [PowerPoint visual inspection](agents/pptx-visual-inspection.md): the specialized presentation workflow and validation.
@@ -36,7 +35,6 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 | Data and queries | [DataFrames and QueryStructs](concepts/data_frames_and_query_struct.md) |
 | Execution context | [The Insight object](concepts/insight_object.md) |
 | Projects, agents, and skill packages | [Project types](engines/project_engines.md) |
-| Who can use what | [Access and permissions](concepts/access_and_permissions.md) |
 
 ## Engine integrations
 
@@ -44,10 +42,7 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 - [Model engines](engines/model_engines.md)
 - [Vector engines](engines/vector_engines.md)
 - [Storage engines](engines/storage_engines.md)
-- [SharePoint and Teams storage setup](engines/sharepoint_teams_storage_setup.md): the Microsoft 365 steps that give a SharePoint or Teams catalog its access.
 - [Function engines](engines/function_engines.md)
-- [Guardrail pipelines and hit limits](engines/guardrail_pipelines.md): the checks on any engine's calls, and how many hits close a room or lock a user out.
-- [Jev policy guardrail](engines/jev_policy_guardrail.md)
 - [Projects](engines/project_engines.md)
 - [Supporting engine Docker examples](../docker-compose-examples/engines/README.md)
 
@@ -55,10 +50,6 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 
 - [Internal databases and agent persistence](platform_services/internal_databases.md)
 - [Authentication and authorization](platform_services/authentication_and_authorization.md)
-- [Secret settings](platform_services/secret_settings.md): which settings are secret, where their values are hidden, and how secrets are kept out of error text and model provider errors.
-- [Project reactor sandbox](platform_services/project_reactor_sandbox.md): what a project's custom reactors can use, what the sandbox replaces, and the test that guards each rule.
-- [Engine access](platform_services/engine_access.md): the permission every engine and project method needs, how each call is checked, how an engine or a project gives an app, an agent or another engine a delegated permission, and the test that guards each rule. New to it? Start with [access and permissions](concepts/access_and_permissions.md).
-- [Model usage limits](model_usage_limits/README.md): token, cost and compute-time limits on model calls, who sets them, and how every call is checked and billed.
 - [Java–Python communication](platform_services/java_python_communication.md)
 - [Monolith integration and API request flow](integrations/monolith_interaction.md)
 - [Monolith endpoints by application](https://github.com/SEMOSS/Monolith/blob/dev/docs/endpoints.md): `/api` engine routes, compatibility APIs, webhooks, health, tokens, and administrator setup.
@@ -70,8 +61,6 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 - [Development guides](development_guides/README.md)
 - [Configuration and environment](development_guides/configuration_and_environment.md)
 - [Java developer onboarding](development_guides/java_developer_onboarding.md)
-- [Sample clients for models answered on your own computer](development_guides/desktop_model_sample_client/README.md): try a `DESKTOP_CLI` model with `claude` or Ollama, with a [simple client](development_guides/desktop_model_sample_client/simple_client.py) or one that [streams](development_guides/desktop_model_sample_client/streaming_client.py).
-- [Plan: answering model calls from a person's own computer](development_guides/desktop_model_client_plan.md)
 - [How-to index](how-to-guides/README.md)
 - [Write a custom reactor](how-to-guides/writing_custom_reactors.md)
 - [Interact with databases](how-to-guides/interacting_with_databases.md)
@@ -79,7 +68,6 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 - [Use the NounStore](how-to-guides/using_the_nounstore_effectively.md)
 - [Advanced Pixel scripting](how-to-guides/advanced_pixel_scripting.md)
 - [TypeSafe / Jev models](how-to-guides/using_typesafe_jev.md)
-- [Authenticate with an access key and secret key](how-to-guides/authenticating_with_access_keys.md): sign in from an external service and run a test command with curl, Python, or Java.
 
 ## Python integration
 
@@ -91,8 +79,6 @@ The [Python GAAS tools index](python_gaas_tools/README.md) documents Python acce
 
 - [Local Docker setup](cloud_and_cluster/docker_deployment.md)
 - [Local Docker configuration](deployment/docker_configuration.md)
-- [Sandbox configuration](deployment/sandbox_configuration.md): every sandbox setting in one list, which jail you get, and what each jail's child process inherits
-- [OpenShell executor sandbox](deployment/executor_sandbox.md): running user code in a per-session container, the write-back pipeline and change detection, per-space write permissions, and building the image from `py/`
 - [Supporting engine examples](../docker-compose-examples/engines/README.md)
 - [Cloud and cluster architecture](cloud_and_cluster/README.md)
 - [Central asset storage](cloud_and_cluster/central_cloud_storage.md)

@@ -28,16 +28,23 @@
 package prerna.io.connector.ms;
 
 import prerna.auth.AuthProvider;
-import prerna.io.connector.AbstractConnectorReactor;
+import prerna.reactor.AbstractReactor;
+import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
  * Checks the user's Microsoft login before validating inputs or calling the
  * provider.
  */
-public abstract class AbstractMicrosoftReactor extends AbstractConnectorReactor {
+public abstract class AbstractMicrosoftReactor extends AbstractReactor {
 
 	@Override
-	protected final AuthProvider getAuthProvider() {
-		return AuthProvider.MICROSOFT;
+	public final NounMetadata execute() {
+		requireLogin(AuthProvider.MICROSOFT);
+		return executeAuthenticated();
 	}
+
+	/**
+	 * Runs the reactor after the provider login has been checked.
+	 */
+	protected abstract NounMetadata executeAuthenticated();
 }

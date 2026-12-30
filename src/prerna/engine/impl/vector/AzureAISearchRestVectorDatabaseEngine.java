@@ -40,6 +40,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.stream.Collectors;
 
 import org.apache.commons.io.FileUtils;
@@ -59,10 +60,8 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.om.Insight;
@@ -126,8 +125,8 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 	private Map<String, String> otherPropsToType = new HashMap<>();
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.clusterUrl = this.smssProp.getProperty(Constants.HOSTNAME);
 		if (this.clusterUrl == null || (this.clusterUrl = this.clusterUrl.trim()).isEmpty()) {
@@ -331,7 +330,10 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -424,8 +426,8 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 			for (String document : sourceNames) {
 				String documentName = Paths.get(document).getFileName().toString();
 				// remove the physical documents
-				File documentFile = storedDocumentToRemove(new File(DOCUMENT_FOLDER), documentName);
-				if (documentFile != null) {
+				File documentFile = new File(DOCUMENT_FOLDER, documentName);
+				if (documentFile.exists()) {
 					try {
 						FileUtils.forceDelete(documentFile);
 					} catch (IOException e) {
@@ -455,8 +457,8 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 		}
 
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
-		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
-				Arrays.asList(new String[] { searchStatement }), insight, EmbeddingPurposeEnum.QUERY.toParameters());
+		EmbeddingsModelEngineResponse embeddingsResponse = engine
+				.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
 
 		// construct search query
 		JsonObject search = new JsonObject();
@@ -539,7 +541,10 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 		JsonObject responseJson = JsonParser.parseString(response).getAsJsonObject();
 		JsonArray sourceArr = responseJson.getAsJsonObject("@search.facets")
 				.getAsJsonArray(VectorDatabaseCSVTable.SOURCE);
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR
 				+ DOCUMENTS_FOLDER_NAME);
@@ -549,8 +554,8 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 			Map<String, Object> fileInfo = new HashMap<>();
 			String fileName = bucketDetails.get("value").getAsString();
 			fileInfo.put("fileName", fileName);
-			File thisF = AbstractVectorDatabaseEngine.storedDocument(documentsDir, fileName);
-			if (thisF != null && thisF.isFile()) {
+			File thisF = new File(documentsDir, fileName);
+			if (thisF.exists() && thisF.isFile()) {
 				long fileSizeInBytes = thisF.length();
 				double fileSizeInMB = (double) fileSizeInBytes / (1024);
 				SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");

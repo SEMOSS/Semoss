@@ -35,13 +35,10 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 /**
  * Downloads something attached to a Teams message into the insight folder.
@@ -88,12 +85,12 @@ public class MicrosoftTeamsDownloadMessageAttachmentReactor extends AbstractMicr
 	@Override
 	protected NounMetadata executeAuthenticated() {
 		this.organizeKeys();
-		String chatId = ValueUtils.trimToNull(this.keyValue.get(CHAT_ID));
-		String teamId = ValueUtils.trimToNull(this.keyValue.get(TEAM_ID));
-		String channelId = ValueUtils.trimToNull(this.keyValue.get(CHANNEL_ID));
-		String messageId = ValueUtils.trimToNull(this.keyValue.get(MESSAGE_ID));
-		String replyId = ValueUtils.trimToNull(this.keyValue.get(REPLY_ID));
-		String attachmentId = ValueUtils.trimToNull(this.keyValue.get(ATTACHMENT_ID));
+		String chatId = trimToNull(this.keyValue.get(CHAT_ID));
+		String teamId = trimToNull(this.keyValue.get(TEAM_ID));
+		String channelId = trimToNull(this.keyValue.get(CHANNEL_ID));
+		String messageId = trimToNull(this.keyValue.get(MESSAGE_ID));
+		String replyId = trimToNull(this.keyValue.get(REPLY_ID));
+		String attachmentId = trimToNull(this.keyValue.get(ATTACHMENT_ID));
 
 		if (messageId == null) {
 			throw new SemossPixelException(
@@ -105,7 +102,7 @@ public class MicrosoftTeamsDownloadMessageAttachmentReactor extends AbstractMicr
 		}
 		// the file lands in the insight folder, so only the base name is honored. A
 		// name carrying separators would otherwise write outside that folder
-		String fileName = Utility.baseName(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
+		String fileName = toBaseName(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
 
 		try {
 			User user = this.insight.getUser();
@@ -136,16 +133,43 @@ public class MicrosoftTeamsDownloadMessageAttachmentReactor extends AbstractMicr
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Download a file or an image attached to a Microsoft Teams chat or channel message into the insight folder.")
-				.key(MESSAGE_ID, MESSAGE_ID_DESCRIPTION).key(REPLY_ID, REPLY_ID_DESCRIPTION)
-				.key(CHAT_ID, "Id of the chat holding the message. Not needed when a team id and channel id are given.")
-				.key(TEAM_ID, "Id of the team holding the message. Not needed when a chat id is given.")
-				.key(CHANNEL_ID, "Id of the channel holding the message. Not needed when a chat id is given.")
-				.key(ATTACHMENT_ID,
-						"Optional id or name of the attachment, as returned on the message. The only attachment is taken when the message has one.")
-				.key(ReactorKeysEnum.FILE_NAME,
-						"Optional name to save the file as in the insight folder. The name the attachment carries is used when omitted, which a pasted image does not have.");
+	public String getReactorDescription() {
+		return "Download a file or an image attached to a Microsoft Teams chat or channel message into the insight folder.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(CHAT_ID)) {
+			return "Id of the chat holding the message. Not needed when a team id and channel id are given.";
+		} else if (key.equals(TEAM_ID)) {
+			return "Id of the team holding the message. Not needed when a chat id is given.";
+		} else if (key.equals(CHANNEL_ID)) {
+			return "Id of the channel holding the message. Not needed when a chat id is given.";
+		} else if (key.equals(ATTACHMENT_ID)) {
+			return "Optional id or name of the attachment, as returned on the message. The only attachment is taken when the message has one.";
+		} else if (key.equals(ReactorKeysEnum.FILE_NAME.getKey())) {
+			return "Optional name to save the file as in the insight folder. The name the attachment carries is used when omitted, which a pasted image does not have.";
+		}
+		return super.getDescriptionForKey(key);
+	}
+
+	/**
+	 * Reduces a requested file name to its base name, so the download cannot be
+	 * steered outside the insight folder.
+	 *
+	 * @param fileName the requested name, may be null or blank
+	 * @return the base name, or null when nothing usable was supplied
+	 */
+	private static String toBaseName(String fileName) {
+		if (fileName == null) {
+			return null;
+		}
+		String trimmed = fileName.trim().replace('\\', '/');
+		int lastSlash = trimmed.lastIndexOf('/');
+		if (lastSlash >= 0) {
+			trimmed = trimmed.substring(lastSlash + 1);
+		}
+		trimmed = trimmed.trim();
+		return trimmed.isEmpty() || trimmed.equals(".") || trimmed.equals("..") ? null : trimmed;
 	}
 }

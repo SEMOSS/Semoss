@@ -61,11 +61,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import prerna.collaboration.CollaborationUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
-import prerna.om.Insight;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.config.AgentConfig;
 
@@ -82,7 +80,7 @@ class PptxWorkflowTest {
 	void setup() throws Exception {
 		Files.writeString(root.resolve("build-deck.js"), "generator v1");
 		operations = new FakeOperations();
-		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
+		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations);
 	}
 
 	@Test
@@ -98,71 +96,6 @@ class PptxWorkflowTest {
 		assertTrue(workflow.finalText().contains("deck.pptx"));
 		assertTrue(workflow.finalText().contains("Full-deck visual review completed"));
 		assertEquals(PptxWorkflow.hash(root.resolve("deck.pptx")), workflow.snapshot().getString("sourceHash"));
-	}
-
-	@Test
-	void onlyRootCollaborationRunsWithoutAManagedAgentStartTheWorkflowOnDemand() {
-		var collab = mock(Room.class);
-		when(collab.getProjectId()).thenReturn(CollaborationUtils.COLLABORATION_PROJECT_ID);
-		var other = mock(Room.class);
-		when(other.getProjectId()).thenReturn("some-app");
-		var plain = AgentConfig.builder().workingDir(root.toString()).build();
-		var managed = AgentConfig.builder().workingDir(root.toString()).pptxWorkflow(Map.of("enabled", true)).build();
-		assertTrue(PptxWorkflow.onDemand(runContext(collab, plain, 0)));
-		assertFalse(PptxWorkflow.onDemand(runContext(other, plain, 0)));
-		assertFalse(PptxWorkflow.onDemand(runContext(collab, managed, 0)), "a PPTX agent keeps its own workflow");
-		assertFalse(PptxWorkflow.onDemand(runContext(collab, plain, 1)), "the reviewer child must not author");
-		assertFalse(PptxWorkflow.onDemand(runContext(collab, AgentConfig.builder().build(), 0)));
-	}
-
-	@Test
-	void collaborationDeliveryLinksTheSavedDeckInTheRoom() {
-		workflow.roomLinks = true;
-		workflow.build(args, 1);
-		assertTrue(workflow.finalText().startsWith("Saved [deck.pptx](room://deck.pptx) (2 slides)"),
-				workflow.finalText());
-	}
-
-	@Test
-	void withoutAVisionModelTheAuthorIsToldAndNoReviewIsAttempted() {
-		operations.unavailable = "Selected model does not support image input";
-		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
-		assertTrue(workflow.guidance(0).contains("Visual review is unavailable in this run"));
-		workflow.build(Map.of("generator", "build-deck.js", "filePath", "deck.pptx", "expectedSlides", 2), 1);
-		assertEquals(0, operations.reviewCalls);
-		assertNull(workflow.completionError(), "the validated deck is still delivered");
-		assertTrue(workflow.finalText().contains("Visual review was skipped: Selected model does not support image input."),
-				workflow.finalText());
-	}
-
-	@Test
-	void withReviewDisabledAValidBuildIsDeliveredCleanWithoutSpawningTheReviewer() {
-		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, false);
-		assertTrue(workflow.guidance(0).contains("Visual review is disabled for this agent"));
-		var result = workflow.build(args, 1);
-		assertEquals(0, operations.reviewCalls, "an explicit engine must not force a review either");
-		assertTrue(workflow.isTerminal());
-		assertEquals("complete", result.getString("status"));
-		assertNull(workflow.completionError());
-		assertNull(workflow.completionWarning());
-		assertFalse(workflow.finalText().contains("visual review"), workflow.finalText());
-		assertEquals("not_started", result.getJSONObject("reviewOutcome").getString("status"));
-	}
-
-	@Test
-	void anExplicitVisionEngineIsStillReviewedWhenTheDefaultHasNoVision() {
-		operations.unavailable = "Selected model does not support image input";
-		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
-		workflow.build(args, 1);
-		assertEquals(1, operations.reviewCalls);
-	}
-
-	private static AgentRunContext runContext(Room room, AgentConfig config, int depth) {
-		var ctx = mock(AgentRunContext.class);
-		when(ctx.getRoom()).thenReturn(room);
-		when(ctx.getAgentConfig()).thenReturn(config);
-		when(ctx.getSpawnDepth()).thenReturn(depth);
-		return ctx;
 	}
 
 	@Test
@@ -376,7 +309,7 @@ class PptxWorkflowTest {
 		assertEquals(result.getJSONObject("artifact").toMap(), saved.getJSONObject("artifact").toMap());
 		assertEquals(workflow.completionWarning(), progress.get().get("warning"));
 		assertEquals(1, operations.reviewCalls);
-		var resumed = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
+		var resumed = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations);
 		var restore = PptxWorkflow.class.getDeclaredMethod("restore");
 		restore.setAccessible(true);
 		restore.invoke(resumed);
@@ -551,8 +484,8 @@ class PptxWorkflowTest {
 		String savedHash = PptxWorkflow.hash(root.resolve("deck.pptx"));
 		var room = mock(Room.class);
 		var messages = new ArrayList<AbstractMessage>();
-		messages.add(ResponseMessage.toolResponses(List.of(new HashMap<>(
-				Map.of("id", "read-generator", "name", "ReadFile", "input", Map.of("path", "build-deck.js"))))));
+		messages.add(ResponseMessage.toolResponses(
+				List.of(Map.of("id", "read-generator", "name", "ReadFile", "input", Map.of("path", "build-deck.js")))));
 		when(room.getMessages()).thenReturn(messages);
 		when(room.getOptionsMap()).thenReturn(new HashMap<>());
 		when(room.getSystemPromptForModel()).thenReturn("Stable PPTX author instructions");
@@ -566,15 +499,13 @@ class PptxWorkflowTest {
 		});
 		var ctx = mock(AgentRunContext.class);
 		when(ctx.getRoom()).thenReturn(room);
-		// a run always belongs to an insight, whose user decides which skills are offered
-		when(ctx.getInsight()).thenReturn(mock(Insight.class));
 		when(ctx.getParamMap()).thenReturn(Map.of());
 		when(ctx.isResumeMode()).thenReturn(true);
 		when(ctx.getMaxTurns()).thenReturn(40);
 		when(ctx.getAgentConfig()).thenReturn(
 				AgentConfig.builder().workingDir(root.toString()).pptxWorkflow(Map.of("enabled", true)).build());
 		try (var factory = mockStatic(PptxWorkflow.class, CALLS_REAL_METHODS)) {
-			factory.when(() -> PptxWorkflow.create(ctx, true)).thenReturn(workflow);
+			factory.when(() -> PptxWorkflow.create(ctx)).thenReturn(workflow);
 			var result = new SemossAgentHarness().execute(ctx);
 			assertNull(result.getCompletionError());
 			assertTrue(result.getFinalText().contains("Model connection failed after saved build"));
@@ -646,12 +577,7 @@ class PptxWorkflowTest {
 
 	final class FakeOperations implements PptxWorkflow.Operations {
 		boolean valid = true, cancelBuild;
-		String severity, corruption, instructions, engine, unavailable;
-
-		@Override
-		public String reviewUnavailable() {
-			return unavailable;
-		}
+		String severity, corruption, instructions, engine;
 		String slide1 = "slide1", slide2 = "slide2", theme = "theme";
 		List<String> errors, baselineErrors;
 		int buildCalls, reviewCalls;

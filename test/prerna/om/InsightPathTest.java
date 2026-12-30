@@ -28,9 +28,11 @@
 package prerna.om;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 
 import java.io.File;
 import java.nio.file.Files;
@@ -38,6 +40,10 @@ import java.nio.file.Path;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
+
+import prerna.engine.impl.model.Room;
+import prerna.util.Utility;
 
 class InsightPathTest {
 
@@ -65,6 +71,25 @@ class InsightPathTest {
 		String relative = "missing-" + directory.getFileName() + "/INSIGHT_FOLDER/file.csv";
 		assertEquals(directory + File.separator + relative,
 				insightWithFolder(directory.toString()).getAbsoluteInsightFolderPath(relative));
+	}
+
+	@Test
+	void roomFolderMustBeDirectlyUnderRoomRoot() throws Exception {
+		Path roomRoot = Files.createDirectory(directory.resolve("room"));
+		Path validRoomFolder = Files.createDirectory(roomRoot.resolve("room-123"));
+		Room room = mock(Room.class);
+		doReturn("room-123").when(room).getId();
+		doReturn(directory.resolve("outside").toString()).when(room).getRoomFolderPath();
+		Insight insight = mock(Insight.class, CALLS_REAL_METHODS);
+
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class)) {
+			utility.when(Utility::getBaseFolder).thenReturn(directory.toString());
+			insight.setRoomForInsight(room);
+
+			doReturn("../outside").when(room).getId();
+			assertThrows(IllegalArgumentException.class, () -> insight.setRoomForInsight(room));
+		}
+		assertEquals(validRoomFolder.toFile().getCanonicalPath(), insight.getInsightFolder());
 	}
 
 	private static Insight insightWithFolder(String folder) {

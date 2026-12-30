@@ -8,7 +8,7 @@
 
 Deploy the compiled backend and both agents' platform project files, then fully restart the backend to run startup seeding. The live file watcher alone does not seed system workspaces. Existing UUID agents and their room history remain intact; select `pptx-agent` for new runs and update any callers that should use the system author. There is no need to delete the UUID agents before restarting.
 
-Keep the existing `UNOSERVER` property. The deployed service needs `GET /health` and multipart `POST /convert?to=pdf`; no server-side slide-selection extension is needed. `UNOSERVER_TIMEOUT_SECONDS` bounds health/conversion response waits (default 600 seconds, allowed 1–1800); connection waits are bounded separately.
+Keep the existing `UNOSERVER` property. The deployed service needs `GET /health` and multipart `POST /convert?to=pdf`; no server-side slide-selection extension is needed. `UNOSERVER_TIMEOUT_SECONDS` bounds health/conversion response waits (default 180 seconds, allowed 1–1800); connection waits are bounded separately.
 
 Run the reviewer with an accessible model whose endpoint supports tool calling. The system reviewer has no pinned `model_id`: select the model when running it directly, or inherit the parent agent's model when delegating. The model used *inside* `InspectPptx` requires image input, text output, and strict JSON Schema generation through the SEMOSS `schema` parameter, but does not need tool calling. The OpenAI-compatible client maps this to `response_format.type=json_schema` with `strict=true`; schema support must be tested on the deployed endpoint. These can be different engines: for example, use a tool-capable model for the reviewer and configure a separate default inspection engine. Selecting an image-capable model as the agent model alone does not establish tool-calling support.
 
@@ -145,13 +145,12 @@ An error saying `"auto" tool choice requires --enable-auto-tool-choice and --too
 
 ## Managed authoring workflow
 
-The system PPTX Agent already includes this configuration. To enable the same workflow on an editable author, merge these fields into its existing configuration, preserving its model and other settings. Visual review is off unless `review_enabled` is `true`; the system agent ships with it off, and BuildPptx then delivers the structurally validated deck without spawning the reviewer:
+The system PPTX Agent already includes this configuration. To enable the same workflow on an editable author, merge these fields into its existing configuration, preserving its model and other settings:
 
 ```json
 {
   "pptx_workflow": {
     "enabled": true,
-    "review_enabled": false,
     "reviewer_alias": "agent_pptx_reviewer",
     "repair_turns": 6,
     "review_timeout_seconds": 600

@@ -151,15 +151,6 @@ public class CouchUtil {
 	 * @throws CouchException           If another exception is encountered
 	 */
 	public static Response download(String partitionId, Map<String, String> referenceData) throws CouchException {
-		return download(partitionId, referenceData, null);
-	}
-
-	/**
-	 * The requested theme applies only to stock fallbacks, never stored
-	 * attachments.
-	 */
-	public static Response download(String partitionId, Map<String, String> referenceData, String theme)
-			throws CouchException {
 		if (referenceData == null || referenceData.isEmpty()) {
 			throw new IllegalArgumentException("Selector list is empty");
 		}
@@ -204,7 +195,7 @@ public class CouchUtil {
 					docJson.put(key, referenceData.get(key));
 				}
 			}
-			attachmentBytes = createDefault(partitionId, docJson, theme);
+			attachmentBytes = createDefault(partitionId, docJson);
 		}
 
 		String eTag = null;
@@ -214,10 +205,10 @@ public class CouchUtil {
 			classLogger.error("Error building byte digest", e);
 		}
 
-		// the default image has no stored attachment name; strip header delimiters
-		// instead of throwing
-		String safeAttachmentId = (attachmentId == null ? "image" : attachmentId).replace("\r", "").replace("\n", "")
-				.replace("\0", "").replace("\\", "\\\\").replace("\"", "\\\"");
+		// the default image has no stored attachment name; strip header delimiters instead of throwing
+		String safeAttachmentId = (attachmentId == null ? "image" : attachmentId)
+				.replace("\r", "").replace("\n", "").replace("\0", "")
+				.replace("\\", "\\\\").replace("\"", "\\\"");
 		ResponseBuilder builder = Response.ok(attachmentBytes).header("Content-Disposition",
 				"attachment; filename=\"" + safeAttachmentId + "\"");
 		if (eTag != null) {
@@ -476,8 +467,7 @@ public class CouchUtil {
 	 * @see AbstractSecurityUtils#getStockImage
 	 * @throws CouchException If an exception is encountered
 	 */
-	private static byte[] createDefault(String partitionId, ObjectNode documentData, String theme)
-			throws CouchException {
+	private static byte[] createDefault(String partitionId, ObjectNode documentData) throws CouchException {
 		String documentId = null;
 		String revisionId = null;
 		if (documentData.has("_id")) {
@@ -513,7 +503,7 @@ public class CouchUtil {
 
 				File[] images;
 				if (ClusterUtil.IS_CLUSTER) {
-					String imagePath = ClusterUtil.getImagesFolderPath() + DIR_SEPARATOR + "databases";
+					String imagePath = ClusterUtil.IMAGES_FOLDER_PATH + DIR_SEPARATOR + "databases";
 					images = InsightUtility.findImageFile(imagePath, databaseId);
 				} else {
 					String imagePath = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.DATABASE,
@@ -529,14 +519,14 @@ public class CouchUtil {
 					fileContent = FileUtils.readFileToByteArray(insightImageFile);
 				} else {
 					return DefaultImageGeneratorUtil
-							.pickRandomImageBytes(buildStockSeed(partitionId, databaseId, databaseName), theme);
+							.pickRandomImageBytes(buildStockSeed(partitionId, databaseId, databaseName));
 				}
 			} else if (PROJECT.equals(partitionId)) {
 				String projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
 
 				File[] images;
 				if (ClusterUtil.IS_CLUSTER) {
-					String imagePath = ClusterUtil.getImagesFolderPath() + DIR_SEPARATOR + "projects";
+					String imagePath = ClusterUtil.IMAGES_FOLDER_PATH + DIR_SEPARATOR + "projects";
 					images = InsightUtility.findImageFile(imagePath, projectId);
 				} else {
 					String imagePath = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT,
@@ -552,7 +542,7 @@ public class CouchUtil {
 					fileContent = FileUtils.readFileToByteArray(insightImageFile);
 				} else {
 					return DefaultImageGeneratorUtil
-							.pickRandomImageBytes(buildStockSeed(partitionId, projectId, projectName), theme);
+							.pickRandomImageBytes(buildStockSeed(partitionId, projectId, projectName));
 				}
 			} else {
 				String projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
@@ -582,17 +572,23 @@ public class CouchUtil {
 	}
 
 	/**
-	 * Uses the resource ID to match local and cluster stock-image selection. A
-	 * missing ID falls back to the full alias, then the partition as a last resort.
+	 * Builds the deterministic seed used to pick a stock image. Formatted as
+	 * {@code <partition>|<alias>__<id>} so that DefaultImageGeneratorUtil can strip
+	 * the random id suffix and drive selection off the human alias - this keeps
+	 * differently-named entities (e.g. "TestCSV" vs "TestDB1") on distinct images.
+	 * The id is retained so a same-named pair still varies if the alias is missing.
 	 */
 	private static String buildStockSeed(String partitionId, String entityId, String entityName) {
-		if (entityId != null && !entityId.isBlank()) {
-			return entityId;
+		StringBuilder builder = new StringBuilder();
+		builder.append(partitionId == null ? "" : partitionId).append("|");
+		String id = entityId == null ? "" : entityId;
+		if (entityName == null || entityName.isBlank()) {
+			// no alias to drive selection - fall back to the id (kept whole, no "__")
+			builder.append(id);
+		} else {
+			builder.append(entityName).append("__").append(id);
 		}
-		if (entityName != null && !entityName.isBlank()) {
-			return entityName;
-		}
-		return partitionId == null ? "" : partitionId;
+		return builder.toString();
 	}
 
 	/**

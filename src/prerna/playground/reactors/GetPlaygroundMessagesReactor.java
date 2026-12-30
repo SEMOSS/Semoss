@@ -31,8 +31,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import org.javatuples.Pair;
-
 import prerna.auth.User;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -64,13 +62,16 @@ public class GetPlaygroundMessagesReactor extends AbstractReactor {
 		String dateSortStr = this.keyValue.get(ReactorKeysEnum.SORT.getKey());
 		String dateSort = "ASC";
 
-		User user = requireUser();
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
+		User user = this.insight.getUser();
+		if (user == null) {
+			throw new IllegalArgumentException("You are not properly logged in");
+		}
+		String userId = user.getPrimaryLoginToken().getId();
 
 		/**
 		 * Check whether the room is valid for the user. If not, error is thrown.
 		 */
-		ModelInferenceLogsUtils.validUserRoom(roomId, userIdAndType);
+		ModelInferenceLogsUtils.validUserRoom(roomId, userId);
 
 		/**
 		 * Parse limit, offset and sort keys

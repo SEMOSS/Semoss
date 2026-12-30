@@ -31,19 +31,18 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.algorithm.api.ITableDataFrame;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.date.SemossDate;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -60,6 +59,8 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 	private static final String NUMERICAL = "NUMERICAL";
 	private static final String TEMPORAL = "TEMPORAL";
 	private static final String USER_INPUT = "userInput";
+	private static final float TEMPERATURE = 0.2f;
+	private static final String USE_HISTORY = "true";
 
 	public ConvertFrameToVegaVizReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FRAME.getKey(), ReactorKeysEnum.MODEL.getKey(), USER_INPUT, };
@@ -71,10 +72,6 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 
 		///////// DATA PARSING ///////////
 		ITableDataFrame sourceFrame = getSelectedFrame();
-		if (sourceFrame == null) {
-			throw new NullPointerException("Must define the frame");
-		}
-
 		String userInput = this.keyValue.get(USER_INPUT);
 		String CONTEXT = "\"You are a data visualization expert. Map the headers in the provided frame payload to the values when adding the data to a single, complete and valid Vega-Lite v5 JSON specification using a template from the list of templates.";
 		String PROMPT_TEMPLATE = "";
@@ -168,9 +165,9 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 		// else, grab the default frame from the insight
 		// put this into the noun store
 		// so that we can pull it for other pipeline
-		ITableDataFrame defaultFrame = this.insight.getCurrentFrame();
+		ITableDataFrame defaultFrame = (ITableDataFrame) this.insight.getDataMaker();
 		if (defaultFrame != null) {
-			this.store.makeGenRowStruct(ReactorKeysEnum.FRAME.getKey())
+			this.store.makeNoun(ReactorKeysEnum.FRAME.getKey())
 					.add(new NounMetadata(defaultFrame, PixelDataType.FRAME));
 			classLogger.info("Returning default frame from insight.");
 			return defaultFrame;
@@ -218,17 +215,30 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 	 * @throws SemossPixelException if the model engine response is null or
 	 *                              otherwise invalid.
 	 */
+	@SuppressWarnings("unchecked")
 	private String callLLM(String context, String question) {
+
 		String modelId = this.keyValue.get(ReactorKeysEnum.MODEL.getKey());
 		if (modelId == null || modelId.trim().isEmpty()) {
 			throw new SemossPixelException("Model id is required");
+		}
+
+		if (!AbstractSecurityUtils.ignoreDatabase(modelId) && !AbstractSecurityUtils.containsEngineId(modelId)) {
+			throw new SemossPixelException("Model not registered in security DB: " + modelId);
+		}
+		if (AbstractSecurityUtils.adminOnlyEngineAddAccess(modelId)) {
+			throw new SemossPixelException("Insufficient permissions to use model: " + modelId);
 		}
 
 		//////// TEMPORARY ROOM SETUP ////////
 		Room room = new Room();
 		room.setId(this.keyValue.get(PixelDataType.FRAME.getKey()).toString()); // Use frame id for the room id
 		room.setInsight(this.insight);
-		Map<String, Object> paramMap = new HashMap<String, Object>();
+		// room.setModelId((String) this.keyValue.get(ReactorKeysEnum.MODEL.getKey()));
+		// // try this?
+		HashMap<String, Object> paramMap = new HashMap<String, Object>();
+		paramMap.put("use_history", USE_HISTORY);
+		paramMap.put("temperature", TEMPERATURE);
 
 		IModelEngine modelEngine = Utility.getModel(modelId);
 		InputMessage msg = InputMessage.builder(room).withSystemPrompt(context).withText(question)
@@ -528,11 +538,19 @@ public class ConvertFrameToVegaVizReactor extends AbstractFrameReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Converts a Frame into a Vega Block JSON spec template. The data field will be empty but sometimes partially filled out")
-				.key(ReactorKeysEnum.FRAME, "This is a required value that takes in the frame id.")
-				.key(ReactorKeysEnum.MODEL, "This is a required value that takes in the model id").key(USER_INPUT,
-						"This is an optional field to steer the model's graph generation behavior tailored to the user's prompt.");
+	public String getReactorDescription() {
+		return "Converts a Frame into a Vega Block JSON spec template. The data field will be empty but sometimes partially filled out";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.FRAME.getKey())) {
+			return "This is a required value that takes in the frame id.";
+		} else if (key.equals(ReactorKeysEnum.MODEL.getKey())) {
+			return "This is a required value that takes in the model id";
+		} else if (key.equals(USER_INPUT)) {
+			return "This is an optional field to steer the model's graph generation behavior tailored to the user's prompt.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

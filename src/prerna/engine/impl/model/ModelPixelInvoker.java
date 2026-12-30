@@ -32,18 +32,16 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
-import prerna.engine.impl.model.usage.ModelUsageGuard;
-import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
 import prerna.sablecc2.PixelRunner;
-import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.comm.PixelJobManager;
 import prerna.sablecc2.comm.PixelJobRunner;
-import prerna.sablecc2.om.PixelOperationType;
-import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
  * Central dispatch point for executing the {@code LLM(...)} pixel on behalf of
@@ -62,18 +60,12 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  * concerns through {@code ModelPixelExecutor}, and
  * {@code OpenAIPassthroughReactor}, which serves the same protocol to python
  * processes over the insight socket instead of over http.
- *
- * <p>
- * A call a usage limit refuses throws {@link ModelUsageLimitException}, so a
- * caller can answer it as a refusal (429) rather than a bad request:
- * {@link ModelUsageLimitException#isRateLimit()} and
- * {@link ModelUsageLimitException#getResetsAt()} say whether and when to try
- * again, and {@link ModelUsageLimitException#isUnavailable()} that the limits
- * could not be checked.
  */
 public class ModelPixelInvoker {
 
 	private static final Logger classLogger = LogManager.getLogger(ModelPixelInvoker.class);
+
+	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 
 	/**
 	 * How long to wait between checks for new partial output while draining a
@@ -91,9 +83,7 @@ public class ModelPixelInvoker {
 	/**
 	 * Build the {@code LLM(...)} pixel string. This is the single source of truth
 	 * for how callers invoke the model; {@code command} is {@code 'ignore'} because
-	 * the full prompt and all parameters are carried in {@code paramValues}. The
-	 * engine and room ids are written as quoted pixel strings, so an id from a
-	 * request header is read as one value whatever characters it holds.
+	 * the full prompt and all parameters are carried in {@code paramValues}.
 	 *
 	 * @param engine  the model engine being invoked
 	 * @param room    the room the message belongs to
@@ -101,9 +91,8 @@ public class ModelPixelInvoker {
 	 * @return the pixel expression to execute
 	 */
 	public static String buildModelPixel(IModelEngine engine, Room room, Map<String, Object> dataMap) {
-		return "LLM(engine=" + PixelUtility.toPixelJson(engine.getEngineId()) + ",roomId="
-				+ PixelUtility.toPixelJson(room.getId()) + ",command='ignore'" + ",paramValues=["
-				+ PixelUtility.toPixelJson(dataMap) + "]);";
+		return "LLM(engine='" + engine.getEngineId() + "',roomId='" + room.getId() + "',command='ignore'"
+				+ ",paramValues=[" + GSON.toJson(dataMap) + "]);";
 	}
 
 	/**
@@ -120,9 +109,6 @@ public class ModelPixelInvoker {
 	 */
 	public static String startAsyncModelRequest(IModelEngine engine, Insight insight, Room room,
 			Map<String, Object> dataMap, String sessionId) {
-		// a call a usage limit refuses is refused before the job starts, so the
-		// caller can answer it as a refusal
-		ModelUsageGuard.check(insight == null ? null : insight.getUser(), engine);
 		try {
 			PixelJobManager manager = PixelJobManager.getManager();
 			PixelJobRunner jobRunner = manager.makeJob(insight, sessionId, null);
@@ -157,22 +143,13 @@ public class ModelPixelInvoker {
 		String modelPixel = buildModelPixel(engine, room, dataMap);
 		classLogger.info("Dispatching sync model pixel: {}", modelPixel);
 
-		ModelUsageLimitException.clearLastOnThread();
 		PixelRunner runner = insight.runPixel(modelPixel);
 		if (runner.getResults() == null || runner.getResults().isEmpty()) {
 			throw new IllegalStateException(
 					"Model request returned no output for engine '" + engine.getEngineId() + "'");
 		}
 
-		NounMetadata result = runner.getResults().get(0);
-		Object payload = result.getValue();
-		// the pixel's error is a usage limit's refusal when it carries the message of
-		// the refusal made on this thread
-		ModelUsageLimitException refused = ModelUsageLimitException.takeLastOnThread();
-		if (refused != null && result.getOpType() != null && result.getOpType().contains(PixelOperationType.ERROR)
-				&& refused.getMessage() != null && refused.getMessage().equals(String.valueOf(payload))) {
-			throw refused;
-		}
+		Object payload = runner.getResults().get(0).getValue();
 		AskModelEngineResponse<?> response = AskModelEngineResponse.fromObject(payload);
 
 		// fromObject rebuilds the response from the pixel payload but does not carry

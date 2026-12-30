@@ -36,11 +36,9 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -53,10 +51,8 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.usertracking.AuditEventType;
-import prerna.usertracking.AuditTargetType;
-import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
@@ -64,26 +60,36 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateStorageEngineReactor.class);
 
-	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.STORAGE.getKey();
-
 	public CreateStorageEngineReactor() {
-		this.keysToGet = new String[] { CATALOG_NAME_KEYS, ReactorKeysEnum.STORAGE_DETAILS.getKey(),
+		this.keysToGet = new String[] { ReactorKeysEnum.STORAGE.getKey(), ReactorKeysEnum.STORAGE_DETAILS.getKey(),
 				ReactorKeysEnum.GLOBAL.getKey() };
 		this.keyRequired = new int[] { 1, 1, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
-		User user = requireUser();
+		User user = this.insight.getUser();
+		if (user == null) {
+			NounMetadata noun = new NounMetadata(
+					"User must be signed into an account in order to create a storage engine",
+					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
+			SemossPixelException err = new SemossPixelException(noun);
+			err.setContinueThreadOfExecution(false);
+			throw err;
+		}
+
+		if (AbstractSecurityUtils.anonymousUsersEnabled()) {
+			if (this.insight.getUser().isAnonymous()) {
+				throwAnonymousUserError();
+			}
+		}
 
 		// throw error is user doesn't have rights to publish new databases
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(this.insight.getUser())) {
 			throwUserNotPublisherError();
 		}
 
-		// When adding storage engines is kept for admins, a user who is not an
-		// admin is refused
-		if (CatalogAdminSettings.adminOnly(Resource.STORAGE, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyStorageAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -101,10 +107,8 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 		Map<String, Object> storageDetails = getStorageDetails();
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 		NounMetadata warning = null;
-		// When making storage public is kept for admins, a public request from a
-		// user who is not an admin creates a private engine and returns a warning
 		if (global) {
-			if (CatalogAdminSettings.adminOnly(IEngine.CATALOG_TYPE.STORAGE, Operation.SET_PUBLIC)
+			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(IEngine.CATALOG_TYPE.STORAGE)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				warning = NounMetadata.getWarningNounMessage(
 						"Public access can only be enabled by administrators. This item will be created as private.");
@@ -158,16 +162,15 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 
 //			EngineUtility.createPipelineJsonInSpecificEngineFolder(IEngine.CATALOG_TYPE.STORAGE, storageId, storageName);
 
-			SecurityEngineUtils.addEngineOwner(user, storageId);
+			List<AuthProvider> logins = user.getLogins();
+			for (AuthProvider ap : logins) {
+				SecurityEngineUtils.addEngineOwner(storageId, user.getAccessToken(ap).getId());
+			}
 
 			ClusterUtil.pushEngine(storageId);
-			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.STORAGE_CREATE, AuditTargetType.STORAGE,
-					storageId, storageName, Map.of("global", global, "storageType", storageType.getStorageName()));
 		} catch (Exception e) {
 			classLogger.error("Failed to create storage engine name={} id={}, cleaning up what was written",
 					storageName, storageId, e);
-			// Closes the engine and deletes its smss files, its engine folder, its
-			// DIHelper entries and its stored secrets
 			UploadUtilities.cleanUpCreateNewError(storage, storageId, tempSmss, smssFile, specificEngineFolder);
 			throw new IllegalArgumentException("Failed to create storage engine. Error: " + e.getMessage(), e);
 		}
@@ -186,12 +189,15 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 	 * @return
 	 */
 	private String getStorageName() {
-		List<String> strValues = getListStringForAliasedKey(CATALOG_NAME_KEYS);
-		if (!strValues.isEmpty()) {
-			return strValues.get(0).trim();
+		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.STORAGE.getKey());
+		if (grs != null && !grs.isEmpty()) {
+			List<String> strValues = grs.getAllStrValues();
+			if (strValues != null && !strValues.isEmpty()) {
+				return strValues.get(0).trim();
+			}
 		}
 
-		strValues = this.curRow.getAllStrValues();
+		List<String> strValues = this.curRow.getAllStrValues();
 		if (strValues != null && !strValues.isEmpty()) {
 			return strValues.get(0).trim();
 		}

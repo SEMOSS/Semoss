@@ -32,7 +32,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 import prerna.engine.impl.model.Room;
-import prerna.util.Utility;
 
 
 /**
@@ -45,12 +44,15 @@ public class GitHubCopilotTranscriptLocator {
 	}
 
 	public static Path findJsonlFile(String roomId) {
-		if (!Utility.isSafePathSegment(roomId)) {
+		if (roomId == null || roomId.isEmpty()) {
 			return null;
 		}
 
-		String roomFolderPath = Room.roomFolderPath(roomId);
-		Path eventsLog = Paths.get(roomFolderPath, "session-state", roomId, "events.jsonl");
-		return Files.exists(eventsLog) ? eventsLog : null;
+		try {
+			Path eventsLog = Paths.get(Room.roomFolderPath(roomId), "session-state", roomId, "events.jsonl");
+			return Files.exists(eventsLog) ? eventsLog : null;
+		} catch (IllegalArgumentException e) {
+			return null;
+		}
 	}
 }

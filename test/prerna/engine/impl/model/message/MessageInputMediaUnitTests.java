@@ -28,77 +28,56 @@
 package prerna.engine.impl.model.message;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mockStatic;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Base64;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonObject;
+import prerna.cluster.util.ClusterUtil;
+import prerna.util.Constants;
+import prerna.util.Utility;
 
-/**
- * Media restored from the database holds no bytes. They are read again from
- * the room folder the first time they are asked for.
- */
 class MessageInputMediaUnitTests {
-
 	@TempDir
-	Path roomFolder;
+	Path directory;
 
-	@TempDir
-	Path elsewhere;
+	@Test
+	void readsMediaOnlyFromValidatedRoomFolder() throws Exception {
+		Path roomRoot = Files.createDirectory(directory.resolve(Constants.ROOM_FOLDER));
+		Path roomFolder = Files.createDirectory(roomRoot.resolve("room-123"));
+		Path nestedFolder = Files.createDirectory(roomFolder.resolve("nested"));
+		Files.write(nestedFolder.resolve("media.png"), new byte[] { 1, 2, 3 });
 
-	/** Media as the database gives it back: where it is and its name, without its bytes. */
-	private MessageInputMedia restored(String fileLocation, String fileName) {
-		JsonObject saved = new JsonObject();
-		saved.addProperty("fileLocation", fileLocation);
-		saved.addProperty("fileName", fileName);
-		saved.addProperty("mediaInputType", "FILE");
-		MessageInputMedia media = new Gson().fromJson(saved, MessageInputMedia.class);
-		media.setRoomFolder(roomFolder.toString());
-		return media;
-	}
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class);
+				MockedStatic<ClusterUtil> cluster = mockStatic(ClusterUtil.class)) {
+			utility.when(Utility::getBaseFolder).thenReturn(directory.toString());
+			MessageInputMedia media = MessageInputMedia.fromFile("nested/media.png", "room-123", null,
+					roomFolder.toString());
+			assertEquals("AQID", media.getBase64Data());
 
-	private static String base64(String text) {
-		return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
+			assertThrows(IllegalArgumentException.class,
+					() -> MessageInputMedia.fromFile("../outside.png", "room-123", null, roomFolder.toString()));
+			assertThrows(IllegalArgumentException.class, () -> MessageInputMedia.fromFile(
+					directory.resolve("outside.png").toString(), "room-123", null, roomFolder.toString()));
+		}
 	}
 
 	@Test
-	void readsAFileInASubfolderFromWhereItIs() throws IOException {
-		Files.createDirectories(roomFolder.resolve("sub"));
-		Files.writeString(roomFolder.resolve("sub").resolve("logo.png"), "in the subfolder");
-		// Another file of the same name at the top is not the one the message holds
-		Files.writeString(roomFolder.resolve("logo.png"), "at the top");
+	void rejectsMediaSymlinkOutsideRoomFolder() throws Exception {
+		Path roomRoot = Files.createDirectory(directory.resolve(Constants.ROOM_FOLDER));
+		Path roomFolder = Files.createDirectory(roomRoot.resolve("room-123"));
+		Path outsideFile = Files.write(directory.resolve("outside.png"), new byte[] { 1, 2, 3 });
+		Files.createSymbolicLink(roomFolder.resolve("media.png"), outsideFile);
 
-		assertEquals(base64("in the subfolder"), restored("sub/logo.png", "logo.png").getBase64Data());
-		assertEquals(base64("in the subfolder"), restored("/sub/logo.png", "logo.png").getBase64Data());
-	}
-
-	@Test
-	void readsByNameWhenNoLocationWasSavedOrItHoldsNoFile() throws IOException {
-		Files.writeString(roomFolder.resolve("logo.png"), "at the top");
-
-		assertEquals(base64("at the top"), restored(null, "logo.png").getBase64Data());
-		assertEquals(base64("at the top"), restored("gone/logo.png", "logo.png").getBase64Data());
-	}
-
-	@Test
-	void readsNothingFromOutsideTheRoomFolder() throws IOException {
-		Path secret = Files.writeString(elsewhere.resolve("secret.txt"), "not the room's");
-		String climb = roomFolder.relativize(secret).toString();
-
-		assertEquals("", restored(climb, "missing.png").getBase64Data());
-		assertEquals("", restored(secret.toString(), "missing.png").getBase64Data());
-		assertEquals("", restored(null, climb).getBase64Data());
-	}
-
-	@Test
-	void givesNoBytesForAFileThatIsGone() {
-		assertEquals("", restored("logo.png", "logo.png").getBase64Data());
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class)) {
+			utility.when(Utility::getBaseFolder).thenReturn(directory.toString());
+			assertThrows(IllegalArgumentException.class,
+					() -> MessageInputMedia.fromFile("media.png", "room-123", null, roomFolder.toString()));
+		}
 	}
 }

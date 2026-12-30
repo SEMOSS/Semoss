@@ -34,7 +34,6 @@ import java.nio.file.Paths;
 import java.util.stream.Stream;
 
 import prerna.engine.impl.model.Room;
-import prerna.util.Utility;
 
 /**
  * Shared helper for locating the Claude Code transcript JSONL file for a given
@@ -55,26 +54,25 @@ public class ClaudeCodeTranscriptLocator {
 	 *         {@code null} if the room dir or file doesn't exist
 	 */
 	public static Path findJsonlFile(String roomId) {
-		if (!Utility.isSafePathSegment(roomId)) {
+		if (roomId == null || roomId.isEmpty()) {
 			return null;
 		}
 
-		String roomFolderPath = Room.roomFolderPath(roomId);
-		Path rootDir = Paths.get(roomFolderPath);
+		try {
+			Path rootDir = Paths.get(Room.roomFolderPath(roomId));
+			if (!Files.isDirectory(rootDir)) {
+				return null;
+			}
 
-		if (!Files.isDirectory(rootDir)) {
-			return null;
-		}
-
-		String targetFileName = roomId + ".jsonl";
-
-		try (Stream<Path> walk = Files.walk(rootDir)) {
-			return walk
-					.filter(Files::isRegularFile)
-					.filter(p -> p.getFileName().toString().equals(targetFileName))
-					.findFirst()
-					.orElse(null);
-		} catch (IOException e) {
+			String targetFileName = roomId + ".jsonl";
+			try (Stream<Path> walk = Files.walk(rootDir)) {
+				return walk
+						.filter(Files::isRegularFile)
+						.filter(p -> p.getFileName().toString().equals(targetFileName))
+						.findFirst()
+						.orElse(null);
+			}
+		} catch (IllegalArgumentException | IOException e) {
 			return null;
 		}
 	}
