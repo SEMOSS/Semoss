@@ -1,11 +1,15 @@
 from typing import Dict, List, Any, Optional, Union, Tuple
+
 import sys
 import socketserver
+
 import traceback as tb
 import threading
+
 import importlib
 import importlib.util
 import builtins as _builtins_mod
+
 import os
 import gc as gc
 import sys
@@ -21,42 +25,19 @@ import socket
 import string
 import random
 import datetime
+from clean import PyFrame
+import gaas_server_proxy as gsp
 import logging
 import smssutil
+
+import jsonpickle as jp
 import json as json
 import math
+import numpy as np
+import pandas as pd
+
 import contextlib
 import semoss_console as console
-
-# Pins the headless matplotlib backend on import and provides the notebook
-# style figure rendering used by handle_python. Imported here as well as in
-# gaas_tcp_socket_server because other entrypoints import this handler directly.
-import smss_inline_display
-
-# Same treatment for every other library that can pop a window or block on a
-# human. Dormant until one of those packages is actually imported.
-import smss_headless_guards
-
-# input() has to be replaced before any insight globals exist, since those take
-# a copy of the builtins dict and would keep the real one.
-smss_headless_guards.guard_stdin_builtins(_builtins_mod)
-
-
-def _lazy_import(name):
-    """Bind the module now but defer its import cost to first attribute access."""
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.find_spec(name)
-    spec.loader = importlib.util.LazyLoader(spec.loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-pd = _lazy_import("pandas")
-np = _lazy_import("numpy")
-jp = _lazy_import("jsonpickle")
 
 from typing import TYPE_CHECKING
 
@@ -79,8 +60,6 @@ def custom_tostr_handler(value: Any) -> str:
 
 def custom_pandas_handler(dataframe: Any) -> Union[Any, Dict]:
     """Custom handler to stringify values in pandas DataFrame"""
-    import pandas as pd
-
     if isinstance(dataframe, pd.DataFrame):
         data_dict = dataframe.to_dict(orient="split")
         for col_name, col_data in data_dict["data"].items():
@@ -99,6 +78,7 @@ from gaas_tcp_server_thread_local import (
     smss_get_runtime_var as _smss_get_runtime_var,
 )
 
+
 # Capture the real __import__ before we replace it.
 _orig_import = _builtins_mod.__import__
 
@@ -114,7 +94,7 @@ def _asset_aware_import(name, _globals=None, _locals=None, fromlist=(), level=0)
     asset paths never see each other's cached copy.
 
     All other imports (e.g. torch, numpy, stdlib) fall through to the real
-    __import__ unchanged - sys.modules is never replaced.
+    __import__ unchanged — sys.modules is never replaced.
     """
     if level == 0 and "." not in name:
         active_paths = getattr(_asset_thread_local, "active_paths", None)
@@ -132,62 +112,7 @@ def _asset_aware_import(name, _globals=None, _locals=None, fromlist=(), level=0)
                     sys.modules[ns_key] = mod
                     spec.loader.exec_module(mod)
                     return mod
-    mod = _orig_import(name, _globals, _locals, fromlist, level)
-    # Patch the libraries we adapt as soon as they appear, so a plt.show() or an
-    # OpenAI() in the very same execution that imported the package is already
-    # covered. matplotlib also catches seaborn, whose own "import
-    # matplotlib.pyplot" routes back through here.
-    #
-    # Every check is a comparison against a root package name and each one stops
-    # firing once its patch is installed, which keeps this off the hot path for
-    # the import heavy libraries (torch and friends) that dominate startup.
-    root = name.partition(".")[0]
-    if root == "matplotlib" and not smss_inline_display.is_installed():
-        smss_inline_display.maybe_install()
-    elif root in smss_headless_guards.pending_roots():
-        smss_headless_guards.maybe_install(root)
-    elif root == "openai":
-        _internal_openai()
-    return mod
-
-
-# Which client connection the current thread is serving; see TCPServerHandler.current().
-_current_handler = threading.local()
-
-
-def _is_engine_owned_process():
-    """
-    Whether this process runs an engine's own python rather than a user's
-    python code. Set from the --engine_owned flag the engines launch with.
-    """
-    handler = TCPServerHandler.current()
-    server = getattr(handler, "server", None) if handler is not None else None
-    return bool(getattr(server, "engine_owned", False))
-
-
-def _internal_openai():
-    """
-    Point the openai SDK at the insight socket the first time it is imported,
-    so `from openai import OpenAI` reaches the platform's models without a key.
-
-    Skipped in an engine owned process. The model engines build their own
-    clients out of this same openai package, and a client of theirs is one the
-    platform is serving rather than one it should serve. smss_openai already
-    refuses to route any client handed a credential, which covers them; this is
-    the second of two locks rather than the only one.
-    """
-    if _is_engine_owned_process():
-        return
-
-    try:
-        import smss_openai
-
-        if not smss_openai.is_installed():
-            smss_openai.install(sys.modules.get("openai"))
-    except Exception:
-        # patching the SDK must never break the import that triggered it; the
-        # next openai import retries
-        pass
+    return _orig_import(name, _globals, _locals, fromlist, level)
 
 
 _builtins_mod.__import__ = _asset_aware_import
@@ -195,26 +120,6 @@ _builtins_mod.__import__ = _asset_aware_import
 
 class ExecutionCancelled(Exception):
     """Raised when a running python execution is cancelled by a remote request."""
-
-
-class SemossLogHandler(logging.Handler):
-    """Routes Python log records back to Java via the LOG operation.
-    LOG payloads are forwarded to the py.native Log4j2 logger only.
-    They do not appear in the frontend job output."""
-
-    def __init__(self, socket_handler: "TCPServerHandler"):
-        super().__init__()
-        self.socket_handler = socket_handler
-
-    def emit(self, record: logging.LogRecord):
-        try:
-            msg = self.format(record)
-            self.socket_handler.send_output(msg, operation="LOG")
-        except OSError:
-            # Socket was closed (normal during shutdown); discard silently.
-            pass
-        except Exception:
-            self.handleError(record)
 
 
 class TCPServerHandler(socketserver.BaseRequestHandler):
@@ -242,11 +147,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
     da_server = None
     CANCELLED_MESSAGE = "The request was cancelled by the user"
 
-    @staticmethod
-    def current():
-        """The handler whose request this thread is serving, else the latest client."""
-        return getattr(_current_handler, "handler", None) or TCPServerHandler.da_server
-
     def log_level_mapper(self, log_level_name: str) -> int:
         """
         Maps a log level name to its corresponding logging constant.
@@ -270,29 +170,23 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
         """Configures logging with environment-based log levels."""
         try:
             log_level_name = os.getenv("LOG_LEVEL", "INFO").upper()  # (default: INFO)
-            log_level = self.log_level_mapper(log_level_name)
-            fmt = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
 
-            self.logger = logging.getLogger("TCPServerHandler")
-            self.logger.setLevel(log_level)
-            self.logger.handlers.clear()
-            self.logger.propagate = False
-
-            # File handler writes only the exact
-            # configured level to log.txt (not >= level, only ==).
-            file_handler = logging.FileHandler(
-                f"{self.insight_folder}/log.txt", mode="a"
+            logging.basicConfig(
+                filename=f"{self.insight_folder}/log.txt",
+                level=self.log_level_mapper(log_level_name),
+                format="%(asctime)s - %(levelname)s - %(message)s",
+                filemode="a",
+                force=True,
             )
-            file_handler.setFormatter(fmt)
-            file_handler.addFilter(lambda record: record.levelno == log_level)
-            self.logger.addHandler(file_handler)
 
-            # Socket handler forwards all records at >= configured level to Java's
-            # py.native logger with standard severity behaviour.
-            socket_handler = SemossLogHandler(self)
-            socket_handler.setFormatter(fmt)
-            self.logger.addHandler(socket_handler)
-
+            # Create a logger and apply a filter to log only the exact level
+            self.logger = logging.getLogger("TCPServerHandler")
+            log_level = getattr(
+                logging, log_level_name, self.log_level_mapper(log_level_name)
+            )
+            self.logger.addFilter(
+                lambda record: record.levelno == log_level
+            )  # Logs only the selected level
             self.logger.info("Logging Setup Completed")
         except Exception as e:
             self.log_file.write("\n ERROR - Unexpected Error While Logging Setup.")
@@ -314,14 +208,10 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
         self.residue = None
 
         TCPServerHandler.da_server = self
-        live = getattr(self.server, "live_handlers", None)
-        if live is not None:
-            with self.server.monitor:
-                live.add(self)
 
         # a lock to serialise all socket writes. HuggingFace (and similar libraries)
         # download files in parallel worker threads that all write tqdm progress to
-        # stderr -> SemossConsole -> send_output() -> sendall(). Without this lock the
+        # stderr → SemossConsole → send_output() → sendall(). Without this lock the
         # concurrent sendall() calls interleave bytes on the wire, which corrupts the
         # 4-byte size header that Java uses to frame messages. Java then tries to read
         # an astronomically large payload, its receive buffer fills up, sendall()
@@ -366,9 +256,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
 
         # experimental
         if self.try_jp:
-            import numpy as np
-            import pandas as pd
-
             jp.handlers.register(float, custom_nan_handler)
             jp.handlers.register(np.datetime64, custom_tostr_handler)
             jp.handlers.register(pd.DataFrame, custom_pandas_handler)
@@ -380,17 +267,8 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
             socket_handler=self,
         )
 
-        # Track filesystem changes so the host can pull back only what a block wrote.
-        # Absent module or an unsupported kernel just means the host falls back to a
-        # full reconcile, so this must never be able to break startup.
-        # The watcher is created lazily on the first CHANGES call: at setup time the
-        # session's project tree has not been materialised into the sandbox yet, so
-        # arming here yields zero roots and pins the host to the slow path forever.
-        self.change_watcher = None
-
-        # per connection: a class-level one is replaced by every new client, wiping the
-        # payload of requests still running on other connections to a persistent worker
-        self.thread_local = threading.local()
+        # set the thread local
+        TCPServerHandler.thread_local = threading.local()
 
         # Sometimes the debugger is not effective or cannot handle certain troubleshooting scenarios.
         # This is where you can use the custom_log() method. It writes to the log txt file, ensuring the file exists, creates a new line, adds the message, and flushes the log.
@@ -434,59 +312,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
         """
         if self.logger:
             self.logger.info(message)
-
-    def _watcher_roots(self):
-        """Project/room/user roots that exist *now* (the worker starts without --prefix)."""
-        bases = []
-        if self.prefix:
-            bases.append(self.prefix)
-        base_folder = os.environ.get("SEMOSS_HOME") or "/opt/semosshome"
-        if base_folder not in bases:
-            bases.append(base_folder)
-        for base in bases:
-            roots = [
-                os.path.join(base, name)
-                for name in ("project", "room", "user")
-                if os.path.isdir(os.path.join(base, name))
-            ]
-            if roots:
-                return roots
-        return []
-
-    def handle_changes(self):
-        """Return the files that changed since the last snapshot.
-
-        The host calls this after operations that can write, then pulls exactly those
-        paths. The watcher is created here rather than in ``setup()`` because the
-        session's project tree is not materialised yet when the first connection is
-        accepted -- arming that early yields zero roots and pins the host to the slow
-        path forever. Overflow, or a set past the cap, is reported so the host falls
-        back to a full reconcile instead of trusting a partial list.
-        """
-        try:
-            from gaas_change_watcher import shared_watcher
-
-            # Re-evaluated on every call: room/ and user/ appear only when the session
-            # first touches one, which is usually after the first CHANGES.
-            self.change_watcher = shared_watcher(self._watcher_roots())
-        except Exception as e:
-            # an unsupported kernel returns None without raising, so this is a real fault
-            if self.logger:
-                self.logger.warning(
-                    f"Change watcher failed, host falls back to a full reconcile: {e}",
-                    exc_info=True,
-                )
-            self.change_watcher = None
-        if self.change_watcher is None:
-            snapshot = {
-                "changes": [],
-                "overflow": True,
-                "baseline": False,
-                "watched": 0,
-            }
-        else:
-            snapshot = self.change_watcher.snapshot()
-        self.send_output(snapshot, operation="CHANGES", response=True)
 
     def handle(self):
         """
@@ -545,19 +370,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
             except socket.timeout:
                 self.logger.warning("Client connection timed out. Closing this socket.")
                 self.stop_request()
-            except (ConnectionAbortedError, ConnectionResetError):
-                # Client disconnected cleanly; shut down without logging through the socket.
-                self.stop_request()
-            except RuntimeError as e:
-                if "No data received or connection closed" in str(e):
-                    # recv() returned empty -- client closed the connection normally.
-                    self.stop_request()
-                else:
-                    self.logger.warning(f"An unexpected error occurred: {e}")
-                    self.logger.warning(
-                        "Closing this socket due to an unexpected error."
-                    )
-                    self.stop_request()
             except Exception as e:
                 self.logger.warning(f"An unexpected error occurred: {e}")
                 self.logger.warning("Closing this socket due to an unexpected error.")
@@ -605,9 +417,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
             epoc (Optional[str]): The epoc associated with the request. Defaults to None.
         """
         self.log_data(data)
-        # Code run for this request calls back to Java over this connection, not over
-        # whichever client connected last: a persistent worker serves several.
-        _current_handler.handler = self
 
         payload = ""
         # payload = data
@@ -709,9 +518,6 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
             elif payload["operation"] == "PYTHON":
                 insight_id = payload.get("insightId")
                 self.handle_python(command, insight_id)
-            # host asks which files changed since the last snapshot (write-back)
-            elif payload["operation"] == "CHANGES":
-                self.handle_changes()
             # this is when it is a response
             elif payload["response"]:
                 self.handle_response()
@@ -854,11 +660,7 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
 
         orig_payload = getattr(self.thread_local, "payload", None)
         payload = {
-            "epoc": (
-                orig_payload.get("epoc")
-                if orig_payload
-                else ("py_" + "".join(random.choice(string.digits) for _ in range(17)))
-            ),
+            "epoc": (orig_payload.get("epoc") if orig_payload else None),
             "response": response,
             "interim": interim,
             "payload": [output],
@@ -897,66 +699,10 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
 
         self.log_payload_details(payload, operation, response, interim)
 
-        # send it out - acquire the lock so concurrent calls from parallel
+        # send it out — acquire the lock so concurrent calls from parallel
         # download worker threads cannot interleave bytes and corrupt the protocol
         with self.send_lock:
             self.request.sendall(ret_array)
-
-    def emit_inline_display(self, rendered: str):
-        """
-        Push a line from the display layer onto this execution's stdout stream.
-
-        Carries the messages smss_headless_guards writes when it suppresses a
-        popup, and is the fallback for images that cannot ride the execution's
-        return value. Deliberately bypasses SemossConsole.write, which also
-        echoes to the real stdout - a base64 PNG has no business in the server
-        log.
-
-        Args:
-            rendered (`str`): a console line, or an HTML img element carrying a
-                base64 data URI, as produced by smss_inline_display.
-        """
-        if not rendered:
-            return
-        self.send_output(rendered, operation="STDOUT", response=False)
-
-    def merge_inline_display(self, output: Any, rendered: list, failed: bool) -> Any:
-        """
-        Fold rendered images into the value this execution returns.
-
-        Images belong in the response payload, not the console stream, so that
-        PyReactor hands them back as its output the way a notebook cell returns
-        its figures.
-
-        Two cases cannot carry them and fall back to the console stream, where
-        they are still delivered rather than silently dropped:
-
-          * the execution failed or was cancelled - the payload is a traceback
-            that Java turns into an exception message, and a base64 image has
-            no business in one.
-          * the last expression evaluated to something that is not text, such
-            as a dataframe or a dict. Appending would corrupt the value.
-
-        Args:
-            output: the value execute_and_capture produced.
-            rendered (`list`): html fragments from smss_inline_display.
-            failed (`bool`): whether the execution raised or was cancelled.
-
-        Returns:
-            the output to send back.
-        """
-        joined = "\n".join(rendered)
-
-        # '""' is what execute_and_capture returns for a statement with no
-        # value, and None is what an expression like plt.show() evaluates to.
-        if not failed and (output is None or output == '""' or output == ""):
-            return joined
-        if not failed and isinstance(output, str):
-            return output + "\n" + joined
-
-        for fragment in rendered:
-            self.emit_inline_display(fragment)
-        return output
 
     def send_request(self, payload: dict):
         """
@@ -994,23 +740,13 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
         )
         self.custom_dev_logger("---------- SEND REQUEST LOG - END -----------\n")
 
-        # send it out - use the same lock as send_output() to prevent interleaving
+        # send it out — use the same lock as send_output() to prevent interleaving
         with self.send_lock:
             self.request.sendall(ret_array)
 
     def stop_request(self):
         """Stops the request and closes the connection."""
         if not self.stop:
-            live = getattr(self.server, "live_handlers", None)
-            if live is not None:
-                # Other connection threads add and remove concurrently; iterating the
-                # set unguarded can raise "set changed size during iteration".
-                with self.server.monitor:
-                    live.discard(self)
-                    # A persistent worker keeps serving other clients; callbacks with no
-                    # request of their own must not keep pointing at a closed socket.
-                    if TCPServerHandler.da_server is self:
-                        TCPServerHandler.da_server = next(iter(live), None)
             self.server.remove_handler()
             self.server.stop_it()
             self.request.close()
@@ -1152,7 +888,8 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
                 for asset_path in reversed(asset_paths):
                     if not asset_path:
                         continue
-                    path_script += textwrap.dedent(f"""
+                    path_script += textwrap.dedent(
+                        f"""
                         import sys
                         asset_path = r'{asset_path}'
                         if asset_path in sys.path:
@@ -1160,7 +897,8 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
                         sys.path.insert(0, asset_path)
                         del asset_path
 
-                        """)
+                        """
+                    )
                 command = path_script + command
 
         # If legacy append_vars are provided, prepend these vars at the start of the script
@@ -1169,9 +907,11 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
             append_vars_script = ""
             # Add each variable
             for key in append_vars:
-                append_vars_script += textwrap.dedent(f"""
+                append_vars_script += textwrap.dedent(
+                    f"""
                         {key} = r'{append_vars.get(key)}'
-                        """)
+                        """
+                )
             append_vars_script += "\n"
             command = append_vars_script + command
 
@@ -1201,21 +941,10 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
 
         insight_globals["smss_get_runtime_var"] = _smss_get_runtime_var
 
-        # smss_inline_display(False) turns off automatic figure rendering for
-        # this execution. The legacy PyPlotReactor / CollectSeabornReactor
-        # paths call it because they savefig and return the image themselves.
-        insight_globals["smss_inline_display"] = smss_inline_display.set_enabled
-
         # Define and inject the smss_stream function
         def smss_stream_func(
             data: Any, stream_type: str = "content", interim: bool = True
         ):
-            """Send one streamed chunk to Java, or raise ExecutionCancelled once
-            the execution is cancelled. Model clients stream every chunk through
-            here, so a cancelled model call stops reading from its provider at
-            the next chunk, with or without the cancel trace."""
-            if any(event.is_set() for event in cancel_events):
-                raise ExecutionCancelled(self.CANCELLED_MESSAGE)
             structured_output = {"stream_type": stream_type, "data": data}
             self.send_output(
                 structured_output,
@@ -1259,49 +988,14 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
                     self.console
                 ), contextlib.redirect_stderr(self.console):
                     insight_globals["core_server"] = self
-                    # Engine-owned python processes (model / vector / etc.) set
-                    # disableCancelTrace. Skipping sys.settrace avoids its large
-                    # overhead on import-heavy init / ask scripts; a cancel still
-                    # stops their streams at the next smss_stream chunk.
-                    disable_cancel_trace = bool(payload.get("disableCancelTrace"))
                     previous_trace = sys.gettrace()
-                    rendered = []
                     try:
-                        # Arm notebook style figure rendering. plt.show() now
-                        # collects the figure instead of trying to open a
-                        # window, which on a worker thread would hang or abort
-                        # the process outright.
-                        smss_inline_display.begin_execution(self.emit_inline_display)
-                        # Catch anything imported through a path that skips
-                        # builtins.__import__, such as importlib.import_module.
-                        smss_headless_guards.maybe_install()
-                        if not disable_cancel_trace:
-                            sys.settrace(cancel_trace)
+                        sys.settrace(cancel_trace)
                         output, is_exception, user_cancelled = self.execute_and_capture(
                             command, insight_globals
                         )
                     finally:
-                        if not disable_cancel_trace:
-                            sys.settrace(previous_trace)
-                        # Render whatever is still open, the equivalent of the
-                        # notebook's post execute flush. Runs after settrace is
-                        # restored so the render is not traced, and outside the
-                        # cancel path so a cancelled run still cleans up its
-                        # figures rather than leaking them into the next one.
-                        try:
-                            smss_inline_display.flush_figures()
-                        except Exception as flush_error:
-                            self.prod_logger(
-                                f"Failed to flush inline matplotlib figures: {flush_error}"
-                            )
-                        # Drain before end_execution, which resets the buffer.
-                        rendered = smss_inline_display.take_rendered()
-                        smss_inline_display.end_execution()
-
-                    if rendered:
-                        output = self.merge_inline_display(
-                            output, rendered, is_exception or user_cancelled
-                        )
+                        sys.settrace(previous_trace)
 
                     self.send_output(
                         output if type(output) is not type(None) else '""',
@@ -1813,6 +1507,7 @@ class InsightGlobalStore:
                 "json": json,
                 "jsonpickle": jp,
                 "math": math,
+                "PyFrame": PyFrame,
                 "smssutil": smssutil,
             }
 
@@ -1843,6 +1538,7 @@ class InsightGlobalStore:
                     "json",
                     "jsonpickle",
                     "math",
+                    "PyFrame",
                     "smssutil",
                 ]
             }

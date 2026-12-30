@@ -36,8 +36,6 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminExternalConnectorsUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -83,19 +81,19 @@ public class AdminSalesforceInsertConnectionsReactor extends AbstractReactor {
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// saves a connection for every user, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	public String getReactorDescription() {
+		return "Creates and stores a Salesforce connection entry (client id, client secret, and alias).";
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Admin Only: Creates and stores a Salesforce connection entry (client id, client secret, and alias).")
-				.key(CLIENT_ID, "Required Salesforce connected-app client id.")
-				.key(CLIENT_SECRET, "Required Salesforce connected-app client secret.")
-				.key(ALIAS, "Required unique alias used to identify this saved Salesforce connection.");
+	protected String getDescriptionForKey(String key) {
+		if (CLIENT_ID.equals(key)) {
+			return "Required Salesforce connected-app client id.";
+		} else if (CLIENT_SECRET.equals(key)) {
+			return "Required Salesforce connected-app client secret.";
+		} else if (ALIAS.equals(key)) {
+			return "Required unique alias used to identify this saved Salesforce connection.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

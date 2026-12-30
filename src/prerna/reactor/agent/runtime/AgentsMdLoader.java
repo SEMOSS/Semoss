@@ -35,57 +35,71 @@ import java.nio.file.Files;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.util.Utility;
+
 /**
- * Reads {@code AGENTS.md} or {@code CLAUDE.md} from the agent's working directory.
+ * Discovers and reads the nearest {@code AGENTS.md} or {@code CLAUDE.md} by walking
+ * up from a starting directory toward the SEMOSS base folder.
  *
- * <p><b>Never walks up.</b> The earlier walk-up implementation leaked unrelated
- * repo-level instructions (e.g. {@code Semoss/CLAUDE.md}) into every run when
- * {@code SEMOSS_BASE_FOLDER} lived inside the source tree. We now only look at
- * the working dir itself.
- *
- * <p>Used by {@link prerna.reactor.agent.config.AgentConfigLoader} to inject
- * workspace context into the system prompt.
+ * <p>Used by {@link SemossAgentHarness} to inject workspace context into the system prompt.
  */
-public class AgentsMdLoader {
+class AgentsMdLoader {
 
     private static final Logger logger = LogManager.getLogger(AgentsMdLoader.class);
 
-    public static final String[] NAMES = { "AGENTS.md", "CLAUDE.md" };
-    public static final int MAX_BYTES = 100 * 1024;
+    static final String[] NAMES = { "AGENTS.md", "CLAUDE.md" };
+    static final int MAX_WALK_DEPTH = 10;
+    static final int MAX_BYTES = 100 * 1024;
 
     private AgentsMdLoader() {}
 
     /**
-     * Look for {@code AGENTS.md} then {@code CLAUDE.md} at {@code workingDir} itself.
-     * Returns the content of the first file found, or {@code null}.
+     * Walk up from {@code startPath} looking for {@code AGENTS.md} then {@code CLAUDE.md}
+     * at each directory level. Returns the content of the first file found, or {@code null}.
      *
-     * <p>No directory traversal. Drop the doc at the root of your workingDir.
+     * <p>Stops at the SEMOSS base folder, the filesystem root, or after {@value #MAX_WALK_DEPTH}
+     * levels — whichever comes first.
      */
-    public static String discover(String workingDir) {
-        if (workingDir == null || workingDir.isBlank()) {
+    static String discover(String startPath) {
+        if (startPath == null || startPath.isBlank()) {
             return null;
         }
 
-        File dir = new File(workingDir).getAbsoluteFile();
-        if (!dir.isDirectory() || !dir.exists()) {
-            logger.debug("AgentsMdLoader: workingDir is not a directory: {}", workingDir);
+        File dir = new File(startPath).getAbsoluteFile();
+        if (!dir.isDirectory()) {
+            dir = dir.getParentFile();
+        }
+        if (dir == null || !dir.exists()) {
             return null;
         }
 
-        for (String name : NAMES) {
-            File candidate = new File(dir, name);
-            if (candidate.isFile()) {
-                String content = tryRead(candidate);
-                if (content != null) {
-                    logger.info("AgentsMdLoader: loaded {} ({} chars)",
-                            candidate.getAbsolutePath(), content.length());
-                    return content;
+        String baseFolder = resolveBaseFolder();
+
+        for (int depth = 0; depth < MAX_WALK_DEPTH && dir != null; depth++) {
+            for (String name : NAMES) {
+                File candidate = new File(dir, name);
+                if (candidate.isFile()) {
+                    String content = tryRead(candidate);
+                    if (content != null) {
+                        logger.info("AgentsMdLoader: loaded {} ({} chars) at depth={}",
+                                candidate.getAbsolutePath(), content.length(), depth);
+                        return content;
+                    }
                 }
             }
+
+            if (baseFolder != null && dir.getAbsolutePath().equals(baseFolder)) {
+                break;
+            }
+
+            File parent = dir.getParentFile();
+            if (parent == null || parent.equals(dir)) {
+                break;
+            }
+            dir = parent;
         }
 
-        logger.debug("AgentsMdLoader: no AGENTS.md or CLAUDE.md at workingDir={}",
-                dir.getAbsolutePath());
+        logger.debug("AgentsMdLoader: no AGENTS.md or CLAUDE.md found under startPath={}", startPath);
         return null;
     }
 
@@ -102,5 +116,15 @@ public class AgentsMdLoader {
             logger.warn("AgentsMdLoader: could not read {}: {}", f.getAbsolutePath(), e.getMessage());
             return null;
         }
+    }
+
+    private static String resolveBaseFolder() {
+        try {
+            String base = Utility.getBaseFolder();
+            if (base != null && !base.isBlank()) {
+                return new File(base).getAbsolutePath();
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 }

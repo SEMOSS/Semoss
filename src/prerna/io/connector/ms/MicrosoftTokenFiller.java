@@ -27,112 +27,90 @@
  *******************************************************************************/
 package prerna.io.connector.ms;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
-import prerna.io.connector.AbstractOAuthTokenFiller;
+import prerna.io.connector.IAccessTokenFiller;
 import prerna.security.HttpHelperUtility;
+import prerna.util.BeanFiller;
 import prerna.util.SocialPropertiesUtil;
-import prerna.util.ValueUtils;
 
-/**
- * Microsoft (Azure AD) OAuth2 provider. The authorize/token endpoints default
- * to the Microsoft tenant endpoints derived from the {@code tenant} property,
- * scope is included in the token exchange, and the profile is read from
- * Microsoft Graph. Also enforces the {@code login_external} allowlist and
- * supports delegated refresh-token flows.
- */
-public class MicrosoftTokenFiller extends AbstractOAuthTokenFiller {
+public class MicrosoftTokenFiller implements IAccessTokenFiller {
 
 	public static final String MS_GRAPH_BASE_API = "https://graph.microsoft.com";
-	private static final String MS_BASE = "https://login.microsoftonline.com/";
+	public static final String REFRESH_TOKEN_KEY = "refresh_token";
 	private static final String USER_INFO_URL = MS_GRAPH_BASE_API + "/v1.0/me/";
-	// jsonPattern: JMESPath query projecting values out of the Graph "me" JSON.
-	// beanProps: AccessToken property each projected value maps to, by position.
-	private static final String DEFAULT_JSON_PATTERN = "[displayName,id,mail]";
-	private static final String[] DEFAULT_BEAN_PROPS = { "name", "id", "email" };
+	private static String[] beanProps = { "name", "id", "email" };
+	private static String jsonPattern = "[displayName,id,mail]";
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String providerKey) {
-		String tenant = socialData.getProviderProperty(providerKey, "tenant");
-		return ValueUtils.isBlank(tenant) ? null : MS_BASE + tenant + "/oauth2/v2.0/authorize";
-	}
-
-	@Override
-	protected String getDefaultTokenUrl(String providerKey) {
-		String tenant = socialData.getProviderProperty(providerKey, "tenant");
-		return ValueUtils.isBlank(tenant) ? null : MS_BASE + tenant + "/oauth2/v2.0/token";
-	}
-
-	@Override
-	protected String getDefaultUserInfoUrl(String providerKey) {
-		return USER_INFO_URL;
-	}
-
-	@Override
-	protected String getDefaultJsonPattern() {
-		return DEFAULT_JSON_PATTERN;
-	}
-
-	@Override
-	protected String[] getDefaultBeanProps() {
-		return DEFAULT_BEAN_PROPS;
-	}
-
-	@Override
-	protected boolean includeScopeInTokenRequest() {
-		return true;
-	}
-
-	@Override
-	public void fillAccessToken(AccessToken accessToken, String providerKey) {
-		super.fillAccessToken(accessToken, providerKey);
-		// enforce the external-user allowlist once the display name is populated
-		boolean loginExternalAllowed = Boolean
-				.parseBoolean(socialData.getProviderProperty(providerKey, "login_external"));
-		if (!loginExternalAllowed && accessToken.getName() != null && accessToken.getName().contains("External")) {
-			throw new IllegalArgumentException("External users are not allowed");
+	public void fillAccessToken(AccessToken msAccessToken, String userInfoUrl, String jsonPattern, String[] beanProps,
+			Map<String, Object> params) {
+		if (userInfoUrl == null || (userInfoUrl = userInfoUrl.trim()).isEmpty()) {
+			userInfoUrl = USER_INFO_URL;
 		}
+		if (jsonPattern == null || (jsonPattern = jsonPattern.trim()).isEmpty()) {
+			jsonPattern = MicrosoftTokenFiller.jsonPattern;
+		}
+		if (beanProps == null || beanProps.length == 0) {
+			beanProps = MicrosoftTokenFiller.beanProps;
+		}
+
+		if (params == null) {
+			params = new HashMap<>();
+		}
+
+		String accessToken = msAccessToken.getAccess_token();
+		String output = HttpHelperUtility.makeGetCall(userInfoUrl, accessToken, params, true);
+		// fill the bean with the return
+		BeanFiller.fillFromJson(output, jsonPattern, beanProps, msAccessToken);
+	}
+
+	@Override
+	public void fillAccessToken(AccessToken accessToken, String userInfoUrl, String jsonPattern, String[] beanProps,
+			Map<String, Object> params, boolean sanitizeResponse) {
+		// dont need to sanitize
+		fillAccessToken(accessToken, userInfoUrl, jsonPattern, beanProps, params);
 	}
 
 	@Override
 	public AccessToken refreshAccessToken(AccessToken currentAccessToken, Map<String, Object> params) {
-		String refreshToken = currentAccessToken == null ? null : currentAccessToken.getRefresh_token();
-		if (ValueUtils.isBlank(refreshToken)) {
+		String refreshToken = getRefreshToken(currentAccessToken);
+		if (isBlank(refreshToken)) {
 			return null;
 		}
 
-		SocialPropertiesUtil social = SocialPropertiesUtil.getInstance();
-		String clientId = social.getProviderProperty(AuthProvider.MICROSOFT, "client_id");
-		if (ValueUtils.isBlank(clientId)) {
-			clientId = social.getProviderProperty(AuthProvider.MICROSOFT, "graphapi_client_id");
+		String clientId = SocialPropertiesUtil.getInstance().getProperty("ms_client_id");
+		if (isBlank(clientId)) {
+			clientId = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_client_id");
 		}
-		String clientSecret = social.getProviderProperty(AuthProvider.MICROSOFT, "secret_key");
-		if (ValueUtils.isBlank(clientSecret)) {
-			clientSecret = social.getProviderProperty(AuthProvider.MICROSOFT, "graphapi_secret_key");
+		String clientSecret = SocialPropertiesUtil.getInstance().getProperty("ms_secret_key");
+		if (isBlank(clientSecret)) {
+			clientSecret = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_secret_key");
 		}
-		String tenantId = social.getProviderProperty(AuthProvider.MICROSOFT, "tenant");
-		if (ValueUtils.isBlank(clientId) || ValueUtils.isBlank(tenantId)) {
+		String tenantId = SocialPropertiesUtil.getInstance().getProperty("ms_tenant");
+		if (isBlank(clientId) || isBlank(tenantId)) {
 			return null;
 		}
 
-		String tokenEndpoint = social.getProviderProperty(AuthProvider.MICROSOFT, "token_url");
-		if (ValueUtils.isBlank(tokenEndpoint)) {
-			tokenEndpoint = MS_BASE + tenantId + "/oauth2/v2.0/token";
+		String tokenEndpoint = SocialPropertiesUtil.getInstance().getProperty("ms_token_url");
+		if (isBlank(tokenEndpoint)) {
+			tokenEndpoint = "https://login.microsoftonline.com/" + tenantId + "/oauth2/v2.0/token";
 		}
 
 		Map<String, String> refreshParams = new HashMap<>();
 		refreshParams.put("client_id", clientId);
 		refreshParams.put("grant_type", "refresh_token");
 		refreshParams.put("refresh_token", refreshToken);
-		if (!ValueUtils.isBlank(clientSecret)) {
+		if (!isBlank(clientSecret)) {
 			refreshParams.put("client_secret", clientSecret);
 		}
 
 		AccessToken refreshedToken = HttpHelperUtility.getAccessToken(tokenEndpoint, refreshParams, true, true);
-		if (refreshedToken == null || ValueUtils.isBlank(refreshedToken.getAccess_token())) {
+		if (refreshedToken == null || isBlank(refreshedToken.getAccess_token())) {
 			return null;
 		}
 
@@ -142,13 +120,37 @@ public class MicrosoftTokenFiller extends AbstractOAuthTokenFiller {
 		mergedToken.setExpires_in(refreshedToken.getExpires_in());
 		mergedToken.setStartTime(refreshedToken.getStartTime());
 
-		String updatedRefreshToken = refreshedToken.getRefresh_token();
-		mergedToken.setRefresh_token(ValueUtils.isBlank(updatedRefreshToken) ? refreshToken : updatedRefreshToken);
+		String updatedRefreshToken = getRefreshToken(refreshedToken);
+		if (!isBlank(updatedRefreshToken)) {
+			mergedToken.addMetaValue(REFRESH_TOKEN_KEY, updatedRefreshToken);
+		} else {
+			mergedToken.addMetaValue(REFRESH_TOKEN_KEY, refreshToken);
+		}
 
 		if (mergedToken.getProvider() == null) {
 			mergedToken.setProvider(AuthProvider.MICROSOFT);
 		}
 		return mergedToken;
+	}
+
+	private String getRefreshToken(AccessToken accessToken) {
+		if (accessToken == null) {
+			return null;
+		}
+		Collection<String> refreshTokens = accessToken.getMetaValues(REFRESH_TOKEN_KEY);
+		if (refreshTokens == null || refreshTokens.isEmpty()) {
+			return null;
+		}
+		for (String refreshToken : refreshTokens) {
+			if (!isBlank(refreshToken)) {
+				return refreshToken;
+			}
+		}
+		return null;
+	}
+
+	private boolean isBlank(String value) {
+		return value == null || value.trim().isEmpty();
 	}
 
 }

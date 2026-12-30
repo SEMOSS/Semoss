@@ -27,38 +27,26 @@
  *******************************************************************************/
 package prerna.engine.impl.owl;
 
+import org.junit.jupiter.api.Test;
+import prerna.engine.impl.rdf.RDFFileSesameEngine;
+
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.mock;
 
-import org.junit.jupiter.api.Test;
-
-import prerna.engine.impl.rdf.RDFFileRDF4JEngine;
-
-/**
- * Tests that {@link ReadOnlyOWLEngine} does not hand out the engine of its OWL
- * file, which could be used to change the file.
- */
 public class ReadOnlyOWLEngineUnitTests {
 
-	/**
-	 * The engine of the OWL file is null for a caller, although the reader was
-	 * created with one.
-	 */
-	@Test
-	void testGetDatabaseEngine() {
-		RDFFileRDF4JEngine sesameEngine = mock(RDFFileRDF4JEngine.class);
-		ReadOnlyOWLEngine engine = new ReadOnlyOWLEngine(sesameEngine, "eid", "ename");
-		assertNull(engine.getBaseDataEngine());
-	}
+    @Test
+    void testGetDatabaseEngine() {
+        RDFFileSesameEngine sesameEngine = mock(RDFFileSesameEngine.class);
+        ReadOnlyOWLEngine engine = new ReadOnlyOWLEngine(sesameEngine, "eid", "ename");
+        assertNull(engine.getBaseDataEngine());
+    }
 
-	/**
-	 * Setting an engine does not make it available to a caller.
-	 */
-	@Test
-	void testSetDatabaseEngine() {
-		RDFFileRDF4JEngine sesameEngine = mock(RDFFileRDF4JEngine.class);
-		ReadOnlyOWLEngine engine = new ReadOnlyOWLEngine(sesameEngine, "eid", "ename");
-		engine.setBaseDataEngine(sesameEngine);
-		assertNull(engine.getBaseDataEngine());
-	}
+    @Test
+    void testSetDatabaseEngine() {
+        RDFFileSesameEngine sesameEngine = mock(RDFFileSesameEngine.class);
+        ReadOnlyOWLEngine engine = new ReadOnlyOWLEngine(sesameEngine, "eid", "ename");
+        engine.setBaseDataEngine(sesameEngine);
+        assertNull(engine.getBaseDataEngine());
+    }
 }

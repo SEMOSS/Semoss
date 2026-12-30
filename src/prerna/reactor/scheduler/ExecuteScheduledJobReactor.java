@@ -41,10 +41,11 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
+import prerna.util.jobrunr.JobRunrService;
 
 public class ExecuteScheduledJobReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(ExecuteScheduledJobReactor.class);
+	private static final Logger logger = LogManager.getLogger(ExecuteScheduledJobReactor.class);
 
 	public ExecuteScheduledJobReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.JOB_ID.getKey(), ReactorKeysEnum.JOB_GROUP.getKey() };
@@ -65,23 +66,55 @@ public class ExecuteScheduledJobReactor extends AbstractReactor {
 		// the job group is the app the user is in
 		// user must be an admin or editor of the app
 		// to add a scheduled job
-		User user = requireUser();
+		User user = this.insight.getUser();
 		if (!SecurityAdminUtils.userIsAdmin(user) && !SecurityProjectUtils.userCanEditProject(user, jobGroup)) {
 			throw new IllegalArgumentException("User does not have proper permissions to schedule jobs");
 		}
 
+		// Check if JobRunr is enabled
+		boolean isJobRunrJob = JobRunrService.isJobRunrEnabled();
+
+		if (isJobRunrJob) {
+			return executeWithJobRunr(jobId, jobGroup);
+		} else {
+			return executeWithQuartz(jobId, jobGroup);
+		}
+	}
+
+	/**
+	 * Execute job immediately using JobRunr
+	 */
+	private NounMetadata executeWithJobRunr(String jobId, String jobGroup) {
+		try {
+			JobRunrService jobRunrService = JobRunrService.getJobRunrService();
+
+			// Trigger the job to run immediately
+			jobRunrService.triggerRecurringJobNow(jobId);
+
+			logger.info("Triggered JobRunr job: {} to execute immediately", jobId);
+
+			return new NounMetadata(true, PixelDataType.BOOLEAN);
+		} catch (Exception e) {
+			logger.error(Constants.STACKTRACE, e);
+			throw new IllegalArgumentException("Failed to execute job with JobRunr: " + e.getMessage(), e);
+		}
+	}
+
+	/**
+	 * Execute job immediately using Quartz (existing implementation)
+	 */
+	private NounMetadata executeWithQuartz(String jobId, String jobGroup) {
 		JobKey jobKey = JobKey.jobKey(jobId, jobGroup);
 		Scheduler scheduler = SchedulerFactorySingleton.getInstance().getScheduler();
 		try {
 			if (scheduler.checkExists(jobKey)) {
-				// the run carries who asked for it, which its history keeps
-				scheduler.triggerJob(jobKey, JobRunRequester.of(user).jobData());
+				scheduler.triggerJob(jobKey);
 			} else {
 				throw new IllegalArgumentException(
 						"Could not find job with name = " + jobId + " and group = " + jobGroup);
 			}
 		} catch (SchedulerException se) {
-			classLogger.error("Failed to trigger Quartz job for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
+			logger.error("Failed to trigger Quartz job for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
 					se.getMessage(), se);
 		}
 

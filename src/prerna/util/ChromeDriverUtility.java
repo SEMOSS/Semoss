@@ -43,12 +43,12 @@ import org.openqa.selenium.chrome.ChromeDriver;
 import org.openqa.selenium.chrome.ChromeOptions;
 
 import prerna.om.ThreadStore;
-import prerna.security.HttpHelperUtility;
+import prerna.util.insight.InsightUtility;
 
 public class ChromeDriverUtility {
 
 	protected static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
-	protected static final Logger classLogger = LogManager.getLogger(ChromeDriverUtility.class.getName());
+	protected static final Logger logger = LogManager.getLogger(InsightUtility.class.getName());
 
 	protected static String contextPath = null;
 	protected static String sessionCookie = null;
@@ -102,8 +102,8 @@ public class ChromeDriverUtility {
 		chromeOptions.addArguments("--disable-gpu");
 		chromeOptions.addArguments("--window-size=" + height + "," + width);
 		chromeOptions.addArguments("--remote-debugging-port=9222");
-		// classLogger.info("##CHROME DRIVER: allowing insecure local");
-		// classLogger.info("##CHROME DRIVER: ignore certs");
+		// logger.info("##CHROME DRIVER: allowing insecure local");
+		// logger.info("##CHROME DRIVER: ignore certs");
 
 		// chromeOptions.addArguments("--allow-insecure-localhost");
 		chromeOptions.addArguments("--ignore-certificate-errors");
@@ -133,10 +133,10 @@ public class ChromeDriverUtility {
 		driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(30));
 
 		if (ChromeDriverUtility.contextPath != null) {
-			classLogger.info("##CHROME DRIVER: starting url = " + Utility.cleanLogString(url));
+			logger.info("##CHROME DRIVER: starting url = " + Utility.cleanLogString(url));
 
-			classLogger.info("##CHROME DRIVER: context path not null = " + ChromeDriverUtility.contextPath);
-			classLogger.info("##CHROME DRIVER: starting feUrl = " + feUrl);
+			logger.info("##CHROME DRIVER: context path not null = " + ChromeDriverUtility.contextPath);
+			logger.info("##CHROME DRIVER: starting feUrl = " + feUrl);
 
 			String startingUrl = feUrl;
 			if (startingUrl.endsWith("/")) {
@@ -145,14 +145,14 @@ public class ChromeDriverUtility {
 			String baseUrl = startingUrl.substring(0, startingUrl.lastIndexOf("/") + 1)
 					+ ChromeDriverUtility.contextPath;
 
-			classLogger.info("##CHROME DRIVER: ending baseUrl = " + baseUrl);
-			// classLogger.info("##CHROME DRIVER: don't care using feURL " + feUrl);
+			logger.info("##CHROME DRIVER: ending baseUrl = " + baseUrl);
+			// logger.info("##CHROME DRIVER: don't care using feURL " + feUrl);
 
 			driver.get(baseUrl);
 		} else {
 			driver.get(url);
-			classLogger.info("##CHROME DRIVER: contextPath is null");
-			classLogger.info("##CHROME DRIVER: url to get = " + Utility.cleanLogString(url));
+			logger.info("##CHROME DRIVER: contextPath is null");
+			logger.info("##CHROME DRIVER: url to get = " + Utility.cleanLogString(url));
 
 		}
 
@@ -171,7 +171,7 @@ public class ChromeDriverUtility {
 					updateCookie(driver, routeCookieName, route);
 				}
 			} else {
-				classLogger.info("##CHROME DRIVER: routeID in threadstore is null or empty");
+				logger.info("##CHROME DRIVER: routeID in threadstore is null or empty");
 			}
 			// Cookie name = new Cookie(ChromeDriverUtility.sessionCookie, sessionId, "/");
 			// driver.manage().addCookie(name);
@@ -189,37 +189,35 @@ public class ChromeDriverUtility {
 		 * "//html/body//div[@id='viz-loaded']")));
 		 * 
 		 * String html2 = driver.executeScript("return arguments[0].outerHTML;", we) +
-		 * ""; //classLogger.info(html2);
+		 * ""; //logger.info(html2);
 		 */
 
 		// time for FE to render the page before the image is taken
 		try {
 			Thread.sleep(waitTime);
 		} catch (InterruptedException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			logger.error(Constants.STACKTRACE, e);
 		}
 		// take image
 		File scrFile = driver.getScreenshotAs(OutputType.FILE);
 		try {
 			FileUtils.copyFile(scrFile, new File(Utility.normalizePath(imagePath)));
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			logger.error(Constants.STACKTRACE, e);
 		}
 	}
 
 	protected static void updateCookie(ChromeDriver driver, String cookieName, String cookieValue) {
-		cookieName = HttpHelperUtility.requireSafeHeaderValue(cookieName);
-		cookieValue = HttpHelperUtility.requireSafeHeaderValue(cookieValue);
-		classLogger.info("##CHROME DRIVER: driver is looking at " + driver.getCurrentUrl());
-		classLogger.info("##CHROME DRIVER: driver is looking page source at " + driver.getPageSource());
+		logger.info("##CHROME DRIVER: driver is looking at " + driver.getCurrentUrl());
+		logger.info("##CHROME DRIVER: driver is looking page source at " + driver.getPageSource());
 
-		classLogger.info("##CHROME DRIVER: looking cookie with Name = " + cookieName);
+		logger.info("##CHROME DRIVER: looking cookie with Name = " + cookieName);
 
 		Iterator<Cookie> cooki2 = driver.manage().getCookies().iterator();
 		while (cooki2.hasNext()) {
 			Cookie cook3 = cooki2.next();
 			String name2 = cook3.getName();
-			classLogger.info("##CHROME DRIVER: INIT CHECK found cookie with Name = " + name2);
+			logger.info("##CHROME DRIVER: INIT CHECK found cookie" + cook3.toJson());
 		}
 
 		Iterator<Cookie> cooki = driver.manage().getCookies().iterator();
@@ -230,41 +228,31 @@ public class ChromeDriverUtility {
 			cook = cooki.next();
 			String name = cook.getName();
 			if (name.equalsIgnoreCase(cookieName)) {
-				classLogger.info("##CHROME DRIVER: found cookie with Name = " + cookieName);
+				logger.info("##CHROME DRIVER: found cookie with Name = " + cookieName);
 
 				// driver.manage().deleteCookie(cook);
 
-				// classLogger.info("##CHROME DRIVER: deleted cookie with Name = "+ cookieName);
+				// logger.info("##CHROME DRIVER: deleted cookie with Name = "+ cookieName);
 				cookieFound = true;
 				break;
 			}
 		}
 
 		if (cookieFound) {
-			classLogger.info("##CHROME DRIVER: found cookie - Name " + cook.getName() + " domain: " + cook.getDomain()
-					+ " path: " + cook.getPath() + " isHttpOnly: " + cook.isHttpOnly() + " isSecure: "
-					+ cook.isSecure());
-			String safeName = cook.getName().replace("\r", "").replace("\n", "").replace("\0", "");
-			String safeDomain = cook.getDomain() == null ? null
-					: cook.getDomain().replace("\r", "").replace("\n", "").replace("\0", "");
-			String safePath = cook.getPath() == null ? null
-					: cook.getPath().replace("\r", "").replace("\n", "").replace("\0", "");
-			if (!safeName.equals(cook.getName()) || !java.util.Objects.equals(safeDomain, cook.getDomain())
-					|| !java.util.Objects.equals(safePath, cook.getPath())) {
-				throw new IllegalArgumentException("Cookie fields must not contain CR, LF or NUL");
-			}
-			Cookie name = new Cookie(safeName, cookieValue, safeDomain, safePath, cook.getExpiry(), cook.isSecure(),
-					cook.isHttpOnly());
+			logger.info("##CHROME DRIVER: found cookie - Name " + cook.getName() + " domain: " + cook.getDomain()
+					+ " path: " + cook.getPath() + " isHttpOnly: " + cook.isHttpOnly() + " isSecure: " + cook.isSecure()
+					+ " value: " + cook.getValue());
 			driver.manage().deleteCookie(cook);
-			classLogger.info("##CHROME DRIVER: deleted cookie with Name = " + cookieName);
-
-			classLogger.info("##CHROME DRIVER: Adding cookie  - name: " + name.getName() + " domain: "
-					+ name.getDomain() + " path: " + name.getPath() + " isHttpOnly: " + name.isHttpOnly()
-					+ " isSecure: " + name.isSecure());
+			logger.info("##CHROME DRIVER: deleted cookie with Name = " + cookieName);
+			Cookie name = new Cookie(cook.getName(), cookieValue, cook.getDomain(), cook.getPath(), cook.getExpiry(),
+					cook.isSecure(), cook.isHttpOnly());
+			logger.info("##CHROME DRIVER: Adding cookie  - name: " + name.getName() + " domain: " + name.getDomain()
+					+ " path: " + name.getPath() + " isHttpOnly: " + name.isHttpOnly() + " isSecure: " + name.isSecure()
+					+ " value: " + name.getValue());
 			// works - but doesnt login
 			driver.manage().addCookie(name);
 		} else {
-			classLogger.info("##CHROME DRIVER: cookie not found " + cookieName);
+			logger.info("##CHROME DRIVER: cookie not found " + cookieName);
 
 			// Date expiresDate = new Date(new Date().getTime() + 36000*1000);
 
@@ -272,7 +260,7 @@ public class ChromeDriverUtility {
 			// null);
 			Cookie name = new Cookie(cookieName, cookieValue, "/"); // , null);
 
-//			classLogger.info("##CHROME DRIVER: MODDED COOKIE");
+//			logger.info("##CHROME DRIVER: MODDED COOKIE");
 //
 //			Cookie name= new Cookie(cookieName,
 //					cookieValue,
@@ -281,9 +269,10 @@ public class ChromeDriverUtility {
 //					null,
 //					true,
 //					true);
-			classLogger.info("##CHROME DRIVER: BASE ADD Adding cookie  - name: " + name.getName() + " domain: "
+			logger.info("##CHROME DRIVER: BASE ADD Adding cookie  - name: " + name.getName() + " domain: "
 					+ name.getDomain() + " path: " + name.getPath() + " isHttpOnly: " + name.isHttpOnly()
-					+ " isSecure: " + name.isSecure() + " age: " + name.getExpiry());
+					+ " isSecure: " + name.isSecure() + " value: " + name.getValue() + " age: " + name.getExpiry()
+					+ " json: " + name.toJson());
 			// works - but doesnt login
 			driver.manage().addCookie(name);
 		}
@@ -300,10 +289,10 @@ public class ChromeDriverUtility {
 		}
 
 		if (ChromeDriverUtility.contextPath != null) {
-			classLogger.info("##CHROME DRIVER: starting url = " + url);
+			logger.info("##CHROME DRIVER: starting url = " + url);
 
-			classLogger.info("##CHROME DRIVER: context path not null = " + ChromeDriverUtility.contextPath);
-			classLogger.info("##CHROME DRIVER: starting feUrl = " + feUrl);
+			logger.info("##CHROME DRIVER: context path not null = " + ChromeDriverUtility.contextPath);
+			logger.info("##CHROME DRIVER: starting feUrl = " + feUrl);
 
 			String startingUrl = feUrl;
 			if (startingUrl.endsWith("/")) {
@@ -312,13 +301,13 @@ public class ChromeDriverUtility {
 			String baseUrl = startingUrl.substring(0, startingUrl.lastIndexOf("/") + 1)
 					+ ChromeDriverUtility.contextPath;
 
-			classLogger.info("##CHROME DRIVER: ending baseUrl = " + baseUrl);
+			logger.info("##CHROME DRIVER: ending baseUrl = " + baseUrl);
 
 			driver.get(baseUrl);
 		} else {
 			driver.get(url);
-			classLogger.info("##CHROME DRIVER: contextPath is null");
-			classLogger.info("##CHROME DRIVER: url to get = " + url);
+			logger.info("##CHROME DRIVER: contextPath is null");
+			logger.info("##CHROME DRIVER: url to get = " + url);
 		}
 		driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(30));
 
@@ -337,7 +326,7 @@ public class ChromeDriverUtility {
 					updateCookie(driver, routeCookieName, route);
 				}
 			} else {
-				classLogger.info("##CHROME DRIVER: routeID in threadstore is null or empty");
+				logger.info("##CHROME DRIVER: routeID in threadstore is null or empty");
 			}
 			// Cookie name = new Cookie(ChromeDriverUtility.sessionCookie, sessionId, "/");
 			// driver.manage().addCookie(name);
@@ -349,7 +338,7 @@ public class ChromeDriverUtility {
 		try {
 			Thread.sleep(waitTime);
 		} catch (InterruptedException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			logger.error(Constants.STACKTRACE, e);
 		}
 
 		// grab body not body//table so that we can support multiple pivot sections
@@ -428,14 +417,14 @@ public class ChromeDriverUtility {
 //		try {
 //			Thread.sleep(10_000);
 //		} catch (InterruptedException e) {
-//			classLogger.error(Constants.STACKTRACE, e);
+//			logger.error(Constants.STACKTRACE, e);
 //		}
 //		// take image
 //		File scrFile = (File) ((TakesScreenshot) driver).getScreenshotAs(OutputType.FILE);
 //		try {
 //			FileUtils.copyFile(scrFile, new File(imagePath));
 //		} catch (IOException e) {
-//			classLogger.error(Constants.STACKTRACE, e);
+//			logger.error(Constants.STACKTRACE, e);
 //		}
 //		if (close) {
 //			driver.quit();
@@ -488,7 +477,7 @@ public class ChromeDriverUtility {
 //		driver.manage().timeouts().implicitlyWait(10, TimeUnit.SECONDS);
 //		String eTitle = "Demo Guru99 Page";
 //		String aTitle = "";
-//		classLogger.info("Starting wait");
+//		logger.info("Starting wait");
 //		// launch Chrome and redirect it to the Base URL
 //		driver.get("http://demo.guru99.com/test/guru99home/");
 //		// Maximizes the browser window
@@ -496,7 +485,7 @@ public class ChromeDriverUtility {
 //		// get the actual value of the title
 //		aTitle = driver.getTitle();
 //		// compare the actual title with the expected title
-//		classLogger.info("Title is " + aTitle);
+//		logger.info("Title is " + aTitle);
 //	}
 
 }

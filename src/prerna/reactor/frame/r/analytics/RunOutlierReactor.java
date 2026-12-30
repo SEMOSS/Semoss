@@ -35,7 +35,6 @@ import org.apache.logging.log4j.Logger;
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.ds.r.RDataTable;
 import prerna.ds.r.RSyntaxHelper;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.frame.r.AbstractRFrameReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
@@ -46,24 +45,14 @@ import prerna.util.ArrayUtilityMethods;
 import prerna.util.Utility;
 
 /**
- * <p>
  * This reactor updates determines the outlier rows based on the selected
  * attribute columns The result is a new column added to the data frame with
- * values of TRUE (is an outlier) or FALSE (not an outlier)
- * </p>
- *
- * <p>
- * The inputs to the reactor are:
- * </p>
- * <ul>
- * <li>the attribute columns</li>
- * <li>alpha</li>
- * </ul>
- *
- * <p>
+ * values of TRUE (is an outlier) or FALSE (not an outlier) The inputs to the
+ * reactor are: 1) the attribute columns 2) alpha
+ * 
  * RunOutlier(attributes=["Revenue_International","Revenue_Domestic","MovieBudget"],alpha=[0.05],nullHandleType=["As_Is"])
  * RunOutlier(attributes=["bp_1d","bp_1s","bp_2d","bp_2s"],alpha=[0.05],nullHandleType=["Impute"])
- * </p>
+ * 
  */
 public class RunOutlierReactor extends AbstractRFrameReactor {
 
@@ -131,7 +120,7 @@ public class RunOutlierReactor extends AbstractRFrameReactor {
 		// now create the frame and return the noun
 		this.rJavaTranslator.executeEmptyR(RSyntaxHelper.asDataTable(frameName, newFrameName));
 		RDataTable newTable = createNewFrameFromVariable(frameName);
-		this.insight.setCurrentFrame(newTable);
+		this.insight.setDataMaker(newTable);
 		NounMetadata noun = new NounMetadata(newTable, PixelDataType.FRAME, PixelOperationType.FRAME_DATA_CHANGE,
 				PixelOperationType.FRAME_HEADERS_CHANGE);
 		this.insight.getVarStore().put(frameName, noun);
@@ -235,10 +224,13 @@ public class RunOutlierReactor extends AbstractRFrameReactor {
 	///////////////////////// KEYS /////////////////////////////////////
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Flags outlier rows in the R frame based on the given attribute columns, adding a new Outlier column of TRUE or FALSE values to the frame.")
-				.key(ReactorKeysEnum.ATTRIBUTES, key -> key.list(String.class))
-				.key(ALPHA, "The statistical threshold to determine the cutoff point for outliers (Defaut = 0.05)");
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ALPHA)) {
+			return "The statistical threshold to determine the cutoff point for outliers (Defaut = 0.05)";
+		} else if (key.equals(NULL_HANDLING)) {
+			return "An action specifying how to handle missing data (options: \"impute\",\"drop\",\"as_is\")";
+		} else {
+			return super.getDescriptionForKey(key);
+		}
 	}
 }

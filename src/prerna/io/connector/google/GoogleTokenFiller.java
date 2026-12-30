@@ -28,119 +28,48 @@
 package prerna.io.connector.google;
 
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 import prerna.auth.AccessToken;
-import prerna.auth.AuthProvider;
-import prerna.io.connector.AbstractOAuthTokenFiller;
+import prerna.io.connector.IAccessTokenFiller;
 import prerna.security.HttpHelperUtility;
-import prerna.util.ValueUtils;
+import prerna.util.BeanFiller;
 
-/**
- * Google OAuth2 provider. Uses the fixed Google authorize/token/userinfo
- * endpoints, adds Google's {@code access_type} authorize parameter and does not
- * send {@code response_mode} or the scope in the token exchange.
- */
-public class GoogleTokenFiller extends AbstractOAuthTokenFiller {
+public class GoogleTokenFiller implements IAccessTokenFiller {
 
-	private static final String AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
-	private static final String TOKEN_URL = "https://www.googleapis.com/oauth2/v4/token";
 	private static final String USER_INFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
-	// jsonPattern: JMESPath query projecting values out of the userinfo JSON.
-	// beanProps: AccessToken property each projected value maps to, by position.
-	private static final String DEFAULT_JSON_PATTERN = "[name, gender, locale, email, sub]";
-	private static final String[] DEFAULT_BEAN_PROPS = { "name", "gender", "locale", "email", "id" };
+	private static String[] beanProps = { "name", "gender", "locale", "email", "id" }; // add is done when you have a
+																						// list
+	private static String jsonPattern = "[name, gender, locale, email, sub]";
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String providerKey) {
-		return AUTH_URL;
-	}
-
-	@Override
-	protected String getDefaultTokenUrl(String providerKey) {
-		return TOKEN_URL;
-	}
-
-	@Override
-	protected String getDefaultUserInfoUrl(String providerKey) {
-		return USER_INFO_URL;
-	}
-
-	@Override
-	protected String getDefaultJsonPattern() {
-		return DEFAULT_JSON_PATTERN;
-	}
-
-	@Override
-	protected String[] getDefaultBeanProps() {
-		return DEFAULT_BEAN_PROPS;
-	}
-
-	@Override
-	protected boolean includeResponseMode() {
-		return false;
-	}
-
-	/**
-	 * Trade the refresh token a sign in was given for a new access token.
-	 *
-	 * <p>
-	 * Google issues a refresh token only to a sign in that asked for offline
-	 * access, and usually does not issue a new one on a refresh, so the one the
-	 * user already holds is kept on the refreshed token.
-	 * </p>
-	 *
-	 * @param currentAccessToken the token that has run out
-	 * @param params             not used
-	 * @return the refreshed token, or null when there is no refresh token or Google
-	 *         refused it
-	 */
-	@Override
-	public AccessToken refreshAccessToken(AccessToken currentAccessToken, Map<String, Object> params) {
-		String refreshToken = currentAccessToken == null ? null : currentAccessToken.getRefresh_token();
-		String providerKey = AuthProvider.GOOGLE.getSocialPrefix();
-		String clientId = socialData.getProviderProperty(providerKey, "client_id");
-		if (ValueUtils.isBlank(refreshToken) || ValueUtils.isBlank(clientId)) {
-			return null;
+	public void fillAccessToken(AccessToken googleAccessToken, String userInfoUrl, String jsonPattern,
+			String[] beanProps, Map<String, Object> params) {
+		if (userInfoUrl == null || (userInfoUrl = userInfoUrl.trim()).isEmpty()) {
+			userInfoUrl = USER_INFO_URL;
+		}
+		if (jsonPattern == null || (jsonPattern = jsonPattern.trim()).isEmpty()) {
+			jsonPattern = GoogleTokenFiller.jsonPattern;
+		}
+		if (beanProps == null || beanProps.length == 0) {
+			beanProps = GoogleTokenFiller.beanProps;
 		}
 
-		Map<String, String> refreshParams = new HashMap<>();
-		refreshParams.put("client_id", clientId);
-		refreshParams.put("grant_type", "refresh_token");
-		refreshParams.put("refresh_token", refreshToken);
-		String clientSecret = socialData.getProviderProperty(providerKey, "secret_key");
-		if (!ValueUtils.isBlank(clientSecret)) {
-			refreshParams.put("client_secret", clientSecret);
+		if (params == null) {
+			params = new HashMap<>();
 		}
 
-		String tokenUrl = resolve(socialData.getProviderProperty(providerKey, "token_url"), TOKEN_URL);
-		AccessToken refreshedToken = HttpHelperUtility.getAccessToken(tokenUrl, refreshParams, true, true);
-		if (refreshedToken == null || ValueUtils.isBlank(refreshedToken.getAccess_token())) {
-			return null;
-		}
-
-		AccessToken mergedToken = AccessToken.copyToken(currentAccessToken);
-		mergedToken.setAccess_token(refreshedToken.getAccess_token());
-		mergedToken.setToken_type(refreshedToken.getToken_type());
-		mergedToken.setExpires_in(refreshedToken.getExpires_in());
-		mergedToken.setStartTime(refreshedToken.getStartTime());
-		String updatedRefreshToken = refreshedToken.getRefresh_token();
-		mergedToken.setRefresh_token(ValueUtils.isBlank(updatedRefreshToken) ? refreshToken : updatedRefreshToken);
-		if (mergedToken.getProvider() == null) {
-			mergedToken.setProvider(AuthProvider.GOOGLE);
-		}
-		return mergedToken;
+		String accessToken = googleAccessToken.getAccess_token();
+		String output = HttpHelperUtility.makeGetCall(userInfoUrl, accessToken, params, true);
+		// fill the bean with the return
+		BeanFiller.fillFromJson(output, jsonPattern, beanProps, googleAccessToken);
 	}
 
 	@Override
-	protected Map<String, String> getExtraAuthorizeParams(String providerKey) {
-		Map<String, String> extra = new LinkedHashMap<>();
-		String accessType = socialData.getProviderProperty(providerKey, "access_type");
-		if (!ValueUtils.isBlank(accessType)) {
-			extra.put("access_type", accessType);
-		}
-		return extra;
+	public void fillAccessToken(AccessToken accessToken, String userInfoUrl, String jsonPattern, String[] beanProps,
+			Map<String, Object> params, boolean sanitizeResponse) {
+		// dont need to sanitize
+		fillAccessToken(accessToken, userInfoUrl, jsonPattern, beanProps, params);
 	}
 
 }

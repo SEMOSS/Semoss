@@ -53,10 +53,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
-/**
- * An admin removes the repeated rows of a database table.
- */
-class AdminRemoveDuplicatesReactorUnitTests {
+public class AdminRemoveDuplicatesReactorUnitTests {
 
 	private AdminRemoveDuplicatesReactor reactor;
 	private Insight insight;
@@ -75,7 +72,7 @@ class AdminRemoveDuplicatesReactorUnitTests {
 	}
 
 	@Test
-	void theReactorTakesADatabaseATableAndWhetherToDropTheOldOne() {
+	void testKeysToGet() {
 		assertEquals(3, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.DATABASE.getKey(), reactor.keysToGet[0]);
 		assertEquals(ReactorKeysEnum.TABLE.getKey(), reactor.keysToGet[1]);
@@ -83,7 +80,7 @@ class AdminRemoveDuplicatesReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testNonAdminThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -93,7 +90,7 @@ class AdminRemoveDuplicatesReactorUnitTests {
 	}
 
 	@Test
-	void theOldTableIsNotDroppedWhenDropIsFalse() throws Exception {
+	void testSuccessWithoutDrop() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.TABLE.getKey(), "MY_TABLE");
 		reactor.keyValue.put("drop", "false");
@@ -124,7 +121,7 @@ class AdminRemoveDuplicatesReactorUnitTests {
 	}
 
 	@Test
-	void theOldTableIsDroppedWhenDropIsTrue() throws Exception {
+	void testSuccessWithDrop() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.TABLE.getKey(), "MY_TABLE");
 		reactor.keyValue.put("drop", "true");
@@ -144,7 +141,7 @@ class AdminRemoveDuplicatesReactorUnitTests {
 			when(queryUtil.alterTableName(anyString(), anyString())).thenReturn("ALTER TABLE X RENAME TO Y");
 			when(queryUtil.dropTable(anyString())).thenReturn("DROP TABLE X");
 
-			reactor.execute();
+			NounMetadata result = reactor.execute();
 
 			// 4 insertData calls: create temp, rename original, rename temp, drop old
 			verify(db, times(4)).insertData(anyString());
@@ -152,7 +149,7 @@ class AdminRemoveDuplicatesReactorUnitTests {
 	}
 
 	@Test
-	void aFailedDatabaseStatementIsReportedAsAnError() throws Exception {
+	void testInsertDataFailureThrowsException() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.TABLE.getKey(), "MY_TABLE");
 		reactor.keyValue.put("drop", "false");

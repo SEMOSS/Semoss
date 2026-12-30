@@ -27,18 +27,20 @@
  *******************************************************************************/
 package prerna.reactor.playwright;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.Assert.*;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnitRunner;
 
 import prerna.om.Insight;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
+@RunWith(MockitoJUnitRunner.class)
 public class AddVisionContextReactorTest {
 
 	private AddVisionContextReactor reactor;
@@ -49,9 +51,8 @@ public class AddVisionContextReactorTest {
 	@Mock
 	private NounStore mockNounStore;
 
-	@BeforeEach
+	@Before
 	public void setUp() {
-		MockitoAnnotations.openMocks(this);
 		reactor = new AddVisionContextReactor();
 		reactor.setInsight(mockInsight);
 		reactor.setNounStore(mockNounStore);
@@ -71,9 +72,9 @@ public class AddVisionContextReactorTest {
 		assertEquals(PixelDataType.CONST_STRING, result.getNounType());
 	}
 
-	@Test
+	@Test(expected = IllegalArgumentException.class)
 	public void testExecute_WithNullVisionContext_ThrowsException() {
-		assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
 	@Test
@@ -101,7 +102,7 @@ public class AddVisionContextReactorTest {
 
 	@Test
 	public void testGetReactorDescription() {
-		String description = reactor.getReactorDefinition().getDescription();
+		String description = reactor.getReactorDescription();
 		assertNotNull(description);
 		assertFalse(description.isEmpty());
 		assertTrue(description.contains("vision") || description.contains("context"));
@@ -109,7 +110,7 @@ public class AddVisionContextReactorTest {
 
 	@Test
 	public void testGetDescriptionForKey() {
-		String keyDescription = reactor.getReactorDefinition().getKey("visionContext").getDescription();
+		String keyDescription = reactor.getDescriptionForKey("visionContext");
 		assertNotNull(keyDescription);
 		assertFalse(keyDescription.isEmpty());
 	}
@@ -120,9 +121,9 @@ public class AddVisionContextReactorTest {
 		assertArrayEquals(expectedKeys, reactor.keysToGet);
 	}
 
-	@Test
+	@Test(expected = IllegalArgumentException.class)
 	public void testMissingRequiredKey_ThrowsException() {
-		assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
 	@Test
@@ -303,12 +304,15 @@ public class AddVisionContextReactorTest {
 		assertEquals(csvContent, result.getValue());
 	}
 
+
 	@Test
 	public void testReactorNounType() {
 		reactor.keyValue.put("visionContext", "test");
 		NounMetadata result = reactor.execute();
 		assertEquals(PixelDataType.CONST_STRING, result.getNounType());
 	}
+
+
 
 	@Test
 	public void testVisionContextWithSingleCharacter() {
@@ -354,3 +358,4 @@ public class AddVisionContextReactorTest {
 		assertEquals(jsonContext, result.getValue());
 	}
 }
+

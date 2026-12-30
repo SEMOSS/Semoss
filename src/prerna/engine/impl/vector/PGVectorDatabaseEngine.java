@@ -63,15 +63,12 @@ import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IModelEngine;
-import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
@@ -92,7 +89,6 @@ import prerna.reactor.vector.VectorDatabaseParamOptionsEnum;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
-import prerna.util.InternalUtility;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.Settings;
 import prerna.util.Utility;
@@ -112,7 +108,6 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	private int contentOverlap = 0;
 
 	private String defaultChunkUnit;
-	private String defaultChunkingStrategy;
 //	protected String defaultExtractionMethod;
 
 	protected boolean customDocumentProcessor = false;
@@ -131,7 +126,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	private String defaultIndexClass;
 	private List<String> indexClasses;
 
-	private final ClientProcessWrapper cpw = new ClientProcessWrapper();
+	private ClientProcessWrapper cpw = null;
 	// python server
 	private PyTranslator pyTranslator = null;
 	private File pyDirectoryBasePath;
@@ -146,11 +141,12 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	private PGVectorQueryUtil pgVectorQueryUtil = new PGVectorQueryUtil();
 
 	// maintain details in the log database
+	protected boolean keepInputOutput = false;
 	protected boolean inferenceLogsEnbaled = Utility.isModelInferenceLogsEnabled();
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.distanceMethod = smssProp.getProperty(Constants.DISTANCE_METHOD);
 		this.vectorTableName = smssProp.getProperty(PGVECTOR_TABLE_NAME);
@@ -169,8 +165,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			PGvector.addVectorType(conn);
 			initSQL(this.vectorTableName, this.vectorTableMetadataName);
 		} catch (SQLException e) {
-			classLogger.error("Failed to initialize PGVector tables '{}' and '{}'", this.vectorTableName,
-					this.vectorTableMetadataName, e);
+			classLogger.error("Failed to initialize PGVector tables '" + this.vectorTableName + "' and '"
+					+ this.vectorTableMetadataName + "'", e);
 			throw e;
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(this, conn, null, null);
@@ -192,9 +188,6 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				throw new IllegalArgumentException("DEFAULT_CHUNK_UNIT should be either 'tokens' or 'characters'");
 			}
 		}
-
-		this.defaultChunkingStrategy = VectorDatabaseUtils
-				.readChunkingStrategy(this.smssProp.getProperty(Constants.CHUNKING_STRATEGY), this.engineId);
 
 //		this.defaultExtractionMethod = this.smssProp.getProperty(Constants.EXTRACTION_METHOD, "None");
 		this.distanceMethod = this.smssProp.getProperty(Constants.DISTANCE_METHOD, "Cosine Similarity");
@@ -264,11 +257,13 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		try {
 			conn = getConnection();
 			stmt = conn.createStatement();
-			classLogger.info("Executing create table for {} = {}",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId), createQuery);
+			classLogger.info("Executing create table for " + SmssUtilities.getUniqueName(this.engineName, this.engineId)
+					+ " = " + createQuery);
 			stmt.execute(createQuery);
 		} catch (SQLException e) {
-			classLogger.error("Failed to execute create-table statement: {}", createQuery, e);
+			classLogger.warn("Unable to create the table " + createQuery);
+			;
+			classLogger.error("Failed to execute create-table statement: " + createQuery, e);
 		} finally {
 			if (this.dataSource != null) {
 				ConnectionUtils.closeAllConnections(conn, stmt);
@@ -305,18 +300,18 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 							+ this.embedderEngineId);
 		}
 
-		String modelName = modelEngine.getModelName();
-		if (modelName == null || modelName.isBlank()) {
+		Properties modelProperties = modelEngine.getSmssProp();
+		if (modelProperties.isEmpty() || !modelProperties.containsKey(Constants.MODEL)) {
 			throw new IllegalArgumentException("Embedder engine exists but does not contain key " + Constants.MODEL);
 		}
 
-		this.smssProp.put(Constants.MODEL, modelName);
-		ModelTypeEnum modelType = modelEngine.getModelType();
-		if (modelType != null) {
-			this.smssProp.put(IModelEngine.MODEL_TYPE, modelType.name());
+		this.smssProp.put(Constants.MODEL, modelProperties.getProperty(Constants.MODEL));
+		this.smssProp.put(IModelEngine.MODEL_TYPE, modelProperties.getProperty(IModelEngine.MODEL_TYPE));
+		if (!modelProperties.containsKey(Constants.MAX_TOKENS)) {
+			this.smssProp.put(Constants.MAX_TOKENS, "None");
+		} else {
+			this.smssProp.put(Constants.MAX_TOKENS, modelProperties.getProperty(Constants.MAX_TOKENS));
 		}
-		long modelMaxTokens = modelEngine.getMaxTokens();
-		this.smssProp.put(Constants.MAX_TOKENS, modelMaxTokens > 0 ? String.valueOf(modelMaxTokens) : "None");
 
 		// model engine responsible for creating keywords
 		this.keywordGeneratorEngineId = this.smssProp.getProperty(Constants.KEYWORD_ENGINE_ID);
@@ -369,14 +364,15 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				VectorDatabaseCSVTable vectorCsvTable = VectorDatabaseCSVTable.initCSVTable(vectorCsvFile);
 				fileStatusList = addEmbeddings(vectorCsvTable, insight, parameters);
 			} catch (Exception e) {
-				classLogger.error("Failed to add embeddings from CSV file: {}", vectorCsvFile.getAbsolutePath(), e);
+				classLogger.error("Failed to add embeddings from CSV file: " + vectorCsvFile.getAbsolutePath(), e);
 				// File failed completely
+				FileEmbeddingStatus failedStatus = new FileEmbeddingStatus(vectorCsvFile.getName(), "FAILED", 0, 0, 0);
 				String errorMessage = "Embedding failed for " + vectorCsvFile.getName();
 				if (e.getMessage() != null && !e.getMessage().isEmpty()) {
 					errorMessage = errorMessage + ": " + e.getMessage();
 				}
-				fileStatusList.add(new FileEmbeddingStatus(vectorCsvFile.getName(), "FAILED", 0, 0, 0,
-						buildEmbeddingError(errorMessage, e)));
+				failedStatus.setError(buildEmbeddingError(errorMessage, e));
+				fileStatusList.add(failedStatus);
 			}
 		}
 		return fileStatusList;
@@ -421,8 +417,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		try {
 			vectorCsvTable.generateAndAssignEmbeddings(embeddingsEngine, insight);
 		} catch (Exception e) {
-			classLogger.error("Failed to generate embeddings for CSV data using model engine: {}",
-					this.embedderEngineId, e);
+			classLogger.error("Failed to generate embeddings for CSV data using model engine: " + this.embedderEngineId,
+					e);
 			throw new IllegalArgumentException(
 					"Error occurred creating the embeddings for the generated chunks. Detailed error message = "
 							+ e.getMessage());
@@ -439,7 +435,6 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		PreparedStatement ps = null;
 		try {
 			conn = this.getConnection();
-			PGvector.addVectorType(conn);
 			ps = conn.prepareStatement(psString);
 
 //			if (parameters.containsKey(VectorDatabaseParamOptionsEnum.KEYWORD_SEARCH_PARAM.getKey())) {
@@ -463,21 +458,21 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				fileRecordCountMap.put(row.getSource(), fileRecordCountMap.getOrDefault(row.getSource(), 0) + 1);
 				// batch commit based on size
 				if (++count % batchSize == 0) {
-					classLogger.info("Executing embeddings batch .... row num = {}", count);
+					classLogger.info("Executing embeddings batch .... row num = " + count);
 					int[] results = ps.executeBatch();
 					updateInsertCounts(results, vectorCsvTable, fileInsertedCountMap);
 				}
 			}
 
 			// well, we are done looping through now
-			classLogger.info("Executing final embeddings batch .... row num = {}", count);
+			classLogger.info("Executing final embeddings batch .... row num = " + count);
 			int[] results = ps.executeBatch();
 			updateInsertCounts(results, vectorCsvTable, fileInsertedCountMap);
 			if (!conn.getAutoCommit()) {
 				conn.commit();
 			}
 		} catch (SQLException e) {
-			classLogger.error("Failed to insert embeddings into table: {}", this.vectorTableName, e);
+			classLogger.error("Failed to insert embeddings into table: " + this.vectorTableName, e);
 			throw e;
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(this, conn, ps, null);
@@ -494,7 +489,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				try {
 					addMetadata(VectorDatabaseMetadataCSVTable.initCSVTable(new File(tempMetadataFile)));
 				} catch (SQLException | IOException e) {
-					classLogger.error("Failed to add metadata rows to table: {}", this.vectorTableMetadataName, e);
+					classLogger.error("Failed to add metadata rows to table: " + this.vectorTableMetadataName, e);
 					throw e;
 				}
 			}
@@ -565,17 +560,20 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				conn.commit();
 			}
 		} catch (SQLException e) {
-			classLogger.error("Failed to insert embedding row into table: {}", this.vectorTableName, e);
+			classLogger.error("Failed to insert embedding row into table: " + this.vectorTableName, e);
 			throw e;
 		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(this, conn, ps, null);
+			ConnectionUtils.closeAllConnectionsIfPooling(this, conn, null, null);
 		}
 	}
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -605,9 +603,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			for (String document : sourceNames) {
 				String documentName = Paths.get(document).getFileName().toString();
 				// remove the physical documents
-				File documentFile = AbstractVectorDatabaseEngine.storedDocumentToRemove(new File(DOCUMENT_FOLDER),
-						documentName);
-				if (documentFile != null) {
+				File documentFile = new File(DOCUMENT_FOLDER, documentName);
+				if (documentFile.exists()) {
 					FileUtils.forceDelete(documentFile);
 					filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
 				}
@@ -636,9 +633,9 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				conn.commit();
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to remove documents from PGVector for index class: {}", indexClass, e);
+			classLogger.error("Failed to remove documents from PGVector for index class: " + indexClass, e);
 		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(this, conn, ps, metaPs);
+			ConnectionUtils.closeAllConnectionsIfPooling(this, conn, ps, null);
 		}
 
 		if (ClusterUtil.IS_CLUSTER) {
@@ -702,7 +699,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 
 				// batch commit based on size
 				if (++count % batchSize == 0) {
-					classLogger.info("Executing metadata batch .... row num = {}", count);
+					classLogger.info("Executing metadata batch .... row num = " + count);
 					int[] results = ps.executeBatch();
 					for (int j = 0; j < results.length; j++) {
 						if (results[j] == PreparedStatement.EXECUTE_FAILED) {
@@ -713,7 +710,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			}
 
 			// well, we are done looping through now
-			classLogger.info("Executing final metadata batch .... row num = {}", count);
+			classLogger.info("Executing final metadata batch .... row num = " + count);
 			int[] results = ps.executeBatch();
 			for (int j = 0; j < results.length; j++) {
 				if (results[j] == PreparedStatement.EXECUTE_FAILED) {
@@ -725,7 +722,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				conn.commit();
 			}
 		} catch (SQLException e) {
-			classLogger.error("Failed to insert metadata rows into table: {}", this.vectorTableMetadataName, e);
+			classLogger.error("Failed to insert metadata rows into table: " + this.vectorTableMetadataName, e);
 			throw e;
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(this, conn, ps, null);
@@ -745,12 +742,12 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		List<IQueryFilter> filters = null;
 		List<IQueryFilter> metaFilters = null;
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.FILTERS_KEY)) {
-			filters = PGVectorQueryFilterTranslationHelper.convertFilters(
+			filters = PGVectorQueryFitlerTranslationHelper.convertFilters(
 					(List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.FILTERS_KEY),
 					this.vectorTableName);
 		}
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.METADATA_FILTERS_KEY)) {
-			metaFilters = PGVectorQueryMetaFilterTranslationHelper.convertFilters(
+			metaFilters = PGVectorQueryMetaFitlerTranslationHelper.convertFilters(
 					(List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.METADATA_FILTERS_KEY),
 					this.vectorTableMetadataName);
 		}
@@ -762,8 +759,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		}
 
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
-		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
-				Arrays.asList(new String[] { searchStatement }), insight, EmbeddingPurposeEnum.QUERY.toParameters());
+		EmbeddingsModelEngineResponse embeddingsResponse = engine
+				.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
 
 		final String tablePrefix = this.vectorTableName + "__";
 //		final String metaTablePrefix = this.vectorTableMetadataName+"__";
@@ -829,7 +826,10 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		qs.addSelector(new QueryColumnSelector(tablePrefix + VectorDatabaseCSVTable.SOURCE, "fileName"));
 		List<Map<String, Object>> sourcesInPostgresDb = QueryExecutionUtility.flushRsToMap(this, qs);
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + "/" + indexClass + "/"
 				+ AbstractVectorDatabaseEngine.DOCUMENTS_FOLDER_NAME);
@@ -837,8 +837,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			for (Map<String, Object> fileInPostgresDb : sourcesInPostgresDb) {
 				String fileName = (String) fileInPostgresDb.get("fileName");
 
-				File thisF = AbstractVectorDatabaseEngine.storedDocument(documentsDir, fileName);
-				if (thisF != null && thisF.isFile()) {
+				File thisF = new File(documentsDir, fileName);
+				if (thisF.exists() && thisF.isFile()) {
 					long fileSizeInBytes = thisF.length();
 					double fileSizeInMB = (double) fileSizeInBytes / (1024);
 					SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
@@ -894,9 +894,16 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	@Override
 	public void close() throws IOException {
 		this.modelPropsLoaded = false;
-		this.cpw.shutdown(true);
+		if (this.cpw != null) {
+			this.cpw.shutdown(true);
+		}
 		super.close();
 	}
+
+	//////////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////////
 
 	/**
 	 * Methods below should really be an exact match to the same method names
@@ -904,13 +911,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	 */
 
 	/**
-	 * Follows KEEP_INPUT_OUTPUT in the SMSS, false when it is not set, as a vector
-	 * database does, though this engine is built on the database engine, which
-	 * always keeps its input and output. The flag decides whether a search's text
-	 * and results, and the text of the engine's other calls, are kept in the audit
-	 * logs and the model inference logs.
-	 *
-	 * @return the SMSS value of KEEP_INPUT_OUTPUT
+	 * 
+	 * @return
 	 */
 	@Override
 	public boolean keepInputOutput() {
@@ -928,20 +930,25 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	}
 
 	/**
-	 * Starts the python process for this vector database and runs its init
-	 * commands. Called through
-	 * {@link ClientProcessWrapper#getOrStartSocketClient(Runnable)}, which holds
-	 * the wrapper's create lock, when the process is not running.
 	 * 
-	 * @param port the port to connect on; negative to auto-allocate, or to attach
-	 *             to the smss FORCE_PORT when it is set
+	 * @param port
 	 */
-	private void startServer(int port) {
+	private synchronized void startServer(int port) {
+		// already created by another thread
+		if (this.cpw != null && this.cpw.getSocketClient() != null && this.cpw.getSocketClient().isConnected()) {
+			return;
+		}
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
 		if (!this.pyDirectoryBasePath.exists()) {
 			this.pyDirectoryBasePath.mkdirs();
+		}
+
+		// check if we have already created a process wrapper
+		ClientProcessWrapper cpwToInit = new ClientProcessWrapper();
+		if (this.cpw != null) {
+			this.cpw.shutdown(false);
 		}
 
 		String timeout = "30";
@@ -953,6 +960,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 
 		// pull the relevant values from the smss
 		String forcePort = this.smssProp.getProperty(Settings.FORCE_PORT);
+		String customClassPath = this.smssProp.getProperty("TCP_WORKER_CP");
 		String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "WARNING");
 		String venvEngineId = this.smssProp.getProperty(Constants.VIRTUAL_ENV_ENGINE, null);
 		String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
@@ -965,7 +973,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 					debug = true;
 				} catch (NumberFormatException e) {
 					// ignore
-					classLogger.warn("Vector Database {} has an invalid FORCE_PORT value", this.engineName);
+					classLogger.warn("Vector Database " + this.engineName + " has an invalid FORCE_PORT value");
 				}
 			}
 		}
@@ -975,21 +983,22 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		setVectorFolderPermissions();
 
 		String serverDirectory = this.pyDirectoryBasePath.getAbsolutePath();
+		// it has to be -- don't change this unless you can send engine calls from
+		// python
 		boolean nativePyServer = true;
 		try {
-			this.cpw.setEngineOwned(true);
-			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
-					loggerLevel);
+			cpwToInit.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, customClassPath,
+					debug, timeout, loggerLevel);
 		} catch (Exception e) {
-			classLogger.error("Failed to create python process client for PGVector database: {}",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+			classLogger.error("Failed to create python process client for PGVector database: "
+					+ SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 			throw new IllegalArgumentException("Unable to connect to server for pgvector databse.");
 		}
 
 		// create the py translator
 		Insight processInsight = new Insight();
 		InsightStore.getInstance().put(processInsight);
-		this.pyTranslator = new PyTranslator(this.cpw.getSocketClient(), processInsight);
+		this.pyTranslator = new PyTranslator(cpwToInit.getSocketClient(), processInsight);
 
 		try {
 			String[] commands = getServerStartCommands();
@@ -999,24 +1008,34 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				String resolvedString = substitutor.replace(commands[commandIndex]);
 				commands[commandIndex] = resolvedString;
 			}
-			pyTranslator.runEmptyPyNoCancelTrace(commands);
+			pyTranslator.runEmptyPy(commands);
 
 			// for debugging...
-			classLogger.info("Initializing {} python process with commands >>> {}",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId), String.join("\n", commands));
+			classLogger.info("Initializing " + SmssUtilities.getUniqueName(this.engineName, this.engineId)
+					+ " python process with commands >>> " + String.join("\n", commands));
+
+			// finally set the cpw in the class
+			this.cpw = cpwToInit;
 		} catch (Exception e) {
 			// set the model props to false
 			// incase those values were incorrect
 			modelPropsLoaded = false;
-			classLogger.error("Started the python process for PGVector database {} but the start script failed",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-			this.cpw.shutdown(false);
+			classLogger.error("Failed to initialize python start commands for PGVector database: "
+					+ SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+			if (cpwToInit != null) {
+				classLogger.warn("Able to start the python process for the vector database "
+						+ SmssUtilities.getUniqueName(this.engineName, this.engineId)
+						+ " but the start script failed.");
+				cpwToInit.shutdown(false);
+			}
 			throw e;
 		}
 	}
 
 	private void checkSocketStatus() {
-		this.cpw.getOrStartSocketClient(() -> startServer(-1));
+		if (this.cpw == null || this.cpw.getSocketClient() == null || !this.cpw.getSocketClient().isConnected()) {
+			this.startServer(-1);
+		}
 	}
 
 	@Override
@@ -1038,7 +1057,10 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			}
 		}
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		int chunkMaxTokenLength = this.contentLength;
 		if (parameters.containsKey(VectorDatabaseParamOptionsEnum.CONTENT_LENGTH.getKey())) {
@@ -1092,8 +1114,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			// create a list to store all the net new files so we
 			// can push them to the cloud
 			List<String> filesToCopyToCloud = new ArrayList<>();
-			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault(
-					VectorDatabaseParamOptionsEnum.CHUNKING_STRATEGY.getKey(), this.defaultChunkingStrategy));
+			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault("chunkingStrategy", "ALL"));
 
 			// move the documents from insight into documents folder
 			for (String fileName : filePaths) {
@@ -1113,8 +1134,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 					}
 					FileUtils.moveFileToDirectory(fileInInsightFolder, documentDir, true);
 				} catch (IOException e) {
-					classLogger.error("Failed to move document '{}' to vector documents directory '{}'",
-							fileInInsightFolder.getAbsolutePath(), documentDir.getAbsolutePath(), e);
+					classLogger.error("Failed to move document '" + fileInInsightFolder.getAbsolutePath()
+							+ "' to vector documents directory '" + documentDir.getAbsolutePath() + "'", e);
 					throw new IllegalArgumentException("Unable to remove previously created file for "
 							+ destinationFile.getName() + " or move it to the document directory");
 				}
@@ -1132,13 +1153,12 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 					String docLower = destinationFile.getName().toLowerCase();
 
 					if (docLower.endsWith(".csv")) {
-						classLogger.info(
-								"You are attempting to load in a structured table for {}. Hopefully the structure is the right format we expect",
-								documentName);
+						classLogger.info("You are attempting to load in a structured table for " + documentName
+								+ ". Hopefully the structure is the right format we expect");
 						// copy csv over
 						FileUtils.copyFileToDirectory(destinationFile, indexFilesFolder);
 					} else {
-						classLogger.info("Extracting text from document {}", documentName);
+						classLogger.info("Extracting text from document " + documentName);
 						// determine which text extraction method to use
 						boolean processed = false;
 						int rowsCreated = -1;
@@ -1183,25 +1203,26 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 							continue;
 						}
 
-						classLogger.info("Creating chunks from extracted text for {}", documentName);
+						classLogger.info("Creating chunks from extracted text for " + documentName);
 
 						StringBuilder splitTextCommand = new StringBuilder();
-						splitTextCommand.append("vector_database.split_text(csv_file_location = ")
-								.append(PyUtils.pyQuote(extractedFileName)).append(", chunk_unit = ")
-								.append(PyUtils.pyQuote(chunkUnit)).append(", chunk_size = ")
-								.append(chunkMaxTokenLength).append(", chunk_overlap = ")
+						splitTextCommand.append("vector_database.split_text(csv_file_location = '")
+								.append(extractedFileName).append("', chunk_unit = '").append(chunkUnit)
+								.append("', chunk_size = ").append(chunkMaxTokenLength).append(", chunk_overlap = ")
 								.append(tokenOverlapBetweenChunks).append(", chunking_strategy = ")
 								.append(chunkingStrategy).append(", cfg_tokenizer = cfg_tokenizer)");
 
-						pyTranslator.runScriptNoCancelTrace(splitTextCommand.toString());
+						pyTranslator.runScript(splitTextCommand.toString());
 					}
 
 					extractedFiles.add(extractedFile);
 				} catch (Exception e) {
 					String errorMessage = "Unable to process document " + destinationFile.getName();
-					classLogger.error("Failed to process document: {}", destinationFile.getName(), e);
-					fileStatusList.add(new FileEmbeddingStatus(destinationFile.getName(), "FAILED", 0, 0, 0,
-							buildEmbeddingError(errorMessage, e)));
+					classLogger.error("Failed to process document: " + destinationFile.getName(), e);
+					FileEmbeddingStatus failedStatus = new FileEmbeddingStatus(destinationFile.getName(), "FAILED", 0,
+							0, 0);
+					failedStatus.setError(buildEmbeddingError(errorMessage, e));
+					fileStatusList.add(failedStatus);
 					extractedFile.delete(); // delete the csv if it was created
 					destinationFile.delete(); // delete the input file e.g pdf
 				}
@@ -1228,7 +1249,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 						filesToCopyToCloud.stream().toArray(String[]::new)));
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to add documents to PGVector for index class: {}", indexClass, e);
+			classLogger.error("Failed to add documents to PGVector for index class: " + indexClass, e);
 			// delete files moved into vector db documents folder
 			for (File document : movedDocuments) {
 				document.delete();
@@ -1290,8 +1311,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		try {
 			FileUtils.forceDelete(indexFilesFolder);
 		} catch (IOException e) {
-			classLogger.error("Failed to clean up temporary add-document folder: {}",
-					indexFilesFolder.getAbsolutePath(), e);
+			classLogger.error("Failed to clean up temporary add-document folder: " + indexFilesFolder.getAbsolutePath(),
+					e);
 		}
 	}
 
@@ -1362,13 +1383,13 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		String pythonUser = Utility.getDIHelperProperty(Settings.PY_SERVER_USER);
 		if (pythonUser != null && !pythonUser.trim().isEmpty()) {
 			try {
-				InternalUtility.setOwnerAndGroupPermissionsRecursively(this.schemaFolder);
+				Utility.setOwnerAndGroupPermissionsRecursively(this.schemaFolder);
 			} catch (IOException e) {
-				classLogger.error("Failed to set owner/group permissions on vector schema folder: {}",
-						this.schemaFolder.getAbsolutePath(), e);
+				classLogger.error("Failed to set owner/group permissions on vector schema folder: "
+						+ this.schemaFolder.getAbsolutePath(), e);
 			} catch (InterruptedException e) {
-				classLogger.error("Failed to set owner/group permissions on vector schema folder: {}",
-						this.schemaFolder.getAbsolutePath(), e);
+				classLogger.error("Failed to set owner/group permissions on vector schema folder: "
+						+ this.schemaFolder.getAbsolutePath(), e);
 			}
 		}
 	}
