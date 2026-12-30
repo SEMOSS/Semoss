@@ -168,7 +168,7 @@ The worker runs outside the platform's permission checks, so the host decides pe
 | Root | Rule |
 | --- | --- |
 | `project/<name>__<uuid>` | `SecurityProjectUtils.userCanEditProject` — the same check that grants the project read-write |
-| `room/<roomId>` | `ModelInferenceLogsUtils.doCheckRoomExistsForUser`: `ROOM.USER_ID` and `ROOM.USER_TYPE` in the model-inference-logs database match one of the caller's logins |
+| `room/<roomId>` | `ModelInferenceLogsUtils.doCheckRoomExistsForUser` — `ROOM.USER_ID` in the model-inference-logs database |
 | `user/Asset__<id>` | the id must equal one of the caller's `User.getAssetProjectId(provider)` values |
 | anything else | refused |
 
@@ -183,16 +183,13 @@ plain `ubuntu:24.04` with `/usr/lib/python` copied in from the python-builder im
 (`quay.io/semoss/python-builder:3.14-cpu`, built by `docker/Dockerfile.python` from
 `py/install_config/pyproject.toml` with uv). A `Py()` block therefore gets the same Python and
 the same packages inside the sandbox as outside it. On top of that the image adds git, a uid
-10001 user and this repository's `py/` as the worker.
+1000 user and this repository's `py/` as the worker.
 
 CI publishes it as `quay.io/semoss/semoss-sandbox` from
 `.github/workflows/sandbox-builder.yml`. It rebuilds on any `py/` change on `dev`/`main` and
-after every successful Python Builder run. Each architecture is smoke-tested before CI publishes
-a rolling tag such as `dev-3.14-cpu` and a tag with the SEMOSS version and UTC publish date.
-Snapshot tags look like `dev-3.14-cpu-6.1.0-SNAPSHOT-2026-11-18`. With `RELEASE=TRUE`, CI
-publishes a dated release tag such as `main-3.14-cpu-6.1.0-2026-11-18` and a release alias
-such as `3.14-cpu-6.1.0`. Publishing the same branch and version again on the same UTC day
-updates that day's tag. Use the manifest digest in `OPENSHELL_IMAGE` to pin an exact image.
+after every successful Python Builder run. Tags are `<branch>-<python-builder tag>` (for example
+`dev-3.14-cpu`) plus a `-<short sha>` pin. Each architecture is smoke-tested before anything is
+tagged. Point `OPENSHELL_IMAGE` at one of these tags.
 
 `OPENSHELL_IMAGE` defaults to `quay.io/semoss/semoss-sandbox:dev-3.14-cpu`, so a deployment or
 a workstation that tracks `dev` sets nothing. To try a `py/` change before CI publishes it:
@@ -206,17 +203,7 @@ and set `OPENSHELL_IMAGE semoss-sandbox:dev`. The build context is `py/` itself,
 build carries the checkout's worker, uncommitted edits included. CI runs the same
 `docker/sandbox-smoke-test.sh`, which fails unless the worker tree in the image hashes to the
 source `py/`, the venv python imports the worker under a bare `PATH`, the interpreter is at the
-path the policy names, git is present, the image runs as uid 10001 and can write the directories
-a sandbox writes.
-
-### Sandbox identity
-
-The image runs as uid/gid 10001. That is the one value every driver agrees on: the Kubernetes driver
-forces `runAsUser`/`runAsGroup`/`fsGroup` 10001 and ignores the image's `USER`, while Docker and
-Podman run the image's `USER`, so declaring 10001 there gives a workstation and a cluster the same
-identity. Every directory a sandbox writes must be owned by it; a directory owned by another uid
-works on a workstation only if that uid happens to match, and fails on Kubernetes with
-`Permission denied`.
+path the policy names, git is present and the image runs as uid 1000.
 
 The venv lives at `/usr/lib/python/semossvenv` and the worker is launched by absolute path, because
 **both the environment and the filesystem inside a sandbox belong to the runtime**:
@@ -242,11 +229,9 @@ So `OpenShellTransport` resolves `/usr/lib/python/semossvenv/bin/python3` (falli
 `--env PATH=/usr/lib/python/semossvenv/bin:…` so user code gets the same interpreter.
 Smoke tests must reproduce both constraints, or they pass while the worker fails at boot.
 
-The host's `py/` is never sent into a sandbox: the worker runs the copy baked into the image,
-which the sandbox user cannot change (root-owned, no write bits, in a sticky home). So the image
-has to match the server — upgrade `OPENSHELL_IMAGE` with it. A stale image shows up as code that
-ignores your latest change. When `BaseFolder` is not `/opt/semosshome`, `<BaseFolder>/py` inside
-the sandbox is a link to that copy.
+At session start the launcher also uploads the host's `/opt/semosshome/py` over the image's
+copy, but the worker's first imports happen before that upload, so the baked copy still has to
+be current — a stale image shows up as code that ignores your latest change.
 
 ## Policy
 
@@ -321,38 +306,6 @@ requests.get(url, params={"appid": secret("OPENWEATHER_API_KEY")})
 - The value property can later come from the secret store, which overlays the same properties.
 - All code in one user's sandbox runs as that user, so any app the user has loaded can use the
   placeholders of another app they have loaded, at that app's hosts. Isolation is per user.
-- Pass the value whole, as a header or query value. A value the code transforms first, such as a
-  password given to `requests`' `auth=(user, password)`, is base64 encoded before it leaves and
-  the supervisor never sees the placeholder; store the whole `Basic ...` header value instead.
-
-### In the fakechroot and namespace jails
-
-The same `.smss` and the same `secret()` call work in the other sandbox modes, with one
-difference: **the code gets the value itself**. Those jails have no supervisor in the request path,
-so nothing can swap a placeholder or hold the value to its hosts. The hosts are still required and
-checked for form, so the project moves to OpenShell unchanged, but they are not enforced.
-
-- When SEMOSS sets up a user's jail it makes `<user chroot>/<BaseFolder>/sandbox-secrets`
-  (`0700`). When the jail loads a project ([JailSecrets](../../src/prerna/util/sandbox/JailSecrets.java),
-  called from `SymlinkHelper` where OpenShell's transporter would broker them), its secrets are
-  written to `secrets.json` in that folder (`0600`), by project key. A project with no secrets
-  writes nothing.
-- fakechroot: the folder is at `<BaseFolder>/sandbox-secrets` inside the user's chroot.
-  namespace: the launcher mounts it read-only at the same path; other users' chroot folders are
-  not in the jail.
-- `secret()` looks for that folder (the SEMOSS home is the folder its `py` folder is in). When it
-  is there, the code is in a jail and reads only `secrets.json`. Otherwise it reads OpenShell's
-  placeholder file. A jail never falls back to the OpenShell path: it is in the shared insight
-  cache, which other users can write to.
-- The file permissions do not keep users apart in fakechroot. Every user's Python runs as the
-  same host user as SEMOSS, and fakechroot only rewrites paths (`LD_PRELOAD`), so code that makes
-  system calls directly can read other users' chroot folders, and the project's `.smss` itself.
-  The namespace jail keeps users apart: other users' folders are not mounted in it.
-- Every user who can load the app can read its secret values from Python, and use them anywhere
-  the jail's network reaches. Use OpenShell where that matters.
-- A changed value is written on the next load of the project and reaches code already running,
-  since `secret()` re-reads the file. A user who loses access keeps the values in their chroot
-  folder until it is removed, as OpenShell keeps a provider attached until the sandbox goes.
 
 ## Workstations (BaseFolder is not /opt/semosshome)
 
@@ -368,7 +321,7 @@ Nothing has to be built per developer. The home is taken from `BaseFolder` at ru
   `/home` for `/home/me/semoss`), and
 - when the sandbox starts, `OpenShellTransport` creates the home under it as the sandbox user.
 
-Both steps need that root to exist in the image when the sandbox starts, writable by uid 10001:
+Both steps need that root to exist in the image when the sandbox starts, writable by uid 1000:
 uploads run as the sandbox user inside the filesystem policy (measured: `ssh tar extract exited
 with status 1` for a path the image did not have), and the policy can only grant a path that
 exists. `docker/Dockerfile.sandbox` makes `/Users` and `/home` for this. A home under any other
@@ -377,17 +330,14 @@ root needs that root added the same way, for example:
 ```dockerfile
 FROM semoss-sandbox:dev
 USER root
-RUN mkdir -p /data && chown 10001:10001 /data
-USER 10001:10001
+RUN mkdir -p /data && chown 1000:1000 /data
+USER 1000:1000
 ```
 
 If the root is missing, sandbox creation fails with a message saying so, rather than with the
 upload error.
 
 ## Configuration
-
-All sandbox settings, including the other modes, are listed in
-[sandbox_configuration.md](sandbox_configuration.md).
 
 | Key | Meaning |
 | --- | --- |
@@ -411,7 +361,7 @@ All sandbox settings, including the other modes, are listed in
 ## Verifying a deployment
 
 - **The class actually deployed.** Unpack `prerna/om/ClientProcessWrapper.class` from the
-  deployed `semoss-*.jar` and check it with `javap -p` for
+  deployed `semoss-*-shaded-dependencies.jar` and check it with `javap -p` for
   `fetchBackChangedPaths`; a build log is not proof.
 - **A write reaches the host.** Write a file from `Py()` in a loaded project and look for
   `Fetch-back wrote` in the server log and the file in the project folder.

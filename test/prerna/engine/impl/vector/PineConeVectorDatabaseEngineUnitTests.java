@@ -36,7 +36,6 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -49,11 +48,11 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Properties;
 import java.util.Vector;
-import org.apache.commons.io.FileUtils;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import com.google.gson.Gson;
@@ -78,9 +77,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	private IModelEngine modelEmbedder;
 		
 	@BeforeEach
-	void setUp() throws IOException {
-		// The tests share this folder, and some of them make the same files in it
-		FileUtils.cleanDirectory(tempDir.toFile());
+	void setUp() {
 		user = mock(User.class);
 		engine = new PineConeVectorDatabaseEngine();
 		insight = mock(Insight.class);
@@ -181,7 +178,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	@Test
 	void testAddEmbeddings() throws Exception {
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		String testEmbedderId = "123-456-789";
 		
 		Properties testProps = new Properties();
@@ -229,7 +226,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				Properties embedderProps = new Properties();
 				embedderProps.setProperty(Constants.MODEL, embedderModel);
 				embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-				EmbedderStubs.answerFrom(modelEmbedder, embedderProps);			
+				when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);			
 				engine.verifyModelProps();
 				// used in addEmbeddings()
 				VectorDatabaseCSVTable vectorCsvTableMock = mock();
@@ -258,7 +255,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	@Test
 	void testAddEmbeddingsNoInsight() throws Exception {
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		String testEmbedderId = "123-456-789";
 		
 		Properties testProps = new Properties();
@@ -310,7 +307,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	@Test
 	void removeDocument() throws Exception {
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		String testEmbedderId = "123-456-789";
 		String indexClass = "default";
 		
@@ -366,7 +363,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 					Properties embedderProps = new Properties();
 					embedderProps.setProperty(Constants.MODEL, embedderModel);
 					embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-					EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+					when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 					engine.verifyModelProps();
 					
 					hhu.when(() -> HttpHelperUtility.getRequest(any(String.class), any(Map.class),
@@ -385,7 +382,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Number limit = 1;
 		String searchStatement = "searchStatement";
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		String testEmbedderId = "123-456-789";
 		
 		Properties testProps = new Properties();
@@ -433,7 +430,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 					Properties embedderProps = new Properties();
 					embedderProps.setProperty(Constants.MODEL, embedderModel);
 					embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-					EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+					when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 					engine.verifyModelProps();
 					
 					EmbeddingsModelEngineResponse embResMock = mock();
@@ -728,7 +725,7 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			Properties embedderProps = new Properties();
 			embedderProps.setProperty(Constants.MODEL, embedderModel);
 			embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);			
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);			
 			engine.verifyModelProps();
 		}
 	}

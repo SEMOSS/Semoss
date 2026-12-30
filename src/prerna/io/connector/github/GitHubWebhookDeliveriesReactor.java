@@ -44,18 +44,17 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Returns the GitHub App's most recent webhook deliveries (event, response
- * status, time) for one linked project's installation, for monitoring webhook
- * health.
+ * status, time) for monitoring webhook health, optionally scoped to a single
+ * project's installation.
  * <p>
- * Delegates to {@link GitHubAppClient#getRecentWebhookDeliveries(int)}. The
- * {@code GITHUB_PROJECT_LINK} row of the {@code project} is used to filter the
- * returned deliveries down to that project's installation. GitHub retains only
- * a limited recent window of deliveries, so this is a live diagnostics feed
- * rather than an audit log.
+ * Delegates to {@link GitHubAppClient#getRecentWebhookDeliveries(int)}. When a
+ * {@code project} is supplied, its {@code GITHUB_PROJECT_LINK} row is used to
+ * filter the returned deliveries down to that project's installation. GitHub
+ * retains only a limited recent window of deliveries, so this is a live
+ * diagnostics feed rather than an audit log.
  */
 public class GitHubWebhookDeliveriesReactor extends AbstractReactor {
 
@@ -66,7 +65,7 @@ public class GitHubWebhookDeliveriesReactor extends AbstractReactor {
 
 	public GitHubWebhookDeliveriesReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), LIMIT };
-		this.keyRequired = new int[] { 1, 0 };
+		this.keyRequired = new int[] { 0, 0 };
 	}
 
 	@Override
@@ -77,13 +76,13 @@ public class GitHubWebhookDeliveriesReactor extends AbstractReactor {
 		String limitValue = this.keyValue.get(LIMIT);
 		if (limitValue != null && !limitValue.trim().isEmpty()) {
 			try {
-				limit = ValueUtils.parseWholeNumber(limitValue);
+				limit = Integer.parseInt(limitValue.trim());
 			} catch (NumberFormatException e) {
 				throw new SemossPixelException("Invalid number for limit: '" + limitValue.trim() + "'.", e);
 			}
 		}
 
-		// the app's feed covers every installation, so keep only this project's
+		// optional project filter -> scope deliveries to that project's installation
 		Long installationFilter = null;
 		String projectId = this.keyValue.get(ReactorKeysEnum.PROJECT.getKey());
 		if (projectId != null && !projectId.trim().isEmpty()) {
@@ -132,9 +131,9 @@ public class GitHubWebhookDeliveriesReactor extends AbstractReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Return the GitHub App's most recent webhook deliveries (event, response status, time) for one project's installation, for monitoring webhook health.")
+				"Return the GitHub App's most recent webhook deliveries (event, response status, time), optionally scoped to a project's installation, for monitoring webhook health.")
 				.key(ReactorKeysEnum.PROJECT,
-						"Id of a project linked to a GitHub repository; only deliveries for its GitHub App installation are returned")
+						"Optional project id; when provided, only deliveries for that project's GitHub App installation are returned")
 				.key(LIMIT, "Optional maximum number of recent deliveries to return (default 30, max 100)");
 	}
 

@@ -36,11 +36,9 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -81,9 +79,7 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		// When adding storage engines is kept for admins, a user who is not an
-		// admin is refused
-		if (CatalogAdminSettings.adminOnly(Resource.STORAGE, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyStorageAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -101,10 +97,8 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 		Map<String, Object> storageDetails = getStorageDetails();
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 		NounMetadata warning = null;
-		// When making storage public is kept for admins, a public request from a
-		// user who is not an admin creates a private engine and returns a warning
 		if (global) {
-			if (CatalogAdminSettings.adminOnly(IEngine.CATALOG_TYPE.STORAGE, Operation.SET_PUBLIC)
+			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(IEngine.CATALOG_TYPE.STORAGE)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				warning = NounMetadata.getWarningNounMessage(
 						"Public access can only be enabled by administrators. This item will be created as private.");
@@ -158,7 +152,10 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 
 //			EngineUtility.createPipelineJsonInSpecificEngineFolder(IEngine.CATALOG_TYPE.STORAGE, storageId, storageName);
 
-			SecurityEngineUtils.addEngineOwner(user, storageId);
+			List<AuthProvider> logins = user.getLogins();
+			for (AuthProvider ap : logins) {
+				SecurityEngineUtils.addEngineOwner(storageId, user.getAccessToken(ap).getId());
+			}
 
 			ClusterUtil.pushEngine(storageId);
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.STORAGE_CREATE, AuditTargetType.STORAGE,
@@ -166,8 +163,6 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 		} catch (Exception e) {
 			classLogger.error("Failed to create storage engine name={} id={}, cleaning up what was written",
 					storageName, storageId, e);
-			// Closes the engine and deletes its smss files, its engine folder, its
-			// DIHelper entries and its stored secrets
 			UploadUtilities.cleanUpCreateNewError(storage, storageId, tempSmss, smssFile, specificEngineFolder);
 			throw new IllegalArgumentException("Failed to create storage engine. Error: " + e.getMessage(), e);
 		}

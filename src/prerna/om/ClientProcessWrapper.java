@@ -37,6 +37,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -59,7 +60,6 @@ import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.SystemUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.google.common.base.Strings;
 import com.google.gson.GsonBuilder;
@@ -71,18 +71,14 @@ import prerna.tcp.client.NativePySocketClient;
 import prerna.tcp.client.SocketClient;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
-import prerna.util.openshell.OpenShellTransport;
+import prerna.util.OpenShellTransport;
+import prerna.util.OpenShellTransporter;
 import prerna.util.PortAllocator;
+import prerna.util.SandboxInjector;
 import prerna.util.Settings;
 import prerna.util.SymlinkHelper;
 import prerna.util.Utility;
-import prerna.util.sandbox.ISandbox;
-import prerna.util.sandbox.SandboxEnv;
-import prerna.util.sandbox.SandboxFactory;
-import prerna.util.sandbox.SandboxSettings;
-import prerna.util.sandbox.WorkerHandle;
-import prerna.util.sandbox.WorkerKind;
-import prerna.util.sandbox.WorkerSpec;
+import prerna.util.openshell.OpenShellUserSandboxes;
 import prerna.util.openshell.TransportedRoots;
 
 public class ClientProcessWrapper {
@@ -134,35 +130,28 @@ public class ClientProcessWrapper {
 	// the same JSON protocol, so it reuses NativePySocketClient.
 	private boolean nodeServer = false;
 	private SymlinkHelper chrootSymlinkHelper;
-	/**
-	 * Whose permissions gate write-back; bound by {@code User} when the client is
-	 * created.
-	 */
+	/** Whose permissions gate write-back; bound by {@code User} when the client is created. */
 	private prerna.auth.User user;
 	// OPENSHELL mode: owns the sandbox + port-forward for this worker's lifetime
 	private OpenShellTransport openshell;
 	/**
-	 * The sandbox belongs to the user, not to this wrapper: shutdown detaches and
-	 * leaves it running, and {@code OpenShellUserSandboxes} decides when it is
-	 * deleted.
+	 * The sandbox belongs to the user, not to this wrapper: shutdown detaches and leaves
+	 * it running, and {@code OpenShellUserSandboxes} decides when it is deleted.
 	 */
 	private boolean openshellUserScoped = false;
 	/**
-	 * One write-back at a time: python blocks, shell commands and teardown all
-	 * reconcile, and two reconciles interleaving over the same root would race
-	 * their writes.
+	 * One write-back at a time: python blocks, shell commands and teardown all reconcile,
+	 * and two reconciles interleaving over the same root would race their writes.
 	 */
 	private final ReentrantLock fetchBackLock = new ReentrantLock();
 	/**
-	 * Set when a change set was drained from the worker but could not be applied.
-	 * The worker has already forgotten those paths, so only a full capture can
-	 * recover them.
+	 * Set when a change set was drained from the worker but could not be applied. The
+	 * worker has already forgotten those paths, so only a full capture can recover them.
 	 */
 	private volatile boolean fullCaptureOwed = false;
 	/**
-	 * Project roots written back since they were last published to cluster storage.
-	 * Pushing is what lets another server pull the change, and from there its
-	 * sandboxes refresh.
+	 * Project roots written back since they were last published to cluster storage. Pushing
+	 * is what lets another server pull the change, and from there its sandboxes refresh.
 	 */
 	private final Set<String> unpublishedRoots = ConcurrentHashMap.newKeySet();
 	private final Map<String, Long> lastPublished = new ConcurrentHashMap<>();
@@ -265,14 +254,144 @@ public class ClientProcessWrapper {
 			}
 			boolean serverRunning = debug && port > 0;
 			if (!serverRunning) {
-				// How the worker is jailed is decided in one place, whatever the mode.
-				// User-authored python gets a SymlinkHelper from
-				// User.startPythonSocketServerAndClient; engine-owned workers and Project
-				// python pass null and so are never jailed.
-				ISandbox sandbox = SandboxFactory.of(this.chrootSymlinkHelper, this.user);
-				applyWorker(sandbox.spawnWorker(new WorkerSpec(nativePyServer ? WorkerKind.PYTHON : WorkerKind.JAVA,
-						this.port, this.serverDirectory, this.venvPath, this.timeout, this.loggerLevel,
-						this.engineOwned, this.user)));
+				if (nativePyServer) {
+					// The jail is selected the same way the fakechroot and namespace
+					// jails have always been selected: by the chain below, on the
+					// SymlinkHelper the caller supplied. User-authored python gets one
+					// (User.startPythonSocketServerAndClient); engine-owned workers and
+					// Project python pass null and so are never jailed at all.
+					//
+					// OPENSHELL is simply the third branch of that chain. The sandbox is
+					// created ahead of the worker, so the worker becomes the sandbox's
+					// canonical process instead of a child of Tomcat, and the socket
+					// client connects to the forwarded port. No udsPath is set, which is
+					// what selects the TCP branch below.
+					if (this.chrootSymlinkHelper != null && this.chrootSymlinkHelper.isExternalSandbox()) {
+						try {
+							if (OpenShellUserSandboxes.appliesTo(this.user)) {
+								// The user's own sandbox, shared across their sessions and server
+								// instances: attach if it is running, create it otherwise.
+								OpenShellUserSandboxes.Attached attached = OpenShellUserSandboxes.acquire(this.user);
+								this.openshell = attached.transport;
+								this.openshellUserScoped = true;
+								this.port = attached.port;
+								if (attached.reattached) {
+									// Another connection may have drained changes this one never
+									// applied; start this connection's write-back from the whole tree.
+									this.fullCaptureOwed = true;
+								}
+							} else {
+								this.openshell = OpenShellTransport.forSession(this.chrootSymlinkHelper.getUserChrootFolder());
+								this.openshellUserScoped = false;
+								this.port = this.openshell.start();
+							}
+							// Same seam as the namespace injector below: the per-mode collaborator
+							// that receives every path symlinkFolder/symlinkProject would otherwise
+							// have symlinked. Assets registered before the worker existed are
+							// replayed by setTransport, which is why this happens here rather than
+							// before start().
+							this.chrootSymlinkHelper.setTransport(
+									new OpenShellTransporter(this.openshell));
+						} catch (Exception e) {
+							// Fail closed: never fall back to an in-Tomcat worker when the
+							// deployment asked for an external boundary.
+							throw new IllegalStateException(
+									"OpenShell executor sandbox unavailable and no fallback is permitted in "
+											+ "SANDBOX_MODE=OPENSHELL",
+									e);
+						}
+					} else if (this.chrootSymlinkHelper != null && this.chrootSymlinkHelper.isInjectMode()) {
+						String insightCache = Utility.getDIHelperProperty(Constants.INSIGHT_CACHE_DIR);
+						Path serverDirectoryPath = Files.createTempDirectory(Paths.get(insightCache), "a");
+						this.serverDirectory = serverDirectoryPath.toString();
+						ClientProcessWrapper.writeLogConfigurationFile(this.serverDirectory);
+
+						// Use the user's chroot folder name as the source identity; the
+						// sandbox launcher shortens it to keep AF_UNIX socket paths valid.
+						String ioDirName = Paths.get(this.chrootSymlinkHelper.getUserChrootFolder()).getFileName()
+								.toString();
+
+						Object[] ret = ClientProcessWrapper.startTCPServerNativePySandbox(this.serverDirectory,
+								this.port + "", this.timeout, this.loggerLevel, ioDirName,
+								this.chrootSymlinkHelper.getUserChrootFolder());
+						this.process = (Process) ret[0];
+						this.prefix = (String) ret[1];
+						this.udsPath = (String) ret[2];
+						this.controlSocketPath = (String) ret[3];
+						this.sandboxIoDir = (String) ret[4];
+						this.sandboxJailDir = (String) ret[5];
+						this.sandboxControlDir = (String) ret[6];
+
+						SandboxInjector injector = new SandboxInjector(this.controlSocketPath);
+						if (!injector.awaitReady(SOCKET_CLIENT_READY_WAIT_TIMEOUT_MS)) {
+							throw new IllegalStateException("Timed out waiting for namespace sandbox control socket");
+						}
+						this.chrootSymlinkHelper.setInjector(injector);
+					} else if (this.chrootSymlinkHelper != null) {
+						// for a user process - this will be something like /opt/user_id_randomid/
+						Path chrootPath = Paths.get(this.chrootSymlinkHelper.getUserChrootFolder());
+						// we will be creating a fake semoss home in the chrooted directory
+						// so grabbing the current base folder to mock the same pattern
+						String baseFolderPath = Utility.getBaseFolder();
+						// this is the fake semoss home in the chroot
+						Path chrootBaseFolderPath = Paths.get(chrootPath + baseFolderPath);
+						// create a temp folder where we will start the process for the server
+						Path serverDirectoryPath = Files.createTempDirectory(chrootBaseFolderPath, "a");
+						this.serverDirectory = serverDirectoryPath.toString();
+						// we need to have a relative path to replace the log4j file as it is started
+						// in the chroot world and not the base OS world
+						// .. technically since i'm hard coding above the base folder from rdf_map,
+						// could replace but w/e
+						String relative = chrootPath.relativize(serverDirectoryPath).toString();
+						if (!relative.startsWith("/")) {
+							relative = "/" + relative;
+						}
+						ClientProcessWrapper.writeLogConfigurationFile(chrootBaseFolderPath.toString(), relative);
+
+						Object[] ret = ClientProcessWrapper.startTCPServerNativePyChroot(
+								this.chrootSymlinkHelper.getUserChrootFolder(), relative, this.port + "", this.timeout,
+								this.loggerLevel, this.engineOwned);
+						this.process = (Process) ret[0];
+						this.prefix = (String) ret[1];
+					} else {
+						// write the log4j file in the server directory
+						ClientProcessWrapper.writeLogConfigurationFile(this.serverDirectory);
+
+						Object[] ret = ClientProcessWrapper.startTCPServerNativePy(this.serverDirectory, this.port + "",
+								this.venvPath, this.timeout, this.loggerLevel, this.engineOwned);
+						this.process = (Process) ret[0];
+						this.prefix = (String) ret[1];
+					}
+				} else {
+					if (chrootSymlinkHelper != null) {
+						// for a user process - this will be something like /opt/user_id_randomid/
+						Path chrootPath = Paths.get(chrootSymlinkHelper.getUserChrootFolder());
+						// we will be creating a fake semoss home in the chrooted directory
+						// so grabbing the current base folder to mock the same pattern
+						String baseFolderPath = Utility.getBaseFolder();
+						// this is the fake semoss home in the chroot
+						Path chrootBaseFolderPath = Paths.get(chrootPath + baseFolderPath);
+						// create a temp folder where we will start the process for the server
+						Path serverDirectoryPath = Files.createTempDirectory(chrootBaseFolderPath, "a");
+						this.serverDirectory = serverDirectoryPath.toString();
+						// we need to have a relative path to replace the log4j file as it is started
+						// in the chroot world and not the base OS world
+						// .. technically since i'm hard coding above the base folder from rdf_map,
+						// could replace but w/e
+						String relative = chrootPath.relativize(serverDirectoryPath).toString();
+						if (!relative.startsWith("/")) {
+							relative = "/" + relative;
+						}
+						ClientProcessWrapper.writeLogConfigurationFile(chrootBaseFolderPath.toString(), relative);
+
+						this.process = ClientProcessWrapper.startTCPServerChroot(
+								this.chrootSymlinkHelper.getUserChrootFolder(), relative, this.port + "");
+					} else {
+						// write the log4j file in the server directory
+						ClientProcessWrapper.writeLogConfigurationFile(this.serverDirectory);
+						this.process = ClientProcessWrapper.startTCPServer(this.serverDirectory, this.port + "");
+					}
+				}
 			}
 
 			try {
@@ -282,7 +401,8 @@ public class ClientProcessWrapper {
 					this.socketClient = new SocketClient(threadLoggerCtx);
 				}
 				this.socketClient.setCpw(this);
-				classLogger.info("Connecting socket client: udsPath={} port={} openshell={} nativePyServer={}",
+				classLogger.info(
+						"Connecting socket client: udsPath={} port={} openshell={} nativePyServer={}",
 						this.udsPath, this.port, this.openshell != null, this.nativePyServer);
 				if (this.udsPath != null) {
 					this.socketClient.connectUds(this.udsPath);
@@ -306,31 +426,6 @@ public class ClientProcessWrapper {
 			stopIfShutDownWhileStarting(shutdownsAtStart);
 		} finally {
 			lockCreate.unlock();
-		}
-	}
-
-	/**
-	 * Takes over what a sandbox started: the process, where to connect, and what
-	 * must be cleaned up.
-	 */
-	private void applyWorker(WorkerHandle worker) {
-		this.process = worker.process();
-		this.prefix = worker.prefix();
-		this.udsPath = worker.udsPath();
-		this.port = worker.port();
-		this.serverDirectory = worker.serverDirectory();
-		this.controlSocketPath = worker.controlSocketPath();
-		this.sandboxIoDir = worker.ioDir();
-		this.sandboxJailDir = worker.jailDir();
-		this.sandboxControlDir = worker.controlDir();
-		if (worker.openshell() != null) {
-			this.openshell = worker.openshell();
-			this.openshellUserScoped = worker.userScoped();
-			if (worker.reattached()) {
-				// Another connection may have drained changes this one never applied; start
-				// this connection's write-back from the whole tree.
-				this.fullCaptureOwed = true;
-			}
 		}
 	}
 
@@ -396,22 +491,17 @@ public class ClientProcessWrapper {
 	 *
 	 * <p>
 	 * Cost is proportional to the change: a block that writes three files produces
-	 * three paths and one small tar, instead of a tar per transported root. It
-	 * falls back to {@link #fetchBackTransportedRoots()} whenever the worker's
-	 * answer cannot be trusted — no watcher, the first call after materialise
-	 * (everything in the tree arrived before the watch existed), a kernel queue
-	 * overflow, or a change set past the worker's cap.
+	 * three paths and one small tar, instead of a tar per transported root. It falls
+	 * back to {@link #fetchBackTransportedRoots()} whenever the worker's answer cannot
+	 * be trusted — no watcher, the first call after materialise (everything in the tree
+	 * arrived before the watch existed), a kernel queue overflow, or a change set past
+	 * the worker's cap.
 	 *
 	 * @return number of files written back
 	 */
 	public int fetchBackChangedPaths() {
-		if (this.chrootSymlinkHelper == null) {
+		if (this.openshell == null || this.chrootSymlinkHelper == null) {
 			return 0;
-		}
-		if (this.openshell == null) {
-			// NONO deposits files locally on disk; a local
-			// walk is cheap and needs no tar/watcher.
-			return isLocalTransporterSync() ? fetchBackTransportedRoots() : 0;
 		}
 		fetchBackLock.lock();
 		try {
@@ -430,8 +520,8 @@ public class ClientProcessWrapper {
 				classLogger.warn("Change query failed; falling back to a full reconcile", e);
 			}
 		}
-		// The snapshot is taken even when a full capture is owed: it drains the
-		// worker's pending set, which the full capture is about to cover anyway.
+		// The snapshot is taken even when a full capture is owed: it drains the worker's
+		// pending set, which the full capture is about to cover anyway.
 		if (snapshot == null || this.fullCaptureOwed || truthy(snapshot.get("overflow"))
 				|| truthy(snapshot.get("baseline")) || Boolean.FALSE.equals(snapshot.get("coverage"))) {
 			return fetchBackTransportedRoots();
@@ -511,9 +601,9 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Bring host-side changes into the sandbox before a block runs: another user's
-	 * write-back, a cluster pull, an upload in the UI. Without this a sandbox
-	 * computes on the copy it was given at first use for as long as it lives.
+	 * Bring host-side changes into the sandbox before a block runs: another user's write-back,
+	 * a cluster pull, an upload in the UI. Without this a sandbox computes on the copy it was
+	 * given at first use for as long as it lives.
 	 */
 	public void refreshTransportedRoots() {
 		if (this.openshell == null || this.chrootSymlinkHelper == null) {
@@ -541,10 +631,9 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Push written-back project roots to cluster storage and announce them, so
-	 * servers that have the project loaded pull the change. Batched: a root is
-	 * pushed at most every ten seconds, and whatever is left is pushed when the
-	 * connection is released.
+	 * Push written-back project roots to cluster storage and announce them, so servers that
+	 * have the project loaded pull the change. Batched: a root is pushed at most every ten
+	 * seconds, and whatever is left is pushed when the connection is released.
 	 *
 	 * @param force push everything pending now (teardown)
 	 */
@@ -602,23 +691,22 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * User assets are per-user by construction: the folder is {@code Asset__<id>},
-	 * where the id is the user's own asset project id for one of their logins.
-	 * Anything else under {@code user/} belongs to somebody else and must never be
-	 * written back.
+	 * User assets are per-user by construction: the folder is {@code Asset__<id>}, where the
+	 * id is the user's own asset project id for one of their logins. Anything else under
+	 * {@code user/} belongs to somebody else and must never be written back.
 	 *
 	 * @param normalized absolute user-asset root
 	 * @return true when the asset belongs to this user
 	 */
-	private static boolean isOwnUserAsset(prerna.auth.User user, String normalized) {
+	private boolean isOwnUserAsset(String normalized) {
 		String assetId = TransportedRoots.userAssetIdOf(normalized);
-		if (user == null) {
+		if (this.user == null) {
 			classLogger.warn("Refusing write-back into {}: no user is bound to this process", normalized);
 			return false;
 		}
 		try {
-			for (prerna.auth.AuthProvider provider : user.getLogins()) {
-				if (assetId.equals(user.getAssetProjectId(provider))) {
+			for (prerna.auth.AuthProvider provider : this.user.getLogins()) {
+				if (assetId.equals(this.user.getAssetProjectId(provider))) {
 					return true;
 				}
 			}
@@ -627,36 +715,36 @@ public class ClientProcessWrapper {
 			return false;
 		}
 		classLogger.warn("Refusing write-back into {}: asset {} does not belong to {}", normalized, assetId,
-				prerna.auth.User.getSingleLogginName(user));
+				prerna.auth.User.getSingleLogginName(this.user));
 		return false;
 	}
 
 	/**
-	 * A room is writable only by the member who owns it. Rooms are rows in the
-	 * model inference logs database ({@code ROOM.USER_ID}), not insights in this
-	 * build, and sharing grants participation rather than edit rights.
+	 * A room is writable only by the member who owns it. Rooms are rows in the model
+	 * inference logs database ({@code ROOM.USER_ID}), not insights in this build, and
+	 * sharing grants participation rather than edit rights.
 	 *
 	 * @param normalized absolute room root
 	 * @return true when the session's user owns the room
 	 */
-	private static boolean canWriteRoom(prerna.auth.User user, String normalized) {
+	private boolean canWriteRoom(String normalized) {
 		String roomId = TransportedRoots.roomIdOf(normalized);
-		if (user == null) {
+		if (this.user == null) {
 			classLogger.warn("Refusing write-back into room {}: no user is bound to this process", roomId);
 			return false;
 		}
 		try {
 			// A login can be any of the providers the user authenticated with; the room was
 			// created under one of them.
-			for (prerna.auth.AuthProvider provider : user.getLogins()) {
-				prerna.auth.AccessToken token = user.getAccessToken(provider);
+			for (prerna.auth.AuthProvider provider : this.user.getLogins()) {
+				prerna.auth.AccessToken token = this.user.getAccessToken(provider);
 				if (token != null && prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils
-						.doCheckRoomExistsForUser(roomId, Pair.with(token.getId(), provider.getLabel()))) {
+						.doCheckRoomExistsForUser(roomId, token.getId())) {
 					return true;
 				}
 			}
 			classLogger.warn("Refusing write-back into room {}: user {} does not own it", roomId,
-					prerna.auth.User.getSingleLogginName(user));
+					prerna.auth.User.getSingleLogginName(this.user));
 			return false;
 		} catch (Exception e) {
 			classLogger.warn("Could not resolve ownership of room {}; refusing write-back", roomId, e);
@@ -665,49 +753,39 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * A read-only member must not be able to modify a project through the sandbox:
-	 * the worker runs outside the platform's permission checks, so without this
-	 * gate a read-only user could write a file with {@code Py()} and have it
-	 * published to the project folder. Every root is decided by its own space:
-	 * projects on the platform permission lookup, rooms on {@code ROOM.USER_ID} in
-	 * the model-inference-logs database, user assets on the caller's own asset
-	 * project id.
+	 * A read-only member must not be able to modify a project through the sandbox: the
+	 * worker runs outside the platform's permission checks, so without this gate a
+	 * read-only user could write a file with {@code Py()} and have it published to the
+	 * project folder. Every root is decided by its own space: projects on the platform
+	 * permission lookup, rooms on {@code ROOM.USER_ID} in the model-inference-logs
+	 * database, user assets on the caller's own asset project id.
 	 *
 	 * @param normalized absolute transported root
 	 * @return true when write-back into this root is allowed
 	 */
 	private boolean canWriteBack(String normalized) {
-		return canWriteBack(this.user, normalized);
-	}
-
-	/**
-	 * Static permission gate shared by {@link ClientProcessWrapper} and
-	 * {@link prerna.util.sandbox.NonoSandbox} so both Python and shell write-backs
-	 * enforce the exact same room/asset/project edit checks.
-	 */
-	public static boolean canWriteBack(prerna.auth.User user, String normalized) {
 		if (TransportedRoots.isRoom(normalized)) {
-			return canWriteRoom(user, normalized);
+			return canWriteRoom(normalized);
 		}
 		if (TransportedRoots.isUserAsset(normalized)) {
-			return isOwnUserAsset(user, normalized);
+			return isOwnUserAsset(normalized);
 		}
 		String projectId = TransportedRoots.projectIdOf(normalized);
 		if (projectId == null) {
 			classLogger.warn("Refusing write-back into {}: unrecognised root space", normalized);
 			return false;
 		}
-		if (user == null) {
+		if (this.user == null) {
 			classLogger.warn("Refusing write-back into {}: no user is bound to this process", normalized);
 			return false;
 		}
 		try {
 			// The same check SymlinkHelper.symlinkProject uses to grant the project
 			// read-write: write-back must never answer that question differently.
-			boolean allowed = prerna.auth.utils.SecurityProjectUtils.userCanEditProject(user, projectId);
+			boolean allowed = prerna.auth.utils.SecurityProjectUtils.userCanEditProject(this.user, projectId);
 			if (!allowed) {
 				classLogger.warn("Refusing write-back into {}: user {} cannot edit project {}", normalized,
-						prerna.auth.User.getSingleLogginName(user), projectId);
+						prerna.auth.User.getSingleLogginName(this.user), projectId);
 			}
 			return allowed;
 		} catch (Exception e) {
@@ -718,19 +796,19 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Reconcile the sandbox copies of this session's transported roots back onto
-	 * the host, so a file written by {@code Py()} or a shell command is visible to
-	 * the platform (asset browser, MCP generators, git) without waiting for logout.
+	 * Reconcile the sandbox copies of this session's transported roots back onto the
+	 * host, so a file written by {@code Py()} or a shell command is visible to the
+	 * platform (asset browser, MCP generators, git) without waiting for logout.
 	 *
 	 * <p>
-	 * Called at the execution boundary. Throttled: a REPL that runs many small
-	 * blocks must not tar its roots per call, and the reconcile itself skips files
-	 * that are identical or where the sandbox copy is older.
+	 * Called at the execution boundary. Throttled: a REPL that runs many small blocks
+	 * must not tar its roots per call, and the reconcile itself skips files that are
+	 * identical or where the sandbox copy is older.
 	 *
 	 * @return number of files written back
 	 */
 	public int fetchBackTransportedRoots() {
-		if (this.chrootSymlinkHelper == null || (this.openshell == null && !isLocalTransporterSync())) {
+		if (this.openshell == null || this.chrootSymlinkHelper == null) {
 			return 0;
 		}
 		fetchBackLock.lock();
@@ -741,18 +819,9 @@ public class ClientProcessWrapper {
 		}
 	}
 
-	private boolean isLocalTransporterSync() {
-		return this.chrootSymlinkHelper != null
-				&& this.chrootSymlinkHelper.getSandboxMode() == prerna.util.sandbox.SandboxSettings.Mode.NONO
-				&& this.chrootSymlinkHelper.getTransporter() != null;
-	}
-
 	private int fetchBackTransportedRootsLocked() {
 		int total = 0;
 		boolean failed = false;
-		prerna.util.sandbox.SandboxTransporter localTransporter = this.openshell == null
-				? this.chrootSymlinkHelper.getTransporter()
-				: null;
 		for (String path : this.chrootSymlinkHelper.getTransportedPaths()) {
 			String normalized = Utility.normalizePath(path);
 			// Only the user-facing roots. Engine and runtime trees are never written by
@@ -761,8 +830,7 @@ public class ClientProcessWrapper {
 				continue;
 			}
 			try {
-				int written = this.openshell != null ? this.openshell.fetchBack(path)
-						: localTransporter.fetchBack(path);
+				int written = this.openshell.fetchBack(path);
 				if (written > 0) {
 					this.unpublishedRoots.add(normalized);
 				}
@@ -782,11 +850,10 @@ public class ClientProcessWrapper {
 		try {
 			this.lastShutdownCleansUp = cleanUpFolder;
 			this.shutdownCount++;
-			// OPENSHELL / NONO: the last reconcile must run while the sandbox
-			// is still alive. A session-scoped worker is the sandbox's main
-			// process, so stopping the socket below ends the sandbox, and a
-			// capture attempted after that finds it Completed.
-			if (this.openshell != null || isLocalTransporterSync()) {
+			// OPENSHELL: the last reconcile must run while the sandbox is still alive. A
+			// session-scoped worker is the sandbox's main process, so stopping the socket
+			// below ends the sandbox, and a capture attempted after that finds it Completed.
+			if (this.openshell != null) {
 				try {
 					fetchBackTransportedRoots();
 					publishWrittenRoots(true);
@@ -979,40 +1046,6 @@ public class ClientProcessWrapper {
 	public String getOpenShellSandboxName() {
 		OpenShellTransport current = this.openshell;
 		return current == null ? null : current.getSandboxName();
-	}
-
-	/**
-	 * @return whether this wrapper's worker runs in an OpenShell sandbox
-	 */
-	public boolean isOpenShell() {
-		return this.openshell != null;
-	}
-
-	/**
-	 * Makes a file the host just wrote readable by the worker. Outside OpenShell
-	 * the worker shares the host's files, so the path is returned as it is. Takes
-	 * no lock: it runs on the socket reader thread, and the write-back waits on a
-	 * reply that only that thread can read.
-	 *
-	 * @param hostPath the file the engine worker wrote on the host
-	 * @return the path the worker should open
-	 * @throws IOException when the file could not be sent into the sandbox
-	 */
-	public String deliverResultFile(String hostPath) throws IOException {
-		OpenShellTransport current = this.openshell;
-		return current == null ? hostPath : current.pushScratchFile(Paths.get(hostPath));
-	}
-
-	/**
-	 * @return the tmp folder a nono worker may read and write, or null outside nono
-	 *         mode
-	 */
-	public java.nio.file.Path nonoResultDir() {
-		if (!isLocalTransporterSync()) {
-			return null;
-		}
-		prerna.util.sandbox.SandboxTransporter current = this.chrootSymlinkHelper.getTransporter();
-		return current instanceof prerna.util.sandbox.NonoTransporter nono ? nono.workspace().tmpDir() : null;
 	}
 
 	/**
@@ -1638,7 +1671,10 @@ public class ClientProcessWrapper {
 
 			prefix = "p_" + Utility.getRandomString(5);
 
-			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.value();
+			String ioRoot = Utility.getDIHelperProperty(Constants.SANDBOX_IO_DIR);
+			if (Strings.isNullOrEmpty(ioRoot)) {
+				ioRoot = System.getProperty("java.io.tmpdir") + "/semoss-sandbox";
+			}
 			// AF_UNIX socket paths are limited by sockaddr_un.sun_path (commonly
 			// 108 bytes), so keep runtime folder/socket names short even when the
 			// user chroot folder name is long and human-readable.
@@ -1680,13 +1716,6 @@ public class ClientProcessWrapper {
 			commands.add("--jail-root");
 			commands.add(jailDir);
 			addSandboxPathMounts(commands);
-			// When NAMESPACE_ALLOW_NETWORK=true the launcher skips CLONE_NEWNET so
-			// user code can reach external services. Filesystem isolation, capability
-			// drop, and seccomp still apply; only the empty-netns and the AF_UNIX-
-			// only socket restriction are lifted.
-			if (SandboxSettings.NAMESPACE_ALLOW_NETWORK.asBoolean()) {
-				commands.add("--no-net");
-			}
 			commands.add("--");
 			commands.add("--port");
 			commands.add(port);
@@ -1716,10 +1745,6 @@ public class ClientProcessWrapper {
 
 			classLogger.info("Starting namespace-sandboxed user process with ::: {}", commands);
 			ProcessBuilder pb = new ProcessBuilder(commands);
-			if (SandboxSettings.NAMESPACE_SCRUB_ENV.asBoolean()) {
-				// user code must not read the server's secrets from its environment
-				SandboxEnv.scrub(pb.environment());
-			}
 			if (!sandboxPath.isEmpty()) {
 				pb.environment().put("PATH", sandboxPath);
 			}
@@ -1816,9 +1841,25 @@ public class ClientProcessWrapper {
 
 			boolean serverRunning = debug && port > 0;
 			if (!serverRunning) {
-				// the node worker picks its jail by mode: the namespace jail, or the host
-				applyWorker(SandboxFactory.forNodeWorker().spawnWorker(new WorkerSpec(WorkerKind.NODE, this.port,
-						this.serverDirectory, null, this.timeout, this.loggerLevel, false, null)));
+				String sandboxMode = Utility.getDIHelperProperty(Constants.SANDBOX_MODE);
+				boolean namespaceSandbox = !SystemUtils.IS_OS_WINDOWS
+						&& ("NAMESPACE".equalsIgnoreCase(sandboxMode) || "NSJAIL".equalsIgnoreCase(sandboxMode));
+				if (namespaceSandbox) {
+					Object[] ret = ClientProcessWrapper.startTCPServerNodeSandbox(this.serverDirectory, this.port + "",
+							this.timeout, this.loggerLevel, null);
+					this.process = (Process) ret[0];
+					this.prefix = (String) ret[1];
+					this.udsPath = (String) ret[2];
+					this.controlSocketPath = (String) ret[3];
+					this.sandboxIoDir = (String) ret[4];
+					this.sandboxJailDir = (String) ret[5];
+					this.sandboxControlDir = (String) ret[6];
+				} else {
+					Object[] ret = ClientProcessWrapper.startTCPServerNode(this.serverDirectory, this.port + "",
+							this.timeout, this.loggerLevel);
+					this.process = (Process) ret[0];
+					this.prefix = (String) ret[1];
+				}
 			}
 
 			try {
@@ -1985,7 +2026,10 @@ public class ClientProcessWrapper {
 
 			prefix = "p_" + Utility.getRandomString(5);
 
-			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.value();
+			String ioRoot = Utility.getDIHelperProperty(Constants.SANDBOX_IO_DIR);
+			if (Strings.isNullOrEmpty(ioRoot)) {
+				ioRoot = System.getProperty("java.io.tmpdir") + "/semoss-sandbox";
+			}
 			// AF_UNIX socket paths are limited by sockaddr_un.sun_path, so keep
 			// runtime folder/socket names short (same convention as the py path)
 			String sourceName = Strings.isNullOrEmpty(ioDirName) ? prefix
@@ -2063,9 +2107,6 @@ public class ClientProcessWrapper {
 
 			classLogger.info("Starting namespace-sandboxed node agent process with ::: {}", commands);
 			ProcessBuilder pb = new ProcessBuilder(commands);
-			if (SandboxSettings.NAMESPACE_SCRUB_ENV.asBoolean()) {
-				SandboxEnv.scrub(pb.environment());
-			}
 			File consoleFile = new File(outputFile);
 			ProcessBuilder.Redirect redirector = ProcessBuilder.Redirect.to(consoleFile);
 			pb.redirectError(redirector);
@@ -2124,7 +2165,7 @@ public class ClientProcessWrapper {
 	 * @return the absolute path to the Python executable
 	 * @throws NullPointerException if no Python home is configured
 	 */
-	public static String getPythonExecutable() {
+	private static String getPythonExecutable() {
 		String py = System.getenv(Settings.PYTHONHOME);
 		if (py == null) {
 			py = Utility.getDIHelperProperty(Settings.PYTHONHOME);

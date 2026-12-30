@@ -47,8 +47,6 @@ public abstract class AbstractSendMailReactor extends AbstractComposeMailReactor
 
 	protected AbstractSendMailReactor(String... extraKeys) {
 		super(extraKeys);
-		// a draft can be saved without a body, and an email cannot be sent without one
-		this.keyRequired = requiredKeys(this.keysToGet, BODY);
 	}
 
 	/**

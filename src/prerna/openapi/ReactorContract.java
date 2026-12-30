@@ -91,16 +91,14 @@ public record ReactorContract(String name, String description, boolean descripti
 	/**
 	 * One input.
 	 *
-	 * @param type           {@code String}, {@code Integer}, {@code Double},
-	 *                       {@code Boolean}, {@code List}, {@code Map}, an enum, a
-	 *                       record, or {@code Object} for any value
-	 * @param items          the element type of a {@code List}, or {@code Void}
-	 * @param schemaKeywords what it says about its values, by JSON Schema keyword,
-	 *                       such as {@code minimum}
-	 * @param typeInferred   whether the type is the default rather than declared
+	 * @param type         {@code String}, {@code Integer}, {@code Double},
+	 *                     {@code Boolean}, {@code List}, {@code Map}, an enum, a
+	 *                     record, or {@code Object} for any value
+	 * @param items        the element type of a {@code List}, or {@code Void}
+	 * @param typeInferred whether the type is the default rather than declared
 	 */
-	public record Input(String name, Class<?> type, Class<?> items, String description,
-			Map<String, Object> schemaKeywords, boolean required, boolean typeInferred, boolean descriptionInferred) {
+	public record Input(String name, Class<?> type, Class<?> items, String description, boolean required,
+			boolean typeInferred, boolean descriptionInferred) {
 	}
 
 	/**
@@ -186,7 +184,7 @@ public record ReactorContract(String name, String description, boolean descripti
 			if (descriptionInferred) {
 				description = "The " + key.getName() + " input";
 			}
-			inputs.add(new Input(key.getName(), type, key.getItems(), description, key.getSchemaKeywords(),
+			inputs.add(new Input(key.getName(), type, key.getItems(), description,
 					Boolean.TRUE.equals(key.getRequired()), typeInferred, descriptionInferred));
 		}
 

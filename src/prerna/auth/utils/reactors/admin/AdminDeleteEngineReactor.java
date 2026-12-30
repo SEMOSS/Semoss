@@ -102,8 +102,6 @@ public class AdminDeleteEngineReactor extends AbstractReactor {
 		}
 
 		for (String engineId : engineIds) {
-			// In a cluster the engine is not pulled from cloud storage first, and
-			// DeleteEngineRunner below deletes the copy there
 			IEngine engine = Utility.getEngine(engineId, false);
 			String engineName = null;
 			IEngine.CATALOG_TYPE engineType = null;
@@ -111,8 +109,6 @@ public class AdminDeleteEngineReactor extends AbstractReactor {
 				engineName = engine.getEngineName();
 				engineType = engine.getCatalogType();
 			} else {
-				// An engine that could not be loaded takes its name and type from the
-				// security database
 				engineName = SecurityEngineUtils.getEngineAliasForId(engineId);
 				engineType = SecurityEngineUtils.getEngineType(engineId);
 			}
@@ -144,7 +140,7 @@ public class AdminDeleteEngineReactor extends AbstractReactor {
 			DeleteFromMasterDB remover = new DeleteFromMasterDB();
 			remover.deleteEngineRDBMS(engineId);
 		}
-		SecurityEngineUtils.deleteEngine(this.insight.getUser(), engineId);
+		SecurityEngineUtils.deleteEngine(engineId);
 		UserTrackingUtils.deleteEngine(engineId);
 		EngineSyncUtility.clearEngineCache(engineId);
 

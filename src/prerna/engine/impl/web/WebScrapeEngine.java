@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.Vector;
@@ -44,60 +45,41 @@ import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 
 import prerna.engine.api.IDatabaseEngine;
-import prerna.engine.api.IRawSelectWrapper;
-import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.json.JsonAPIEngine;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
-/**
- * Reads a table on a web page. The settings of the engine give the URL of the
- * page and say which of its tables to read. A table is found by its id, by its
- * class and number, or by its number among all the tables of the page. A query
- * names the headers of the columns to read.
- */
 public class WebScrapeEngine extends JsonAPIEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(WebScrapeEngine.class);
 
-	/**
-	 * The setting for the position of the table, starting at 0. It counts the
-	 * tables of the page, or the elements that have the class in
-	 * {@link #TABLE_CLASS}.
-	 */
+	// override execute query and get enginetype etc.
+
+	// gets the URL - Mostly with the parameters
+	// specifies if it is get or post
+	// gets the stream and loads it into jsoup
+	// gets the selector and runs it
+
+	// the selector is cardinality (which specific table to pick) from the page
+	// table_number = 3
+	// or
+	// table_id = abcd
+	// or
+	// table_class = number = pick it based on class
+	// or
+	// table_attribute = number
 	public static final String TABLE_NUMBER = "table_number";
-	/** The setting for the id of the table. */
 	public static final String TABLE_ID = "table_id";
-	/** The setting for the class of the table. */
 	public static final String TABLE_CLASS = "table_class";
 
-	/**
-	 * Returns {@code WEB}.
-	 */
 	@Override
 	public DATABASE_TYPE getDatabaseType() {
 		return IDatabaseEngine.DATABASE_TYPE.WEB;
 	}
 
-	/**
-	 * Creates the wrapper that reads the rows of the table.
-	 */
-	@Override
-	public IRawSelectWrapper createRawSelectWrapper() {
-		return new WebWrapper();
-	}
-
-	/**
-	 * Reads the columns of a table. The query is the headers of the columns with a
-	 * semicolon between them. A header can also be {@code header=value}, and only
-	 * the part before the equals sign is used.
-	 * <p>
-	 * Returns a {@code Map} with the headers as {@code HEADERS}, the types as
-	 * {@code TYPES} and a list of text arrays as {@code ROWS}. It is empty when the
-	 * table number is not a number, which is logged.
-	 */
 	@Override
 	public Object execQuery(String query) {
-		Map<String, Object> retHash = new HashMap<>();
+		Hashtable retHash = new Hashtable();
 		try {
 			String url = smssProp.getProperty(INPUT_URL);
 			String method = "get";
@@ -110,7 +92,7 @@ public class WebScrapeEngine extends JsonAPIEngine {
 			if (method.equalsIgnoreCase("get")) {
 				is = doGetI(url);
 			} else {
-				is = doPostI(new HashMap<>());
+				is = doPostI(new Hashtable());
 			}
 
 			Document doc = Jsoup.parse(is, "UTF-8", "");
@@ -140,11 +122,13 @@ public class WebScrapeEngine extends JsonAPIEngine {
 				thisTable = allTables.get(tableNum);
 			}
 
-			// the headers are read with a request of their own
+			// now I need to collect the header and rows and then return it
 			String[] headers = getHeaders(url, smssProp);
 			Integer[] selectedIndex = null;
 			String[] selectedHeaders = null;
+			// add filters
 			if (query != null) {
+				// specified in query so only send specific columns
 				List<String> headersList = Arrays.asList(headers);
 				String[] selectCols = query.split(";");
 				selectedIndex = new Integer[selectCols.length];
@@ -152,7 +136,7 @@ public class WebScrapeEngine extends JsonAPIEngine {
 				// get indexes of columns the user has selected
 				for (int i = 0; i < selectCols.length; i++) {
 					String[] headerSplit = selectCols[i].split("=");
-					classLogger.debug("Selected header and value: {}", Arrays.toString(headerSplit));
+					classLogger.debug(Arrays.asList(headerSplit));
 					String header = headerSplit[0].trim();
 					selectedIndex[i] = headersList.indexOf(header);
 					selectedHeaders[i] = header;
@@ -163,7 +147,7 @@ public class WebScrapeEngine extends JsonAPIEngine {
 			List<String[]> values = collectValues(thisTable.getElementsByTag("tr"), headers,
 					Arrays.asList(selectedIndex));
 
-			// the headers are in the order of the query, and so are the values of each row
+			// add filtered headers if they exist
 			if (selectedHeaders != null) {
 				retHash.put("HEADERS", selectedHeaders);
 			} else {
@@ -174,26 +158,13 @@ public class WebScrapeEngine extends JsonAPIEngine {
 			retHash.put("TYPES", types);
 
 		} catch (NumberFormatException e) {
-			classLogger.error("The table number of engine {} is not a number",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} catch (IOException ioe) {
-			classLogger.error("Failed to read the page of engine {}",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId), ioe);
+			classLogger.error(Constants.STACKTRACE, ioe);
 		}
 		return retHash;
 	}
 
-	/**
-	 * Reads the headers of a table on a page.
-	 *
-	 * @param url      the URL of the page for a GET request; a POST request goes to
-	 *                 the URL in the settings of this engine
-	 * @param aliasMap the settings that say how to request the page and which table
-	 *                 to read
-	 * @return the texts of the header cells in the first row, reduced to letters,
-	 *         digits and underscores; or null when the table has no rows or cannot
-	 *         be read
-	 */
 	public String[] getHeaders(String url, Map aliasMap) {
 		String[] headers = null;
 		try {
@@ -207,7 +178,7 @@ public class WebScrapeEngine extends JsonAPIEngine {
 			if (method.equalsIgnoreCase("get")) {
 				is = doGetI(url);
 			} else {
-				is = doPostI(new HashMap<>());
+				is = doPostI(new Hashtable());
 			}
 
 			Document doc = Jsoup.parse(is, "UTF-8", "");
@@ -237,28 +208,21 @@ public class WebScrapeEngine extends JsonAPIEngine {
 				thisTable = allTables.get(tableNum);
 			}
 
-			// the headers are the th cells of the first row
+			// now I need to collect the header and rows and then return it
+			// see if there are rows
 			Elements allRows = thisTable.getElementsByTag("tr");
 			if (allRows != null && !allRows.isEmpty()) {
 				Elements firstRow = allRows.get(0).getElementsByTag("th");
 				headers = collectHeaders(firstRow);
 			}
 		} catch (Exception ex) {
-			classLogger.error("Failed to read the headers of the table on page {}", Utility.cleanLogString(url), ex);
+			classLogger.error(Constants.STACKTRACE, ex);
 		}
 
 		return headers;
 	}
 
-	/**
-	 * Counts the tables on a page.
-	 *
-	 * @param url      the URL of the page for a GET request; a POST request goes to
-	 *                 the URL in the settings of this engine
-	 * @param aliasMap the settings that say how to request the page
-	 * @return the number of tables, or 0 when the page cannot be read
-	 */
-	public int getNumTables(String url, Map aliasMap) {
+	public int getNumTables(String url, HashMap aliasMap) {
 		int tables = 0;
 		try {
 			String method = "get";
@@ -268,29 +232,22 @@ public class WebScrapeEngine extends JsonAPIEngine {
 
 			InputStream is = null;
 
-			// a page is requested with GET unless the settings name another method
 			if (method.equalsIgnoreCase("get")) {
 				is = doGetI(url);
 			} else {
-				is = doPostI(new HashMap<>());
+				is = doPostI(new Hashtable());
 			}
 
 			Document doc = Jsoup.parse(is, "UTF-8", "");
 
 			tables = doc.getElementsByTag("table").size();
 		} catch (Exception ex) {
-			classLogger.error("Failed to count the tables on page {}", Utility.cleanLogString(url), ex);
+			classLogger.error(Constants.STACKTRACE, ex);
 		}
 
 		return tables;
 	}
 
-	/**
-	 * Collects the texts of the header cells.
-	 *
-	 * @param headers the cells
-	 * @return the texts, reduced to letters, digits and underscores
-	 */
 	public String[] collectHeaders(Elements headers) {
 		String[] headerList = new String[headers.size()];
 
@@ -302,34 +259,31 @@ public class WebScrapeEngine extends JsonAPIEngine {
 
 	}
 
-	/**
-	 * Reads the values of the rows below the header. The text of a cell that spans
-	 * several rows is used for each of those rows.
-	 *
-	 * @param values                 the rows of the table, with the header first
-	 * @param headerList             the headers of the table; the positions alone
-	 *                               decide what is read
-	 * @param selectedHeaderIndicies the positions of the columns to read, starting
-	 *                               at 0
-	 * @return the rows, each an array of texts with one place for each selected
-	 *         column
-	 */
 	public List collectValues(Elements values, String[] headerList, List<Integer> selectedHeaderIndicies) {
 		int rowIndex = 0;
 
+		// need to get the td inside of each tr
+		// and then paint it
+		// I also need to account for table spans
+
+		// along with row span.. need to accomodate for column spans as well
+		// basically we fill the same value for each of the pieces
+
 		List<String[]> valueList = new Vector();
 
-		// the text of each cell that goes on into the next rows, and for how many more
-		// rows, by the position of its column
-		Map<Integer, String> rowColValue = new HashMap<>();
-		Map<Integer, Integer> rowSpanCount = new HashMap<>();
+		// start from 1 since the first one is the header
+		Hashtable rowColValue = new Hashtable();
+		Hashtable rowSpanCount = new Hashtable();
 
-		// the first row has the headers
 		for (rowIndex = 1; rowIndex < values.size(); rowIndex++) {
 			Element thisRow = values.get(rowIndex);
-			// a row can have header cells among its values, so all of its cells are read
+			// get the TD on this row
+			// some of these are TH still.. thank you so much
 			Elements cols = thisRow.children();
 
+			// get the attribute to see
+			// I need to keep the index
+			// and I need to keep for how much I need to do that
 			String[] oneRow = new String[selectedHeaderIndicies.size()];
 			int colIndex = 0;
 			// int colspancount = -1;
@@ -339,8 +293,8 @@ public class WebScrapeEngine extends JsonAPIEngine {
 //				colIndex = selectedHeaderIndicies
 				if (rowColValue.containsKey(headerIndex)) {
 					// need to use this value for the header
-					oneRow[headerIndex] = rowColValue.get(headerIndex);
-					int numrows = rowSpanCount.get(headerIndex);
+					oneRow[headerIndex] = (String) rowColValue.get(headerIndex);
+					int numrows = (Integer) rowSpanCount.get(headerIndex);
 					numrows--;
 					if (numrows == 0) {
 						rowColValue.remove(headerIndex);
@@ -371,6 +325,7 @@ public class WebScrapeEngine extends JsonAPIEngine {
 						rowSpanCount.put(headerIndex, numrows);
 					}
 
+					// get the attribute to see if it a row span
 					/*
 					 * String colspan = thisCol.attr("colspan"); if(colspan != null &&
 					 * colspan.length() > 0) { colspancount = Integer.parseInt(colspan); }
@@ -378,7 +333,6 @@ public class WebScrapeEngine extends JsonAPIEngine {
 
 				}
 			}
-			// a row with no cell of its own in the selected columns is left out
 			if (dataFilled) {
 				valueList.add(oneRow);
 			}
@@ -393,15 +347,12 @@ public class WebScrapeEngine extends JsonAPIEngine {
 
 	}
 
-	/**
-	 * Finds the type of each column from the first rows. A column is a number when
-	 * at least half of its values are whole numbers without a sign.
-	 *
-	 * @param values the rows, which cannot be empty
-	 * @return {@code int} or {@code String} for each column
-	 */
 	public String[] getWebTypes(List<String[]> values) {
-		// the first 10 rows are enough to choose a type
+
+		// try it with 10
+		// for every column.. I need to see which are the possible ones
+		// and then select it
+
 		int rowLimit = 10;
 
 		if (values.size() <= 10) {

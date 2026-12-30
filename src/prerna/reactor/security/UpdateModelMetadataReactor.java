@@ -97,7 +97,8 @@ public class UpdateModelMetadataReactor extends AbstractReactor {
 			lock.lock();
 			try {
 				IModelEngine modelEngine = Utility.getModel(engineId);
-				modelEngine.reload();
+				modelEngine.close();
+				modelEngine.open(modelEngine.getSmssFilePath());
 			} catch (Exception e) {
 				classLogger.error("Failed to reload model engine '{}' after updating its metadata",
 						Utility.cleanLogString(engineId), e);

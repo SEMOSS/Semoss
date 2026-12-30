@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -61,11 +62,9 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
-import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.owl.AbstractOWLEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -159,7 +158,7 @@ public class GenerateEngineMetadataReactor extends AbstractReactor {
 			Map<String, Object> llmParams = new HashMap<>();
 			llmParams.put("temperature", 0.3);
 			llmParams.put("max_completion_tokens", 4000);
-			llmParams.put("schema", buildResponseSchema(targetFields));
+			llmParams.put("response_format", buildResponseSchema(targetFields));
 
 			Map<String, Object> response = modelEngine.ask(prompt, null, insight, llmParams).toMap();
 
@@ -435,14 +434,17 @@ public class GenerateEngineMetadataReactor extends AbstractReactor {
 
 			if (Boolean.TRUE.equals(options.get("includeModelSmssInfo"))) {
 				try {
+					Properties modelInfo = modelEngine.getOrigSmssProp();
+
 					Map<String, Object> filteredInfo = new LinkedHashMap<>();
-					String modelName = modelEngine.getModelName();
-					if (modelName != null) {
-						filteredInfo.put("MODEL", modelName);
-					}
-					ModelTypeEnum modelType = modelEngine.getModelType();
-					if (modelType != null) {
-						filteredInfo.put("MODEL_TYPE", modelType.name());
+
+					String[] keys = { "MODEL", "MODEL_TYPE" };
+
+					for (String k : keys) {
+						String val = modelInfo.getProperty(k);
+						if (val != null) {
+							filteredInfo.put(k, val);
+						}
 					}
 
 					input.put("modelSmssInfo", filteredInfo);
@@ -457,15 +459,15 @@ public class GenerateEngineMetadataReactor extends AbstractReactor {
 		else if (engine.getCatalogType() == IEngine.CATALOG_TYPE.FUNCTION) {
 			if (Boolean.TRUE.equals(options.get("includeFunctionSmssInfo"))) {
 				try {
-					IFunctionEngine functionEngine = Utility.getFunctionEngine(engineId);
+					Properties funcSmssInfo = engine.getOrigSmssProp();
 					Map<String, Object> filteredInfo = new LinkedHashMap<>();
-					String functionDescription = functionEngine.getFunctionDescription();
-					if (functionDescription != null) {
-						filteredInfo.put(IFunctionEngine.DESCRIPTION_KEY, functionDescription);
-					}
-					String functionType = functionEngine.getFunctionType();
-					if (functionType != null) {
-						filteredInfo.put(IFunctionEngine.FUNCTION_TYPE, functionType);
+
+					String[] keys = { "FUNCTION_DESCRIPTION", "FUNCTION_TYPE" };
+					for (String k : keys) {
+						String val = funcSmssInfo.getProperty(k);
+						if (val != null) {
+							filteredInfo.put(k, val);
+						}
 					}
 
 					input.put("funcSmssInfo", filteredInfo);
@@ -937,12 +939,9 @@ public class GenerateEngineMetadataReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Builds the JSON schema of the model's answer: a list of texts for
-	 * {@code tags}, a text for any other field, and an {@code explanation}, all
-	 * required. Each model client puts it in the form its provider takes.
-	 *
-	 * @param targetFields the metadata fields the model writes
-	 * @return the schema, for the {@code schema} parameter of the model call
+	 * 
+	 * @param targetFields
+	 * @return
 	 */
 	private Map<String, Object> buildResponseSchema(Set<String> targetFields) {
 		Map<String, Object> properties = new LinkedHashMap<>();
@@ -976,7 +975,16 @@ public class GenerateEngineMetadataReactor extends AbstractReactor {
 		schema.put("properties", properties);
 		schema.put("required", required);
 		schema.put("additionalProperties", false);
-		return schema;
+
+		Map<String, Object> jsonSchema = new LinkedHashMap<>();
+		jsonSchema.put("name", "engine_metadata_output");
+		jsonSchema.put("schema", schema);
+		jsonSchema.put("strict", true);
+
+		Map<String, Object> responseFormat = new LinkedHashMap<>();
+		responseFormat.put("type", "json_schema");
+		responseFormat.put("json_schema", jsonSchema);
+		return responseFormat;
 	}
 
 	/**

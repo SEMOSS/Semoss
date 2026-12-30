@@ -30,8 +30,6 @@ package prerna.auth.access;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.javatuples.Pair;
-
 /**
  * One change in a permission batch: give a subject access, change it, or take
  * it away.
@@ -98,19 +96,18 @@ public class PermissionChange {
 	}
 
 	/**
-	 * Builds one change with the same action and grant for each login of a person.
+	 * Builds one change with the same action and grant for each person, each
+	 * subject given by user id with no login type.
 	 *
-	 * @param action what each change does
-	 * @param logins the logins, each its user id and its login type; a null type
-	 *               takes the type of the id's sole login
-	 * @param to     the access each of them has after it; unused for a removal
-	 * @return the same change for each login
+	 * @param action  what each change does
+	 * @param userIds the people, by user id
+	 * @param to      the access each of them has after it; unused for a removal
+	 * @return the same change for each person
 	 */
-	public static List<PermissionChange> forPeople(Action action, List<Pair<String, String>> logins,
-			PermissionGrant to) {
+	public static List<PermissionChange> forPeople(Action action, List<String> userIds, PermissionGrant to) {
 		List<PermissionChange> changes = new ArrayList<>();
-		for (Pair<String, String> login : logins) {
-			changes.add(new PermissionChange(action, PermissionSubject.ofUser(login.getValue0(), login.getValue1()),
+		for (String userId : userIds) {
+			changes.add(new PermissionChange(action, PermissionSubject.ofUser(userId, null),
 					action == Action.REMOVE ? null : to));
 		}
 		return changes;

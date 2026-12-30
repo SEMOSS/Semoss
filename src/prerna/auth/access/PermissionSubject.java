@@ -27,24 +27,15 @@
  *******************************************************************************/
 package prerna.auth.access;
 
-import prerna.engine.api.IEngine;
-
 /**
- * Who a permission batch changes the access of: a person, a team, or a grantee,
- * the app, agent or engine that an engine or a project gives a permission to.
- * On a model it is also the model's public use or its total.
+ * Someone, some group, or on an engine some project, whose access a permission
+ * batch changes.
  */
 public class PermissionSubject {
 
 	/**
-	 * The type of a {@link SubjectCategory#GRANTEE} subject that is an app or an
-	 * agent: the catalog type of a project
-	 */
-	public static final String PROJECT_TYPE = IEngine.CATALOG_TYPE.PROJECT.name();
-
-	/**
 	 * The categories of subject: a person, a team, a model's public use or total,
-	 * or a grantee, which is an app, agent or engine given a permission
+	 * or a project whose custom reactors use an engine
 	 */
 	public enum SubjectCategory {
 		USER, TEAM,
@@ -61,28 +52,20 @@ public class PermissionSubject {
 		 */
 		MODEL,
 		/**
-		 * An app, an agent or an engine that an engine or a project gives a permission
-		 * to: the access the app's custom reactors, the agent's runs or the engine's
-		 * own code have to that engine or project, whoever runs them. Its id is the
-		 * app's, agent's or engine's id and its type is the catalog type,
-		 * {@link PermissionSubject#PROJECT_TYPE} for an app or an agent. It takes a
-		 * level of {@code READ_ONLY} or {@code EDIT} with an end date, and only the
-		 * owners of the engine or project, or admin mode, change it.
+		 * A project, on an engine: the access the project's custom reactors have to
+		 * the engine, whoever runs them. It has an id and no type, takes a level of
+		 * {@code READ_ONLY} or {@code EDIT} with an end date, and only the engine's
+		 * owners, or admin mode, change it.
 		 */
-		GRANTEE
+		PROJECT
 	}
 
 	/** What the subject is */
 	private SubjectCategory category;
 	private String id;
-	/**
-	 * The user's login type, the group's type, or a grantee's catalog type
-	 */
+	/** The user's login type, or the group's type */
 	private String type;
 
-	/**
-	 * Creates an empty subject, for Gson to fill in from a batch sent as JSON.
-	 */
 	public PermissionSubject() {
 
 	}
@@ -90,10 +73,9 @@ public class PermissionSubject {
 	/**
 	 * Creates a subject from its category, its id and its type.
 	 *
-	 * @param category a person, a team, a model's public use or total, or a grantee
-	 * @param id       the user, group or grantee id
-	 * @param type     the user's login type, the group's type, or the grantee's
-	 *                 catalog type
+	 * @param category a person, a team, or a model's public use or total
+	 * @param id       the user or group id
+	 * @param type     the user's login type, or the group's type
 	 */
 	public PermissionSubject(SubjectCategory category, String id, String type) {
 		this.category = category;
@@ -105,9 +87,8 @@ public class PermissionSubject {
 	 * Builds the subject for one person.
 	 *
 	 * @param id   the person's user id
-	 * @param type the person's login type, such as {@code NATIVE}; null on a
-	 *             project, an engine or an insight takes the type of the id's sole
-	 *             login
+	 * @param type the person's login type, or null when the target keeps only the
+	 *             id, as a project, an engine or an insight does
 	 * @return the person
 	 */
 	public static PermissionSubject ofUser(String id, String type) {
@@ -126,20 +107,18 @@ public class PermissionSubject {
 	}
 
 	/**
-	 * Builds the subject for a grantee: an app, agent or engine given a permission
-	 * on an engine or a project.
+	 * Builds the subject for a project whose custom reactors use an engine.
 	 *
-	 * @param id   the app's, agent's or engine's id
-	 * @param type its catalog type, {@link #PROJECT_TYPE} for an app or an agent
-	 * @return the grantee
+	 * @param id the project id
+	 * @return the project
 	 */
-	public static PermissionSubject ofGrantee(String id, String type) {
-		return new PermissionSubject(SubjectCategory.GRANTEE, id, type);
+	public static PermissionSubject ofProject(String id) {
+		return new PermissionSubject(SubjectCategory.PROJECT, id, null);
 	}
 
 	/**
 	 * What the subject is: a person, a team, a model's public use or total, or a
-	 * grantee.
+	 * project.
 	 *
 	 * @return the subject's category
 	 */
@@ -147,23 +126,10 @@ public class PermissionSubject {
 		return category;
 	}
 
-	/**
-	 * The subject's id: a person's user id, a team's id, or an app's, agent's or
-	 * engine's id.
-	 *
-	 * @return the id, or null for a model's public use or total
-	 */
 	public String getId() {
 		return id;
 	}
 
-	/**
-	 * What kind of login, team or grantee the id belongs to, since an id alone can
-	 * be several.
-	 *
-	 * @return the login type, the team's type or the grantee's catalog type; null
-	 *         when it is not given
-	 */
 	public String getType() {
 		return type;
 	}
@@ -182,8 +148,8 @@ public class PermissionSubject {
 			return "public use";
 		case MODEL:
 			return "the model's total";
-		case GRANTEE:
-			return (PROJECT_TYPE.equals(type) ? "app " : "engine ") + id;
+		case PROJECT:
+			return "app " + id;
 		default:
 			return "user " + id;
 		}

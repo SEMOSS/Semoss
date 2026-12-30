@@ -58,12 +58,11 @@ import prerna.auth.User;
 import prerna.om.ClientProcessWrapper;
 import prerna.redis.RedisConnectionConfig;
 import prerna.redis.RedisConnectionFactory;
-import prerna.security.SessionIds;
 import prerna.util.Constants;
-import prerna.util.openshell.OpenShellTransport.SandboxInfo;
+import prerna.util.OpenShellTransport;
+import prerna.util.OpenShellTransport.SandboxInfo;
 import prerna.util.SymlinkHelper;
 import prerna.util.Utility;
-import prerna.util.sandbox.SandboxSettings;
 import redis.clients.jedis.UnifiedJedis;
 import redis.clients.jedis.params.SetParams;
 
@@ -137,7 +136,9 @@ public final class OpenShellUserSandboxes {
 
 	/** User-scoped sandboxes apply exactly when the OpenShell jail does. */
 	public static boolean enabled() {
-		return SandboxSettings.openShellEnabled();
+		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))
+				&& Constants.SANDBOX_MODE_OPENSHELL.equalsIgnoreCase(
+						String.valueOf(Utility.getDIHelperProperty(Constants.SANDBOX_MODE)).trim());
 	}
 
 	/**
@@ -363,11 +364,10 @@ public final class OpenShellUserSandboxes {
 			return null;
 		}
 		String owner = ownerOf(user);
-		String session = SessionIds.hash(sessionId);
 		// Every request, not only refreshing ones: this set is what keeps the user's
 		// connection here from being released while a session of theirs is still active.
 		synchronized (ownerLock(owner)) {
-			LOCAL_SESSIONS.computeIfAbsent(owner, k -> ConcurrentHashMap.newKeySet()).add(session);
+			LOCAL_SESSIONS.computeIfAbsent(owner, k -> ConcurrentHashMap.newKeySet()).add(sessionId);
 		}
 		long now = System.currentTimeMillis();
 		if (lastTouch != null && lastTouch.startsWith(BOOT_ID + ":")) {
@@ -381,10 +381,10 @@ public final class OpenShellUserSandboxes {
 		}
 		try {
 			long ttlMs = ttlSeconds > 0 ? TimeUnit.SECONDS.toMillis(ttlSeconds) : DEFAULT_LEASE_MS;
-			registry().touch(owner, session, now + ttlMs);
+			registry().touch(owner, sessionId, now + ttlMs);
 			ensureSweeper();
 		} catch (Exception e) {
-			classLogger.warn("Could not refresh the sandbox lease for session {}", session, e);
+			classLogger.warn("Could not refresh the sandbox lease for session {}", sessionId, e);
 			return null;
 		}
 		return BOOT_ID + ":" + now;
@@ -409,11 +409,10 @@ public final class OpenShellUserSandboxes {
 		if (owner == null) {
 			return;
 		}
-		String session = SessionIds.hash(sessionId);
 		synchronized (ownerLock(owner)) {
 			Set<String> here = LOCAL_SESSIONS.get(owner);
 			if (here != null) {
-				here.remove(session);
+				here.remove(sessionId);
 			}
 			if (here == null || here.isEmpty()) {
 				LOCAL_SESSIONS.remove(owner);
@@ -421,14 +420,14 @@ public final class OpenShellUserSandboxes {
 			}
 		}
 		if (!over) {
-			classLogger.info("Session {} left with the server; keeping its sandbox lease", session);
+			classLogger.info("Session {} left with the server; keeping its sandbox lease", sessionId);
 			return;
 		}
 		boolean anyLive;
 		try {
-			anyLive = registry().release(owner, session, System.currentTimeMillis());
+			anyLive = registry().release(owner, sessionId, System.currentTimeMillis());
 		} catch (Exception e) {
-			classLogger.warn("Could not release the sandbox lease for session {}; the sweeper will", session, e);
+			classLogger.warn("Could not release the sandbox lease for session {}; the sweeper will", sessionId, e);
 			return;
 		}
 		if (!anyLive) {
@@ -637,7 +636,7 @@ public final class OpenShellUserSandboxes {
 			record.put("name", sandboxName);
 			record.put("node", NODE);
 			record.put("createdAt", String.valueOf(System.currentTimeMillis()));
-			record.put("workerPort", SandboxSettings.OPENSHELL_WORKER_PORT.value());
+			record.put("workerPort", String.valueOf(Utility.getDIHelperProperty(OpenShellTransport.WORKER_PORT_PROP)));
 			withJedis(jedis -> {
 				jedis.hset(sandboxKey(owner), record);
 				return jedis.sadd(OWNERS_KEY, owner);

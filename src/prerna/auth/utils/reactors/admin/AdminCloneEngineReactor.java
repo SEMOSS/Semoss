@@ -44,7 +44,6 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
-import prerna.util.Constants;
 import prerna.util.EngineCloneUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -65,6 +64,8 @@ public class AdminCloneEngineReactor extends AbstractReactor {
 
 	private static final String ENGINE_ID_KEY = "engineId";
 
+	/** Appended to the source display name when no name is given for the clone. */
+	private static final String DEFAULT_NAME_SUFFIX = " Copy";
 	/** Audit detail key holding the id of the engine that was cloned. */
 	private static final String CLONED_FROM_DETAIL = "clonedFrom";
 
@@ -108,16 +109,11 @@ public class AdminCloneEngineReactor extends AbstractReactor {
 			if (sourceName == null || sourceName.trim().isEmpty()) {
 				sourceName = source.getEngineName();
 			}
-			// The source name can hold characters a name cannot, so the default name
-			// leaves them out and passes the check below
-			cloneName = Utility.defaultCloneName(sourceName);
+			cloneName = sourceName.replace('/', '-').replace('\\', '-') + DEFAULT_NAME_SUFFIX;
 		}
 		cloneName = cloneName.trim();
-		// The same name rules as creating an engine. The name also becomes part of
-		// the clone's folder and smss file names
-		if (!Utility.validateName(cloneName)) {
-			throw new IllegalArgumentException(
-					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
+		if (cloneName.contains("/") || cloneName.contains("\\")) {
+			throw new IllegalArgumentException("The name of the clone cannot contain / or \\");
 		}
 
 		logger.info("Cloning engine {} as {}", Utility.cleanLogString(engineId), Utility.cleanLogString(cloneName));
@@ -156,15 +152,12 @@ public class AdminCloneEngineReactor extends AbstractReactor {
 
 				Inputs:
 				  engineId    (required) - the id of the engine to clone.
-				  catalogName (optional) - the name of the clone, which starts with a letter and holds only \
-				letters, numbers, spaces, _ and -; defaults to the engine name, without the characters a name \
-				cannot hold, followed by "Copy".
+				  catalogName (optional) - the name of the clone; defaults to the engine name followed by "Copy".
 
 				Returns a map (MARKET_PLACE_ADDITION/UPLOAD_RETURN_MAP) with the catalog details of the clone.
 				""").key(ENGINE_ID_KEY, "The id of the engine to clone")
-				.key(ReactorKeysEnum.CATALOG_NAME, "The name of the clone, which starts with a letter and holds only "
-						+ "letters, numbers, spaces, _ and -. Defaults to the engine name, without the characters a "
-						+ "name cannot hold, followed by \"" + Constants.CLONE_NAME_SUFFIX + "\"")
+				.key(ReactorKeysEnum.CATALOG_NAME, "The name of the clone. Defaults to the engine name followed by \""
+						+ DEFAULT_NAME_SUFFIX.trim() + "\"")
 				.output(Map.class, "The catalog details of the clone");
 	}
 

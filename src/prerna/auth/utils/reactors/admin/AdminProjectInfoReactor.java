@@ -74,10 +74,8 @@ public class AdminProjectInfoReactor extends AbstractReactor {
 
 		// we filtered to a single project
 		Map<String, Object> projectInfo = baseInfo.get(0);
-		// The project's metadata tags join its settings, without its markdown
 		projectInfo.putAll(SecurityProjectUtils.getAggregateProjectMetadata(projectId, getMetaKeys(), true));
 
-		// The address of the project's portal under the public home folder
 		String url = Utility.getApplicationUrl() + "/" + Utility.getPublicHomeFolder() + "/" + projectId + "/"
 				+ Constants.PORTALS_FOLDER + "/";
 		projectInfo.put("project_portal_url", url);
@@ -143,8 +141,8 @@ public class AdminProjectInfoReactor extends AbstractReactor {
 
 								Returns a single map (PROJECT_INFO/CUSTOM_DATA_STRUCTURE) containing:
 								  Core project fields: project_id, project_name, project_display_name, project_type, project_cost,
-								    project_global, project_discoverable, project_is_template, project_has_custom_login, project_catalog_name,
-								    project_created_by, project_created_by_type, project_date_created, project_date_last_edited, low_project_name.
+								    project_global, project_discoverable, project_is_template, project_catalog_name, project_created_by, project_created_by_type,
+								    project_date_created, project_date_last_edited, low_project_name.
 								  Portal fields: project_has_portal, project_portal_name, project_portal_published_date, project_published_user,
 								    project_published_user_type, project_reactors_compiled_date, project_reactors_compiled_user,
 								    project_reactors_compiled_user_type.

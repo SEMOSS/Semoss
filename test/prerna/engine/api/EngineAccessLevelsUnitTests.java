@@ -51,28 +51,18 @@ import prerna.project.api.IProject;
  */
 class EngineAccessLevelsUnitTests {
 
-	/**
-	 * The engine and project interfaces, whose methods the engine proxy checks on
-	 * each call.
-	 */
 	private static final List<Class<?>> PROXIED = List.of(IEngine.class, IExplorable.class, IDatabaseEngine.class,
 			IRDBMSEngine.class, IEmbeddedRDBMSServerEngine.class, IRDFDatabase.class, IModelEngine.class,
-			IModelRouterEngine.class, ITypeSafeEngine.class, IOpenAIDecisionsEngine.class, IRerankEngine.class,
-			IStorageEngine.class, IRCloneStorage.class, IFunctionEngine.class, IReactorFunctionEngine.class,
-			IGuardrailReactorFunctionEngine.class, ICustomEmbeddingsFunctionEngine.class, IVectorDatabaseEngine.class,
-			IVenvEngine.class, IMCP.class, IProject.class);
+			IModelRouterEngine.class, ITypeSafeEngine.class, IOpenAIDecisionsEngine.class, IStorageEngine.class,
+			IRCloneStorage.class, IFunctionEngine.class, IReactorFunctionEngine.class,
+			IGuardrailReactorFunctionEngine.class, ICustomEmbeddingsFunctionEngine.class,
+			IVectorDatabaseEngine.class, IVenvEngine.class, IMCP.class, IProject.class);
 
-	/**
-	 * Every method that an engine or project interface declares carries a level, so
-	 * the list of methods without one is empty.
-	 */
 	@Test
 	void everyMethodOfAnEngineOrProjectInterfaceHasALevel() {
 		List<String> missing = new ArrayList<>();
 		for (Class<?> type : PROXIED) {
 			for (Method method : type.getDeclaredMethods()) {
-				// a static method is not called on an engine, and the compiler adds the
-				// synthetic ones
 				if (!Modifier.isStatic(method.getModifiers()) && !method.isSynthetic()
 						&& method.getAnnotation(EngineAccess.class) == null) {
 					missing.add(type.getSimpleName() + "." + method.getName());
@@ -83,12 +73,8 @@ class EngineAccessLevelsUnitTests {
 		assertEquals(List.of(), missing);
 	}
 
-	/**
-	 * A method has at most one level for project code, and that level is above the
-	 * level that every call needs.
-	 */
 	@Test
-	void theLevelForProjectCodeIsOneLevelAboveTheLevelOfEveryCall() {
+	void theLevelForProjectCodeIsOneLevelThatIsNoLowerThanTheUsers() {
 		for (Class<?> type : PROXIED) {
 			for (Method method : type.getDeclaredMethods()) {
 				EngineAccess access = method.getAnnotation(EngineAccess.class);
@@ -99,47 +85,24 @@ class EngineAccessLevelsUnitTests {
 				assertNotNull(access.value(), name);
 				assertTrue(access.projectCode().length <= 1, name);
 				if (access.projectCode().length == 1) {
-					// a lower id is a higher permission: OWNER is 1, EDIT is 2 and READ_ONLY is 3
 					assertTrue(access.projectCode()[0].getId() < access.value().getId(),
-							name + " gives project code a level that is not above the level of every call");
+							name + " gives project code a level that is not above the user's");
 				}
 			}
 		}
 	}
 
-	/**
-	 * The methods that reach the settings, connections and data of an engine or
-	 * project need exactly the levels in the list, both for every call and for
-	 * project code. All methods with the same name are checked.
-	 *
-	 * @param type        the full name of the interface
-	 * @param name        the name of the method
-	 * @param everyCall   the level that every call needs
-	 * @param projectCode the level that a call from project code needs
-	 * @throws ClassNotFoundException if there is no interface with that name
-	 */
 	@ParameterizedTest
-	@CsvSource({ "prerna.engine.api.IEngine,getSmssProp,OWNER,OWNER",
-			"prerna.engine.api.IEngine,getOrigSmssProp,OWNER,OWNER",
-			"prerna.engine.api.IEngine,getSmssFilePath,OWNER,OWNER",
-			"prerna.engine.api.IEngine,setSmssProp,OWNER,OWNER", "prerna.engine.api.IEngine,open,OWNER,OWNER",
+	@CsvSource({ "prerna.engine.api.IEngine,getSmssProp,READ_ONLY,OWNER",
+			"prerna.engine.api.IEngine,getOrigSmssProp,EDIT,OWNER",
+			"prerna.engine.api.IEngine,getSmssFilePath,READ_ONLY,OWNER",
+			"prerna.engine.api.IEngine,setSmssProp,EDIT,OWNER", "prerna.engine.api.IEngine,open,EDIT,OWNER",
 			"prerna.engine.api.IEngine,delete,OWNER,OWNER", "prerna.engine.api.IEngine,setEngineId,OWNER,OWNER",
-			"prerna.engine.api.IEngine,getEngineId,READ_ONLY,READ_ONLY", "prerna.engine.api.IEngine,reload,EDIT,OWNER",
-			"prerna.engine.api.IEngine,updateSetting,EDIT,OWNER",
-			"prerna.engine.api.IEngine,getCatalogSubType,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IEngine,getPipelineFile,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IModelEngine,getModelName,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IModelEngine,getMaxToolNameLength,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IVectorDatabaseEngine,getEmbedderEngineId,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IStorageEngine,getBucketName,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IDatabaseEngine,isBigData,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IFunctionEngine,getFunctionType,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IGuardrailReactorFunctionEngine,getJudgeModelEngineId,READ_ONLY,READ_ONLY",
-			"prerna.project.api.IProject,getSandboxSecretSettings,READ_ONLY,OWNER",
-			"prerna.engine.api.IExplorable,getProperty,OWNER,OWNER",
-			"prerna.engine.api.IExplorable,addProperty,OWNER,OWNER",
+			"prerna.engine.api.IEngine,getEngineId,READ_ONLY,READ_ONLY",
+			"prerna.engine.api.IExplorable,getProperty,READ_ONLY,OWNER",
+			"prerna.engine.api.IExplorable,addProperty,EDIT,OWNER",
 			"prerna.engine.api.IExplorable,commitOWL,EDIT,EDIT",
-			"prerna.engine.api.IExplorable,setOwlFilePath,OWNER,OWNER",
+			"prerna.engine.api.IExplorable,setOwlFilePath,EDIT,OWNER",
 			"prerna.engine.api.IExplorable,setBaseDataEngine,EDIT,OWNER",
 			"prerna.project.api.IProject,setInsightDatabase,EDIT,OWNER",
 			"prerna.engine.api.IVenvEngine,pullRequirementsFile,EDIT,EDIT",
@@ -147,22 +110,17 @@ class EngineAccessLevelsUnitTests {
 			"prerna.engine.api.IDatabaseEngine,insertData,EDIT,EDIT",
 			"prerna.engine.api.IDatabaseEngine,removeData,EDIT,EDIT",
 			"prerna.engine.api.IDatabaseEngine,commit,EDIT,EDIT",
-			"prerna.engine.api.IRDFDatabase,deleteAllStatements,EDIT,EDIT",
-			"prerna.engine.api.IDatabaseEngine,createRawSelectWrapper,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IRDBMSEngine,getConnection,READ_ONLY,EDIT",
 			"prerna.engine.api.IRDBMSEngine,getPreparedStatement,READ_ONLY,EDIT",
 			"prerna.engine.api.IRDBMSEngine,getQueryUtil,READ_ONLY,EDIT",
-			"prerna.engine.api.IRDBMSEngine,getDataSource,OWNER,OWNER",
-			"prerna.engine.api.IRDBMSEngine,getConnectionUrl,OWNER,OWNER",
+			"prerna.engine.api.IRDBMSEngine,getDataSource,READ_ONLY,OWNER",
+			"prerna.engine.api.IRDBMSEngine,getConnectionUrl,READ_ONLY,OWNER",
 			"prerna.engine.api.IRDBMSEngine,bulkInsertPreparedStatement,EDIT,EDIT",
 			"prerna.engine.api.IModelEngine,ask,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IModelEngine,embeddings,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IRerankEngine,rerank,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IModelRouterEngine,updateConfig,EDIT,EDIT",
 			"prerna.engine.api.IStorageEngine,list,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IStorageEngine,copyToLocal,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IStorageEngine,copyToLocalRequireAllFiles,READ_ONLY,READ_ONLY",
-			"prerna.engine.api.IStorageEngine,syncStorageToLocalRequireAllFiles,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IStorageEngine,copyToStorage,EDIT,EDIT",
 			"prerna.engine.api.IStorageEngine,deleteFromStorage,EDIT,EDIT",
 			"prerna.engine.api.IVectorDatabaseEngine,nearestNeighbor,READ_ONLY,READ_ONLY",
@@ -175,14 +133,13 @@ class EngineAccessLevelsUnitTests {
 			"prerna.project.api.IProject,getProjectProperties,READ_ONLY,EDIT",
 			"prerna.project.api.IProject,getProjectPyTranslator,READ_ONLY,EDIT",
 			"prerna.project.api.IProject,setProjectId,OWNER,OWNER" })
-	void theMethodsThatMatterMostKeepTheirLevels(String type, String name, AccessPermissionEnum everyCall,
+	void theMethodsThatMatterMostKeepTheirLevels(String type, String name, AccessPermissionEnum user,
 			AccessPermissionEnum projectCode) throws ClassNotFoundException {
 		int found = 0;
 		for (Method method : Class.forName(type).getDeclaredMethods()) {
 			if (method.getName().equals(name)) {
 				EngineAccess access = method.getAnnotation(EngineAccess.class);
-				assertEquals(everyCall, access.value(), name);
-				// no level for project code means that it needs the same level as every call
+				assertEquals(user, access.value(), name);
 				assertEquals(projectCode, access.projectCode().length == 0 ? access.value() : access.projectCode()[0],
 						name);
 				found++;

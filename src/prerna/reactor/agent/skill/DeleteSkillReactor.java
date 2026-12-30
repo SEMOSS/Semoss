@@ -34,9 +34,6 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteProjectRunner;
@@ -103,14 +100,10 @@ public class DeleteSkillReactor extends AbstractReactor {
 			throw new IllegalArgumentException("skillId is required");
 		}
 
-		// When skill deletes are kept for admins, this reactor refuses every caller,
-		// admins included; admins delete through AdminDeleteSkillReactor
-		if (CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.DELETE)) {
+		if (AbstractSecurityUtils.adminOnlySkillDelete()) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
-		// A refused delete throws an IllegalArgumentException; only a delete that
-		// failed part way comes back as an error result
 		try {
 			delete(user, skillId);
 		} catch (IllegalStateException e) {
@@ -153,7 +146,7 @@ public class DeleteSkillReactor extends AbstractReactor {
 
 		try {
 			ModelInferenceLogsUtils.detachSkillFromAllWorkspaces(skillId);
-			deleteProject(user, project);
+			deleteProject(project);
 			if (ClusterUtil.IS_CLUSTER) {
 				Thread.ofVirtual().start(new DeleteProjectRunner(skillId));
 			}
@@ -165,10 +158,10 @@ public class DeleteSkillReactor extends AbstractReactor {
 				project.getProjectName(), skillId, null, null, null);
 	}
 
-	private static boolean deleteProject(User user, IProject project) {
+	private static boolean deleteProject(IProject project) {
 		String projectId = project.getProjectId();
 		UploadUtilities.removeProjectFromDIHelper(projectId);
-		SecurityProjectUtils.deleteProject(user, projectId);
+		SecurityProjectUtils.deleteProject(projectId);
 		UserTrackingUtils.deleteProject(projectId);
 		try {
 			project.delete();

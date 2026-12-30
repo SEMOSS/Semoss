@@ -30,38 +30,44 @@ package prerna.reactor.collaboration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import prerna.collaboration.WorkTodo;
+import prerna.collaboration.WorkTaskUtils;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkUpdateStep(stepId=["..."], status=["done"], text=["..."]);
-public class WorkUpdateStepReactor extends AbstractCollaborationReactor {
+// WorkUpdateStep(stepId=["..."], status=["done"], note=["..."]);
+public class WorkUpdateStepReactor extends AbstractWorkTaskReactor {
 	private static final String STEP_ID = "stepId";
 	private static final String STATUS = "status";
 	private static final String TEXT = "text";
+	private static final String DUE = "due";
+	private static final String NOTE = "note";
+	private static final String TASK_ID = "taskId";
+	private static final String ASSIGNEE_ID = "assigneeId";
 
 	public WorkUpdateStepReactor() {
-		this.keysToGet = new String[] { STEP_ID, STATUS, TEXT };
-		this.keyRequired = new int[] { 1, 0, 0 };
+		this.keysToGet = new String[] { STEP_ID, STATUS, TEXT, DUE, NOTE, TASK_ID, ASSIGNEE_ID };
+		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		Map<String, Object> args = new LinkedHashMap<>();
-		for (String key : new String[] { STATUS, TEXT }) {
+		for (String key : new String[] { STATUS, TEXT, DUE, NOTE, TASK_ID, ASSIGNEE_ID }) {
 			if (this.store.getNoun(key) != null) {
 				args.put(key, getString(key));
 			}
 		}
-		return mapResult(WorkTodo.updateStep(getUser(), getString(STEP_ID), args));
+		return mapResult(WorkTaskUtils.updateStep(getUser(), getString(STEP_ID), args, origin()));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Changes a step (a checklist item on a Microsoft To Do task): check it off, reopen it, rename it, "
-						+ "or delete it")
-				.key(STEP_ID, "The step's id, from ListTasks or GetTask")
-				.key(STATUS, "open, done, or dropped (deletes it)").key(TEXT, "New text");
+				"Changes a step on the owner's list when they say what happened: mark it done, dropped, or "
+						+ "waiting, with a note on the outcome; change its text or due date; or move it under a work item")
+				.key(STEP_ID, "The step's id, from ListMyWork or GetWork")
+				.key(STATUS, "open, waiting, done, or dropped").key(TEXT, "New text").key(DUE, "YYYY-MM-DD")
+				.key(NOTE, "Notes or the outcome, e.g. what was decided").key(TASK_ID, "Move it under this work item")
+				.key(ASSIGNEE_ID, "Person id when someone else now has to do it");
 	}
 }

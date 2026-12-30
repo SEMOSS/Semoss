@@ -54,7 +54,7 @@ public class SnowflakeRemoveFilesReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		String databaseId = this.keyValue.get(this.keysToGet[0]);
-		if (!SecurityEngineUtils.userCanEditEngine(this.insight.getUser(), databaseId)) {
+		if (!SecurityEngineUtils.userCanViewEngine(this.insight.getUser(), databaseId)) {
 			throw new IllegalArgumentException(
 					"Database " + databaseId + " does not exist or user does not have access to database");
 		}
@@ -77,11 +77,11 @@ public class SnowflakeRemoveFilesReactor extends AbstractReactor {
 
 		IDatabaseEngine snowflake = Utility.getDatabase(databaseId);
 		if (!(snowflake instanceof IRDBMSEngine)) {
-			throw new IllegalArgumentException("Database is not a Snowflake database");
+			throw new IllegalArgumentException("Database is not a snowlfake db");
 		}
 		IRDBMSEngine snowflakeRdbms = (IRDBMSEngine) snowflake;
 		if (snowflakeRdbms.getDbType() != RdbmsTypeEnum.SNOWFLAKE) {
-			throw new IllegalArgumentException("Database is not a Snowflake database");
+			throw new IllegalArgumentException("Database is not a snowlfake db");
 		}
 		HardSelectQueryStruct qs = new HardSelectQueryStruct();
 		qs.setQuery(sql);

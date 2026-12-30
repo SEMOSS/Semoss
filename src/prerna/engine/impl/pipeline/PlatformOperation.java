@@ -27,7 +27,9 @@
  *******************************************************************************/
 package prerna.engine.impl.pipeline;
 
-import prerna.util.SandboxedClassLoading;
+import java.util.Set;
+
+import prerna.util.SandboxedJavaExecution;
 
 /**
  * Work the platform does for itself and for no user, such as syncing an
@@ -66,22 +68,20 @@ public final class PlatformOperation implements AutoCloseable {
 
 	private static final ThreadLocal<PlatformOperation> RUNNING = new ThreadLocal<>();
 
+	private static final StackWalker STACK = StackWalker.getInstance(
+			Set.of(StackWalker.Option.RETAIN_CLASS_REFERENCE, StackWalker.Option.SHOW_HIDDEN_FRAMES));
+
 	private final String name;
 	private final Thread thread;
 	private final PlatformOperation outer;
+	private final boolean opened;
 	private boolean closed;
 
-	/**
-	 * Creates an operation for the thread that begins it. It counts once
-	 * {@link #begin(String)} marks it as running.
-	 *
-	 * @param name  what the platform is doing, for the log
-	 * @param outer the operation this one begins inside, or null for none
-	 */
-	private PlatformOperation(String name, PlatformOperation outer) {
+	private PlatformOperation(String name, PlatformOperation outer, boolean opened) {
 		this.name = name;
 		this.thread = Thread.currentThread();
 		this.outer = outer;
+		this.opened = opened;
 	}
 
 	/**
@@ -98,12 +98,12 @@ public final class PlatformOperation implements AutoCloseable {
 		if (name == null || name.isBlank()) {
 			throw new IllegalArgumentException("A platform operation needs a name");
 		}
-		PlatformOperation operation = new PlatformOperation(name, RUNNING.get());
-		// Called under a project's custom code, the operation is handed back but never
-		// marked as running, so it covers nothing
-		if (!projectCodeIsOnTheStack()) {
-			RUNNING.set(operation);
+		PlatformOperation outer = RUNNING.get();
+		if (projectCodeIsOnTheStack()) {
+			return new PlatformOperation(name, outer, false);
 		}
+		PlatformOperation operation = new PlatformOperation(name, outer, true);
+		RUNNING.set(operation);
 		return operation;
 	}
 
@@ -113,17 +113,13 @@ public final class PlatformOperation implements AutoCloseable {
 	 */
 	@Override
 	public void close() {
-		// Closing twice, or from another thread, changes nothing
-		if (this.closed || Thread.currentThread() != this.thread) {
+		if (!this.opened || this.closed || Thread.currentThread() != this.thread) {
 			return;
 		}
 		this.closed = true;
-		// One begun inside this one is still running,
-		// and stays the running one until it closes
 		if (RUNNING.get() != this) {
 			return;
 		}
-		// Go back to the nearest operation around this one that has not been closed yet
 		PlatformOperation stillRunning = this.outer;
 		while (stillRunning != null && stillRunning.closed) {
 			stillRunning = stillRunning.outer;
@@ -150,10 +146,8 @@ public final class PlatformOperation implements AutoCloseable {
 	 * @return the name of the running operation, or null when none is running or a
 	 *         project's custom code is on the call stack
 	 */
-	public static String covering() {
+	static String covering() {
 		PlatformOperation operation = RUNNING.get();
-		// An operation covers the platform's own calls only, so not one made under a
-		// project's custom code that runs inside it
 		if (operation == null || projectCodeIsOnTheStack()) {
 			return null;
 		}
@@ -166,7 +160,8 @@ public final class PlatformOperation implements AutoCloseable {
 	 * @return true when project code is acting, directly or through the platform
 	 */
 	static boolean projectCodeIsOnTheStack() {
-		return SandboxedClassLoading.projectCodeIsOnTheStack();
+		return STACK.walk(frames -> frames
+				.anyMatch(frame -> SandboxedJavaExecution.isProjectClass(frame.getDeclaringClass())));
 	}
 
 }

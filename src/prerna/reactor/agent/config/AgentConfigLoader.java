@@ -52,19 +52,15 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.collaboration.BrainProfileUtils;
 import prerna.collaboration.CollaborationDriveFiles;
 import prerna.collaboration.CollaborationMemoryRunHook;
-import prerna.collaboration.CollaborationNotesSetupAgent;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationSkills;
 import prerna.collaboration.CollaborationUtils;
-import prerna.collaboration.WorkMainTwin;
-import prerna.collaboration.WorkTwinPersona;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomSystemPrompt;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.inferencetracking.reactors.workspaces.AbstractWorkspaceReactor;
 import prerna.project.api.IProject;
 import prerna.reactor.agent.AgentRunner;
-import prerna.reactor.agent.AgentUseAccess;
 import prerna.reactor.agent.AppBuilderHarnessConfiguration;
 import prerna.reactor.agent.IAgentHook;
 import prerna.reactor.agent.IAgentRunHook;
@@ -72,7 +68,6 @@ import prerna.reactor.agent.IToolHook;
 import prerna.reactor.agent.hooks.AgentHookRegistry;
 import prerna.reactor.agent.runtime.AgentsMdLoader;
 import prerna.reactor.agent.skill.SkillProjects;
-import prerna.reactor.agent.skill.SkillStager;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.SystemDefaultEngines;
@@ -155,7 +150,7 @@ public final class AgentConfigLoader {
 
 		if (workspaceId != null && workspaceRow != null) {
 			User user = room.getInsight() != null ? room.getInsight().getUser() : null;
-			if (user != null && !AgentUseAccess.mayUseAgent(user, room, workspaceId)) {
+			if (user != null && !SecurityProjectUtils.userCanViewProject(user, workspaceId)) {
 				throw new IllegalArgumentException(
 						"Workspace " + workspaceId + " does not exist or user does not have access to the workspace");
 			}
@@ -206,44 +201,28 @@ public final class AgentConfigLoader {
 
 		// 6. Working directory
 		b.workingDir(StringUtils.trimToNull(workingDir));
-		User runUser = room.getInsight() != null ? room.getInsight().getUser() : null;
-		b.agentFilesDir(resolveAgentFilesDir(workspaceId, workspaceRow, runUser));
-		// A Digital Twin's rules follow it into every run. A run without a user has no
-		// agent files and nobody's tools, so the mark is not read for it.
-		boolean digitalTwin = workspaceId != null && workspaceRow != null && runUser != null
-				&& SecurityProjectUtils.isDigitalTwin(workspaceId);
-		if (digitalTwin) {
-			b.digitalTwin(true);
-			String twinOwner = SecurityProjectUtils.getProjectCreatorName(workspaceId);
-			b.digitalTwinOwner(twinOwner);
-			// its owner's own chat: the twin is told who it is talking to and may add to
-			// its files
-			b.digitalTwinOwnChat(SecurityProjectUtils.isProjectCreator(runUser, workspaceId));
-			// how its owner sounds and decides, unless they have no persona or switched it
-			// off for this twin
-			b.digitalTwinPersona(WorkTwinPersona.promptBlock(workspaceId, twinOwner));
-		}
-		// Only the owner's own Digital Twin gets its identity and chat defaults.
-		boolean mainTwin = runUser != null && CollaborationUtils.isMainTwinChat(room, workspaceId);
-		if (mainTwin) {
-			b.mainTwinPrompt(WorkMainTwin.promptBlock(runUser));
-		}
+		b.agentFilesDir(resolveAgentFilesDir(workspaceId, workspaceRow,
+				room.getInsight() != null ? room.getInsight().getUser() : null));
 
 		// CONFIG_JSON budgets override per field; remaining values come from caller
 		// args.
 		b.budgets(resolveBudgets(cfgJson, paramMap, maxTurns, maxReflections));
 		b.spawnPolicy(resolveSpawnPolicy(cfgJson));
 
-		b.mcps(resolveMcps(workspaceId, room, cfgJson, mainTwin ? runUser : null));
+		// MCP refs come from workspace resources, CONFIG_JSON, and room options.
+		b.mcps(resolveMcps(workspaceId, room, cfgJson));
 
 		// Skills follow the same layered merge and are staged later by AgentRunner.
-		b.skills(resolveSkills(workspaceId, room, cfgJson, runUser, digitalTwin));
+		b.skills(resolveSkills(workspaceId, room, cfgJson,
+				room.getInsight() != null ? room.getInsight().getUser() : null));
 
 		// Hooks and subagents currently come from CONFIG_JSON only. resolveHooks
-		// classifies each entry by interface so a hook can land on the run-hook list,
-		// tool-hook list, or both.
+		// classifies
+		// each entry by interface so a hook can land on the run-hook list, tool-hook
+		// list,
+		// or both.
 		ResolvedHooks rh = resolveHooks(cfgJson);
-		b.runHooks(withBuiltInRunHooks(room, rh.runHooks, digitalTwin));
+		b.runHooks(withBuiltInRunHooks(room, rh.runHooks));
 		b.toolHooks(rh.toolHooks);
 		b.subagents(resolveSubagents(cfgJson));
 
@@ -328,10 +307,7 @@ public final class AgentConfigLoader {
 		return paths;
 	}
 
-	/**
-	 * Room override, then workspace configuration, then the Collaboration room
-	 * default.
-	 */
+	/** Room override, then workspace configuration, then the Collaboration room default. */
 	static boolean resolveIncludeCurrentTime(Room room, JSONObject cfgJson) {
 		Map<String, Object> options = room == null ? null : room.getOptionsMap();
 		Object runtime = options == null ? null : options.get("runtimeContext");
@@ -352,18 +328,14 @@ public final class AgentConfigLoader {
 		throw new IllegalArgumentException(key + " must be a boolean");
 	}
 
-	/**
-	 * Combines room defaults with
-	 * {@code CONFIG_JSON.tool_policy.default_tools.disabled}.
-	 */
+	/** Combines room defaults with {@code CONFIG_JSON.tool_policy.default_tools.disabled}. */
 	private static Set<String> resolveDisabledDefaultTools(Room room, JSONObject cfgJson) {
 		LinkedHashSet<String> names = new LinkedHashSet<>();
 		if (CollaborationUtils.isCollaborationRoom(room)) {
 			// Ordinary document reading uses the shared extraction helper. Managed
 			// presentation workflows perform their own review without this tool.
 			names.add("InspectPptx");
-			// the owner's tasks live in Work items; a chat todo list only competes with
-			// them
+			// the owner's tasks live in Work items; a chat todo list only competes with them
 			names.add("TodoWrite");
 			names.add("TodoRead");
 		}
@@ -382,13 +354,12 @@ public final class AgentConfigLoader {
 	}
 
 	/**
-	 * Builds the MCP project-ref list from workspace resources, CONFIG_JSON,
-	 * room options and private Digital Twin defaults, deduped by UUID portion.
+	 * Builds the MCP project-ref list from workspace resources, CONFIG_JSON, and
+	 * room options, deduped by UUID portion.
 	 */
-	private static List<Map<String, String>> resolveMcps(String workspaceId, Room room, JSONObject cfgJson,
-			User mainTwinOwner) {
+	private static List<Map<String, String>> resolveMcps(String workspaceId, Room room, JSONObject cfgJson) {
 		List<Map<String, String>> out = new ArrayList<>();
-		Set<String> seenUuids = new LinkedHashSet<>(SystemDefaultEngines.getDisabledMCPs());
+		Set<String> seenUuids = new LinkedHashSet<>();
 
 		// Legacy WORKSPACE_RESOURCE rows.
 		if (workspaceId != null) {
@@ -460,57 +431,16 @@ public final class AgentConfigLoader {
 			out.add(entry);
 		}
 
-		if (mainTwinOwner != null) {
-			for (String id : SystemDefaultEngines.getMainTwinMCPs()) {
-				if (seenUuids.add(id)) {
-					out.add(Map.of("id", id, "name", id));
-				}
-			}
-			for (Map<String, String> app : CollaborationUtils.mainTwinMcpApps(mainTwinOwner)) {
-				String id = app.get("id");
-				if (seenUuids.add(extractUuidPortion(id))) {
-					out.add(Map.of("id", id, "name", app.get("name")));
-				}
-			}
-		}
-
 		return out;
 	}
 
 	/**
-	 * The skills a run of an agent in this room would load now, for a caller that
-	 * needs nothing else of the run's config.
-	 *
-	 * @param room        the room, holding its latest options
-	 * @param workspaceId the agent the run would use, or null for none
-	 * @param user        the person the run would be for, or null
-	 * @return the skill refs, the agent's own first, as
-	 *         {@link AgentConfig#getSkills} returns them
+	 * Builds the skill-ref list from workspace resources, CONFIG_JSON, room options,
+	 * and collaboration defaults, deduped by {@code skill_id}. Explicit references
+	 * retain their pinned version when also present in the defaults.
 	 */
-	public static List<Map<String, String>> loadSkills(Room room, String workspaceId, User user) {
-		boolean digitalTwin = workspaceId != null && user != null && SecurityProjectUtils.isDigitalTwin(workspaceId);
-		return resolveSkills(workspaceId, room, loadWorkspaceConfigJson(workspaceId), user, digitalTwin);
-	}
-
-	/**
-	 * The ids of the skills attached to a room, without its agent's own.
-	 *
-	 * @param room the room
-	 * @return the ids, in the order they were attached
-	 */
-	public static Set<String> attachedSkillIds(Room room) {
-		Set<String> skillIds = new LinkedHashSet<>();
-		extractRoomSkills(room).forEach(ref -> skillIds.add(ref.get("skill_id")));
-		return skillIds;
-	}
-
-	/**
-	 * Builds the skill-ref list from workspace resources, CONFIG_JSON, room
-	 * options, and collaboration defaults, deduped by {@code skill_id}. Explicit
-	 * references retain their pinned version when also present in the defaults.
-	 */
-	private static List<Map<String, String>> resolveSkills(String workspaceId, Room room, JSONObject cfgJson, User user,
-			boolean digitalTwin) {
+	private static List<Map<String, String>> resolveSkills(String workspaceId, Room room, JSONObject cfgJson,
+			User user) {
 		List<Map<String, String>> out = new ArrayList<>();
 		Set<String> seen = new LinkedHashSet<>();
 
@@ -580,11 +510,8 @@ public final class AgentConfigLoader {
 			out.add(entry);
 		}
 
-		// the owner's own Collaboration skills they turned on for their assistant, in
-		// chats and routines;
-		// a Digital Twin is someone else's agent, a guest in the chat, and borrows none
-		// of them
-		if (user != null && !digitalTwin && CollaborationRunMode.of(room) != null) {
+		// the owner's own Collaboration skills they turned on for their assistant, in chats and routines
+		if (user != null && CollaborationRunMode.of(room) != null) {
 			for (String skillId : CollaborationSkills.keepMine(user, BrainProfileUtils.assistantSkills(user))) {
 				if (seen.add(skillId)) {
 					out.add(skillRef(skillId, null));
@@ -601,17 +528,13 @@ public final class AgentConfigLoader {
 				}
 			}
 			logger.info("AgentConfigLoader: collaboration skills room={} defaults={} effective={}", room.getId(),
-					SystemDefaultEngines.getCollaborationSkills(),
-					out.stream().map(ref -> ref.get("skill_id")).toList());
+					SystemDefaultEngines.getCollaborationSkills(), out.stream().map(ref -> ref.get("skill_id")).toList());
 		}
 
 		return out;
 	}
 
-	/**
-	 * Parse {@code room.options.skills[]} into a list of skill refs, each marked as
-	 * attached by the room so its staged copy can go when the room detaches it.
-	 */
+	/** Parse {@code room.options.skills[]} into a list of skill refs. */
 	private static List<Map<String, String>> extractRoomSkills(Room room) {
 		List<Map<String, String>> result = new ArrayList<>();
 		String opts = room.getOptions();
@@ -643,9 +566,7 @@ public final class AgentConfigLoader {
 				if (pinEl != null && pinEl.isJsonPrimitive()) {
 					pinned = StringUtils.trimToNull(pinEl.getAsString());
 				}
-				Map<String, String> ref = skillRef(skillId, pinned);
-				ref.put(SkillStager.ATTACHED_BY, SkillStager.ATTACHED_BY_ROOM);
-				result.add(ref);
+				result.add(skillRef(skillId, pinned));
 			}
 		} catch (Exception ignore) {
 			// best-effort parse; bad options blob -> no room skills
@@ -942,21 +863,11 @@ public final class AgentConfigLoader {
 	}
 
 	/**
-	 * An owner's chat also saves the OneDrive copies a finished run changed back
-	 * over their originals, and reviews its finished runs for memories to suggest,
-	 * whatever its agent configures; a routine's runs get neither. Nor does a chat
-	 * with a Digital Twin: what someone else's agent did there is not written back
-	 * to the asker's OneDrive, learned as their memory or filed under their topics.
+	 * An owner's chat also saves the OneDrive copies a finished run changed back over their originals, and reviews
+	 * its finished runs for memories to suggest, whatever its agent configures; a routine's runs get neither.
 	 */
-	private static List<IAgentRunHook> withBuiltInRunHooks(Room room, List<IAgentRunHook> configured,
-			boolean digitalTwin) {
-		if (!digitalTwin && CollaborationNotesSetupAgent.isSetupRoom(room)) {
-			// the one-time notes setup run only needs its notes committed afterwards
-			List<IAgentRunHook> setup = new ArrayList<>(configured);
-			setup.add(new CollaborationNotesSetupAgent.AfterRun());
-			return setup;
-		}
-		if (digitalTwin || !CollaborationRunMode.isChat(room)) {
+	private static List<IAgentRunHook> withBuiltInRunHooks(Room room, List<IAgentRunHook> configured) {
+		if (!CollaborationRunMode.isChat(room)) {
 			return configured;
 		}
 		List<IAgentRunHook> hooks = new ArrayList<>(configured);

@@ -128,11 +128,9 @@ public class AdminDeleteDatabaseReactor extends AbstractReactor {
 		UploadUtilities.removeEngineFromDIHelper(engineId);
 		DeleteFromMasterDB remover = new DeleteFromMasterDB();
 		remover.deleteEngineRDBMS(engineId);
-		SecurityEngineUtils.deleteEngine(this.insight.getUser(), engineId);
+		SecurityEngineUtils.deleteEngine(engineId);
 		UserTrackingUtils.deleteEngine(engineId);
 
-		// By now the database is out of the catalog and the security database,
-		// and a failure to delete its files is only logged
 		try {
 			database.delete();
 		} catch (IOException e) {
