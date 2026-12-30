@@ -34,9 +34,10 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.utils.SecurityProjectUtils;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -44,6 +45,8 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class ReplaySingleStepReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(ReplaySingleStepReactor.class);
+
+	private ObjectMapper json = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
 	/**
 	 * Default constructor for ReplaySingleStepReactor. Initializes the keys this
@@ -74,13 +77,6 @@ public class ReplaySingleStepReactor extends AbstractReactor {
 		Map<String, Object> inputs = getMap(this.keysToGet[3]);
 		int stepId = Integer.parseInt(this.keyValue.get(this.keysToGet[4]));
 		String tabId = this.keyValue.get(this.keysToGet[5]);
-		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
-			throw new IllegalArgumentException("Must input a project id");
-		}
-		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
-			throw new IllegalArgumentException(
-					"Project does not exist or user does not have access to view the project");
-		}
 
 		Map<String, Object> response = replayStep(projectId, sessionId, fileName, stepId, inputs, tabId);
 
@@ -126,7 +122,7 @@ public class ReplaySingleStepReactor extends AbstractReactor {
 				classLogger.warn("Provided tabId {} doesn't match step's tabId {}", tabId, actualTabId);
 			}
 
-			classLogger.info("Found step {} in tab {}: {}", stepId, actualTabId, GSON.toJson(step));
+			classLogger.info("Found step {} in tab {}: {}", stepId, actualTabId, json.valueToTree(step).toString());
 
 			// Get session
 			PlaywrightSession s = this.insight.getUser().getPlaywrightSession(sessionId);
@@ -135,6 +131,20 @@ public class ReplaySingleStepReactor extends AbstractReactor {
 				response.put("error", "Session not found");
 				return response;
 			}
+
+			// Validate step can be executed
+			// String validationError = validateStep(s, step, inputs, actualTabId);
+			// if (validationError != null) {
+			// response.put("status", "failed");
+			// response.put("error", validationError);
+			// response.put("stepId", stepId);
+			// response.put("tabId", actualTabId);
+
+			// ScreenshotResponse screenshot = ScreenshotReactor.screenshot(s, actualTabId);
+			// response.put("screenshot", screenshot);
+
+			// return response;
+			// }
 
 			// Execute the step and capture result
 			PlaywrightStep stepToExecute = step;
@@ -198,7 +208,7 @@ public class ReplaySingleStepReactor extends AbstractReactor {
 				PlaywrightSession s = this.insight.getUser().getPlaywrightSession(sessionId);
 				if (s != null) {
 					String actualTabId = tabId != null && !tabId.isEmpty() ? tabId : "tab-1";
-					if (s.getPage(actualTabId) != null) {
+					if (s.tabPages.containsKey(actualTabId)) {
 						ScreenshotResponse screenshot = ScreenshotReactor.screenshot(s, actualTabId);
 						response.put("screenshot", screenshot);
 					}
@@ -258,12 +268,21 @@ public class ReplaySingleStepReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Reactor that replays a single step by given stepId , sesionId, tabId, and fileName")
-				.key("sessionId", "The id of the current session of the playwright")
-				.key("fileName", "the name of the recorder file")
-				.key("stepId", "The id of the current step that needs to be played")
-				.key("tabId", "The id of the current tab of the playwright");
+	public String getReactorDescription() {
+		return "Reactor that replays a single step by given stepId , sesionId, tabId, and fileName";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals("sessionId")) {
+			return "The id of the current session of the playwright";
+		} else if (key.equals("fileName")) {
+			return "the name of the recorder file";
+		} else if (key.equals("stepId")) {
+			return "The id of the current step that needs to be played";
+		} else if (key.equals("tabId")) {
+			return "The id of the current tab of the playwright";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

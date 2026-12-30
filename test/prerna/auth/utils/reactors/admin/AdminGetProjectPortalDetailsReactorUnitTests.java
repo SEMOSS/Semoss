@@ -50,10 +50,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-/**
- * An admin reads the portal details of a project.
- */
-class AdminGetProjectPortalDetailsReactorUnitTests {
+public class AdminGetProjectPortalDetailsReactorUnitTests {
 
 	private AdminGetProjectPortalDetailsReactor reactor;
 	private Insight insight;
@@ -73,7 +70,7 @@ class AdminGetProjectPortalDetailsReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testAdminUtilsNull() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -83,7 +80,7 @@ class AdminGetProjectPortalDetailsReactorUnitTests {
 	}
 
 	@Test
-	void aMissingProjectIdIsRefused() {
+	void testProjectIdNull() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -94,7 +91,7 @@ class AdminGetProjectPortalDetailsReactorUnitTests {
 	}
 
 	@Test
-	void anEmptyProjectIdIsRefused() {
+	void testProjectIdEmpty() {
 		keyValues.put(ReactorKeysEnum.PROJECT.getKey(), "");
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
@@ -106,7 +103,7 @@ class AdminGetProjectPortalDetailsReactorUnitTests {
 	}
 
 	@Test
-	void anAdminGetsThePortalDetailsOfTheProject() throws IOException {
+	void testProjectId() throws IOException {
 		String projectId = "test";
 		keyValues.put(ReactorKeysEnum.PROJECT.getKey(), projectId);
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
@@ -114,16 +111,19 @@ class AdminGetProjectPortalDetailsReactorUnitTests {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 
+			spu.when(() -> SecurityProjectUtils.testUserProjectIdForAlias(user, projectId)).thenReturn("testy");
+
 			Map<String, Object> portalDetails = new HashMap<>();
 			portalDetails.put("foo", "bar");
 
-			spu.when(() -> SecurityProjectUtils.getProjectPortalDetailsMap(projectId)).thenReturn(portalDetails);
+			spu.when(() -> SecurityProjectUtils.getProjectPortalDetailsMap("testy")).thenReturn(portalDetails);
 			NounMetadata nm = reactor.execute();
 			Map<String, Object> resultMap = (Map<String, Object>) nm.getValue();
 			assertEquals("bar", resultMap.get("foo"));
 			assertEquals(PixelDataType.MAP, nm.getNounType());
 
-			spu.verify(() -> SecurityProjectUtils.getProjectPortalDetailsMap(projectId), times(1));
+			spu.verify(() -> SecurityProjectUtils.testUserProjectIdForAlias(user, "test"), times(1));
+			spu.verify(() -> SecurityProjectUtils.getProjectPortalDetailsMap("testy"), times(1));
 		}
 	}
 

@@ -34,7 +34,6 @@ import java.util.Map;
 
 import com.google.gson.annotations.SerializedName;
 
-import prerna.engine.impl.model.ModelRouterEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.responses.AskImageModelEngineResponse;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
@@ -59,6 +58,22 @@ public class ResponseMessage extends AbstractMessage {
 	private List<Map<String, Object>> toolResponses = new ArrayList<>();
 
 	private transient AskModelEngineResponse<?> modelEngineResponse;
+
+	/**
+	 * Set when this response was produced on a turn during which the conversation
+	 * was auto-compacted. The FE uses it to render the compaction chip and to
+	 * deduplicate the chip on reload.
+	 */
+	@SerializedName("autoCompacted")
+	private boolean autoCompacted = false;
+
+	public boolean getAutoCompacted() {
+		return this.autoCompacted;
+	}
+
+	public void setAutoCompacted(boolean autoCompacted) {
+		this.autoCompacted = autoCompacted;
+	}
 
 	private ResponseMessage() {
 		super();
@@ -270,14 +285,6 @@ public class ResponseMessage extends AbstractMessage {
 			return this;
 		}
 
-		// Model-facing text with a separate display version.
-		public Builder withText(String content, String uiText) {
-			if (content != null && !content.isEmpty()) {
-				message.addPart(new TextMessagePart(content, uiText));
-			}
-			return this;
-		}
-
 		public Builder withType(MessageType type) {
 			// Legacy-only: keep for compatibility, but behavior is driven by parts.
 			message.type = type;
@@ -338,30 +345,7 @@ public class ResponseMessage extends AbstractMessage {
 			Builder builder = new Builder();
 			builder.withModelEngineResponse(llmResponse);
 
-			// Persist only display attribution, not arbitrary provider metadata. The
-			// selected modelId remains the router for room restoration and follow-ups.
-			Map<String, Object> metadata = llmResponse.getMetadata();
-			if (metadata != null) {
-				builder.message.setGoogleInteractions(metadata.get(GoogleInteractionsState.KEY));
-			}
-			if (metadata != null && metadata.get(ModelRouterEngine.METADATA_ROUTED_ENGINE_ID) instanceof String id
-					&& !id.isBlank()) {
-				Map<String, Object> routing = new HashMap<>();
-				for (String key : List.of(ModelRouterEngine.METADATA_ROUTER_ENGINE_ID,
-						ModelRouterEngine.METADATA_ROUTED_ENGINE_ID, ModelRouterEngine.METADATA_ROUTED_ENGINE_NAME,
-						ModelRouterEngine.METADATA_ROUTED_ROUTE_NAME)) {
-					if (metadata.get(key) instanceof String value && !value.isBlank()) {
-						routing.put(key, value);
-					}
-				}
-				if (metadata.get(ModelRouterEngine.METADATA_ROUTING_TRACE) instanceof Map<?, ?> trace) {
-					routing.put("trace", trace);
-				}
-				builder.withMetadata("routing", routing);
-			}
-
 			builder.message.setCacheCreationTokens(llmResponse.getNumberOfCacheCreationTokens());
-			builder.message.setThinkingTokens(llmResponse.getNumberOfThinkingTokens());
 
 			// Prefer parts-based responses, fall back to legacy messageType.
 			if (llmResponse.getParts() != null && !llmResponse.getParts().isEmpty()) {

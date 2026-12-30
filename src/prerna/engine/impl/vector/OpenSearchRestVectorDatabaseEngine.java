@@ -41,6 +41,7 @@ import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -69,10 +70,8 @@ import com.jayway.jsonpath.spi.json.GsonJsonProvider;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.om.Insight;
@@ -116,9 +115,6 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 	private static final String LIST_ALL_RECORDS_RESULTS_PATH = "LIST_ALL_RECORDS_RESULTS_PATH";
 	private static final String NEAREST_NEIGHBOR_QUERY = "NEAREST_NEIGHBOR_QUERY";
 	private static final String NEAREST_NEIGHBOR_RESULTS_PATH = "NEAREST_NEIGHBOR_RESULTS_PATH";
-
-	private static final String HYBRID_SEARCH_PIPELINE_NAME = "semoss-hybrid-pipeline";
-	private static final String PIPELINES_ENDPOINT = "/_search/pipeline";
 
 	private static final String DEFAULT_LIST_DOCUMENTS_QUERY = """
 				{
@@ -183,50 +179,6 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 				  }
 				}
 			""";
-	private static final String HYBRID_PIPELINE_BODY = """
-			{
-			  "phase_results_processors": [
-			    {
-			      "normalization-processor": {
-			        "normalization": {
-			          "technique": "min_max"
-			        },
-			        "combination": {
-			          "technique": "arithmetic_mean"
-			        }
-			      }
-			    }
-			  ]
-			}
-			""";
-	private static final String DEFAULT_HYBRID_NEAREST_NEIGHBOR_QUERY = """
-				{
-				  "from": ${FROM},
-				  "size": ${SIZE},
-				  "query": {
-				    "hybrid": {
-				      "queries": [
-				        {
-				          "match": {
-				            "%s": {
-				              "query": ${QUERY}
-				            }
-				          }
-				        },
-				        {
-				          "knn": {
-				            "${EMBEDDINGS}": {
-				              "vector": ${VECTOR},
-				              "k": ${K},
-				              "filter": ${FILTER}
-				            }
-				          }
-				        }
-				      ]
-				    }
-				  }
-				}
-			""".formatted(VectorDatabaseCSVTable.CONTENT);
 	private static final String DEFAULT_NEAREST_NEIGHBOR_RESULTS_PATH = "$.hits.hits[*]";
 
 	private String clusterUrl = null;
@@ -256,8 +208,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 	private Map<String, String> otherPropsToType = new HashMap<>();
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.clusterUrl = this.smssProp.getProperty(Constants.HOSTNAME);
 		this.username = this.smssProp.getProperty(Constants.USERNAME);
@@ -323,10 +275,6 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 				classLogger.warn("Invalid string value for batch_limit value '{}'. Must be an integer value",
 						batchLimitInput, e);
 			}
-		}
-
-		if (this.useHybridSearch) {
-			ensureHybridPipeline();
 		}
 
 		if (!externallyManagedIndex) {
@@ -404,10 +352,18 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 
 		List<JsonObject> bulkInsert = new ArrayList<>();
 		Map<String, Integer> fileRecordCountMap = new HashMap<>();
+		Set<String> fileNamesSet = new HashSet<>();
+		Map<String, Integer> sourceId = new HashMap<>();
 		for (VectorDatabaseCSVRow row : vectorCsvTable.getRows()) {
 			String source = row.getSource();
-			int index = fileRecordCountMap.getOrDefault(source, 0) + 1;
-			fileRecordCountMap.put(source, index);
+			fileRecordCountMap.put(source, fileRecordCountMap.getOrDefault(source, 0) + 1);
+			int index = 0;
+			if (sourceId.containsKey(source)) {
+				index = sourceId.get(source);
+				sourceId.put(source, ++index);
+			} else {
+				sourceId.put(source, 0);
+			}
 
 			// store creation of the index
 			{
@@ -457,13 +413,13 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			Map<String, Object> index = (Map<String, Object>) item.get("index");
 			if (index.containsKey("error")) {
 				String id = (String) index.get("_id"); // format: fileName_index
-				int lastUnderscore = id.lastIndexOf('_');
-				String fileName = id.substring(0, lastUnderscore);
+				String[] parts = id.split("_");
+				String fileName = parts[0];
 				failedCountPerFile.put(fileName, failedCountPerFile.getOrDefault(fileName, 0) + 1);
 			}
 		}
 		List<FileEmbeddingStatus> fileStatusList = new ArrayList<>();
-		for (String fileName : fileRecordCountMap.keySet()) {
+		for (String fileName : fileNamesSet) {
 			int total = fileRecordCountMap.getOrDefault(fileName, 0);
 			int failed = failedCountPerFile.getOrDefault(fileName, 0);
 			int inserted = total - failed;
@@ -497,7 +453,10 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			throw new NotImplementedException("Document management features are disabled for this instance");
 		}
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -553,8 +512,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 		for (String document : sourceNames) {
 			String documentName = Paths.get(document).getFileName().toString();
 			// remove the physical documents
-			File documentFile = storedDocumentToRemove(new File(DOCUMENT_FOLDER), documentName);
-			if (documentFile != null) {
+			File documentFile = new File(DOCUMENT_FOLDER, documentName);
+			if (documentFile.exists()) {
 				try {
 					FileUtils.forceDelete(documentFile);
 				} catch (IOException e) {
@@ -575,14 +534,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 	@Override
 	public List<Map<String, Object>> nearestNeighborCall(Insight insight, String searchStatement, Number limit,
 			Map<String, Object> parameters) {
-		String nearestNeighborQueryToRun = this.useHybridSearch ? DEFAULT_HYBRID_NEAREST_NEIGHBOR_QUERY
-				: nearestNeighborQuery;
-		String nearestNeighborSearchEndpoint = this.useHybridSearch
-				? SEARCH_ENDPOINT + "?search_pipeline=" + HYBRID_SEARCH_PIPELINE_NAME
-				: SEARCH_ENDPOINT;
-
 		String vectorString = "";
-		if (nearestNeighborQueryToRun.contains("${VECTOR}")) {
+		if (nearestNeighborQuery.contains("${VECTOR}")) {
 			if (!this.modelPropsLoaded) {
 				verifyModelProps();
 			}
@@ -590,9 +543,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 				throw new IllegalArgumentException("Insight must be provided to run Model Engine Encoder");
 			}
 			IModelEngine engine = Utility.getModel(this.embedderEngineId);
-			EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
-					Arrays.asList(new String[] { searchStatement }), insight,
-					EmbeddingPurposeEnum.QUERY.toParameters());
+			EmbeddingsModelEngineResponse embeddingsResponse = engine
+					.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
 			vectorString = GSON.toJson(convertListNumToJsonArray(embeddingsResponse.getResponse().get(0)));
 		}
 
@@ -603,7 +555,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				sizeParam = Integer.parseInt(parameters.get("size") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid size parameter: {}", Utility.cleanLogString(e.getMessage()));
+				classLogger.warn("Given illegal size parameter: ", e.getMessage());
 			}
 		}
 		size = Math.min(limitParam, sizeParam);
@@ -614,7 +566,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				kParam = Integer.parseInt(parameters.get("k") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid k parameter: {}", Utility.cleanLogString(e.getMessage()));
+				classLogger.warn("Given illegal size parameter: ", e.getMessage());
 			}
 		}
 		k = Math.min(kParam, 9999);
@@ -625,7 +577,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				fromParam = Integer.parseInt(parameters.get("from") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid from parameter: {}", Utility.cleanLogString(e.getMessage()));
+				classLogger.warn("Given illegal from parameter: ", e.getMessage());
 			}
 		}
 		baseFrom = Math.max(fromParam, 0);
@@ -667,9 +619,9 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 
 			StringSubstitutor substitutor = new StringSubstitutor(replacements);
 			substitutor.setEnableSubstitutionInVariables(true);
-			String searchString = substitutor.replace(nearestNeighborQueryToRun);
+			String searchString = substitutor.replace(nearestNeighborQuery);
 
-			String searchResponse = getSearchResponse(searchString, nearestNeighborSearchEndpoint);
+			String searchResponse = getSearchResponse(searchString);
 			DocumentContext jsonContext = JsonPath.using(configuration).parse(searchResponse);
 
 			Set<String> hitKeys = new HashSet<>();
@@ -748,7 +700,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				sizeParam = Integer.valueOf(parameters.get("size") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid size parameter: {}", Utility.cleanLogString(e.getMessage()));
+				classLogger.warn("Given illegal size parameter: ", e.getMessage());
 			}
 		}
 		if (sizeParam != null && sizeParam > 0) {
@@ -765,7 +717,10 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			searchAfter = null;
 		}
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<IQueryFilter> filters = (List<IQueryFilter>) parameters.remove("filters");
 		if (filters == null) {
@@ -852,8 +807,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 		for (String source : sources) {
 			Map<String, Object> fileInfo = new HashMap<>();
 			fileInfo.put("fileName", source);
-			File thisF = AbstractVectorDatabaseEngine.storedDocument(documentsDir, source);
-			if (thisF != null && thisF.isFile()) {
+			File thisF = new File(documentsDir, source);
+			if (thisF.exists() && thisF.isFile()) {
 				long fileSizeInBytes = thisF.length();
 				double fileSizeInMB = (double) fileSizeInBytes / (1024);
 				SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
@@ -890,7 +845,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			try {
 				sizeParam = Integer.valueOf(parameters.get("size") + "");
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid size parameter: {}", Utility.cleanLogString(e.getMessage()));
+				classLogger.warn("Given illegal size parameter: ", e.getMessage());
 			}
 		}
 		if (sizeParam != null && sizeParam > 0) {
@@ -1073,34 +1028,12 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 	}
 
 	/**
-	 * Creates the OpenSearch search pipeline used for hybrid (vector + BM25)
-	 * search. Applies min-max score normalization and arithmetic mean combination,
-	 * which is the standard approach for OpenSearch hybrid search (GA since 2.10).
-	 *
-	 * Safe to call on every engine startup — PUT is idempotent.
+	 * 
+	 * @param searchBody
+	 * @return
 	 */
-	private void ensureHybridPipeline() {
-		String url = this.clusterUrl + PIPELINES_ENDPOINT + "/" + HYBRID_SEARCH_PIPELINE_NAME;
-		Map<String, String> headersMap = new HashMap<>();
-		headersMap.put(HttpHeaders.AUTHORIZATION, "Basic " + getCredsBase64Encoded());
-		headersMap.put(HttpHeaders.CONTENT_TYPE, ContentType.APPLICATION_JSON.getMimeType());
-
-		String response = HttpHelperUtility.putRequestStringBody(url, headersMap, HYBRID_PIPELINE_BODY,
-				ContentType.APPLICATION_JSON, null, null, null);
-		if (!parseResponseForAcknowledged(response)) {
-			classLogger.warn("Did not receive acknowledgement when creating hybrid search pipeline '{}'; "
-					+ "hybrid search queries may fail", HYBRID_SEARCH_PIPELINE_NAME);
-		} else {
-			classLogger.info("Hybrid search pipeline '{}' is ready", HYBRID_SEARCH_PIPELINE_NAME);
-		}
-	}
-
 	protected String getSearchResponse(String searchBody) {
-		return getSearchResponse(searchBody, SEARCH_ENDPOINT);
-	}
-
-	protected String getSearchResponse(String searchBody, String searchEndpoint) {
-		String url = this.clusterUrl + "/" + this.indexName + searchEndpoint;
+		String url = this.clusterUrl + "/" + this.indexName + SEARCH_ENDPOINT;
 		Map<String, String> headersMap = new HashMap<>();
 		headersMap.put(HttpHeaders.AUTHORIZATION, "Basic " + getCredsBase64Encoded());
 		headersMap.put(HttpHeaders.CONTENT_TYPE, "application/json");
@@ -1185,7 +1118,7 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 				return false;
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed HEAD request to {}", url, e);
+			classLogger.error("Failed HEAD request to {}: {}", url, e.getMessage());
 			throw new RuntimeException("Failed to check index existence; see above log.", e);
 		}
 	}

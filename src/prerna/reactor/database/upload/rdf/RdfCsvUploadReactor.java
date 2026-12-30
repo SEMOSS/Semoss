@@ -28,6 +28,7 @@
 package prerna.reactor.database.upload.rdf;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Hashtable;
@@ -36,7 +37,7 @@ import java.util.Map;
 
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.core.config.Configurator;
-import org.eclipse.rdf4j.model.vocabulary.RDF;
+import org.openrdf.model.vocabulary.RDF;
 
 import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
@@ -47,39 +48,16 @@ import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.engine.impl.rdf.RDFDefaultDatabaseTypeFactory;
 import prerna.engine.impl.rdf.RdfUploadReactorUtility;
 import prerna.poi.main.helper.CSVFileHelper;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.database.upload.AbstractDatabaseUploadFileReactor;
 import prerna.util.Constants;
 import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
-/**
- * Loads a delimited file, such as a CSV file, into an RDF database as triples.
- * It creates a new database, or adds the rows to an existing one. The metamodel
- * says which columns are nodes, which columns are properties of a node, and how
- * the nodes are related.
- * <p>
- * The parameters are {@code database}, the name of the new database or the id
- * of the existing one, {@code filePath}, the file, {@code existing}, which is
- * true to add to an existing database, {@code delimiter}, {@code dataTypeMap},
- * {@code newHeaders}, {@code additionalDataTypes}, {@code metamodel},
- * {@code propFile}, a file with the metamodel that is used when
- * {@code metamodel} is missing, {@code startRow}, {@code endRow} and
- * {@code customBaseURI}, the base of the URIs for the loaded data.
- * <p>
- * Returns a map with the details of the database.
- */
 public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 
-	/**
-	 * The reader of the uploaded file, or null when the file is not opened yet.
-	 */
 	private CSVFileHelper helper;
 
-	/**
-	 * Creates the reactor and sets its parameters.
-	 */
 	public RdfCsvUploadReactor() {
 		this.keysToGet = new String[] { UploadInputUtility.DATABASE, UploadInputUtility.FILE_PATH,
 				UploadInputUtility.ADD_TO_EXISTING, UploadInputUtility.DELIMITER, UploadInputUtility.DATA_TYPE_MAP,
@@ -88,31 +66,12 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 				UploadInputUtility.CUSTOM_BASE_URI };
 	}
 
-	/**
-	 * Describes the command, and gives the types and descriptions of some of its
-	 * parameters.
-	 */
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Uploads a delimited file (CSV, TSV, etc.) to create a new RDF (triplestore) database or append to an existing one. "
-						+ "Triples for nodes, properties, and relationships are generated from a user-defined metamodel.")
-				.key("additionalDataTypes", key -> key.type(Map.class))
-				.key("customBaseURI",
-						"The base URI for the instance triples the upload writes, which a new database also keeps as its base URI; defaults to the server's SEMOSS URI.")
-				.key("dataTypeMap", key -> key.type(Map.class))
-				.key("existing", key -> key.type(Boolean.class).description(
-						"Whether to add the file's data to an existing database (true) instead of creating a new one (false, the default)."))
-				.key("metamodel", key -> key.type(Map.class)).key("newHeaders", key -> key.type(Map.class))
-				.key("startRow", key -> key.type(Integer.class));
+	public String getReactorDescription() {
+		return "Uploads a delimited file (CSV, TSV, etc.) to create a new RDF (triplestore) database or append to an existing one. "
+				+ "Triples for nodes, properties, and relationships are generated from a user-defined metamodel.";
 	}
 
-	/**
-	 * Creates the OWL file, the temporary settings file and an empty RDF database,
-	 * and loads the rows of the file into it. The metadata is written to the OWL
-	 * and to the database itself, and the metamodel is saved as a JSON file in the
-	 * folder of the database.
-	 */
 	@Override
 	public void generateNewDatabase(User user, String newDatabaseName, String filePath) throws Exception {
 		final String delimiter = UploadInputUtility.getDelimiter(this.store);
@@ -145,8 +104,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		this.database.setEngineId(this.databaseId);
 		this.database.setEngineName(newDatabaseName);
 		this.database.open(this.tempSmss.getAbsolutePath());
-		// Declare the base types of the database: Concept is a class, and Relation is a
-		// property
 		String semossURI = Utility.getDIHelperProperty(Constants.SEMOSS_URI);
 		String sub = semossURI + "/" + Constants.DEFAULT_NODE_CLASS;
 		String typeOf = RDF.TYPE.stringValue();
@@ -159,17 +116,12 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		stepCounter++;
 
 		logger.info("{}. Start loading data..", stepCounter);
-		// Hide the info messages while the rows are loaded
 		Configurator.setLevel(logger.getName(), Level.WARN);
 		this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap,
 				(Map<String, String>) metamodelProps.get(UploadInputUtility.NEW_HEADERS));
 
 		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		// Keep the base URI in the OWL, so that a query can build the URIs of the
-		// loaded data
 		owlEngine.addCustomBaseURI(baseUri);
-		// The result has three arrays that match by index: the headers, their types and
-		// their additional types
 		Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(this.helper, dataTypesMap,
 				(Map<String, String>) metamodelProps.get(UploadInputUtility.ADDITIONAL_DATA_TYPES));
 		String[] headers = (String[]) headerTypesArr[0];
@@ -180,8 +132,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		stepCounter++;
 
 		logger.info("{}. Commit database metadata...", stepCounter);
-		// Also store the concepts, relationships and properties of the OWL in the
-		// database itself
 		RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
 		// add the owl metadata
 		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
@@ -207,12 +157,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		logger.info("{}. Complete", stepCounter);
 	}
 
-	/**
-	 * Adds the rows of the file to the RDF database, and adds new concepts,
-	 * relationships and properties to its OWL. The metamodel is saved as a JSON
-	 * file in the folder of the database. An error is thrown when the database is
-	 * not an RDF database.
-	 */
 	@Override
 	public void addToExistingDatabase(String filePath) throws Exception {
 		// get existing database
@@ -222,7 +166,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		}
 
 		logger.info("{}. Get database upload input...", stepCounter);
-		// Hide the info messages while the rows are loaded
 		Configurator.setLevel(logger.getName(), Level.WARN);
 		final String delimiter = UploadInputUtility.getDelimiter(this.store);
 		Map<String, Object> metamodelProps = UploadInputUtility.getMetamodelProps(this.store, this.insight);
@@ -234,8 +177,7 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		logger.info("{}. Parsing file metadata...", stepCounter);
 		this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap,
 				(Map<String, String>) metamodelProps.get(UploadInputUtility.NEW_HEADERS));
-		// The result has three arrays that match by index: the headers, their types and
-		// their additional types
+		// get the user selected datatypes for each header
 		Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(this.helper, dataTypesMap,
 				(Map<String, String>) metamodelProps.get(UploadInputUtility.ADDITIONAL_DATA_TYPES));
 		String[] headers = (String[]) headerTypesArr[0];
@@ -252,8 +194,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		stepCounter++;
 
 		logger.warn("{}. Committing database metadata....", stepCounter);
-		// Also store the concepts, relationships and properties of the OWL in the
-		// database itself
 		RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
 		// add the owl metadata
 		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
@@ -275,9 +215,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		logger.info("{}. Complete", stepCounter);
 	}
 
-	/**
-	 * Closes the reader of the file when the file was opened.
-	 */
 	@Override
 	public void closeFileHelpers() {
 		if (this.helper != null) {
@@ -285,19 +222,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		}
 	}
 
-	/**
-	 * Turns the maps of the metamodel into lists of text, which
-	 * {@link #processRelationships} splits again for each row. A part of the
-	 * metamodel that is missing adds nothing.
-	 *
-	 * @param metamodel    the metamodel of the file
-	 * @param nodePropList receives each property of a node, as
-	 *                     {@code node%property}
-	 * @param relationList receives each relationship, as
-	 *                     {@code fromNode@relationship@toNode}
-	 * @param relPropList  receives each property of a relationship, as
-	 *                     {@code relationship%property}
-	 */
 	private void parseMetamodel(Map<String, Object> metamodel, List<String> nodePropList, List<String> relationList,
 			List<String> relPropList) {
 		// get node properties
@@ -339,18 +263,10 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 	////////////// Methods to insert data///////////////////////////////
 	///////////////////////////////////////////////////////////////////
 	/**
-	 * Reads the rows of the file and writes the triples of their relationships and
-	 * node properties to the database. New concepts, relationships and properties
-	 * are added to the OWL. The number of the last row that was loaded is stored in
-	 * the metamodel as its end row.
-	 *
-	 * @param database  the RDF database to load into
-	 * @param owlEngine the write engine of the OWL of the database
-	 * @param helper    the reader of the file, placed after the header row
-	 * @param headers   the column names, in the order of the values in a row
-	 * @param dataTypes the data type of each column, in the same order
-	 * @param metamodel the metamodel of the file, with its start row and its
-	 *                  optional end row
+	 * Create all the triples associated with the relationships specified in the
+	 * prop file
+	 * 
+	 * @throws IOException
 	 */
 	private void processRelationships(IDatabaseEngine database, WriteOWLEngine owlEngine, CSVFileHelper helper,
 			List<String> headers, SemossDataType[] dataTypes, Map<String, Object> metamodel) {
@@ -365,8 +281,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		int startRow = (int) metamodel.get(Constants.START_ROW);
 		// start count at 1 just row 1 is the header
 		int count = 1;
-		// Skip the rows before the start row. The default start row is 2, which skips
-		// nothing
 		while (count < startRow - 1 && helper.getNextRow() != null) {
 			count++;
 		}
@@ -378,13 +292,10 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 
 		List<Object[]> allInsertStatements = new ArrayList<>();
 
-		// count is the number of the last row that was loaded, so the end row itself is
-		// still loaded
 		while ((values = helper.getNextRow()) != null && count < endRow) {
 			// process all relationships in row
 			for (int relIndex = 0; relIndex < relationList.size(); relIndex++) {
 				String relation = relationList.get(relIndex);
-				// A relationship is written as fromNode@relationship@toNode
 				String[] strSplit = relation.split("@");
 				// get the subject and object for triple (the two indexes)
 				String sub = strSplit[0].trim();
@@ -400,7 +311,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 				}
 				// if no user specified URI, use generic URI
 				else {
-					// A plus sign joins several columns into one node
 					if (sub.contains("+")) {
 						subject = processAutoConcat(sub);
 					} else {
@@ -423,13 +333,12 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 
 				String subjectValue = createInstanceValue(sub, values, headers);
 				String objectValue = createInstanceValue(obj, values, headers);
-				// A relationship needs a value for both of its nodes
 				if (subjectValue.isEmpty() || objectValue.isEmpty()) {
 					continue;
 				}
 
-				// Collect the properties of this relationship. The text before the percent sign
-				// has to be the whole relationship, as fromNode@relationship@toNode
+				// look through all relationship properties for the specific
+				// relationship
 				Hashtable<String, Object> propHash = new Hashtable<String, Object>();
 
 				for (int relPropIndex = 0; relPropIndex < relPropList.size(); relPropIndex++) {
@@ -469,7 +378,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 			for (int relIndex = 0; relIndex < nodePropList.size(); relIndex++) {
 				Hashtable<String, Object> nodePropHash = new Hashtable<String, Object>();
 				String relation = nodePropList.get(relIndex);
-				// A node property is written as node%property
 				String[] strSplit = relation.split("%");
 				// get the subject (the first index) and objects for triple
 				String sub = strSplit[0].trim();
@@ -523,7 +431,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 				logger.info("Done processing {} number of rows", count);
 			}
 
-			// Write the triples in batches, so that they do not all stay in memory
 			if (allInsertStatements.size() > 1000) {
 				((IRDFDatabase) database).bulkInsert(allInsertStatements);
 				logger.info("Bulk inserted {} triples into the database", allInsertStatements.size());
@@ -536,23 +443,20 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 			allInsertStatements.clear();
 		}
 		logger.info("Completed {} number of rows", count);
-		// The metamodel is saved to a file after the load, with the last row as its end
-		// row
 		metamodel.put(Constants.END_ROW, count);
 	}
 
 	/**
-	 * Gets the name of a node instance from a row. A node can join several columns,
-	 * written as {@code First+Last}. Their values are then joined with a dash, and
-	 * an empty value becomes the text null. The data type of the column does not
-	 * matter, since a URI is always text.
-	 *
-	 * @param subject the column of the node, or several columns joined with a plus
-	 *                sign
-	 * @param values  the values of the row
-	 * @param headers the column names, in the order of the values
-	 * @return the cleaned name, or an empty text when the node is one column
-	 *         without a value
+	 * Gets the instance value for a given subject. The subject can be a
+	 * concatenation. Note that we do not care about the data type for this since a
+	 * URI is always a string
+	 * 
+	 * @param subject        The subject type (i.e. concept, or header name) to get
+	 *                       the instance value for
+	 * @param values         String[] containing the values for the row
+	 * @param colNameToIndex Map containing the header names to index within the
+	 *                       values array
+	 * @return The return is the value for the instance
 	 */
 	private String createInstanceValue(String subject, String[] values, List<String> headers) {
 		String retString = "";
@@ -586,13 +490,6 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		return retString;
 	}
 
-	/**
-	 * Builds the name of a concept that joins several columns, such as
-	 * {@code FirstLast} for {@code First+Last}.
-	 *
-	 * @param input the column names, joined with a plus sign
-	 * @return the column names without the plus signs, cleaned for use in a URI
-	 */
 	private String processAutoConcat(String input) {
 		String[] split = input.split("\\+");
 		String output = "";
