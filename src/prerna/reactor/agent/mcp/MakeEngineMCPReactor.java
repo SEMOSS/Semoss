@@ -46,15 +46,14 @@ import org.json.JSONObject;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRDFDatabase;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.IReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.ReactorFactory;
 import prerna.reactor.agent.mcp.MCPUtility.MCPDisplayOption;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
@@ -129,7 +128,12 @@ public class MakeEngineMCPReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		User user = requireUser();
+
+		User user = this.insight.getUser();
+		// check if user is logged in
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		String engineId = this.keyValue.get(ReactorKeysEnum.ENGINE.getKey());
 		if (!SecurityEngineUtils.userCanEditEngine(user, engineId)) {
@@ -183,7 +187,7 @@ public class MakeEngineMCPReactor extends AbstractReactor {
 				}
 			} else {
 				thisReactor = ReactorFactory.getReactor(this.insight, reactorNames.get(i), null,
-						this.insight.getCurrentFrame());
+						this.insight.getCurFrame());
 				reactorTool = thisReactor.asMcpTool();
 			}
 			try {
@@ -241,12 +245,8 @@ public class MakeEngineMCPReactor extends AbstractReactor {
 					classLogger.error(
 							"Invalid type for SMSS_MCP_UI in reactor '{}'; expected a map of key-value pairs.",
 							reactorNames.get(i));
-					throw new IllegalArgumentException("Invalid type for SMSS_MCP_UI in reactor '" + reactorNames.get(i)
+					throw new IllegalArgumentException("Invalid type for SMSS_MCP_UI in reactor '" + uiMap
 							+ "'; expected a map of key-value pairs.");
-				}
-				// an entry may set only the execution mode
-				if (uiMap == null) {
-					uiMap = new HashMap<>();
 				}
 				if (uiMap.containsKey(MCPUtility.UI_RESOURCE_URI)) {
 					uiJson.put(MCPUtility.UI_RESOURCE_URI, uiMap.get(MCPUtility.UI_RESOURCE_URI));
@@ -264,20 +264,10 @@ public class MakeEngineMCPReactor extends AbstractReactor {
 					String displayString = (displayEnum != null) ? displayEnum.getValue() : null;
 					uiJson.put(MCPUtility.UI_DISPLAY_LOCATION, displayString);
 				}
-				MCPUtility.copyUiHints(uiMap, uiJson);
 			}
 			meta.put(MCPUtility.SMSS_MCP_UI, uiJson);
 
 			reactorTool.put("_meta", meta);
-
-			// a function engine already describes its own name, purpose, and
-			// parameters, so present the executor as that function rather than as a
-			// tool taking an opaque map. this runs after the meta is stamped so
-			// SMSS_FUNCTION_NAME keeps pointing at the reactor being run
-			if (thisReactor instanceof ExecuteFunctionEngineReactor && engine instanceof IFunctionEngine) {
-				MCPFunctionEngineUtility.applyFunctionEngineDefinition(reactorTool, (IFunctionEngine) engine);
-			}
-
 			toolsArray.put(reactorTool);
 		}
 
@@ -318,12 +308,15 @@ public class MakeEngineMCPReactor extends AbstractReactor {
 		}
 
 		// add tags
-		MCPUtility.addMCPTag(user, engine);
+		MCPUtility.addMCPTag(engine);
 		boolean mcpEnabled = engine.isMCPEnabled();
 		if (!mcpEnabled) {
+			String smssFilePath = engine.getSmssFilePath();
+			Map<String, String> mcpEnabledMap = new HashMap<>();
+			mcpEnabledMap.put(Constants.MCP_ENABLED, "true");
 			try {
-				engine.updateSetting(Constants.MCP_ENABLED, "true");
-				engine.reload();
+				Utility.changePropertiesFileValue(smssFilePath, mcpEnabledMap, false);
+				engine.open(smssFilePath);
 			} catch (Exception e) {
 				throw new IllegalArgumentException("Error enabling mcp in smss");
 			}
@@ -356,12 +349,20 @@ public class MakeEngineMCPReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Generates a mcp/pixel_mcp.json file from a set of reactors")
-				.key(ReactorKeysEnum.ENGINE, "The engine to add MCP tools from")
-				.key(ReactorKeysEnum.REACTOR, "The list of reactors to turn into mcp tools in the pixel_mcp.json")
-				.key(ReactorKeysEnum.COMMENT_KEY,
-						"Comment to add while saving the files within the git repository for the engine");
+	public String getReactorDescription() {
+		return "Generates a mcp/pixel_mcp.json file from a set of reactors";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
+			return "The engine to add MCP tools from";
+		} else if (key.equals(ReactorKeysEnum.REACTOR.getKey())) {
+			return "The list of reactors to turn into mcp tools in the pixel_mcp.json";
+		} else if (key.equals(ReactorKeysEnum.COMMENT_KEY.getKey())) {
+			return "Comment to add while saving the files within the git repository for the engine";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

@@ -1,15 +1,7 @@
 from typing import List, Dict, Any, Optional, Tuple, Union
 import json
-import mimetypes
 from pydantic import BaseModel
-from ...utils import string_to_bool
-from ..semoss_base.document_input import attached_file_text
-from ..semoss_base.media_types import (
-    decode_base64_text,
-    is_text_mime_type,
-    normalize_text_mime_type,
-    prepare_base64_media,
-)
+from ...utils import get_image_extension, string_to_bool
 from ..semoss_base.builtin_tools import (
     built_in_tool_request_fields,
     normalize_built_in_tools,
@@ -41,7 +33,6 @@ from ..semoss_base.semoss_models import (
     SEMOSSMediaContent,
     SEMOSSMediaInputType,
     ModelSettings,
-    parse_multimodal_tool_response,
 )
 
 
@@ -209,21 +200,22 @@ class OpenAIMessageBuilder:
                             )
                             content_parts = []
 
-                        output = p.tool_result.output or "Tool executed successfully."
-                        blocks = parse_multimodal_tool_response(output)
                         openai_messages.append(
                             OpenAIResponsesToolCallOutput(
                                 type="function_call_output",
                                 call_id=p.tool_result.id,
-                                output=self._build_responses_tool_output(
-                                    output, blocks
-                                ),
+                                output=p.tool_result.output,
                             )
                         )
 
                     elif p.type == SEMOSSMessagePartType.THINKING:
-                        # Chat reasoning is not a Responses API input item.
-                        continue
+                        thinking_dict = {
+                            "type": "thinking",
+                            "thinking": p.thinking,
+                        }
+                        if self.thinking_signature:
+                            thinking_dict["signature"] = self.thinking_signature
+                        content_parts.append(thinking_dict)
 
                 # this message might be a tool result with no other content
                 # in that case we don't want to add an additional message with empty content
@@ -272,13 +264,11 @@ class OpenAIMessageBuilder:
                     continue
 
                 if message.type == "INPUT_TOOL_EXEC" and message.tool_call_id:
-                    output = message.content or "Tool executed successfully."
-                    blocks = parse_multimodal_tool_response(output)
                     openai_messages.append(
                         OpenAIResponsesToolCallOutput(
                             type="function_call_output",
                             call_id=message.tool_call_id,
-                            output=self._build_responses_tool_output(output, blocks),
+                            output=message.content,
                         )
                     )
                     if is_last:
@@ -364,7 +354,6 @@ class OpenAIMessageBuilder:
             if message.parts:
                 content_parts = []
                 tool_call_parts = []
-                reasoning_fields = {}
                 is_assistant = message.io != "INPUT"
                 assistant_media_parts = []
                 for p in message.parts:
@@ -444,40 +433,36 @@ class OpenAIMessageBuilder:
                         )
 
                     elif p.type == SEMOSSMessagePartType.THINKING:
-                        if (
-                            is_assistant
-                            and self.model_settings.preserve_reasoning_content
-                            and p.source in {"reasoning_content", "reasoning"}
-                        ):
-                            reasoning_fields[p.source] = (
-                                reasoning_fields.get(p.source, "") + p.thinking
-                            )
+                        thinking_dict = {
+                            "type": "thinking",
+                            "thinking": p.thinking,
+                        }
+                        if self.thinking_signature:
+                            thinking_dict["signature"] = self.thinking_signature
+                        content_parts.append(thinking_dict)
 
-                if (
-                    len(content_parts) == 1
-                    and isinstance(content_parts[0], OpenAITextContentPart)
-                    and self.simplify_messages
-                ):
-                    content = content_parts[0].text
-                else:
-                    content = content_parts
-
+                # openai does not allow text with tool calls
+                # so if tool call we will drop the text portion
                 if tool_call_parts:
                     openai_messages.append(
                         OpenAIMessage(
                             role="assistant",
-                            content=(
-                                content
-                                if self.model_settings.preserve_reasoning_content
-                                else ""
-                            ),
+                            content="",
                             tool_calls=tool_call_parts,
-                            **reasoning_fields,
                         ),
                     )
                 # this message might be a tool result with no other content
                 # in that case we don't want to add an additional message with empty content
-                elif content_parts or reasoning_fields:
+                elif content_parts:
+                    if (
+                        len(content_parts) == 1
+                        and isinstance(content_parts[0], OpenAITextContentPart)
+                        and self.simplify_messages
+                    ):
+                        content = content_parts[0].text
+                    else:
+                        content = content_parts
+
                     openai_messages.append(
                         OpenAIMessage(
                             role=(
@@ -486,7 +471,6 @@ class OpenAIMessageBuilder:
                                 else OpenAIRoles.ASSISTANT.value
                             ),
                             content=content,
-                            **reasoning_fields,
                         )
                     )
 
@@ -579,26 +563,13 @@ class OpenAIMessageBuilder:
                 if is_last:
                     param_map.update(message.param_map)
 
-        if self.model_settings.chat_reasoning_mode == "chat_template":
-            # Laguna and similar endpoints use a template switch, not OpenAI effort.
-            reasoning = normalize_reasoning(param_map, self.model_settings)
-            extra_body = dict(param_map.get("extra_body") or {})
-            template_kwargs = dict(extra_body.get("chat_template_kwargs") or {})
-            template_kwargs["enable_thinking"] = reasoning is not None
-            extra_body["chat_template_kwargs"] = template_kwargs
-            param_map["extra_body"] = extra_body
-            param_map.pop("reasoning_effort", None)
-        elif self.model_settings.chat_reasoning_mode == "none":
-            normalize_reasoning(param_map, self.model_settings)
-            param_map.pop("reasoning_effort", None)
-        else:
-            try:
-                reasoning_effort = self._resolve_reasoning_effort(param_map)
-                if reasoning_effort:
-                    param_map["reasoning_effort"] = reasoning_effort
-                    param_map.pop("temperature", None)
-            except Exception:
-                pass
+        try:
+            reasoning_effort = self._resolve_reasoning_effort(param_map)
+            if reasoning_effort:
+                param_map["reasoning_effort"] = reasoning_effort
+                param_map.pop("temperature", None)
+        except Exception:
+            pass
 
         has_schema = param_map.get("schema", False)
         if has_schema:
@@ -1062,37 +1033,6 @@ class OpenAIMessageBuilder:
         else:
             raise ValueError(f"Unknown message type: {message_type}")
 
-    def _build_responses_tool_output(self, output: str, blocks):
-        """Convert SEMOSS multimodal blocks to Responses API tool content.
-        Images become input_image data-URIs; documents become input_file blocks."""
-        if blocks is None:
-            return output or "Tool executed successfully."
-        result = []
-        for b in blocks:
-            if b.type == "text":
-                result.append({"type": "input_text", "text": b.text})
-            elif not b.data:
-                continue  # unresolved file ref - Java should have inlined this
-            elif b.type == "image":
-                data, mime = prepare_base64_media(b, "image/png")
-                result.append(
-                    {"type": "input_image", "image_url": f"data:{mime};base64,{data}"}
-                )
-            else:
-                data, mime = prepare_base64_media(b, "application/pdf")
-                mime = normalize_text_mime_type(
-                    mime, preserve={"text/csv", "text/tab-separated-values"}
-                )
-                result.append(
-                    {
-                        "type": "input_file",
-                        "filename": "document"
-                        + (mimetypes.guess_extension(mime) or ""),
-                        "file_data": f"data:{mime};base64,{data}",
-                    }
-                )
-        return result if result else (output or "Tool executed successfully.")
-
     def _build_text_content_part(
         self, content: str, type: Optional[str] = "input_text"
     ) -> OpenAITextContentPart:
@@ -1106,7 +1046,6 @@ class OpenAIMessageBuilder:
         self, media_content: List[SEMOSSMediaContent] = []
     ) -> List[
         Union[
-            OpenAITextContentPart,
             OpenAIImageContentPart,
             OpenAIFileContentPart,
             OpenAIResponsesImageContentPart,
@@ -1123,7 +1062,6 @@ class OpenAIMessageBuilder:
     def _build_media_content_single_part(
         self, media: SEMOSSMediaContent = None
     ) -> Union[
-        OpenAITextContentPart,
         OpenAIImageContentPart,
         OpenAIFileContentPart,
         OpenAIResponsesImageContentPart,
@@ -1156,7 +1094,6 @@ class OpenAIMessageBuilder:
             return OpenAIImageContentPart(image_url=image_url)
 
     def _build_base64_media_content(self, media_content: SEMOSSMediaContent) -> Union[
-        OpenAITextContentPart,
         OpenAIImageContentPart,
         OpenAIFileContentPart,
         OpenAIResponsesImageContentPart,
@@ -1168,29 +1105,23 @@ class OpenAIMessageBuilder:
                 "The media type was specified as base64 but no data was provided."
             )
 
-        data, mime_type = prepare_base64_media(media_content)
-        if self.chat_type != "responses" and is_text_mime_type(mime_type):
-            # Chat Completions accepts PDF files only; send textual attachments
-            # as text content while retaining the filename as context.
-            text = decode_base64_text(data)
-            if media_content.file_name:
-                text = attached_file_text(media_content.file_name, text)
-            return self._build_text_content_part(text)
+        if not media_content.mime_type:
+            media_content.mime_type = get_image_extension(media_content.data)
 
-        mime_type = normalize_text_mime_type(
-            mime_type, preserve={"text/csv", "text/tab-separated-values"}
-        )
-        data_uri = f"data:{mime_type};base64,{data}"
+        if media_content.mime_type == "image/jpg":
+            media_content.mime_type = "image/jpeg"
+
+        data_uri = f"data:{media_content.mime_type};base64,{media_content.data}"
 
         if self.chat_type == "responses":
-            if mime_type.startswith("image/"):
+            if media_content.mime_type.startswith("image"):
                 return OpenAIResponsesImageContentPart(image_url=data_uri)
             else:
                 return OpenAIResponsesFileContentPart(
                     filename=media_content.file_name, file_data=data_uri
                 )
         else:
-            if mime_type.startswith("image/"):
+            if media_content.mime_type.startswith("image"):
                 image_url = OpenAIImageURL(
                     url=data_uri, detail=OpenAIImageDetail.AUTO.value
                 )

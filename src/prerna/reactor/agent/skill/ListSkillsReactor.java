@@ -33,7 +33,6 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -41,7 +40,6 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.skill.SkillScanner.DiscoveredSkill;
 import prerna.reactor.agent.skill.SkillScanner.SkillFile;
 import prerna.sablecc2.om.PixelDataType;
@@ -49,7 +47,6 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
-import prerna.util.ValueUtils;
 
 /**
  * Lists every skill discovered on disk under the conventional skill-host
@@ -121,8 +118,8 @@ public class ListSkillsReactor extends AbstractReactor {
 		organizeKeys();
 		Logger logger = getLogger(this.getClass().getName());
 
-		String projectId = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.PROJECT.getKey()));
-		String roomId = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey()));
+		String projectId = trimToNull(this.keyValue.get(ReactorKeysEnum.PROJECT.getKey()));
+		String roomId = trimToNull(this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey()));
 		if (projectId != null && roomId != null) {
 			throw new IllegalArgumentException("Specify only one of project or roomId, not both.");
 		}
@@ -173,11 +170,11 @@ public class ListSkillsReactor extends AbstractReactor {
 		}
 
 		if (roomId != null) {
-			Pair<String, String> userIdAndType = resolveUserIdAndType(user);
-			if (userIdAndType == null) {
+			String userId = resolveUserId(user);
+			if (userId == null) {
 				throw new IllegalArgumentException("Listing skills by roomId requires an authenticated user.");
 			}
-			Room room = ModelInferenceLogsUtils.getRoomById(roomId, userIdAndType);
+			Room room = ModelInferenceLogsUtils.getRoomById(roomId, userId);
 			if (room == null) {
 				throw new IllegalArgumentException("Room '" + roomId + "' not found or not accessible.");
 			}
@@ -206,45 +203,54 @@ public class ListSkillsReactor extends AbstractReactor {
 		return out;
 	}
 
-	/**
-	 * Reads the id and login type of the user's primary login, the user a room is
-	 * read for.
-	 *
-	 * @param user the user, or null
-	 * @return the id and login type, or null when there is no signed in user
-	 */
-	private static Pair<String, String> resolveUserIdAndType(User user) {
-		AuthProvider login = user == null ? null : user.getPrimaryLogin();
-		if (login == null || user.getAccessToken(login) == null) {
+	private static String trimToNull(String s) {
+		if (s == null) {
 			return null;
 		}
-		return Pair.with(user.getAccessToken(login).getId(), login.getLabel());
+		String trimmed = s.trim();
+		return trimmed.isEmpty() ? null : trimmed;
+	}
+
+	private static String resolveUserId(User user) {
+		if (user == null || user.getLogins() == null || user.getLogins().isEmpty()) {
+			return null;
+		}
+		AuthProvider login = user.getLogins().get(0);
+		return user.getAccessToken(login) == null ? null : user.getAccessToken(login).getId();
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Lists every skill discovered on disk under <root|client|java|py>/(.skills|.agents/skills|"
-						+ ".agents/skill|.claude/skills|.claude/skill)/<name>/SKILL.md, deduplicated by name "
-						+ "(first-match-wins, matching LoadSkill precedence). Scans the given project's assets folder "
-						+ "(project) or room folder (roomId); defaults to the current insight when neither is given. "
-						+ "Returns a list of skill maps {name, path, directory, description}; pass includeContent=true "
-						+ "to add a 'content' entry with each SKILL.md body (everything after the frontmatter), or "
-						+ "includeAll=true to also add a 'files' array crawling the rest of each skill folder "
-						+ "(implies includeContent). Reads the filesystem, not the DB "
-						+ "(skill projects are listed via MyProjects with type=SKILL).")
-				.key(ReactorKeysEnum.PROJECT,
-						"Optional. Project id whose assets folder to scan for skills. Requires view access "
-								+ "to the project. Mutually exclusive with roomId.")
-				.key(ReactorKeysEnum.ROOM_ID,
-						"Optional. Room id whose folder to scan for skills. Must be a room you own. "
-								+ "Mutually exclusive with projectId.")
-				.key(INCLUDE_CONTENT,
-						"Optional (default false). When true, each skill map includes a 'content' entry "
-								+ "with the SKILL.md body - everything after the YAML frontmatter.")
-				.key(INCLUDE_ALL,
-						"Optional (default false). When true, also crawl every other file in each skill's "
-								+ "directory into a 'files' array, each {path, directory, content} relative to the "
-								+ "working directory (same shape as the skill itself). Implies includeContent=true.");
+	public String getReactorDescription() {
+		return "Lists every skill discovered on disk under <root|client|java|py>/(.skills|.agents/skills|"
+				+ ".agents/skill|.claude/skills|.claude/skill)/<name>/SKILL.md, deduplicated by name "
+				+ "(first-match-wins, matching LoadSkill precedence). Scans the given project's assets folder "
+				+ "(project) or room folder (roomId); defaults to the current insight when neither is given. "
+				+ "Returns a list of skill maps {name, path, directory, description}; pass includeContent=true "
+				+ "to add a 'content' entry with each SKILL.md body (everything after the frontmatter), or "
+				+ "includeAll=true to also add a 'files' array crawling the rest of each skill folder "
+				+ "(implies includeContent). Reads the filesystem, not the DB "
+				+ "(skill projects are listed via MyProjects with type=SKILL).";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (ReactorKeysEnum.PROJECT.getKey().equals(key)) {
+			return "Optional. Project id whose assets folder to scan for skills. Requires view access "
+					+ "to the project. Mutually exclusive with roomId.";
+		}
+		if (ReactorKeysEnum.ROOM_ID.getKey().equals(key)) {
+			return "Optional. Room id whose folder to scan for skills. Must be a room you own. "
+					+ "Mutually exclusive with projectId.";
+		}
+		if (INCLUDE_CONTENT.equals(key)) {
+			return "Optional (default false). When true, each skill map includes a 'content' entry "
+					+ "with the SKILL.md body - everything after the YAML frontmatter.";
+		}
+		if (INCLUDE_ALL.equals(key)) {
+			return "Optional (default false). When true, also crawl every other file in each skill's "
+					+ "directory into a 'files' array, each {path, directory, content} relative to the "
+					+ "working directory (same shape as the skill itself). Implies includeContent=true.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

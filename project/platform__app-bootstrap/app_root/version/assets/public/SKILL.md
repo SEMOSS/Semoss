@@ -1,6 +1,6 @@
 ---
 name: app-bootstrap
-description: Use when scaffolding a platform app from scratch in any flavor - plain HTML, vanilla TS, or React - or when an existing app's plumbing is wrong - blank screen on load, "module is required", "No response" from a pixel, a login screen that never clears, or pixels that succeed in isolation but fail against the project. Covers the Insight lifecycle (new Insight / initialize / destroy), how the base insight is created with LoadApp so requests are valid, gating on isInitialized/isAuthorized/isReady, the runPixel response envelope and error handling, Env and the semoss-env tag for dev vs published builds, auth, uploads, websockets, and embed auth, plus async job control (terminate/status/error endpoints for Stop buttons and failure detail) and session rehydration after a reload (/api/session/insights, GetCurrentInsightId). React bindings are one optional layer on top, not a requirement. Do not use for what a specific pixel returns - see the database, model, vector, room, agent-run, and file-uploads skills.
+description: Use when scaffolding a platform app from scratch in any flavor - plain HTML, vanilla TS, or React - or when an existing app's plumbing is wrong - blank screen on load, "module is required", "No response" from a pixel, a login screen that never clears, or pixels that succeed in isolation but fail against the project. Covers the Insight lifecycle (new Insight / initialize / destroy), how the base insight is created with SetContext so requests are valid, gating on isInitialized/isAuthorized/isReady, the runPixel response envelope and error handling, Env and the semoss-env tag for dev vs published builds, auth, uploads, websockets, and embed auth, plus async job control (terminate/status/error endpoints for Stop buttons and failure detail) and session rehydration after a reload (/api/session/insights, GetCurrentInsightId). React bindings are one optional layer on top, not a requirement. Do not use for what a specific pixel returns - see the database, model, vector, room, agent-run, and file-uploads skills.
 ---
 
 # Platform SDK: app bootstrap
@@ -25,37 +25,8 @@ already uses it.
 | `@semoss/sdk` | no | `Insight`, `Env`, `runPixel`, auth, uploads, websocket, utilities |
 | `@semoss/sdk/react` | yes | all of the above, plus `InsightProvider` and the hooks |
 
-Both rows are the same package. `@semoss/sdk` is the only entry in `dependencies`; `/react` is a
-subpath export of it. `@semoss/sdk-react` is not a package.
-
 For what a given pixel does and returns, use the task skills: `database`, `model`, `vector`,
 `room`, `agent-run`, `file-uploads`. For compiling and publishing, use `build-and-publish`.
-
----
-
-## Before you write any config file
-
-**If the project already has a `client/` folder, its config is already correct.** Edit
-`client/src/`. Do not rewrite `package.json`, `tsconfig.json`, or `vite.config.ts`, and do not
-replace them with your own; the only change either needs is a new dependency that your source
-actually imports.
-
-**If you are creating `client/` from nothing, read `references/react-app.md` in full first** (or
-`references/vanilla-app.md` for an app with no framework) and copy the file contents from it. Those
-sections are exact, not illustrative. Reconstructing them from memory is how the failures below get
-shipped.
-
-Three invariants decide whether the app renders at all:
-
-1. **`base: "./"` in `vite.config.ts`.** A portal is served from a project-scoped path, never from
-   the server root. Without it Vite emits `/assets/index-<hash>.js` and every asset 404s, so the
-   page paints the background from `index.html` and stops.
-2. **`root: "src"` and `build.outDir: "../../portals"`.** The server publishes and serves
-   `portals/`. A build that writes anywhere else publishes nothing.
-3. **`@semoss/sdk/react`, a subpath of the one package.** There is no `@semoss/sdk-react` package
-   and no separate React package of any name. The single dependency is `@semoss/sdk`. Importing a
-   package that does not exist throws at module evaluation, so React never mounts and the console
-   shows one resolve error on an otherwise blank page.
 
 ---
 
@@ -68,7 +39,7 @@ A platform app is a project folder. The parts that matter:
   client/                  source you edit (omit entirely for a no-build HTML app)
     .env                   committed defaults (ENDPOINT, MODULE)
     .env.local             local only, never committed (APP, VITE_ACCESS_KEY, VITE_SECRET_KEY)
-    vite.config.ts         root: "src", base: "./", build.outDir: "../../portals"
+    vite.config.ts         root: "src", build.outDir: "../../portals"
     src/
       index.html           entry html - do NOT put a semoss-env tag here
   portals/                 build output - this is what the server publishes and serves
@@ -102,57 +73,18 @@ app dead in a different way, so know what they are:
    stops here: `isAuthorized` stays false, no insight is created, and `initialize()` returns
    `null`.
 5. **Create the insight.** Runs a setup pixel and stores the returned `insightID`:
-   - `LoadApp("<appId>");` when an app id is known, otherwise the no-op `META | init`
+   - `SetContext("<appId>");` when an app id is known, otherwise the no-op `META | init`
    - plus `WriteObjectToFile(...) ; LoadPyFromFile(...)` when a `python` option was passed
    - then `SetRoomForInsight(roomId=...)` when the app is running as an MCP tool in a room
-   `LoadApp` answers with the app's named dependencies, and the SDK copies them into
-   `Env.DEPENDENCIES`. Finally `isReady` becomes true and `initialize()` resolves to `{ tool }`.
+   Finally `isReady` becomes true and `initialize()` resolves to `{ tool }`.
 
-**`LoadApp` is what makes requests valid.** It binds the fresh insight to the project so the
+**`SetContext` is what makes requests valid.** It binds the fresh insight to the project so the
 project's reactors, asset folder, working directory, and MCP tools resolve. An insight created
 without it still runs generic pixels such as `1 + 1` or `MyEngines(...)`, which is exactly why
 this bug hides: the smoke test passes and everything project-scoped fails.
 
-The app id reaches `LoadApp` from `Env.APP`, which comes from the `semoss-env` tag in
+The app id reaches `SetContext` from `Env.APP`, which comes from the `semoss-env` tag in
 production and from `.env.local` in dev. If neither is set, the insight is created contextless.
-
-### What `LoadApp` returns: the app's named dependencies
-
-The output of `LoadApp` is a map with two keys:
-
-```json
-{
-  "message": "Successfully set app context to '<project-id>'",
-  "dependencies": { "summaryModel": "<engine-id>", "salesDb": "<engine-id>" }
-}
-```
-
-`dependencies` holds the app's named dependencies. A dependency the app's owner adds in the
-app's Dependencies tab can be given a name, and each name is a key here, mapped to the id of
-that engine or project. A dependency with no name has no entry.
-
-`initialize()` reads this for you: when the insight's app is the page's own (`Env.APP`), the SDK
-puts the map in `Env.DEPENDENCIES`. Read an engine id by its name instead of writing the id in
-source:
-
-```ts
-import { Env } from "@semoss/sdk";
-
-const modelId = Env.DEPENDENCIES.summaryModel;
-if (!modelId) {
-  throw new Error('Add a dependency named "summaryModel" to this app');
-}
-await insight.actions.run(`LLM(engine="${modelId}", command=["..."]);`);
-```
-
-Pointing the app at another model is then an edit to the dependency, and the code stays as it
-is. The same names work on every server the app is cloned or promoted to, where the ids differ.
-
-`Env.DEPENDENCIES` is `{}` until `initialize()` resolves. An insight initialized with a
-different `app` option leaves it as it is, because `Env` belongs to the page. When you call
-`LoadApp` yourself through `runPixel`, the same map is `pixelReturn[0].output`. In tests, or
-on a dev server with no backend, set it with
-`Env.update({ DEPENDENCIES: { summaryModel: "<engine-id>" } })`.
 
 ### Bootstrap, no framework
 
@@ -325,28 +257,20 @@ the login gate rather than retrying.
 | `MODULE` | `client/.env` -> `MODULE="/Monolith"`, the dev server proxies it to `ENDPOINT` | injected by the server into `semoss-env` |
 | `APP` | `client/.env.local` -> `APP="<project-id>"` | injected by the server into `semoss-env` |
 | `ACCESS_KEY` / `SECRET_KEY` | `client/.env.local` -> `VITE_ACCESS_KEY` / `VITE_SECRET_KEY` | absent, cookie session instead |
-| `DEPENDENCIES` | filled by `initialize()` from the output of `LoadApp` | filled by `initialize()` from the output of `LoadApp` |
 
 Access keys are sent as HTTP basic auth. Because basic auth is not cookie-based it is not
 CSRF-forgeable, so the SDK skips the CSRF handshake entirely when both keys are set. That is a
 dev-only path: never ship the keys.
 
-Publish writes two tags into the head of `portals/index.html`:
+The `semoss-env` tag is written into `portals/index.html` by the server on publish, as the first
+child of `<head>`:
 
 ```html
-<script id="semoss-sdk-importmap" type="importmap">
-{"imports":{"@semoss/sdk":"/semoss-ui/libs/sdk/dist/index.mjs"}}
-</script>
 <script id="semoss-env" type="application/json">{"APP": "<project-id>","MODULE": "/Monolith"}</script>
 ```
 
-The import map lets a no-build app write `import { Insight } from "@semoss/sdk"` with no bundler,
-resolved against the SDK the server ships. It is skipped when the page already has an import map
-of its own, which is the case for anything built through Vite.
-
-Do not add either tag to your source `index.html` by hand. A hardcoded app id is wrong the moment
-the project is cloned or promoted to another server, and a hand-written import map suppresses the
-injected one.
+Do not add that tag to your source `index.html` by hand. A hardcoded app id is wrong the moment
+the project is cloned or promoted to another server.
 
 ### Embedded in an iframe
 
@@ -538,12 +462,22 @@ await insight.initialize({
 });
 ```
 
-Load the `mcp` skill before implementing MCP tool calls or a page opened from Playground. It
-covers `actions.runMCPTool`, explicit `RunMCPTool` pixels, tool metadata, incoming parameters
-through `Env.TOOL` / `useInsight().tool`, and sending a result with
-`actions.sendMCPResponseToRoom`. Calling a tool, returning a page-computed result, and approving
-a paused agent action have different execution ownership; use the matching flow in that skill
-to avoid running the same operation twice. For Python runtime details, load `python`.
+When the app is opened as an MCP tool from the playground, the host posts a `SMSS_INIT_TOOL`
+message. The SDK installs that listener on import and stores the result on `Env.TOOL`:
+
+```ts
+import { Env } from "@semoss/sdk";
+
+if (Env.TOOL?.name === "my_tool") {
+  const result = await doWork(Env.TOOL.parameters);
+  insight.actions.sendMCPResponseToPlayground(JSON.stringify(result));
+}
+```
+
+React apps get the same object as `tool` from `useInsight()`. When `Env.TOOL.roomId` is present,
+`initialize()` also runs `SetRoomForInsight` so the insight writes into that room; pass
+`disableRoom: true` to opt out. `sendMCPResponseToPlayground` throws outside an embedded browser,
+so guard it on `Env.TOOL` being set.
 
 ---
 
@@ -561,7 +495,7 @@ it when they finish.
 2. `Env.update(...)` runs once at module scope, before anything constructs an `Insight`.
 3. `await waitForEmbedAuth()` before `initialize()` if the app can be embedded.
 4. Exactly one `Insight` for the session.
-5. Source `index.html` has no `semoss-env` tag and no hand-written import map.
+5. Source `index.html` has no `semoss-env` tag.
 6. Nothing renders before `isInitialized`, nothing protected before `isAuthorized`, no pixel runs
    before `isReady`.
 7. Every pixel call goes through one wrapper that passes `insightId` and checks `errors`.
@@ -571,14 +505,10 @@ it when they finish.
 
 | Symptom | Cause |
 | --- | --- |
-| Styled background paints but nothing renders, and the network tab 404s `/assets/index-<hash>.js` | `base: "./"` missing from `vite.config.ts`, so asset URLs resolve against the server root instead of the project-scoped portal path |
-| Styled background paints but nothing renders, and the console shows one module resolve error | an import of a package that does not exist, usually `@semoss/sdk-react` in place of the `@semoss/sdk/react` subpath. The whole module graph fails, so React never mounts |
 | Blank screen, `module is required` | `Env.MODULE` empty: missing `MODULE` in `client/.env`, or the published `index.html` lost its `semoss-env` tag |
-| `Failed to resolve module specifier "@semoss/sdk"` in a no-build app | the page has not been published yet, so the import map is not in it, or the page carries its own import map and publish left it alone |
 | `Error("No response")` from `actions.run` | the session died; `UnauthorizedError` was swallowed and `isAuthorized` is now false |
 | Login page never clears after a correct password | logged in with the bare `login()` instead of `actions.login()`, so no insight was created |
-| Generic pixels work, project pixels do not | insight created without `LoadApp`: `Env.APP` was empty, or the call ran with no `insightId` |
-| `Env.DEPENDENCIES.<name>` is `undefined` | read before `initialize()` resolved, the dependency has no name in the app's Dependencies tab, or the insight was initialized with an `app` other than `Env.APP` |
+| Generic pixels work, project pixels do not | insight created without `SetContext`: `Env.APP` was empty, or the call ran with no `insightId` |
 | Every call is slow and state never persists | `runPixel` called without `insightId`, so each call creates a throwaway insight |
 | `uploaded.map is not a function` | `uploadInsight`/`uploadApp`/`uploadEngine`/`uploadUser` return `{ response, data }`, not the array |
 | `path=[object File]` in an upload request | argument order: `upload(files, path)` vs `uploadInsight(path, files)` |
@@ -588,19 +518,10 @@ it when they finish.
 
 ## Do not
 
-- Do not rewrite an existing `package.json`, `tsconfig.json`, or `vite.config.ts`. Add a dependency
-  if the source needs one; leave the rest alone.
-- Do not write those files from memory when creating an app. Copy them from
-  `references/react-app.md`.
-- Do not omit `base: "./"` from `vite.config.ts`.
-- Do not add a React-specific SEMOSS package to `dependencies`. `@semoss/sdk` is the only one, and
-  `@semoss/sdk/react` is a subpath of it.
 - Do not reach for React to use this SDK. The core entry is complete on its own.
 - Do not create more than one `Insight` for the app.
 - Do not read or write `insight._store`.
 - Do not hand-write the `semoss-env` tag or hardcode an app id in source.
-- Do not hardcode the id of an engine the app has a named dependency for. Read it from
-  `Env.DEPENDENCIES`.
 - Do not run pixels before `isReady`, or without an `insightId`.
 - Do not set `Content-Type` on an upload.
 - Do not commit `.env.local`.
@@ -608,11 +529,7 @@ it when they finish.
 
 ## Reference files
 
-Read the one that matches the app before writing its config files. They hold the exact file
-contents; this file holds the concepts.
-
-- `references/react-app.md` - the React scaffold. Required reading before hand-writing
-  `package.json`, `vite.config.ts`, or `index.html` for a React app.
 - `references/vanilla-app.md` - a complete app with no framework, both no-build HTML and a
-  bundled TypeScript build. Required reading before hand-writing the config for either.
+  bundled TypeScript build.
+- `references/react-app.md` - the React scaffold, for apps that already use React.
 - `references/api-surface.md` - every export, and which ones need React.

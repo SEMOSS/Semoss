@@ -158,11 +158,11 @@ public class UpdateRowValuesReactor extends AbstractRFrameReactor {
 						throw new IllegalArgumentException("Unable to parse new date value = " + newValue);
 					}
 				}
-				newValue = newD.getFormattedTimestamp();
+				newValue = newD.getFormatted("yyyy-MM-dd HH:mm:ss");
 			}
 
 			script = columnSelect + "[" + rFilterBuilder.toString() + "] <- as.POSIXct(" + QUOTE + newValue + QUOTE
-					+ ", format='%Y-%m-%d %H:%M:%OS');";
+					+ ", format='%Y-%m-%d %H:%M:%S');";
 
 		} else if (sType == SemossDataType.STRING) {
 			// escape and update
