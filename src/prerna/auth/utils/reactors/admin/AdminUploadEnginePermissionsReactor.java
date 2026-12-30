@@ -206,7 +206,7 @@ public class AdminUploadEnginePermissionsReactor extends AbstractReactor {
 			if (userType != null) {
 				entry.put("type", userType);
 			}
-			entry.put("permission", permission.getLevelName());
+			entry.put("permission", permission.getPermission());
 			permissionsByEngine.computeIfAbsent(engineId, id -> new ArrayList<>()).add(entry);
 			counter++;
 		}

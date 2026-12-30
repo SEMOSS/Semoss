@@ -53,23 +53,14 @@ import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.sandbox.SandboxPaths;
 
-/**
- * Turns a saved notebook cell of a blocks app into a Python MCP tool for that
- * app.
- *
- * @deprecated blocks app notebooks are being phased out
- */
-@Deprecated
 public class MakeNotebookCellMCPReactor extends AbstractReactor {
 
-	@Deprecated
 	public MakeNotebookCellMCPReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.MODEL.getKey(),
 				ReactorKeysEnum.COMMENT_KEY.getKey(), "cellId" };
 		this.keyRequired = new int[] { 0, 0, 0, 1 };
 	}
 
-	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
@@ -112,7 +103,7 @@ public class MakeNotebookCellMCPReactor extends AbstractReactor {
 			}
 		}
 
-		INotebookHelper helper = project.getBlocksNotebookHelper();
+		INotebookHelper helper = project.getNotebookHelper();
 		Map<String, String> functionNameToCellId = helper.transformNotebookCellToMcpDriver(pythonMcpDriver, modelEngine,
 				this.insight, cellId);
 

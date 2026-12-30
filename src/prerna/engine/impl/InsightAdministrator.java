@@ -103,23 +103,15 @@ public class InsightAdministrator {
 	}
 
 	/**
-	 * Adds an insight to the project's insights database under a new id. A save
-	 * that fails is logged, and the id is returned all the same.
-	 *
-	 * @param insightName       the insight's name
-	 * @param layout            the layout it is shown with
-	 * @param pixelRecipeToSave its pixel steps
-	 * @param global            whether it is public
-	 * @param cacheable         whether its results may be cached
-	 * @param cacheMinutes      how many minutes a cached copy is kept, or -1 for no
-	 *                          expiry
-	 * @param cacheCron         the cron expression for when a cached copy expires,
-	 *                          or null for none
-	 * @param cachedOn          when it was last cached, or null when it is not
-	 *                          cached
-	 * @param cacheEncrypt      whether a cached copy is encrypted
-	 * @param schemaName        its schema name, or null for none
-	 * @return the new insight's id
+	 * 
+	 * @param insightName
+	 * @param layout
+	 * @param pixelRecipeToSave
+	 * @param global
+	 * @param cacheable
+	 * @param cacheMinutes
+	 * @param cacheEncrypt
+	 * @return
 	 */
 	public String addInsight(String insightName, String layout, String[] pixelRecipeToSave, boolean global,
 			boolean cacheable, int cacheMinutes, String cacheCron, ZonedDateTime cachedOn, boolean cacheEncrypt,
@@ -130,27 +122,16 @@ public class InsightAdministrator {
 	}
 
 	/**
-	 * Adds an insight to the project's insights database, which a project reload
-	 * lists the project's insights from. The caller also adds it to the security
-	 * database, which lists it to users, with
-	 * {@code SecurityInsightUtils.addInsight}. A save that fails is logged, and the
-	 * id is returned all the same.
-	 *
-	 * @param insightId         the insight's id
-	 * @param insightName       its name
-	 * @param layout            the layout it is shown with
-	 * @param pixelRecipeToSave its pixel steps
-	 * @param global            whether it is public
-	 * @param cacheable         whether its results may be cached
-	 * @param cacheMinutes      how many minutes a cached copy is kept, or -1 for no
-	 *                          expiry
-	 * @param cacheCron         the cron expression for when a cached copy expires,
-	 *                          or null for none
-	 * @param cachedOn          when it was last cached, or null when it is not
-	 *                          cached
-	 * @param cacheEncrypt      whether a cached copy is encrypted
-	 * @param schemaName        its schema name, or null for none
-	 * @return the insight's id
+	 * 
+	 * @param insightId
+	 * @param insightName
+	 * @param layout
+	 * @param pixelRecipeToSave
+	 * @param global
+	 * @param cacheable
+	 * @param cacheMinutes
+	 * @param cacheEncrypt
+	 * @return
 	 */
 	public String addInsight(String insightId, String insightName, String layout, String[] pixelRecipeToSave,
 			boolean global, boolean cacheable, int cacheMinutes, String cacheCron, ZonedDateTime cachedOn,
@@ -406,8 +387,7 @@ public class InsightAdministrator {
 		} catch (SQLException e) {
 			classLogger.error("Failed to save the description of insight '{}'", Utility.cleanLogString(insightId), e);
 		} finally {
-			// With connection pooling each statement has its own connection to return
-			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, insertStatement);
+			ConnectionUtils.closeStatement(insertStatement);
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 		}
 	}
@@ -656,8 +636,7 @@ public class InsightAdministrator {
 		} catch (Exception e) {
 			classLogger.error("Failed to delete insights {}", Utility.cleanLogString(Arrays.toString(insightIDs)), e);
 		} finally {
-			// With connection pooling each statement has its own connection to return
-			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
+			ConnectionUtils.closeStatement(ps);
 		}
 
 		deleteQuery = "DELETE FROM INSIGHTMETA WHERE INSIGHTID=?";

@@ -40,22 +40,29 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AuthProvider;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 /**
  * How rows that store a user id with no login type get one: the type of the
  * id's oldest login, and none for an id with no login. A background fill can
  * also mark each row it types.
  */
-class RowsWithNoLoginTypeMigrationUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class RowsWithNoLoginTypeMigrationUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String TABLE = "LOGIN_TYPE_FILL_TEST";
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
 	private static final String MICROSOFT = AuthProvider.MICROSOFT.getLabel();
 	private static final String GOOGLE = AuthProvider.GOOGLE.getLabel();
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
+
 	@BeforeEach
 	void setup() throws Exception {
+		this.securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(this.securityDb.getOwlFilePath().contains("junit"));
 		QueryExecutionUtility.executeUpdate(this.securityDb,
 				"CREATE TABLE " + TABLE
 						+ " (ROW_ID VARCHAR(50), USER_ID VARCHAR(255), USER_TYPE VARCHAR(255), MARKED BOOLEAN)",
@@ -71,6 +78,7 @@ class RowsWithNoLoginTypeMigrationUnitTests extends AbstractClearedSecurityDbUni
 	void cleanup() throws Exception {
 		QueryExecutionUtility.executeUpdate(this.securityDb, "DROP TABLE " + TABLE,
 				QueryExecutionUtility.NO_PARAMETERS);
+		this.tables = UnitTestSecurityAuthUtils.clearSecurityDB(this.securityDb, this.tables);
 	}
 
 	@Test

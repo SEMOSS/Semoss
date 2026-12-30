@@ -110,17 +110,11 @@ public final class MicrosoftOutlookArchive {
 			if (this.mailbox == null || message == null) {
 				return message;
 			}
-			Map<String, Object> marked = markId(message);
+			Map<String, Object> marked = new LinkedHashMap<>(message);
+			marked.computeIfPresent("id", (key, id) -> ID_PREFIX + id);
 			marked.remove("conversationId");
 			return marked;
 		}
-	}
-
-	/** Copy an archive folder or message with the id that routes later reads to this mailbox. */
-	static Map<String, Object> markId(Map<String, Object> item) {
-		Map<String, Object> marked = new LinkedHashMap<>(item);
-		marked.computeIfPresent("id", (key, id) -> ID_PREFIX + id);
-		return marked;
 	}
 
 	/**
@@ -196,7 +190,8 @@ public final class MicrosoftOutlookArchive {
 			String root = ID_PREFIX + rootId;
 			folders.add(new FolderNode(Map.of("id", root, "displayName", NAME), null, NAME, 0));
 			for (FolderNode node : tree) {
-				Map<String, Object> folder = markId(node.folder());
+				Map<String, Object> folder = new LinkedHashMap<>(node.folder());
+				folder.computeIfPresent("id", (key, id) -> ID_PREFIX + id);
 				folders.add(new FolderNode(folder, node.parentId() == null ? root : ID_PREFIX + node.parentId(),
 						NAME + "/" + node.path(), node.depth() + 1));
 			}

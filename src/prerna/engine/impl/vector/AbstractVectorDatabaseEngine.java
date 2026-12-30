@@ -57,7 +57,6 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
@@ -121,7 +120,6 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	protected String defaultChunkUnit;
 	protected String defaultExtractionMethod;
 	protected String defaultChunkingMethod;
-	protected String defaultChunkingStrategy;
 
 	protected boolean customDocumentProcessor = false;
 	protected String customDocumentProcessorFunctionID = null;
@@ -170,8 +168,6 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 		this.defaultExtractionMethod = this.smssProp.getProperty(Constants.EXTRACTION_METHOD, "None");
 		this.distanceMethod = this.smssProp.getProperty(Constants.DISTANCE_METHOD, getDefaultDistanceMethod());
 		this.defaultChunkingMethod = this.smssProp.getProperty(Constants.DEFAULT_CHUNKING_METHOD, "recursive");
-		this.defaultChunkingStrategy = VectorDatabaseUtils
-				.readChunkingStrategy(this.smssProp.getProperty(Constants.CHUNKING_STRATEGY), this.engineId);
 
 		this.defaultIndexClass = "default";
 		if (this.smssProp.containsKey(Constants.INDEX_CLASSES)) {
@@ -235,7 +231,10 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 			// we are only removing just in case
 			// if something doesn't exist, just ignore the exception
 		}
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		int chunkMaxTokenLength = this.contentLength;
 		if (parameters.containsKey(VectorDatabaseParamOptionsEnum.CONTENT_LENGTH.getKey())) {
@@ -294,8 +293,7 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 			// create a list to store all the net new files so we
 			// can push them to the cloud
 			List<String> filesToCopyToCloud = new ArrayList<>();
-			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault(
-					VectorDatabaseParamOptionsEnum.CHUNKING_STRATEGY.getKey(), this.defaultChunkingStrategy));
+			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault("chunkingStrategy", "ALL"));
 
 			// move the documents from insight into documents folder and extract text
 			for (String fileName : filePaths) {
@@ -368,16 +366,12 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 						if (extractionMethod.equals("fitz")
 								&& destinationFile.getName().toLowerCase().endsWith(".pdf")) {
 							StringBuilder extractTextFromDocScript = new StringBuilder();
-							extractTextFromDocScript.append("vector_database.extract_text(source_file_name = ")
-									.append(PyUtils
-											.pyQuote(destinationFile.getAbsolutePath().replace("\\", FILE_SEPARATOR)))
-									.append(", target_folder = ")
-									.append(PyUtils
-											.pyQuote(this.schemaFolder.getAbsolutePath().replace("\\", FILE_SEPARATOR)
-													+ FILE_SEPARATOR + indexClass + FILE_SEPARATOR
-													+ "extraction_files"))
-									.append(", output_file_name = ").append(PyUtils.pyQuote(extractedFileName))
-									.append(")");
+							extractTextFromDocScript.append("vector_database.extract_text(source_file_name = '")
+									.append(destinationFile.getAbsolutePath().replace("\\", FILE_SEPARATOR))
+									.append("', target_folder = '")
+									.append(this.schemaFolder.getAbsolutePath().replace("\\", FILE_SEPARATOR)
+											+ FILE_SEPARATOR + indexClass + FILE_SEPARATOR + "extraction_files")
+									.append("', output_file_name = '").append(extractedFileName).append("')");
 							setVectorFolderPermissions();
 							Number rows = (Number) pyTranslator
 									.runDirectPyNoCancelTrace(extractTextFromDocScript.toString());
@@ -423,13 +417,12 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 						classLogger.info("Creating chunks from extracted text for '{}'", documentName);
 
 						StringBuilder splitTextCommand = new StringBuilder();
-						splitTextCommand.append("vector_database.split_text(csv_file_location = ")
-								.append(PyUtils.pyQuote(extractedFileName)).append(", chunk_unit = ")
-								.append(PyUtils.pyQuote(chunkUnit)).append(", chunk_size = ")
-								.append(chunkMaxTokenLength).append(", chunk_overlap = ")
+						splitTextCommand.append("vector_database.split_text(csv_file_location = '")
+								.append(extractedFileName).append("', chunk_unit = '").append(chunkUnit)
+								.append("', chunk_size = ").append(chunkMaxTokenLength).append(", chunk_overlap = ")
 								.append(tokenOverlapBetweenChunks).append(", chunking_strategy = ")
-								.append(chunkingStrategy).append(", chunking_method = ")
-								.append(PyUtils.pyQuote(chunkingMethod)).append(", cfg_tokenizer = cfg_tokenizer)");
+								.append(chunkingStrategy).append(", chunking_method = '").append(chunkingMethod)
+								.append("', cfg_tokenizer = cfg_tokenizer)");
 
 						pyTranslator.runScriptNoCancelTrace(splitTextCommand.toString());
 					}
@@ -921,21 +914,18 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	}
 
 	/**
-	 * Embeds one text with the database's embeddings model, as floats.
-	 *
-	 * @param content the text to embed
-	 * @param insight the insight the call is made from
-	 * @param purpose whether the text is stored in the database or searches it
-	 * @return the vector of the text
+	 * 
+	 * @param content
+	 * @param insight
+	 * @return
 	 */
-	protected Float[] getEmbeddingsFloat(String content, Insight insight, EmbeddingPurposeEnum purpose) {
+	protected Float[] getEmbeddingsFloat(String content, Insight insight) {
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
 		IModelEngine embeddingsEngine = Utility.getModel(this.embedderEngineId);
 		List<Double> embeddingsResponse = embeddingsEngine
-				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), purpose.toParameters())
-				.getResponse().get(0);
+				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), null).getResponse().get(0);
 		Float[] retFloat = new Float[embeddingsResponse.size()];
 		for (int vecIndex = 0; vecIndex < retFloat.length; vecIndex++) {
 			retFloat[vecIndex] = embeddingsResponse.get(vecIndex).floatValue();
@@ -945,21 +935,18 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	}
 
 	/**
-	 * Embeds one text with the database's embeddings model, as doubles.
-	 *
-	 * @param content the text to embed
-	 * @param insight the insight the call is made from
-	 * @param purpose whether the text is stored in the database or searches it
-	 * @return the vector of the text
+	 * 
+	 * @param content
+	 * @param insight
+	 * @return
 	 */
-	protected List<Double> getEmbeddingsDouble(String content, Insight insight, EmbeddingPurposeEnum purpose) {
+	protected List<Double> getEmbeddingsDouble(String content, Insight insight) {
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
 		IModelEngine embeddingsEngine = Utility.getModel(this.embedderEngineId);
 		List<Double> embeddingsResponse = embeddingsEngine
-				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), purpose.toParameters())
-				.getResponse().get(0);
+				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), null).getResponse().get(0);
 		return embeddingsResponse;
 	}
 

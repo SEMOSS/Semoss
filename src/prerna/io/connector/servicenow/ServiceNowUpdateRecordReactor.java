@@ -36,7 +36,6 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -95,14 +94,6 @@ public class ServiceNowUpdateRecordReactor extends AbstractReactor {
 			return (Map<String, Object>) mapNouns.get(0).getValue();
 		}
 		return null;
-	}
-
-	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// writes to ServiceNow, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
 	}
 
 	@Override

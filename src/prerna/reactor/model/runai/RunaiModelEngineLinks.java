@@ -28,19 +28,20 @@
 package prerna.reactor.model.runai;
 
 import java.io.IOException;
-import java.io.StringReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import prerna.engine.impl.CaseInsensitiveProperties;
-import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.model.runai.RunaiModelGuard;
 import prerna.engine.impl.model.runai.RunaiModelStatus;
-import prerna.query.parsers.PropertiesTextEditor;
 import prerna.util.Constants;
 
 /**
@@ -53,10 +54,13 @@ final class RunaiModelEngineLinks {
 	static final String MODEL = "MODEL";
 	static final String ENDPOINT = "ENDPOINT";
 
-	private static final List<String> LINK_KEYS = List.of(RunaiModelGuard.WORKLOAD_ID_PROPERTY,
+	private static final String LINK_KEYS = String.join("|", RunaiModelGuard.WORKLOAD_ID_PROPERTY,
 			RunaiModelGuard.WORKLOAD_NAME_PROPERTY, RunaiModelGuard.PROJECT_ID_PROPERTY,
 			RunaiModelGuard.CLUSTER_ID_PROPERTY, RunaiModelGuard.TEMPLATE_ID_PROPERTY,
 			RunaiModelGuard.AUTH_REQUIRED_PROPERTY);
+
+	private static final Pattern LINK_LINE = Pattern.compile(
+			"\\s*(" + LINK_KEYS + ")(\\s|=|:).*|\\s*(" + LINK_KEYS + ")\\s*", Pattern.CASE_INSENSITIVE);
 
 	/** Link metadata written into an engine's {@code .smss}. */
 	record Link(String workloadId, String workloadName, String projectId, String clusterId, String templateId,
@@ -112,7 +116,9 @@ final class RunaiModelEngineLinks {
 
 	static ModelEngine read(String engineId, Path smss) throws IOException {
 		CaseInsensitiveProperties props = new CaseInsensitiveProperties();
-		props.load(new StringReader(SmssFile.read(smss)));
+		try (Reader reader = Files.newBufferedReader(smss, StandardCharsets.ISO_8859_1)) {
+			props.load(reader);
+		}
 		String name = blankToNull(props.getProperty(Constants.ENGINE_DISPLAY_NAME));
 		if (name == null) {
 			name = blankToNull(props.getProperty(Constants.ENGINE_ALIAS));
@@ -175,8 +181,7 @@ final class RunaiModelEngineLinks {
 
 	/**
 	 * Produce updated {@code .smss} text with Run:ai link properties set, or
-	 * stripped when {@code link} is {@code null}. The link goes at the end of the
-	 * text, and every other line stays as it was.
+	 * stripped when {@code link} is {@code null}.
 	 */
 	static String withLink(String smss, Link link) {
 		if (link != null) {
@@ -189,34 +194,43 @@ final class RunaiModelEngineLinks {
 			validateSafe(link.clusterId(), "clusterId");
 			validateSafe(link.templateId(), "templateId");
 		}
-		PropertiesTextEditor text = new PropertiesTextEditor(smss);
-		LINK_KEYS.forEach(text::remove);
+		String newline = smss.contains("\r\n") ? "\r\n" : "\n";
+		List<String> lines = new ArrayList<>(List.of(smss.split("\r?\n", -1)));
+		boolean hadLink = lines.removeIf(line -> LINK_LINE.matcher(line).matches());
+		if (!hadLink && link == null) {
+			return smss;
+		}
+		boolean endsWithNewline = !lines.isEmpty() && lines.get(lines.size() - 1).isEmpty();
+		if (endsWithNewline) {
+			lines.remove(lines.size() - 1);
+		}
 		if (link != null) {
-			setIfPresent(text, RunaiModelGuard.WORKLOAD_ID_PROPERTY, link.workloadId());
-			setIfPresent(text, RunaiModelGuard.WORKLOAD_NAME_PROPERTY, link.workloadName());
-			setIfPresent(text, RunaiModelGuard.PROJECT_ID_PROPERTY, link.projectId());
-			setIfPresent(text, RunaiModelGuard.CLUSTER_ID_PROPERTY, link.clusterId());
-			setIfPresent(text, RunaiModelGuard.TEMPLATE_ID_PROPERTY, link.templateId());
+			addIfPresent(lines, RunaiModelGuard.WORKLOAD_ID_PROPERTY, link.workloadId());
+			addIfPresent(lines, RunaiModelGuard.WORKLOAD_NAME_PROPERTY, link.workloadName());
+			addIfPresent(lines, RunaiModelGuard.PROJECT_ID_PROPERTY, link.projectId());
+			addIfPresent(lines, RunaiModelGuard.CLUSTER_ID_PROPERTY, link.clusterId());
+			addIfPresent(lines, RunaiModelGuard.TEMPLATE_ID_PROPERTY, link.templateId());
 			if (link.authRequired()) {
-				text.set(RunaiModelGuard.AUTH_REQUIRED_PROPERTY, true);
+				lines.add(RunaiModelGuard.AUTH_REQUIRED_PROPERTY + "\ttrue");
 			}
 		}
-		return text.text();
+		return String.join(newline, lines) + (endsWithNewline || link != null ? newline : "");
 	}
 
-	/**
-	 * Write the link into an smss file, or remove it when it is {@code null}.
-	 *
-	 * @return false when the file already said so, and was left alone
-	 */
 	static boolean writeLink(Path smss, Link link) throws IOException {
-		return SmssFile.write(smss, withLink(SmssFile.read(smss), link));
+		String before = Files.readString(smss, StandardCharsets.ISO_8859_1);
+		String after = withLink(before, link);
+		if (after.equals(before)) {
+			return false;
+		}
+		Files.writeString(smss, after, StandardCharsets.ISO_8859_1);
+		return true;
 	}
 
-	private static void setIfPresent(PropertiesTextEditor text, String key, String value) {
+	private static void addIfPresent(List<String> lines, String key, String value) {
 		String clean = blankToNull(value);
 		if (clean != null) {
-			text.set(key, clean);
+			lines.add(key + "\t" + clean);
 		}
 	}
 

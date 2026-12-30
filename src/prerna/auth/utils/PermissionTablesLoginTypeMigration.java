@@ -112,20 +112,10 @@ public final class PermissionTablesLoginTypeMigration {
 	 */
 	record UntypedGrant(AccessTable table, List<String> key, Integer level, Timestamp endDate) {
 
-		/**
-		 * The user id the grant is for, which is the key column before the login type.
-		 *
-		 * @return the user id
-		 */
 		String userId() {
 			return this.key.get(this.key.size() - 2);
 		}
 
-		/**
-		 * Names the grant in a log line.
-		 *
-		 * @return its table, and its key values other than the login type
-		 */
 		String describe() {
 			return this.table.tableName() + " " + this.key.subList(0, this.key.size() - 1);
 		}
@@ -163,21 +153,12 @@ public final class PermissionTablesLoginTypeMigration {
 		/** An id with no account */
 		static final Logins NONE = new Logins(null);
 
-		/**
-		 * The type of its only login, or null
-		 *
-		 * @return the login type, or null when the id has no account, no account with a
-		 *         login type, or logins of several types
-		 */
+		/** The type of its only login, or null */
 		String soleType() {
 			return this.types != null && this.types.size() == 1 ? this.types.iterator().next() : null;
 		}
 
-		/**
-		 * Why its rows with no login type are removed, or null when they are kept
-		 *
-		 * @return {@link #NO_ACCOUNT} or {@link #SEVERAL_LOGIN_TYPES}, or null
-		 */
+		/** Why its rows with no login type are removed, or null when they are kept */
 		String reasonToRemove() {
 			if (this.types == null) {
 				return NO_ACCOUNT;
@@ -210,7 +191,7 @@ public final class PermissionTablesLoginTypeMigration {
 			if (filled > 0) {
 				classLogger.info("Gave {} usage limits on people's grants their login type", filled);
 				// The limits cached on this server are read again
-				AccessChangeVersion.markChanged();
+				SecurityModelUsageLimitUtils.markChanged();
 			}
 		} catch (Exception e) {
 			classLogger.warn("Unable to give the usage limits on people's grants their login type", e);
@@ -278,9 +259,9 @@ public final class PermissionTablesLoginTypeMigration {
 			}
 		}
 		if (removed > 0 || removedLimits > 0 || typed > 0) {
-			// The grants decide who can use what and which limit applies, so the access
-			// and limits cached on this server are read again
-			AccessChangeVersion.markChanged();
+			// The grants and limits decide which limit applies, so the limits cached on
+			// this server are read again
+			SecurityModelUsageLimitUtils.markChanged();
 		}
 
 		Result result = new Result(typed, removed, waiting);
@@ -311,15 +292,6 @@ public final class PermissionTablesLoginTypeMigration {
 				QueryExecutionUtility.NO_PARAMETERS, result -> toUntypedGrant(table, result));
 	}
 
-	/**
-	 * Reads one grant from a row of the query in {@link #readUntypedGrants}: the
-	 * table's key columns, then the level, then the end date.
-	 *
-	 * @param table  the table the grant is in
-	 * @param result the query's result, on the grant's row
-	 * @return the grant
-	 * @throws Exception when the row cannot be read
-	 */
 	private static UntypedGrant toUntypedGrant(AccessTable table, ResultSet result) throws Exception {
 		int keySize = table.keyColumns().size();
 		List<String> key = new ArrayList<>();
@@ -335,8 +307,6 @@ public final class PermissionTablesLoginTypeMigration {
 	 * Gives one grant the login type of its id. Only a grant that still has no type
 	 * changes.
 	 *
-	 * @param grant the grant
-	 * @param type  the login type to give it
 	 * @return whether this call typed it; false when it was typed or removed since
 	 *         it was read, or could not be typed
 	 */
@@ -361,9 +331,6 @@ public final class PermissionTablesLoginTypeMigration {
 	 * Removes one grant with no login type and its usage limit in one transaction,
 	 * then logs and records the removal with its reason.
 	 *
-	 * @param grant  the grant
-	 * @param reason why it is removed, {@link #NO_ACCOUNT} or
-	 *               {@link #SEVERAL_LOGIN_TYPES}
 	 * @return whether this call removed it; false when it was typed or removed
 	 *         since it was read, or could not be removed
 	 */
@@ -401,10 +368,6 @@ public final class PermissionTablesLoginTypeMigration {
 	/**
 	 * The condition that a row is the grant, still with no login type: its key
 	 * columns other than the login type equal to the grant's.
-	 *
-	 * @param grant the grant
-	 * @return the text of the condition, with a parameter for each value
-	 *         {@link #bindKey} binds
 	 */
 	private static String untypedGrantMatches(UntypedGrant grant) {
 		List<String> keyColumns = grant.table().keyColumns();
@@ -418,11 +381,6 @@ public final class PermissionTablesLoginTypeMigration {
 	/**
 	 * Binds the grant's key values, other than the login type, from the given
 	 * index.
-	 *
-	 * @param ps    the statement
-	 * @param grant the grant
-	 * @param first the index of the statement's first parameter for the key
-	 * @throws Exception when a value cannot be bound
 	 */
 	private static void bindKey(PreparedStatement ps, UntypedGrant grant, int first) throws Exception {
 		int index = first;
@@ -434,8 +392,6 @@ public final class PermissionTablesLoginTypeMigration {
 	/**
 	 * Reads the Direct Limits kept with no login type. A read that fails is logged
 	 * and gives none, so the grants are still filled.
-	 *
-	 * @return the limits, each model and user id once
 	 */
 	private static List<UntypedDirectLimit> readUntypedDirectLimits() {
 		try {
@@ -454,9 +410,6 @@ public final class PermissionTablesLoginTypeMigration {
 	 * Removes a Direct Limit kept with no login type, then logs and records the
 	 * removal with its reason.
 	 *
-	 * @param limit  the limit
-	 * @param reason why it is removed, {@link #NO_ACCOUNT} or
-	 *               {@link #SEVERAL_LOGIN_TYPES}
 	 * @return whether this call removed it; false when it was already removed or
 	 *         could not be removed
 	 */
@@ -487,12 +440,6 @@ public final class PermissionTablesLoginTypeMigration {
 		return true;
 	}
 
-	/**
-	 * Puts a removal's reason in words for a log line.
-	 *
-	 * @param reason {@link #NO_ACCOUNT} or {@link #SEVERAL_LOGIN_TYPES}
-	 * @return the reason in words
-	 */
 	private static String describe(String reason) {
 		return SEVERAL_LOGIN_TYPES.equals(reason) ? "its user id has logins of several types"
 				: "its user id has no account";
@@ -501,8 +448,6 @@ public final class PermissionTablesLoginTypeMigration {
 	/**
 	 * Reads the logins of each id.
 	 *
-	 * @param userIds the user ids
-	 * @return the logins by user id; an id with no account is not in the map
 	 * @throws IllegalStateException when the security database cannot be read
 	 */
 	private static Map<String, Logins> readLogins(Set<String> userIds) {

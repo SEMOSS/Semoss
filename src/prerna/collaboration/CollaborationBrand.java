@@ -28,7 +28,6 @@
 package prerna.collaboration;
 
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -41,16 +40,12 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.theme.AdminThemeUtils;
 import prerna.util.Constants;
-import prerna.util.SystemDefaultEngines;
 
 /**
- * Branding and Digital Twin defaults from the "collaboration" block of the active
- * admin theme (version 3: {@code brand.name}, {@code email.*} and
- * {@code digitalTwinMcpAppIds}; {@link prerna.theme.ThemeMigrator} rewrites older
- * themes at startup). Only the branding is passed to routines.
+ * The app's name, draft folder and email styling, from the "collaboration" block of the active admin
+ * theme. With no theme the app is plain "Collaboration".
  */
 public final class CollaborationBrand {
 
@@ -70,7 +65,7 @@ public final class CollaborationBrand {
 	private static volatile Brand cached;
 	private static volatile long loadedAt;
 
-	private record Brand(String name, String draftFolderName, Map<String, Object> email, List<String> digitalTwinMcpAppIds) {
+	private record Brand(String name, String draftFolderName, Map<String, Object> email) {
 	}
 
 	private CollaborationBrand() {
@@ -84,11 +79,6 @@ public final class CollaborationBrand {
 	/** The Outlook folder routine drafts are saved in. */
 	public static String draftFolderName() {
 		return load().draftFolderName();
-	}
-
-	/** Configured app ids in theme order. Visibility is checked separately for each user. */
-	static List<String> digitalTwinMcpAppIds() {
-		return load().digitalTwinMcpAppIds();
 	}
 
 	/** What a routine's Python steps read as the "brand" input. */
@@ -126,24 +116,25 @@ public final class CollaborationBrand {
 		String name = DEFAULT_NAME;
 		String folder = null;
 		Map<String, Object> email = new LinkedHashMap<>();
-		List<String> mcpApps = List.of();
 		try {
 			JsonObject block = collaborationBlock();
 			if (block != null) {
-				name = text(object(block, "brand"), "name", 80, DEFAULT_NAME);
-				mcpApps = mcpAppIds(block.get("digitalTwinMcpAppIds"));
-				JsonObject styling = object(block, "email");
-				folder = text(styling, "draftFolderName", 120, null);
-				for (String key : EMAIL_TEXTS) {
-					String value = text(styling, key, 100, null);
-					if (value != null) {
-						email.put(key, value);
+				name = text(block, "name", 80, DEFAULT_NAME);
+				folder = text(block, "draftFolderName", 120, null);
+				JsonElement emailElem = block.get("email");
+				if (emailElem != null && emailElem.isJsonObject()) {
+					JsonObject styling = emailElem.getAsJsonObject();
+					for (String key : EMAIL_TEXTS) {
+						String value = text(styling, key, 100, null);
+						if (value != null) {
+							email.put(key, value);
+						}
 					}
-				}
-				for (String key : EMAIL_COLORS) {
-					String value = text(styling, key, 80, null);
-					if (value != null && STYLE_VALUE.matcher(value).matches()) {
-						email.put(key, value);
+					for (String key : EMAIL_COLORS) {
+						String value = text(styling, key, 80, null);
+						if (value != null && STYLE_VALUE.matcher(value).matches()) {
+							email.put(key, value);
+						}
 					}
 				}
 			}
@@ -151,26 +142,7 @@ public final class CollaborationBrand {
 			// a broken theme leaves the app unbranded rather than failing a routine
 			classLogger.debug(Constants.STACKTRACE, e);
 		}
-		return new Brand(name, folder == null ? name + " drafts" : folder, email, mcpApps);
-	}
-
-	private static List<String> mcpAppIds(JsonElement value) {
-		if (value == null || !value.isJsonArray()) {
-			return List.of();
-		}
-		LinkedHashSet<String> ids = new LinkedHashSet<>();
-		for (JsonElement entry : value.getAsJsonArray()) {
-			if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) {
-				continue;
-			}
-			String id = entry.getAsString().strip();
-			// Web search is registered conditionally and has its own deployment switch.
-			if (!id.isEmpty() && !MCPUtility.ROOM_MCP_ID.equals(id) && !Constants.MCP_WEB_SEARCH.equals(id)
-					&& !SystemDefaultEngines.isSystemProject(id)) {
-				ids.add(id);
-			}
-		}
-		return List.copyOf(ids);
+		return new Brand(name, folder == null ? name + " drafts" : folder, email);
 	}
 
 	private static JsonObject collaborationBlock() {
@@ -194,12 +166,6 @@ public final class CollaborationBrand {
 		}
 		JsonElement block = theme.getAsJsonObject().get("collaboration");
 		return block != null && block.isJsonObject() ? block.getAsJsonObject() : null;
-	}
-
-	/** The object under {@code key}, or an empty one, so a missing group reads as its defaults. */
-	private static JsonObject object(JsonObject obj, String key) {
-		JsonElement elem = obj.get(key);
-		return elem != null && elem.isJsonObject() ? elem.getAsJsonObject() : new JsonObject();
 	}
 
 	private static String text(JsonObject obj, String key, int max, String fallback) {

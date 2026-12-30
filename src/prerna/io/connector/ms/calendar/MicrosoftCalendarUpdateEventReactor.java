@@ -33,7 +33,6 @@ import prerna.io.connector.calendar.CalendarApp;
 import prerna.io.connector.calendar.CalendarEvent;
 import prerna.io.connector.calendar.EventRequest;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
 
 /**
  * Changes an event on a Microsoft 365 calendar, the signed in user's own or one
@@ -64,11 +63,6 @@ public class MicrosoftCalendarUpdateEventReactor extends AbstractUpdateEventReac
 	@Override
 	protected String describeProviderValues(String key) {
 		return MicrosoftCalendarHelper.describeEventValues(key);
-	}
-
-	@Override
-	protected void defineProviderValues(ReactorDefinition.Key key) {
-		MicrosoftCalendarHelper.defineEventValues(key);
 	}
 
 	@Override
