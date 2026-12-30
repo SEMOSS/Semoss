@@ -43,6 +43,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityUpdateUtils;
@@ -53,10 +54,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.SocialPropertiesUtil;
 import prerna.util.ldap.ILdapAuthenticator;
 
-/**
- * An admin adds the users of an LDAP directory.
- */
-class AdminLoadLdapUsersReactorUnitTests {
+public class AdminLoadLdapUsersReactorUnitTests {
 
 	private AdminLoadLdapUsersReactor reactor;
 	private Insight insight;
@@ -75,13 +73,13 @@ class AdminLoadLdapUsersReactorUnitTests {
 	}
 
 	@Test
-	void itTakesFiveKeysWithTheSearchContextNameFirst() {
+	void testKeysToGet() {
 		assertEquals(5, reactor.keysToGet.length);
 		assertEquals("searchContextName", reactor.keysToGet[0]);
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testNonAdminThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -91,7 +89,7 @@ class AdminLoadLdapUsersReactorUnitTests {
 	}
 
 	@Test
-	void aSearchScopeThatIsNotAnIntegerIsRefused() {
+	void testInvalidSearchContextScopeThrowsException() {
 		reactor.keyValue.put("searchContextScope", "notAnInt");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -104,7 +102,7 @@ class AdminLoadLdapUsersReactorUnitTests {
 	}
 
 	@Test
-	void anUnknownAuthProviderIsRefused() {
+	void testInvalidAuthProviderThrowsException() {
 		reactor.keyValue.put("authProvider", "INVALID_PROVIDER");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -118,7 +116,7 @@ class AdminLoadLdapUsersReactorUnitTests {
 
 	@Test
 	@SuppressWarnings("unchecked")
-	void aSearchThatFindsNoOneStillReturnsAllThreeLists() throws Exception {
+	void testSuccessNoUsersFound() throws Exception {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<SocialPropertiesUtil> spu = Mockito.mockStatic(SocialPropertiesUtil.class);
 				MockedStatic<SecurityUpdateUtils> suu = Mockito.mockStatic(SecurityUpdateUtils.class)) {

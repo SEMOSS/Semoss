@@ -40,11 +40,9 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.Logger;
 
 import prerna.algorithm.api.SemossDataType;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -59,8 +57,9 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.InternalUtility;
+import prerna.util.Constants;
 import prerna.util.UploadUtilities;
+import prerna.util.Utility;
 
 public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor {
 
@@ -80,16 +79,26 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 
 	@Override
 	public NounMetadata execute() {
-		User user = requireUser();
+		User user = this.insight.getUser();
+		if (user == null) {
+			NounMetadata noun = new NounMetadata("User must be signed into an account in order to create a database",
+					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
+			SemossPixelException err = new SemossPixelException(noun);
+			err.setContinueThreadOfExecution(false);
+			throw err;
+		}
+
+		// throw error if user is anonymous
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && this.insight.getUser().isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		// throw error is user doesn't have rights to publish new databases
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(this.insight.getUser())) {
 			throwUserNotPublisherError();
 		}
 
-		// When adding databases is kept for admins, a user who is not an admin is
-		// refused
-		if (CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyDatabaseAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -97,8 +106,6 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 
 		this.classLogger = getLogger(this.getClass().getName());
 		this.newDatabaseId = UUID.randomUUID().toString();
-		// Each run of whitespace in the name becomes an underscore; the name also
-		// names the database folder and smss file
 		this.newDatabaseName = this.keyValue.get(ReactorKeysEnum.DATABASE.getKey()).trim().replaceAll("\\s+", "_");
 
 		boolean error = false;
@@ -111,16 +118,16 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 			// add to DIHelper
 			UploadUtilities.addEngineToDIHelper(this.newDatabaseId, this.newDatabaseName, this.database, this.smssFile);
 			// synchronize the engine metadata
-			InternalUtility.synchronizeEngineMetadata(this.newDatabaseId);
+			Utility.synchronizeEngineMetadata(this.newDatabaseId);
 
-			// updateMetadata in generateNewDatabase adds the security row; this gives
-			// the user the owner rows on it
-			SecurityEngineUtils.addEngineOwner(user, this.newDatabaseId);
+			List<AuthProvider> logins = user.getLogins();
+			for (AuthProvider ap : logins) {
+				SecurityEngineUtils.addEngineOwner(this.newDatabaseId, user.getAccessToken(ap).getId());
+			}
 
 			ClusterUtil.pushEngine(this.newDatabaseId);
 		} catch (Exception e) {
-			classLogger.error("Failed to create external graph database {} ({})", this.newDatabaseName,
-					this.newDatabaseId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			error = true;
 			if (e instanceof SemossPixelException) {
 				throw (SemossPixelException) e;
@@ -182,8 +189,6 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 		String nodeType = this.keyValue.get(ReactorKeysEnum.GRAPH_TYPE_ID.getKey());
 		String nodeName = this.keyValue.get(ReactorKeysEnum.GRAPH_NAME_ID.getKey());
 		boolean useLabel = useLabel();
-		// Without labels, a node's type is read from the property the graph type
-		// id names, so that key is required
 		if (!useLabel && nodeType == null) {
 			SemossPixelException exception = new SemossPixelException(new NounMetadata(
 					"Requires graph type id to save.", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
@@ -252,42 +257,40 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 			UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.newDatabaseId,
 					this.tempSmss.getAbsolutePath());
 		} catch (IOException e) {
-			classLogger.error("Failed to create the smss file for new database {}", this.newDatabaseId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException(e.getMessage());
 		}
 		classLogger.info("3. Complete");
 
 		// create owl file
 		classLogger.info("4. Start generating engine metadata...");
-		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
-			// add concepts
-			for (String concept : concepts) {
-				String conceptType = conceptTypes.get(concept);
-				owlEngine.addConcept(concept, conceptType);
-				Map<String, Object> propMap = (Map<String, Object>) nodes.get(concept);
-				// add properties
-				for (String prop : propMap.keySet()) {
-					// The type and name properties go into the smss type and name
-					// maps instead, so they are not added as properties
-					if (!prop.equals(nodeType) && !prop.equals(nodeName)) {
-						String propType = propMap.get(prop).toString();
-						owlEngine.addProp(concept, prop, propType);
-					}
+		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
+		// add concepts
+		for (String concept : concepts) {
+			String conceptType = conceptTypes.get(concept);
+			owlEngine.addConcept(concept, conceptType);
+			Map<String, Object> propMap = (Map<String, Object>) nodes.get(concept);
+			// add properties
+			for (String prop : propMap.keySet()) {
+				if (!prop.equals(nodeType) && !prop.equals(nodeName)) {
+					String propType = propMap.get(prop).toString();
+					owlEngine.addProp(concept, prop, propType);
 				}
 			}
-			// add relationships
-			for (String label : edgeLabels) {
-				// Each edge label maps to its start node and end node, in that order
-				List<String> rels = (List<String>) edges.get(label);
-				owlEngine.addRelation(rels.get(0), rels.get(1), label);
-			}
+		}
+		// add relationships
+		for (String label : edgeLabels) {
+			List<String> rels = (List<String>) edges.get(label);
+			owlEngine.addRelation(rels.get(0), rels.get(1), label);
+		}
 
-			try {
-				owlEngine.commit();
-				owlEngine.export();
-			} catch (IOException e) {
-				classLogger.error("Failed to write the OWL of new database {}", this.newDatabaseId, e);
-			}
+		try {
+			owlEngine.commit();
+			owlEngine.export();
+		} catch (IOException e) {
+			classLogger.error(Constants.STACKTRACE, e);
+		} finally {
+			owlEngine.close();
 		}
 		classLogger.info("4. Complete");
 
@@ -295,7 +298,7 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 		try {
 			UploadUtilities.updateMetadata(this.newDatabaseId, user);
 		} catch (Exception e) {
-			classLogger.error("Failed to process the metadata of new database {}", this.newDatabaseId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 		classLogger.info("5. Complete");
 
@@ -304,8 +307,7 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 		try {
 			FileUtils.copyFile(this.tempSmss, this.smssFile);
 		} catch (IOException e) {
-			classLogger.error("Failed to copy the temp smss to {} for new database {}", this.smssFile.getName(),
-					this.newDatabaseId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 		this.tempSmss.delete();
 	}

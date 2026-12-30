@@ -43,7 +43,6 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -57,17 +56,12 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
 import prerna.auth.User;
-import prerna.auth.utils.PersonaWorkspaces;
-import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.engine.impl.owl.AbstractOwlCreator.OwlIndex;
-import prerna.om.Insight;
-import prerna.om.ThreadStore;
 import prerna.util.ConnectionUtils;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
-import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 
 // Loads the Collaboration database and holds the shared JDBC helpers for the *Utils classes
@@ -105,13 +99,6 @@ public class CollaborationDbUtils {
 		return SystemEngineRegistry.getCollaborationDb();
 	}
 
-	// quote a column name the backing db treats as a keyword (VALUE on H2 2.x, not
-	// on postgres)
-	static String column(String name) {
-		AbstractSqlQueryUtil queryUtil = db().getQueryUtil();
-		return queryUtil.isSelectorKeyword(name) ? queryUtil.getEscapeKeyword(name) : name;
-	}
-
 	static Timestamp now() {
 		return Utility.getCurrentSqlTimestampUTC();
 	}
@@ -143,15 +130,11 @@ public class CollaborationDbUtils {
 			return query(batch, sql, mapper, params);
 		}
 		IRDBMSEngine engine = db();
-		Connection conn = null;
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		List<T> rows = new ArrayList<>();
 		try {
-			// the connection itself, not getPreparedStatement, which warns on every call
-			// under pooling
-			conn = engine.getConnection();
-			ps = conn.prepareStatement(sql);
+			ps = engine.getPreparedStatement(sql);
 			bind(ps, params);
 			rs = ps.executeQuery();
 			while (rs.next()) {
@@ -161,7 +144,7 @@ public class CollaborationDbUtils {
 			classLogger.error("Collaboration query failed [{}]", sql, e);
 			throw new IllegalStateException("Collaboration query failed", e);
 		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(engine, conn, ps, rs);
+			ConnectionUtils.closeAllConnectionsIfPooling(engine, ps, rs);
 		}
 		return rows;
 	}
@@ -223,8 +206,8 @@ public class CollaborationDbUtils {
 		PreparedStatement ps = null;
 		Connection conn = null;
 		try {
-			conn = engine.getConnection();
-			ps = conn.prepareStatement(sql);
+			ps = engine.getPreparedStatement(sql);
+			conn = ps.getConnection();
 			bind(ps, params);
 			int count = ps.executeUpdate();
 			if (!conn.getAutoCommit()) {
@@ -236,7 +219,7 @@ public class CollaborationDbUtils {
 			classLogger.error("Collaboration update failed [{}]", sql, e);
 			throw new IllegalStateException("Collaboration update failed", e);
 		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(engine, conn, ps);
+			ConnectionUtils.closeAllConnectionsIfPooling(engine, ps);
 		}
 	}
 
@@ -507,34 +490,13 @@ public class CollaborationDbUtils {
 		}
 		initialize(owlCreator.getDBSchema());
 		initialized = true;
-		if (SystemEngineRegistry.isSecurityDbLoaded() && SystemEngineRegistry.isModelInferenceLogsDbLoaded()) {
-			try {
-				int changed = PersonaWorkspaces.enforceExistingLimit();
-				if (changed > 0) {
-					classLogger.info("Deactivated {} personas above the active limit", changed);
-				}
-			} catch (Exception e) {
-				classLogger.error("Could not apply the active persona limit to existing accounts. Retrying next boot", e);
-			}
-		}
-		// topic notes and thread facts live in BRAIN_MEMORY now; rows left behind move
-		// on the next boot
+		// topic notes and thread facts live in BRAIN_MEMORY now; rows left behind move on the next boot
 		try {
 			BrainMemoryMigration.run();
 		} catch (RuntimeException e) {
 			classLogger.error("Moving topic notes and thread facts into Brain memory failed; retrying next boot", e);
 		}
-		if (CollaborationUtils.brainEnabled()) {
-			// Work Brain raised from routine results before imports kept them out; nothing
-			// matches once it is done
-			try {
-				BrainMailImport.dismissRoutineResultWork();
-			} catch (RuntimeException e) {
-				classLogger.error("Dismissing Work raised from routine results failed; retrying next boot", e);
-			}
-			BrainMailWebhook.startRenewals();
-			BrainSync.startSchedule();
-		}
+		BrainMailWebhook.startRenewals();
 	}
 
 	/**
@@ -552,26 +514,20 @@ public class CollaborationDbUtils {
 		try {
 			// create the tables and columns from the OWL creator schema
 			AbstractOwlCreator.syncSchema(collaborationDb, conn, dbSchema);
-			// A single routine of each kind per owner is required for atomic schedule saves
-			// and run claims.
+			// A single routine per owner is required for atomic schedule saves and daily-run claims.
 			var queryUtil = collaborationDb.getQueryUtil();
-			for (String routineTable : List.of("WORK_INBOX_ROUTINE", "WORK_EXECUTIVE_EMAIL_ROUTINE")) {
-				String routineIndex = routineTable + "_OWNER_UNIQUE";
-				if (queryUtil.allowIfExistsIndexSyntax() || !queryUtil.indexExists(collaborationDb, routineIndex,
-						routineTable, collaborationDb.getDatabase(), collaborationDb.getSchema())) {
-					String sql = queryUtil.allowIfExistsIndexSyntax()
-							? queryUtil.createIndexIfNotExists(routineIndex, routineTable,
-									List.of("OWNER_ID", "OWNER_TYPE"))
-							: queryUtil.createIndex(routineIndex, routineTable, List.of("OWNER_ID", "OWNER_TYPE"));
-					try (Statement statement = conn.createStatement()) {
-						statement.execute(sql.replaceFirst("(?i)CREATE INDEX", "CREATE UNIQUE INDEX"));
-					}
+			String routineIndex = "WORK_INBOX_ROUTINE_OWNER_UNIQUE";
+			if (queryUtil.allowIfExistsIndexSyntax() || !queryUtil.indexExists(collaborationDb, routineIndex,
+					"WORK_INBOX_ROUTINE", collaborationDb.getDatabase(), collaborationDb.getSchema())) {
+				String sql = queryUtil.allowIfExistsIndexSyntax()
+						? queryUtil.createIndexIfNotExists(routineIndex, "WORK_INBOX_ROUTINE", List.of("OWNER_ID", "OWNER_TYPE"))
+						: queryUtil.createIndex(routineIndex, "WORK_INBOX_ROUTINE", List.of("OWNER_ID", "OWNER_TYPE"));
+				try (Statement statement = conn.createStatement()) {
+					statement.execute(sql.replaceFirst("(?i)CREATE INDEX", "CREATE UNIQUE INDEX"));
 				}
 			}
 			// syncSchema only adds columns; a role defaults to the job title (VARCHAR 255)
 			widenColumn(collaborationDb, conn, "BRAIN_TOPIC_PERSON", "ROLE_LABEL", 255);
-			// a topic's short name defaults to its name (VARCHAR 255)
-			widenColumn(collaborationDb, conn, "BRAIN_TOPIC", "SHORT_NAME", 255);
 
 			AbstractOwlCreator.syncIndexes(collaborationDb, conn, List.of(
 					// owner and sources
@@ -581,19 +537,9 @@ public class CollaborationDbUtils {
 					OwlIndex.of("SOURCE_CONNECTION_SOURCE_INDEX", "SOURCE_CONNECTION", "OWNER_ID", "OWNER_TYPE",
 							"SOURCE"),
 
-					// custom routines, many per owner
-					OwlIndex.of("WORK_CUSTOM_ROUTINE_OWNER_INDEX", "WORK_CUSTOM_ROUTINE", "OWNER_ID", "OWNER_TYPE",
-							"ROUTINE_ID"),
-					// shared routines: the sharer's by routine, and the ones a person was named in
-					OwlIndex.of("WORK_ROUTINE_SHARE_OWNER_INDEX", "WORK_ROUTINE_SHARE", "OWNER_ID", "OWNER_TYPE",
-							"ROUTINE_ID"),
-					OwlIndex.of("WORK_ROUTINE_SHARE_RECIPIENT_INDEX", "WORK_ROUTINE_SHARE", "RECIPIENT_ID",
-							"RECIPIENT_TYPE"),
-
 					// brain: you
 					OwlIndex.of("BRAIN_PROFILE_OWNER_INDEX", "BRAIN_PROFILE", "OWNER_ID", "OWNER_TYPE"),
 					OwlIndex.of("BRAIN_SETTINGS_OWNER_INDEX", "BRAIN_SETTINGS", "OWNER_ID", "OWNER_TYPE"),
-					OwlIndex.of("BRAIN_PERSONA_OWNER_INDEX", "BRAIN_PERSONA", "OWNER_ID", "OWNER_TYPE"),
 
 					// brain: people
 					OwlIndex.of("BRAIN_ACCOUNT_OWNER_INDEX", "BRAIN_ACCOUNT", "OWNER_ID", "OWNER_TYPE"),
@@ -623,13 +569,6 @@ public class CollaborationDbUtils {
 							"ROOM_ID"),
 					OwlIndex.of("BRAIN_TOPIC_ROOM_TOPIC_ID_INDEX", "BRAIN_TOPIC_ROOM", "OWNER_ID", "OWNER_TYPE",
 							"TOPIC_ID"),
-					OwlIndex.of("BRAIN_TOPIC_FOLDER_TOPIC_ID_INDEX", "BRAIN_TOPIC_FOLDER", "OWNER_ID", "OWNER_TYPE",
-							"TOPIC_ID"),
-					OwlIndex.of("BRAIN_TOPIC_FOLDER_FOLDER_ID_INDEX", "BRAIN_TOPIC_FOLDER", "OWNER_ID", "OWNER_TYPE",
-							"FOLDER_ID"),
-					OwlIndex.of("BRAIN_TOPIC_FILE_TOPIC_ID_INDEX", "BRAIN_TOPIC_FILE", "OWNER_ID", "OWNER_TYPE",
-							"TOPIC_ID"),
-					OwlIndex.of("BRAIN_MAIL_FOLDER_OWNER_INDEX", "BRAIN_MAIL_FOLDER", "OWNER_ID", "OWNER_TYPE"),
 
 					// brain: threads
 					OwlIndex.of("BRAIN_THREAD_OWNER_INDEX", "BRAIN_THREAD", "OWNER_ID", "OWNER_TYPE"),
@@ -637,8 +576,7 @@ public class CollaborationDbUtils {
 					OwlIndex.of("BRAIN_THREAD_THREAD_KEY_INDEX", "BRAIN_THREAD", "OWNER_ID", "OWNER_TYPE",
 							"THREAD_KEY"),
 					OwlIndex.of("BRAIN_THREAD_TOPIC_OWNER_INDEX", "BRAIN_THREAD_TOPIC", "OWNER_ID", "OWNER_TYPE"),
-					OwlIndex.of("BRAIN_THREAD_TOPIC_REJECTION_INDEX", "BRAIN_THREAD_TOPIC_REJECTION", "OWNER_ID",
-							"OWNER_TYPE", "THREAD_ID", "TOPIC_ID"),
+					OwlIndex.of("BRAIN_THREAD_TOPIC_REJECTION_INDEX", "BRAIN_THREAD_TOPIC_REJECTION", "OWNER_ID", "OWNER_TYPE", "THREAD_ID", "TOPIC_ID"),
 					OwlIndex.of("BRAIN_THREAD_TOPIC_THREAD_ID_INDEX", "BRAIN_THREAD_TOPIC", "OWNER_ID", "OWNER_TYPE",
 							"THREAD_ID"),
 					OwlIndex.of("BRAIN_THREAD_TOPIC_TOPIC_ID_INDEX", "BRAIN_THREAD_TOPIC", "OWNER_ID", "OWNER_TYPE",
@@ -679,7 +617,6 @@ public class CollaborationDbUtils {
 							"REF_TYPE", "REF_ID"),
 					OwlIndex.of("BRAIN_MEMORY_SCAN_ROOM_INDEX", "BRAIN_MEMORY_SCAN", "OWNER_ID", "OWNER_TYPE",
 							"ROOM_ID"),
-					OwlIndex.of("COLLAB_LEARNING_OWNER_INDEX", "COLLAB_LEARNING", "OWNER_ID", "OWNER_TYPE"),
 
 					// work
 					OwlIndex.of("WORK_ITEM_OWNER_INDEX", "WORK_ITEM", "OWNER_ID", "OWNER_TYPE"),
@@ -695,9 +632,7 @@ public class CollaborationDbUtils {
 					OwlIndex.of("WORK_THREAD_FACT_THREAD_ID_INDEX", "WORK_THREAD_FACT", "OWNER_ID", "OWNER_TYPE",
 							"THREAD_ID"),
 					OwlIndex.of("WORK_OPEN_ROOM_THREAD_ID_INDEX", "WORK_OPEN_ROOM", "OWNER_ID", "OWNER_TYPE",
-							"THREAD_ID"),
-					OwlIndex.of("WORK_TWIN_COPY_COPY_ID_INDEX", "WORK_TWIN_COPY", "OWNER_ID", "OWNER_TYPE",
-							"COPY_ID")));
+							"THREAD_ID")));
 
 			if (!conn.getAutoCommit()) {
 				conn.commit();
@@ -709,8 +644,7 @@ public class CollaborationDbUtils {
 		}
 	}
 
-	// grows a VARCHAR column created narrower by an earlier schema; never shrinks
-	// one
+	// grows a VARCHAR column created narrower by an earlier schema; never shrinks one
 	private static void widenColumn(IRDBMSEngine db, Connection conn, String table, String column, int size)
 			throws SQLException {
 		Integer current = null;
@@ -732,26 +666,6 @@ public class CollaborationDbUtils {
 		classLogger.info("Widening {}.{} from VARCHAR({}) to {}", table, column, current, type);
 		try (Statement stmt = conn.createStatement()) {
 			stmt.execute(sql);
-		}
-	}
-
-	/**
-	 * Runs an internal non-streaming model ask isolated from any active RunAgent
-	 * or Pixel job stream on {@link ThreadStore} so thinking and JSON deltas
-	 * never leak into a caller's chat room SSE stream.
-	 */
-	static String isolatedAsk(IModelEngine model, User user, String prompt, String instructions,
-			Map<String, Object> params) {
-		Map<String, Object> callParams = params == null ? new LinkedHashMap<>() : new LinkedHashMap<>(params);
-		callParams.put("stream", Boolean.FALSE);
-		Insight insight = new Insight();
-		insight.setUser(user);
-		String previousJobId = ThreadStore.getJobId();
-		ThreadStore.setJobId(null);
-		try {
-			return model.ask(prompt, instructions, insight, callParams).getStringResponse();
-		} finally {
-			ThreadStore.setJobId(previousJobId);
 		}
 	}
 }

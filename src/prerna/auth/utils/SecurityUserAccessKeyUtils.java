@@ -44,12 +44,10 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.LocalUserStore;
 import prerna.query.querystruct.SelectQueryStruct;
+import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.usertracking.AuditEventType;
-import prerna.usertracking.AuditTargetType;
-import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -59,6 +57,8 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 	private static final Logger classLogger = LogManager.getLogger(SecurityUserAccessKeyUtils.class);
 
 	private static final String SMSS_USER_ACCESS_KEYS_TABLE_NAME = "SMSS_USER_ACCESS_KEYS";
+	@Deprecated
+	private static final String OLD_USERID_COL = SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__ID";
 	private static final String USERID_COL = SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__USERID";
 	private static final String TYPE_COL = SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__TYPE";
 	private static final String ACCESS_KEY_COL = SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__ACCESSKEY";
@@ -72,7 +72,6 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 
 	private static final String SMSS_USER_TABLE_NAME = "SMSS_USER";
 	private static final String SMSS_USER_USERID_COL = SMSS_USER_TABLE_NAME + "__ID";
-	private static final String SMSS_USER_TYPE_COL = SMSS_USER_TABLE_NAME + "__TYPE";
 	private static final String NAME_COL = SMSS_USER_TABLE_NAME + "__NAME";
 	private static final String USERNAME_COL = SMSS_USER_TABLE_NAME + "__USERNAME";
 	private static final String EMAIL_COL = SMSS_USER_TABLE_NAME + "__EMAIL";
@@ -94,6 +93,7 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		String saltedSecretKey = null;
 		String salt = null;
 		String userId = null;
+		String oldUserId = null;
 		String loginType = null;
 		String name = null;
 		String username = null;
@@ -108,25 +108,40 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(USERNAME_COL));
 		qs.addSelector(new QueryColumnSelector(EMAIL_COL));
 
-		// Join SMSS_USER on the user id and the login type together for the owner's
-		// name, username and email
 		qs.addRelation(USERID_COL, SMSS_USER_USERID_COL, "inner.join");
-		qs.addRelation(TYPE_COL, SMSS_USER_TYPE_COL, "inner.join");
 
+		// since we had a bad name
+		// will check for the old column if it exists and use that
+		boolean hasOldColumnName = hasOldColumnName();
+		if (hasOldColumnName) {
+			qs.addSelector(new QueryColumnSelector(OLD_USERID_COL));
+		}
 		// filter to this access key
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(ACCESS_KEY_COL, "==", accessKey));
 
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
 				Object[] values = wrapper.next().getValues();
-				int index = 0;
-				saltedSecretKey = (String) values[index++];
-				salt = (String) values[index++];
-				userId = (String) values[index++];
-				loginType = (String) values[index++];
-				name = (String) values[index++];
-				username = (String) values[index++];
-				email = (String) values[index++];
+				if (values.length == 7) {
+					int index = 0;
+					saltedSecretKey = (String) values[index++];
+					salt = (String) values[index++];
+					userId = (String) values[index++];
+					loginType = (String) values[index++];
+					name = (String) values[index++];
+					username = (String) values[index++];
+					email = (String) values[index++];
+				} else {
+					int index = 0;
+					saltedSecretKey = (String) values[index++];
+					salt = (String) values[index++];
+					userId = (String) values[index++];
+					loginType = (String) values[index++];
+					name = (String) values[index++];
+					username = (String) values[index++];
+					email = (String) values[index++];
+					oldUserId = (String) values[index++];
+				}
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to validate access keys and resolve the user.", e);
@@ -147,13 +162,15 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		AccessToken token = new AccessToken();
 		AuthProvider provider = AuthProvider.getProviderFromString(loginType);
 		token.setProvider(provider);
-		token.setId(userId);
+		if (userId == null) {
+			token.setId(oldUserId);
+		} else {
+			token.setId(userId);
+		}
 		token.setName(name);
 		token.setUsername(username);
 		token.setEmail(email);
 
-		// Check the account's lock and, when it is not locked, record the login; a
-		// failure here is logged and the token is still returned
 		try {
 			SecurityUpdateUtils.validateUserLogin(token);
 		} catch (Exception e) {
@@ -241,8 +258,6 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 	public static Map<String, String> createUserAccessToken(AccessToken accessToken, String tokenName,
 			String tokenDescription) throws SQLException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		// Both keys are random UUIDs. Only the secret key's hash and salt are
-		// stored, and the secret key itself is returned to the caller once
 		String salt = AbstractSecurityUtils.generateSalt();
 		String accessKey = UUID.randomUUID().toString();
 		String secretKey = UUID.randomUUID().toString();
@@ -284,21 +299,7 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		details.put("SECRETKEY", secretKey);
 		details.put("TOKENNAME", normalizedTokenName);
 		details.put("TOKENDESCRIPTION", normalizedTokenDescription);
-		auditAccessKey(AuditEventType.API_KEY_CREATE, accessToken, accessKey, normalizedTokenName);
 		return details;
-	}
-
-	/**
-	 * Audits an access key change. Only a short prefix of the access key id is
-	 * stored and the secret key is never passed in.
-	 */
-	private static void auditAccessKey(AuditEventType eventType, AccessToken owner, String accessKey,
-			String tokenName) {
-		String keyPrefix = accessKey == null ? null : accessKey.substring(0, Math.min(8, accessKey.length())) + "...";
-		UserAuditTrailUtils.recordEvent(new UserAuditTrailUtils.AuditEvent().eventType(eventType)
-				.subject(owner == null ? null : owner.getId(),
-						owner == null || owner.getProvider() == null ? null : owner.getProvider().getLabel(), null)
-				.target(AuditTargetType.API_KEY, keyPrefix, tokenName));
 	}
 
 	/**
@@ -340,16 +341,10 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		}
 		String insertQuery = "DELETE FROM " + SMSS_USER_ACCESS_KEYS_TABLE_NAME + " WHERE ACCESSKEY=?";
 		try {
-			boolean deleted = QueryExecutionUtility.executeUpdate(securityDb, insertQuery, ps -> {
+			return QueryExecutionUtility.executeUpdate(securityDb, insertQuery, ps -> {
 				int parameterIndex = 1;
 				ps.setString(parameterIndex++, accessKey);
 			}) > 0;
-			if (deleted) {
-				Object tokenName = validateAssignedToUser.get(0).get("TOKENNAME");
-				auditAccessKey(AuditEventType.API_KEY_DELETE, token, accessKey,
-						tokenName == null ? null : tokenName.toString());
-			}
-			return deleted;
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
@@ -381,13 +376,44 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(ACCESS_KEY_COL));
 		qs.addSelector(new QueryColumnSelector(DATE_CREATED_COL));
 		qs.addSelector(new QueryColumnSelector(LAST_USED_COL));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", token.getId()));
+		boolean hasOldColumnName = hasOldColumnName();
+		if (hasOldColumnName) {
+			{
+				// account for legacy table structure
+				OrQueryFilter or = new OrQueryFilter();
+				or.addFilter(SimpleQueryFilter.makeColToValFilter(OLD_USERID_COL, "==", token.getId()));
+				or.addFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", token.getId()));
+				qs.addExplicitFilter(or);
+			}
+		} else {
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", token.getId()));
+		}
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", token.getProvider().toString()));
 		if (accessKey != null && !(accessKey = accessKey.trim()).isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(ACCESS_KEY_COL, "==", accessKey));
 		}
 
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
+	}
+
+	@Deprecated
+	// added on 12/05/2023
+	private static boolean hasOldColumnName() {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// since we had a bad name
+		// will check for the old column if it exists and use that
+		try {
+			return QueryExecutionUtility.read(securityDb, connection -> {
+				String query = securityDb.getQueryUtil().getAllColumnDetails(SMSS_USER_ACCESS_KEYS_TABLE_NAME,
+						securityDb.getDatabase(), securityDb.getSchema());
+				List<String> allCols = QueryExecutionUtility.queryList(connection, query, statement -> {
+				}, result -> result.getString(1).toUpperCase());
+				return allCols.contains(OLD_USERID_COL) || allCols.contains(OLD_USERID_COL.toLowerCase());
+			});
+		} catch (Exception e) {
+			classLogger.error("Unable to determine whether the legacy access-key column exists.", e);
+		}
+		return false;
 	}
 
 }

@@ -140,6 +140,13 @@ public final class AutomationNodeCatalog {
 						field("prompt", ConfigFieldType.TEXT, "Question about the media", true, ""),
 						field("paramValues", ConfigFieldType.JSON, "Model parameters", false, Map.of())),
 				controlInputs(), controlAndResultOutputs()));
+		definitions.add(definition(AutomationNodeType.MODEL_NER, "Extract entities", "Find named entities in text.",
+				orderedConfig("engineId", "", "text", "", "entities", List.of(), "maskEntities", List.of()),
+				List.of(engineField(IEngine.CATALOG_TYPE.MODEL),
+						field("text", ConfigFieldType.TEXT, "Text to analyze", true, ""),
+						field("entities", ConfigFieldType.STRING_LIST, "Entity types", true, List.of()),
+						field("maskEntities", ConfigFieldType.STRING_LIST, "Entity types to mask", false, List.of())),
+				controlInputs(), controlAndResultOutputs()));
 
 		definitions.add(storageDefinition(AutomationNodeType.STORAGE_LIST, "List files",
 				"List files in connected storage.", false, false));
@@ -181,13 +188,6 @@ public final class AutomationNodeCatalog {
 				"Run a static Pixel action in an optional app context.", orderedConfig("appId", "", "pixel", ""),
 				List.of(field("appId", ConfigFieldType.STRING, "App", false, ""),
 						field("pixel", ConfigFieldType.CODE, "Pixel", true, "")),
-				controlInputs(), controlAndResultOutputs()));
-		definitions.add(definition(AutomationNodeType.EXPORT_TEMPLATE_PPTX, "Fill PowerPoint template",
-				"Replace named shapes in a PowerPoint template with text, images, or charts.",
-				orderedConfig("templateFile", "", "replacements", List.of(), "outputFileName", ""),
-				List.of(field("templateFile", ConfigFieldType.STRING, "Template file", true, ""),
-						field("replacements", ConfigFieldType.JSON, "Replacements", false, List.of()),
-						field("outputFileName", ConfigFieldType.STRING, "Output file name", false, "")),
 				controlInputs(), controlAndResultOutputs()));
 		definitions.add(
 				definition(AutomationNodeType.AGENT_RUN, "Run agent", "Run a configured SEMOSS agent with a prompt.",

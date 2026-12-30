@@ -28,17 +28,10 @@
 package prerna.util;
 
 import java.math.BigDecimal;
-import java.math.BigInteger;
-import java.time.temporal.Temporal;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.UUID;
-
-import prerna.date.SemossDate;
 
 /**
  * Reading loosely typed values: text that may be missing or blank, text that
@@ -55,26 +48,6 @@ public final class ValueUtils {
 
 	private ValueUtils() {
 
-	}
-
-	/**
-	 * Check whether a value can never change once it is made, so it can be shared
-	 * where a copy would otherwise be needed: text, a number, a boolean, a
-	 * character, an enum, a UUID, a {@link SemossDate}, or a {@code java.time} date
-	 * or time. Any other type counts as one that can change, such as a collection,
-	 * an array or a {@link java.util.Date}.
-	 *
-	 * @param value the value
-	 * @return whether it can never change; false for null
-	 */
-	public static boolean isImmutable(Object value) {
-		// The number types are named one by one, since a Number such as an
-		// AtomicInteger can change
-		return value instanceof String || value instanceof Boolean || value instanceof Character
-				|| value instanceof Integer || value instanceof Long || value instanceof Double
-				|| value instanceof Float || value instanceof Short || value instanceof Byte
-				|| value instanceof BigDecimal || value instanceof BigInteger || value instanceof Enum<?>
-				|| value instanceof UUID || value instanceof SemossDate || value instanceof Temporal;
 	}
 
 	/**
@@ -268,29 +241,6 @@ public final class ValueUtils {
 	}
 
 	/**
-	 * Read a whole number that cannot be negative, such as a count or a depth a
-	 * request sends, with an error that names it.
-	 *
-	 * @param value the text
-	 * @param name  what the number is, in words, such as {@code "depth"}
-	 * @return the number, or null when the text is null or blank
-	 * @throws IllegalArgumentException when the text is not a whole number that
-	 *                                  fits an int, or the number is negative
-	 */
-	public static Integer parseNonNegativeWholeNumber(String value, String name) {
-		Integer number;
-		try {
-			number = parseWholeNumber(value);
-		} catch (NumberFormatException e) {
-			throw new IllegalArgumentException("The " + name + " must be a whole number, not '" + value + "'");
-		}
-		if (number != null && number < 0) {
-			throw new IllegalArgumentException("The " + name + " cannot be negative");
-		}
-		return number;
-	}
-
-	/**
 	 * Read a number that may come as a number or as text, such as a value read from
 	 * JSON or a form.
 	 *
@@ -313,74 +263,6 @@ public final class ValueUtils {
 		} catch (NumberFormatException e) {
 			throw new NumberFormatException("Not a number: " + trimmed);
 		}
-	}
-
-	/**
-	 * Read a positive whole number that may come as a number or as text, such as a
-	 * token amount read from request parameters, without failing on anything else.
-	 *
-	 * @param value the value
-	 * @return the number's long value (a decimal number is cut to a whole one), or
-	 *         the text read as a whole number; null when the value is null, not a
-	 *         number, or not above 0
-	 */
-	public static Long toPositiveLongOrNull(Object value) {
-		long number;
-		if (value instanceof Number numberValue) {
-			number = numberValue.longValue();
-		} else {
-			String trimmed = trimToNull(value);
-			if (trimmed == null) {
-				return null;
-			}
-			try {
-				number = Long.parseLong(trimmed);
-			} catch (NumberFormatException e) {
-				return null;
-			}
-		}
-		return number > 0 ? number : null;
-	}
-
-	/**
-	 * A map with text keys holding a value's entries, for a value read as an
-	 * untyped object, such as a parsed JSON map or a map an engine handed back. The
-	 * map is a copy, so changing it leaves the value as it was.
-	 *
-	 * @param value a map, or anything else
-	 * @return a new map of the value's entries, each key as text, in their order;
-	 *         null when the value is not a map
-	 */
-	public static Map<String, Object> toStringKeyMap(Object value) {
-		if (!(value instanceof Map<?, ?> map)) {
-			return null;
-		}
-		Map<String, Object> copy = new LinkedHashMap<>();
-		map.forEach((key, entry) -> copy.put(String.valueOf(key), entry));
-		return copy;
-	}
-
-	/**
-	 * The maps in a value read as an untyped list, such as a list of parsed JSON
-	 * objects, each with text keys as {@link #toStringKeyMap(Object)} gives them.
-	 * Items that are not maps are left out.
-	 *
-	 * @param value a collection, or anything else
-	 * @return a new list of the maps, in their order; null when the value is not a
-	 *         collection
-	 */
-	public static List<Map<String, Object>> toStringKeyMaps(Object value) {
-		if (!(value instanceof Collection<?> items)) {
-			return null;
-		}
-		List<Map<String, Object>> maps = new ArrayList<>();
-		for (Object item : items) {
-			Map<String, Object> map = toStringKeyMap(item);
-			if (map != null) {
-				maps.add(map);
-			}
-		}
-		return maps;
 	}
 
 	/**

@@ -80,10 +80,6 @@ import prerna.om.InsightFile;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.theme.AdminThemeUtils;
 
-/**
- * An admin exports usage reports: who may do it, what each report holds, and
- * what is recorded about the export.
- */
 class AdminExportEnterpriseUsageReactorUnitTests {
 
 	@TempDir
@@ -169,8 +165,6 @@ class AdminExportEnterpriseUsageReactorUnitTests {
 			row.put("USER_NAME", unicodeName);
 			row.put("TOKENS", 42);
 			row.put("LATENCY_MS", null);
-			row.put("COST_MICROS", 1_234_567L);
-			row.put("ESTIMATED_COST_MICROS", null);
 			usage.when(() -> EnterpriseUsageUtils.report(Source.MODEL, View.RANKING, "2024-03-01", "2024-03-31",
 					"=target-user", "", "", "model", 20, 0)).thenReturn(Map.of("rows", List.of(row)));
 			var noun = reactor.execute();
@@ -183,11 +177,6 @@ class AdminExportEnterpriseUsageReactorUnitTests {
 			assertTrue(csv.contains("\"'=SUM(1,2)\""));
 			assertTrue(csv.contains("\"Entity Name\""));
 			assertTrue(csv.contains("\"42\""));
-			// costs are exported in dollars, not millionths of a dollar
-			assertTrue(csv.contains("\"Cost (USD)\""));
-			assertTrue(csv.contains("\"Estimated Cost (USD)\""));
-			assertTrue(csv.contains("\"1.234567\""));
-			assertFalse(csv.contains("Micros"));
 			assertTrue(csv.contains("2024-03-01"));
 			assertTrue(csv.contains("target-user"));
 			var event = auditEvent();
@@ -220,29 +209,6 @@ class AdminExportEnterpriseUsageReactorUnitTests {
 	}
 
 	@Test
-	void auditExportsTheChangeLogOnly() {
-		try (var security = admin();
-				var policy = mockStatic(AbstractSecurityUtils.class);
-				var usage = mockUsage();
-				var audit = mockStatic(SemossLogUtils.class)) {
-			audit.when(SemossLogUtils::getEngineLevelLogger).thenReturn(classLogger);
-			usage.when(() -> EnterpriseUsageUtils.option(Source.class, "audit")).thenReturn(Source.AUDIT);
-			reactor.keyValue.put("source", "audit");
-			for (String view : List.of("overview", "ranking")) {
-				reactor.keyValue.put("view", view);
-				assertThrows(IllegalArgumentException.class, reactor::execute);
-			}
-			reactor.keyValue.put("view", "logs");
-			usage.when(() -> EnterpriseUsageUtils.report(Source.AUDIT, View.LOGS, "2024-03-01", "2024-03-31",
-					"=target-user", "", "", "model", 5000, 0)).thenReturn(Map.of("rows", List.of()));
-			reactor.execute();
-			usage.verify(() -> EnterpriseUsageUtils.report(Source.AUDIT, View.LOGS, "2024-03-01", "2024-03-31",
-					"=target-user", "", "", "model", 5000, 0));
-			verify(insight, times(1)).addExportFile(anyString(), any());
-		}
-	}
-
-	@Test
 	void generatesPdfForOnlyTheSelectedSourceWithExplicitBenchmark() throws Exception {
 		try (var security = admin();
 				var policy = mockStatic(AbstractSecurityUtils.class);
@@ -251,7 +217,7 @@ class AdminExportEnterpriseUsageReactorUnitTests {
 			audit.when(SemossLogUtils::getEngineLevelLogger).thenReturn(classLogger);
 			String brand = "Acm\u00e9 <Research> & \"Partners\"";
 			theme.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP",
-					"{\"version\":3,\"client\":{\"brand\":{\"name\":\"Acm\u00e9 <Research> & \\\"Partners\\\"\"}}}"));
+					"{\"brand\":{\"name\":\"Acm\u00e9 <Research> & \\\"Partners\\\"\"},\"name\":\"Legacy Name\"}"));
 			String author = "Zo\u00eb Dvo\u0159\u00e1k \u2013 \u0394\u03ad\u03bb\u03c4\u03b1";
 			when(user.getPrimaryLoginToken().getName()).thenReturn(author);
 			reactor.keyValue.putAll(Map.of("view", "overview", "format", "pdf", "comparisonStartDate", "2023-03-01",
@@ -292,7 +258,7 @@ class AdminExportEnterpriseUsageReactorUnitTests {
 						}
 					}
 				}
-				assertEquals(3, imageCount);
+				assertEquals(2, imageCount);
 				assertTrue(text.contains("Executive Summary"));
 				assertTrue(text.contains("Usage Over Time"));
 				assertTrue(text.contains("KPI Comparison"));
@@ -349,17 +315,13 @@ class AdminExportEnterpriseUsageReactorUnitTests {
 
 	private static Stream<Arguments> brandingThemes() {
 		return Stream.of(
-				Arguments.of(
-						Map.of("THEME_MAP", "{\"version\":3,\"client\":{\"brand\":{\"name\":\"  Acme Analytics  \"}}}"),
+				Arguments.of(Map.of("THEME_MAP", "{\"brand\":{\"name\":\"  Acme Analytics  \"},\"name\":\"Legacy\"}"),
 						"Acme Analytics"),
-				Arguments.of(Map.of("ADMIN_THEME__THEME_MAP",
-						"{\"version\":3,\"client\":{\"brand\":{\"name\":\"Acm\u00e9\"}}}"), "Acm\u00e9"),
-				// the version 1 places are no longer read
-				Arguments.of(Map.of("THEME_MAP", "{\"name\":\"Legacy Analytics\"}"), "SEMOSS"),
-				Arguments.of(Map.of("THEME_MAP", "{\"brand\":{\"name\":\"Legacy Analytics\"}}"), "SEMOSS"),
-				Arguments.of(Map.of("THEME_MAP", "{\"version\":3,\"client\":{\"brand\":{\"name\":\" \"}}}"), "SEMOSS"),
-				Arguments.of(Map.of("THEME_MAP", "{\"version\":3,\"client\":{\"brand\":{\"name\":123}}}"), "SEMOSS"),
-				Arguments.of(Map.of("THEME_MAP", "{\"version\":3,\"client\":[]}"), "SEMOSS"),
+				Arguments.of(Map.of("ADMIN_THEME__THEME_MAP", "{\"brand\":{\"name\":\"Acm\u00e9\"}}"), "Acm\u00e9"),
+				Arguments.of(Map.of("THEME_MAP", "{\"name\":\"Legacy Analytics\"}"), "Legacy Analytics"),
+				Arguments.of(Map.of("THEME_MAP", "{\"brand\":{\"name\":\" \"},\"name\":\"Legacy Analytics\"}"),
+						"Legacy Analytics"),
+				Arguments.of(Map.of("THEME_MAP", "{\"brand\":{\"name\":123},\"name\":false}"), "SEMOSS"),
 				Arguments.of(Map.of("THEME_MAP", "invalid json"), "SEMOSS"),
 				Arguments.of(Map.of("THEME_MAP", "null"), "SEMOSS"), Arguments.of(Map.of(), "SEMOSS"));
 	}
