@@ -37,11 +37,9 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -83,9 +81,7 @@ public class CreateVenvEngineReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		// When adding virtual environment engines is kept for admins, a user who
-		// is not an admin is refused
-		if (CatalogAdminSettings.adminOnly(Resource.VENV, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyVenvAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -104,11 +100,8 @@ public class CreateVenvEngineReactor extends AbstractReactor {
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 
 		NounMetadata warning = null;
-		// When making virtual environments public is kept for admins, a public
-		// request from a user who is not an admin creates a private engine with a
-		// warning
 		if (global) {
-			if (CatalogAdminSettings.adminOnly(IEngine.CATALOG_TYPE.VENV, Operation.SET_PUBLIC)
+			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(IEngine.CATALOG_TYPE.VENV)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				warning = NounMetadata.getWarningNounMessage(
 						"Public access can only be enabled by administrators. This item will be created as private.");
@@ -155,13 +148,13 @@ public class CreateVenvEngineReactor extends AbstractReactor {
 			UploadUtilities.addEngineToDIHelper(venvId, venvName, venv, smssFile);
 			SecurityEngineUtils.addEngine(venvId, global, user);
 
-			SecurityEngineUtils.addEngineOwner(user, venvId);
+			List<AuthProvider> logins = user.getLogins();
+			for (AuthProvider ap : logins) {
+				SecurityEngineUtils.addEngineOwner(venvId, user.getAccessToken(ap).getId());
+			}
 
 			ClusterUtil.pushEngine(venvId);
 
-			// The environment is built after the engine is registered and pushed, so
-			// in a cluster the files in the engine folder are copied to cloud
-			// storage again, on a background thread, once the build is done
 			venv.pullRequirementsFile();
 			venv.createVirtualEnv();
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.ENGINE_CREATE, AuditTargetType.VENV, venvId,
@@ -180,9 +173,6 @@ public class CreateVenvEngineReactor extends AbstractReactor {
 
 		} catch (Exception e) {
 			classLogger.error("Failed to create venv engine {} ({})", venvName, venvId, e);
-			// Closes the engine and deletes its smss files, its engine folder, its
-			// DIHelper entries and its stored secrets; the run then goes on to the
-			// return below
 			UploadUtilities.cleanUpCreateNewError(venv, venvId, tempSmss, smssFile, specificEngineFolder);
 		}
 

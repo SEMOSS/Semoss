@@ -191,7 +191,8 @@ public class RdbmsConnectionHelper {
 					}
 				}
 			} catch (SQLException e) {
-				classLogger.error("Failed to read the database schemas to find the one the url names", e);
+				classLogger.error("Failed to read the database schemas from metadata while inferring the schema "
+						+ "from the URL", e);
 			}
 		}
 
@@ -206,7 +207,8 @@ public class RdbmsConnectionHelper {
 					}
 				}
 			} catch (SQLException e) {
-				classLogger.error("Failed to read the database catalogs to find the schema the url names", e);
+				classLogger.error("Failed to read the database catalogs from metadata while inferring the schema "
+						+ "from the URL", e);
 			}
 		}
 
@@ -245,7 +247,7 @@ public class RdbmsConnectionHelper {
 					"""
 					.formatted(userName, userName);
 			tablesRs = stmt.executeQuery(query);
-		} else if (driver == RdbmsTypeEnum.REDSHIFT) {
+		} else if (driver == RdbmsTypeEnum.ATHENA || driver == RdbmsTypeEnum.REDSHIFT) {
 			tablesRs = meta.getTables(catalogFilter, schemaFilter, null,
 					new String[] { "TABLE", "EXTERNAL TABLE", "EXTERNAL_TABLE", "VIEW" });
 		} else if (driver == RdbmsTypeEnum.MYSQL) {
@@ -349,7 +351,7 @@ public class RdbmsConnectionHelper {
 	public static String[] getColumnKeys(RdbmsTypeEnum driver) {
 		String[] arr = new String[2];
 		if (driver == RdbmsTypeEnum.SNOWFLAKE || driver == RdbmsTypeEnum.CLICKHOUSE || driver == RdbmsTypeEnum.CASSANDRA
-				|| driver == RdbmsTypeEnum.OPEN_SEARCH || driver == RdbmsTypeEnum.ATHENA) {
+				|| driver == RdbmsTypeEnum.OPEN_SEARCH) {
 			arr[0] = "COLUMN_NAME";
 			arr[1] = "TYPE_NAME";
 		} else {

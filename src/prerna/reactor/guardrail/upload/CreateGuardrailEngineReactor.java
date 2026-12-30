@@ -36,11 +36,9 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -50,7 +48,6 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IGuardrailReactorFunctionEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -66,8 +63,7 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateGuardrailEngineReactor.class);
 
-	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + ","
-			+ ReactorKeysEnum.GUARDRAIL.getKey();
+	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.GUARDRAIL.getKey();
 
 	public CreateGuardrailEngineReactor() {
 		this.keysToGet = new String[] { CATALOG_NAME_KEYS, ReactorKeysEnum.GUARDRAIL_DETAILS.getKey(),
@@ -84,10 +80,7 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		// When adding guardrail engines is kept for admins, a user who is not an
-		// admin is refused
-		if (CatalogAdminSettings.adminOnly(Resource.GUARDRAIL, Operation.ADD)
-				&& !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyGuardrailAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -105,10 +98,8 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 
 		NounMetadata warning = null;
-		// When making guardrails public is kept for admins, a public request from a
-		// user who is not an admin creates a private engine and returns a warning
 		if (global) {
-			if (CatalogAdminSettings.adminOnly(IEngine.CATALOG_TYPE.GUARDRAIL, Operation.SET_PUBLIC)
+			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(IEngine.CATALOG_TYPE.GUARDRAIL)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				warning = NounMetadata.getWarningNounMessage(
 						"Public access can only be enabled by administrators. This item will be created as private.");
@@ -154,15 +145,13 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 			tempSmss.delete();
 			guardrail.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(guardrailId, guardrailName, guardrail, smssFile);
-			// The security row records the user as the creator, who can edit the
-			// engine until anyone is given access, so the default markdown is saved
-			// before the owner rows go in
 			SecurityEngineUtils.addEngine(guardrailId, global, user);
-			SecurityEngineUtils.setDefaultEngineMarkdown(user, guardrailId, guardrail.getDefaultMarkdown());
-			CatalogDependencyDerivation.syncSmss(user, guardrailId, IEngine.CATALOG_TYPE.GUARDRAIL.name(),
-					guardrailDetails);
+			SecurityEngineUtils.setDefaultEngineMarkdown(guardrailId, guardrail.getDefaultMarkdown());
 
-			SecurityEngineUtils.addEngineOwner(user, guardrailId);
+			List<AuthProvider> logins = user.getLogins();
+			for (AuthProvider ap : logins) {
+				SecurityEngineUtils.addEngineOwner(guardrailId, user.getAccessToken(ap).getId());
+			}
 
 			ClusterUtil.pushEngine(guardrailId);
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.GUARDRAIL_CREATE, AuditTargetType.GUARDRAIL,
@@ -171,8 +160,6 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 		} catch (Exception e) {
 			classLogger.error("Failed to create guardrail engine '{}' with id '{}' and type '{}': {}", guardrailName,
 					guardrailId, guardrailTypeStr, e.getMessage(), e);
-			// Closes the engine and deletes its smss files, its engine folder, its
-			// DIHelper entries and its stored secrets
 			UploadUtilities.cleanUpCreateNewError(guardrail, guardrailId, tempSmss, smssFile, specificEngineFolder);
 			throw new IllegalArgumentException("Failed to create guardrail engine. Error: " + e.getMessage());
 		}

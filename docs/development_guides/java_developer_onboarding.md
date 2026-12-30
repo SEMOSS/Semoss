@@ -32,7 +32,7 @@ cd ../Monolith
 mvn clean package
 ```
 
-The `ci.version` values must match: Monolith consumes the `org.semoss:semoss` jar. `install` makes the core artifact available locally. Monolith produces `target/monolith-<version>.war`.
+The `ci.version` values must match: Monolith consumes `org.semoss:semoss` with classifier `shaded-dependencies`. `install` makes the core artifact available locally. Monolith produces `target/monolith-<version>.war`.
 
 Use `-DskipTests` when intentionally skipping test execution. The default `dev` profile is the local build path; the `deploy` profile adds release packaging and signing. Semoss's development build also configures the [Git commit hooks](../../hooks/README.md).
 
@@ -77,7 +77,7 @@ mvn -Dtest=AgentPromptCompositionUnitTests,SemossAgentPromptUnitTests,SystemAgen
 mvn verify
 ```
 
-Maven runs every class in `test/` named `Test*`, `*Test`, `*Tests` (such as `*UnitTests`) or `*TestCase`, whichever profile is active. Tests with different names need explicit selection; integrations can also need services and configuration. Surefire reports are under `target/surefire-reports/`; configured JaCoCo output is under `target/site/jacoco/` when generated.
+The default profile selects `**/*UnitTests.java`. Tests with different names need explicit selection; integrations can also need services and configuration. Surefire reports are under `target/surefire-reports/`; configured JaCoCo output is under `target/site/jacoco/` when generated.
 
 For agent changes, check an ordinary turn, tool execution, approval pause/resume, cancellation, skill loading, and the actual file target. For persistence changes, verify conversation reload and the distinction between durable messages and live stream events. Unit tests do not establish model quality or end-to-end deployment behavior.
 

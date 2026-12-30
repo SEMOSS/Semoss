@@ -62,18 +62,7 @@ final class PermissionBatchAudit {
 	private PermissionBatchAudit() {
 	}
 
-	/**
-	 * Records every change of the batches on the audit trail once they are
-	 * committed. Records nothing when user tracking is off, and only logs a
-	 * failure, since the changes are saved already.
-	 *
-	 * @param user    the user who made the changes
-	 * @param batches the batches that were saved
-	 * @param options how the batch was saved, which says whether in admin mode
-	 */
 	static void recordChanges(User user, List<PermissionBatchValidation> batches, PermissionBatchOptions options) {
-		// The batches are committed already, so a failure to record them is logged
-		// and leaves the save as it is
 		try {
 			if (!Utility.isUserTrackingEnabled()) {
 				return;
@@ -114,16 +103,6 @@ final class PermissionBatchAudit {
 		}
 	}
 
-	/**
-	 * Records each access request that was denied on the audit trail. Records
-	 * nothing when user tracking is off, and only logs a failure, since the
-	 * requests are denied already.
-	 *
-	 * @param user       the user who denied them
-	 * @param target     the project, engine or insight the requests were for
-	 * @param requestIds the ids of the requests
-	 * @param options    how they were denied, which says whether in admin mode
-	 */
 	static void recordDenials(User user, PermissionTargetResource target, List<String> requestIds,
 			PermissionBatchOptions options) {
 		try {
@@ -140,15 +119,6 @@ final class PermissionBatchAudit {
 		}
 	}
 
-	/**
-	 * Records one change of access: who had it added, changed or removed, with the
-	 * level and end date before and after.
-	 *
-	 * @param user       the user who made the changes
-	 * @param options    how the batch was saved, which says whether in admin mode
-	 * @param target     what the batch changes
-	 * @param validation the change that was saved
-	 */
 	private static void recordChange(User user, PermissionBatchOptions options, AuditedTarget target,
 			PermissionChangeValidation validation) {
 		PermissionChange change = validation.getChange();
@@ -159,22 +129,16 @@ final class PermissionBatchAudit {
 		};
 		Map<String, Object> details = new LinkedHashMap<>();
 		PermissionGrant grant = change.getTo();
-		if (grant != null && !ValueUtils.isBlank(grant.getEndDate())) {
+		if (grant != null && grant.getEndDate() != null) {
 			details.put("endDate", grant.getEndDate());
-		} else if (change.getAction() == PermissionChange.Action.CHANGE && !validation.keepsEndDate()) {
-			// a change that gives no end date, and does not keep the one there was,
-			// leaves access that never ends
-			details.put("neverEnds", true);
 		}
 		AuditEvent event;
 		if (isGroup(target.resource())) {
 			boolean managers = target.resource().getResourceType() == TargetResourceType.TEAM_MANAGERS;
-			AuditEventType teamChange = switch (change.getAction()) {
-			case ADD -> managers ? AuditEventType.GROUP_MANAGER_ADD : AuditEventType.GROUP_MEMBER_ADD;
-			// managers have nothing to change, so only a member's end date is
-			case CHANGE -> AuditEventType.GROUP_MEMBER_UPDATE;
-			case REMOVE -> managers ? AuditEventType.GROUP_MANAGER_REMOVE : AuditEventType.GROUP_MEMBER_REMOVE;
-			};
+			boolean added = change.getAction() == PermissionChange.Action.ADD;
+			AuditEventType teamChange = managers
+					? (added ? AuditEventType.GROUP_MANAGER_ADD : AuditEventType.GROUP_MANAGER_REMOVE)
+					: (added ? AuditEventType.GROUP_MEMBER_ADD : AuditEventType.GROUP_MEMBER_REMOVE);
 			event = event(user, options, teamChange, target).subject(validation.getSubjectId(),
 					validation.getSubjectType(), null);
 			details.put("groupType", SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE);
@@ -183,9 +147,8 @@ final class PermissionBatchAudit {
 			if (change.getSubject().getCategory() == SubjectCategory.TEAM) {
 				details.put("groupId", validation.getSubjectId());
 				details.put("groupType", validation.getSubjectType());
-			} else if (change.getSubject().getCategory() == SubjectCategory.GRANTEE) {
-				details.put("granteeEngineId", validation.getSubjectId());
-				details.put("granteeEngineType", validation.getSubjectType());
+			} else if (change.getSubject().getCategory() == SubjectCategory.PROJECT) {
+				details.put("granteeProjectId", validation.getSubjectId());
 			} else {
 				String subjectType = validation.getSubjectType();
 				// Approval writes intentionally match by ID; retain the request's provider in
@@ -206,11 +169,11 @@ final class PermissionBatchAudit {
 			}
 			if (validation.getCurrentLevelId() != null) {
 				event.oldValue(Map.of("permission",
-						AccessPermissionEnum.getLevelNameByIdOrReadOnly(validation.getCurrentLevelId())));
+						AccessPermissionEnum.getPermissionValueById(validation.getCurrentLevelId())));
 			}
 			if (change.getAction() != PermissionChange.Action.REMOVE && validation.getLevelId() != null) {
 				event.newValue(
-						Map.of("permission", AccessPermissionEnum.getLevelNameByIdOrReadOnly(validation.getLevelId())));
+						Map.of("permission", AccessPermissionEnum.getPermissionValueById(validation.getLevelId())));
 			}
 		}
 		UserAuditTrailUtils.recordEvent(event.details(details));
@@ -221,11 +184,6 @@ final class PermissionBatchAudit {
 	 * person's Direct Limit or a team's Team Limit on their grant, or the model's
 	 * Public Use Limit or Model Total. A grant's removal records its limit removed
 	 * with it.
-	 *
-	 * @param user       the user who made the changes
-	 * @param options    how the batch was saved, which says whether in admin mode
-	 * @param target     what the batch changes
-	 * @param validation the change that was saved
 	 */
 	private static void recordUsageLimitChange(User user, PermissionBatchOptions options, AuditedTarget target,
 			PermissionChangeValidation validation) {
@@ -246,25 +204,12 @@ final class PermissionBatchAudit {
 	/**
 	 * Whether a change is to a model's public use or total, which have only a usage
 	 * limit.
-	 *
-	 * @param validation a change
-	 * @return whether it sets a model's public use limit or total
 	 */
 	private static boolean isModelLimit(PermissionChangeValidation validation) {
 		SubjectCategory category = validation.getChange().getSubject().getCategory();
 		return category == SubjectCategory.PUBLIC || category == SubjectCategory.MODEL;
 	}
 
-	/**
-	 * Starts an audit event with what every event of a batch has: who made the
-	 * change, whether as an admin, and what it is on.
-	 *
-	 * @param user    the user who made the changes
-	 * @param options how the batch was saved, which says whether in admin mode
-	 * @param type    the type of event
-	 * @param target  what the batch changes
-	 * @return the event, to add the change's details to
-	 */
 	private static AuditEvent event(User user, PermissionBatchOptions options, AuditEventType type,
 			AuditedTarget target) {
 		PermissionTargetResource resource = target.resource();
@@ -273,15 +218,11 @@ final class PermissionBatchAudit {
 		case INSIGHT -> resource.getProjectId();
 		default -> null;
 		};
-		// Admin mode marks the actor as an admin; otherwise the flag is left null,
-		// and the event reads whether the user is an admin when it is recorded
 		var event = new AuditEvent().eventType(type).status(AuditStatus.SUCCESS).actorUser(user)
 				.actorIsAdmin(options.isAdminMode() ? true : null)
 				.target(target.type(), resource.getId(), target.name()).context(projectId,
 						resource.getResourceType() == TargetResourceType.ENGINE ? resource.getId() : null,
 						resource.getResourceType() == TargetResourceType.INSIGHT ? resource.getId() : null, null);
-		// A grantor the options name, such as the admin approving a request, is
-		// recorded as the actor in place of the user
 		if (options.getGrantor() != null) {
 			event.actor(options.getGrantor().getValue0(), options.getGrantor().getValue1(), null);
 		}
@@ -303,9 +244,6 @@ final class PermissionBatchAudit {
 	 * such as a model, and a project, an engine or an insight with its name. A
 	 * team, and its managers, is a team named by its id. When the catalog cannot be
 	 * read, the target is recorded by what it is in general, with no name.
-	 *
-	 * @param target what a batch changes
-	 * @return the target with its audit type and name
 	 */
 	private static AuditedTarget describe(PermissionTargetResource target) {
 		try {
@@ -324,12 +262,7 @@ final class PermissionBatchAudit {
 		}
 	}
 
-	/**
-	 * What a batch's target is in general; a team and its managers are a team
-	 *
-	 * @param target what a batch changes
-	 * @return its type on the audit trail
-	 */
+	/** What a batch's target is in general; a team and its managers are a team */
 	private static AuditTargetType generalType(PermissionTargetResource target) {
 		return switch (target.getResourceType()) {
 		case PROJECT -> AuditTargetType.PROJECT;
@@ -339,12 +272,6 @@ final class PermissionBatchAudit {
 		};
 	}
 
-	/**
-	 * Whether a batch changes a team itself, its members or its managers.
-	 *
-	 * @param target what a batch changes
-	 * @return whether it is a team's members or managers
-	 */
 	private static boolean isGroup(PermissionTargetResource target) {
 		return target.getResourceType() == TargetResourceType.TEAM
 				|| target.getResourceType() == TargetResourceType.TEAM_MANAGERS;

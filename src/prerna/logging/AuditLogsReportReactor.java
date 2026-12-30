@@ -82,10 +82,8 @@ public class AuditLogsReportReactor extends AbstractReactor {
 		// validate access to the project/engine/room and resolve which user's logs
 		// the caller is allowed to see (non-owners are restricted to their own)
 		AuditLogReportSecurityUtils.AuditLogAccess access = AuditLogReportSecurityUtils.authorize(this.insight,
-				projectId, engineId, realRoomId, getString(map, SemossLogUtils.FILTER_USER_ID),
-				getString(map, SemossLogUtils.FILTER_USER_TYPE));
+				projectId, engineId, realRoomId, getString(map, SemossLogUtils.FILTER_USER_ID));
 		String filterUserId = access.getFilterUserId();
-		String filterUserType = access.getFilterUserType();
 
 		// limit and offset are passed as their own top-level reactor keys, not inside
 		// the param values map
@@ -117,18 +115,16 @@ public class AuditLogsReportReactor extends AbstractReactor {
 
 		List<String> methodNames = getListFromSearchParam(searchMap, SemossLogUtils.METHOD_NAME);
 		List<String> engineTypes = getListFromSearchParam(searchMap, SemossLogUtils.ENGINE_TYPE);
-		List<String> accessReasons = getListFromSearchParam(searchMap, SemossLogUtils.ACCESS_REASON);
 		String searchTerm = getString(map, "searchTerm");
 
 		List<LogActivityRecord> result = Collections.emptyList();
 		long totalCount = 0;
 		try {
-			result = AuditLogsDbUtils.getAuditLogsTimeLineData(filterUserId, filterUserType, projectId, engineId,
-					startDate, endDate, roomId, sessionId, limit, offset, methodNames, engineTypes, accessReasons,
-					searchTerm);
+			result = AuditLogsDbUtils.getAuditLogsTimeLineData(filterUserId, projectId, engineId, startDate, endDate,
+					roomId, sessionId, limit, offset, methodNames, engineTypes, searchTerm);
 			// Get total record count
-			totalCount = AuditLogsDbUtils.getAuditLogsCount(filterUserId, filterUserType, projectId, engineId,
-					startDate, endDate, roomId, sessionId, methodNames, engineTypes, accessReasons, searchTerm);
+			totalCount = AuditLogsDbUtils.getAuditLogsCount(filterUserId, projectId, engineId, startDate, endDate,
+					roomId, sessionId, methodNames, engineTypes, searchTerm);
 		} catch (SQLException e) {
 			classLogger.error("Error executing audit log fetch: {}", e.getMessage(), e);
 		}

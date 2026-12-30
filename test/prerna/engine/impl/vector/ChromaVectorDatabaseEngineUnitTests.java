@@ -58,7 +58,6 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import com.google.gson.Gson;
 import prerna.SemossUnitTest;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
@@ -159,7 +158,7 @@ public class ChromaVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties
 		
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		
 		try(MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
 				MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class)){
@@ -170,11 +169,10 @@ public class ChromaVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			Properties embedderProps = new Properties();
 			embedderProps.setProperty(Constants.MODEL, embedderModel);
 			embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 			
 			EmbeddingsModelEngineResponse outputMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(new Vector<String>(), insight,
-					EmbeddingPurposeEnum.DOCUMENT.toParameters())).thenReturn(outputMocked);
+			when(modelEmbedder.embeddings(new Vector<String>(), insight, null)).thenReturn(outputMocked);
 			when(outputMocked.getResponse()).thenReturn(new Vector<List<Double>>());
 			
 			Map<String, Object> vectors = new HashMap<>();
@@ -237,7 +235,7 @@ public class ChromaVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			
 			// model embedder properties
 			Properties embedderProps = new Properties();
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 			
 			IllegalArgumentException e = assertThrows(
 					IllegalArgumentException.class,
@@ -261,8 +259,8 @@ public class ChromaVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			// model embedder properties
 			Properties embedderProps = new Properties();
 			embedderProps.setProperty(Constants.MODEL, "embedder_model");
-			embedderProps.setProperty(IModelEngine.MODEL_TYPE, "OPEN_AI");
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+			embedderProps.setProperty(IModelEngine.MODEL_TYPE, "embedder_model_type");
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 
 			IllegalArgumentException e = assertThrows(
 					IllegalArgumentException.class,
@@ -375,14 +373,13 @@ public class ChromaVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			// model embedder properties
 			Properties embedderProps = new Properties();
 			embedderProps.setProperty(Constants.MODEL, "embedder_model");
-			embedderProps.setProperty(IModelEngine.MODEL_TYPE, "OPEN_AI");
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+			embedderProps.setProperty(IModelEngine.MODEL_TYPE, "embedder_model_type");
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 			///// all previous statements were for verifyModelProps()
 			
 			// mocking getting embeddings
 			EmbeddingsModelEngineResponse responseMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight,
-					EmbeddingPurposeEnum.QUERY.toParameters())).thenReturn(responseMocked);
+			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight, null)).thenReturn(responseMocked);
 			when(responseMocked.getResponse()).thenReturn(mockedEmbeddingList);
 			
 			// mocking http request

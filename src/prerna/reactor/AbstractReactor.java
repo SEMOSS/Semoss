@@ -31,9 +31,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -42,7 +41,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -81,7 +79,6 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.TypeReference;
-import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.util.gson.LocalDateTimeAdapter;
 import prerna.util.gson.ZonedDateTimeAdapter;
@@ -740,6 +737,15 @@ public abstract class AbstractReactor implements IReactor {
 	}
 
 	/**
+	 * Get the session id set in the job
+	 * 
+	 * @return
+	 */
+	protected String getSessionId() {
+		return ThreadStore.getSessionId();
+	}
+
+	/**
 	 * Get the session id for the insight
 	 * 
 	 * @return
@@ -1067,20 +1073,13 @@ public abstract class AbstractReactor implements IReactor {
 	public JSONObject getMcpProperties() {
 		JSONObject properties = new JSONObject();
 		for (ReactorDefinition.Key key : getReactorDefinition().getKeys()) {
-			JSONObject paramMap;
-			if (key.getType() == null || ReactorDefinition.mcpType(key.getType()) == null) {
-				// no declared type, or any value, which MCP has no type for
-				paramMap = new JSONObject().put("type", defaultKeyType(key.getName()).getValue());
-			} else if (key.getItems() != Void.class) {
-				paramMap = ReactorDefinition.listSchema(key.getItems());
-			} else {
-				// an enum brings its values, and a record its fields
-				paramMap = ReactorDefinition.schemaOf(key.getType());
-			}
+			JSONObject paramMap = new JSONObject();
 			paramMap.put("title", key.getName());
-			// wrap writes a list or a map as JSON, so the schema reads the same as one
-			// parsed from text
-			key.getSchemaKeywords().forEach((keyword, value) -> paramMap.put(keyword, JSONObject.wrap(value)));
+			MCP_KEY_TYPE type = key.getType() == null ? null : ReactorDefinition.mcpType(key.getType());
+			paramMap.put("type", (type == null ? defaultKeyType(key.getName()) : type).getValue());
+			if (type == MCP_KEY_TYPE.ARRAY && key.getItems() != Void.class) {
+				paramMap.put("items", ReactorDefinition.schemaOf(key.getItems()));
+			}
 			String description = key.getDescription();
 			paramMap.put("description", description == null ? "No description present" : description);
 			properties.put(key.getName(), paramMap);
@@ -2595,216 +2594,46 @@ public abstract class AbstractReactor implements IReactor {
 	}
 
 	/**
-	 * Find a file to read that the caller names in the insight folder, such as one
-	 * to upload or to attach.
+	 * Resolve files named relative to the insight folder.
 	 *
 	 * <p>
-	 * A leading slash is the root of the insight folder rather than of the server,
-	 * so {@code /report.pdf} and {@code report.pdf} name the same file. A path or a
-	 * symbolic link that leads out of the folder is refused.
+	 * A leading slash is taken as the root of the insight folder rather than of the
+	 * server, and {@link MCPUtility#resolveContainedMcpFile} refuses a path that
+	 * climbs out of the folder.
 	 * </p>
-	 *
-	 * @param path the path the caller sent
-	 * @return the real location of the file
-	 * @throws SemossPixelException when the path does not name a file in the
-	 *                              insight folder
-	 */
-	protected File getInsightFile(String path) {
-		String folder = requireInsightFolder();
-		String relative = toInsightPath(path);
-		try {
-			return Utility.resolveContainedFile(folder, relative).toFile();
-		} catch (IOException | IllegalArgumentException e) {
-			// the reason can name the folder on the server, so it is only logged
-			classLogger.warn("Could not read a file from the insight folder: {}",
-					Utility.cleanLogString(e.getMessage()));
-			throw new SemossPixelException("No file exists in the insight folder at: " + relative);
-		}
-	}
-
-	/**
-	 * Find where to save a file the caller names in the insight folder, such as a
-	 * download. The path is read as {@link #getInsightFile} reads it. A file that
-	 * is already there is returned as it is, and the folders the path names may not
-	 * exist yet.
-	 *
-	 * @param path the path the caller sent, ending in the name to save the file as
-	 * @return the file to write
-	 * @throws SemossPixelException when the path leads out of the insight folder,
-	 *                              names a folder, or uses a file as a folder
-	 */
-	protected File getInsightFileToSave(String path) {
-		return resolveFileToSave(requireInsightFolder(), toInsightPath(path)).toFile();
-	}
-
-	/**
-	 * Find where to save an export, such as a spreadsheet, in a folder the caller
-	 * can ask for. The path is read as {@link #getExportFile(String)} reads it.
-	 *
-	 * @param folder   the folder the caller asked for, or null or blank for the
-	 *                 insight folder itself
-	 * @param fileName the name to save the export as
-	 * @return the file to write, in a folder that exists
-	 * @throws SemossPixelException when the path leads out of the insight folder,
-	 *                              names a folder, or uses a file as a folder
-	 */
-	protected File getExportFile(String folder, String fileName) {
-		return getExportFile(ValueUtils.isBlank(folder) ? fileName : folder.trim() + "/" + fileName);
-	}
-
-	/**
-	 * Find where to save an export. The path is one in the insight folder, read as
-	 * {@link #getInsightFileToSave} reads it. The folders the path names are made
-	 * when they are missing.
-	 *
-	 * @param path the path to save the export at, ending in its name
-	 * @return the file to write, in a folder that exists
-	 * @throws SemossPixelException when the path leads out of the insight folder,
-	 *                              names a folder, or uses a file as a folder
-	 */
-	protected File getExportFile(String path) {
-		String folder = requireInsightFolder();
-		String relative = toInsightPath(path);
-		Path target = resolveFileToSave(folder, relative);
-		try {
-			if (!Files.isDirectory(target.getParent())) {
-				Files.createDirectories(target.getParent());
-			}
-		} catch (IOException e) {
-			classLogger.error("Could not make the folder of the export {}", Utility.cleanLogString(target.toString()),
-					e);
-			throw new SemossPixelException("The folder to save the export in could not be made.");
-		}
-		// the same file below the folder as the insight names it, since a link above
-		// the folder would make its real location look like one outside the insight
-		return Path.of(folder).toAbsolutePath().resolve(relative).normalize().toFile();
-	}
-
-	/**
-	 * Check that a file to save stays inside the insight folder.
-	 *
-	 * @param folder   the insight folder
-	 * @param relative the path below it, ending in the name to save the file as
-	 * @return the real location to save the file at
-	 * @throws SemossPixelException when the path leads out of the folder, names a
-	 *                              folder, or uses a file as a folder
-	 */
-	private static Path resolveFileToSave(String folder, String relative) {
-		Path target;
-		try {
-			target = Utility.resolveWithin(Path.of(folder), relative);
-		} catch (IllegalArgumentException e) {
-			// Utility.resolveWithin logs the refusal
-			throw new SemossPixelException("The file path does not name a file in the insight folder: " + relative);
-		}
-		if (Files.isDirectory(target)) {
-			throw new SemossPixelException(
-					"The file path names a folder, so it has to end in the name to save the file as: " + relative);
-		}
-		// the folders of the path may not exist yet, but what does exist has to be a
-		// folder
-		Path parent = target.getParent();
-		while (parent != null && !Files.exists(parent)) {
-			parent = parent.getParent();
-		}
-		if (parent != null && !Files.isDirectory(parent)) {
-			throw new SemossPixelException("The file path uses a file as a folder: " + relative);
-		}
-		return target;
-	}
-
-	private String requireInsightFolder() {
-		String folder = this.insight == null ? null : this.insight.getInsightFolder();
-		if (folder == null) {
-			throw new SemossPixelException("Files can only be used from within an insight that holds them.");
-		}
-		return folder;
-	}
-
-	// a leading slash is dropped, since a path that keeps it is one on the server
-	private static String toInsightPath(String path) {
-		String relative = path == null ? "" : toSlashes(path).replaceFirst("^/+", "");
-		if (relative.isEmpty()) {
-			throw new SemossPixelException("A path to a file in the insight folder is required.");
-		}
-		return relative;
-	}
-
-	private static String toSlashes(String path) {
-		return path.trim().replace('\\', '/');
-	}
-
-	/**
-	 * Find every file a key names in the insight folder, as {@link #getInsightFile}
-	 * does for one.
 	 *
 	 * @param key the key naming the files
 	 * @return the files, or null when none were named
-	 * @throws SemossPixelException when a path does not name a file in the insight
-	 *                              folder
+	 * @throws IOException when a path cannot be resolved
 	 */
-	protected List<File> readInsightFiles(String key) {
+	protected List<File> readInsightFiles(String key) throws IOException {
 		List<String> requested = readValues(key, false);
 		if (requested == null) {
 			return null;
 		}
-		return requested.stream().map(this::getInsightFile).toList();
-	}
-
-	/**
-	 * Check whether a page that is being exported may load an address it refers to,
-	 * such as the one of a picture, a style sheet or a frame. A web address and
-	 * data written in the page itself may be loaded. A file on the server may only
-	 * be loaded from the insight folder, and a symbolic link that leads out of the
-	 * folder is refused.
-	 *
-	 * @param address the full address, such as {@code https://...} or
-	 *                {@code file:///...}
-	 * @return whether the page may load it
-	 */
-	protected boolean exportCanLoad(String address) {
-		String trimmed = address == null ? "" : address.trim();
-		String scheme = trimmed.substring(0, Math.max(trimmed.indexOf(':'), 0)).toLowerCase(Locale.ROOT);
-		switch (scheme) {
-		case "http", "https", "data":
-			return true;
-		case "file":
-			try {
-				// what follows ? or # is not part of the name of the file, and a browser
-				// leaves some characters of a name as they are that a URI has to encode
-				String encoded = trimmed.replaceFirst("(?s)[?#].*", "").replaceAll("%(?![0-9A-Fa-f]{2})", "%25")
-						.replace("[", "%5B").replace("]", "%5D").replace("|", "%7C").replace("^", "%5E");
-				Path file = Path.of(URI.create(encoded)).toRealPath();
-				Path folder = Path.of(requireInsightFolder()).toRealPath();
-				Utility.resolveContainedFile(folder.toString(), folder.relativize(file).toString());
-				return true;
-			} catch (IOException | IllegalArgumentException e) {
-				classLogger.warn("Left a file out of an export, since it is not in the insight folder: {}",
-						Utility.cleanLogString(trimmed));
-				return false;
+		if (this.insight == null || this.insight.getInsightFolder() == null) {
+			throw new SemossPixelException("Files can only be read from within an insight that holds them.");
+		}
+		String insightFolder = this.insight.getInsightFolder();
+		List<File> files = new ArrayList<>();
+		for (String path : requested) {
+			String relative = path.replace('\\', '/');
+			while (relative.startsWith("/")) {
+				relative = relative.substring(1);
 			}
-		default:
-			// others can also open a file, such as jar:file:/...
-			classLogger.warn("Left an address out of an export, since it is not one of the web: {}",
-					Utility.cleanLogString(trimmed));
-			return false;
+			if (relative.isEmpty()) {
+				continue;
+			}
+			File file;
+			try {
+				file = MCPUtility.resolveContainedMcpFile(insightFolder, relative).toFile();
+			} catch (NoSuchFileException e) {
+				// the exception names the server side path, which the caller is not shown
+				throw new SemossPixelException("No file exists in the insight folder at: " + relative);
+			}
+			files.add(file);
 		}
-	}
-
-	/**
-	 * Check that a page to take a picture of for an export, such as the page of an
-	 * insight, is on the web. The browser that takes the picture would show any
-	 * file of the server.
-	 *
-	 * @param address the address of the page
-	 * @throws SemossPixelException when it is not a web address
-	 */
-	protected static void requireScreenshotAddress(String address) {
-		String page = address == null ? "" : address.trim().toLowerCase(Locale.ROOT);
-		if (!page.startsWith("http://") && !page.startsWith("https://")) {
-			throw new SemossPixelException(
-					"The page to take a picture of needs a web address that starts with http:// or https://");
-		}
+		return files.isEmpty() ? null : files;
 	}
 
 	/**
@@ -2818,18 +2647,43 @@ public abstract class AbstractReactor implements IReactor {
 	 * @throws IOException when the file cannot be written
 	 */
 	protected String saveToInsightFolder(String requestedName, String fallbackName, byte[] bytes) throws IOException {
-		String name = Utility.baseName(requestedName);
+		if (this.insight == null || this.insight.getInsightFolder() == null) {
+			throw new SemossPixelException("Files can only be saved from within an insight that holds them.");
+		}
+		String insightFolder = this.insight.getInsightFolder();
+		File folder = new File(insightFolder);
+		if (!folder.exists() && !folder.mkdirs()) {
+			throw new SemossPixelException("Unable to create the insight folder at: " + insightFolder);
+		}
+		String name = toBaseName(requestedName);
 		if (name == null) {
-			name = Utility.baseName(fallbackName);
+			name = toBaseName(fallbackName);
 		}
 		if (name == null) {
 			name = "attachment";
 		}
-		try (FileOutputStream out = new FileOutputStream(getInsightFileToSave(name))) {
+		try (FileOutputStream out = new FileOutputStream(Paths.get(insightFolder, name).toFile())) {
 			out.write(bytes);
 			out.flush();
 		}
 		return name;
+	}
+
+	/**
+	 * @param fileName a requested file name, which may carry a path
+	 * @return the base name, or null when nothing usable was supplied
+	 */
+	private static String toBaseName(String fileName) {
+		if (fileName == null) {
+			return null;
+		}
+		String trimmed = fileName.trim().replace('\\', '/');
+		int lastSlash = trimmed.lastIndexOf('/');
+		if (lastSlash >= 0) {
+			trimmed = trimmed.substring(lastSlash + 1);
+		}
+		trimmed = trimmed.trim();
+		return trimmed.isEmpty() || trimmed.equals(".") || trimmed.equals("..") ? null : trimmed;
 	}
 
 	/**

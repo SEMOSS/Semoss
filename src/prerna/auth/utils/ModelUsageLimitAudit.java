@@ -56,7 +56,7 @@ import prerna.util.Utility;
  * Limit, the Public Use Limit and the Model Total), are recorded by
  * {@link PermissionBatchAudit} after the batch commits.</li>
  * <li>Limits that span models, set by admins (the General Platform Limit, a
- * Team Total and a User's General Limit), are recorded through
+ * Team Total and a User's Total Model Limit), are recorded through
  * {@link #recordAdminChange} after they are saved.</li>
  * </ul>
  */
@@ -76,8 +76,8 @@ final class ModelUsageLimitAudit {
 	 *
 	 * @param key where a limit is set
 	 * @return {@code DIRECT}, {@code TEAM}, {@code PUBLIC}, {@code MODEL_TOTAL},
-	 *         {@code TEAM_TOTAL}, {@code APP}, {@code ENGINE}, {@code ALL_MODELS}
-	 *         or {@code PLATFORM}
+	 *         {@code TEAM_TOTAL}, {@code APP}, {@code ALL_MODELS} or
+	 *         {@code PLATFORM}
 	 */
 	static String limitTypeOf(ModelUsageLimitKey key) {
 		switch (key.type()) {
@@ -89,8 +89,8 @@ final class ModelUsageLimitAudit {
 			return "PUBLIC";
 		case MODEL:
 			return "MODEL_TOTAL";
-		case ENGINE:
-			return key.isProjectGrantee() ? "APP" : "ENGINE";
+		case PROJECT:
+			return "APP";
 		default:
 			return "PLATFORM";
 		}
@@ -128,7 +128,7 @@ final class ModelUsageLimitAudit {
 	 *
 	 * @param key where the limit is set
 	 * @return the limit type and, for a team's limit or total, the team, or for an
-	 *         app's or engine's limit, the app or engine and its catalog type
+	 *         app's limit, the project
 	 */
 	static Map<String, Object> details(ModelUsageLimitKey key) {
 		Map<String, Object> details = new LinkedHashMap<>();
@@ -137,18 +137,17 @@ final class ModelUsageLimitAudit {
 			details.put("groupId", key.subjectId());
 			details.put("groupType", key.subjectType());
 		}
-		if (key.type() == ModelUsageLimitKey.Type.ENGINE) {
-			details.put("granteeEngineId", key.subjectId());
-			details.put("granteeEngineType", key.subjectType());
+		if (key.type() == ModelUsageLimitKey.Type.PROJECT) {
+			details.put("projectId", key.subjectId());
 		}
 		return details;
 	}
 
 	/**
 	 * Records a change an admin made to a limit that spans models: the General
-	 * Platform Limit, a Team Total, or a person's User's General Limit. Nothing is
-	 * recorded when the limit is the same as before or user tracking is off, and a
-	 * failure to record is logged, since the change is already saved.
+	 * Platform Limit, a Team Total, or a person's User's Total Model Limit. Nothing
+	 * is recorded when the limit is the same as before or user tracking is off, and
+	 * a failure to record is logged, since the change is already saved.
 	 *
 	 * @param user   the admin who made the change, or null when the audit trail
 	 *               reads it from the request
@@ -198,18 +197,16 @@ final class ModelUsageLimitAudit {
 	}
 
 	/**
-	 * Records the usage limits on a model that SEMOSS removes itself, with SEMOSS
-	 * as the actor: a person's Direct Limits, a team's Team Limit or an app's App
-	 * Limit, removed with a grant that ended or on their own. A failure to record
-	 * is logged, since the limits are already removed.
+	 * Records the usage limits removed with a grant to a model that ended, which
+	 * SEMOSS removes itself: a person's Direct Limits, a team's Team Limit or an
+	 * app's App Limit. A failure to record is logged, since the grant is already
+	 * removed.
 	 *
-	 * @param engineId  the model
-	 * @param removed   the limits, by key, as they were before the removal
-	 * @param reason    why they were removed, such as EXPIRED
-	 * @param withGrant whether they went with the grant they were on
+	 * @param engineId the model
+	 * @param removed  the limits on the grant, by key, as they were before the
+	 *                 removal
 	 */
-	static void recordRemovedBySemoss(String engineId, Map<ModelUsageLimitKey, ModelUsageLimit> removed, String reason,
-			boolean withGrant) {
+	static void recordRemovedWithExpiredGrant(String engineId, Map<ModelUsageLimitKey, ModelUsageLimit> removed) {
 		try {
 			if (removed.isEmpty() || !Utility.isUserTrackingEnabled()) {
 				return;
@@ -219,10 +216,8 @@ final class ModelUsageLimitAudit {
 			for (Map.Entry<ModelUsageLimitKey, ModelUsageLimit> entry : removed.entrySet()) {
 				ModelUsageLimitKey key = entry.getKey();
 				Map<String, Object> details = details(key);
-				if (withGrant) {
-					details.put("removedWithGrant", true);
-				}
-				details.put("reason", reason);
+				details.put("removedWithGrant", true);
+				details.put("reason", "EXPIRED");
 				AuditEvent event = event(key, entry.getValue(), null).systemActor()
 						.target(AuditTargetType.MODEL, engineId, modelName).context(null, engineId, null, null);
 				if (key.isDirect()) {
@@ -231,7 +226,7 @@ final class ModelUsageLimitAudit {
 				UserAuditTrailUtils.recordEvent(event.details(details));
 			}
 		} catch (Exception e) {
-			classLogger.warn("Unable to audit the usage limits SEMOSS removed on model {}", engineId, e);
+			classLogger.warn("Unable to audit the usage limits removed with an expired grant", e);
 		}
 	}
 }

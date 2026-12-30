@@ -65,8 +65,8 @@ import prerna.util.Utility;
  * scheduled jobs of an automation, and a skill's links to workspaces. The
  * project is then removed from the security database, from user tracking and
  * from disk, and in a cluster from cloud storage on a background thread. Every
- * delete is recorded in the audit trail. Built-in projects and personas are
- * never deleted. This is the admin counterpart to
+ * delete is recorded in the audit trail. The built-in apps, MCPs, skills and
+ * agents of the platform are never deleted. This is the admin counterpart to
  * {@link prerna.reactor.utils.DeleteProjectReactor}, which deletes the
  * projects its user owns.
  */
@@ -83,8 +83,9 @@ public class AdminDeleteProjectReactor extends AbstractReactor {
 
 	/**
 	 * Deletes every project given, in order, once the user is known to be an
-	 * admin. If a project is missing, built in or a persona, the whole request
-	 * is refused before any project is deleted.
+	 * admin and every project is known to exist and not to be built into the
+	 * platform. One that does not exist or is built in refuses the whole run
+	 * before any project is deleted.
 	 *
 	 * @return true once the projects are deleted
 	 */
@@ -108,7 +109,6 @@ public class AdminDeleteProjectReactor extends AbstractReactor {
 				throw new IllegalArgumentException(
 						"Project " + projectId + " is a built-in platform app/MCP/skill/agent and cannot be deleted");
 			}
-			SecurityProjectUtils.requireNotTwinForDeletion(projectId);
 		}
 
 		for (String projectId : projectIds) {
@@ -118,8 +118,6 @@ public class AdminDeleteProjectReactor extends AbstractReactor {
 			deleteProject(project);
 			UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_DELETE, projectId, projectName,
 					projectType == null ? null : Map.of("projectType", projectType.name()));
-			// When the deleted project is this insight's context project, the
-			// insight drops it as its context
 			if (projectId.equals(this.insight.getContextProjectId())) {
 				this.insight.setContextProjectId(null);
 				this.insight.setContextProjectName(null);
@@ -153,7 +151,7 @@ public class AdminDeleteProjectReactor extends AbstractReactor {
 			}
 		}
 		UploadUtilities.removeProjectFromDIHelper(projectId);
-		SecurityProjectUtils.deleteProject(this.insight.getUser(), projectId);
+		SecurityProjectUtils.deleteProject(projectId);
 		UserTrackingUtils.deleteProject(projectId);
 
 		try {
@@ -215,7 +213,8 @@ public class AdminDeleteProjectReactor extends AbstractReactor {
 
 				Each project is removed from the security database and from disk, and in a cluster from cloud \
 				storage, along with the scheduled jobs of an automation and a skill's links to workspaces. Every \
-				delete is recorded in the audit trail. Built-in projects and personas cannot be deleted.
+				delete is recorded in the audit trail. The built-in apps, MCPs, skills and agents of the platform \
+				are refused.
 
 				Inputs:
 				  project (required) - the ids of the projects to delete.

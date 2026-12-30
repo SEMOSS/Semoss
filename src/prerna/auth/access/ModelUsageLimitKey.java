@@ -34,54 +34,46 @@ package prerna.auth.access;
  * <li>{@link #direct}: a person's grant on a model, the Direct Limit</li>
  * <li>{@link #team}: a team's grant on a model, the Team Limit</li>
  * <li>{@link #publicUse}: a model's public use, the Public Use Limit</li>
- * <li>{@link #allModels}: a person's limit across all models, the User's
- * General Limit</li>
+ * <li>{@link #allModels}: a person's limit across all models, the User's Total
+ * Model Limit</li>
  * <li>{@link #platform}: the General Platform Limit, for everyone with no other
  * limit</li>
  * <li>{@link #modelTotal}: a model's total, for everyone together, a
  * ceiling</li>
  * <li>{@link #teamTotal}: a team's total across all models, a ceiling</li>
- * <li>{@link #grantee}: the permission a model gives an app or another engine,
- * the App Limit or the Engine Limit</li>
  * </ul>
  * A ceiling is checked on every call on top of the limit that applies, and is
  * never the limit a call is billed to ({@link #isCeiling()}).
  *
  * @param type        what type of limit it is, kept in {@code LIMITTYPE}
  * @param engineId    the model, or null for a limit across all models
- * @param subjectId   the user, team, app or engine id, or null for public use,
- *                    the platform and a model's total
- * @param subjectType the person's login type, the team's type, or the catalog
- *                    type of the app or engine given the permission. A person's
- *                    grant on a model keeps the login type of its grant; it is
+ * @param subjectId   the user, team or project id, or null for public use, the
+ *                    platform and a model's total
+ * @param subjectType the person's login type, or the team's type. A person's
+ *                    grant on a model keeps the login type too, though
+ *                    {@code ENGINEPERMISSION} keeps only the user id; it is
  *                    null only for a grant's limit whose login type is not
- *                    known, which applies to each login of the user id
+ *                    known
  */
 public record ModelUsageLimitKey(Type type, String engineId, String subjectId, String subjectType) {
 
 	/** What type of limit a key names */
 	public enum Type {
-		/**
-		 * A person's grant on a model, or their all-models default, which people see as
-		 * the User's General Limit
-		 */
+		/** A person's grant on a model, or their all-models default */
 		USER,
 		/** A team's grant on a model, or the team's total across all models */
 		TEAM,
 		/** A model's public use */
 		PUBLIC,
-		/**
-		 * The platform default, which people see as the General Platform Limit, for
-		 * everyone with no other limit
-		 */
+		/** The platform default, for everyone with no other limit */
 		PLATFORM,
 		/** A model's total, for everyone together */
 		MODEL,
 		/**
-		 * The permission a model gives an app or another engine, for the calls the
-		 * app's custom reactors or the engine's own code make with it
+		 * The permission a model gives a project, for the calls the project's custom
+		 * reactors make with it
 		 */
-		ENGINE
+		PROJECT
 	}
 
 	/**
@@ -97,7 +89,8 @@ public record ModelUsageLimitKey(Type type, String engineId, String subjectId, S
 	}
 
 	/**
-	 * The key of the User's General Limit, a person's default across all models.
+	 * The key of the User's Total Model Limit, a person's default across all
+	 * models.
 	 *
 	 * @param userId   the user id
 	 * @param userType the login type
@@ -152,29 +145,17 @@ public record ModelUsageLimitKey(Type type, String engineId, String subjectId, S
 	}
 
 	/**
-	 * The key of the limit on the permission a model gives an app or another
-	 * engine: the App Limit for an app, the Engine Limit for an engine. It counts
-	 * the calls the app's custom reactors or the engine's own code make to the
-	 * model for people with no grant of their own and no team's grant on it:
-	 * together for its shared rules, and for each person for the others.
+	 * The key of an App Limit: the limit on the permission a model gives a project.
+	 * It counts the calls the project's custom reactors make to the model for
+	 * people with no grant of their own and no team's grant on it: together for
+	 * its shared rules, and for each person for the others.
 	 *
-	 * @param engineId          the model
-	 * @param granteeEngineId   the app or engine given the permission
-	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app
-	 * @return the grantee's limit on the model
+	 * @param engineId  the model
+	 * @param projectId the project
+	 * @return the project's limit on the model
 	 */
-	public static ModelUsageLimitKey grantee(String engineId, String granteeEngineId, String granteeEngineType) {
-		return new ModelUsageLimitKey(Type.ENGINE, engineId, granteeEngineId, granteeEngineType);
-	}
-
-	/**
-	 * Whether the key names the limit on the permission a model gives an app, the
-	 * App Limit, rather than another engine.
-	 *
-	 * @return whether the grantee is a project
-	 */
-	public boolean isProjectGrantee() {
-		return type == Type.ENGINE && PermissionSubject.PROJECT_TYPE.equals(subjectType);
+	public static ModelUsageLimitKey app(String engineId, String projectId) {
+		return new ModelUsageLimitKey(Type.PROJECT, engineId, projectId, null);
 	}
 
 	/**

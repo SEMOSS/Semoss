@@ -33,7 +33,6 @@ import java.util.Map;
 
 import prerna.auth.User;
 import prerna.collaboration.BrainProfileUtils;
-import prerna.collaboration.CollaborationSkills;
 import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -54,9 +53,7 @@ public class WorkUseSkillInAssistantReactor extends AbstractCollaborationReactor
 		User user = getUser();
 		String skillId = getString(SKILL_ID).trim();
 		boolean use = !Boolean.FALSE.equals(getBoolean(USE));
-		// without the ones deleted since, which the save would refuse
-		List<String> skills = new ArrayList<>(
-				CollaborationSkills.keepMine(user, BrainProfileUtils.assistantSkills(user)));
+		List<String> skills = new ArrayList<>(BrainProfileUtils.assistantSkills(user));
 		skills.remove(skillId);
 		if (use) {
 			skills.add(skillId);
@@ -76,7 +73,7 @@ public class WorkUseSkillInAssistantReactor extends AbstractCollaborationReactor
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Turns one of the owner's own skills on or off for their own Digital Twin, so their chats load it when "
+				"Turns one of the owner's own skills on or off for their assistant, so their chats load it when "
 						+ "relevant. Takes effect from the next message.")
 				.key(SKILL_ID, "Id of the skill, from ListMySkills or PublishSkill.").key(USE, key -> key
 						.type(Boolean.class).description("true to turn it on (default), false to turn it off."));

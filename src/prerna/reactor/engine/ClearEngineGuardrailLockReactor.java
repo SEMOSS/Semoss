@@ -50,9 +50,11 @@ import prerna.util.Utility;
  */
 public class ClearEngineGuardrailLockReactor extends AbstractReactor {
 
+	private static final String USER_ID_KEY = "userId";
+	private static final String USER_TYPE_KEY = "userType";
+
 	public ClearEngineGuardrailLockReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.USER_ID.getKey(),
-				ReactorKeysEnum.USER_TYPE.getKey() };
+		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), USER_ID_KEY, USER_TYPE_KEY };
 		this.keyRequired = new int[] { 1, 1, 1 };
 	}
 
@@ -60,8 +62,8 @@ public class ClearEngineGuardrailLockReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		String engineId = StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.ENGINE.getKey()));
-		String userId = StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.USER_ID.getKey()));
-		String userType = StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.USER_TYPE.getKey()));
+		String userId = StringUtils.trimToNull(this.keyValue.get(USER_ID_KEY));
+		String userType = StringUtils.trimToNull(this.keyValue.get(USER_TYPE_KEY));
 		if (userId == null || userType == null) {
 			throw new IllegalArgumentException("The locked user's id and login type are required");
 		}
@@ -94,8 +96,7 @@ public class ClearEngineGuardrailLockReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Ends a user's guardrail lock on an engine early, so they can use it again before the lock runs out. Requires edit access to the engine, and is recorded in the audit trail. Returns whether a lock was in force.")
-				.key(ReactorKeysEnum.ENGINE, "The id of the engine")
-				.key(ReactorKeysEnum.USER_ID, "The locked user's id")
-				.key(ReactorKeysEnum.USER_TYPE, "The locked user's login type, such as NATIVE");
+				.key(ReactorKeysEnum.ENGINE, "The id of the engine").key(USER_ID_KEY, "The locked user's id")
+				.key(USER_TYPE_KEY, "The locked user's login type, such as NATIVE");
 	}
 }

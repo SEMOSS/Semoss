@@ -29,22 +29,19 @@ ModelUsageGuard.admit(user, engine, request)          before the call starts
   3. decide    a ceiling with nothing left refuses; else the first source with a
                limit defined is billed (a team with nothing left passes the call on)
   4. reserve   on every token and cost counter the call is billed on, all or none
-  -> AdmittedModelCall
+  -> ModelUsageTicket
 
 the call runs, given what is left as usage_ceiling
 
-admittedCall.bill(report)     the call ended: its reservation becomes what it used
-admittedCall.release()        the call failed: its reservation is given back
+ticket.bill(report)     the call ended: its reservation becomes what it used
+ticket.release()        the call failed: its reservation is given back
 ```
 
-An `AdmittedModelCall` is a call the limits let run. It carries what the call may
-use, what is reserved for it and the source it is billed to, until the call ends.
-It settles once: the first of `bill` and `release` wins, and the other does
+A ticket settles once: the first of `bill` and `release` wins, and the other does
 nothing, so a call is never billed twice.
 
-The path cache is keyed by primary login, model, and the app or engine making the
-call when the model gives it a permission. A path is read again as soon
-as `AccessChangeVersion.current()` changes on that server, and within 30
+The path cache is keyed by primary login and model. A path is read again as soon
+as `SecurityModelUsageLimitUtils.version()` changes on that server, and within 30
 seconds on the other servers of a cluster.
 
 ## Counters
@@ -59,11 +56,11 @@ one window bucket. The scope says whose use it counts
 | `TEAM_SHARED` | The calls billed to a team on one model | a Team Limit's shared rules |
 | `TEAM_MEMBER` | The calls billed to a team on one model, by one member | a Team Limit's each-member rules |
 | `PUBLIC_SHARED` | The calls billed to a model's public use | the Public Use Limit's shared rules |
-| `GRANTEE_SHARED` | The calls billed to an app or engine on one model | an App Limit's or Engine Limit's shared rules |
-| `GRANTEE_MEMBER` | The calls billed to an app or engine on one model, by one person | an App Limit's or Engine Limit's each-person rules |
+| `APP_SHARED` | The calls billed to an app on one model | an App Limit's shared rules |
+| `APP_MEMBER` | The calls billed to an app on one model, by one person | an App Limit's each-person rules |
 | `TEAM_TOTAL` | The calls billed to a team, on any model | the Team Total |
 | `MODEL_TOTAL` | Every call the model answers | the Model Total |
-| `PERSON_ALL_MODELS` | A person's use of every model | the User's General Limit and the General Platform Limit |
+| `PERSON_ALL_MODELS` | A person's use of every model | the User's Total Model Limit and the General Platform Limit |
 
 Rules that share a scope, metric, window and length share a counter. A Direct
 Limit and the Public Use Limit's each-person rule of the same measure use the same
@@ -109,9 +106,7 @@ source other than a team refuses it when it has nothing left; teams pass it to t
 next team in the billing order. An App Limit refuses the call for everyone using
 the app when its shared amount is used up ("Claims has reached its GPT-5 limit
 for today."), and for one person when their own amount in the app is ("You have
-reached your GPT-5 limit in Claims for today."). An Engine Limit names the engine
-the same way ("You have reached your GPT-5 limit through Prompt Guard for
-today.").
+reached your GPT-5 limit in Claims for today.").
 
 **Reserve.** For tokens and for cost:
 
@@ -124,11 +119,10 @@ today.").
 - **the reservation** is the lesser of the two, held on every token and cost
   counter the call is billed on.
 
-The store gets one `ModelUsageAmountToReserve` for each of those counters. It
-checks every amount against its rule's limit and reserves them all at once, or
-none. When another call took what was left between the read and the reserve,
+The store checks every hold against its rule's amount and adds them all at once,
+or none. When another call took what was left between the read and the reserve,
 the guard reads again, up to three times, then refuses the call as one that does
-not fit. Calls running at the same time therefore see each other's reservations.
+not fit. Calls running at the same time therefore see each other's holds.
 
 A reservation expires after 15 minutes for a call and 25 hours for a batch, so a
 call lost with its server stops holding usage. Compute time is checked before the
@@ -136,8 +130,8 @@ call and counted when it ends; it is not reserved.
 
 ## The Python ceiling
 
-The admitted call's `pythonCeiling()` goes to the Python client as the
-`usage_ceiling` keyword argument
+The ticket's `pythonCeiling()` goes to the Python client as the `usage_ceiling`
+keyword argument
 ([usage_ceiling.py](../../py/genai_client/usage_ceiling.py)):
 
 ```

@@ -127,11 +127,8 @@ public class MicrosoftTeamsSendChannelMessageReactor extends AbstractMicrosoftTe
 				.description(
 						"Post a message in a Microsoft Teams channel, or a reply underneath a message already there.")
 				.key(TEAM_ID, TEAM_ID_DESCRIPTION).key(CHANNEL_ID, CHANNEL_ID_DESCRIPTION)
-				.key(MESSAGE, MESSAGE_DESCRIPTION)
-				.key(HTML, key -> key.type(Boolean.class).description(HTML_DESCRIPTION))
-				.key(MENTIONS, key -> key.list(String.class).description(MENTIONS_DESCRIPTION))
-				.key(ATTACHMENT_URLS, key -> key.list(String.class).description(ATTACHMENT_URLS_DESCRIPTION))
-				.key(ATTACHMENT_NAMES, key -> key.list(String.class).description(ATTACHMENT_NAMES_DESCRIPTION))
+				.key(MESSAGE, MESSAGE_DESCRIPTION).key(HTML, HTML_DESCRIPTION).key(MENTIONS, MENTIONS_DESCRIPTION)
+				.key(ATTACHMENT_URLS, ATTACHMENT_URLS_DESCRIPTION).key(ATTACHMENT_NAMES, ATTACHMENT_NAMES_DESCRIPTION)
 				.key(SUBJECT,
 						"Optional subject line for a new conversation in the channel. Microsoft Teams shows no subject on a reply.")
 				.key(REPLY_TO_ID,
