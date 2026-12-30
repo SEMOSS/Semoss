@@ -33,10 +33,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
-import java.util.TreeMap;
-import java.util.stream.Stream;
 
 import prerna.date.SemossDate;
 
@@ -44,39 +41,43 @@ public class AccessToken implements Serializable {
 
 	private static final long serialVersionUID = 1L;
 
-	private AuthProvider provider = null;
+	AuthProvider provider = null;
 
 	// this will store all the groups that the user has
 	// will be provided to us when the user logs in
 	// from an IDP
-	private Collection<String> userGroups = null;
-	private String userGroupType = null;
+	Collection<String> userGroups = null;
+	String userGroupType = null;
 
-	private String id = null;
-	private String username = null;
-	private String access_token = null;
-	private String refresh_token = null;
-	private String instance_url = null;
-	private int expires_in = 0; // this is in seconds
-	private String token_type = "Bearer";
-	private long startTime = -1;
+	String id = null;
+	String username = null;
+	String access_token = null;
+	String instance_url = null;
+	int expires_in = 0; // this is in seconds
+	String token_type = "Bearer";
+	long startTime = -1;
 
-	private String email = null;
-	private String name = null;
-	private String profile = null;
-	private String gender = null;
-	private String locale = null;
-	private String phone = null;
-	private String phoneExtension = null;
-	private String countryCode = null;
+	String email = null;
+	String name = null;
+	String profile = null;
+	String gender = null;
+	String locale = null;
+	String phone = null;
+	String phoneExtension = null;
+	String countryCode = null;
 
-	private Map<String, String> sans = null;
+	int modelMaxTokens = 0;
+	double modelMaxResponseTime = 0.0;
+	String modelUsageFrequency = null;
+	String modelUsageRestriction = null;
 
-	private Map<String, Collection<String>> meta = null;
+	Map<String, String> sans = null;
 
-	private boolean locked = false;
-	private SemossDate lastLogin = null;
-	private SemossDate lastPasswordReset = null;
+	Map<String, Collection<String>> meta = null;
+
+	boolean locked = false;
+	SemossDate lastLogin = null;
+	SemossDate lastPasswordReset = null;
 
 	/**
 	 * Constructs a new AccessToken.
@@ -112,33 +113,14 @@ public class AccessToken implements Serializable {
 		return this.access_token;
 	}
 
-	/**
-	 * Sets the OAuth refresh token the provider issued with this access token. It
-	 * lives only on the token and is never saved as user metadata.
-	 *
-	 * @param refreshToken the refresh token value to set
-	 */
-	public void setRefresh_token(String refreshToken) {
-		this.refresh_token = refreshToken;
-	}
-
-	/**
-	 * Gets the OAuth refresh token the provider issued with this access token.
-	 *
-	 * @return the refresh token value, or null when the provider issued none
-	 */
-	public String getRefresh_token() {
-		return this.refresh_token;
-	}
-
 	public void setInstance_url(String instanceUrl) {
 		this.instance_url = instanceUrl;
 	}
-
+	
 	public String getInstance_url() {
 		return this.instance_url;
 	}
-
+	
 	/**
 	 * Gets the authentication provider associated with this token.
 	 * 
@@ -638,148 +620,75 @@ public class AccessToken implements Serializable {
 	}
 
 	/**
-	 * Resolves a usable username for the access token, preferring the username and
-	 * falling back to the display name and then the email. Useful when a single
-	 * identifying label is required (e.g. as a git commit author) but logins vary
-	 * in which of these fields they populate.
-	 *
-	 * @return the first non-null value of username, name, or email; null if all are
-	 *         null
+	 * Gets the maximum number of tokens the user can use for model requests.
+	 * 
+	 * @return maximum token count
 	 */
-	public String getResolvedUsername() {
-		return Stream.of(username, name, email).filter(Objects::nonNull).findFirst().orElse(null);
+	public int getModelMaxTokens() {
+		return modelMaxTokens;
 	}
 
 	/**
-	 * Resolves a usable display name for the access token, preferring the name and
-	 * falling back to the email and then the username. Useful when a single
-	 * identifying label is required (e.g. as a git commit author) but logins vary
-	 * in which of these fields they populate.
-	 *
-	 * @return the first non-null value of name, email, or username; null if all are
-	 *         null
+	 * Sets the maximum number of tokens for model requests.
+	 * 
+	 * @param modelMaxTokens maximum token count
 	 */
-	public String getResolvedDisplayName() {
-		return Stream.of(name, email, username).filter(Objects::nonNull).findFirst().orElse(null);
+	public void setModelMaxTokens(int modelMaxTokens) {
+		this.modelMaxTokens = modelMaxTokens;
 	}
 
 	/**
-	 * Builds a map describing this token for user-info responses. Core identifying
-	 * fields use the literal string {@code "null"} in place of any value that is
-	 * not set, so callers get a consistent set of keys regardless of which fields
-	 * the login populated. Also includes the token's meta, SAN, and group
-	 * information, plus the supplied user epoch.
-	 * <p>
-	 * When {@code includeToken} is {@code true} the raw access and refresh tokens
-	 * are included under the {@code accessToken} and {@code refreshToken} keys.
-	 *
-	 * @param includeToken whether to include the raw access and refresh tokens
-	 * @param userEpoch    the user epoch to record under the {@code userEpoch} key
-	 * @param includeDates if the output should include teh lastPwdReset and
-	 *                     lastLogin dates which only come from the semoss dbs and
-	 *                     not the IdP provider
-	 * @return a map of this token's exposed properties
+	 * Gets the maximum response time allowed for model requests in seconds.
+	 * 
+	 * @return maximum response time in seconds
 	 */
-	public Map<String, Object> toProviderMap(boolean includeToken, String userEpoch, boolean includeDates) {
-		// add basic user details we capture
-		Map<String, Object> providerMap = new TreeMap<>();
-		if (includeToken) {
-			providerMap.put("accessToken", getAccess_token());
-			providerMap.put("refreshToken", getRefresh_token());
-		}
-		providerMap.put("id", getId() == null ? "null" : getId());
-		providerMap.put("name", getName() == null ? "null" : getName());
-		providerMap.put("username", getUsername() == null ? "null" : getUsername());
-		providerMap.put("email", getEmail() == null ? "null" : getEmail());
-		if (includeDates) {
-			providerMap.put("lastPwdReset", getLastPasswordReset() == null ? "null" : getLastPasswordReset());
-			providerMap.put("lastLogin", getLastLogin() == null ? "null" : getLastLogin());
-		}
-		// get extended user properties
-		Map<String, Collection<String>> meta = getMeta();
-		if (meta != null) {
-			providerMap.put("meta", meta);
-		}
-
-		// add san info
-		Map<String, String> san = getSAN();
-		providerMap.put("san", san);
-
-		// add group info
-		Map<String, Object> groupMap = new HashMap<>();
-		String groupType = getUserGroupType();
-		Collection<String> groups = getUserGroups();
-		groupMap.put("groupType", groupType);
-		groupMap.put("groups", groups);
-		providerMap.put("groupInfo", groupMap);
-
-		// add user epoch into the login map
-		providerMap.put("userEpoch", userEpoch);
-
-		return providerMap;
+	public double getModelMaxResponseTime() {
+		return modelMaxResponseTime;
 	}
 
 	/**
-	 * Copies all scalar (non-collection) field values from {@code source} into this
-	 * instance.
-	 * <p>
-	 * This is a protected hook for subclasses (e.g. {@link ReadOnlyAccessToken})
-	 * that need to populate their inherited fields without going through the public
-	 * setters. Values are copied verbatim, bypassing getter fallbacks (such as
-	 * {@link #getId()} returning the email) and setter validation (such as
-	 * {@link #setId(String)} trimming). The collection/map fields (userGroups,
-	 * sans, meta) are intentionally left untouched so the caller controls how those
-	 * are shared or duplicated.
-	 *
-	 * @param source the token to copy scalar field values from
+	 * Sets the maximum response time allowed for model requests.
+	 * 
+	 * @param modelMaxResponseTime maximum response time in seconds
 	 */
-	protected void copyScalarFieldsFrom(AccessToken source) {
-		this.provider = source.provider;
-		this.userGroupType = source.userGroupType;
-		this.id = source.id;
-		this.username = source.username;
-		this.access_token = source.access_token;
-		this.refresh_token = source.refresh_token;
-		this.instance_url = source.instance_url;
-		this.expires_in = source.expires_in;
-		this.token_type = source.token_type;
-		this.startTime = source.startTime;
-		this.email = source.email;
-		this.name = source.name;
-		this.profile = source.profile;
-		this.gender = source.gender;
-		this.locale = source.locale;
-		this.phone = source.phone;
-		this.phoneExtension = source.phoneExtension;
-		this.countryCode = source.countryCode;
-		this.locked = source.locked;
-		this.lastLogin = source.lastLogin;
-		this.lastPasswordReset = source.lastPasswordReset;
+	public void setModelMaxResponseTime(double modelMaxResponseTime) {
+		this.modelMaxResponseTime = modelMaxResponseTime;
 	}
 
 	/**
-	 * Directly replaces the backing user-groups collection.
-	 * <p>
-	 * Protected hook allowing subclasses to install an alternate view (for example
-	 * an unmodifiable wrapper) without going through {@link #setUserGroups(Set)}.
-	 *
-	 * @param userGroups the collection to store as-is
+	 * Gets the model usage frequency restriction (e.g., rate limiting).
+	 * 
+	 * @return the usage frequency restriction
 	 */
-	protected void setUserGroupsInternal(Collection<String> userGroups) {
-		this.userGroups = userGroups;
+	public String getModelUsageFrequency() {
+		return modelUsageFrequency;
 	}
 
 	/**
-	 * Directly replaces the backing SAN map.
-	 * <p>
-	 * Protected hook allowing subclasses to install an alternate view (for example
-	 * an unmodifiable wrapper) without going through
-	 * {@link #setSAN(String, String)}.
-	 *
-	 * @param sans the map to store as-is
+	 * Sets the model usage frequency restriction.
+	 * 
+	 * @param modelUsageFrequency the usage frequency restriction
 	 */
-	protected void setSansInternal(Map<String, String> sans) {
-		this.sans = sans;
+	public void setModelUsageFrequency(String modelUsageFrequency) {
+		this.modelUsageFrequency = modelUsageFrequency;
+	}
+
+	/**
+	 * Gets the model usage restriction policy.
+	 * 
+	 * @return the usage restriction policy
+	 */
+	public String getModelUsageRestriction() {
+		return modelUsageRestriction;
+	}
+
+	/**
+	 * Sets the model usage restriction policy.
+	 * 
+	 * @param modelUsageRestriction the usage restriction policy
+	 */
+	public void setModelUsageRestriction(String modelUsageRestriction) {
+		this.modelUsageRestriction = modelUsageRestriction;
 	}
 
 	/**
@@ -805,7 +714,6 @@ public class AccessToken implements Serializable {
 		newToken.id = token.id;
 		newToken.username = token.username;
 		newToken.access_token = token.access_token;
-		newToken.refresh_token = token.refresh_token;
 		newToken.expires_in = token.expires_in;
 		newToken.token_type = token.token_type;
 		newToken.startTime = token.startTime;
@@ -817,7 +725,12 @@ public class AccessToken implements Serializable {
 		newToken.phone = token.phone;
 		newToken.phoneExtension = token.phoneExtension;
 		newToken.countryCode = token.countryCode;
-		newToken.instance_url = token.instance_url;
+
+		// model-related fields
+		newToken.modelMaxTokens = token.modelMaxTokens;
+		newToken.modelMaxResponseTime = token.modelMaxResponseTime;
+		newToken.modelUsageFrequency = token.modelUsageFrequency;
+		newToken.modelUsageRestriction = token.modelUsageRestriction;
 
 		if (token.userGroups != null) {
 			newToken.userGroups = new ArrayList<>(token.userGroups);

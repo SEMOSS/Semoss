@@ -40,11 +40,12 @@ import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
+import prerna.util.Utility;
 
 public class QueryTranslatorReactor extends AbstractReactor {
-
+	
 	private static final Logger classLogger = LogManager.getLogger(QueryTranslatorReactor.class);
-
+	
 	public QueryTranslatorReactor() {
 		this.keysToGet = new String[] { "query", "sourceDB", "targetDB" };
 	}
@@ -53,13 +54,12 @@ public class QueryTranslatorReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		String query = this.keyValue.get(this.keysToGet[0]);
+		query = Utility.decodeURIComponent(query);
 		System.out.println(query);
 		String sourceDbId = this.keyValue.get(this.keysToGet[1]);
 		String targetDbId = this.keyValue.get(this.keysToGet[2]);
 		sourceDbId = MasterDatabaseUtility.testDatabaseIdIfAlias(sourceDbId);
 		targetDbId = MasterDatabaseUtility.testDatabaseIdIfAlias(targetDbId);
-		sourceDbId = testDatabaseId(sourceDbId, false);
-		targetDbId = testDatabaseId(targetDbId, false);
 		// get physical to physical translation from sourceDB to targetDB
 		Map<String, List<String>> translation = MasterDatabaseUtility.databaseTranslator(sourceDbId, targetDbId);
 		// generate translated queries

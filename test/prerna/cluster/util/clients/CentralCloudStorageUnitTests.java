@@ -27,12 +27,12 @@
  *******************************************************************************/
 package prerna.cluster.util.clients;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -42,9 +42,6 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -53,12 +50,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +61,7 @@ import java.util.Properties;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -81,57 +77,22 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.owl.WriteOWLEngine;
-import prerna.engine.impl.storage.AbstractStorageEngine;
-import prerna.engine.impl.storage.IncompleteDownloadException;
-import prerna.engine.impl.storage.LocalFileSystemStorageEngine;
+import prerna.engine.impl.storage.AbstractRCloneStorageEngine;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
 import prerna.util.AssetUtility;
-import prerna.util.Constants;
+import prerna.util.DIHelper;
 import prerna.util.EngineSyncUtility;
 import prerna.util.EngineUtility;
-import prerna.util.FileSystemUtil;
-import prerna.util.InternalUtility;
-import prerna.util.MockedDIHelper;
 import prerna.util.ProjectSyncUtility;
+import prerna.util.ProjectWatcher;
+import prerna.util.SMSSNoInitEngineWatcher;
+import prerna.util.SMSSWebWatcher;
 import prerna.util.Utility;
 import prerna.util.sql.RdbmsTypeEnum;
 import sun.misc.Unsafe;
 
 class CentralCloudStorageUnitTests {
-
-	/**
-	 * Mocks InternalUtility so that loading the user asset project with the given
-	 * id returns the given project, and every other method runs for real.
-	 *
-	 * @param projectId the user asset project id
-	 * @param project   the project to return, or null
-	 * @return the static mock to close
-	 */
-	private static MockedStatic<InternalUtility> mockUserAssetProject(String projectId, IProject project) {
-		return mockStatic(InternalUtility.class, invocation -> {
-			if ("getUserAssetProject".equals(invocation.getMethod().getName())) {
-				return projectId.equals(invocation.getArgument(0)) ? project : null;
-			}
-			return invocation.callRealMethod();
-		});
-	}
-
-	/**
-	 * Mocks InternalUtility so that registering a pulled engine or project does
-	 * nothing, and every other method runs for real.
-	 *
-	 * @return the static mock to close
-	 */
-	private static MockedStatic<InternalUtility> mockCatalog() {
-		return mockStatic(InternalUtility.class, invocation -> {
-			String name = invocation.getMethod().getName();
-			if ("catalogEngine".equals(name) || "catalogProject".equals(name)) {
-				return null;
-			}
-			return invocation.callRealMethod();
-		});
-	}
 
 	// -------------------------------------------------------
 	// Main blob constants
@@ -802,29 +763,16 @@ class CentralCloudStorageUnitTests {
 
 		// ------- propertiesMigratePut -------
 
-		/**
-		 * Calls the private propertiesMigratePut helper to copy a value onto NEW_KEY.
-		 *
-		 * @param props       the properties to update
-		 * @param clientProps the resolver the helper reads from
-		 * @param lookupKeys  the keys to try, most preferred first
-		 * @throws Exception if the reflective call fails
-		 */
-		private void invokePropertiesMigratePut(Properties props, AppCloudClientProperties clientProps,
-				String... lookupKeys) throws Exception {
-			Method m = CentralCloudStorage.class.getDeclaredMethod("propertiesMigratePut", Properties.class,
-					String.class, AppCloudClientProperties.class, String[].class);
-			m.setAccessible(true);
-			m.invoke(null, props, "NEW_KEY", clientProps, lookupKeys);
-		}
-
 		@Test
 		void testPropertiesMigratePut_copiesValue() throws Exception {
 			Properties props = new Properties();
 			AppCloudClientProperties clientProps = mock(AppCloudClientProperties.class);
 			when(clientProps.get("OLD_KEY")).thenReturn("myValue");
 
-			invokePropertiesMigratePut(props, clientProps, "OLD_KEY");
+			Method m = CentralCloudStorage.class.getDeclaredMethod("propertiesMigratePut", Properties.class,
+					String.class, AppCloudClientProperties.class, String.class);
+			m.setAccessible(true);
+			m.invoke(null, props, "NEW_KEY", clientProps, "OLD_KEY");
 
 			assertEquals("myValue", props.getProperty("NEW_KEY"));
 		}
@@ -835,7 +783,10 @@ class CentralCloudStorageUnitTests {
 			AppCloudClientProperties clientProps = mock(AppCloudClientProperties.class);
 			when(clientProps.get("OLD_KEY")).thenReturn(null);
 
-			invokePropertiesMigratePut(props, clientProps, "OLD_KEY");
+			Method m = CentralCloudStorage.class.getDeclaredMethod("propertiesMigratePut", Properties.class,
+					String.class, AppCloudClientProperties.class, String.class);
+			m.setAccessible(true);
+			m.invoke(null, props, "NEW_KEY", clientProps, "OLD_KEY");
 
 			assertNull(props.getProperty("NEW_KEY"));
 		}
@@ -847,7 +798,10 @@ class CentralCloudStorageUnitTests {
 			AppCloudClientProperties clientProps = mock(AppCloudClientProperties.class);
 			when(clientProps.get("OLD_KEY")).thenReturn("newValue");
 
-			invokePropertiesMigratePut(props, clientProps, "OLD_KEY");
+			Method m = CentralCloudStorage.class.getDeclaredMethod("propertiesMigratePut", Properties.class,
+					String.class, AppCloudClientProperties.class, String.class);
+			m.setAccessible(true);
+			m.invoke(null, props, "NEW_KEY", clientProps, "OLD_KEY");
 
 			assertEquals("newValue", props.getProperty("NEW_KEY"));
 		}
@@ -859,34 +813,13 @@ class CentralCloudStorageUnitTests {
 			AppCloudClientProperties clientProps = mock(AppCloudClientProperties.class);
 			when(clientProps.get("OLD_KEY")).thenReturn("myValue");
 
-			invokePropertiesMigratePut(props, clientProps, "OLD_KEY");
+			Method m = CentralCloudStorage.class.getDeclaredMethod("propertiesMigratePut", Properties.class,
+					String.class, AppCloudClientProperties.class, String.class);
+			m.setAccessible(true);
+			m.invoke(null, props, "NEW_KEY", clientProps, "OLD_KEY");
 
 			assertEquals("keep", props.getProperty("EXISTING"));
 			assertEquals("myValue", props.getProperty("NEW_KEY"));
-		}
-
-		@Test
-		void testPropertiesMigratePut_firstResolvedKeyWins() throws Exception {
-			Properties props = new Properties();
-			AppCloudClientProperties clientProps = mock(AppCloudClientProperties.class);
-			when(clientProps.get("PREFERRED_KEY")).thenReturn("preferred");
-			when(clientProps.get("FALLBACK_KEY")).thenReturn("fallback");
-
-			invokePropertiesMigratePut(props, clientProps, "PREFERRED_KEY", "FALLBACK_KEY");
-
-			assertEquals("preferred", props.getProperty("NEW_KEY"));
-		}
-
-		@Test
-		void testPropertiesMigratePut_fallsBackToLaterKey() throws Exception {
-			Properties props = new Properties();
-			AppCloudClientProperties clientProps = mock(AppCloudClientProperties.class);
-			when(clientProps.get("PREFERRED_KEY")).thenReturn(null);
-			when(clientProps.get("FALLBACK_KEY")).thenReturn("fallback");
-
-			invokePropertiesMigratePut(props, clientProps, "PREFERRED_KEY", "FALLBACK_KEY");
-
-			assertEquals("fallback", props.getProperty("NEW_KEY"));
 		}
 
 		// ------- Additional getSqlLiteFile edge cases -------
@@ -947,6 +880,18 @@ class CentralCloudStorageUnitTests {
 
 			assertEquals(1, result.size());
 			assertEquals("mydb.mv.db", result.get(0));
+		}
+
+		// ------- Legacy methods -------
+
+		@Test
+		void testListAllBlobContainers_returnsNull() throws Exception {
+			assertNull(instance.listAllBlobContainers());
+		}
+
+		@Test
+		void testDeleteContainer_doesNotThrow() {
+			assertDoesNotThrow(() -> instance.deleteContainer("any-id"));
 		}
 
 		// ------- Default container prefix values -------
@@ -1072,7 +1017,18 @@ class CentralCloudStorageUnitTests {
 	class StorageOperationTests {
 
 		private CentralCloudStorage instance;
-		private AbstractStorageEngine mockStorageEngine;
+		private AbstractRCloneStorageEngine mockStorageEngine;
+
+		@BeforeAll
+		void ensureEngineUtilityLoaded() {
+			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
+				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
+				try (MockedStatic<EngineUtility> ignored = mockStatic(EngineUtility.class)) {
+					// Force EngineUtility class loading with mocked Utility
+				}
+			} catch (Throwable ignored) {
+			}
+		}
 
 		@BeforeEach
 		void setUp() throws Exception {
@@ -1081,7 +1037,7 @@ class CentralCloudStorageUnitTests {
 			Unsafe unsafe = (Unsafe) f.get(null);
 			instance = (CentralCloudStorage) unsafe.allocateInstance(CentralCloudStorage.class);
 
-			mockStorageEngine = mock(AbstractStorageEngine.class);
+			mockStorageEngine = mock(AbstractRCloneStorageEngine.class);
 			Field storageField = CentralCloudStorage.class.getDeclaredField("centralStorageEngine");
 			storageField.setAccessible(true);
 			storageField.set(null, mockStorageEngine);
@@ -1254,30 +1210,6 @@ class CentralCloudStorageUnitTests {
 		}
 
 		@Test
-		void testPullInsightsDB_projectTypeWithoutInsights_copiesNothing() throws Exception {
-			IProject mockProject = mock(IProject.class);
-			when(mockProject.getProjectType()).thenReturn(IProject.PROJECT_TYPE.BLOCKS);
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
-				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
-				instance.pullInsightsDB("proj1");
-			}
-			verifyNoInteractions(mockStorageEngine);
-			verify(mockProject, never()).setInsightDatabase(any());
-		}
-
-		@Test
-		void testPushInsightDB_projectTypeWithoutInsights_copiesNothing() throws Exception {
-			IProject mockProject = mock(IProject.class);
-			when(mockProject.getProjectType()).thenReturn(IProject.PROJECT_TYPE.BLOCKS);
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
-				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
-				instance.pushInsightDB("proj1");
-			}
-			verifyNoInteractions(mockStorageEngine);
-			verify(mockProject, never()).setInsightDatabase(any());
-		}
-
-		@Test
 		void testPushProjectFolder_nullProject_throws() {
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
 				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(null);
@@ -1296,19 +1228,20 @@ class CentralCloudStorageUnitTests {
 		}
 
 		@Test
-		void testPullUserAsset_alreadyLoaded_nullProject_throws() {
-			try (MockedStatic<InternalUtility> userAssets = mockUserAssetProject("proj1", null)) {
-				assertThrows(IllegalArgumentException.class, () -> instance.pullUserAsset("proj1", true));
+		void testPullUserAssetOrWorkspace_alreadyLoaded_nullProject_throws() {
+			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
+				utilMock.when(() -> Utility.getUserAssetWorkspaceProject("proj1", true)).thenReturn(null);
+				assertThrows(IllegalArgumentException.class,
+						() -> instance.pullUserAssetOrWorkspace("proj1", true, true));
 			}
-			assertFalse(ProjectSyncUtility.getProjectLock("proj1").isLocked());
 		}
 
 		@Test
-		void testPushUserAsset_nullProject_throws() {
-			try (MockedStatic<InternalUtility> userAssets = mockUserAssetProject("proj1", null)) {
-				assertThrows(IllegalArgumentException.class, () -> instance.pushUserAsset("proj1"));
+		void testPushUserAssetOrWorkspace_nullProject_throws() {
+			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
+				utilMock.when(() -> Utility.getUserAssetWorkspaceProject("proj1", false)).thenReturn(null);
+				assertThrows(IllegalArgumentException.class, () -> instance.pushUserAssetOrWorkspace("proj1", false));
 			}
-			assertFalse(ProjectSyncUtility.getProjectLock("proj1").isLocked());
 		}
 
 		// ------- DbType validation -------
@@ -1360,8 +1293,9 @@ class CentralCloudStorageUnitTests {
 		// ------- listAllContainersByBucket -------
 
 		@Test
-		void testListAllContainersByBucket_coversEveryBucket() throws Exception {
-			when(mockStorageEngine.list(anyString())).thenReturn(Arrays.asList("item1"));
+		void testListAllContainersByBucket_noReuseConfig() throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
+			when(mockStorageEngine.list(anyString(), (String) isNull())).thenReturn(Arrays.asList("item1"));
 
 			Map<String, List<String>> result = instance.listAllContainersByBucket();
 
@@ -1374,12 +1308,14 @@ class CentralCloudStorageUnitTests {
 			assertTrue(result.containsKey(CentralCloudStorage.FUNCTION_BLOB));
 			assertTrue(result.containsKey(CentralCloudStorage.VENV_BLOB));
 			assertTrue(result.containsKey(CentralCloudStorage.PROJECT_BLOB));
-			verify(mockStorageEngine, times(7)).list(anyString());
+			verify(mockStorageEngine, times(7)).list(anyString(), (String) isNull());
 		}
 
 		@Test
-		void testListAllContainersByBucket_returnsEachBucketsFiles() throws Exception {
-			when(mockStorageEngine.list(anyString())).thenReturn(Arrays.asList("f1", "f2"));
+		void testListAllContainersByBucket_withReuseConfig() throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(true);
+			when(mockStorageEngine.createRCloneConfig()).thenReturn("rcloneConfig");
+			when(mockStorageEngine.list(anyString(), eq("rcloneConfig"))).thenReturn(Arrays.asList("f1", "f2"));
 
 			Map<String, List<String>> result = instance.listAllContainersByBucket();
 
@@ -1387,7 +1323,8 @@ class CentralCloudStorageUnitTests {
 			for (List<String> files : result.values()) {
 				assertEquals(2, files.size());
 			}
-			verify(mockStorageEngine, times(7)).list(anyString());
+			verify(mockStorageEngine, times(7)).list(anyString(), eq("rcloneConfig"));
+			verify(mockStorageEngine).deleteRcloneConfig("rcloneConfig");
 		}
 
 		// ------- deleteEngineAndProjectImageById -------
@@ -1429,40 +1366,19 @@ class CentralCloudStorageUnitTests {
 		// ------- Room methods -------
 
 		@Test
-		void pushRoomSubfolderToCloud_syncsOnlyThatFolder(@TempDir Path testDir) throws Exception {
-			Files.createDirectories(testDir.resolve("room/room1/.claude/skills"));
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
-
-				instance.pushRoomSubfolderToCloud("room1", "./.claude/skills");
-				// a folder this node does not have leaves storage as it is
-				instance.pushRoomSubfolderToCloud("room1", "reports");
-				assertThrows(IllegalArgumentException.class,
-						() -> instance.pushRoomSubfolderToCloud("room1", "../room2"));
-				assertThrows(IllegalArgumentException.class, () -> instance.pushRoomSubfolderToCloud("room1", "."));
-			}
-
-			verify(mockStorageEngine, times(1)).syncLocalToStorage(anyString(), anyString(), any());
-			verify(mockStorageEngine).syncLocalToStorage(argThat(path -> path.endsWith("room/room1/.claude/skills")),
-					argThat(path -> path.endsWith("room1/.claude/skills")), any());
-		}
-
-		@Test
 		void testPullRoomFolderFromCloud() throws Exception {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
+			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
 				utilMock.when(Utility::getBaseFolder).thenReturn("/base");
 				instance.pullRoomFolderFromCloud("room1");
-				// a copy, not a sync - a sync would delete local files missing on the
-				// cloud side and wipe in-flight session state
-				verify(mockStorageEngine).copyToLocal(contains("room1"), contains("room1"));
+				verify(mockStorageEngine).syncStorageToLocal(contains("room1"), contains("room1"));
 			}
 		}
 
 		@Test
 		void testPushRoomFolderToCloud_withFiles() throws Exception {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
+			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
 				utilMock.when(Utility::getBaseFolder).thenReturn("/base");
-				utilMock.when(() -> Utility.folderIsNotEmpty(anyString())).thenReturn(true);
+				utilMock.when(() -> Utility.folderHasAnyFiles(anyString())).thenReturn(true);
 
 				instance.pushRoomFolderToCloud("room1");
 
@@ -1494,7 +1410,6 @@ class CentralCloudStorageUnitTests {
 					MockedStatic<Utility> utilMock = mockStatic(Utility.class);
 					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class)) {
 
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("MyEngine");
 				smssMock.when(() -> SmssUtilities.getUniqueName("MyEngine", "eng1")).thenReturn("MyEngine__eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.DATABASE))
@@ -1516,7 +1431,6 @@ class CentralCloudStorageUnitTests {
 					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
 					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class)) {
 
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("MyEngine");
 				smssMock.when(() -> SmssUtilities.getUniqueName("MyEngine", "eng1")).thenReturn("MyEngine__eng1");
 				syncMock.when(() -> EngineSyncUtility.getEngineLock("eng1")).thenReturn(lock);
@@ -1537,11 +1451,9 @@ class CentralCloudStorageUnitTests {
 					MockedStatic<Utility> utilMock = mockStatic(Utility.class);
 					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
 
-				secMock.when(() -> SecurityProjectUtils.projectExists("proj1")).thenReturn(true);
 				secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("MyProject");
 				smssMock.when(() -> SmssUtilities.getUniqueName("MyProject", "proj1")).thenReturn("MyProject__proj1");
 				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
 				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
 
 				instance.pushProjectSmss("proj1");
@@ -1556,13 +1468,10 @@ class CentralCloudStorageUnitTests {
 			ReentrantLock lock = new ReentrantLock();
 			try (MockedStatic<SecurityProjectUtils> secMock = mockStatic(SecurityProjectUtils.class);
 					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
-					MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
 					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
 
-				secMock.when(() -> SecurityProjectUtils.projectExists("proj1")).thenReturn(true);
 				secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("MyProject");
 				smssMock.when(() -> SmssUtilities.getUniqueName("MyProject", "proj1")).thenReturn("MyProject__proj1");
-				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
 				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
 
 				instance.pullProjectSmss("proj1");
@@ -1576,20 +1485,23 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testDeleteEngine_withType(@TempDir Path testDir) throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 			try (MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class)) {
 				euMock.when(() -> EngineUtility.getLocalEngineImageDirectory(IEngine.CATALOG_TYPE.DATABASE))
 						.thenReturn(testDir.toString());
 
 				instance.deleteEngine("eng1", IEngine.CATALOG_TYPE.DATABASE);
 
-				verify(mockStorageEngine, times(2)).deleteFolderFromStorage(contains("eng1"));
+				verify(mockStorageEngine, times(2)).deleteFolderFromStorage(contains("eng1"), (String) isNull());
 				verify(mockStorageEngine).deleteFolderFromStorage(
-						argThat(s -> s.contains("eng1") && s.contains(CentralCloudStorage.SMSS_POSTFIX)));
+						argThat(s -> s.contains("eng1") && s.contains(CentralCloudStorage.SMSS_POSTFIX)),
+						(String) isNull());
 			}
 		}
 
 		@Test
 		void testDeleteEngine_singleArg(@TempDir Path testDir) throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 			try (MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
 					MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class)) {
 
@@ -1600,21 +1512,23 @@ class CentralCloudStorageUnitTests {
 
 				instance.deleteEngine("eng1");
 
-				verify(mockStorageEngine, times(2)).deleteFolderFromStorage(anyString());
+				verify(mockStorageEngine, times(2)).deleteFolderFromStorage(anyString(), (String) isNull());
 			}
 		}
 
 		@Test
 		void testDeleteProject(@TempDir Path testDir) throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 			try (MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class)) {
 				euMock.when(() -> EngineUtility.getLocalEngineImageDirectory(IEngine.CATALOG_TYPE.PROJECT))
 						.thenReturn(testDir.toString());
 
 				instance.deleteProject("proj1");
 
-				verify(mockStorageEngine, times(2)).deleteFolderFromStorage(contains("proj1"));
+				verify(mockStorageEngine, times(2)).deleteFolderFromStorage(contains("proj1"), (String) isNull());
 				verify(mockStorageEngine).deleteFolderFromStorage(
-						argThat(s -> s.contains("proj1") && s.contains(CentralCloudStorage.SMSS_POSTFIX)));
+						argThat(s -> s.contains("proj1") && s.contains(CentralCloudStorage.SMSS_POSTFIX)),
+						(String) isNull());
 			}
 		}
 
@@ -1655,6 +1569,7 @@ class CentralCloudStorageUnitTests {
 			IEngine mockEngine = mock(IEngine.class);
 			when(mockEngine.getCatalogType()).thenReturn(IEngine.CATALOG_TYPE.DATABASE);
 			when(mockEngine.holdsFileLocks()).thenReturn(false);
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 			ReentrantLock lock = new ReentrantLock();
 
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
@@ -1666,7 +1581,6 @@ class CentralCloudStorageUnitTests {
 
 				utilMock.when(() -> Utility.getEngine("eng1", false)).thenReturn(mockEngine);
 				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("MyEngine");
 				smssMock.when(() -> SmssUtilities.getUniqueName("MyEngine", "eng1")).thenReturn("MyEngine__eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.DATABASE))
@@ -1675,9 +1589,9 @@ class CentralCloudStorageUnitTests {
 
 				instance.pushEngine("eng1");
 
-				verify(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), any());
+				verify(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), (String) isNull(), any());
 				verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("MyEngine__eng1.smss")),
-						argThat(s -> s.contains(CentralCloudStorage.SMSS_POSTFIX)), any());
+						argThat(s -> s.contains(CentralCloudStorage.SMSS_POSTFIX)), (String) isNull(), any());
 				verify(mockEngine, never()).close();
 			}
 		}
@@ -1687,6 +1601,8 @@ class CentralCloudStorageUnitTests {
 			IEngine mockEngine = mock(IEngine.class);
 			when(mockEngine.getCatalogType()).thenReturn(IEngine.CATALOG_TYPE.MODEL);
 			when(mockEngine.holdsFileLocks()).thenReturn(true);
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(true);
+			when(mockStorageEngine.createRCloneConfig()).thenReturn("cfg1");
 			ReentrantLock lock = new ReentrantLock();
 
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
@@ -1695,25 +1611,25 @@ class CentralCloudStorageUnitTests {
 					MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class);
 					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
 					MockedStatic<ClusterUtil> clusterMock = mockStatic(ClusterUtil.class);
-					MockedDIHelper diMock = MockedDIHelper.start()) {
+					MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class)) {
 
 				utilMock.when(() -> Utility.getEngine("eng1", false)).thenReturn(mockEngine);
 				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("Eng");
 				smssMock.when(() -> SmssUtilities.getUniqueName("Eng", "eng1")).thenReturn("Eng__eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.MODEL))
 						.thenReturn(testDir.toString());
 				syncMock.when(() -> EngineSyncUtility.getEngineLock("eng1")).thenReturn(lock);
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
+				DIHelper mockDI = mock(DIHelper.class);
+				diMock.when(DIHelper::getInstance).thenReturn(mockDI);
 
 				instance.pushEngine("eng1");
 
-				diMock.verifyLoadedEngineRemoved("eng1");
+				verify(mockDI).removeEngineProperty("eng1");
 				verify(mockEngine).close();
-				verify(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), any());
-				verify(mockStorageEngine).copyToStorage(anyString(), anyString(), any());
+				verify(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), eq("cfg1"), any());
+				verify(mockStorageEngine).copyToStorage(anyString(), anyString(), eq("cfg1"), any());
+				verify(mockStorageEngine).deleteRcloneConfig("cfg1");
 			}
 		}
 
@@ -1721,6 +1637,7 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testPullEngine_notLoaded_withType(@TempDir Path testDir) throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 			ReentrantLock lock = new ReentrantLock();
 
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
@@ -1728,11 +1645,10 @@ class CentralCloudStorageUnitTests {
 					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
 					MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class);
 					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
+					MockedStatic<SMSSWebWatcher> watcherMock = mockStatic(SMSSWebWatcher.class)) {
 
 				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
 				utilMock.when(() -> Utility.cleanLogString(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("MyEng");
 				smssMock.when(() -> SmssUtilities.getUniqueName("MyEng", "eng1")).thenReturn("MyEng__eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.DATABASE))
@@ -1741,10 +1657,10 @@ class CentralCloudStorageUnitTests {
 
 				instance.pullEngine("eng1", IEngine.CATALOG_TYPE.DATABASE, false);
 
-				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString());
+				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), (String) isNull());
 				verify(mockStorageEngine).copyToLocal(argThat(s -> s.contains(CentralCloudStorage.SMSS_POSTFIX)),
-						eq(testDir.toString()));
-				catalogMock.verify(() -> InternalUtility.catalogEngine(eq("MyEng__eng1.smss"), any()));
+						eq(testDir.toString()), (String) isNull());
+				watcherMock.verify(() -> SMSSWebWatcher.catalogEngine(eq("MyEng__eng1.smss"), any()));
 			}
 		}
 
@@ -1752,6 +1668,7 @@ class CentralCloudStorageUnitTests {
 		void testPullEngine_alreadyLoaded(@TempDir Path testDir) throws Exception {
 			IEngine mockEngine = mock(IEngine.class);
 			when(mockEngine.getCatalogType()).thenReturn(IEngine.CATALOG_TYPE.STORAGE);
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 			ReentrantLock lock = new ReentrantLock();
 
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
@@ -1759,33 +1676,33 @@ class CentralCloudStorageUnitTests {
 					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
 					MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class);
 					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
-					MockedDIHelper diMock = MockedDIHelper.start()) {
+					MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class)) {
 
 				utilMock.when(() -> Utility.getEngine("eng1", false)).thenReturn(mockEngine);
 				utilMock.when(() -> Utility.getEngine("eng1", IEngine.CATALOG_TYPE.STORAGE, false))
 						.thenReturn(mockEngine);
 				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
 				utilMock.when(() -> Utility.cleanLogString(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("Eng");
 				smssMock.when(() -> SmssUtilities.getUniqueName("Eng", "eng1")).thenReturn("Eng__eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.STORAGE))
 						.thenReturn(testDir.toString());
 				syncMock.when(() -> EngineSyncUtility.getEngineLock("eng1")).thenReturn(lock);
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
+				DIHelper mockDI = mock(DIHelper.class);
+				diMock.when(DIHelper::getInstance).thenReturn(mockDI);
 
 				instance.pullEngine("eng1", IEngine.CATALOG_TYPE.STORAGE, true);
 
-				diMock.verifyLoadedEngineRemoved("eng1");
+				verify(mockDI).removeEngineProperty("eng1");
 				verify(mockEngine).close();
-				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString());
-				verify(mockStorageEngine).copyToLocal(anyString(), anyString());
+				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), (String) isNull());
+				verify(mockStorageEngine).copyToLocal(anyString(), anyString(), (String) isNull());
 			}
 		}
 
 		@Test
 		void testPullEngine_notLoaded_nullType() throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 			ReentrantLock lock = new ReentrantLock();
 
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
@@ -1793,11 +1710,10 @@ class CentralCloudStorageUnitTests {
 					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
 					MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class);
 					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
+					MockedStatic<SMSSNoInitEngineWatcher> watcherMock = mockStatic(SMSSNoInitEngineWatcher.class)) {
 
 				secMock.when(() -> SecurityEngineUtils.getEngineTypeAndSubtype("eng1"))
 						.thenReturn(new Object[] { IEngine.CATALOG_TYPE.MODEL, null });
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("Eng");
 				smssMock.when(() -> SmssUtilities.getUniqueName("Eng", "eng1")).thenReturn("Eng__eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.MODEL))
@@ -1808,8 +1724,8 @@ class CentralCloudStorageUnitTests {
 
 				instance.pullEngine("eng1", null, false);
 
-				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString());
-				catalogMock.verify(() -> InternalUtility.catalogEngine(anyString(), any()));
+				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), (String) isNull());
+				watcherMock.verify(() -> SMSSNoInitEngineWatcher.catalogEngine(anyString(), any()));
 			}
 		}
 
@@ -1817,6 +1733,7 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testPullEngine_singleArg_delegates() throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 			ReentrantLock lock = new ReentrantLock();
 
 			try (MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
@@ -1824,11 +1741,10 @@ class CentralCloudStorageUnitTests {
 					MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class);
 					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
 					MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
+					MockedStatic<SMSSNoInitEngineWatcher> watcherMock = mockStatic(SMSSNoInitEngineWatcher.class)) {
 
 				secMock.when(() -> SecurityEngineUtils.getEngineTypeAndSubtype("eng1"))
 						.thenReturn(new Object[] { IEngine.CATALOG_TYPE.VECTOR, null });
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("Eng");
 				smssMock.when(() -> SmssUtilities.getUniqueName("Eng", "eng1")).thenReturn("Eng__eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.VECTOR))
@@ -1839,7 +1755,7 @@ class CentralCloudStorageUnitTests {
 
 				instance.pullEngine("eng1");
 
-				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString());
+				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), (String) isNull());
 			}
 		}
 
@@ -1854,7 +1770,6 @@ class CentralCloudStorageUnitTests {
 
 				secMock.when(() -> SecurityEngineUtils.getEngineTypeAndSubtype("eng1"))
 						.thenReturn(new Object[] { IEngine.CATALOG_TYPE.DATABASE, null });
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("E");
 				smssMock.when(() -> SmssUtilities.getUniqueName("E", "eng1")).thenReturn("E__eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.DATABASE))
@@ -1878,7 +1793,6 @@ class CentralCloudStorageUnitTests {
 
 				secMock.when(() -> SecurityEngineUtils.getEngineTypeAndSubtype("eng1"))
 						.thenReturn(new Object[] { IEngine.CATALOG_TYPE.STORAGE, null });
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("E");
 				smssMock.when(() -> SmssUtilities.getUniqueName("E", "eng1")).thenReturn("E__eng1");
 				syncMock.when(() -> EngineSyncUtility.getEngineLock("eng1")).thenReturn(lock);
@@ -1906,7 +1820,6 @@ class CentralCloudStorageUnitTests {
 
 				utilMock.when(() -> Utility.getEngine("eng1", false)).thenReturn(mockEngine);
 				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("E");
 				smssMock.when(() -> SmssUtilities.getUniqueName("E", "eng1")).thenReturn("E__eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.DATABASE))
@@ -1936,7 +1849,6 @@ class CentralCloudStorageUnitTests {
 
 				utilMock.when(() -> Utility.getEngine("eng1", false)).thenReturn(mockEngine);
 				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("E");
 				smssMock.when(() -> SmssUtilities.getUniqueName("E", "eng1")).thenReturn("E__eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.DATABASE))
@@ -1947,37 +1859,6 @@ class CentralCloudStorageUnitTests {
 
 				verify(mockStorageEngine).syncStorageToLocal(argThat(s -> s.contains("leading/slash")),
 						eq("/local/path"));
-			}
-		}
-
-		@Test
-		void testPullEngineFolder_nullRelativePath(@TempDir Path testDir) throws Exception {
-			IEngine mockEngine = mock(IEngine.class);
-			when(mockEngine.getCatalogType()).thenReturn(IEngine.CATALOG_TYPE.DATABASE);
-			ReentrantLock lock = new ReentrantLock();
-
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
-					MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class);
-					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
-					MockedStatic<ClusterUtil> clusterMock = mockStatic(ClusterUtil.class)) {
-
-				utilMock.when(() -> Utility.getEngine("eng1", false)).thenReturn(mockEngine);
-				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
-				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("E");
-				smssMock.when(() -> SmssUtilities.getUniqueName("E", "eng1")).thenReturn("E__eng1");
-				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.DATABASE))
-						.thenReturn(testDir.toString());
-				syncMock.when(() -> EngineSyncUtility.getEngineLock("eng1")).thenReturn(lock);
-
-				// storageRelativePath is null, so the source is just container + engineId
-				instance.pullEngineFolder("eng1", "/local/path", null);
-
-				verify(mockStorageEngine).syncStorageToLocal(argThat(source -> source.endsWith("eng1")),
-						eq("/local/path"));
-				assertFalse(lock.isLocked());
 			}
 		}
 
@@ -2007,32 +1888,19 @@ class CentralCloudStorageUnitTests {
 			}
 		}
 
-		// ------- deleteInsightsDB -------
+		// ------- deleteEngine with rclone reuse -------
 
 		@Test
-		void testDeleteInsightsDB_deletesEveryInsightsDatabaseFile() throws Exception {
-			ReentrantLock lock = new ReentrantLock();
-			try (MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
-				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
+		void testDeleteEngine_withRcloneReuse(@TempDir Path testDir) throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(true);
+			when(mockStorageEngine.createRCloneConfig()).thenReturn("rcfg");
+			try (MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class)) {
+				euMock.when(() -> EngineUtility.getLocalEngineImageDirectory(IEngine.CATALOG_TYPE.STORAGE))
+						.thenReturn(testDir.toString());
 
-				instance.deleteInsightsDB("proj1");
+				instance.deleteEngine("eng1", IEngine.CATALOG_TYPE.STORAGE);
 
-				for (String fileName : ProjectHelper.INSIGHTS_DATABASE_FILES) {
-					verify(mockStorageEngine).deleteFromStorage(argThat(s -> s.endsWith("proj1/" + fileName)));
-				}
-				assertFalse(lock.isLocked());
-			}
-		}
-
-		@Test
-		void testDeleteInsightsDB_failedDeleteStillUnlocks() throws Exception {
-			ReentrantLock lock = new ReentrantLock();
-			doThrow(new RuntimeException("fail")).when(mockStorageEngine).deleteFromStorage(anyString());
-			try (MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
-				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
-
-				assertThrows(Exception.class, () -> instance.deleteInsightsDB("proj1"));
-				assertFalse(lock.isLocked());
+				verify(mockStorageEngine, times(2)).deleteFolderFromStorage(anyString(), eq("rcfg"));
 			}
 		}
 
@@ -2086,6 +1954,7 @@ class CentralCloudStorageUnitTests {
 		void testPushInsightImage_bothOldAndNew() throws Exception {
 			IProject mockProject = mock(IProject.class);
 			when(mockProject.getProjectName()).thenReturn("Proj");
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
 					MockedStatic<AssetUtility> assetMock = mockStatic(AssetUtility.class)) {
@@ -2098,8 +1967,9 @@ class CentralCloudStorageUnitTests {
 
 				instance.pushInsightImage("proj1", "ins1", "old.png", "new.png");
 
-				verify(mockStorageEngine).deleteFromStorage(argThat(s -> s.contains("old.png")));
-				verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("new.png")), anyString(), any());
+				verify(mockStorageEngine).deleteFromStorage(argThat(s -> s.contains("old.png")), (String) isNull());
+				verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("new.png")), anyString(),
+						(String) isNull(), any());
 			}
 		}
 
@@ -2107,6 +1977,7 @@ class CentralCloudStorageUnitTests {
 		void testPushInsightImage_oldNull_newPresent() throws Exception {
 			IProject mockProject = mock(IProject.class);
 			when(mockProject.getProjectName()).thenReturn("Proj");
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
 					MockedStatic<AssetUtility> assetMock = mockStatic(AssetUtility.class)) {
@@ -2119,8 +1990,9 @@ class CentralCloudStorageUnitTests {
 
 				instance.pushInsightImage("proj1", "ins1", null, "new.png");
 
-				verify(mockStorageEngine, never()).deleteFromStorage(anyString());
-				verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("new.png")), anyString(), any());
+				verify(mockStorageEngine, never()).deleteFromStorage(anyString(), (String) any());
+				verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("new.png")), anyString(),
+						(String) isNull(), any());
 			}
 		}
 
@@ -2128,6 +2000,7 @@ class CentralCloudStorageUnitTests {
 		void testPushInsightImage_oldPresent_newNull() throws Exception {
 			IProject mockProject = mock(IProject.class);
 			when(mockProject.getProjectName()).thenReturn("Proj");
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
 					MockedStatic<AssetUtility> assetMock = mockStatic(AssetUtility.class)) {
@@ -2137,8 +2010,31 @@ class CentralCloudStorageUnitTests {
 
 				instance.pushInsightImage("proj1", "ins1", "old.png", null);
 
-				verify(mockStorageEngine).deleteFromStorage(argThat(s -> s.contains("old.png")));
-				verify(mockStorageEngine, never()).copyToStorage(anyString(), anyString(), any());
+				verify(mockStorageEngine).deleteFromStorage(argThat(s -> s.contains("old.png")), (String) isNull());
+				verify(mockStorageEngine, never()).copyToStorage(anyString(), anyString(), (String) any(), any());
+			}
+		}
+
+		@Test
+		void testPushInsightImage_withRcloneReuse() throws Exception {
+			IProject mockProject = mock(IProject.class);
+			when(mockProject.getProjectName()).thenReturn("Proj");
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(true);
+			when(mockStorageEngine.createRCloneConfig()).thenReturn("rcfg");
+
+			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+					MockedStatic<AssetUtility> assetMock = mockStatic(AssetUtility.class)) {
+
+				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
+				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
+				utilMock.when(() -> Utility.cleanLogString(anyString())).thenAnswer(inv -> inv.getArgument(0));
+				assetMock.when(() -> AssetUtility.getProjectVersionFolder("Proj", "proj1")).thenReturn("/version");
+
+				instance.pushInsightImage("proj1", "ins1", "old.png", "new.png");
+
+				verify(mockStorageEngine).deleteFromStorage(anyString(), eq("rcfg"));
+				verify(mockStorageEngine).copyToStorage(anyString(), anyString(), eq("rcfg"), any());
+				verify(mockStorageEngine).deleteRcloneConfig("rcfg");
 			}
 		}
 
@@ -2146,81 +2042,65 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testCatalogPulledEngine_DATABASE() {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
+			try (MockedStatic<SMSSWebWatcher> watcherMock = mockStatic(SMSSWebWatcher.class)) {
 				instance.catalogPulledEngine("alias__id", "file.smss", IEngine.CATALOG_TYPE.DATABASE);
-				catalogMock.verify(() -> InternalUtility.catalogEngine(eq("file.smss"), any()));
+				watcherMock.verify(() -> SMSSWebWatcher.catalogEngine(eq("file.smss"), any()));
 			}
 		}
 
 		@Test
 		void testCatalogPulledEngine_STORAGE() {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
+			try (MockedStatic<SMSSNoInitEngineWatcher> watcherMock = mockStatic(SMSSNoInitEngineWatcher.class)) {
 				instance.catalogPulledEngine("alias__id", "file.smss", IEngine.CATALOG_TYPE.STORAGE);
-				catalogMock.verify(() -> InternalUtility.catalogEngine(eq("file.smss"), any()));
+				watcherMock.verify(() -> SMSSNoInitEngineWatcher.catalogEngine(eq("file.smss"), any()));
 			}
 		}
 
 		@Test
 		void testCatalogPulledEngine_MODEL() {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
+			try (MockedStatic<SMSSNoInitEngineWatcher> watcherMock = mockStatic(SMSSNoInitEngineWatcher.class)) {
 				instance.catalogPulledEngine("alias__id", "file.smss", IEngine.CATALOG_TYPE.MODEL);
-				catalogMock.verify(() -> InternalUtility.catalogEngine(eq("file.smss"), any()));
+				watcherMock.verify(() -> SMSSNoInitEngineWatcher.catalogEngine(eq("file.smss"), any()));
 			}
 		}
 
 		@Test
 		void testCatalogPulledEngine_VECTOR() {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
+			try (MockedStatic<SMSSNoInitEngineWatcher> watcherMock = mockStatic(SMSSNoInitEngineWatcher.class)) {
 				instance.catalogPulledEngine("alias__id", "file.smss", IEngine.CATALOG_TYPE.VECTOR);
-				catalogMock.verify(() -> InternalUtility.catalogEngine(eq("file.smss"), any()));
+				watcherMock.verify(() -> SMSSNoInitEngineWatcher.catalogEngine(eq("file.smss"), any()));
 			}
 		}
 
 		@Test
 		void testCatalogPulledEngine_FUNCTION() {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
+			try (MockedStatic<SMSSNoInitEngineWatcher> watcherMock = mockStatic(SMSSNoInitEngineWatcher.class)) {
 				instance.catalogPulledEngine("alias__id", "file.smss", IEngine.CATALOG_TYPE.FUNCTION);
-				catalogMock.verify(() -> InternalUtility.catalogEngine(eq("file.smss"), any()));
+				watcherMock.verify(() -> SMSSNoInitEngineWatcher.catalogEngine(eq("file.smss"), any()));
 			}
 		}
 
 		@Test
 		void testCatalogPulledEngine_GUARDRAIL() {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
+			try (MockedStatic<SMSSNoInitEngineWatcher> watcherMock = mockStatic(SMSSNoInitEngineWatcher.class)) {
 				instance.catalogPulledEngine("alias__id", "file.smss", IEngine.CATALOG_TYPE.GUARDRAIL);
-				catalogMock.verify(() -> InternalUtility.catalogEngine(eq("file.smss"), any()));
+				watcherMock.verify(() -> SMSSNoInitEngineWatcher.catalogEngine(eq("file.smss"), any()));
 			}
 		}
 
 		@Test
 		void testCatalogPulledEngine_VENV() {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
+			try (MockedStatic<SMSSNoInitEngineWatcher> watcherMock = mockStatic(SMSSNoInitEngineWatcher.class)) {
 				instance.catalogPulledEngine("alias__id", "file.smss", IEngine.CATALOG_TYPE.VENV);
-				catalogMock.verify(() -> InternalUtility.catalogEngine(eq("file.smss"), any()));
+				watcherMock.verify(() -> SMSSNoInitEngineWatcher.catalogEngine(eq("file.smss"), any()));
 			}
 		}
 
 		@Test
 		void testCatalogPulledEngine_PROJECT() {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn("/test/base");
+			try (MockedStatic<ProjectWatcher> watcherMock = mockStatic(ProjectWatcher.class)) {
 				instance.catalogPulledEngine("alias__id", "file.smss", IEngine.CATALOG_TYPE.PROJECT);
-				catalogMock.verify(() -> InternalUtility.catalogProject(eq("file.smss"), any()));
+				watcherMock.verify(() -> ProjectWatcher.catalogProject(eq("file.smss"), any()));
 			}
 		}
 
@@ -2317,6 +2197,7 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testPullEngine_engineIdEqualsName_setsNameNull(@TempDir Path testDir) throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 			ReentrantLock lock = new ReentrantLock();
 
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
@@ -2324,10 +2205,9 @@ class CentralCloudStorageUnitTests {
 					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
 					MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class);
 					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
+					MockedStatic<SMSSNoInitEngineWatcher> watcherMock = mockStatic(SMSSNoInitEngineWatcher.class)) {
 
 				// engineName == engineId triggers the name-null branch
-				secMock.when(() -> SecurityEngineUtils.engineExists("eng1")).thenReturn(true);
 				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("eng1")).thenReturn("eng1");
 				smssMock.when(() -> SmssUtilities.getUniqueName(null, "eng1")).thenReturn("eng1");
 				euMock.when(() -> EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.MODEL))
@@ -2341,6 +2221,18 @@ class CentralCloudStorageUnitTests {
 				// Verify getUniqueName was called with null name
 				smssMock.verify(() -> SmssUtilities.getUniqueName(null, "eng1"));
 			}
+		}
+
+		// ------- Helper to set static final fields via Unsafe -------
+
+		private static void setStaticFinalField(Class<?> clazz, String fieldName, Object value) throws Exception {
+			Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
+			unsafeField.setAccessible(true);
+			Unsafe unsafe = (Unsafe) unsafeField.get(null);
+			Field target = clazz.getDeclaredField(fieldName);
+			Object base = unsafe.staticFieldBase(target);
+			long offset = unsafe.staticFieldOffset(target);
+			unsafe.putObject(base, offset, value);
 		}
 
 		// ------- pushProjectFolder / pullProjectFolder happy path -------
@@ -2357,7 +2249,6 @@ class CentralCloudStorageUnitTests {
 
 				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
 				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityProjectUtils.projectExists("proj1")).thenReturn(true);
 				secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("P");
 				smssMock.when(() -> SmssUtilities.getUniqueName("P", "proj1")).thenReturn("P__proj1");
 				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
@@ -2380,7 +2271,6 @@ class CentralCloudStorageUnitTests {
 					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
 
 				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
-				secMock.when(() -> SecurityProjectUtils.projectExists("proj1")).thenReturn(true);
 				secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("P");
 				smssMock.when(() -> SmssUtilities.getUniqueName("P", "proj1")).thenReturn("P__proj1");
 				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
@@ -2404,40 +2294,12 @@ class CentralCloudStorageUnitTests {
 
 				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
 				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityProjectUtils.projectExists("proj1")).thenReturn(true);
 				secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("P");
 				smssMock.when(() -> SmssUtilities.getUniqueName("P", "proj1")).thenReturn("P__proj1");
 				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
 
-				// storageRelativePath is null, so the target is just container + projectId
-				instance.pushProjectFolder("proj1", "/local", null);
-
-				verify(mockStorageEngine).syncLocalToStorage(eq("/local"), argThat(target -> target.endsWith("proj1")),
-						any());
-			}
-		}
-
-		@Test
-		void testPullProjectFolder_nullRelativePath() throws Exception {
-			IProject mockProject = mock(IProject.class);
-			ReentrantLock lock = new ReentrantLock();
-
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityProjectUtils> secMock = mockStatic(SecurityProjectUtils.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
-					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
-
-				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
-				secMock.when(() -> SecurityProjectUtils.projectExists("proj1")).thenReturn(true);
-				secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("P");
-				smssMock.when(() -> SmssUtilities.getUniqueName("P", "proj1")).thenReturn("P__proj1");
-				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
-
-				// storageRelativePath is null, so the source is just container + projectId
-				instance.pullProjectFolder("proj1", "/local", null);
-
-				verify(mockStorageEngine).syncStorageToLocal(argThat(source -> source.endsWith("proj1")), eq("/local"));
-				assertFalse(lock.isLocked());
+				// storageRelativePath is null - should just use container + projectId
+				assertThrows(NullPointerException.class, () -> instance.pushProjectFolder("proj1", "/local", null));
 			}
 		}
 
@@ -2445,139 +2307,156 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testPushProject_happyPath(@TempDir Path testDir) throws Exception {
-			Path projectFolder = testDir.resolve(Constants.PROJECT_FOLDER);
-			Files.createDirectories(projectFolder);
+			String origProjectFolder = EngineUtility.PROJECT_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", testDir.toString());
 
-			IProject mockProject = mock(IProject.class);
-			when(mockProject.getProjectName()).thenReturn("MyProj");
-			ReentrantLock lock = new ReentrantLock();
+				IProject mockProject = mock(IProject.class);
+				when(mockProject.getProjectName()).thenReturn("MyProj");
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
+				ReentrantLock lock = new ReentrantLock();
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedDIHelper diMock = MockedDIHelper.start();
-					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class);
+						MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
 
-				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
-				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
+					utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
+					syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
 
-				instance.pushProject("proj1");
+					instance.pushProject("proj1");
 
-				diMock.verifyLoadedProjectRemoved("proj1");
-				verify(mockProject).close();
-				verify(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), any());
-				verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains(".smss")), anyString(), any());
+					verify(mockDI).removeProjectProperty("proj1");
+					verify(mockProject).close();
+					verify(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), (String) isNull(), any());
+					verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains(".smss")), anyString(),
+							(String) isNull(), any());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", origProjectFolder);
 			}
 		}
 
 		@Test
 		void testPushProject_nameNull_fallsBackToAlias(@TempDir Path testDir) throws Exception {
-			Path projectFolder = testDir.resolve(Constants.PROJECT_FOLDER);
-			Files.createDirectories(projectFolder);
+			String origProjectFolder = EngineUtility.PROJECT_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", testDir.toString());
 
-			IProject mockProject = mock(IProject.class);
-			when(mockProject.getProjectName()).thenReturn(null);
-			ReentrantLock lock = new ReentrantLock();
+				IProject mockProject = mock(IProject.class);
+				when(mockProject.getProjectName()).thenReturn(null);
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
+				ReentrantLock lock = new ReentrantLock();
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityProjectUtils> secMock = mockStatic(SecurityProjectUtils.class);
-					MockedDIHelper diMock = MockedDIHelper.start();
-					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityProjectUtils> secMock = mockStatic(SecurityProjectUtils.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class);
+						MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
 
-				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
-				secMock.when(() -> SecurityProjectUtils.projectExists("proj1")).thenReturn(true);
-				secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("AliasProj");
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
-				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
+					utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
+					secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("AliasProj");
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
+					syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
 
-				instance.pushProject("proj1");
+					instance.pushProject("proj1");
 
-				verify(mockStorageEngine).syncLocalToStorage(argThat(s -> s.contains("AliasProj__proj1")), anyString(),
-						any());
+					verify(mockStorageEngine).syncLocalToStorage(argThat(s -> s.contains("AliasProj__proj1")),
+							anyString(), (String) isNull(), any());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", origProjectFolder);
 			}
 		}
 
 		@Test
 		void testPullProject_notLoaded(@TempDir Path testDir) throws Exception {
-			Path projectFolder = testDir.resolve(Constants.PROJECT_FOLDER);
-			Files.createDirectories(projectFolder);
+			String origProjectFolder = EngineUtility.PROJECT_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", testDir.toString());
 
-			ReentrantLock lock = new ReentrantLock();
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
+				ReentrantLock lock = new ReentrantLock();
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityProjectUtils> secMock = mockStatic(SecurityProjectUtils.class);
-					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityProjectUtils> secMock = mockStatic(SecurityProjectUtils.class);
+						MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class);
+						MockedStatic<ProjectWatcher> watcherMock = mockStatic(ProjectWatcher.class)) {
 
-				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityProjectUtils.projectExists("proj1")).thenReturn(true);
-				secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("P");
-				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
+					utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
+					secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("P");
+					syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
 
-				instance.pullProject("proj1", false);
+					instance.pullProject("proj1", false);
 
-				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString());
-				verify(mockStorageEngine).copyToLocal(argThat(s -> s.contains(CentralCloudStorage.SMSS_POSTFIX)),
-						eq(projectFolder.toString()));
-				catalogMock.verify(() -> InternalUtility.catalogProject(eq("P__proj1.smss"), any()));
+					verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), (String) isNull());
+					verify(mockStorageEngine).copyToLocal(argThat(s -> s.contains(CentralCloudStorage.SMSS_POSTFIX)),
+							eq(testDir.toString()), (String) isNull());
+					watcherMock.verify(() -> ProjectWatcher.catalogProject(eq("P__proj1.smss"), any()));
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", origProjectFolder);
 			}
 		}
 
 		@Test
 		void testPullProject_alreadyLoaded(@TempDir Path testDir) throws Exception {
-			Path projectFolder = testDir.resolve(Constants.PROJECT_FOLDER);
-			Files.createDirectories(projectFolder);
+			String origProjectFolder = EngineUtility.PROJECT_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", testDir.toString());
 
-			IProject mockProject = mock(IProject.class);
-			ReentrantLock lock = new ReentrantLock();
+				IProject mockProject = mock(IProject.class);
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
+				ReentrantLock lock = new ReentrantLock();
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityProjectUtils> secMock = mockStatic(SecurityProjectUtils.class);
-					MockedDIHelper diMock = MockedDIHelper.start();
-					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityProjectUtils> secMock = mockStatic(SecurityProjectUtils.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class);
+						MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class)) {
 
-				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
-				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityProjectUtils.projectExists("proj1")).thenReturn(true);
-				secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("P");
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
-				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
+					utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
+					utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
+					secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("P");
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
+					syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
 
-				instance.pullProject("proj1", true);
+					instance.pullProject("proj1", true);
 
-				diMock.verifyLoadedProjectRemoved("proj1");
-				verify(mockProject).close();
-				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString());
+					verify(mockDI).removeProjectProperty("proj1");
+					verify(mockProject).close();
+					verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), (String) isNull());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", origProjectFolder);
 			}
 		}
 
 		@Test
 		void testPullProject_singleArg_delegates(@TempDir Path testDir) throws Exception {
-			Path projectFolder = testDir.resolve(Constants.PROJECT_FOLDER);
-			Files.createDirectories(projectFolder);
+			String origProjectFolder = EngineUtility.PROJECT_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", testDir.toString());
 
-			ReentrantLock lock = new ReentrantLock();
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
+				ReentrantLock lock = new ReentrantLock();
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityProjectUtils> secMock = mockStatic(SecurityProjectUtils.class);
-					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class);
-					MockedStatic<InternalUtility> catalogMock = mockCatalog()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityProjectUtils> secMock = mockStatic(SecurityProjectUtils.class);
+						MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class);
+						MockedStatic<ProjectWatcher> watcherMock = mockStatic(ProjectWatcher.class)) {
 
-				utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
-				secMock.when(() -> SecurityProjectUtils.projectExists("proj1")).thenReturn(true);
-				secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("P");
-				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
+					utilMock.when(() -> Utility.normalizePath(anyString())).thenAnswer(inv -> inv.getArgument(0));
+					secMock.when(() -> SecurityProjectUtils.getProjectAliasForId("proj1")).thenReturn("P");
+					syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
 
-				instance.pullProject("proj1");
+					instance.pullProject("proj1");
 
-				verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString());
+					verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), (String) isNull());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", origProjectFolder);
 			}
 		}
 
@@ -2585,129 +2464,147 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testPushLocalDatabaseFile_sqlite(@TempDir Path testDir) throws Exception {
-			Path databaseFolder = testDir.resolve(Constants.DATABASE_FOLDER);
-			Files.createDirectories(databaseFolder);
+			String origDbFolder = EngineUtility.DATABASE_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", testDir.toString());
 
-			// Create a sqlite file in the expected directory
-			Path dbDir = databaseFolder.resolve("MyDb__db1");
-			Files.createDirectories(dbDir);
-			Files.createFile(dbDir.resolve("mydata.sqlite"));
+				// Create a sqlite file in the expected directory
+				Path dbDir = testDir.resolve("MyDb__db1");
+				Files.createDirectories(dbDir);
+				Files.createFile(dbDir.resolve("mydata.sqlite"));
 
-			IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
-			ReentrantLock lock = new ReentrantLock();
+				IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
+				ReentrantLock lock = new ReentrantLock();
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
-					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
-					MockedDIHelper diMock = MockedDIHelper.start()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
+						MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class)) {
 
-				utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
-				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("MyDb");
-				smssMock.when(() -> SmssUtilities.getUniqueName("MyDb", "db1")).thenReturn("MyDb__db1");
-				syncMock.when(() -> EngineSyncUtility.getEngineLock("db1")).thenReturn(lock);
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
+					utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
+					secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("MyDb");
+					smssMock.when(() -> SmssUtilities.getUniqueName("MyDb", "db1")).thenReturn("MyDb__db1");
+					syncMock.when(() -> EngineSyncUtility.getEngineLock("db1")).thenReturn(lock);
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
 
-				instance.pushLocalDatabaseFile("db1", RdbmsTypeEnum.SQLITE);
+					instance.pushLocalDatabaseFile("db1", RdbmsTypeEnum.SQLITE);
 
-				verify(mockDb).close();
-				verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("mydata.sqlite")), anyString(),
-						(Map<String, Object>) isNull());
+					verify(mockDb).close();
+					verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("mydata.sqlite")), anyString(),
+							(Map<String, Object>) isNull());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", origDbFolder);
 			}
 		}
 
 		@Test
 		void testPushLocalDatabaseFile_h2(@TempDir Path testDir) throws Exception {
-			Path databaseFolder = testDir.resolve(Constants.DATABASE_FOLDER);
-			Files.createDirectories(databaseFolder);
+			String origDbFolder = EngineUtility.DATABASE_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", testDir.toString());
 
-			Path dbDir = databaseFolder.resolve("MyDb__db1");
-			Files.createDirectories(dbDir);
-			Files.createFile(dbDir.resolve("mydata.mv.db"));
+				Path dbDir = testDir.resolve("MyDb__db1");
+				Files.createDirectories(dbDir);
+				Files.createFile(dbDir.resolve("mydata.mv.db"));
 
-			IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
-			ReentrantLock lock = new ReentrantLock();
+				IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
+				ReentrantLock lock = new ReentrantLock();
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
-					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
-					MockedDIHelper diMock = MockedDIHelper.start()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
+						MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class)) {
 
-				utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
-				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("MyDb");
-				smssMock.when(() -> SmssUtilities.getUniqueName("MyDb", "db1")).thenReturn("MyDb__db1");
-				syncMock.when(() -> EngineSyncUtility.getEngineLock("db1")).thenReturn(lock);
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
+					utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
+					secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("MyDb");
+					smssMock.when(() -> SmssUtilities.getUniqueName("MyDb", "db1")).thenReturn("MyDb__db1");
+					syncMock.when(() -> EngineSyncUtility.getEngineLock("db1")).thenReturn(lock);
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
 
-				instance.pushLocalDatabaseFile("db1", RdbmsTypeEnum.H2_DB);
+					instance.pushLocalDatabaseFile("db1", RdbmsTypeEnum.H2_DB);
 
-				verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("mydata.mv.db")), anyString(),
-						(Map<String, Object>) isNull());
+					verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("mydata.mv.db")), anyString(),
+							(Map<String, Object>) isNull());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", origDbFolder);
 			}
 		}
 
 		@Test
 		void testPullLocalDatabaseFile_sqlite(@TempDir Path testDir) throws Exception {
-			Path databaseFolder = testDir.resolve(Constants.DATABASE_FOLDER);
-			Files.createDirectories(databaseFolder);
+			String origDbFolder = EngineUtility.DATABASE_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", testDir.toString());
 
-			IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
-			ReentrantLock lock = new ReentrantLock();
-			when(mockStorageEngine.list(anyString())).thenReturn(Arrays.asList("mydata.sqlite", "other.txt"));
+				IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
+				ReentrantLock lock = new ReentrantLock();
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
+				when(mockStorageEngine.list(anyString(), (String) isNull()))
+						.thenReturn(Arrays.asList("mydata.sqlite", "other.txt"));
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
-					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
-					MockedDIHelper diMock = MockedDIHelper.start()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
+						MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class)) {
 
-				utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
-				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("MyDb");
-				smssMock.when(() -> SmssUtilities.getUniqueName("MyDb", "db1")).thenReturn("MyDb__db1");
-				syncMock.when(() -> EngineSyncUtility.getEngineLock("db1")).thenReturn(lock);
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
+					utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
+					secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("MyDb");
+					smssMock.when(() -> SmssUtilities.getUniqueName("MyDb", "db1")).thenReturn("MyDb__db1");
+					syncMock.when(() -> EngineSyncUtility.getEngineLock("db1")).thenReturn(lock);
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
 
-				instance.pullLocalDatabaseFile("db1", RdbmsTypeEnum.SQLITE);
+					instance.pullLocalDatabaseFile("db1", RdbmsTypeEnum.SQLITE);
 
-				// Should only pull .sqlite files, not other.txt
-				verify(mockStorageEngine).copyToLocal(argThat(s -> s.contains("mydata.sqlite")), anyString());
-				verify(mockStorageEngine, times(1)).copyToLocal(anyString(), anyString());
+					// Should only pull .sqlite files, not other.txt
+					verify(mockStorageEngine).copyToLocal(argThat(s -> s.contains("mydata.sqlite")), anyString(),
+							(String) isNull());
+					verify(mockStorageEngine, times(1)).copyToLocal(anyString(), anyString(), (String) isNull());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", origDbFolder);
 			}
 		}
 
 		@Test
 		void testPullLocalDatabaseFile_h2(@TempDir Path testDir) throws Exception {
-			Path databaseFolder = testDir.resolve(Constants.DATABASE_FOLDER);
-			Files.createDirectories(databaseFolder);
+			String origDbFolder = EngineUtility.DATABASE_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", testDir.toString());
 
-			IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
-			ReentrantLock lock = new ReentrantLock();
-			when(mockStorageEngine.list(anyString())).thenReturn(Arrays.asList("mydata.mv.db", "other.txt"));
+				IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
+				ReentrantLock lock = new ReentrantLock();
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
+				when(mockStorageEngine.list(anyString(), (String) isNull()))
+						.thenReturn(Arrays.asList("mydata.mv.db", "other.txt"));
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
-					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
-					MockedDIHelper diMock = MockedDIHelper.start()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
+						MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class)) {
 
-				utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
-				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("MyDb");
-				smssMock.when(() -> SmssUtilities.getUniqueName("MyDb", "db1")).thenReturn("MyDb__db1");
-				syncMock.when(() -> EngineSyncUtility.getEngineLock("db1")).thenReturn(lock);
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
+					utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
+					secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("MyDb");
+					smssMock.when(() -> SmssUtilities.getUniqueName("MyDb", "db1")).thenReturn("MyDb__db1");
+					syncMock.when(() -> EngineSyncUtility.getEngineLock("db1")).thenReturn(lock);
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
 
-				instance.pullLocalDatabaseFile("db1", RdbmsTypeEnum.H2_DB);
+					instance.pullLocalDatabaseFile("db1", RdbmsTypeEnum.H2_DB);
 
-				verify(mockStorageEngine).copyToLocal(argThat(s -> s.contains("mydata.mv.db")), anyString());
+					verify(mockStorageEngine).copyToLocal(argThat(s -> s.contains("mydata.mv.db")), anyString(),
+							(String) isNull());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", origDbFolder);
 			}
 		}
 
@@ -2719,6 +2616,7 @@ class CentralCloudStorageUnitTests {
 			Files.createFile(testDir.resolve("positions.json"));
 
 			IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 			ReentrantLock lock = new ReentrantLock();
 
 			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
@@ -2734,7 +2632,8 @@ class CentralCloudStorageUnitTests {
 
 				instance.pushOwl("db1", null);
 
-				verify(mockStorageEngine).copyToStorage(eq(owlFile.toAbsolutePath().toString()), anyString(), any());
+				verify(mockStorageEngine).copyToStorage(eq(owlFile.toAbsolutePath().toString()), anyString(),
+						(String) isNull(), any());
 			}
 		}
 
@@ -2754,252 +2653,126 @@ class CentralCloudStorageUnitTests {
 			}
 		}
 
-		// ------- pullUserAsset / pushUserAsset -------
+		// ------- pullUserAssetOrWorkspace / pushUserAssetOrWorkspace -------
 
 		@Test
-		void testPullUserAsset_notLoaded(@TempDir Path testDir) throws Exception {
-			Path userFolder = testDir.resolve(Constants.USER_FOLDER);
-			Files.createDirectories(userFolder);
+		void testPullUserAssetOrWorkspace_notLoaded_isAsset(@TempDir Path testDir) throws Exception {
+			String origUserFolder = EngineUtility.USER_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", testDir.toString());
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
-				smssMock.when(
-						() -> SmssUtilities.getUniqueName(prerna.auth.utils.UserAssetUtils.ASSET_APP_NAME, "proj1"))
-						.thenReturn("Asset__proj1");
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 
-				instance.pullUserAsset("proj1", false);
+				try (MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class)) {
+					smssMock.when(() -> SmssUtilities
+							.getUniqueName(prerna.auth.utils.WorkspaceAssetUtils.ASSET_APP_NAME, "proj1"))
+							.thenReturn("Asset__proj1");
 
-				verify(mockStorageEngine).syncStorageToLocalRequireAllFiles(anyString(), anyString());
-				verify(mockStorageEngine).copyToLocalRequireAllFiles(anyString(), eq(userFolder.toString()));
+					instance.pullUserAssetOrWorkspace("proj1", true, false);
+
+					verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), (String) isNull());
+					verify(mockStorageEngine).copyToLocal(anyString(), eq(testDir.toString()), (String) isNull());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", origUserFolder);
 			}
 		}
 
 		@Test
-		void testPullUserAsset_holdsTheProjectLockForTheDownload(@TempDir Path testDir) throws Exception {
-			Files.createDirectories(testDir.resolve(Constants.USER_FOLDER));
-			ReentrantLock lock = ProjectSyncUtility.getProjectLock("proj1");
-			List<Boolean> heldForEachTransfer = new ArrayList<>();
-			doAnswer(call -> {
-				heldForEachTransfer.add(lock.isHeldByCurrentThread());
-				return null;
-			}).when(mockStorageEngine).syncStorageToLocalRequireAllFiles(anyString(), anyString());
-			doAnswer(call -> {
-				heldForEachTransfer.add(lock.isHeldByCurrentThread());
-				return null;
-			}).when(mockStorageEngine).copyToLocalRequireAllFiles(anyString(), anyString());
+		void testPullUserAssetOrWorkspace_notLoaded_isWorkspace(@TempDir Path testDir) throws Exception {
+			String origUserFolder = EngineUtility.USER_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", testDir.toString());
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 
-				instance.pullUserAsset("proj1", false);
-			}
+				try (MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class)) {
+					smssMock.when(() -> SmssUtilities
+							.getUniqueName(prerna.auth.utils.WorkspaceAssetUtils.WORKSPACE_APP_NAME, "proj1"))
+							.thenReturn("Workspace__proj1");
 
-			assertEquals(List.of(true, true), heldForEachTransfer);
-			assertFalse(lock.isLocked());
-		}
+					instance.pullUserAssetOrWorkspace("proj1", false, false);
 
-		@Test
-		void testPullUserAsset_loaded(@TempDir Path testDir) throws Exception {
-			Path userFolder = testDir.resolve(Constants.USER_FOLDER);
-			Files.createDirectories(userFolder);
-
-			IProject mockProject = mock(IProject.class);
-			when(mockProject.getProjectName()).thenReturn("AssetApp");
-
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<InternalUtility> userAssets = mockUserAssetProject("proj1", mockProject);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
-					MockedDIHelper diMock = MockedDIHelper.start()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
-
-				smssMock.when(() -> SmssUtilities.getUniqueName("AssetApp", "proj1")).thenReturn("AssetApp__proj1");
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
-
-				instance.pullUserAsset("proj1", true);
-
-				diMock.verifyLoadedProjectRemoved("proj1");
-				verify(mockProject).close();
-				verify(mockStorageEngine).syncStorageToLocalRequireAllFiles(anyString(), anyString());
+					verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), (String) isNull());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", origUserFolder);
 			}
 		}
 
 		@Test
-		void testPushUserAsset_happyPath(@TempDir Path testDir) throws Exception {
-			Path userFolder = testDir.resolve(Constants.USER_FOLDER);
-			Files.createDirectories(userFolder);
+		void testPullUserAssetOrWorkspace_loaded(@TempDir Path testDir) throws Exception {
+			String origUserFolder = EngineUtility.USER_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", testDir.toString());
 
-			IProject mockProject = mock(IProject.class);
-			when(mockProject.getProjectName()).thenReturn("AssetApp");
+				IProject mockProject = mock(IProject.class);
+				when(mockProject.getProjectName()).thenReturn("AssetApp");
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<InternalUtility> userAssets = mockUserAssetProject("proj1", mockProject);
-					MockedDIHelper diMock = MockedDIHelper.start()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class)) {
 
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
+					utilMock.when(() -> Utility.getUserAssetWorkspaceProject("proj1", true)).thenReturn(mockProject);
+					smssMock.when(() -> SmssUtilities.getUniqueName("AssetApp", "proj1")).thenReturn("AssetApp__proj1");
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
 
-				instance.pushUserAsset("proj1");
+					instance.pullUserAssetOrWorkspace("proj1", true, true);
 
-				diMock.verifyLoadedProjectRemoved("proj1");
-				verify(mockProject).close();
-				verify(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), any());
-				verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains(".smss")), anyString(), any());
+					verify(mockDI).removeProjectProperty("proj1");
+					verify(mockProject).close();
+					verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), (String) isNull());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", origUserFolder);
 			}
 		}
 
 		@Test
-		void testPushUserAsset_holdsTheProjectLockForTheUpload(@TempDir Path testDir) throws Exception {
-			Files.createDirectories(testDir.resolve(Constants.USER_FOLDER));
-			ReentrantLock lock = ProjectSyncUtility.getProjectLock("proj1");
-			List<Boolean> heldForEachTransfer = new ArrayList<>();
-			doAnswer(call -> {
-				heldForEachTransfer.add(lock.isHeldByCurrentThread());
-				return null;
-			}).when(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), any());
-			doAnswer(call -> {
-				heldForEachTransfer.add(lock.isHeldByCurrentThread());
-				return null;
-			}).when(mockStorageEngine).copyToStorage(anyString(), anyString(), any());
-			IProject mockProject = mock(IProject.class);
-			when(mockProject.getProjectName()).thenReturn("AssetApp");
+		void testPushUserAssetOrWorkspace_happyPath(@TempDir Path testDir) throws Exception {
+			String origUserFolder = EngineUtility.USER_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", testDir.toString());
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<InternalUtility> userAssets = mockUserAssetProject("proj1", mockProject);
-					MockedDIHelper diMock = MockedDIHelper.start()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds("proj1");
+				IProject mockProject = mock(IProject.class);
+				when(mockProject.getProjectName()).thenReturn("AssetApp");
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 
-				instance.pushUserAsset("proj1");
-			}
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class)) {
 
-			assertEquals(List.of(true, true), heldForEachTransfer);
-			assertFalse(lock.isLocked());
-		}
+					utilMock.when(() -> Utility.getUserAssetWorkspaceProject("proj1", true)).thenReturn(mockProject);
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
 
-		@Test
-		void testPushUserAssetSmss_uploadsOnlyTheSmssFile(@TempDir Path testDir) throws Exception {
-			Files.createDirectories(testDir.resolve(Constants.USER_FOLDER));
+					instance.pushUserAssetOrWorkspace("proj1", true);
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
-
-				instance.pushUserAssetSmss("proj1");
-			}
-
-			verify(mockStorageEngine).copyToStorage(argThat(s -> s.endsWith("Asset__proj1.smss")),
-					argThat(s -> s.endsWith("proj1" + CentralCloudStorage.SMSS_POSTFIX)), any());
-			verify(mockStorageEngine, never()).syncLocalToStorage(anyString(), anyString(), any());
-			assertFalse(ProjectSyncUtility.getProjectLock("proj1").isLocked());
-		}
-
-		@Test
-		void testPushUserAsset_isBlockedAfterAFailedPullUntilAPullSucceeds(@TempDir Path testDir) throws Exception {
-			IncompleteDownloadException failure = new IncompleteDownloadException("blocked1", List.of("notes.txt"),
-					new IOException("timed out"));
-			doThrow(failure).doNothing().when(mockStorageEngine).syncStorageToLocalRequireAllFiles(anyString(),
-					anyString());
-			IProject project = mock(IProject.class);
-			when(project.getProjectName()).thenReturn("Asset");
-
-			assertSame(failure,
-					assertThrows(IncompleteDownloadException.class, () -> pullUserAsset("blocked1", testDir)));
-			assertTrue(CentralCloudStorage.didLastUserAssetPullFail("blocked1"));
-			assertThrows(UserAssetPushBlockedException.class, () -> pushUserAsset("blocked1", project, testDir));
-			assertThrows(UserAssetPushBlockedException.class, () -> pushUserAssetSmss("blocked1", testDir));
-
-			verify(project, never()).close();
-			verify(mockStorageEngine, never()).syncLocalToStorage(anyString(), anyString(), any());
-			verify(mockStorageEngine, never()).copyToStorage(anyString(), anyString(), any());
-			assertFalse(ProjectSyncUtility.getProjectLock("blocked1").isLocked());
-
-			pullUserAsset("blocked1", testDir);
-			assertFalse(CentralCloudStorage.didLastUserAssetPullFail("blocked1"));
-			pushUserAsset("blocked1", project, testDir);
-
-			verify(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), any());
-		}
-
-		@Test
-		void testPullUserAsset_failsWhenTheSmssFileDoesNotArrive(@TempDir Path testDir) throws Exception {
-			doThrow(new IncompleteDownloadException("blocked2-smss", List.of("Asset__blocked2.smss"),
-					new IOException("timed out"))).when(mockStorageEngine)
-					.copyToLocalRequireAllFiles(anyString(), anyString());
-
-			assertThrows(IncompleteDownloadException.class, () -> pullUserAsset("blocked2", testDir));
-
-			assertTrue(CentralCloudStorage.didLastUserAssetPullFail("blocked2"));
-			assertFalse(CentralCloudStorage.didLastUserAssetPullFail("another-project"));
-		}
-
-		@Test
-		void testPullUserAsset_failsWhenStorageCannotBeListed(@TempDir Path testDir) throws Exception {
-			doThrow(new IllegalStateException("no connection")).when(mockStorageEngine)
-					.syncStorageToLocalRequireAllFiles(anyString(), anyString());
-
-			assertThrows(IllegalStateException.class, () -> pullUserAsset("blocked3", testDir));
-
-			assertTrue(CentralCloudStorage.didLastUserAssetPullFail("blocked3"));
-			verify(mockStorageEngine, never()).copyToLocalRequireAllFiles(anyString(), anyString());
-		}
-
-		@Test
-		void testPullUserAsset_aFileThatWasNeverStoredReadsAsNotExisting(@TempDir Path testDir) throws Exception {
-			LocalFileSystemStorageEngine emptyStorage = new LocalFileSystemStorageEngine();
-			emptyStorage.setBasic(true);
-			Properties smss = new Properties();
-			smss.setProperty(LocalFileSystemStorageEngine.PATH_PREFIX, testDir.resolve("storage").toString());
-			emptyStorage.open(smss);
-			Field storageField = CentralCloudStorage.class.getDeclaredField("centralStorageEngine");
-			storageField.setAccessible(true);
-			storageField.set(null, emptyStorage);
-
-			pullUserAsset("fresh1", testDir);
-
-			assertFalse(CentralCloudStorage.didLastUserAssetPullFail("fresh1"));
-			String assetFolder = testDir.resolve(Constants.USER_FOLDER).resolve("Asset__fresh1").toString();
-			IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
-					() -> FileSystemUtil.getAssetAsString(assetFolder, "/mcp/tools.json"));
-			assertEquals("The filePath /mcp/tools.json does not exist", missing.getMessage());
-		}
-
-		@Test
-		void testPullUserAssetFolder_requiresEveryFile(@TempDir Path testDir) throws Exception {
-			instance.pullUserAssetFolder("proj1", "app_root/version/assets/reports", testDir.toString());
-
-			verify(mockStorageEngine).copyToLocalRequireAllFiles(
-					argThat(s -> s.endsWith("proj1/app_root/version/assets/reports")), eq(testDir.toString()));
-		}
-
-		private void pullUserAsset(String projectId, Path testDir) throws Exception {
-			Files.createDirectories(testDir.resolve(Constants.USER_FOLDER));
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
-
-				instance.pullUserAsset(projectId, false);
+					verify(mockDI).removeProjectProperty("proj1");
+					verify(mockProject).close();
+					verify(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), (String) isNull(), any());
+					verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains(".smss")), anyString(),
+							(String) isNull(), any());
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", origUserFolder);
 			}
 		}
 
-		private void pushUserAssetSmss(String projectId, Path testDir) throws Exception {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+		// ------- deleteProject with rclone reuse -------
 
-				instance.pushUserAssetSmss(projectId);
-			}
-		}
+		@Test
+		void testDeleteProject_withRcloneReuse(@TempDir Path testDir) throws Exception {
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(true);
+			when(mockStorageEngine.createRCloneConfig()).thenReturn("rcfg");
+			try (MockedStatic<EngineUtility> euMock = mockStatic(EngineUtility.class)) {
+				euMock.when(() -> EngineUtility.getLocalEngineImageDirectory(IEngine.CATALOG_TYPE.PROJECT))
+						.thenReturn(testDir.toString());
 
-		private void pushUserAsset(String projectId, IProject project, Path testDir) throws Exception {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<InternalUtility> userAssets = mockUserAssetProject(projectId, project);
-					MockedDIHelper diMock = MockedDIHelper.start()) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
-				diMock.withEngineIds("eng1");
-				diMock.withProjectIds(projectId);
+				instance.deleteProject("proj1");
 
-				instance.pushUserAsset(projectId);
+				verify(mockStorageEngine, times(2)).deleteFolderFromStorage(anyString(), eq("rcfg"));
 			}
 		}
 
@@ -3007,92 +2780,101 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testPullOwl_withOwlEngine(@TempDir Path testDir) throws Exception {
-			Path databaseFolder = testDir.resolve(Constants.DATABASE_FOLDER);
-			Files.createDirectories(databaseFolder);
+			String origDbFolder = EngineUtility.DATABASE_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", testDir.toString());
 
-			Path owlFile = Files.createFile(databaseFolder.resolve("mydb.owl"));
-			IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
-			WriteOWLEngine mockOwlEngine = mock(WriteOWLEngine.class);
+				Path owlFile = Files.createFile(testDir.resolve("mydb.owl"));
+				IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
+				WriteOWLEngine mockOwlEngine = mock(WriteOWLEngine.class);
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class)) {
 
-				utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
-				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("Db");
-				smssMock.when(() -> SmssUtilities.getUniqueName("Db", "db1")).thenReturn("Db__db1");
-				smssMock.when(() -> SmssUtilities.getOwlFile(any(), any())).thenReturn(owlFile.toFile());
+					utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
+					secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("Db");
+					smssMock.when(() -> SmssUtilities.getUniqueName("Db", "db1")).thenReturn("Db__db1");
+					smssMock.when(() -> SmssUtilities.getOwlFile(any(), any())).thenReturn(owlFile.toFile());
 
-				instance.pullOwl("db1", mockOwlEngine);
+					instance.pullOwl("db1", mockOwlEngine);
 
-				verify(mockOwlEngine).closeOwl();
-				verify(mockStorageEngine, times(2)).copyToLocal(anyString(), anyString());
-				verify(mockOwlEngine).reloadOWLFile();
-				// owlEngine was provided, so close should NOT be called
-				verify(mockOwlEngine, never()).close();
+					verify(mockOwlEngine).closeOwl();
+					verify(mockStorageEngine, times(2)).copyToLocal(anyString(), anyString());
+					verify(mockOwlEngine).reloadOWLFile();
+					// owlEngine was provided, so close should NOT be called
+					verify(mockOwlEngine, never()).close();
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", origDbFolder);
 			}
 		}
 
 		@Test
 		void testPullOwl_nullOwlEngine_autoCloses(@TempDir Path testDir) throws Exception {
-			Path databaseFolder = testDir.resolve(Constants.DATABASE_FOLDER);
-			Files.createDirectories(databaseFolder);
+			String origDbFolder = EngineUtility.DATABASE_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", testDir.toString());
 
-			Path owlFile = Files.createFile(databaseFolder.resolve("mydb.owl"));
-			IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
-			WriteOWLEngine mockOwlEngine = mock(WriteOWLEngine.class);
-			prerna.engine.impl.owl.OWLEngineFactory mockFactory = mock(prerna.engine.impl.owl.OWLEngineFactory.class);
-			when(mockDb.getOWLEngineFactory()).thenReturn(mockFactory);
-			when(mockFactory.getWriteOWL()).thenReturn(mockOwlEngine);
+				Path owlFile = Files.createFile(testDir.resolve("mydb.owl"));
+				IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
+				WriteOWLEngine mockOwlEngine = mock(WriteOWLEngine.class);
+				prerna.engine.impl.owl.OWLEngineFactory mockFactory = mock(
+						prerna.engine.impl.owl.OWLEngineFactory.class);
+				when(mockDb.getOWLEngineFactory()).thenReturn(mockFactory);
+				when(mockFactory.getWriteOWL()).thenReturn(mockOwlEngine);
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(false);
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class)) {
 
-				utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
-				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("Db");
-				smssMock.when(() -> SmssUtilities.getUniqueName("Db", "db1")).thenReturn("Db__db1");
-				smssMock.when(() -> SmssUtilities.getOwlFile(any(), any())).thenReturn(owlFile.toFile());
+					utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
+					secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("Db");
+					smssMock.when(() -> SmssUtilities.getUniqueName("Db", "db1")).thenReturn("Db__db1");
+					smssMock.when(() -> SmssUtilities.getOwlFile(any(), any())).thenReturn(owlFile.toFile());
 
-				instance.pullOwl("db1", null);
+					instance.pullOwl("db1", null);
 
-				verify(mockOwlEngine).closeOwl();
-				verify(mockStorageEngine, times(2)).copyToLocal(anyString(), anyString());
-				verify(mockOwlEngine).reloadOWLFile();
-				// autoClose should be true - owlEngine.close() should be called
-				verify(mockOwlEngine).close();
+					verify(mockOwlEngine).closeOwl();
+					verify(mockStorageEngine, times(2)).copyToLocal(anyString(), anyString());
+					verify(mockOwlEngine).reloadOWLFile();
+					// autoClose should be true - owlEngine.close() should be called
+					verify(mockOwlEngine).close();
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", origDbFolder);
 			}
 		}
 
 		@Test
-		void testPullOwl_throwsTheFailureToOpenTheOwlEngine(@TempDir Path testDir) throws Exception {
-			Path databaseFolder = testDir.resolve(Constants.DATABASE_FOLDER);
-			Files.createDirectories(databaseFolder);
+		void testPullOwl_withRcloneReuse(@TempDir Path testDir) throws Exception {
+			String origDbFolder = EngineUtility.DATABASE_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", testDir.toString());
 
-			Path owlFile = Files.createFile(databaseFolder.resolve("mydb.owl"));
-			IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
-			prerna.engine.impl.owl.OWLEngineFactory mockFactory = mock(prerna.engine.impl.owl.OWLEngineFactory.class);
-			when(mockDb.getOWLEngineFactory()).thenReturn(mockFactory);
-			when(mockFactory.getWriteOWL()).thenThrow(new IllegalStateException("the owl could not be opened"));
+				Path owlFile = Files.createFile(testDir.resolve("mydb.owl"));
+				IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
+				WriteOWLEngine mockOwlEngine = mock(WriteOWLEngine.class);
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(true);
+				when(mockStorageEngine.createRCloneConfig()).thenReturn("cfg");
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class)) {
 
-				utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
-				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("Db");
-				smssMock.when(() -> SmssUtilities.getUniqueName("Db", "db1")).thenReturn("Db__db1");
-				smssMock.when(() -> SmssUtilities.getOwlFile(any(), any())).thenReturn(owlFile.toFile());
+					utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
+					secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("Db");
+					smssMock.when(() -> SmssUtilities.getUniqueName("Db", "db1")).thenReturn("Db__db1");
+					smssMock.when(() -> SmssUtilities.getOwlFile(any(), any())).thenReturn(owlFile.toFile());
 
-				// no owl engine was opened, so the failure itself reaches the caller
-				IllegalStateException failure = assertThrows(IllegalStateException.class,
-						() -> instance.pullOwl("db1", null));
+					instance.pullOwl("db1", mockOwlEngine);
 
-				assertEquals("the owl could not be opened", failure.getMessage());
-				verify(mockStorageEngine, never()).copyToLocal(anyString(), anyString());
+					verify(mockStorageEngine).deleteRcloneConfig("cfg");
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "DATABASE_FOLDER", origDbFolder);
 			}
 		}
 
@@ -3100,84 +2882,184 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testPullInsightsDB_happyPath(@TempDir Path testDir) throws Exception {
-			Path projectFolder = testDir.resolve(Constants.PROJECT_FOLDER);
-			Files.createDirectories(projectFolder);
+			String origProjectFolder = EngineUtility.PROJECT_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", testDir.toString());
 
-			// Create project dir with insight db
-			Path projDir = projectFolder.resolve("P__proj1");
-			Files.createDirectories(projDir);
-			Files.createFile(projDir.resolve("insights_database.sqlite"));
+				// Create project dir with insight db
+				Path projDir = testDir.resolve("P__proj1");
+				Files.createDirectories(projDir);
+				Files.createFile(projDir.resolve("insights_database.sqlite"));
 
-			IProject mockProject = mock(IProject.class);
-			when(mockProject.getProjectName()).thenReturn("P");
-			when(mockProject.getProjectType()).thenReturn(IProject.PROJECT_TYPE.INSIGHTS);
-			IRDBMSEngine mockInsightDb = mock(IRDBMSEngine.class);
-			when(mockProject.getInsightDatabase()).thenReturn(mockInsightDb);
-			when(mockInsightDb.getDbType()).thenReturn(RdbmsTypeEnum.SQLITE);
-			ReentrantLock lock = new ReentrantLock();
+				IProject mockProject = mock(IProject.class);
+				when(mockProject.getProjectName()).thenReturn("P");
+				IRDBMSEngine mockInsightDb = mock(IRDBMSEngine.class);
+				when(mockProject.getInsightDatabase()).thenReturn(mockInsightDb);
+				when(mockInsightDb.getDbType()).thenReturn(RdbmsTypeEnum.SQLITE);
+				ReentrantLock lock = new ReentrantLock();
 
-			java.io.File mockInsightFile = new java.io.File(projDir.resolve("insights_database.sqlite").toString());
+				java.io.File mockInsightFile = new java.io.File(projDir.resolve("insights_database.sqlite").toString());
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
-					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class);
-					MockedStatic<ProjectHelper> phMock = mockStatic(ProjectHelper.class)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
+						MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class);
+						MockedStatic<ProjectHelper> phMock = mockStatic(ProjectHelper.class)) {
 
-				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
-				smssMock.when(() -> SmssUtilities.getUniqueName("P", "proj1")).thenReturn("P__proj1");
-				smssMock.when(() -> SmssUtilities.getInsightsRdbmsFile(any())).thenReturn(mockInsightFile);
-				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
-				phMock.when(() -> ProjectHelper.loadInsightsEngine(any(), any())).thenReturn(mockInsightDb);
+					utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
+					smssMock.when(() -> SmssUtilities.getUniqueName("P", "proj1")).thenReturn("P__proj1");
+					smssMock.when(() -> SmssUtilities.getInsightsRdbmsFile(any())).thenReturn(mockInsightFile);
+					syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
+					phMock.when(() -> ProjectHelper.loadInsightsEngine(any(), any())).thenReturn(mockInsightDb);
 
-				instance.pullInsightsDB("proj1");
+					instance.pullInsightsDB("proj1");
 
-				verify(mockInsightDb).close();
-				verify(mockStorageEngine).copyToLocal(argThat(s -> s.contains("insights_database.sqlite")),
-						anyString());
-				verify(mockProject).setInsightDatabase(mockInsightDb);
+					verify(mockInsightDb).close();
+					verify(mockStorageEngine).copyToLocal(argThat(s -> s.contains("insights_database.sqlite")),
+							anyString());
+					verify(mockProject).setInsightDatabase(mockInsightDb);
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", origProjectFolder);
 			}
 		}
 
 		@Test
 		void testPushInsightDB_happyPath(@TempDir Path testDir) throws Exception {
-			Path projectFolder = testDir.resolve(Constants.PROJECT_FOLDER);
-			Files.createDirectories(projectFolder);
+			String origProjectFolder = EngineUtility.PROJECT_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", testDir.toString());
 
-			Path projDir = projectFolder.resolve("P__proj1");
-			Files.createDirectories(projDir);
-			Files.createFile(projDir.resolve("insights_database.sqlite"));
+				Path projDir = testDir.resolve("P__proj1");
+				Files.createDirectories(projDir);
+				Files.createFile(projDir.resolve("insights_database.sqlite"));
 
-			IProject mockProject = mock(IProject.class);
-			when(mockProject.getProjectName()).thenReturn("P");
-			when(mockProject.getProjectType()).thenReturn(IProject.PROJECT_TYPE.INSIGHTS);
-			IRDBMSEngine mockInsightDb = mock(IRDBMSEngine.class);
-			when(mockProject.getInsightDatabase()).thenReturn(mockInsightDb);
-			when(mockInsightDb.getDbType()).thenReturn(RdbmsTypeEnum.SQLITE);
-			ReentrantLock lock = new ReentrantLock();
+				IProject mockProject = mock(IProject.class);
+				when(mockProject.getProjectName()).thenReturn("P");
+				IRDBMSEngine mockInsightDb = mock(IRDBMSEngine.class);
+				when(mockProject.getInsightDatabase()).thenReturn(mockInsightDb);
+				when(mockInsightDb.getDbType()).thenReturn(RdbmsTypeEnum.SQLITE);
+				ReentrantLock lock = new ReentrantLock();
 
-			java.io.File mockInsightFile = new java.io.File(projDir.resolve("insights_database.sqlite").toString());
+				java.io.File mockInsightFile = new java.io.File(projDir.resolve("insights_database.sqlite").toString());
 
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
-					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
-					MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class);
-					MockedStatic<ProjectHelper> phMock = mockStatic(ProjectHelper.class)) {
-				utilMock.when(Utility::getBaseFolder).thenReturn(testDir.toString());
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
+						MockedStatic<ProjectSyncUtility> syncMock = mockStatic(ProjectSyncUtility.class);
+						MockedStatic<ProjectHelper> phMock = mockStatic(ProjectHelper.class)) {
 
-				utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
-				smssMock.when(() -> SmssUtilities.getUniqueName("P", "proj1")).thenReturn("P__proj1");
-				smssMock.when(() -> SmssUtilities.getInsightsRdbmsFile(any())).thenReturn(mockInsightFile);
-				syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
-				phMock.when(() -> ProjectHelper.loadInsightsEngine(any(), any())).thenReturn(mockInsightDb);
+					utilMock.when(() -> Utility.getProject("proj1", false)).thenReturn(mockProject);
+					smssMock.when(() -> SmssUtilities.getUniqueName("P", "proj1")).thenReturn("P__proj1");
+					smssMock.when(() -> SmssUtilities.getInsightsRdbmsFile(any())).thenReturn(mockInsightFile);
+					syncMock.when(() -> ProjectSyncUtility.getProjectLock("proj1")).thenReturn(lock);
+					phMock.when(() -> ProjectHelper.loadInsightsEngine(any(), any())).thenReturn(mockInsightDb);
 
-				instance.pushInsightDB("proj1");
+					instance.pushInsightDB("proj1");
 
-				verify(mockInsightDb).close();
-				verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("insights_database.sqlite")),
-						anyString(), (Map<String, Object>) isNull());
-				verify(mockProject).setInsightDatabase(mockInsightDb);
+					verify(mockInsightDb).close();
+					verify(mockStorageEngine).copyToStorage(argThat(s -> s.contains("insights_database.sqlite")),
+							anyString(), (Map<String, Object>) isNull());
+					verify(mockProject).setInsightDatabase(mockInsightDb);
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "PROJECT_FOLDER", origProjectFolder);
 			}
 		}
 
+		// ------- pushOwl with rclone reuse -------
+
+		@Test
+		void testPushOwl_withRcloneReuse(@TempDir Path testDir) throws Exception {
+			Path owlFile = Files.createFile(testDir.resolve("mydb.owl"));
+			Path posFile = Files.createFile(testDir.resolve("positions.json"));
+
+			IDatabaseEngine mockDb = mock(IDatabaseEngine.class);
+			when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(true);
+			when(mockStorageEngine.createRCloneConfig()).thenReturn("cfg");
+			ReentrantLock lock = new ReentrantLock();
+
+			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+					MockedStatic<SecurityEngineUtils> secMock = mockStatic(SecurityEngineUtils.class);
+					MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
+					MockedStatic<EngineSyncUtility> syncMock = mockStatic(EngineSyncUtility.class)) {
+
+				utilMock.when(() -> Utility.getDatabase("db1", false)).thenReturn(mockDb);
+				secMock.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("Db");
+				smssMock.when(() -> SmssUtilities.getUniqueName("Db", "db1")).thenReturn("Db__db1");
+				smssMock.when(() -> SmssUtilities.getOwlFile(any(), any())).thenReturn(owlFile.toFile());
+				syncMock.when(() -> EngineSyncUtility.getEngineLock("db1")).thenReturn(lock);
+
+				instance.pushOwl("db1", null);
+
+				verify(mockStorageEngine).copyToStorage(eq(owlFile.toAbsolutePath().toString()), anyString(), eq("cfg"),
+						any());
+				// positions.json should also be pushed
+				verify(mockStorageEngine, times(2)).copyToStorage(anyString(), anyString(), eq("cfg"), any());
+				verify(mockStorageEngine).deleteRcloneConfig("cfg");
+			}
+		}
+
+		// ------- pushUserAssetOrWorkspace with rclone reuse -------
+
+		@Test
+		void testPushUserAssetOrWorkspace_withRcloneReuse(@TempDir Path testDir) throws Exception {
+			String origUserFolder = EngineUtility.USER_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", testDir.toString());
+
+				IProject mockProject = mock(IProject.class);
+				when(mockProject.getProjectName()).thenReturn("AssetApp");
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(true);
+				when(mockStorageEngine.createRCloneConfig()).thenReturn("rcfg");
+
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class)) {
+
+					utilMock.when(() -> Utility.getUserAssetWorkspaceProject("proj1", true)).thenReturn(mockProject);
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
+
+					instance.pushUserAssetOrWorkspace("proj1", true);
+
+					verify(mockStorageEngine).syncLocalToStorage(anyString(), anyString(), eq("rcfg"), any());
+					verify(mockStorageEngine).copyToStorage(anyString(), anyString(), eq("rcfg"), any());
+					verify(mockStorageEngine).deleteRcloneConfig("rcfg");
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", origUserFolder);
+			}
+		}
+
+		// ------- pullUserAssetOrWorkspace with rclone reuse -------
+
+		@Test
+		void testPullUserAssetOrWorkspace_loaded_withRcloneReuse(@TempDir Path testDir) throws Exception {
+			String origUserFolder = EngineUtility.USER_FOLDER;
+			try {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", testDir.toString());
+
+				IProject mockProject = mock(IProject.class);
+				when(mockProject.getProjectName()).thenReturn("AssetApp");
+				when(mockStorageEngine.canReuseRcloneConfig()).thenReturn(true);
+				when(mockStorageEngine.createRCloneConfig()).thenReturn("rcfg");
+
+				try (MockedStatic<Utility> utilMock = mockStatic(Utility.class);
+						MockedStatic<SmssUtilities> smssMock = mockStatic(SmssUtilities.class);
+						MockedStatic<DIHelper> diMock = mockStatic(DIHelper.class)) {
+
+					utilMock.when(() -> Utility.getUserAssetWorkspaceProject("proj1", true)).thenReturn(mockProject);
+					smssMock.when(() -> SmssUtilities.getUniqueName("AssetApp", "proj1")).thenReturn("AssetApp__proj1");
+					DIHelper mockDI = mock(DIHelper.class);
+					diMock.when(DIHelper::getInstance).thenReturn(mockDI);
+
+					instance.pullUserAssetOrWorkspace("proj1", true, true);
+
+					verify(mockStorageEngine).syncStorageToLocal(anyString(), anyString(), eq("rcfg"));
+					verify(mockStorageEngine).copyToLocal(anyString(), anyString(), eq("rcfg"));
+					verify(mockStorageEngine).deleteRcloneConfig("rcfg");
+				}
+			} finally {
+				setStaticFinalField(EngineUtility.class, "USER_FOLDER", origUserFolder);
+			}
+		}
 	}
 }

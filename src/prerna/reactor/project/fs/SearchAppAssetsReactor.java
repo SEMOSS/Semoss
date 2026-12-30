@@ -28,6 +28,7 @@
 package prerna.reactor.project.fs;
 
 import java.io.File;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -35,19 +36,19 @@ import java.util.regex.PatternSyntaxException;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.EngineUtility;
+import prerna.util.AssetUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
 public class SearchAppAssetsReactor extends AbstractReactor {
+
+	private DateTimeFormatter dateTimeFormatter;
 
 	public SearchAppAssetsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
@@ -59,14 +60,12 @@ public class SearchAppAssetsReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		User user = insight.getUser();
+		this.dateTimeFormatter = DateTimeFormatter.ofPattern("MM/dd/yyyy HH:mm:ss").withZone(user.getZoneId());
 
 		String projectId = this.keyValue.get(this.keysToGet[0]);
-		// editors/owners can search everything; view-only users are confined to the
-		// public folder
-		boolean canEdit = SecurityProjectUtils.userCanEditProject(user, projectId);
-		if (!canEdit && !SecurityProjectUtils.userCanViewProject(user, projectId)) {
+		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			throw new IllegalArgumentException(
-					"Project " + projectId + " does not exist or user does not have access to view assets.");
+					"Project " + projectId + " does not exist or user does not have access to edit assets.");
 		}
 		IProject project = Utility.getProject(projectId);
 
@@ -78,11 +77,8 @@ public class SearchAppAssetsReactor extends AbstractReactor {
 				relativeFilePath = "/" + relativeFilePath;
 			}
 		}
-		// confine view-only users to the public folder (throws if outside it)
-		relativeFilePath = FileSystemUtil.resolveReadableAssetPath(canEdit, relativeFilePath);
 
-		String filePath = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
+		String filePath = AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId());
 		int baseLen = filePath.length();
 		String searchRoot = filePath + (relativeFilePath != null ? relativeFilePath : "");
 
@@ -113,26 +109,34 @@ public class SearchAppAssetsReactor extends AbstractReactor {
 		}
 
 		// Recursive search
-		List<Map<String, Object>> results = FileSystemUtil.search(user, rootDir, pattern, baseLen);
+		List<Map<String, Object>> results = FileSystemUtil.search(rootDir, pattern, baseLen, dateTimeFormatter);
 
 		return new NounMetadata(results, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Recursively search files and directories within the project's assets folder, filtered by search term and optional searching flags.")
-				.key(ReactorKeysEnum.PROJECT, "The unique id for the project/app")
-				.key(ReactorKeysEnum.FILE_PATH,
-						"The relative file path to search files from. This relative path should assume the file path till project's app_root folder and relative path should start onwards")
-				.key(ReactorKeysEnum.SEARCH, "The search term used to filter file and directory names")
-				.key(ReactorKeysEnum.OPTIONS, """
-						A list of zero or more search flags to modify matching behavior.
-						       Valid values are:
-						          "case"  - perform a case-sensitive match
-						          "word"  - match only whole words
-						          "regex" - treat the search term as a full Java regular expression
-						       If omitted, defaults to a case-insensitive file search.
-						""");
+	public String getReactorDescription() {
+		return "Recursively search files and directories within the project's assets folder, filtered by search term and optional searching flags.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
+			return "The unique id for the project/app";
+		} else if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return "The relative file path to search files from. This relative path should assume the file path till project's app_root folder and relative path should start onwards";
+		} else if (key.equals(ReactorKeysEnum.SEARCH.getKey())) {
+			return "The search term used to filter file and directory names";
+		} else if (key.equals(ReactorKeysEnum.OPTIONS.getKey())) {
+			return """
+					A list of zero or more search flags to modify matching behavior.
+					       Valid values are:
+					          "case"  - perform a case-sensitive match
+					          "word"  - match only whole words
+					          "regex" - treat the search term as a full Java regular expression
+					       If omitted, defaults to a case-insensitive file search.
+					""";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

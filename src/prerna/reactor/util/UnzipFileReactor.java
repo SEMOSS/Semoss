@@ -30,18 +30,15 @@ package prerna.reactor.util;
 import java.io.File;
 import java.io.IOException;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -50,6 +47,9 @@ import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 import prerna.util.git.GitRepoUtils;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 public class UnzipFileReactor extends AbstractReactor {
 
@@ -64,6 +64,10 @@ public class UnzipFileReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		User user = this.insight.getUser();
+		// check if user is logged in
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		// specify the folder from the base
 		String fileRelativePath = Utility.normalizePath(keyValue.get(keysToGet[0]));
@@ -115,13 +119,14 @@ public class UnzipFileReactor extends AbstractReactor {
 		// track unzipped files in git when space is a project
 		if (engine != null && engineType == CATALOG_TYPE.PROJECT) {
 			try {
-				String gitFolder = EngineUtility.getSpecificEngineVersionFolder(CATALOG_TYPE.PROJECT,
-						engine.getEngineId(), engine.getEngineName());
+				String gitFolder = EngineUtility.getSpecificEngineVersionFolder(
+						CATALOG_TYPE.PROJECT, engine.getEngineId(), engine.getEngineName());
 				GitRepoUtils.addAllFiles(gitFolder, false);
 				AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
 				String author = accessToken.getUsername();
 				String email = accessToken.getEmail();
-				GitRepoUtils.commitAddedFiles(gitFolder, "add: unzipped " + fileRelativePath, author, email);
+				GitRepoUtils.commitAddedFiles(gitFolder,
+						"add: unzipped " + fileRelativePath, author, email);
 			} catch (Exception e) {
 				classLogger.error("Error committing unzipped files to git for project {}", space, e);
 			}
@@ -133,7 +138,7 @@ public class UnzipFileReactor extends AbstractReactor {
 				AuthProvider provider = user.getPrimaryLogin();
 				String projectId = user.getAssetProjectId(provider);
 				if (projectId != null && !(projectId.isEmpty())) {
-					ClusterUtil.pushUserAsset(projectId);
+					ClusterUtil.pushUserWorkspace(projectId, true);
 				}
 				// is it in the insight space of a saved insight?
 			} else if (space == null || space.trim().isEmpty() || space.equals(AssetUtility.INSIGHT_SPACE_KEY)) {
@@ -154,12 +159,18 @@ public class UnzipFileReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Unzips the updated project and routes the extracted files")
-				.key(ReactorKeysEnum.FILE_PATH,
-						"This is a required value containing the relative file path of the single zip file to be imported")
-				.key(ReactorKeysEnum.SPACE,
-						"This is an optional field to determine the space in which the relative file path exists (user project space, current insight space, engine/project id space).");
+	public String getReactorDescription() {
+		return "Unzips the updated project and routes the extracted files";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return "This is a required value containing the relative file path of the single zip file to be imported";
+		} else if (key.equals(ReactorKeysEnum.SPACE.getKey())) {
+			return "This is an optional field to determine the space in which the relative file path exists (user project space, current insight space, engine/project id space).";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

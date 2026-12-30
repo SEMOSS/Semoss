@@ -34,11 +34,9 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.Reader;
 import java.io.UnsupportedEncodingException;
-import java.nio.charset.StandardCharsets;
 import java.sql.Blob;
 import java.sql.Clob;
 import java.sql.Connection;
-import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -48,7 +46,6 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -56,19 +53,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import org.apache.commons.io.IOUtils;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.gson.Gson;
-import com.zaxxer.hikari.HikariDataSource;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.algorithm.api.SemossDataType;
@@ -77,8 +68,6 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.owl.WriteOWLEngine;
-import prerna.engine.impl.rdbms.RDBMSNativeEngine;
-import prerna.logging.MaskedThrowable;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.interpreters.sql.SqlInterpreter;
 import prerna.query.querystruct.filters.IQueryFilter;
@@ -92,8 +81,6 @@ import prerna.util.Constants;
 import prerna.util.Utility;
 
 public abstract class AbstractSqlQueryUtil {
-
-	public static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 
 	// special key when not required
 	public static final String NO_KEY_REQUIRED = "NO_KEY_REQUIRED";
@@ -157,16 +144,6 @@ public abstract class AbstractSqlQueryUtil {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractSqlQueryUtil.class);
 
-	/**
-	 * The password in what a url has before its last at sign, as in
-	 * {@code jdbc:postgresql://user:password@host}. A password can hold an at sign
-	 * or a slash itself, so everything after the user is the password. After a
-	 * host, the colon is followed by the port, and in a url inside the url by two
-	 * slashes.
-	 */
-	private static final Pattern URL_PASSWORD = Pattern.compile("://[^:/?#;\\[]*:(?!//|\\d+[/?;,])(.+)",
-			Pattern.DOTALL);
-
 	protected RdbmsTypeEnum dbType = null;
 	// there are 2 different ways of providing the inputs
 	// properties - primarily for grabbing from SMSS files
@@ -174,16 +151,16 @@ public abstract class AbstractSqlQueryUtil {
 	protected Properties properites;
 	protected Map<String, Object> conDetails;
 
-	protected transient String connectionUrl;
-	protected transient String username;
-	protected transient String password;
+	protected String connectionUrl;
+	protected String username;
+	protected String password;
 
 	// these should be replaced and use the properties / conDetails
 	protected String hostname;
 	protected String port;
 	protected String database;
 	protected String schema;
-	protected transient String additionalProps;
+	protected String additionalProps;
 
 	// reserved words
 	protected List<String> reservedWords = null;
@@ -273,90 +250,24 @@ public abstract class AbstractSqlQueryUtil {
 		try {
 			Class.forName(type.getDriver());
 		} catch (ClassNotFoundException e) {
-			classLogger.error("Failed to load JDBC driver class {}: {}", type.getDriver(), e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new SQLException("Unable to find class: " + type.getDriver());
-		}
-
-		if (type == RdbmsTypeEnum.H2_DB) {
-			connectionUrl = H2QueryUtil.removeUnsupportedUrlSettings(connectionUrl);
 		}
 
 		// create the iterator
 		Connection conn;
 		try {
-			conn = connect(connectionUrl, userName, password);
-		} catch (SQLException e) {
-			// 90048 = file written by H2 1.x, which 2.x cannot open
-			if (type == RdbmsTypeEnum.H2_DB && e.getErrorCode() == 90048) {
-				// the settings after the first ; can hold a password
-				String message = "H2 database at " + StringUtils.substringBefore(connectionUrl, ";")
-						+ " is in the old H2 1.x format. Run the SEMOSS h2-update-utility before starting this version.";
-				classLogger.error(message, e);
-				throw new SQLException(message, e);
+			if (userName == null && password == null) {
+				conn = DriverManager.getConnection(connectionUrl);
+			} else {
+				conn = DriverManager.getConnection(connectionUrl, userName, password);
 			}
-			Throwable reason = withoutUrlPassword(e, connectionUrl);
-			classLogger.error("Failed to establish a {} connection: {}", type, reason.getMessage(), reason);
+		} catch (SQLException e) {
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new SQLException("Could not get connection.");
 		}
 
 		return conn;
-	}
-
-	/**
-	 * A failed connection as it is logged. A driver that does not take the sign in
-	 * from the url reads {@code password@host} as the host or the port, and repeats
-	 * it in its error, whole or up to a slash or the like. Nothing next to it tells
-	 * that it is a password, and the log only knows the passwords of engines.
-	 *
-	 * @param failure       the failure
-	 * @param connectionUrl the JDBC url
-	 * @return the failure, with the password in the url masked in its messages
-	 */
-	private static Throwable withoutUrlPassword(SQLException failure, String connectionUrl) {
-		if (connectionUrl == null || !connectionUrl.contains("@")) {
-			return failure;
-		}
-		Matcher signIn = URL_PASSWORD.matcher(StringUtils.substringBeforeLast(connectionUrl, "@"));
-		if (!signIn.find()) {
-			return failure;
-		}
-		String password = signIn.group(1);
-		// the whole password comes first, so its parts are only looked for without it
-		String anyPart = Stream.concat(Stream.of(password), Stream.of(password.split("[/?#:;@]")))
-				.filter(part -> !part.isEmpty()).distinct().sorted(Comparator.comparingInt(String::length).reversed())
-				.map(Pattern::quote).collect(Collectors.joining("|"));
-		Pattern printed = Pattern.compile("(?<![A-Za-z0-9])(?:" + anyPart + ")(?![A-Za-z0-9])");
-		return MaskedThrowable.of(failure,
-				text -> printed.matcher(text).replaceAll(Matcher.quoteReplacement(Constants.SENSITIVE_INFO_MASK)));
-	}
-
-	/**
-	 * Connects through the driver that accepts the url, so a connection that fails
-	 * carries that driver's reason. {@link DriverManager#getConnection} tries every
-	 * driver in turn and reports the first error, which can come from a driver of
-	 * another database.
-	 *
-	 * @param connectionUrl the JDBC url
-	 * @param userName      the user name, or null when the url holds it
-	 * @param password      the password, or null when the url holds it
-	 * @return the connection
-	 * @throws SQLException if no driver accepts the url or the driver cannot
-	 *                      connect
-	 */
-	private static Connection connect(String connectionUrl, String userName, String password) throws SQLException {
-		Properties credentials = new Properties();
-		if (userName != null) {
-			credentials.setProperty("user", userName);
-		}
-		if (password != null) {
-			credentials.setProperty("password", password);
-		}
-		Driver driver = DriverManager.getDriver(connectionUrl);
-		Connection connection = driver.connect(connectionUrl, credentials);
-		if (connection == null) {
-			throw new SQLException("JDBC driver " + driver.getClass().getName() + " did not open a connection");
-		}
-		return connection;
 	}
 
 	/**
@@ -369,44 +280,10 @@ public abstract class AbstractSqlQueryUtil {
 	public abstract void enhanceConnection(Connection con);
 
 	/**
-	 * Use this when we need to set any properties on the connection pool for this
-	 * RDBMS type Example ::: A driver that only opens read only connections
-	 * 
-	 * @param dataSource
-	 */
-	public abstract void enhanceDataSource(HikariDataSource dataSource);
-
-	/**
 	 * Initialize the type conversion map to account for sql discrepancies in type
 	 * names
 	 */
 	public abstract void initTypeConverstionMap();
-
-	/**
-	 * 
-	 * @param connectionUrl
-	 * @param engineId
-	 * @param engineName
-	 */
-	public abstract String fillFileParameterizedConnectionUrl(String connectionUrl, String engineId, String engineName);
-
-	/**
-	 * Replace a conneciton url to a file based db (H2, SQLite) with
-	 * "@BaseFolder@/db/@ENGINE@"
-	 * <p>
-	 * In {@link RDBMSNativeEngine#open(Properties)} method we call
-	 * {@link #fillFileParameterizedConnectionUrl(String, String, String)} to turn
-	 * back into a usable connection url
-	 * </p>
-	 * 
-	 * @param connectionUrl
-	 * @param dbFileParentFolder
-	 * @return
-	 */
-	public static String parameterizeFileBasedConnectionUrl(String connectionUrl, String dbFileParentFolder) {
-		return connectionUrl.replace(dbFileParentFolder,
-				"@BaseFolder@" + DIR_SEPARATOR + Constants.DATABASE_FOLDER + DIR_SEPARATOR + "@ENGINE@");
-	}
 
 	/////////////////////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////////
@@ -461,7 +338,6 @@ public abstract class AbstractSqlQueryUtil {
 		this.schema = schema;
 	}
 
-	@JsonIgnore
 	public String getUsername() {
 		return username;
 	}
@@ -470,7 +346,6 @@ public abstract class AbstractSqlQueryUtil {
 		this.username = username;
 	}
 
-	@JsonIgnore
 	public String getPassword() {
 		return password;
 	}
@@ -479,7 +354,6 @@ public abstract class AbstractSqlQueryUtil {
 		this.password = password;
 	}
 
-	@JsonIgnore
 	public String getAdditionalProps() {
 		return additionalProps;
 	}
@@ -488,49 +362,6 @@ public abstract class AbstractSqlQueryUtil {
 		this.additionalProps = additionalProps;
 	}
 
-	/**
-	 * Separator placed between a generated connection url and the additional
-	 * properties. Most drivers take ;key=value pairs, which is the default. Drivers
-	 * that take a query string override this with "?" - the append will switch to
-	 * "&" on its own if the url already has a query string - and drivers with their
-	 * own convention (Teradata uses ",") return that instead.
-	 *
-	 * @return
-	 */
-	protected String getAdditionalPropsSeparator() {
-		return ";";
-	}
-
-	/**
-	 * Append the additional properties to a generated connection url using the
-	 * separator the driver expects. Any leading separator the user typed (; & ? or
-	 * ,) is normalized away so the correct one is always used.
-	 *
-	 * @param connectionUrl
-	 * @return
-	 */
-	protected String appendAdditionalProps(String connectionUrl) {
-		if (this.additionalProps == null || this.additionalProps.trim().isEmpty()) {
-			return connectionUrl;
-		}
-
-		String props = this.additionalProps.trim();
-		while (props.startsWith(";") || props.startsWith("&") || props.startsWith("?") || props.startsWith(",")) {
-			props = props.substring(1).trim();
-		}
-		if (props.isEmpty()) {
-			return connectionUrl;
-		}
-
-		String separator = getAdditionalPropsSeparator();
-		if ("?".equals(separator) && connectionUrl.contains("?")) {
-			separator = "&";
-		}
-
-		return connectionUrl + separator + props;
-	}
-
-	@JsonIgnore
 	public String getConnectionUrl() {
 		return connectionUrl;
 	}
@@ -660,7 +491,8 @@ public abstract class AbstractSqlQueryUtil {
 			blob = connection.createBlob();
 			blob.setBytes(1, blobInput.getBytes());
 		} catch (SQLException se) {
-			classLogger.error("Failed to convert string to blob: {}", se.getMessage(), se);
+			classLogger.error("Failed to convert string to blob...");
+			classLogger.error(Constants.STACKTRACE, se);
 		}
 
 		return blob;
@@ -683,7 +515,7 @@ public abstract class AbstractSqlQueryUtil {
 		BufferedReader br = null;
 		try {
 			is = blob.getBinaryStream();
-			isr = new InputStreamReader(is, StandardCharsets.UTF_8);
+			isr = new InputStreamReader(is);
 			br = new BufferedReader(isr);
 			boolean firstLine = true;
 			while ((aux = br.readLine()) != null) {
@@ -699,21 +531,21 @@ public abstract class AbstractSqlQueryUtil {
 				try {
 					is.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close blob InputStream: {}", e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 			if (isr != null) {
 				try {
 					isr.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close blob InputStreamReader: {}", e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 			if (br != null) {
 				try {
 					br.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close blob BufferedReader: {}", e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
@@ -733,9 +565,9 @@ public abstract class AbstractSqlQueryUtil {
 				inputstream = inputClob.getCharacterStream();
 				return IOUtils.toString(inputstream);
 			} catch (SQLException sqe) {
-				classLogger.error("Failed to read clob character stream: {}", sqe.getMessage(), sqe);
+				classLogger.error(Constants.STACKTRACE, sqe);
 			} catch (IOException e) {
-				classLogger.error("Failed to read clob character stream: {}", e.getMessage(), e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 		return null;
@@ -899,14 +731,6 @@ public abstract class AbstractSqlQueryUtil {
 
 	public abstract QueryFunctionSelector getBlobToStringFunctionSelector(IQuerySelector innerSelector, String alias);
 
-	// Blob-to-string conversion for search/filter comparisons only, where the
-	// result is never returned to the caller. Dialects may override this with a
-	// conversion that can't throw on invalid/legacy byte content, since it only
-	// needs to support substring matching, not faithful text round-tripping.
-	public QueryFunctionSelector getSearchableBlobToStringFunctionSelector(IQuerySelector innerSelector, String alias) {
-		return getBlobToStringFunctionSelector(innerSelector, alias);
-	}
-
 	/////////////////////////////////////////////////////////////////////////////////////
 
 	/*
@@ -980,12 +804,6 @@ public abstract class AbstractSqlQueryUtil {
 	 * @param searchTerm
 	 */
 	public abstract IQueryFilter getSearchRegexFilter(String columnQs, String searchTerm);
-
-	/**
-	 * Build the dialect's search predicate with original values for prepared
-	 * binding.
-	 */
-	public abstract IQueryFilter getPreparedSearchRegexFilter(String columnQs, String searchTerm);
 
 	/**
 	 * Create the syntax to merge 2 tables together
@@ -1062,63 +880,6 @@ public abstract class AbstractSqlQueryUtil {
 	 * @return
 	 */
 	public abstract boolean allowBlobJavaObject();
-
-	/**
-	 * Binds the supplied string exactly, including empty and whitespace-only text.
-	 */
-	public void setNullableString(PreparedStatement statement, int index, String value) throws SQLException {
-		if (value == null) {
-			statement.setNull(index, java.sql.Types.VARCHAR);
-		} else {
-			statement.setString(index, value);
-		}
-	}
-
-	/**
-	 * Binds null or an empty string as SQL NULL; preserves all non-empty text,
-	 * including whitespace. Callers that normalize text must do so explicitly
-	 * before binding.
-	 */
-	public void setStringEmptyAsNullable(PreparedStatement statement, int index, String value) throws SQLException {
-		setNullableString(statement, index, value != null && value.isEmpty() ? null : value);
-	}
-
-	/**
-	 * Binds text to CLOB storage without normalization. Dialects using other
-	 * storage override this method. The in-memory reader has no external resources
-	 * and is retained for the driver's use until execution/statement closure; no
-	 * temporary JDBC Clob is allocated or freed before execution.
-	 */
-	public void setNullableLargeText(PreparedStatement statement, int index, String value) throws SQLException {
-		if (value == null) {
-			statement.setNull(index, java.sql.Types.CLOB);
-		} else {
-			statement.setClob(index, new java.io.StringReader(value), value.length());
-		}
-	}
-
-	/**
-	 * Binds raw bytes to BLOB storage without text conversion. The in-memory stream
-	 * has no external resources and remains available until statement execution.
-	 * The caller must not mutate the bytes before execution. No JDBC Blob is
-	 * created.
-	 */
-	public void setNullableBinary(PreparedStatement statement, int index, byte[] value) throws SQLException {
-		if (value == null) {
-			statement.setNull(index, java.sql.Types.BLOB);
-		} else {
-			statement.setBlob(index, new java.io.ByteArrayInputStream(value), value.length);
-		}
-	}
-
-	/**
-	 * Serializes with the caller's Gson configuration into large-text storage. Java
-	 * null becomes SQL NULL. Already serialized JSON must instead use
-	 * setNullableLargeText; this method does not bind native JSON/JSONB columns.
-	 */
-	public void setNullableJson(PreparedStatement statement, int index, Object value, Gson gson) throws SQLException {
-		setNullableLargeText(statement, index, value == null ? null : gson.toJson(value));
-	}
 
 	/**
 	 * 
@@ -1227,26 +988,6 @@ public abstract class AbstractSqlQueryUtil {
 	 * @return
 	 */
 	public abstract String getDoubleDataTypeName();
-
-	/**
-	 * Get the RDBMS type that arithmetic selectors cast both operands to, so the
-	 * result keeps the fractional digits of its inputs
-	 * 
-	 * @return the type name used in the CAST of each arithmetic operand
-	 */
-	public String getArithmeticDataTypeName() {
-		return "DECIMAL";
-	}
-
-	/**
-	 * Get the RDBMS type that a column which is not text is cast to when it is
-	 * searched with LIKE
-	 * 
-	 * @return the type name used in the CAST of the searched column
-	 */
-	public String getTextSearchDataTypeName() {
-		return "CHAR(50)";
-	}
 
 	/**
 	 * Get the RDBMS type equivalent for image data type
@@ -1862,13 +1603,13 @@ public abstract class AbstractSqlQueryUtil {
 				return true;
 			}
 		} catch (Exception e) {
-			classLogger.error("Error checking if table {} exists: {}", tableName, e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
 			if (wrapper != null) {
 				try {
 					wrapper.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close wrapper after table existence check: {}", e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
@@ -1896,14 +1637,13 @@ public abstract class AbstractSqlQueryUtil {
 				return true;
 			}
 		} catch (Exception e) {
-			classLogger.error("Error checking if index {} exists on table {}: {}", indexName, tableName, e.getMessage(),
-					e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
 			if (wrapper != null) {
 				try {
 					wrapper.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close wrapper after index existence check: {}", e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
@@ -1912,30 +1652,8 @@ public abstract class AbstractSqlQueryUtil {
 	}
 
 	/**
-	 * Checks on the caller's connection whether the table has an index of the given
-	 * name. The check sees the indexes the caller's open transaction made, and
-	 * takes no other connection, which could wait on the locks that transaction
-	 * holds.
-	 *
-	 * @param conn      connection whose transaction the caller owns
-	 * @param indexName the index
-	 * @param tableName the table the index is on
-	 * @param database  the database, for the dialects that need it
-	 * @param schema    the schema, for the dialects that need it
-	 * @return whether the index exists
-	 * @throws SQLException when the check fails
-	 */
-	public boolean indexExists(Connection conn, String indexName, String tableName, String database, String schema)
-			throws SQLException {
-		String query = this.getIndexDetails(indexName, tableName, database, schema);
-		try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(query)) {
-			return rs.next();
-		}
-	}
-
-	/**
 	 * Test on the connection if a constraint exists
-	 *
+	 * 
 	 * @param conn
 	 * @param constraintName
 	 * @param tableName
@@ -1980,15 +1698,13 @@ public abstract class AbstractSqlQueryUtil {
 				return true;
 			}
 		} catch (Exception e) {
-			classLogger.error("Error checking if constraint {} exists on table {}: {}", constraintName, tableName,
-					e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
 			if (wrapper != null) {
 				try {
 					wrapper.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close wrapper after table constraint existence check: {}",
-							e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
@@ -1998,7 +1714,7 @@ public abstract class AbstractSqlQueryUtil {
 
 	/**
 	 * Test on the connection if a constraint exists
-	 *
+	 * 
 	 * @param conn
 	 * @param constraintName
 	 * @param database
@@ -2040,15 +1756,13 @@ public abstract class AbstractSqlQueryUtil {
 				return true;
 			}
 		} catch (Exception e) {
-			classLogger.error("Error checking if referential constraint {} exists: {}", constraintName, e.getMessage(),
-					e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
 			if (wrapper != null) {
 				try {
 					wrapper.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close wrapper after referential constraint existence check: {}",
-							e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
@@ -2077,7 +1791,7 @@ public abstract class AbstractSqlQueryUtil {
 				tableColumns.add(rs.getString(1).toUpperCase());
 			}
 		} catch (SQLException e) {
-			classLogger.error("Failed to retrieve columns for table {}: {}", tableName, e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
 			ConnectionUtils.closeAllConnections(null, stmt, rs);
 		}
@@ -2121,7 +1835,7 @@ public abstract class AbstractSqlQueryUtil {
 				tableColumns.put(rs.getString(1), columnDetails);
 			}
 		} catch (SQLException e) {
-			classLogger.error("Failed to retrieve column type details for table {}: {}", tableName, e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
 			ConnectionUtils.closeAllConnections(null, stmt, rs);
 		}
@@ -2188,8 +1902,7 @@ public abstract class AbstractSqlQueryUtil {
 				return new String[] { rs.getString(1).toUpperCase(), rs.getString(2) };
 			}
 		} catch (SQLException e) {
-			classLogger.error("Failed to retrieve column details for column {} in table {}: {}", columnName, tableName,
-					e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
 			ConnectionUtils.closeAllConnections(null, stmt, rs);
 		}
@@ -2213,9 +1926,9 @@ public abstract class AbstractSqlQueryUtil {
 
 			// first run a validation on the input
 			for (String tableName : updates.keySet()) {
-				logger.info("Validating table {}", tableName);
+				logger.info("Validating table " + tableName);
 				if (queryUtil.tableExists(rdbmsDb, tableName, database, schema)) {
-					logger.info("Validating columns for {}", tableName);
+					logger.info("Validating columns for " + tableName);
 					// we are altering - make sure everything is valid
 
 					List<String> currentColumns = queryUtil.getTableColumns(conn, tableName, database, schema);
@@ -2236,7 +1949,7 @@ public abstract class AbstractSqlQueryUtil {
 				}
 			}
 		} catch (SQLException e) {
-			classLogger.error("Failed to validate database additions input: {}", e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException("Error validating the input. Detailed message = " + e.getMessage());
 		}
 
@@ -2263,17 +1976,17 @@ public abstract class AbstractSqlQueryUtil {
 
 			String query = null;
 			if (tableExists.contains(tableName)) {
-				logger.info("Altering table {}", tableName);
+				logger.info("Altering table " + tableName);
 				query = queryUtil.alterTableAddColumns(tableName, finalColumnUpdates);
 			} else {
-				logger.info("Creating table {}", tableName);
+				logger.info("Creating table " + tableName);
 				query = queryUtil.createTable(tableName, finalColumnUpdates);
 			}
 			try {
 				rdbmsDb.insertData(query);
 
 				// add to the owl
-				logger.info("Updating metadata for table {}", tableName);
+				logger.info("Updating metadata for table " + tableName);
 				owlEngine.addConcept(tableName, null, null);
 				for (String column : finalColumnUpdates.keySet()) {
 					String columnType = finalColumnUpdates.get(column);
@@ -2283,7 +1996,7 @@ public abstract class AbstractSqlQueryUtil {
 				// store the metadata
 				meta.addSuccessfulUpdate(tableName);
 			} catch (Exception e) {
-				classLogger.error("Failed to execute database addition for table {}: {}", tableName, e.getMessage(), e);
+				classLogger.error(Constants.STACKTRACE, e);
 				errorMessages.append(
 						"Error executing query = '" + query + "' with detailed error = " + e.getMessage() + ". ");
 				meta.addFailedUpdates(tableName);
@@ -2309,9 +2022,9 @@ public abstract class AbstractSqlQueryUtil {
 			String schema = rdbmsDb.getSchema();
 
 			for (String tableName : updates.keySet()) {
-				logger.info("Validating table {}", tableName);
+				logger.info("Validating table " + tableName);
 				if (queryUtil.tableExists(rdbmsDb, tableName, database, schema)) {
-					logger.info("Validating columns for {}", tableName);
+					logger.info("Validating columns for " + tableName);
 
 					List<String> currentColumns = queryUtil.getTableColumns(conn, tableName, database, schema);
 					Set<String> currentColumnsLower = currentColumns.stream().map(s -> s.toLowerCase())
@@ -2338,7 +2051,7 @@ public abstract class AbstractSqlQueryUtil {
 				}
 			}
 		} catch (SQLException e) {
-			classLogger.error("Failed to validate database deletions input: {}", e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException("Error validating the input. Detailed message = " + e.getMessage());
 		}
 
@@ -2353,11 +2066,11 @@ public abstract class AbstractSqlQueryUtil {
 			String query = null;
 			try {
 				if (deleteTable) {
-					logger.info("Dropping table {}", tableName);
+					logger.info("Dropping table " + tableName);
 					query = queryUtil.dropTable(tableName);
 					rdbmsDb.insertData(query);
 				} else {
-					logger.info("Removing columns from table {}", tableName);
+					logger.info("Removing columns from table " + tableName);
 					// prefer using multi-drop if supported
 					if (queryUtil.allowMultiDropColumn()) {
 						query = queryUtil.alterTableDropColumns(tableName, updates.get(tableName));
@@ -2371,7 +2084,7 @@ public abstract class AbstractSqlQueryUtil {
 				}
 
 				// update the owl
-				logger.info("Updating metadata for table {}", tableName);
+				logger.info("Updating metadata for table " + tableName);
 				if (deleteTable) {
 					owlEngine.removeConcept(tableName);
 				} else {
@@ -2382,7 +2095,7 @@ public abstract class AbstractSqlQueryUtil {
 				// store the metadata
 				meta.addSuccessfulUpdate(tableName);
 			} catch (Exception e) {
-				classLogger.error("Failed to execute database deletion for table {}: {}", tableName, e.getMessage(), e);
+				classLogger.error(Constants.STACKTRACE, e);
 				errorMessages.append(
 						"Error executing query = '" + query + "' with detailed error = " + e.getMessage() + ". ");
 				meta.addFailedUpdates(tableName);

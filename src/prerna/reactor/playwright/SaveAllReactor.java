@@ -30,24 +30,22 @@ package prerna.reactor.playwright;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class SaveAllReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(SaveAllReactor.class);
+	ObjectMapper json = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
 	public SaveAllReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), "sessionId", "name", "title", "description",
-				"intent" };
-		this.keyRequired = new int[] { 1, 1, 1, 0, 0, 0 };
+		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), "sessionId", "name", "title",
+				"description", "intent"};
+		this.keyRequired = new int[] { 1, 1, 1, 0, 0, 0};
 	}
 
 	@Override
@@ -60,13 +58,7 @@ public class SaveAllReactor extends AbstractReactor {
 		String title = this.keyValue.get(this.keysToGet[3]);
 		String desc = this.keyValue.get(this.keysToGet[4]);
 		String intent = this.keyValue.get(this.keysToGet[5]);
-		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
-			throw new IllegalArgumentException("Must input a project id");
-		}
-		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
-			throw new IllegalArgumentException(
-					"Project does not exist or user does not have access to edit the project");
-		}
+		
 
 		// Build meta with timestamps
 		long now = System.currentTimeMillis();
@@ -80,18 +72,15 @@ public class SaveAllReactor extends AbstractReactor {
 		RecordingMeta existingMeta = null;
 		if (Files.exists(file)) {
 			try {
-				StepsEnvelope existing = PlaywrightUtility.readStepsEnvelope(file.toFile());
+				StepsEnvelope existing = json.readValue(file.toFile(), StepsEnvelope.class);
 				existingMeta = existing.meta();
-			} catch (Exception e) {
-				classLogger.warn("Unable to read existing recording metadata from '{}'; creating fresh metadata", file,
-						e);
+			} catch (Exception ignored) {
 			}
 		}
 
 		RecordingMeta newMeta = new RecordingMeta(
 				(existingMeta != null && existingMeta.id() != null) ? existingMeta.id() : sessionId, title, desc,
-				(existingMeta != null && existingMeta.createdAt() != null) ? existingMeta.createdAt() : now, now,
-				intent);
+				(existingMeta != null && existingMeta.createdAt() != null) ? existingMeta.createdAt() : now, now, intent);
 
 		PlaywrightSession playwrightSession = this.insight.getUser().getPlaywrightSession(sessionId);
 
@@ -100,7 +89,7 @@ public class SaveAllReactor extends AbstractReactor {
 		// TODO: shouldn't be returning the full path
 		String filePath = null;
 		try {
-			PlaywrightUtility.writeStepsEnvelope(file.toFile(), env);
+			json.writeValue(file.toFile(), env);
 			filePath = file.toAbsolutePath().toString();
 		} catch (Exception e) {
 			throw new RuntimeException("Failed to save script to: " + file, e);
@@ -110,13 +99,23 @@ public class SaveAllReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"Reactor that replays step that is in order to run by given , sesionId, tabId, and fileName")
-				.key("sessionId", "The id of the current session of the playwright")
-				.key("name", "the name of the recorded file").key("title", "The title of the recorded file")
-				.key("description", "The description of the recorded file")
-				.key("intent", "The intention or the purpose of the recorded file");
+	public String getReactorDescription() {
+		return "Reactor that replays step that is in order to run by given , sesionId, tabId, and fileName";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals("sessionId")) {
+			return "The id of the current session of the playwright";
+		} else if (key.equals("name")) {
+			return "the name of the recorded file";
+		} else if (key.equals("description")) {
+			return "The description of the recorded file";
+		} else if (key.equals("title")) {
+			return "The title of the recorded file";
+		} else if (key.equals("intent")) {
+			return "The intention or the purpose of the recorded file";
+		} 
+		return super.getDescriptionForKey(key);
 	}
 }

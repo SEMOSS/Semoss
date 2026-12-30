@@ -29,13 +29,13 @@ package prerna.reactor.security;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.jasypt.encryption.pbe.StandardPBEByteEncryptor;
 
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.security.PBEncryptionUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
@@ -56,7 +56,9 @@ public final class PBEDecryptReactor extends AbstractReactor {
 		byte[] encryptedQuery = getInput();
 
 		try {
-			byte[] queryBytes = PBEncryptionUtility.decrypt(encryptedQuery, getPassword());
+			StandardPBEByteEncryptor encryptor = new StandardPBEByteEncryptor();
+			encryptor.setPassword(getPassword());
+			byte[] queryBytes = encryptor.decrypt(encryptedQuery);
 			String query = new String(queryBytes);
 
 			return new NounMetadata(query, PixelDataType.CONST_STRING);
@@ -77,7 +79,7 @@ public final class PBEDecryptReactor extends AbstractReactor {
 		if (grs != null && !grs.isEmpty()) {
 			int size = grs.size();
 			if (size == 1) {
-				String stringValue = grs.get(0) + "";
+				String stringValue = Utility.decodeURIComponent(grs.get(0) + "");
 				return stringValue.getBytes();
 			} else {
 				byte[] arr = new byte[size];
@@ -91,7 +93,7 @@ public final class PBEDecryptReactor extends AbstractReactor {
 
 		int size = this.curRow.size();
 		if (size == 1) {
-			String stringValue = this.curRow.get(0) + "";
+			String stringValue = Utility.decodeURIComponent(this.curRow.get(0) + "");
 			return stringValue.getBytes();
 		} else {
 			byte[] arr = new byte[size];

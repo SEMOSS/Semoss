@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.ds.py;
 
-import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,7 +35,6 @@ import java.util.UUID;
 import org.apache.logging.log4j.ThreadContext;
 
 import prerna.algorithm.api.SemossDataType;
-import prerna.auth.User;
 import prerna.engine.api.IEngine;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
@@ -45,31 +43,17 @@ import prerna.tcp.PayloadStruct;
 import prerna.tcp.client.SocketClient;
 import prerna.util.AssetUtility;
 import prerna.util.EngineUtility;
-import prerna.util.SymlinkHelper;
-import prerna.util.sandbox.ISandbox;
-import prerna.util.sandbox.SandboxSettings;
-import prerna.util.sandbox.SandboxTransporter;
 
 public class PyTranslator {
 
 	static Map<String, SemossDataType> pyS = new HashMap<String, SemossDataType>();
 	static {
 		pyS.put("object", SemossDataType.STRING);
-		// pandas 3 reports string columns as "str" ("string" is the opt-in pd.NA
-		// variant)
-		pyS.put("str", SemossDataType.STRING);
-		pyS.put("string", SemossDataType.STRING);
 		pyS.put("category", SemossDataType.STRING);
 		pyS.put("int64", SemossDataType.INT);
 		pyS.put("float64", SemossDataType.DOUBLE);
-		pyS.put("bool", SemossDataType.BOOLEAN);
 		pyS.put("datetime64", SemossDataType.DATE);
 		pyS.put("datetime64[ns]", SemossDataType.TIMESTAMP);
-		// pandas 3 keeps the parsed resolution instead of forcing ns ("us" for parsed
-		// strings)
-		pyS.put("datetime64[us]", SemossDataType.TIMESTAMP);
-		pyS.put("datetime64[ms]", SemossDataType.TIMESTAMP);
-		pyS.put("datetime64[s]", SemossDataType.TIMESTAMP);
 	}
 
 	public static String curEncoding = null;
@@ -109,7 +93,7 @@ public class PyTranslator {
 	 */
 	public String getCurEncoding() {
 		if (curEncoding == null) {
-			curEncoding = (String) transportScript(null, "sys.stdout.encoding", false);
+			curEncoding = (String) transportScript(null, "sys.stdout.encoding");
 		}
 		return curEncoding;
 	}
@@ -121,7 +105,7 @@ public class PyTranslator {
 	 * @return
 	 */
 	public List<Object> getList(String script) {
-		return (List<Object>) transportScript(null, script, false);
+		return (List<Object>) transportScript(null, script);
 	}
 
 	/**
@@ -131,7 +115,7 @@ public class PyTranslator {
 	 * @return
 	 */
 	public List<String> getStringList(String script) {
-		List<String> val = (List<String>) transportScript(null, script, false);
+		List<String> val = (List<String>) transportScript(null, script);
 		return val;
 	}
 
@@ -155,7 +139,7 @@ public class PyTranslator {
 	 * @return
 	 */
 	public boolean getBoolean(String script) {
-		Boolean x = (Boolean) transportScript(null, script, false);
+		Boolean x = (Boolean) transportScript(null, script);
 		return x.booleanValue();
 	}
 
@@ -166,7 +150,7 @@ public class PyTranslator {
 	 * @return
 	 */
 	public int getInt(String script) {
-		Number x = (Number) transportScript(null, script, false);
+		Number x = (Number) transportScript(null, script);
 		return x.intValue();
 	}
 
@@ -177,7 +161,7 @@ public class PyTranslator {
 	 * @return
 	 */
 	public Long getLong(String script) {
-		Number x = (Number) transportScript(null, script, false);
+		Number x = (Number) transportScript(null, script);
 		return x.longValue();
 	}
 
@@ -188,7 +172,7 @@ public class PyTranslator {
 	 * @return
 	 */
 	public double getDouble(String script) {
-		Number x = (Number) transportScript(null, script, false);
+		Number x = (Number) transportScript(null, script);
 		return x.doubleValue();
 	}
 
@@ -199,7 +183,7 @@ public class PyTranslator {
 	 * @return
 	 */
 	public String getString(String script) {
-		return (String) transportScript(null, script, false);
+		return (String) transportScript(null, script);
 	}
 
 	/*
@@ -209,7 +193,7 @@ public class PyTranslator {
 	 */
 	public String[] getColumns(String frameName) {
 		String script = "list(" + frameName + ".columns)";
-		List<String> colNames = (List<String>) transportScript(null, script, false);
+		List<String> colNames = (List<String>) transportScript(null, script);
 		String[] colNamesArray = new String[colNames.size()];
 		colNamesArray = colNames.toArray(colNamesArray);
 		return colNamesArray;
@@ -222,19 +206,7 @@ public class PyTranslator {
 	 * @param script
 	 */
 	public void runEmptyPy(String... script) {
-		this.transportScript(null, convertArrayToString(script), false);
-	}
-
-	/**
-	 * Same as {@link #runEmptyPy(String...)} but tells the python server to skip
-	 * the per-execution cancel trace (sys.settrace), whose overhead on import-heavy
-	 * setup scripts is large. Use this for engine-owned python processes. A
-	 * cancelled job still stops at the next chunk it streams.
-	 *
-	 * @param script
-	 */
-	public void runEmptyPyNoCancelTrace(String... script) {
-		this.transportScript(null, convertArrayToString(script), false, true, null, null);
+		this.transportScript(null, convertArrayToString(script));
 	}
 
 	/**
@@ -244,21 +216,7 @@ public class PyTranslator {
 	 * @param script
 	 */
 	public Object runDirectPy(String... script) {
-		return this.transportScript(null, convertArrayToString(script), false);
-	}
-
-	/**
-	 * Same as {@link #runDirectPy(String...)} but tells the python server to skip
-	 * the per-execution cancel trace (sys.settrace). Use this for engine-owned
-	 * python processes. A cancelled job still stops at the next chunk it streams.
-	 *
-	 * @param script
-	 * @return
-	 */
-	public Object runDirectPyNoCancelTrace(String... script) {
-		// No execution insight, and the root folders go only as runtime variables.
-		// The cancel trace is off, and the socket client's maximum wait applies
-		return this.transportScript(null, convertArrayToString(script), false, true, null, null);
+		return this.transportScript(null, convertArrayToString(script));
 	}
 
 	/**
@@ -276,44 +234,7 @@ public class PyTranslator {
 	 * @return
 	 */
 	public Object runDirectPy(Insight executionInsight, String... script) {
-		return this.transportScript(executionInsight, convertArrayToString(script), false);
-	}
-
-	/**
-	 * Same as {@link #runDirectPy(Insight, String...)} but tells the python server
-	 * to skip the per-execution cancel trace (sys.settrace). Use this for
-	 * engine-owned python processes. A cancelled job still stops at the next chunk
-	 * it streams.
-	 *
-	 * @param executionInsight the security-context insight; may be null
-	 * @param script
-	 * @return
-	 */
-	public Object runDirectPyNoCancelTrace(Insight executionInsight, String... script) {
-		// The root folders go only as runtime variables. The cancel trace is off,
-		// and the socket client's maximum wait applies
-		return this.transportScript(executionInsight, convertArrayToString(script), false, true, null, null);
-	}
-
-	/**
-	 * Same as {@link #runDirectPyNoCancelTrace(Insight, String...)} but stops
-	 * waiting for python after {@code maxWait}, failing with {@code maxWaitMessage}
-	 * while python keeps running. Use this where a caller must not wait for the
-	 * socket client's maximum wait, such as a guardrail screening a request.
-	 *
-	 * @param executionInsight the security-context insight; may be null
-	 * @param maxWait          how long to wait for python to answer
-	 * @param maxWaitMessage   the error the caller gets when python does not answer
-	 *                         in time
-	 * @param script           the python to run
-	 * @return what the script returned
-	 */
-	public Object runDirectPyNoCancelTrace(Insight executionInsight, Duration maxWait, String maxWaitMessage,
-			String... script) {
-		// The root folders go only as runtime variables. The cancel trace is off,
-		// and a reply that takes longer than maxWait fails with maxWaitMessage
-		return this.transportScript(executionInsight, convertArrayToString(script), false, true, maxWait,
-				maxWaitMessage);
+		return this.transportScript(executionInsight, convertArrayToString(script));
 	}
 
 	/**
@@ -323,19 +244,7 @@ public class PyTranslator {
 	 * @return
 	 */
 	public Object runScript(String... script) {
-		return this.transportScript(null, convertArrayToString(script), true);
-	}
-
-	/**
-	 * Same as {@link #runScript(String...)} but tells the python server to skip the
-	 * per-execution cancel trace (sys.settrace). Use this for engine-owned python
-	 * processes. A cancelled job still stops at the next chunk it streams.
-	 *
-	 * @param script
-	 * @return
-	 */
-	public Object runScriptNoCancelTrace(String... script) {
-		return this.transportScript(null, convertArrayToString(script), true, true, null, null);
+		return this.executePyWithDefualtVars(null, convertArrayToString(script));
 	}
 
 	/**
@@ -352,20 +261,183 @@ public class PyTranslator {
 	 * @return
 	 */
 	public Object runScript(Insight executionInsight, String... script) {
-		return this.transportScript(executionInsight, convertArrayToString(script), false);
+		return this.executePyWithDefualtVars(executionInsight, convertArrayToString(script));
 	}
 
 	/**
-	 * Same as {@link #runScript(Insight, String...)} but tells the python server to
-	 * skip the per-execution cancel trace (sys.settrace). Use this for engine-owned
-	 * python processes. A cancelled job still stops at the next chunk it streams.
-	 *
-	 * @param executionInsight the security-context insight; may be null
+	 * This does not append any variables (ROOT, APP_ROOT, USER_ROOT) with the
+	 * execution
+	 * 
+	 * @deprecated This method is deprecated. Use {@link #runDirectPy(String...)}
+	 *             instead.
+	 * @param script
+	 * @param this.globalStoreInsight
+	 * @return
+	 */
+	@Deprecated
+	public Object runSmssWrapperEval(String script) {
+		return this.transportScript(null, script);
+	}
+
+	/**
+	 * This will append ROOT, APP_ROOT, USER_ROOT variables to the execution
+	 * 
+	 * @deprecated This method is deprecated. Use {@link #runScript(String...)}
+	 *             instead.
 	 * @param script
 	 * @return
 	 */
-	public Object runScriptNoCancelTrace(Insight executionInsight, String... script) {
-		return this.transportScript(executionInsight, convertArrayToString(script), false, true, null, null);
+	@Deprecated
+	public String runPyAndReturnOutput(String... script) {
+		return this.executePyWithDefualtVars(null, convertArrayToString(script)) + "";
+	}
+
+	/**
+	 * This will append ROOT, APP_ROOT, USER_ROOT variables to the execution
+	 * 
+	 * @deprecated This method is deprecated. Use {@link #runScript(String...)}
+	 *             instead.
+	 * @param script
+	 * @return
+	 */
+	@Deprecated
+	public String runSingle(String... script) {
+		return this.executePyWithDefualtVars(null, convertArrayToString(script)) + "";
+	}
+
+	/**
+	 * Prepends ROOT / APP_ROOT / USER_ROOT variable assignments derived from the
+	 * global-store insight, executes {@code script}, then replaces any raw
+	 * file-system paths in the returned string with safe placeholder tokens.
+	 *
+	 * @param executionInsight the security-context insight; may be null
+	 * @param script           the Python code to execute
+	 * @return the Python result with internal paths replaced by safe placeholders
+	 */
+	private Object executePyWithDefualtVars(Insight executionInsight, String script) {
+		String[] paths = getDefaultPaths(this.globalStoreInsight);
+		StringBuilder pathVars = generateDefaultVars(paths);
+		transportScript(executionInsight, pathVars.toString());
+
+		Object output = transportScript(executionInsight, script);
+		if (output instanceof String) {
+			String strOutput = (String) output;
+			// clean up the output
+			if (paths[0] != null && strOutput.contains(paths[0])) {
+				strOutput = strOutput.replace(paths[0], "$IF");
+			}
+			if (paths[1] != null && strOutput.contains(paths[1])) {
+				strOutput = strOutput.replace(paths[1], "$APP_IF");
+			}
+			if (paths[2] != null && strOutput.contains(paths[2])) {
+				strOutput = strOutput.replace(paths[2], "$USER_IF");
+			}
+			return strOutput;
+		}
+		return output;
+	}
+
+	/**
+	 * Builds the Python preamble that assigns ROOT, APP_ROOT, and USER_ROOT.
+	 * Entries that are null or blank are omitted.
+	 *
+	 * @param defaultPaths [0] insight folder (ROOT), [1] app assets folder
+	 *                     (APP_ROOT), [2] user assets folder (USER_ROOT)
+	 * @return a {@code StringBuilder} containing the Python assignment statements
+	 */
+	private StringBuilder generateDefaultVars(String[] defaultPaths) {
+		StringBuilder script = new StringBuilder();
+		String[] pathVars = new String[] { "ROOT", "APP_ROOT", "USER_ROOT" };
+		for (int i = 0; i < pathVars.length; i++) {
+			if (defaultPaths[i] != null && !(defaultPaths[i] = defaultPaths[i].trim()).isEmpty()) {
+				script.append(pathVars[i]).append(" = '").append(defaultPaths[i]).append("'\n");
+			}
+		}
+
+		return script;
+	}
+
+	/**
+	 * Resolves the three standard Python path variables for the given insight.
+	 * Context project takes precedence over the saved-insight app folder for
+	 * APP_ROOT.
+	 *
+	 * @param insight the insight to resolve paths for
+	 * @return [0] insight folder (ROOT), [1] app/project assets folder (APP_ROOT,
+	 *         may be null), [2] user assets folder (USER_ROOT, may be null)
+	 */
+	private String[] getDefaultPaths(Insight insight) {
+		String insightPath = insight.getInsightFolder().replace('\\', '/');
+		String appPath = null;
+		String userPath = null;
+
+		// context project takes precedence
+		if (insight.getContextProjectId() != null) {
+			appPath = AssetUtility.getProjectAssetsFolder(insight.getContextProjectName(),
+					insight.getContextProjectId());
+			appPath = appPath.replace('\\', '/');
+		} else if (insight.isSavedInsight()) {
+			appPath = insight.getAppFolder();
+			appPath = appPath.replace('\\', '/');
+		}
+		try {
+			userPath = AssetUtility.getRootFolderPath(insight, AssetUtility.USER_SPACE_KEY, false);
+			userPath = userPath.replace('\\', '/');
+		} catch (Exception ignore) {
+			// ignore
+		}
+
+		return new String[] { insightPath, appPath, userPath };
+	}
+
+	/**
+	 * Sends a Python script to the socket process and returns the result. Infers
+	 * {@code asset_paths} from the global-store insight's current context project
+	 * when one is set.
+	 *
+	 * @param executionInsight the security-context insight; may be null
+	 * @param script           the Python code to execute
+	 * @return the deserialized result from the Python process
+	 */
+	private Object transportScript(Insight executionInsight, String script) {
+		String methodName = new Object() {
+		}.getClass().getEnclosingMethod().getName();
+
+		PayloadStruct ps = new PayloadStruct();
+		ps.operation = PayloadStruct.OPERATION.PYTHON;
+		ps.methodName = methodName;
+		ps.payload = new Object[] { script };
+		ps.payloadClasses = new Class[] { String.class };
+		ps.longRunning = true;
+		// we always need an insight
+		ps.insightId = this.globalStoreInsight.getInsightId();
+		// so we have a context project id that we need to set?
+		if (this.globalStoreInsight.getContextProjectId() != null) {
+			String assetsDir = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
+					this.globalStoreInsight.getContextProjectId(), this.globalStoreInsight.getContextProjectName());
+			String assetsPyDir = assetsDir + "/py";
+			ps.asset_paths = new String[] { assetsDir, assetsPyDir };
+		}
+		ps.jobId = ThreadStore.getJobId();
+		ps.sessionId = ThreadStore.getSessionId();
+		ps.mdc = ThreadContext.getImmutableContext();
+		if (executionInsight != null) {
+			ps.executionInsightId = executionInsight.getInsightId();
+		}
+
+		if (sc.isConnected()) {
+			ps = (PayloadStruct) sc.executeCommand(ps);
+			if (ps == null) {
+				throw new SemossPixelException("Received a null PayloadStruct response");
+			}
+			if (ps.ex != null) {
+				throw new SemossPixelException(ps.ex);
+			}
+			return ps.payload[0];
+		} else {
+			throw new SemossPixelException(
+					"Analytic engine is no longer available. This happened because you exceeded the memory limits provided or performed an illegal operation. Please relook at your recipe");
+		}
 	}
 
 	/**
@@ -395,249 +467,36 @@ public class PyTranslator {
 	 */
 	public Object runScriptWithExplicitAssetPaths(Insight executionInsight, String script, String assetsDir,
 			String[] additionalAssetsDirs) {
-		final String ROOT = executionInsight.getInsightFolder().replace('\\', '/');
-		final String APP_ROOT = assetsDir.replace('\\', '/');
-		String userRootTmp = null;
-		try {
-			userRootTmp = AssetUtility.getRootFolderPath(executionInsight, AssetUtility.USER_SPACE_KEY, false)
-					.replace('\\', '/');
-		} catch (Exception e) {
-			// best effort; keep null
-		}
-		final String USER_ROOT = userRootTmp;
-
-		refreshSandboxFromHost(executionInsight);
-		final String RESOLVED_ROOT = resolveForSandbox(executionInsight, ROOT, true);
-		final String RESOLVED_APP_ROOT = resolveForSandbox(executionInsight, APP_ROOT, false);
-		final String RESOLVED_USER_ROOT = resolveForSandbox(executionInsight, USER_ROOT, false);
-
-		// get runtime vars
-		Map<String, Object> runtimeVars = new HashMap<>();
-		runtimeVars.put("ROOT", RESOLVED_ROOT);
-		runtimeVars.put("APP_ROOT", RESOLVED_APP_ROOT);
-		if (RESOLVED_USER_ROOT != null) {
-			runtimeVars.put("USER_ROOT", RESOLVED_USER_ROOT);
-		}
-
-		// get paths
+		String[] paths = getDefaultPaths(this.globalStoreInsight);
+		assetsDir = assetsDir.replace('\\', '/');
+		paths[1] = assetsDir;
+		StringBuilder pathVars = generateDefaultVars(paths);
 		int numAssetsDir = 1 + (additionalAssetsDirs == null ? 0 : additionalAssetsDirs.length);
 		String[] finalAssetsDir = new String[numAssetsDir];
-		finalAssetsDir[0] = RESOLVED_APP_ROOT;
+		finalAssetsDir[0] = assetsDir;
 		if (additionalAssetsDirs != null) {
 			for (int i = 0; i < additionalAssetsDirs.length; i++) {
-				finalAssetsDir[i + 1] = resolveForSandbox(executionInsight, additionalAssetsDirs[i].replace('\\', '/'),
-						false);
+				finalAssetsDir[i + 1] = finalAssetsDir[i].replace('\\', '/');
 			}
 		}
 
-		// execute
-		Object output = transportScriptWithExplicitPaths(executionInsight, script, finalAssetsDir, runtimeVars, false);
-		// try to perform some cleanup
+		Object output = transportScriptWithExplicitPaths(executionInsight, pathVars.toString() + script,
+				finalAssetsDir);
+
 		if (output instanceof String) {
 			String strOutput = (String) output;
-			strOutput = replacePathToken(strOutput, RESOLVED_ROOT, ROOT, "$IF");
-			strOutput = replacePathToken(strOutput, RESOLVED_APP_ROOT, APP_ROOT, "$APP_IF");
-			strOutput = replacePathToken(strOutput, RESOLVED_USER_ROOT, USER_ROOT, "$USER_IF");
-			return strOutput;
-		}
-		return output;
-	}
-
-	/**
-	 * Sends a Python script to the socket process and returns the result. Infers
-	 * {@code asset_paths} from the global-store insight's current context project
-	 * when one is set.
-	 *
-	 * @param executionInsight  the security-context insight; may be null
-	 * @param script            the Python code to execute
-	 * @param supportLegacyVars if we should support legacy usage to access ROOT,
-	 *                          APP_ROOT, USER_ROOT varaibles instead of new
-	 *                          <p>
-	 *                          from smssutil import smss_get_runtime_var
-	 *                          smss_get_runtime_var("ROOT")
-	 *                          </p>
-	 *                          ;
-	 * @return the deserialized result from the Python process
-	 */
-	private Object transportScript(Insight executionInsight, String script, boolean supportLegacyVars) {
-		// The cancel trace is on, and the socket client's maximum wait applies
-		return transportScript(executionInsight, script, supportLegacyVars, false, null, null);
-	}
-
-	/**
-	 * Sends a Python script to the socket process and returns the result, with the
-	 * cancel trace setting and the wait limit of the call. The insight, app and
-	 * user folders of the translator's insight go to Python as runtime variables,
-	 * at the paths the user's sandbox sees, and are also written into the script
-	 * when the call asks for that.
-	 *
-	 * @return the deserialized result from the Python process, with the folder
-	 *         paths in a string result replaced by tokens
-	 */
-	private Object transportScript(Insight executionInsight, String script, boolean supportLegacyVars,
-			boolean disableCancelTrace, Duration maxWait, String maxWaitMessage) {
-		// The host folders, all from the translator's insight: its own folder, its
-		// context project's assets folder, and its user's space folder
-		final String ROOT = this.globalStoreInsight.getInsightFolder().replace('\\', '/');
-		final String APP_ROOT = this.globalStoreInsight.getContextProjectId() != null ? EngineUtility
-				.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-						this.globalStoreInsight.getContextProjectId(), this.globalStoreInsight.getContextProjectName())
-				.replace('\\', '/') : null;
-		String userRootTmp = null;
-		try {
-			if (this.globalStoreInsight.getUser() != null) {
-				userRootTmp = AssetUtility
-						.getRootFolderPath(this.globalStoreInsight, AssetUtility.USER_SPACE_KEY, false)
-						.replace('\\', '/');
+			if (paths[0] != null && strOutput.contains(paths[0])) {
+				strOutput = strOutput.replace(paths[0], "$IF");
 			}
-		} catch (Exception e) {
-			// best effort; keep null
-		}
-		final String USER_ROOT = userRootTmp;
-
-		// A sandbox with its own file system first takes in the files that are
-		// newer on the host
-		refreshSandboxFromHost(executionInsight);
-		// The same folders as the user's sandbox sees them. The insight folder is
-		// given to the sandbox when it does not hold it yet
-		final String RESOLVED_ROOT = resolveForSandbox(executionInsight, ROOT, true);
-		final String RESOLVED_APP_ROOT = resolveForSandbox(executionInsight, APP_ROOT, false);
-		final String RESOLVED_USER_ROOT = resolveForSandbox(executionInsight, USER_ROOT, false);
-
-		// get runtime vars
-		Map<String, Object> runtimeVars = new HashMap<>();
-		runtimeVars.put("ROOT", RESOLVED_ROOT);
-		runtimeVars.put("APP_ROOT", RESOLVED_APP_ROOT);
-		if (RESOLVED_USER_ROOT != null) {
-			runtimeVars.put("USER_ROOT", RESOLVED_USER_ROOT);
-		}
-
-		// With a context project, its assets folder and its py folder are put at
-		// the top of Python's import path before the script runs
-		String[] asset_paths = null;
-		if (this.globalStoreInsight.getContextProjectId() != null) {
-			String assetsDir = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-					this.globalStoreInsight.getContextProjectId(), this.globalStoreInsight.getContextProjectName());
-			String assetsPyDir = assetsDir + "/py";
-			asset_paths = new String[] { resolveForSandbox(executionInsight, assetsDir.replace('\\', '/'), false),
-					resolveForSandbox(executionInsight, assetsPyDir.replace('\\', '/'), false) };
-		}
-
-		// Send the script; this thread waits in executeCommand for the reply
-		Object output = transportScriptWithExplicitPaths(executionInsight, script, asset_paths, runtimeVars,
-				supportLegacyVars, disableCancelTrace, maxWait, maxWaitMessage);
-		// try to perform some cleanup
-		// The sandbox and host paths of the folders in a string result become
-		// $IF, $APP_IF and $USER_IF
-		if (output instanceof String) {
-			String strOutput = (String) output;
-			strOutput = replacePathToken(strOutput, RESOLVED_ROOT, ROOT, "$IF");
-			strOutput = replacePathToken(strOutput, RESOLVED_APP_ROOT, APP_ROOT, "$APP_IF");
-			strOutput = replacePathToken(strOutput, RESOLVED_USER_ROOT, USER_ROOT, "$USER_IF");
+			if (paths[1] != null && strOutput.contains(paths[1])) {
+				strOutput = strOutput.replace(paths[1], "$APP_IF");
+			}
+			if (paths[2] != null && strOutput.contains(paths[2])) {
+				strOutput = strOutput.replace(paths[2], "$USER_IF");
+			}
 			return strOutput;
 		}
 		return output;
-	}
-
-	/**
-	 * Returns the user a call runs for: the execution insight's user, or else the
-	 * user of the translator's insight.
-	 *
-	 * @param executionInsight the security-context insight; may be null
-	 * @return the user, or null when neither insight has one
-	 */
-	private User resolveUser(Insight executionInsight) {
-		// The execution insight's user, when there is one
-		User user = executionInsight != null ? executionInsight.getUser() : null;
-		// Else the user of the insight whose globals the script runs in
-		if (user == null && this.globalStoreInsight != null) {
-			user = this.globalStoreInsight.getUser();
-		}
-		return user;
-	}
-
-	/**
-	 * Copies the files that are newer on the host into the user's sandbox, for a
-	 * sandbox that keeps its own copies of the host's files.
-	 *
-	 * @param executionInsight the security-context insight; may be null
-	 */
-	private void refreshSandboxFromHost(Insight executionInsight) {
-		User user = resolveUser(executionInsight);
-		// A user has a symlink helper only with chroot on; without a user or with
-		// chroot off there is no sandbox to refresh
-		SymlinkHelper helper = user != null && SandboxSettings.chrootEnabled() ? user.getUserSymlinkHelper() : null;
-		if (helper == null) {
-			return;
-		}
-		// The transporter that copies host files into the sandbox, or null when
-		// none is wired
-		SandboxTransporter transporter = helper.getTransporter();
-		if (transporter != null) {
-			transporter.refreshFromHost();
-		}
-	}
-
-	/**
-	 * Returns the path a host folder has inside the user's sandbox, or the host
-	 * path itself when the sandbox has no file system of its own.
-	 *
-	 * @param executionInsight the security-context insight; may be null
-	 * @param hostPath         the host folder, or null
-	 * @param ensureDeposited  true to give the folder to the sandbox when it does
-	 *                         not hold it yet
-	 * @return the path the sandbox sees, or the host path
-	 */
-	private String resolveForSandbox(Insight executionInsight, String hostPath, boolean ensureDeposited) {
-		// No folder, so nothing to map
-		if (hostPath == null || hostPath.isBlank()) {
-			return hostPath;
-		}
-		User user = resolveUser(executionInsight);
-		// A user has a symlink helper only with chroot on; without a user or with
-		// chroot off the host path is used as it is
-		SymlinkHelper helper = user != null && SandboxSettings.chrootEnabled() ? user.getUserSymlinkHelper() : null;
-		if (helper == null) {
-			return hostPath;
-		}
-		ISandbox sandbox = user.getSandbox();
-		// A sandbox without its own file system sees the host path
-		if (sandbox == null || !sandbox.capabilities().needsSync()) {
-			return hostPath;
-		}
-		// The folder's path inside the sandbox, or the host path when the folder
-		// is not mapped there
-		String resolved = sandbox.resolvePath(hostPath).replace('\\', '/');
-		// An unmapped folder that must be there is given to the sandbox, and its
-		// path is resolved again
-		if (ensureDeposited && resolved.equals(hostPath)) {
-			helper.symlinkFolder(hostPath);
-			resolved = sandbox.resolvePath(hostPath).replace('\\', '/');
-		}
-		return resolved;
-	}
-
-	/**
-	 * Replaces a folder's sandbox path and host path in a string result with the
-	 * folder's token.
-	 *
-	 * @param strOutput    the string result
-	 * @param resolvedPath the folder's path inside the sandbox, or null
-	 * @param hostPath     the folder's host path, or null
-	 * @param token        the token, such as $IF
-	 * @return the result with both paths replaced
-	 */
-	private static String replacePathToken(String strOutput, String resolvedPath, String hostPath, String token) {
-		String out = strOutput;
-		// The path the sandbox sees, when there is one and the result has it
-		if (resolvedPath != null && !resolvedPath.isEmpty() && out.contains(resolvedPath)) {
-			out = out.replace(resolvedPath, token);
-		}
-		// Then the host path
-		if (hostPath != null && !hostPath.isEmpty() && out.contains(hostPath)) {
-			out = out.replace(hostPath, token);
-		}
-		return out;
 	}
 
 	/**
@@ -648,84 +507,40 @@ public class PyTranslator {
 	 * targeting different engines on the same Insight.
 	 *
 	 * @param executionInsight   the security-context insight; may be null
-	 * @param script             the Python code; the path variables go separately,
-	 *                           in {@code runtimeVars}
+	 * @param script             the Python code (already prefixed with path
+	 *                           variable assignments)
 	 * @param explicitAssetPaths paths forwarded to the Python process as
 	 *                           {@code asset_paths}
 	 * @return the deserialized result from the Python process
 	 */
 	private Object transportScriptWithExplicitPaths(Insight executionInsight, String script,
-			String[] explicitAssetPaths, Map<String, Object> runtimeVars, boolean supportLegacyVars) {
-		// The cancel trace is on, and the socket client's maximum wait applies
-		return transportScriptWithExplicitPaths(executionInsight, script, explicitAssetPaths, runtimeVars,
-				supportLegacyVars, false, null, null);
-	}
-
-	/**
-	 * Sends a Python script with explicit asset paths and returns the result, with
-	 * the cancel trace setting and the wait limit of the call. The calling thread
-	 * waits in the socket client's executeCommand for the reply.
-	 *
-	 * @return the deserialized result from the Python process
-	 */
-	private Object transportScriptWithExplicitPaths(Insight executionInsight, String script,
-			String[] explicitAssetPaths, Map<String, Object> runtimeVars, boolean supportLegacyVars,
-			boolean disableCancelTrace, Duration maxWait, String maxWaitMessage) {
-		// With disableCancelTrace, Python runs the script without its sys.settrace
-		// cancel check; a cancelled job still stops at its next streamed chunk
+			String[] explicitAssetPaths) {
 		PayloadStruct ps = new PayloadStruct();
-		ps.disableCancelTrace = disableCancelTrace;
-		// The wait limit is transient: executeCommand reads it, and it is never
-		// sent to Python
-		ps.maxWait = maxWait;
-		ps.maxWaitMessage = maxWaitMessage;
-		// A PYTHON operation that runs the script. methodName, the name of this
-		// method, shows in the socket client's logs
 		ps.operation = PayloadStruct.OPERATION.PYTHON;
-		ps.methodName = new Object() {
-		}.getClass().getEnclosingMethod().getName();
+		ps.methodName = "transportScript";
 		ps.payload = new Object[] { script };
 		ps.payloadClasses = new Class[] { String.class };
 		ps.longRunning = true;
-		// Python runs the script in the globals of the translator's insight
 		ps.insightId = this.globalStoreInsight.getInsightId();
-		// Python puts the asset paths at the top of its import path, and the script
-		// reads the runtime variables with smss_get_runtime_var
 		if (explicitAssetPaths != null) {
 			ps.asset_paths = explicitAssetPaths;
 		}
-		if (runtimeVars != null) {
-			ps.runtime_vars = runtimeVars;
-		}
-		// Python also puts an assignment for each variable at the top of the script
-		if (supportLegacyVars) {
-			ps.append_vars = runtimeVars;
-		}
-		// The thread's job id (for an agent run, its run id) routes streamed chunks
-		// to the job, and lets a cancel of the job find this call
 		ps.jobId = ThreadStore.getJobId();
 		ps.sessionId = ThreadStore.getSessionId();
 		ps.mdc = ThreadContext.getImmutableContext();
-		// The execution insight names the user for the pixel and engine calls
-		// Python makes back to this server
 		if (executionInsight != null) {
 			ps.executionInsightId = executionInsight.getInsightId();
 		}
-		// executeCommand blocks this thread until the reply, the wait limit, a
-		// cancel, an interrupt, or the end of the Python process
 		if (sc.isConnected()) {
 			ps = (PayloadStruct) sc.executeCommand(ps);
 			if (ps == null) {
 				throw new SemossPixelException("Received a null PayloadStruct response");
 			}
-			// An error the script raised in Python comes back in ex
 			if (ps.ex != null) {
 				throw new SemossPixelException(ps.ex);
 			}
-			// The result, which the reader thread parsed from JSON when it could
 			return ps.payload[0];
 		} else {
-			// The client has no connection to the Python process
 			throw new SemossPixelException(
 					"Analytic engine is no longer available. This happened because you exceeded the memory limits provided or performed an illegal operation. Please relook at your recipe");
 		}
@@ -878,49 +693,6 @@ public class PyTranslator {
 		}
 
 		return pyResponse;
-	}
-
-	// DEPRECATED METHODS
-
-	/**
-	 * This does not append any variables (ROOT, APP_ROOT, USER_ROOT) with the
-	 * execution
-	 * 
-	 * @deprecated This method is deprecated. Use {@link #runDirectPy(String...)}
-	 *             instead.
-	 * @param script
-	 * @param this.globalStoreInsight
-	 * @return
-	 */
-	@Deprecated
-	public Object runSmssWrapperEval(String script) {
-		return this.transportScript(null, script, false);
-	}
-
-	/**
-	 * This will append ROOT, APP_ROOT, USER_ROOT variables to the execution
-	 * 
-	 * @deprecated This method is deprecated. Use {@link #runScript(String...)}
-	 *             instead.
-	 * @param script
-	 * @return
-	 */
-	@Deprecated
-	public String runPyAndReturnOutput(String... script) {
-		return this.transportScript(null, convertArrayToString(script), true) + "";
-	}
-
-	/**
-	 * This will append ROOT, APP_ROOT, USER_ROOT variables to the execution
-	 * 
-	 * @deprecated This method is deprecated. Use {@link #runScript(String...)}
-	 *             instead.
-	 * @param script
-	 * @return
-	 */
-	@Deprecated
-	public String runSingle(String... script) {
-		return this.transportScript(null, convertArrayToString(script), true) + "";
 	}
 
 }

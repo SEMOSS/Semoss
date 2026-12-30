@@ -38,9 +38,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import com.github.f4b6a3.uuid.alt.GUID;
 
 import prerna.om.Insight;
-import prerna.reactor.agent.stream.AgentRunStreamService;
 import prerna.sablecc2.PixelRunner;
-import prerna.security.SecretRedactor;
 
 public final class PixelJobManager {
 
@@ -76,7 +74,7 @@ public final class PixelJobManager {
 	private static volatile PixelJobManager manager = new PixelJobManager();
 
 	// keeps the job to thread
-	private Map<String, PixelJobRunner> runnerPool = new ConcurrentHashMap<>();
+	private Map<String, PixelJobThread> threadPool = new ConcurrentHashMap<>();
 
 	// Map of job id to its standard output
 	private Map<String, JobOutputHolder<String>> jobStdOut = new ConcurrentHashMap<>();
@@ -112,25 +110,25 @@ public final class PixelJobManager {
 		return manager;
 	}
 
-	public PixelJobRunner makeJob(Insight insight, String sessionId, String routeId) {
+	public PixelJobThread makeJob(Insight insight, String sessionId, String routeId) {
 		String jobId = GUID.v7().toUUID().toString();
-		PixelJobRunner jobRunner = new PixelJobRunner(jobId, insight, sessionId, routeId);
-		runnerPool.put(jobId, jobRunner);
-		return jobRunner;
+		PixelJobThread jt = new PixelJobThread(jobId, insight, sessionId, routeId);
+		threadPool.put(jobId, jt);
+		return jt;
 	}
 
-	public PixelJobRunner makeJob(String jobId, Insight insight, String sessionId, String routeId) {
-		PixelJobRunner jobRunner = new PixelJobRunner(jobId, insight, sessionId, routeId);
-		runnerPool.put(jobId, jobRunner);
-		return jobRunner;
+	public PixelJobThread makeJob(String jobId, Insight insight, String sessionId, String routeId) {
+		PixelJobThread jt = new PixelJobThread(jobId, insight, sessionId, routeId);
+		threadPool.put(jobId, jt);
+		return jt;
 	}
 
-	public PixelJobRunner removeJob(String jobId) {
-		return runnerPool.remove(jobId);
+	public PixelJobThread removeJob(String jobId) {
+		return threadPool.remove(jobId);
 	}
 
-	public PixelJobRunner getJob(String jobId) {
-		return runnerPool.get(jobId);
+	public PixelJobThread getJob(String jobId) {
+		return threadPool.get(jobId);
 	}
 
 	/**
@@ -182,7 +180,7 @@ public final class PixelJobManager {
 		JobOutputHolder<String> holder = jobError.computeIfAbsent(jobId, k -> new JobOutputHolder<>());
 		holder.lock.lock();
 		try {
-			holder.outputList.add(SecretRedactor.redactError(stdErr));
+			holder.outputList.add(stdErr);
 		} finally {
 			holder.lock.unlock();
 		}
@@ -219,16 +217,7 @@ public final class PixelJobManager {
 	 * @param stream
 	 */
 	public void addStreamOut(String jobId, Map<String, Object> stream) {
-		// An agent run's job id: the run's stream session on this server takes the
-		// payload, and AgentRunStreamService makes the run's item events from it
-		if (AgentRunStreamService.get().isRegistered(jobId)) {
-			AgentRunStreamService.get().acceptEnvelope(jobId, stream);
-			return;
-		}
-		// Any other job keeps the payload in its own buffer, which the pixel job
-		// poll reads through getStreamOut
 		JobOutputHolder<Map<String, Object>> holder = jobStreamMap.computeIfAbsent(jobId, k -> new JobOutputHolder<>());
-		// The buffer's lock keeps this add apart from a poll reading the buffer
 		holder.lock.lock();
 		try {
 			holder.outputList.add(stream);
@@ -263,7 +252,7 @@ public final class PixelJobManager {
 	}
 
 	public String getStatus(String jobId) {
-		PixelJobRunner job = runnerPool.get(jobId);
+		PixelJobThread job = threadPool.get(jobId);
 		if (job == null) {
 			return PixelJobStatus.UNKNOWN_JOB.getValue();
 		}
@@ -280,7 +269,7 @@ public final class PixelJobManager {
 	}
 
 	public void flagStatus(String jobId, PixelJobStatus status) {
-		PixelJobRunner job = runnerPool.get(jobId);
+		PixelJobThread job = threadPool.get(jobId);
 		if (job != null) {
 			job.setStatus(status);
 		}
@@ -291,7 +280,7 @@ public final class PixelJobManager {
 			return InterruptResult.NOT_FOUND;
 		}
 
-		PixelJobRunner pixelThread = runnerPool.get(jobId);
+		PixelJobThread pixelThread = threadPool.get(jobId);
 		if (pixelThread == null) {
 			return InterruptResult.NOT_FOUND;
 		}
@@ -307,11 +296,11 @@ public final class PixelJobManager {
 	}
 
 	public PixelRunner getOutput(String jobId) {
-		PixelJobRunner jobRunner = runnerPool.get(jobId);
-		if (jobRunner == null) {
+		PixelJobThread jt = threadPool.get(jobId);
+		if (jt == null) {
 			return null;
 		}
-		return jobRunner.getRunner();
+		return jt.getRunner();
 	}
 
 	/**

@@ -37,17 +37,16 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
+import prerna.reactor.project.fs.CopyAppAssetsToInsightReactor;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.AssetUtility;
 import prerna.util.Constants;
-import prerna.util.EngineUtility;
-import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
 public class CopyAppAssetsToInsightReactor extends AbstractReactor {
@@ -62,15 +61,17 @@ public class CopyAppAssetsToInsightReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
+
 		User user = this.insight.getUser();
+		// check if user is logged in
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		String projectId = this.keyValue.get(this.keysToGet[0]);
-		// editors/owners can copy any asset; view-only users are confined to the public
-		// folder
-		boolean canEdit = SecurityProjectUtils.userCanEditProject(user, projectId);
-		if (!canEdit && !SecurityProjectUtils.userCanViewProject(user, projectId)) {
+		if (!SecurityProjectUtils.userCanViewProject(user, projectId)) {
 			throw new IllegalArgumentException(
-					"Project " + projectId + " does not exist or user does not have access to view assets.");
+					"Project " + projectId + " does not exist or user does not have access to edit assets.");
 		}
 		IProject project = Utility.getProject(projectId);
 
@@ -82,8 +83,7 @@ public class CopyAppAssetsToInsightReactor extends AbstractReactor {
 		}
 
 		String insightFolder = this.insight.getInsightFolder();
-		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
+		String assetFolder = AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId());
 		// Check strict script source settings once
 		boolean strictScriptSource = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE));
 
@@ -91,12 +91,6 @@ public class CopyAppAssetsToInsightReactor extends AbstractReactor {
 		for (int i = 0; i < filePaths.size(); i++) {
 			String rawFileName = filePaths.get(i).trim();
 			String fileName = Utility.normalizePath(rawFileName);
-
-			// view-only users may only copy files from within the public folder
-			if (!canEdit && !FileSystemUtil.isWithinPublicAssetFolder(fileName)) {
-				throw new IllegalArgumentException(
-						"User only has read access to the 'public' folder within the assets folder.");
-			}
 
 			// limit saving R/Py Files in prod - no new files can be created but they can be
 			// sourced
@@ -115,9 +109,6 @@ public class CopyAppAssetsToInsightReactor extends AbstractReactor {
 			if (fileName == null || fileName.isEmpty()) {
 				continue;
 			}
-			while (fileName.startsWith("/")) {
-				fileName = fileName.substring(1);
-			}
 
 			String filePath = assetFolder + "/" + fileName;
 			File file = new File(filePath);
@@ -128,8 +119,8 @@ public class CopyAppAssetsToInsightReactor extends AbstractReactor {
 			try {
 				FileUtils.copyFile(file, insightFile);
 			} catch (IOException e) {
-				classLogger.error("Error copying asset file {} to the insight folder", fileName, e);
-				NounMetadata error = NounMetadata.getErrorNounMessage("Unable to copy file: " + fileName);
+				classLogger.error(Constants.STACKTRACE, e);
+				NounMetadata error = NounMetadata.getErrorNounMessage("Unable to save file: " + fileName);
 				SemossPixelException exception = new SemossPixelException(error);
 				exception.setContinueThreadOfExecution(false);
 				throw exception;
@@ -141,11 +132,18 @@ public class CopyAppAssetsToInsightReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Copy a single or multiple files from the projects assets folder to the current insight")
-				.key(ReactorKeysEnum.PROJECT, "The unique id for the project/app").key(ReactorKeysEnum.FILE_PATH,
-						"Names of the file(s) to copy. This relative path should assume the prefix of '/version/assets/' and not include the prefix in the string value.");
+	public String getReactorDescription() {
+		return "Copy a single or multiple files from the projects assets folder to the current insight";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
+			return "The unique id for the project/app";
+		} else if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return "Names of the file(s) to copy. This relative path should assume the prefix of '/version/assets/' and not include the prefix in the string value.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

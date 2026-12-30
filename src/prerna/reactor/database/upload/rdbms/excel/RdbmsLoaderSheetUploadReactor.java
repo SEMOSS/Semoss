@@ -32,10 +32,12 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Enumeration;
+import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Vector;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -56,13 +58,13 @@ import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.poi.main.helper.excel.ExcelParsing;
 import prerna.poi.main.helper.excel.ExcelRange;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.database.upload.AbstractDatabaseUploadFileReactor;
 import prerna.reactor.database.upload.rdbms.RdbmsUploadReactorUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -74,24 +76,17 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 
 	private static final Logger classLogger = LogManager.getLogger(RdbmsLoaderSheetUploadReactor.class);
 
-	private Map<String, String> sqlHash = new HashMap<>();
-	private Map<String, Map<String, String>> concepts = new HashMap<>();
-	private Map<String, List<String>> relations = new HashMap<>();
-	private Map<String, String> sheets = new HashMap<>();
+	private Map<String, String> sqlHash = new Hashtable<String, String>();
+	private Hashtable<String, Hashtable<String, String>> concepts = new Hashtable<String, Hashtable<String, String>>();
+	private Hashtable<String, Vector<String>> relations = new Hashtable<String, Vector<String>>();
+	private Hashtable<String, String> sheets = new Hashtable<String, String>();
 
 	private int indexUniqueId = 1;
-	private List<String> tempIndexAddedList = new ArrayList<>();
-	private List<String> tempIndexDropList = new ArrayList<>();
+	private List<String> tempIndexAddedList = new Vector<String>();
+	private List<String> tempIndexDropList = new Vector<String>();
 
 	public RdbmsLoaderSheetUploadReactor() {
 		this.keysToGet = new String[] { UploadInputUtility.DATABASE, UploadInputUtility.FILE_PATH };
-	}
-
-	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Uploads an Excel file that follows the SEMOSS loader-sheet format to create a relational (RDBMS) database. "
-						+ "The 'Loader' tab specifies which sheets to load, and node/relationship sheets define the tables and their foreign-key relationships.");
 	}
 
 	@Override
@@ -104,41 +99,41 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 			throw e;
 		}
 		int stepCounter = 1;
-		logger.info("{}. Create metadata for database...", stepCounter);
+		logger.info(stepCounter + ". Create metadata for database...");
 		File owlFile = UploadUtilities.generateOwlFile(IEngine.CATALOG_TYPE.DATABASE, this.databaseId, newDatabaseName);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create properties file for database...", stepCounter);
-		this.tempSmss = UploadUtilities.createTemporaryFileBasedRdbmsSmss(this.databaseId, newDatabaseName, owlFile,
+		logger.info(stepCounter + ". Create properties file for database...");
+		this.tempSmss = UploadUtilities.createTemporaryRdbmsSmss(this.databaseId, newDatabaseName, owlFile,
 				RdbmsTypeEnum.H2_DB, null);
 		UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.databaseId, this.tempSmss.getAbsolutePath());
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create database store...", stepCounter);
+		logger.info(stepCounter + ". Create database store...");
 		this.database = new RDBMSNativeEngine();
 		this.database.setEngineId(this.databaseId);
 		this.database.setEngineName(newDatabaseName);
 		Properties smssProps = Utility.loadProperties(this.tempSmss.getAbsolutePath());
 		smssProps.put("TEMP", true);
 		this.database.open(smssProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		/*
 		 * Load Data
 		 */
-		logger.info("{}. Parsing file metadata...", stepCounter);
+		logger.info(stepCounter + ". Parsing file metadata...");
 		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
 		importFileRDBMS((RDBMSNativeEngine) this.database, owlEngine, filePath);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		/*
 		 * Back to normal database flow
 		 */
-		logger.info("{}. Commit database metadata...", stepCounter);
+		logger.info(stepCounter + ". Commit database metadata...");
 		owlEngine.commit();
 		owlEngine.export();
 		owlEngine.close();
@@ -147,7 +142,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 		// scriptFile.close();
 		// }
 		// and rename .temp to .smss
-		logger.info("{}. Complete...", stepCounter);
+		logger.info(stepCounter + ". Complete...");
 		stepCounter++;
 	}
 
@@ -162,6 +157,8 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 
 	}
 
+	//////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////
 	/**
 	 * Load the excel workbook, determine which sheets to load in workbook from the
 	 * Loader tab
@@ -173,8 +170,11 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 	 */
 	public void importFileRDBMS(IRDBMSEngine database, WriteOWLEngine owlEngine, String fileName)
 			throws FileNotFoundException, IOException {
-		try (FileInputStream poiReader = new FileInputStream(fileName);
-				Workbook workbook = WorkbookFactory.create(poiReader)) {
+		Workbook workbook = null;
+		FileInputStream poiReader = null;
+		try {
+			poiReader = new FileInputStream(fileName);
+			workbook = WorkbookFactory.create(poiReader);
 			// load the Loader tab to determine which sheets to load
 			Sheet lSheet = workbook.getSheet("Loader");
 			if (lSheet == null) {
@@ -229,33 +229,63 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 			synchronizeRelations();
 
 			// now I need to create the tables
-			for (String thisConcept : concepts.keySet()) {
+			Enumeration<String> conceptKeys = concepts.keys();
+			while (conceptKeys.hasMoreElements()) {
+				String thisConcept = conceptKeys.nextElement();
 				createTable(database, owlEngine, thisConcept);
 				processTable(database, thisConcept, workbook);
 			}
 			// I need to first create all the concepts
 			// then all the relationships
-			for (String thisConcept : relations.keySet()) {
-				List<String> allRels = relations.get(thisConcept);
+			Enumeration<String> relationConcepts = relations.keys();
+			while (relationConcepts.hasMoreElements()) {
+				String thisConcept = relationConcepts.nextElement();
+				Vector<String> allRels = relations.get(thisConcept);
 				if (!allRels.isEmpty()) {
 					createRelations(database, owlEngine, thisConcept, allRels, workbook);
 				}
 
 				// for(int toIndex = 0;toIndex < allRels.size();toIndex++)
 				// // now process each one of these things
-				// createRelations(thisConcept, allRels.get(toIndex), workbook);
+				// createRelations(thisConcept, allRels.elementAt(toIndex), workbook);
 			}
 		} catch (FileNotFoundException e) {
-			classLogger.error("Could not find Excel file at path '{}'", fileName, e);
+			if (e.getMessage() != null && !e.getMessage().isEmpty()) {
+				classLogger.error(e.getMessage());
+			}
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new FileNotFoundException("Could not find Excel file located at " + fileName);
 		} catch (IOException e) {
-			classLogger.error("Error reading Excel file at path '{}'", fileName, e);
+			if (e.getMessage() != null && !e.getMessage().isEmpty()) {
+				classLogger.error(e.getMessage());
+			}
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IOException("Could not read Excel file located at " + fileName);
 		} catch (Exception e) {
-			classLogger.error("Invalid or unreadable Excel file at path '{}'", fileName, e);
+			if (e.getMessage() != null && !e.getMessage().isEmpty()) {
+				classLogger.error(e.getMessage());
+			}
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IOException("File: " + fileName + " is not a valid Microsoft Excel (.xlsx, .xlsm) file");
 		} finally {
 			owlEngine.close();
+
+			if (poiReader != null) {
+				try {
+					poiReader.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+					throw new IOException("Could not close Excel file stream");
+				}
+			}
+			if (workbook != null) {
+				try {
+					workbook.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+					// throw new IOException("Could not close Excel workbook");
+				}
+			}
 		}
 	}
 
@@ -267,7 +297,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 		// if the row is present
 		Sheet lSheet = workbook.getSheet(sheetName);
 
-		this.logger.info("Processing Sheet..  {}", sheetName);
+		this.logger.info("Processing Sheet..  " + sheetName);
 
 		// we need to convert from the generic data types from the FE to the sql
 		// specific types
@@ -315,17 +345,17 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 					String toName = header.getCell(2).getStringCellValue();
 					toName = Utility.cleanString(toName, true);
 
-					List<String> relatedTo = new ArrayList<>();
+					Vector<String> relatedTo = new Vector<String>();
 					if (relations.containsKey(fromName)) {
 						relatedTo = relations.get(fromName);
 					}
 
-					relatedTo.add(toName);
+					relatedTo.addElement(toName);
 					relations.put(fromName, relatedTo);
 
 					// if the concepts dont have relation key
 					if (!concepts.containsKey(fromName)) {
-						Map<String, String> props = new HashMap<>();
+						Hashtable<String, String> props = new Hashtable<String, String>();
 						// props.put(fromName, initTypes[1]);
 						props.put(fromName, sqlDataTypes[1]);
 						concepts.put(fromName, props);
@@ -333,7 +363,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 
 					// if the concepts dont have relation key
 					if (!concepts.containsKey(toName)) {
-						Map<String, String> props = new HashMap<>();
+						Hashtable<String, String> props = new Hashtable<String, String>();
 						// props.put(toName, initTypes[2]);
 						props.put(toName, sqlDataTypes[2]);
 						concepts.put(toName, props);
@@ -362,14 +392,15 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 					conceptName = Utility.cleanString(conceptName, true);
 
 					sheets.put(conceptName, sheetName);
-					Map<String, String> nodeProps = new HashMap<>();
+					Hashtable<String, String> nodeProps = new Hashtable<String, String>();
 
 					if (concepts.containsKey(conceptName)) {
 						nodeProps = concepts.get(conceptName);
 					}
 
 					/*
-					 * else { nodeProps = new HashMap<>(); nodeProps.put(conceptName, types[1]); }
+					 * else { nodeProps = new Hashtable<String, String>();
+					 * nodeProps.put(conceptName, types[1]); }
 					 */
 					// process it as a concept
 					for (int colIndex = 0; colIndex < types.length; colIndex++) {
@@ -387,18 +418,21 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 	}
 
 	private void synchronizeRelations() {
-		for (String relKey : relations.keySet()) {
-			List<String> theseRelations = relations.get(relKey);
+		Enumeration<String> relationKeys = relations.keys();
 
-			Map<String, String> prop1 = concepts.get(relKey);
+		while (relationKeys.hasMoreElements()) {
+			String relKey = relationKeys.nextElement();
+			Vector<String> theseRelations = relations.get(relKey);
+
+			Hashtable<String, String> prop1 = concepts.get(relKey);
 			// if(prop1 == null)
-			// prop1 = new HashMap<>();
+			// prop1 = new Hashtable<String, String>();
 
 			for (int relIndex = 0; relIndex < theseRelations.size(); relIndex++) {
-				String thisConcept = theseRelations.get(relIndex);
-				Map<String, String> prop2 = concepts.get(thisConcept);
+				String thisConcept = theseRelations.elementAt(relIndex);
+				Hashtable<String, String> prop2 = concepts.get(thisConcept);
 				// if(prop2 == null)
-				// prop2 = new HashMap<>();
+				// prop2 = new Hashtable<String, String>();
 
 				// affinity is used to which table to get when I get to this
 				// relation
@@ -433,7 +467,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 	}
 
 	private void createTable(IRDBMSEngine database, WriteOWLEngine owlEngine, String thisConcept) {
-		Map<String, String> props = concepts.get(thisConcept);
+		Hashtable<String, String> props = concepts.get(thisConcept);
 
 		String conceptType = props.get(thisConcept);
 
@@ -450,7 +484,10 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 
 		// while for create it is fine
 		// I have to somehow figure out a way to get rid of most of the other stuff
-		for (String fieldName : props.keySet()) {
+		Enumeration<String> fields = props.keys();
+
+		while (fields.hasMoreElements()) {
+			String fieldName = fields.nextElement();
 			String fieldType = props.get(fieldName);
 			createString = createString + " , " + fieldName + " " + fieldType;
 
@@ -468,8 +505,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 		try {
 			database.insertData(createString);
 		} catch (Exception e) {
-			classLogger.error("Error executing CREATE TABLE statement for concept '{}': {}", thisConcept,
-					e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 		// now I say process this table ?
 
@@ -552,8 +588,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 				try {
 					database.insertData(inserter + values);
 				} catch (Exception e) {
-					classLogger.error("Error inserting row {} into table '{}': {}", rowIndex, conceptName,
-							e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
@@ -630,8 +665,9 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 						+ " = '" + AbstractSqlQueryUtil.escapeForSQLStatement(cells[setter]) + "' AND " + tableToInsert
 						+ "_FK IS NULL";
 				boolean isInsert = false;
-				try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(database,
-						getRowCountQuery)) {
+				IRawSelectWrapper wrapper = null;
+				try {
+					wrapper = WrapperManager.getInstance().getRawWrapper(database, getRowCountQuery);
 					if (wrapper.hasNext()) {
 						String rowcount = wrapper.next().getValues()[0].toString();
 						if (rowcount.equals("0")) {
@@ -639,15 +675,22 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 						}
 					}
 				} catch (Exception e) {
-					classLogger.error("Error executing row count query on table '{}' for relation processing: {}",
-							tableToSet, e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
+				} finally {
+					if (wrapper != null) {
+						try {
+							wrapper.close();
+						} catch (IOException e) {
+							logger.error(Constants.STACKTRACE, e);
+						}
+					}
 				}
 
 				if (isInsert) {
 					// we want to pull all concept values from query
 					String colsToSelect = "";
 					List<String> cols = new ArrayList<String>();
-					Map<String, String> propsToSelect = concepts.get(tableToSet);
+					Hashtable<String, String> propsToSelect = concepts.get(tableToSet);
 					for (String prop : propsToSelect.keySet()) {
 						if (prop.equalsIgnoreCase(tableToSet) || prop.endsWith("_FK")) {
 							continue;
@@ -748,7 +791,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 		String[] types = new String[numCells];
 
 		ExcelRange r = new ExcelRange(startCol, numCells, startRow, numRows);
-		this.logger.info("Predicting datatypes for sheet = {}", lSheet.getSheetName());
+		this.logger.info("Predicting datatypes for sheet = " + lSheet.getSheetName());
 		Object[][] prediction = ExcelParsing.predictTypes(lSheet, r.getRangeSyntax());
 
 		// we will keep types[i] to be null
@@ -798,8 +841,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 			try {
 				database.insertData(createIndex);
 			} catch (Exception e) {
-				logger.error("Error creating index '{}' on table '{}': {}", indexName, cleanTableKey, e.getMessage(),
-						e);
+				logger.error(Constants.STACKTRACE, e);
 			}
 			tempIndexAddedList.add(indexOnTable);
 			tempIndexDropList.add(dropIndex);
@@ -819,8 +861,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 				try {
 					database.insertData(createIndex);
 				} catch (Exception e) {
-					logger.error("Error creating index '{}' on table '{}': {}", indexName, cleanTableKey,
-							e.getMessage(), e);
+					logger.error(Constants.STACKTRACE, e);
 				}
 				tempIndexDropList.add(dropIndex);
 				tempIndexAddedList.add(indexOnTable);

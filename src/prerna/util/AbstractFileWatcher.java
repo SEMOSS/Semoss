@@ -42,30 +42,29 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.pipeline.PlatformOperation;
 
 /**
- * Interface that provides a common protocol for objects that wish to execute
- * code while they are active. Used to filter filenames. Opens up a thread and
- * watches the file.
+ * Interface that provides a common protocol for objects that wish to execute code while they are active. 
+ * Used to filter filenames.
+ * Opens up a thread and watches the file.
  */
 public abstract class AbstractFileWatcher implements Runnable, FilenameFilter {
 
 	protected static final Logger classLogger = LogManager.getLogger(AbstractFileWatcher.class);
-
-	private static final String CATALOG_OPERATION = "catalog engines and projects";
-
+	
 	// processes the files with the given extension
 	protected String folderToWatch = null;
 	protected String extension = null;
-
+	
+	// this is used for us to determine how to stop the thread
+	private boolean stop = false;
+	
 	// the type of engine for this
 	protected IEngine.CATALOG_TYPE engineType;
-
+	
 	/**
 	 * Sets folder to watch.
-	 *
-	 * @param folderToWatch String Folder to watch.
+	 * @param folderToWatch String		Folder to watch.
 	 */
 	public void setFolderToWatch(String folderToWatch) {
 		this.folderToWatch = folderToWatch;
@@ -73,15 +72,14 @@ public abstract class AbstractFileWatcher implements Runnable, FilenameFilter {
 
 	/**
 	 * Sets extension of files.
-	 *
-	 * @param extension String Extension of files.
+	 * @param extension String		Extension of files.
 	 */
 	public void setExtension(String extension) {
 		this.extension = extension;
 	}
-
+	
 	/**
-	 *
+	 * 
 	 * @return
 	 */
 	public IEngine.CATALOG_TYPE getEngineType() {
@@ -89,7 +87,7 @@ public abstract class AbstractFileWatcher implements Runnable, FilenameFilter {
 	}
 
 	/**
-	 *
+	 * 
 	 * @param engineType
 	 */
 	public void setEngineType(IEngine.CATALOG_TYPE engineType) {
@@ -100,132 +98,134 @@ public abstract class AbstractFileWatcher implements Runnable, FilenameFilter {
 	 * Used in the starter class for loading files.
 	 */
 	public abstract void loadFirst();
-
+	
 	/**
 	 * Processes the file.
-	 *
-	 * @param fileName String Name of the file.
+	 * @param fileName String		Name of the file.
 	 */
 	public abstract void process(String fileName);
-
+	
 	/**
-	 * Optional method to be overriden So that a watcher can perform any required
-	 * operations Prior to starting up its own thread
+	 * Optional method to be overriden
+	 * So that a watcher can perform any required operations
+	 * Prior to starting up its own thread
 	 */
 	public void init() {
-
+		
 	}
-
+	
 	/**
-	 * Starts the thread and processes new files from a given directory. Cataloging
-	 * the files it finds is a platform operation, the platform's own work for no
-	 * user.
+	 * Starts the thread and processes new files from a given directory.
 	 */
 	@Override
 	public void run() {
-		classLogger.info("Starting watcher thread for type {} with class {} and thread ID {}", this.engineType,
-				this.getClass().getName(), Thread.currentThread().threadId());
-		try (PlatformOperation operation = PlatformOperation.begin(CATALOG_OPERATION)) {
-			loadFirst();
-		}
+		classLogger.info("Starting Watcher Thread for type " 
+				+ this.engineType + " with class " 
+				+ this.getClass().getName() + " with ID " 
+				+ Thread.currentThread().getId());
+		loadFirst();
 
 		WatchService watcher = null;
 		try {
 			watcher = FileSystems.getDefault().newWatchService();
-		} catch (IOException e) {
-			classLogger.error("Failed to create WatchService for folder {}", this.folderToWatch, e);
+		} catch(IOException e) {
+			classLogger.error(Constants.STACKTRACE, e);
 			return;
 		}
-
+		
 		WatchKey key = null;
 		Path dir = (new File(this.folderToWatch)).toPath();
 		try {
-			key = dir.register(watcher, StandardWatchEventKinds.ENTRY_CREATE);
+		    key = dir.register(watcher, StandardWatchEventKinds.ENTRY_CREATE);
 		} catch (IOException e) {
-			classLogger.error("Failed to register watch key for directory {}", this.folderToWatch, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			return;
 		}
 
-		while (!Thread.currentThread().isInterrupted()) {
+		while(!stop) {
 			try {
 				key = watcher.take();
 			} catch (InterruptedException x) {
-				classLogger.error("Watcher thread interrupted while waiting for events in {}", this.folderToWatch, x);
-				if (watcher != null) {
+				classLogger.error(Constants.STACKTRACE, x);
+				if(watcher != null) {
 					try {
 						watcher.close();
 					} catch (IOException e) {
-						classLogger.error("Failed to close WatchService after thread interruption", e);
+						classLogger.error(Constants.STACKTRACE, e);
 					}
 				}
 				return;
 			}
 
-			for (WatchEvent<?> event : key.pollEvents()) {
+			for(WatchEvent<?> event: key.pollEvents()) {
 				Kind<?> kind = event.kind();
-				if (kind == StandardWatchEventKinds.ENTRY_CREATE) {
+				if(kind == StandardWatchEventKinds.ENTRY_CREATE) {
 					String newFile = event.context() + "";
-					if (newFile.endsWith(extension)) {
-						// delay to ensure file is fully written
+					if(newFile.endsWith(extension)) {
+						// cause a delay
+						// to ensure file is fully
+						// written
 						try {
 							Thread.sleep(2000);
 						} catch (InterruptedException e) {
-							classLogger.error("Sleep interrupted while waiting for file {} to finish writing", newFile,
-									e);
+							classLogger.error(Constants.STACKTRACE, e);
 						}
-
-						try (PlatformOperation operation = PlatformOperation.begin(CATALOG_OPERATION)) {
+						
+						try {
 							process(newFile);
-						} catch (RuntimeException e) {
-							classLogger.error("Failed to process new file {}", newFile, e);
+						} catch(RuntimeException e) {
+							classLogger.error(Constants.STACKTRACE, e);
 						}
 					} else {
 						String filePath = folderToWatch + "/" + newFile;
 						File file = new File(filePath);
-						if (file.exists()) {
-							if (file.isDirectory()) {
-								classLogger.info("File watcher ignoring new directory: {}", newFile);
+						if(file.exists()) {
+							if(file.isDirectory()) {
+								classLogger.info("File Watcher Ignoring Folder " + newFile);
 							} else {
-								classLogger.info("File watcher ignoring file with non-matching extension: {}", newFile);
+								classLogger.info("File Watcher Ignoring File " + newFile);
 							}
 						} else {
-							classLogger.info("Ignoring {}: no longer exists (transient or already-removed entry)",
-									newFile);
+							classLogger.info("Ignoring Folder/File " + newFile + " that has already been removed");
 						}
 					}
 				}
 			}
 
-			// Reset the key
+			// Reset the key 
 			// required to receive further watch events
 			key.reset();
 		}
 
 		// close streams
-		if (key != null) {
+		if(key != null) {
 			key.cancel();
 		}
-		if (watcher != null) {
+		if(watcher != null) {
 			try {
 				watcher.close();
 			} catch (IOException e) {
-				classLogger.error("Failed to close WatchService on shutdown", e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
-	}
+	}	
 
 	/**
 	 * Tests if a specified file should be included in a file list.
-	 *
-	 * @param arg0 File Folder in which the file was found.
-	 * @param arg1 String Name of the file.
-	 *
-	 * @return True if the name should be included in the file list.
-	 */
-
+	 * @param arg0 File			Folder in which the file was found.
+	 * @param arg1 String		Name of the file.
+	
+	 * @return 					True if the name should be included in the file list. */
+	
 	@Override
 	public boolean accept(File arg0, String arg1) {
 		return arg1.endsWith(extension);
 	}
-
+	
+	/**
+	 * Switch the thread to finish running
+	 */
+	public void shutdown() 	{
+		this.stop  = true;
+	}
 }

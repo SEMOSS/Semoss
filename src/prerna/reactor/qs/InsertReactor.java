@@ -27,7 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.qs;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,7 +45,9 @@ import prerna.date.SemossDate;
 import prerna.ds.rdbms.AbstractRdbmsFrame;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.rdbms.AuditDatabase;
 import prerna.query.querystruct.AbstractQueryStruct;
+import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
 import prerna.query.querystruct.selectors.IQuerySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.transform.QSAliasToPhysicalConverter;
@@ -56,201 +58,202 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.usertracking.DatabaseWriteAudit;
+import prerna.util.Constants;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 
 public class InsertReactor extends AbstractReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(InsertReactor.class);
-
-	private static final String REACTOR_NAME = "Insert";
+	
+	private static final Logger logger = LogManager.getLogger(InsertReactor.class);
 
 	private NounMetadata qStruct = null;
-
+	
 	public InsertReactor() {
-		this.keysToGet = new String[] { "into", "values", "commit", ReactorKeysEnum.CUSTOM_SUCCESS_MESSAGE.getKey() };
+		this.keysToGet = new String[] {"into", "values", "commit", ReactorKeysEnum.CUSTOM_SUCCESS_MESSAGE.getKey()};
 	}
-
+	
 	/*
-	 * Pixel can contain a <UUID> value which will be replaced with
-	 * UUID.randomUUID() Pixel can also contain <USER_ID> value which will be
-	 * replaced with the main user id upon inserting into the database
+	 * Pixel can contain a <UUID> value which 
+	 * will be replaced with UUID.randomUUID() 
+	 * Pixel can also contain <USER_ID> value which
+	 * will be replaced with the main user id
+	 * upon inserting into the database
 	 */
-
+	
 	@Override
 	public NounMetadata execute() {
-		if (qStruct == null) {
+		if(qStruct == null) {
 			qStruct = getQueryStruct();
 		}
-
+		
 		AbstractQueryStruct qs = (AbstractQueryStruct) qStruct.getValue();
 		IRDBMSEngine database = null;
 		ITableDataFrame frame = null;
 		AbstractSqlQueryUtil queryUtil = null;
 		String userId = "user not defined";
 
-		if (!(qStruct.getValue() instanceof AbstractQueryStruct)) {
+		if(qStruct.getValue() instanceof AbstractQueryStruct) {
+			qs = ((AbstractQueryStruct) qStruct.getValue());
+			if(qs.getQsType() == QUERY_STRUCT_TYPE.ENGINE) {
+				IDatabaseEngine engine = qs.retrieveQueryStructEngine();
+				if(!(engine instanceof IRDBMSEngine)) {
+					throw new IllegalArgumentException("Insert query only works for rdbms databases");
+				}
+				database = (IRDBMSEngine) engine;
+				queryUtil = database.getQueryUtil();
+				// If an engine and the user is defined, then grab it for the audit log
+				User user = this.insight.getUser();
+				if (user != null) {
+					userId = user.getAccessToken(user.getLogins().get(0)).getId();
+				}
+				
+				// check that the user can edit the engine
+				if (!SecurityEngineUtils.userCanEditEngine(user, database.getEngineId())) {
+					throw new IllegalArgumentException("User does not have permission to insert query for this database");
+				}
+			} else if(qs.getQsType() == QUERY_STRUCT_TYPE.FRAME) {
+				frame = qs.getFrame();
+				if(!(frame instanceof AbstractRdbmsFrame)) {
+					throw new IllegalArgumentException("Insert query only works for sql frames");
+				}
+				queryUtil = ((AbstractRdbmsFrame) frame).getQueryUtil();
+			}
+		} else {
 			throw new IllegalArgumentException("Input to exec query requires a query struct");
 		}
 
-		qs = ((AbstractQueryStruct) qStruct.getValue());
-		if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE) {
-			IDatabaseEngine engine = qs.retrieveQueryStructEngine();
-			if (!(engine instanceof IRDBMSEngine)) {
-				throw new IllegalArgumentException("Insert query only works for rdbms databases");
-			}
-			database = (IRDBMSEngine) engine;
-			queryUtil = database.getQueryUtil();
-			// the user id fills any <USER_ID> value in an insert
-			User user = this.insight.getUser();
-			if (user != null) {
-				userId = user.getAccessToken(user.getLogins().get(0)).getId();
-			}
-
-			// check that the user can edit the engine
-			if (!SecurityEngineUtils.userCanEditEngine(user, database.getEngineId())) {
-				throw new IllegalArgumentException("User does not have permission to insert query for this database");
-			}
-		} else if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.FRAME) {
-			frame = qs.getFrame();
-			if (!(frame instanceof AbstractRdbmsFrame)) {
-				throw new IllegalArgumentException("Insert query only works for sql frames");
-			}
-			queryUtil = ((AbstractRdbmsFrame) frame).getQueryUtil();
-		}
-
 		StringBuilder prefixSb = new StringBuilder("INSERT INTO ");
-
+		
 		GenRowStruct colGrs = this.store.getGenRowStruct("into");
 		GenRowStruct valGrs = this.store.getGenRowStruct("values");
 		GenRowStruct commitGrs = this.store.getGenRowStruct("commit");
 		Boolean commit = false;
-		if (commitGrs != null && !commitGrs.isEmpty()) {
+		if(commitGrs != null && !commitGrs.isEmpty()) {
 			commit = Boolean.parseBoolean(commitGrs.get(0) + "");
 		}
-
+		
 		List<IQuerySelector> selectors = new Vector<>();
-		for (int i = 0; i < colGrs.size(); i++) {
+		for(int i = 0; i < colGrs.size(); i++) {
 			String s = colGrs.get(i).toString();
-			selectors.add(new QueryColumnSelector(s));
+			selectors.add(new QueryColumnSelector (s));
 		}
-
-		if (frame != null) {
+		
+		if(frame != null) {
 			qs.setSelectors(selectors);
 			qs = QSAliasToPhysicalConverter.getPhysicalQs(qs, frame.getMetaData());
 			selectors = qs.getSelectors();
 		}
-
+		
 		// Insert table name
 		QueryColumnSelector t = (QueryColumnSelector) selectors.get(0);
 		prefixSb.append(t.getTable()).append(" (");
-
+		
 		// Insert columns
-		for (int i = 0; i < selectors.size(); i++) {
+		for(int i = 0; i < selectors.size(); i++) {
 			QueryColumnSelector c = (QueryColumnSelector) selectors.get(i);
-			if (i > 0) {
+			if(i > 0) {
 				prefixSb.append(", ");
 			}
-			if (c.getColumn().equals(AbstractQueryStruct.PRIM_KEY_PLACEHOLDER)) {
+			if(c.getColumn().equals(AbstractQueryStruct.PRIM_KEY_PLACEHOLDER)) {
 				prefixSb.append(getPrimKey(database, c.getTable()));
 			} else {
 				prefixSb.append(c.getColumn());
 			}
 		}
 		prefixSb.append(") VALUES (");
-
+		
 		String initial = prefixSb.toString();
 		List<Object[]> valueCombinations = flattenCombinations(valGrs);
-
+		
 		// h2/sqlite is file based
 		// so need to do the whole sync across engines
 		// only need for cloud
-		if (ClusterUtil.IS_CLUSTER && database != null) {
+		if(ClusterUtil.IS_CLUSTER && database != null) {
 			RdbmsTypeEnum eType = database.getQueryUtil().getDbType();
-			if (eType == RdbmsTypeEnum.H2_DB || eType == RdbmsTypeEnum.SQLITE) {
-				insertFileEngine(database, queryUtil, initial, valueCombinations, userId);
-				NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN, PixelOperationType.ALTER_DATABASE,
-						PixelOperationType.FORCE_SAVE_DATA_TRANSFORMATION);
+			if(eType == RdbmsTypeEnum.H2_DB || eType == RdbmsTypeEnum.SQLITE) {
+				insertFileEngine(database, queryUtil, initial, valueCombinations, selectors, userId);
+				NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN, PixelOperationType.ALTER_DATABASE, PixelOperationType.FORCE_SAVE_DATA_TRANSFORMATION);
 				String customSuccessMessage = getCustomSuccessMessage();
-				if (customSuccessMessage != null && !customSuccessMessage.isEmpty()) {
+				if(customSuccessMessage != null && !customSuccessMessage.isEmpty()) {
 					noun.addAdditionalReturn(NounMetadata.getSuccessNounMessage(customSuccessMessage));
 				}
 				return noun;
 			}
 		}
-
+		
 		// determine if we can insert booleans as true/false
 		boolean allowBooleanType = queryUtil.allowBooleanDataType();
-
-		// the inserts sent to the database, for its write event
-		List<String> sentQueries = new ArrayList<>();
+		
 		// we are a frame
 		// or a tcp/ip rdbms type
-		for (Object[] values : valueCombinations) {
+		for(Object[] values : valueCombinations) {
 			StringBuilder valuesSb = new StringBuilder();
 			// Insert values
-			for (int i = 0; i < values.length; i++) {
+			for(int i = 0; i < values.length; i++) {
 				// add comma for next value
-				if (i != 0) {
+				if(i != 0) {
 					valuesSb.append(", ");
 				}
-
+				
 				// append the value
-				if (values[i] == null) {
+				if(values[i] == null) {
 					valuesSb.append("NULL");
-				} else if (values[i] instanceof String) {
-					if (values[i].equals("<UUID>")) {
-						valuesSb.append(
-								"'" + AbstractSqlQueryUtil.escapeForSQLStatement(UUID.randomUUID().toString()) + "'");
-					} else if (values[i].equals("<USER_ID>")) {
+				} 
+				else if(values[i] instanceof String) {
+					if(values[i].equals("<UUID>")) {
+						valuesSb.append("'" + AbstractSqlQueryUtil.escapeForSQLStatement(UUID.randomUUID().toString()) + "'");
+					} else if(values[i].equals("<USER_ID>")) {
 						valuesSb.append("'" + AbstractSqlQueryUtil.escapeForSQLStatement(userId) + "'");
 					} else {
 						valuesSb.append("'" + AbstractSqlQueryUtil.escapeForSQLStatement(values[i] + "") + "'");
 					}
-				} else if (values[i] instanceof SemossDate) {
+				}
+				else if(values[i] instanceof SemossDate) {
 					String dateValue = ((SemossDate) values[i]).getFormattedDate();
-					if (dateValue == null || dateValue.isEmpty() || dateValue.equals("null")) {
+					if(dateValue == null || dateValue.isEmpty() || dateValue.equals("null")) {
 						valuesSb.append("NULL, ");
 					} else {
 						valuesSb.append("'" + ((SemossDate) values[i]).getFormattedDate() + "'");
 					}
-				} else if (values[i] instanceof Boolean) {
-					if (allowBooleanType) {
+				}
+				else if(values[i] instanceof Boolean) {
+					if(allowBooleanType) {
 						valuesSb.append(values[i]);
 					} else {
 						// append 1 or 0 based on true/false
-						if (Boolean.parseBoolean(values[i] + "")) {
+						if(Boolean.parseBoolean(values[i] + "")) {
 							valuesSb.append(1);
 						} else {
 							valuesSb.append(0);
 						}
 					}
-				} else {
+				}
+				else {
 					valuesSb.append(values[i]);
 				}
 			}
 			valuesSb.append(")");
 
 			String query = initial + valuesSb.toString();
-			classLogger.info("SQL QUERY....{}", query);
-			if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE) {
-				if (database == null) {
+			logger.info("SQL QUERY...." + query);
+			if(qs.getQsType() == QUERY_STRUCT_TYPE.ENGINE) {
+				if(database == null) {
 					throw new NullPointerException("No engine passed in to insert the data");
 				}
-				int inserted = sentQueries.size();
-				sentQueries.add(query);
 				try {
 					database.insertData(query);
-					if (commit) {
+					if(commit) {
 						database.commit();
 					}
 				} catch (Exception e) {
-					classLogger.error("Failed to insert new records into the database with query {}", query, e);
-					recordInsert(database, sentQueries, valueCombinations.size(), inserted, e);
+					logger.error(Constants.STACKTRACE, e);
 					throw new SemossPixelException(
-							new NounMetadata("An error occurred trying to insert new records in the database",
-									PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+							new NounMetadata("An error occurred trying to insert new records in the database", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+				}
+
+				if (database != null) {
+					AuditDatabase audit = database.generateAudit();
+					audit.auditInsertQuery(selectors, Arrays.asList(values), userId, query);
 				}
 			} else {
 				try {
@@ -258,84 +261,80 @@ public class InsertReactor extends AbstractReactor {
 						((AbstractRdbmsFrame) frame).getBuilder().runQuery(query);
 					}
 				} catch (Exception e) {
-					classLogger.error("Failed to insert new records into the frame with query {}", query, e);
+					logger.error(Constants.STACKTRACE, e);
 					throw new SemossPixelException(
-							new NounMetadata("An error occurred trying to insert new records in the frame",
-									PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+							new NounMetadata("An error occurred trying to insert new records in the frame", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 				}
 			}
 		}
-		if (database != null && !sentQueries.isEmpty()) {
-			recordInsert(database, sentQueries, sentQueries.size(), sentQueries.size(), null);
-		}
 
-		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN, PixelOperationType.ALTER_DATABASE,
-				PixelOperationType.FORCE_SAVE_DATA_TRANSFORMATION);
+		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN, PixelOperationType.ALTER_DATABASE, PixelOperationType.FORCE_SAVE_DATA_TRANSFORMATION);
 		String customSuccessMessage = getCustomSuccessMessage();
-		if (customSuccessMessage != null && !customSuccessMessage.isEmpty()) {
+		if(customSuccessMessage != null && !customSuccessMessage.isEmpty()) {
 			noun.addAdditionalReturn(NounMetadata.getSuccessNounMessage(customSuccessMessage));
 		}
 		return noun;
 	}
-
+	
 	/**
 	 * Insert into the engine
-	 * 
 	 * @param database
 	 * @param initial
 	 * @param valueCombinations
+	 * @param selectors
 	 * @param userId
 	 */
-	private void insertFileEngine(IRDBMSEngine database, AbstractSqlQueryUtil queryUtil, String initial,
-			List<Object[]> valueCombinations, String userId) {
-		synchronized (database) {
+	private void insertFileEngine(IRDBMSEngine database, AbstractSqlQueryUtil queryUtil, 
+			String initial, List<Object[]> valueCombinations, List<IQuerySelector> selectors, String userId) {
+		synchronized(database) {
 			ClusterUtil.pullEngine(database.getEngineId());
-
+			
 			// determine if we can insert booleans as true/false
 			boolean allowBooleanType = queryUtil.allowBooleanDataType();
 
-			// the inserts sent to the database, for its write event
-			List<String> sentQueries = new ArrayList<>();
-			for (Object[] values : valueCombinations) {
+			for(Object[] values : valueCombinations) {
 				StringBuilder valuesSb = new StringBuilder();
 				// insert values
-				for (int i = 0; i < values.length; i++) {
+				for(int i = 0; i < values.length; i++) {
 					// add comma for next value
-					if (i != 0) {
+					if(i != 0) {
 						valuesSb.append(", ");
 					}
-
+					
 					// append the value
-					if (values[i] == null) {
+					if(values[i] == null) {
 						valuesSb.append("NULL");
-					} else if (values[i] instanceof String) {
-						if (values[i].equals("<UUID>")) {
-							valuesSb.append("'"
-									+ AbstractSqlQueryUtil.escapeForSQLStatement(UUID.randomUUID().toString()) + "'");
-						} else if (values[i].equals("<USER_ID>")) {
+					} 
+					else if(values[i] instanceof String) {
+						if(values[i].equals("<UUID>")) {
+							valuesSb.append("'" + AbstractSqlQueryUtil.escapeForSQLStatement(UUID.randomUUID().toString()) + "'");
+						} else if(values[i].equals("<USER_ID>")) {
 							valuesSb.append("'" + AbstractSqlQueryUtil.escapeForSQLStatement(userId) + "'");
 						} else {
 							valuesSb.append("'" + AbstractSqlQueryUtil.escapeForSQLStatement(values[i] + "") + "'");
 						}
-					} else if (values[i] instanceof SemossDate) {
+					}
+					else if(values[i] instanceof SemossDate) {
 						String dateValue = ((SemossDate) values[i]).getFormattedDate();
-						if (dateValue == null || dateValue.isEmpty() || dateValue.equals("null")) {
+						if(dateValue == null || dateValue.isEmpty() || dateValue.equals("null")) {
 							valuesSb.append("NULL, ");
 						} else {
 							valuesSb.append("'" + ((SemossDate) values[i]).getFormattedDate() + "'");
 						}
-					} else if (values[i] instanceof Boolean) {
-						if (allowBooleanType) {
+					}
+					else if(values[i] instanceof Boolean) {
+						if(allowBooleanType) {
 							valuesSb.append(values[i]);
 						} else {
 							// append 1 or 0 based on true/false
-							if (Boolean.parseBoolean(values[i] + "")) {
+							if(Boolean.parseBoolean(values[i] + "")) {
 								valuesSb.append(1);
 							} else {
 								valuesSb.append(0);
 							}
 						}
-					} else {
+					}
+					else {
 						valuesSb.append(values[i]);
 					}
 				}
@@ -343,70 +342,46 @@ public class InsertReactor extends AbstractReactor {
 				// generate the query
 				String query = initial + valuesSb.toString();
 
-				int inserted = sentQueries.size();
-				sentQueries.add(query);
 				try {
 					database.insertData(query);
+					AuditDatabase audit = database.generateAudit();
+					audit.auditInsertQuery(selectors, Arrays.asList(values), userId, query);
 				} catch (Exception e) {
-					classLogger.error("Failed to insert new records into the database with query {}", query, e);
-					recordInsert(database, sentQueries, valueCombinations.size(), inserted, e);
+					logger.error(Constants.STACKTRACE, e);
 					throw new SemossPixelException(
-							new NounMetadata("An error occurred trying to insert new records in the database",
-									PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+							new NounMetadata("An error occurred trying to insert new records in the database", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 				}
-			}
-			if (!sentQueries.isEmpty()) {
-				recordInsert(database, sentQueries, sentQueries.size(), sentQueries.size(), null);
 			}
 			// push back to the cluster
 			ClusterUtil.pushEngine(database.getEngineId());
 		}
 	}
-
-	/**
-	 * Records the inserts sent to a database as one write event. Each insert
-	 * commits on its own, so the inserts before a failure stay in the database.
-	 *
-	 * @param database    the database inserted into
-	 * @param sentQueries the inserts sent, including the one that failed
-	 * @param statements  the number of inserts the reactor was asked to run
-	 * @param inserted    the number that succeeded
-	 * @param error       the failure that stopped the inserts, or null
-	 */
-	private void recordInsert(IRDBMSEngine database, List<String> sentQueries, int statements, int inserted,
-			Exception error) {
-		// the SQL is hashed only for an engine that keeps its input, which a database
-		// always does, so it is joined only then
-		String sql = database.keepInputOutput() ? String.join(";\n", sentQueries) : null;
-		DatabaseWriteAudit.record(this.insight, database,
-				DatabaseWriteAudit.Write.perStatement(REACTOR_NAME, sql, statements, inserted, inserted, error));
-	}
-
+	
 	private NounMetadata getQueryStruct() {
 		GenRowStruct allNouns = getNounStore().getGenRowStruct(PixelDataType.QUERY_STRUCT.getKey());
 		NounMetadata queryStruct = null;
-		if (allNouns != null) {
+		if(allNouns != null) {
 			return allNouns.getNoun(0);
-		}
+		} 
 		return queryStruct;
 	}
-
+	
 	private List<Object[]> flattenCombinations(GenRowStruct valGrs) {
 		List<Object[]> combinations = new Vector<>();
-
+		
 		Map<Integer, Integer> currIndexMap = new HashMap<>();
-
+		
 		int numInputs = valGrs.size();
 		boolean moreCombinations = true;
-		while (moreCombinations) {
+		while(moreCombinations) {
 			Object[] row = new Object[numInputs];
-			for (int i = 0; i < numInputs; i++) {
-
+			for(int i = 0; i < numInputs; i++) {
+				
 				Object thisValue = null;
 				Object result = valGrs.get(i);
-				if (result instanceof List) {
+				if(result instanceof List) {
 					// if we know which index to grab, lets just grab it
-					if (currIndexMap.containsKey(Integer.valueOf(i))) {
+					if(currIndexMap.containsKey(Integer.valueOf(i))) {
 						Integer indexToGrab = currIndexMap.get(Integer.valueOf(i));
 						thisValue = ((List) result).get(indexToGrab);
 					} else {
@@ -416,30 +391,31 @@ public class InsertReactor extends AbstractReactor {
 				} else {
 					thisValue = result;
 				}
-
+				
 				// set the value into the current row
 				// if this is an array of more than 1 value
-				// then it is a list of noun metadatas
+				// then it is a list of noun metadatas 
 				// and we need to get the value
-				if (thisValue instanceof NounMetadata) {
-					row[i] = ((NounMetadata) thisValue).getValue();
+				if(thisValue instanceof NounMetadata) {
+					row[i] = ((NounMetadata)thisValue).getValue();
 				} else {
 					row[i] = thisValue;
 				}
 			}
 			combinations.add(row);
-
+			
+			
 			// now we need to know if we should update curr index map
 			// or if we are done
 			boolean loopAgain = false;
-			UPDATE_LOOP: for (int i = numInputs - 1; i >= 0; i--) {
+			UPDATE_LOOP : for(int i = numInputs-1; i >=0 ; i--) {
 				// we start at the last list
 				// and see if the current index is at the end
 				Object result = valGrs.get(i);
-				if (result instanceof List) {
+				if(result instanceof List) {
 					Integer indexToGrab = currIndexMap.get(Integer.valueOf(i));
 					int numIndicesToGrab = ((List) result).size();
-					if ((indexToGrab + 1) == numIndicesToGrab) {
+					if( (indexToGrab + 1) == numIndicesToGrab) {
 						// we are have iterated through all of this guy
 						// so let us reset him
 						// BUT, this doesn't mean we know we need to loop again
@@ -450,31 +426,30 @@ public class InsertReactor extends AbstractReactor {
 						// we have not looped through everything in this list
 						// we need to loop again
 						// after i increase the index to grab
-						currIndexMap.put(Integer.valueOf(i), Integer.valueOf(indexToGrab.intValue() + 1));
+						currIndexMap.put(Integer.valueOf(i), Integer.valueOf(indexToGrab.intValue()+1));
 						loopAgain = true;
 						break UPDATE_LOOP;
 					}
 				}
 			}
-
+			
 			moreCombinations = loopAgain;
 		}
-
+		
 		return combinations;
 	}
-
+	
 	public String getCustomSuccessMessage() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.CUSTOM_SUCCESS_MESSAGE.getKey());
-		if (grs != null && !grs.isEmpty()) {
+		if(grs != null && !grs.isEmpty()) {
 			return (String) grs.get(0);
 		}
-
+		
 		return null;
 	}
-
+	
 	/**
 	 * Get the primary key for a table
-	 * 
 	 * @param engine
 	 * @param tableName
 	 * @return
@@ -483,9 +458,36 @@ public class InsertReactor extends AbstractReactor {
 		String physicalUri = engine.getPhysicalUriFromPixelSelector(tableName);
 		return engine.getLegacyPrimKey4Table(physicalUri);
 	}
+	
+//	public static void main(String[] args) {
+//		GenRowStruct grs = new GenRowStruct();
+//		grs.add(new NounMetadata(1, PixelDataType.CONST_INT));
+//		List<Object> l1 = new Vector<>();
+//		l1.add("a");
+//		l1.add("b");
+//		l1.add("c");
+//		grs.add(new NounMetadata(l1, PixelDataType.VECTOR));
+//		List<Object> l2 = new Vector<>();
+//		l2.add("d");
+//		l2.add("e");
+//		grs.add(new NounMetadata(l2, PixelDataType.VECTOR));
+//		List<Object> l3 = new Vector<>();
+//		l3.add("x");
+//		l3.add("y");
+//		l3.add("z");
+//		grs.add(new NounMetadata(l3, PixelDataType.VECTOR));
+//		
+//		InsertReactor qir = new InsertReactor();
+//		List<Object[]> combinations = qir.flattenCombinations(grs);
+//		
+//		for(int i = 0; i < combinations.size(); i++) {
+//			logger.debug(Arrays.toString(combinations.get(i)));
+//		}
+//	}
 
 	@Override
-	public String getName() {
+	public String getName()
+	{
 		return "Insert";
 	}
 

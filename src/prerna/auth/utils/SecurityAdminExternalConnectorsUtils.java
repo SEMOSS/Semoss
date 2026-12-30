@@ -27,7 +27,10 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
@@ -41,13 +44,14 @@ import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
+import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
-import prerna.util.QueryExecutionUtility;
+import prerna.util.ConnectionUtils;
 import prerna.util.SystemEngineRegistry;
 
 public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils {
 
-	private static final Logger classLogger = LogManager.getLogger(SecurityAdminExternalConnectorsUtils.class);
+	private static final Logger classLogger = LogManager.getLogger(SecurityAdminUtils.class);
 
 	private static SecurityAdminExternalConnectorsUtils instance = new SecurityAdminExternalConnectorsUtils();
 
@@ -71,7 +75,6 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		if (user == null) {
 			return null;
 		}
-		// Only admins get the instance, so holding one shows the caller is an admin
 		if (userIsAdmin(user)) {
 			return instance;
 		}
@@ -79,14 +82,24 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 	}
 
 	/**
-	 * Whether the user acts as an admin now, as
-	 * {@link SecurityAdminUtils#userIsAdmin(User)} answers it.
-	 *
-	 * @param user the signed in user
-	 * @return true when the user is an admin and no project's custom code is acting
+	 * Check if the user is an admin
+	 * 
+	 * @param userId String representing the id of the user to check
 	 */
 	public static Boolean userIsAdmin(User user) {
-		return SecurityAdminUtils.userIsAdmin(user);
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("SMSS_USER__ADMIN", "==", true, PixelDataType.BOOLEAN));
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			return wrapper.hasNext();
+		} catch (Exception e) {
+			classLogger.error("Failed to verify whether the user has admin access", e);
+		}
+
+		return false;
 	}
 
 	/**
@@ -115,7 +128,6 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String generatedId = UUID.randomUUID().toString();
 
-		// Any saved connection matched by either filter below blocks the insert
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SALESFORCE_CONNECTIONS__ID", "id"));
 		qs.addSelector(new QueryColumnSelector("SALESFORCE_CONNECTIONS__ALIAS", "alias"));
@@ -130,8 +142,6 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 						"A Salesforce connection with the same alias or clientId already exists.");
 			}
 		} catch (Exception e) {
-			// The duplicate error thrown above is caught here too, so the caller gets
-			// this message with the duplicate error as its cause
 			classLogger.error(
 					"An error occurred attemping to determine if clientId or alias already exist for salesforce connection",
 					e);
@@ -140,32 +150,32 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 					e);
 		}
 
+		Connection conn = null;
+		Statement ps = null;
 		try {
-			// The lambda below needs effectively final copies of the trimmed inputs
-			String boundClientId = clientId;
-			String boundClientSecret = clientSecret;
-			String boundAlias = alias;
-			return QueryExecutionUtility.write(securityDb, conn -> {
-				try (PreparedStatement insertStmt = conn.prepareStatement(INSERT_CONNECTION_SQL)) {
-					insertStmt.setString(1, generatedId);
-					insertStmt.setString(2, boundAlias);
-					insertStmt.setString(3, boundClientId);
-					insertStmt.setString(4, boundClientSecret);
+			conn = securityDb.getConnection();
+			ps = conn.prepareStatement(INSERT_CONNECTION_SQL);
+			try (PreparedStatement insertStmt = conn.prepareStatement(INSERT_CONNECTION_SQL)) {
+				insertStmt.setString(1, generatedId);
+				insertStmt.setString(2, alias);
+				insertStmt.setString(3, clientId);
+				insertStmt.setString(4, clientSecret);
 
-					int rowsInserted = insertStmt.executeUpdate();
-					if (rowsInserted != 1) {
-						throw new SemossPixelException("Unable to insert Salesforce connection.");
-					}
-					return generatedId;
+				int rowsInserted = insertStmt.executeUpdate();
+				if (rowsInserted != 1) {
+					throw new SemossPixelException("Unable to insert Salesforce connection.");
 				}
-			});
-		} catch (RuntimeException e) {
-			// Runtime errors, such as the row count check above, reach the caller
-			// unchanged; only checked errors are wrapped below
-			throw e;
-		} catch (Exception e) {
+
+				if (!conn.getAutoCommit()) {
+					conn.commit();
+				}
+				return generatedId;
+			}
+		} catch (SQLException e) {
 			classLogger.error("Failed to insert Salesforce connection.", e);
 			throw new SemossPixelException("Unable to insert Salesforce connection: " + e.getMessage(), e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, ps);
 		}
 	}
 
@@ -204,7 +214,6 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String generatedId = UUID.randomUUID().toString();
 
-		// A saved connection with the same client id or alias blocks the insert
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SERVICENOW_CONNECTIONS__ID", "id"));
 		qs.addSelector(new QueryColumnSelector("SERVICENOW_CONNECTIONS__ALIAS", "alias"));
@@ -219,8 +228,6 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 						"A ServiceNow connection with the same alias or clientId already exists.");
 			}
 		} catch (Exception e) {
-			// The duplicate error thrown above is caught here too, so the caller gets
-			// this message with the duplicate error as its cause
 			classLogger.error(
 					"An error occurred attemping to determine if clientId or alias already exist for ServiceNow connection",
 					e);
@@ -229,34 +236,34 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 					e);
 		}
 
+		Connection conn = null;
+		Statement ps = null;
 		try {
-			// The lambda below needs effectively final copies of the trimmed inputs
-			String boundClientId = clientId;
-			String boundClientSecret = clientSecret;
-			String boundAlias = alias;
-			String boundInstanceUrl = instanceUrl;
-			String boundUserProfileUrl = userProfileUrl;
-			return QueryExecutionUtility.write(securityDb, conn -> {
-				try (PreparedStatement insertStmt = conn.prepareStatement(INSERT_SERVICENOW_CONNECTION_SQL)) {
-					insertStmt.setString(1, generatedId);
-					insertStmt.setString(2, boundInstanceUrl);
-					insertStmt.setString(3, boundAlias);
-					insertStmt.setString(4, boundClientId);
-					insertStmt.setString(5, boundClientSecret);
-					insertStmt.setString(6, boundUserProfileUrl);
+			conn = securityDb.getConnection();
+			ps = conn.prepareStatement(INSERT_SERVICENOW_CONNECTION_SQL);
+			try (PreparedStatement insertStmt = conn.prepareStatement(INSERT_SERVICENOW_CONNECTION_SQL)) {
+				insertStmt.setString(1, generatedId);
+				insertStmt.setString(2, instanceUrl);
+				insertStmt.setString(3, alias);
+				insertStmt.setString(4, clientId);
+				insertStmt.setString(5, clientSecret);
+				insertStmt.setString(6, userProfileUrl);
 
-					int rowsInserted = insertStmt.executeUpdate();
-					if (rowsInserted != 1) {
-						throw new SemossPixelException("Unable to insert ServiceNow connection.");
-					}
-					return generatedId;
+				int rowsInserted = insertStmt.executeUpdate();
+				if (rowsInserted != 1) {
+					throw new SemossPixelException("Unable to insert ServiceNow connection.");
 				}
-			});
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
+
+				if (!conn.getAutoCommit()) {
+					conn.commit();
+				}
+				return generatedId;
+			}
+		} catch (SQLException e) {
 			classLogger.error("Failed to insert ServiceNow connection.", e);
 			throw new SemossPixelException("Unable to insert ServiceNow connection: " + e.getMessage(), e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, ps);
 		}
 	}
 
@@ -296,13 +303,12 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String generatedId = UUID.randomUUID().toString();
 
-		// A saved connection with the same client id or alias blocks the insert
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("JIRA_CONNECTIONS__ID", "id"));
 		qs.addSelector(new QueryColumnSelector("JIRA_CONNECTIONS__ALIAS", "alias"));
 		OrQueryFilter or = new OrQueryFilter();
-		or.addFilter(SimpleQueryFilter.makeColToValFilter("JIRA_CONNECTIONS__CLIENTID", "==", clientId));
-		or.addFilter(SimpleQueryFilter.makeColToValFilter("JIRA_CONNECTIONS__ALIAS", "==", alias));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("JIRA_CONNECTIONS__CLIENTID", "==", clientId));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("JIRA_CONNECTIONS__ALIAS", "==", alias));
 		qs.addExplicitFilter(or);
 
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -310,8 +316,6 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 				throw new IllegalArgumentException("A Jira connection with the same clientId or alias already exists.");
 			}
 		} catch (Exception e) {
-			// The duplicate error thrown above is caught here too, so the caller gets
-			// this message with the duplicate error as its cause
 			classLogger.error(
 					"An error occurred attempting to determine if clientId or alias already exists for Jira connection",
 					e);
@@ -320,34 +324,34 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 					e);
 		}
 
+		Connection conn = null;
+		Statement ps = null;
 		try {
-			// The lambda below needs effectively final copies of the trimmed inputs
-			String boundClientId = clientId;
-			String boundClientSecret = clientSecret;
-			String boundAlias = alias;
-			String boundUserProfileUrl = userProfileUrl;
-			String boundScope = scope;
-			return QueryExecutionUtility.write(securityDb, conn -> {
-				try (PreparedStatement insertStmt = conn.prepareStatement(INSERT_JIRA_CONNECTION_SQL)) {
-					insertStmt.setString(1, generatedId);
-					insertStmt.setString(2, boundAlias);
-					insertStmt.setString(3, boundClientId);
-					insertStmt.setString(4, boundClientSecret);
-					insertStmt.setString(5, boundScope);
-					insertStmt.setString(6, boundUserProfileUrl);
+			conn = securityDb.getConnection();
+			ps = conn.prepareStatement(INSERT_JIRA_CONNECTION_SQL);
+			try (PreparedStatement insertStmt = conn.prepareStatement(INSERT_JIRA_CONNECTION_SQL)) {
+				insertStmt.setString(1, generatedId);
+				insertStmt.setString(2, alias);
+				insertStmt.setString(3, clientId);
+				insertStmt.setString(4, clientSecret);
+				insertStmt.setString(5, scope);
+				insertStmt.setString(6, userProfileUrl);
 
-					int rowsInserted = insertStmt.executeUpdate();
-					if (rowsInserted != 1) {
-						throw new SemossPixelException("Unable to insert Jira connection.");
-					}
-					return generatedId;
+				int rowsInserted = insertStmt.executeUpdate();
+				if (rowsInserted != 1) {
+					throw new SemossPixelException("Unable to insert Jira connection.");
 				}
-			});
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
+
+				if (!conn.getAutoCommit()) {
+					conn.commit();
+				}
+				return generatedId;
+			}
+		} catch (SQLException e) {
 			classLogger.error("Failed to insert Jira connection.", e);
 			throw new SemossPixelException("Unable to insert Jira connection: " + e.getMessage(), e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, ps);
 		}
 	}
 }

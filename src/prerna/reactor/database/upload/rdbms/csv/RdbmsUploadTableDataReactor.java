@@ -49,7 +49,6 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.poi.main.helper.CSVFileHelper;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.database.upload.AbstractDatabaseUploadFileReactor;
 import prerna.reactor.database.upload.rdbms.RDBMSEngineCreationHelper;
 import prerna.reactor.database.upload.rdbms.RdbmsUploadReactorUtility;
@@ -57,6 +56,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -66,27 +66,22 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 
 	private static final Logger classLogger = LogManager.getLogger(RdbmsUploadTableDataReactor.class);
 
+	/*
+	 * There are quite a few things that we need 1) database -> name of the database
+	 * to create 1) filePath -> string containing the path of the file 2) delimiter
+	 * -> delimiter for the file 3) dataTypes -> map of the header to the type, this
+	 * will contain the original headers we send to FE 4) newHeaders -> map
+	 * containing old header to new headers for the csv file 5) additionalTypes ->
+	 * map containing header to an additional type specification additional inputs
+	 * would be {header : currency, header : date_format, ... } 6) clean -> boolean
+	 * if we should clean up the strings before insertion, default is true TODO: 7)
+	 * deduplicate -> boolean if we should remove duplicate rows in the relational
+	 * database 8) existing -> boolean if we should add to an existing database,
+	 * defualt is false
+	 */
+
 	private CSVFileHelper helper = null;
 
-	/**
-	 * Required and optional inputs:
-	 * <ul>
-	 * <li>database - name of the database to create</li>
-	 * <li>filePath - string containing the path of the file</li>
-	 * <li>delimiter - delimiter for the file</li>
-	 * <li>dataTypes - map of the header to the type (original headers sent to
-	 * FE)</li>
-	 * <li>newHeaders - map of old header to new header for the CSV file</li>
-	 * <li>additionalTypes - map of header to additional type specification, e.g.
-	 * {header: currency, header: date_format, ...}</li>
-	 * <li>clean - boolean, whether to clean up strings before insertion (default:
-	 * true)</li>
-	 * <li>deduplicate - boolean, whether to remove duplicate rows (default:
-	 * false)</li>
-	 * <li>existing - boolean, whether to add to an existing database (default:
-	 * false)</li>
-	 * </ul>
-	 */
 	public RdbmsUploadTableDataReactor() {
 		this.keysToGet = new String[] { UploadInputUtility.DATABASE, UploadInputUtility.FILE_PATH,
 				UploadInputUtility.ADD_TO_EXISTING, UploadInputUtility.DELIMITER, UploadInputUtility.DATA_TYPE_MAP,
@@ -95,13 +90,12 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 				UploadInputUtility.REPLACE_EXISTING };
 	}
 
-	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Uploads a delimited file (CSV, TSV, etc.) to create a new relational (RDBMS) database or append to an existing one as a single flat table. "
-						+ "When adding to an existing database, it first tries to insert into a matching table before creating a new one.");
-	}
-
+	/**
+	 * Make a new database with the file data
+	 * 
+	 * @param newDatabaseName
+	 * @param filePath
+	 */
 	@Override
 	public void generateNewDatabase(User user, final String newDatabaseName, final String filePath) throws Exception {
 		/*
@@ -147,29 +141,29 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 		// start by validation
 		int stepCounter = 1;
 		logger.info("Generate new database database");
-		logger.info("{}. Create metadata for database...", stepCounter);
+		logger.info(stepCounter + ". Create metadata for database...");
 		File owlFile = UploadUtilities.generateOwlFile(IEngine.CATALOG_TYPE.DATABASE, this.databaseId, newDatabaseName);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create properties file for database...", stepCounter);
-		this.tempSmss = UploadUtilities.createTemporaryFileBasedRdbmsSmss(this.databaseId, newDatabaseName, owlFile,
+		logger.info(stepCounter + ". Create properties file for database...");
+		this.tempSmss = UploadUtilities.createTemporaryRdbmsSmss(this.databaseId, newDatabaseName, owlFile,
 				RdbmsTypeEnum.H2_DB, null);
 		UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.databaseId, this.tempSmss.getAbsolutePath());
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create database store...", stepCounter);
+		logger.info(stepCounter + ". Create database store...");
 		this.database = new RDBMSNativeEngine();
 		this.database.setEngineId(this.databaseId);
 		this.database.setEngineName(newDatabaseName);
 		Properties smssProps = Utility.loadProperties(this.tempSmss.getAbsolutePath());
 		smssProps.put("TEMP", true);
 		this.database.open(smssProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Start loading data..", stepCounter);
+		logger.info(stepCounter + ". Start loading data..");
 		logger.info("Parsing file metadata...");
 
 		// if user defines unique column name set that if not generate one
@@ -193,17 +187,17 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 			sqlTypes = RdbmsUploadReactorUtility.createNewTable((IRDBMSEngine) this.database, tableName, uniqueRowId,
 					headers, types, replace);
 		} catch (Exception e) {
-			classLogger.error("Error occurred while creating new RDBMS table during CSV upload: {}", e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new SemossPixelException(new NounMetadata("Error occurred during upload", PixelDataType.CONST_STRING,
 					PixelOperationType.ERROR));
 		}
 		logger.info("Done create table");
 		bulkInsertFile(this.database, this.helper, tableName, headers, types, additionalTypes, clean);
 		RdbmsUploadReactorUtility.addIndex((IRDBMSEngine) this.database, tableName, uniqueRowId);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Start generating database metadata", stepCounter);
+		logger.info(stepCounter + ". Start generating database metadata");
 		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
 		RdbmsUploadReactorUtility.generateTableMetadata(owlEngine, tableName, uniqueRowId, headers, sqlTypes,
 				additionalTypes);
@@ -212,7 +206,7 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 		owlEngine.commit();
 		owlEngine.export();
 		owlEngine.close();
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 	}
 
@@ -236,26 +230,26 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 		final boolean replace = UploadInputUtility.getReplace(this.store);
 
 		int stepCounter = 1;
-		logger.info("{}. Parsing file metadata...", stepCounter);
+		logger.info(stepCounter + ". Parsing file metadata...");
 		this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap, newHeaders);
 		Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(this.helper, dataTypesMap, additionalDataTypeMap);
 		String[] headers = (String[]) headerTypesArr[0];
 		SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
 		String[] additionalTypes = (String[]) headerTypesArr[2];
-		logger.info("{}. Done parsing file metadata", stepCounter);
+		logger.info(stepCounter + ". Done parsing file metadata");
 		stepCounter++;
 
-		logger.info("{}. Get existing database schema...", stepCounter);
+		logger.info(stepCounter + ". Get existing database schema...");
 		Map<String, Map<String, String>> existingRDBMSStructure = RDBMSEngineCreationHelper
 				.getExistingRDBMSStructure(this.database);
-		logger.info("{}. Done getting existing database schema", stepCounter);
+		logger.info(stepCounter + ". Done getting existing database schema");
 		stepCounter++;
 
 		logger.info("Determine if we can add into an existing table or make new table...");
 		String tableToInsertInto = determineExistingTableToInsert(existingRDBMSStructure, headers, types);
 		if (tableToInsertInto == null) {
 			logger.info("Could not find existing table to insert into");
-			logger.info("{}. Create table...", stepCounter);
+			logger.info(stepCounter + ". Create table...");
 
 			String fileName = FilenameUtils.getBaseName(filePath);
 			if (fileName.contains("_____UNIQUE")) {
@@ -273,18 +267,17 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 				sqlTypes = RdbmsUploadReactorUtility.createNewTable((IRDBMSEngine) this.database, tableToInsertInto,
 						uniqueRowId, headers, types, replace);
 			} catch (Exception e) {
-				classLogger.error("Error occurred while creating new RDBMS table when adding to existing database: {}",
-						e.getMessage(), e);
+				classLogger.error(Constants.STACKTRACE, e);
 				throw new SemossPixelException(new NounMetadata("Error occurred during upload",
 						PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 			}
 			logger.info("Done create table");
 			bulkInsertFile(this.database, this.helper, tableToInsertInto, headers, types, additionalTypes, clean);
 			RdbmsUploadReactorUtility.addIndex((IRDBMSEngine) this.database, tableToInsertInto, uniqueRowId);
-			logger.info("{}. Complete", stepCounter);
+			logger.info(stepCounter + ". Complete");
 			stepCounter++;
 
-			logger.info("{}. Start generating database metadata...", stepCounter);
+			logger.info(stepCounter + ". Start generating database metadata...");
 			WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
 			RdbmsUploadReactorUtility.generateTableMetadata(owlEngine, tableToInsertInto, uniqueRowId, headers,
 					sqlTypes, additionalTypes);
@@ -294,12 +287,12 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 			owlEngine.commit();
 			owlEngine.export();
 			owlEngine.close();
-			logger.info("{}. Complete", stepCounter);
+			logger.info(stepCounter + ". Complete");
 			stepCounter++;
 
 		} else {
-			logger.info("Found table {} that holds similar data! Will insert into this table",
-					Utility.cleanLogString(tableToInsertInto));
+			logger.info("Found table " + Utility.cleanLogString(tableToInsertInto)
+					+ " that holds similar data! Will insert into this table");
 			bulkInsertFile(this.database, this.helper, tableToInsertInto, headers, types, additionalTypes, clean);
 		}
 	}
@@ -467,7 +460,7 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 
 				// batch commit based on size
 				if (++count % batchSize == 0) {
-					logger.info("Done inserting {} number of rows", count);
+					logger.info("Done inserting " + count + " number of rows");
 					ps.executeBatch();
 				}
 			}
@@ -475,11 +468,10 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 			// well, we are done looping through now
 			ps.executeBatch(); // insert any remaining records
 			logger.info("Finished");
-			logger.info("Completed {} number of rows", count);
+			logger.info("Completed " + count + " number of rows");
 			ps.close();
 		} catch (SQLException e) {
-			classLogger.error("Error occurred while bulk inserting CSV data into table '{}': {}", TABLE_NAME,
-					e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			String errorMessage = "";
 			if (nextRow == null) {
 				errorMessage = "Error occurred while performing insert on csv row number = " + count;

@@ -33,7 +33,6 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.sql.SQLException;
 import java.text.SimpleDateFormat;
@@ -42,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,6 +57,7 @@ import com.google.gson.ToNumberPolicy;
 
 import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -65,10 +66,13 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.AbstractDatabaseEngine;
 import prerna.engine.impl.InsightAdministrator;
 import prerna.engine.impl.SmssUtilities;
+import prerna.engine.impl.datastax.DataStaxGraphEngine;
+import prerna.engine.impl.neo4j.Neo4jEngine;
 import prerna.engine.impl.owl.AbstractOWLEngine;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.engine.impl.r.RNativeEngine;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
+import prerna.engine.impl.tinker.JanusEngine;
 import prerna.engine.impl.tinker.TinkerEngine;
 import prerna.engine.impl.tinker.TinkerEngine.TINKER_DRIVER;
 import prerna.io.connector.secrets.ISecrets;
@@ -77,15 +81,12 @@ import prerna.om.MosfetFile;
 import prerna.poi.main.FormUtility;
 import prerna.poi.main.helper.CSVFileHelper;
 import prerna.poi.main.helper.FileHelperUtil;
-import prerna.query.parsers.PropertiesTextParser;
-import prerna.security.SecretRedactor;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.git.GitUtils;
 import prerna.util.gson.GsonUtility;
 import prerna.util.sql.AbstractSqlQueryUtil;
-import prerna.util.sql.H2QueryUtil;
+import prerna.util.sql.RDBMSUtility;
 import prerna.util.sql.RdbmsTypeEnum;
-import prerna.util.sql.SQLiteQueryUtil;
 
 public final class UploadUtilities {
 
@@ -102,6 +103,12 @@ public final class UploadUtilities {
 	public static final String GRID_DELTA_INSIGHT_NAME = "Grid Delta";
 	public static final String GRID_DELTA_LAYOUT = "Grid";
 
+	public static final String AUDIT_MODIFICATION_VIEW_INSIGHT_NAME = "What are the modifications made to specific column(s)?";
+	public static final String AUDIT_MODIFICATION_VIEW_LAYOUT = "Bar";
+
+	public static final String AUDIT_TIMELINE_INSIGHT_NAME = "What are the modifications made to the specific column(s) over time?";
+	public static final String AUDIT_TIMELINE_LAYOUT = "Line";
+
 	public static final String INSERT_FORM_LAYOUT = "form-builder";
 	public static final String UPDATE_FORM_LAYOUT = "form-builder";
 
@@ -109,14 +116,6 @@ public final class UploadUtilities {
 	public static final String RECIPE_ID_KEY = "recipe";
 	public static final String INSIGHT_NAME_KEY = "insightName";
 	public static final String SCHEMA_NAME_KEY = "schemaName";
-
-	/**
-	 * The engine details key reserved for the name an engine is cataloged under,
-	 * for every engine type. Import forms send the catalog name under this key, and
-	 * create reactors take the name from their own reactor key, so the smss writers
-	 * drop it from the details and no engine reads a setting by this name.
-	 */
-	public static final String CATALOG_NAME_KEY = "CATALOG_NAME";
 
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
 			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
@@ -176,7 +175,6 @@ public final class UploadUtilities {
 	public static void removeEngineFromDIHelper(String engineIdToRemove) {
 		removeEngineExcludingSMSSFromDIHelper(engineIdToRemove);
 		DIHelper.getInstance().removeEngineProperty(engineIdToRemove + "_" + Constants.STORE);
-		SecretRedactor.forgetSecrets(engineIdToRemove);
 	}
 
 	/**
@@ -201,7 +199,6 @@ public final class UploadUtilities {
 	 * @param projectIdToRemove
 	 */
 	public static void removeProjectFromDIHelper(String projectIdToRemove) {
-		SecretRedactor.forgetSecrets(projectIdToRemove);
 		DIHelper.getInstance().removeProjectProperty(projectIdToRemove + "_" + Constants.STORE);
 		DIHelper.getInstance().removeProjectProperty(projectIdToRemove);
 		String projectIds = (String) DIHelper.getInstance().getProjectProperty(Constants.PROJECTS);
@@ -249,7 +246,7 @@ public final class UploadUtilities {
 				secretStore.deleteEngineSecrets(engine.getCatalogType(), engine.getEngineId(), engine.getEngineName());
 			}
 		} catch (Exception e) {
-			classLogger.error("Error during engine creation cleanup for engine id {}: {}", engineId, e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 	}
 
@@ -260,36 +257,27 @@ public final class UploadUtilities {
 	 * @throws Exception
 	 */
 	public static void updateMetadata(String databaseId, User user) throws Exception {
-		InternalUtility.synchronizeEngineMetadata(databaseId);
+		Utility.synchronizeEngineMetadata(databaseId);
 		SecurityEngineUtils.addEngine(databaseId, false, user);
 	}
 
 	/**
-	 * Checks the name and id of an engine about to be made, before anything is
-	 * written: the name follows {@link Utility#validateName(String)}, the rule
-	 * every new engine's name follows whatever its type, the id is a single safe
-	 * folder name, and no engine folder has the same name.
-	 *
-	 * @param engineType the engine's type, which picks its base folder
-	 * @param user       the user making the engine
-	 * @param engineName the engine's name
-	 * @param engineId   the engine's id
-	 * @throws IllegalArgumentException when the name or the id is not valid
-	 * @throws IOException              when the engine's folder already exists
+	 * Validate the engine name Does validation that: 1) The input is not null/empty
+	 * 2) That the database folder doesn't exist in the file directory
+	 * 
+	 * @param engineName
+	 * @throws IOException
 	 */
 	public static void validateEngine(IEngine.CATALOG_TYPE engineType, User user, String engineName, String engineId)
 			throws IOException {
 		if (engineName == null || engineName.isEmpty()) {
 			throw new IllegalArgumentException("Need to provide a name for the database");
 		}
-		if (!Utility.validateName(engineName)) {
-			throw new IllegalArgumentException(
-					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
+		// need to make sure the database is unique
+		boolean containsDatabase = AbstractSecurityUtils.containsEngineName(engineName);
+		if (containsDatabase) {
+			throw new IOException("Engine name already exists.  Please provide a unique engine name");
 		}
-		// both become the engine folder and file names,
-		// so check them before anything is written
-		Utility.requireSafePathSegment(engineName, "engine name");
-		Utility.requireSafePathSegment(engineId, "engine id");
 
 		// need to make sure engine folder doesn't already exist
 		String engineLocation = EngineUtility.getSpecificEngineBaseFolder(engineType, engineId, engineName);
@@ -365,7 +353,7 @@ public final class UploadUtilities {
 				}
 				owlFile.createNewFile();
 			} catch (IOException e) {
-				classLogger.error("Failed to create empty OWL file at {}: {}", owlLocation, e.getMessage(), e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 		try (FileWriter writer = new FileWriter(owlFile); BufferedWriter bufferedWriter = new BufferedWriter(writer);) {
@@ -380,7 +368,7 @@ public final class UploadUtilities {
 			bufferedWriter.write("</rdf:RDF>");
 			bufferedWriter.flush();
 		} catch (IOException e) {
-			classLogger.error("Failed to write RDF/XML content to OWL file at {}: {}", owlLocation, e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		return owlFile;
@@ -398,8 +386,8 @@ public final class UploadUtilities {
 		// NOTE ::: We require the OWL to be loaded with the concepts and properties
 		// to get the proper physical URLs
 
-		Map<String, String> conceptHash = owlEngine.getConceptHash();
-		Map<String, String> propHash = owlEngine.getPropHash();
+		Hashtable<String, String> conceptHash = owlEngine.getConceptHash();
+		Hashtable<String, String> propHash = owlEngine.getPropHash();
 		// take the node props
 		// so we know what is a concept
 		// and what is a property
@@ -458,7 +446,7 @@ public final class UploadUtilities {
 		// NOTE ::: We require the OWL to be loaded with the concepts and properties
 		// to get the proper physical URLs
 
-		Map<String, String> propHash = owlEngine.getPropHash();
+		Hashtable<String, String> propHash = owlEngine.getPropHash();
 
 		// we have already loaded everything into a single table
 		// so we will grab all the properties for that table
@@ -482,6 +470,11 @@ public final class UploadUtilities {
 		}
 	}
 
+	/////////////////////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////////////////////
+
 	/*
 	 * Below methods pertain to the smss file
 	 */
@@ -496,22 +489,65 @@ public final class UploadUtilities {
 	 * @param file
 	 * @return
 	 * @throws IOException
-	 * @throws SQLException
 	 */
-	public static File createTemporaryFileBasedRdbmsSmss(String databaseId, String databaseName, File owlFile,
+	public static File createTemporaryRdbmsSmss(String databaseId, String databaseName, File owlFile,
 			RdbmsTypeEnum rdbmsType, String file) throws IOException {
 
-		Map<String, Object> properties = new HashMap<>();
-		properties.put(Constants.USERNAME, "sa");
-		properties.put(Constants.PASSWORD, "");
+		ISecrets secretStore = SecretsFactory.getSecretConnector();
 
-		String connectionUrl = rdbmsType == RdbmsTypeEnum.H2_DB ? H2QueryUtil.BASE_H2_FILE_CONNECTION
-				: SQLiteQueryUtil.BASE_SQLITE_FILE_CONNECTION;
-		if (connectionUrl == null) {
-			throw new IllegalArgumentException("Unsupported rdbms type " + rdbmsType.getLabel());
+		String dbTempSmssLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
+
+		// i am okay with deleting the .temp if it exists
+		// we dont leave this around
+		// and they should be deleted after loading
+		// so ideally this would never happen...
+		File dbTempSmss = new File(dbTempSmssLoc);
+		if (dbTempSmss.exists()) {
+			dbTempSmss.delete();
 		}
-		return createTemporaryExternalRdbmsSmss(databaseId, databaseName, owlFile, RDBMSNativeEngine.class.getName(),
-				rdbmsType, connectionUrl, properties, Map.of());
+
+		final String newLine = "\n";
+		final String tab = "\t";
+
+		try (FileWriter writer = new FileWriter(dbTempSmss);
+				BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
+			writeDefaultDatabaseSettings(bufferedWriter, databaseId, databaseName, owlFile,
+					RDBMSNativeEngine.class.getName(), newLine, tab);
+			bufferedWriter.write(newLine);
+			// write the rdbms type
+			bufferedWriter.write(Constants.RDBMS_TYPE + tab + rdbmsType + newLine);
+
+			if (secretStore != null) {
+				Map<String, Object> properties = new HashMap<>();
+				properties.put(Constants.ENGINE, databaseId);
+				properties.put(Constants.ENGINE_ALIAS, databaseName);
+				properties.put(Constants.ENGINE_TYPE, RDBMSNativeEngine.class.getName());
+				properties.put(Constants.OWL, owlFile.getName());
+				properties.put(Constants.RDBMS_TYPE, rdbmsType);
+				properties.put(Constants.DRIVER, rdbmsType.getDriver());
+				properties.put(Constants.USERNAME, "sa");
+				properties.put(Constants.PASSWORD, "");
+				properties.put(Constants.CONNECTION_URL, RDBMSUtility.getH2BaseConnectionURL().replace('\\', '/'));
+
+				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
+			} else {
+				// write the driver
+				bufferedWriter.write(Constants.DRIVER + tab + rdbmsType.getDriver() + "\n");
+				// write the username
+				bufferedWriter.write(Constants.USERNAME + tab + "sa" + newLine);
+				// write the password
+				bufferedWriter.write(Constants.PASSWORD + tab + newLine);
+				// most important piece
+				// the connection url
+				bufferedWriter.write(Constants.CONNECTION_URL + "\t"
+						+ RDBMSUtility.getH2BaseConnectionURL().replace('\\', '/') + "\n");
+			}
+		} catch (IOException e) {
+			classLogger.error(Constants.STACKTRACE, e);
+			throw new IOException("Could not generate temporary smss file for database");
+		}
+
+		return dbTempSmss;
 	}
 
 	/**
@@ -550,9 +586,10 @@ public final class UploadUtilities {
 					TinkerEngine.class.getName(), newLine, tab);
 
 			// tinker-specific properties
-			// basefolder/db/engine/engine.driverTypeExtension
+			// neo4j does not have an extension
+			// basefolder/db/engine/engine
 			String tinkerFilePath = " @BaseFolder@" + DIR_SEPARATOR + "db" + DIR_SEPARATOR + "@ENGINE@" + DIR_SEPARATOR
-					+ databaseName + "." + tinkerDriverType;
+					+ databaseName;
 			if (tinkerFilePath.contains("\\")) {
 				tinkerFilePath = tinkerFilePath.replace("\\", "/");
 			}
@@ -564,18 +601,28 @@ public final class UploadUtilities {
 				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
 				properties.put(Constants.OWL, owlFile.getName());
 				properties.put(Constants.TINKER_DRIVER, tinkerDriverType);
-				properties.put(Constants.TINKER_FILE, tinkerFilePath);
+				// if neo4j, point to the folder
+				if (tinkerDriverType == TINKER_DRIVER.NEO4J) {
+					properties.put(Constants.TINKER_FILE, tinkerFilePath);
+				} else {
+					// basefolder/db/engine/engine.driverTypeExtension
+					properties.put(Constants.TINKER_FILE, tinkerFilePath + "." + tinkerDriverType);
+				}
 
 				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
 				bufferedWriter.write(newLine);
-				writeSmssProperty(bufferedWriter, Constants.TINKER_DRIVER, tinkerDriverType);
-				writeSmssProperty(bufferedWriter, Constants.TINKER_FILE, tinkerFilePath);
+				bufferedWriter.write(Constants.TINKER_DRIVER + "\t" + tinkerDriverType + "\n");
+				// if neo4j, point to the folder
+				if (tinkerDriverType == TINKER_DRIVER.NEO4J) {
+					bufferedWriter.write(Constants.TINKER_FILE + tinkerFilePath + "\n");
+				} else {
+					// basefolder/db/engine/engine.driverTypeExtension
+					bufferedWriter.write(Constants.TINKER_FILE + tinkerFilePath + "." + tinkerDriverType + "\n");
+				}
 			}
-			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException ex) {
-			classLogger.error("Failed to write Tinker database smss file for database {}: {}", databaseName,
-					ex.getMessage(), ex);
+			classLogger.error(Constants.STACKTRACE, ex);
 			throw new IOException("Could not generate database smss file");
 		}
 
@@ -612,6 +659,9 @@ public final class UploadUtilities {
 		final String newLine = "\n";
 		final String tab = "\t";
 
+		FileReader fileRead = null;
+		BufferedReader bufferedReader = null;
+
 		try (FileWriter writer = new FileWriter(dbTempSmssLoc);
 				BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
 
@@ -636,16 +686,14 @@ public final class UploadUtilities {
 					jnlName = jnlName.replace('\\', '/'); // Needed as prop file cannot contain single back slash
 					String rdfDefaultProps = Utility.getBaseFolder() + DIR_SEPARATOR + defaultDBPropName;
 
-					try (FileReader fileRead = new FileReader(rdfDefaultProps);
-							BufferedReader bufferedReader = new BufferedReader(fileRead)) {
-						String currentLine;
-						while ((currentLine = bufferedReader.readLine()) != null) {
-							if (currentLine.contains("@FileName@")) {
-								currentLine = currentLine.replace("@FileName@",
-										PropertiesTextParser.escapeValue(jnlName));
-							}
-							bufferedWriter.write(currentLine + newLine);
+					fileRead = new FileReader(rdfDefaultProps);
+					bufferedReader = new BufferedReader(fileRead);
+					String currentLine;
+					while ((currentLine = bufferedReader.readLine()) != null) {
+						if (currentLine.contains("@FileName@")) {
+							currentLine = currentLine.replace("@FileName@", jnlName);
 						}
+						bufferedWriter.write(currentLine + newLine);
 					}
 				} else {
 					properties.put(Constants.RDF_FILE_NAME, databaseName + ".xml");
@@ -655,7 +703,7 @@ public final class UploadUtilities {
 				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
 				bufferedWriter.write(newLine);
-				writeSmssProperty(bufferedWriter, Constants.RDF_FILE_BASE_URI, baseUri);
+				bufferedWriter.write(Constants.RDF_FILE_BASE_URI + tab + baseUri + newLine);
 
 				if (dbClassName.endsWith("BigDataEngine")) {
 					// get additional RDF default properties
@@ -666,27 +714,120 @@ public final class UploadUtilities {
 					jnlName = jnlName.replace('\\', '/'); // Needed as prop file cannot contain single back slash
 					String rdfDefaultProps = Utility.getBaseFolder() + DIR_SEPARATOR + defaultDBPropName;
 
-					try (FileReader fileRead = new FileReader(rdfDefaultProps);
-							BufferedReader bufferedReader = new BufferedReader(fileRead)) {
-						String currentLine;
-						while ((currentLine = bufferedReader.readLine()) != null) {
-							if (currentLine.contains("@FileName@")) {
-								currentLine = currentLine.replace("@FileName@",
-										PropertiesTextParser.escapeValue(jnlName));
-							}
-							bufferedWriter.write(currentLine + newLine);
+					fileRead = new FileReader(rdfDefaultProps);
+					bufferedReader = new BufferedReader(fileRead);
+					String currentLine;
+					while ((currentLine = bufferedReader.readLine()) != null) {
+						if (currentLine.contains("@FileName@")) {
+							currentLine = currentLine.replace("@FileName@", jnlName);
 						}
+						bufferedWriter.write(currentLine + newLine);
 					}
 				} else {
-					writeSmssProperty(bufferedWriter, Constants.RDF_FILE_NAME, databaseName + ".xml");
-					writeSmssProperty(bufferedWriter, Constants.RDF_FILE_TYPE, "RDF/XML");
+					bufferedWriter.write(Constants.RDF_FILE_NAME + tab + databaseName + ".xml" + newLine);
+					bufferedWriter.write(Constants.RDF_FILE_TYPE + tab + "RDF/XML" + newLine);
 				}
 			}
-			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException e) {
-			classLogger.error("Failed to write RDF database smss file for database {}: {}", databaseName,
-					e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IOException("Could not generate temporary smss file for database");
+		} finally {
+			try {
+				if (fileRead != null) {
+					fileRead.close();
+				}
+				if (bufferedReader != null) {
+					bufferedReader.close();
+				}
+			} catch (IOException e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
+		}
+
+		return dbTempSmss;
+	}
+
+	/**
+	 * Generate a janus database smss
+	 * 
+	 * @param databaseId
+	 * @param databaseName
+	 * @param owlFile
+	 * @param janusConfPath
+	 * @param typeMap
+	 * @param nameMap
+	 * @return
+	 * @throws IOException
+	 */
+	public static File createTemporaryJanusGraphSmss(String databaseId, String databaseName, File owlFile,
+			String janusConfPath, Map<String, String> typeMap, Map<String, String> nameMap, boolean useLabel)
+			throws IOException {
+
+		ISecrets secretStore = SecretsFactory.getSecretConnector();
+
+		String dbTempSmssLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
+
+		// i am okay with deleting the .temp if it exists
+		// we dont leave this around
+		// and they should be deleted after loading
+		// so ideally this would never happen...
+		File dbTempSmss = new File(dbTempSmssLoc);
+		if (dbTempSmss.exists()) {
+			dbTempSmss.delete();
+		}
+
+		final String newLine = "\n";
+		final String tab = "\t";
+
+		// also write the base properties
+		try (FileWriter writer = new FileWriter(dbTempSmssLoc);
+				BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
+			writeDefaultDatabaseSettings(bufferedWriter, databaseId, databaseName, owlFile, JanusEngine.class.getName(),
+					newLine, tab);
+
+			// janus conf file location
+			// we will want to parameterize this
+			File f = new File(janusConfPath);
+			String fileBasePath = f.getParent();
+			janusConfPath = janusConfPath.replace(fileBasePath,
+					"@BaseFolder@" + DIR_SEPARATOR + Constants.DATABASE_FOLDER + DIR_SEPARATOR + "@ENGINE@");
+
+			if (janusConfPath.contains("\\")) {
+				janusConfPath = janusConfPath.replace("\\", "/");
+			}
+
+			if (secretStore != null) {
+				Map<String, Object> properties = new HashMap<>();
+				properties.put(Constants.ENGINE, databaseId);
+				properties.put(Constants.ENGINE_ALIAS, databaseName);
+				properties.put(Constants.ENGINE_TYPE, JanusEngine.class.getName());
+				properties.put(Constants.OWL, owlFile.getName());
+
+				properties.put(Constants.JANUS_CONF, janusConfPath);
+				if (useLabel) {
+					properties.put(Constants.TINKER_USE_LABEL, useLabel);
+				} else {
+					properties.put(Constants.TYPE_MAP, GSON.toJson(typeMap));
+				}
+				properties.put(Constants.NAME_MAP, GSON.toJson(nameMap));
+
+				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
+			} else {
+				bufferedWriter.write(newLine);
+				bufferedWriter.write(Constants.JANUS_CONF + tab + janusConfPath + newLine);
+				// type map
+				// if we use the label we do not need the type map
+				if (useLabel) {
+					bufferedWriter.write(Constants.TINKER_USE_LABEL + tab + useLabel + newLine);
+				} else {
+					bufferedWriter.write(Constants.TYPE_MAP + tab + GSON.toJson(typeMap) + newLine);
+				}
+				// name map
+				bufferedWriter.write(Constants.NAME_MAP + tab + GSON.toJson(nameMap) + newLine);
+			}
+		} catch (IOException ex) {
+			classLogger.error(Constants.STACKTRACE, ex);
+			throw new IOException("Could not generate database smss file");
 		}
 
 		return dbTempSmss;
@@ -733,10 +874,13 @@ public final class UploadUtilities {
 
 			// tinker file location
 			// we will want to parameterize this
-			File f = new File(tinkerFilePath);
-			String fileBasePath = f.getParent();
-			tinkerFilePath = tinkerFilePath.replace(fileBasePath,
-					"@BaseFolder@" + DIR_SEPARATOR + Constants.DATABASE_FOLDER + DIR_SEPARATOR + "@ENGINE@");
+			// if it is not a Neo4j as we do not move this onto the server yet
+			if (tinkerDriverType != TinkerEngine.TINKER_DRIVER.NEO4J) {
+				File f = new File(tinkerFilePath);
+				String fileBasePath = f.getParent();
+				tinkerFilePath = tinkerFilePath.replace(fileBasePath,
+						"@BaseFolder@" + DIR_SEPARATOR + Constants.DATABASE_FOLDER + DIR_SEPARATOR + "@ENGINE@");
+			}
 			if (tinkerFilePath.contains("\\")) {
 				tinkerFilePath = tinkerFilePath.replace("\\", "/");
 			}
@@ -760,23 +904,268 @@ public final class UploadUtilities {
 				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
 				bufferedWriter.write(newLine);
-				writeSmssProperty(bufferedWriter, Constants.TINKER_FILE, tinkerFilePath);
+				bufferedWriter.write(Constants.TINKER_FILE + tab + tinkerFilePath + newLine);
 				// tinker driver
-				writeSmssProperty(bufferedWriter, Constants.TINKER_DRIVER, tinkerDriverType);
+				bufferedWriter.write(Constants.TINKER_DRIVER + tab + tinkerDriverType + newLine);
 				// type map
 				// if we use the label we do not need the type map
 				if (useLabel) {
-					writeSmssProperty(bufferedWriter, Constants.TINKER_USE_LABEL, useLabel);
+					bufferedWriter.write(Constants.TINKER_USE_LABEL + tab + useLabel + newLine);
 				} else {
-					writeSmssProperty(bufferedWriter, Constants.TYPE_MAP, GSON.toJson(typeMap));
+					bufferedWriter.write(Constants.TYPE_MAP + tab + GSON.toJson(typeMap) + newLine);
 				}
 				// name map
-				writeSmssProperty(bufferedWriter, Constants.NAME_MAP, GSON.toJson(nameMap));
+				bufferedWriter.write(Constants.NAME_MAP + tab + GSON.toJson(nameMap) + newLine);
 			}
-			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException ex) {
-			classLogger.error("Failed to write external Tinker database smss file for database {}: {}", databaseName,
-					ex.getMessage(), ex);
+			classLogger.error(Constants.STACKTRACE, ex);
+			throw new IOException("Could not generate database smss file");
+		}
+
+		return dbTempSmss;
+	}
+
+	/**
+	 * Generate a temporary datastax smss
+	 * 
+	 * @param databaseId
+	 * @param databaseName
+	 * @param owlFile
+	 * @param host
+	 * @param port
+	 * @param username
+	 * @param password
+	 * @param graphname
+	 * @param typeMap
+	 * @param nameMap
+	 * @param tinkerDriverType
+	 * @return
+	 * @throws IOException
+	 */
+	public static File createTemporaryDatastaxSmss(String databaseId, String databaseName, File owlFile, String host,
+			String port, String username, String password, String graphName, Map<String, String> typeMap,
+			Map<String, String> nameMap, boolean useLabel) throws IOException {
+
+		ISecrets secretStore = SecretsFactory.getSecretConnector();
+
+		String dbTempSmssLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
+
+		// i am okay with deleting the .temp if it exists
+		// we dont leave this around
+		// and they should be deleted after loading
+		// so ideally this would never happen...
+		File dbTempSmss = new File(dbTempSmssLoc);
+		if (dbTempSmss.exists()) {
+			dbTempSmss.delete();
+		}
+
+		final String newLine = "\n";
+		final String tab = "\t";
+
+		// also write the base properties
+		try (FileWriter writer = new FileWriter(dbTempSmssLoc);
+				BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
+			writeDefaultDatabaseSettings(bufferedWriter, databaseId, databaseName, owlFile,
+					DataStaxGraphEngine.class.getName(), newLine, tab);
+
+			if (secretStore != null) {
+				Map<String, Object> properties = new HashMap<>();
+				properties.put(Constants.ENGINE, databaseId);
+				properties.put(Constants.ENGINE_ALIAS, databaseName);
+				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
+				properties.put(Constants.OWL, owlFile.getName());
+
+				properties.put("HOST", host);
+				properties.put(Constants.PORT, port);
+				if (username != null) {
+					properties.put(Constants.USERNAME, username);
+				}
+				if (password != null) {
+					properties.put(Constants.PASSWORD, password);
+				}
+				properties.put("GRAPH_NAME", graphName);
+				if (useLabel) {
+					properties.put(Constants.TINKER_USE_LABEL, useLabel);
+				} else {
+					properties.put(Constants.TYPE_MAP, GSON.toJson(typeMap));
+				}
+				properties.put(Constants.NAME_MAP, GSON.toJson(nameMap));
+
+				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
+			} else {
+				bufferedWriter.write(newLine);
+				// host + port
+				if (host.contains("\\")) {
+					host = host.replace("\\", "\\\\");
+				}
+				bufferedWriter.write("HOST" + tab + host + newLine);
+				bufferedWriter.write(Constants.PORT + "\t" + port + newLine);
+				if (username != null) {
+					bufferedWriter.write(Constants.USERNAME + tab + username + newLine);
+				}
+				if (password != null) {
+					bufferedWriter.write(Constants.PASSWORD + tab + password + newLine);
+				}
+				bufferedWriter.write("GRAPH_NAME" + tab + graphName + newLine);
+
+				// type map
+				if (useLabel) {
+					bufferedWriter.write(Constants.TINKER_USE_LABEL + tab + useLabel + newLine);
+				} else {
+					bufferedWriter.write(Constants.TYPE_MAP + tab + GSON.toJson(typeMap) + newLine);
+				}
+				// name map
+				bufferedWriter.write(Constants.NAME_MAP + "\t" + GSON.toJson(nameMap) + "\n");
+			}
+		} catch (IOException ex) {
+			classLogger.error(Constants.STACKTRACE, ex);
+			throw new IOException("Could not generate database smss file");
+		}
+
+		return dbTempSmss;
+	}
+
+	/**
+	 * Generate a neo4j smss
+	 * 
+	 * @param databaseId
+	 * @param databaseName
+	 * @param owlFile
+	 * @param connectionStringKey
+	 * @param username
+	 * @param password
+	 * @return
+	 * @throws IOException
+	 */
+	public static File createTemporaryExternalNeo4jSmss(String databaseId, String databaseName, File owlFile,
+			String connectionStringKey, String username, String password, Map<String, String> typeMap,
+			Map<String, String> nameMap, boolean useLabel) throws IOException {
+
+		ISecrets secretStore = SecretsFactory.getSecretConnector();
+
+		String dbTempNeo4jLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
+
+		File dbTempSmss = new File(dbTempNeo4jLoc);
+		if (dbTempSmss.exists()) {
+			dbTempSmss.delete();
+		}
+
+		final String newLine = "\n";
+		final String tab = "\t";
+
+		// also write the base properties
+		try (FileWriter writer = new FileWriter(dbTempNeo4jLoc);
+				BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
+			writeDefaultDatabaseSettings(bufferedWriter, databaseId, databaseName, owlFile, Neo4jEngine.class.getName(),
+					newLine, tab);
+
+			if (secretStore != null) {
+				Map<String, Object> properties = new HashMap<>();
+				properties.put(Constants.ENGINE, databaseId);
+				properties.put(Constants.ENGINE_ALIAS, databaseName);
+				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
+				properties.put(Constants.OWL, owlFile.getName());
+
+				properties.put(Constants.CONNECTION_URL, connectionStringKey);
+				properties.put(Constants.USERNAME, username);
+				properties.put(Constants.PASSWORD, password);
+				if (useLabel) {
+					properties.put(Constants.TINKER_USE_LABEL, useLabel);
+				} else {
+					properties.put(Constants.TYPE_MAP, GSON.toJson(typeMap));
+				}
+				properties.put(Constants.NAME_MAP, GSON.toJson(nameMap));
+
+				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
+			} else {
+				bufferedWriter.write(newLine);
+				// neo4j external properties
+				bufferedWriter.write(Constants.CONNECTION_URL + tab + connectionStringKey + newLine);
+				bufferedWriter.write(Constants.USERNAME + tab + username + newLine);
+				bufferedWriter.write(Constants.PASSWORD + tab + password + newLine);
+				// type map
+				if (useLabel) {
+					bufferedWriter.write(Constants.TINKER_USE_LABEL + tab + useLabel + newLine);
+				} else {
+					bufferedWriter.write(Constants.TYPE_MAP + tab + GSON.toJson(typeMap) + newLine);
+				}
+				// name map
+				bufferedWriter.write(Constants.NAME_MAP + "\t" + GSON.toJson(nameMap) + "\n");
+			}
+		} catch (IOException ex) {
+			classLogger.error(Constants.STACKTRACE, ex);
+			throw new IOException("Could not generate database smss file");
+		}
+
+		return dbTempSmss;
+	}
+
+	/**
+	 * Generate a neo4j smss
+	 * 
+	 * @param databaseId
+	 * @param databaseName
+	 * @param owlFile
+	 * @param filePath
+	 * @return
+	 * @throws IOException
+	 */
+	public static File createTemporaryEmbeddedNeo4jSmss(String databaseId, String databaseName, File owlFile,
+			String filePath, Map<String, String> typeMap, Map<String, String> nameMap, boolean useLabel)
+			throws IOException {
+
+		ISecrets secretStore = SecretsFactory.getSecretConnector();
+
+		String dbTempNeo4jLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
+
+		// i am okay with deleting the .temp if it exists
+		// we dont leave this around
+		// and they should be deleted after loading
+		// so ideally this would never happen...
+		File dbTempSmss = new File(dbTempNeo4jLoc);
+		if (dbTempSmss.exists()) {
+			dbTempSmss.delete();
+		}
+
+		final String newLine = "\n";
+		final String tab = "\t";
+
+		// also write the base properties
+		try (FileWriter writer = new FileWriter(dbTempNeo4jLoc);
+				BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
+			writeDefaultDatabaseSettings(bufferedWriter, databaseId, databaseName, owlFile, Neo4jEngine.class.getName(),
+					newLine, tab);
+
+			if (secretStore != null) {
+				Map<String, Object> properties = new HashMap<>();
+				properties.put(Constants.ENGINE, databaseId);
+				properties.put(Constants.ENGINE_ALIAS, databaseName);
+				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
+				properties.put(Constants.OWL, owlFile.getName());
+
+				properties.put(Constants.NEO4J_FILE, filePath);
+				if (useLabel) {
+					properties.put(Constants.TINKER_USE_LABEL, useLabel);
+				} else {
+					properties.put(Constants.TYPE_MAP, GSON.toJson(typeMap));
+				}
+				properties.put(Constants.NAME_MAP, GSON.toJson(nameMap));
+
+				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
+			} else {
+				bufferedWriter.write(newLine);
+				// neo4j external properties
+				bufferedWriter.write(Constants.NEO4J_FILE + tab + filePath + newLine);
+				if (useLabel) {
+					bufferedWriter.write(Constants.TINKER_USE_LABEL + tab + useLabel + newLine);
+				} else {
+					bufferedWriter.write(Constants.TYPE_MAP + tab + GSON.toJson(typeMap) + newLine);
+				}
+				// name map
+				bufferedWriter.write(Constants.NAME_MAP + tab + GSON.toJson(nameMap) + newLine);
+			}
+		} catch (IOException ex) {
+			classLogger.error(Constants.STACKTRACE, ex);
 			throw new IOException("Could not generate database smss file");
 		}
 
@@ -801,8 +1190,7 @@ public final class UploadUtilities {
 	 */
 	public static File createTemporaryExternalRdbmsSmss(String databaseId, String databaseName, File owlFile,
 			String dbClassName, RdbmsTypeEnum dbType, String connectionUrl, Map<String, Object> connectionDetails,
-			Map<String, Object> jdbcPropertiesMap) throws IOException {
-		removeCatalogName(connectionDetails);
+			Map<String, Object> jdbcPropertiesMap) throws IOException, SQLException {
 
 		ISecrets secretStore = SecretsFactory.getSecretConnector();
 
@@ -825,15 +1213,16 @@ public final class UploadUtilities {
 			writeDefaultDatabaseSettings(bufferedWriter, databaseId, databaseName, owlFile, dbClassName, newLine, tab);
 			bufferedWriter.write(newLine);
 			// write the rdbms type
-			writeSmssProperty(bufferedWriter, Constants.RDBMS_TYPE, dbType.getLabel());
+			bufferedWriter.write(Constants.RDBMS_TYPE + tab + dbType.getLabel() + newLine);
 
 			// we write the url at the end
 			String host = (String) connectionDetails.get(AbstractSqlQueryUtil.HOSTNAME);
 			if (host != null && !host.isEmpty()) {
 				File f = new File(host);
 				if (f.exists()) {
-					connectionUrl = AbstractSqlQueryUtil.parameterizeFileBasedConnectionUrl(connectionUrl,
-							f.getParent());
+					String fileBasePath = f.getParent();
+					connectionUrl = connectionUrl.replace(fileBasePath,
+							"@BaseFolder@" + DIR_SEPARATOR + Constants.DATABASE_FOLDER + DIR_SEPARATOR + "@ENGINE@");
 				}
 			}
 
@@ -843,7 +1232,6 @@ public final class UploadUtilities {
 				properties.put(Constants.ENGINE_ALIAS, databaseName);
 				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
 				properties.put(Constants.OWL, owlFile.getName());
-				properties.put(Constants.RDBMS_TYPE, dbType.getLabel());
 				properties.put(Constants.DRIVER, dbType.getDriver());
 
 				for (String key : connectionDetails.keySet()) {
@@ -858,20 +1246,22 @@ public final class UploadUtilities {
 
 				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
-				writeSmssProperty(bufferedWriter, Constants.DRIVER, dbType.getDriver());
+				bufferedWriter.write(Constants.DRIVER + tab + dbType.getDriver() + newLine);
 				// just write everything to the smss file
 				// but ignore the connection url until the end
 				for (String key : connectionDetails.keySet()) {
 					if (key.equals(AbstractSqlQueryUtil.CONNECTION_URL) || connectionDetails.get(key) == null
-							|| (!key.equals(AbstractSqlQueryUtil.PASSWORD)
-									&& connectionDetails.get(key).toString().isEmpty())) {
+							|| connectionDetails.get(key).toString().isEmpty()) {
 						continue;
 					}
-					writeSmssProperty(bufferedWriter, key.toUpperCase(), connectionDetails.get(key));
+					bufferedWriter.write(key.toUpperCase() + tab + connectionDetails.get(key) + newLine);
 				}
 
 				// connection url
-				writeSmssProperty(bufferedWriter, Constants.CONNECTION_URL, connectionUrl);
+				if (connectionUrl.contains("\\")) {
+					connectionUrl = connectionUrl.replace("\\", "\\\\");
+				}
+				bufferedWriter.write(Constants.CONNECTION_URL + tab + connectionUrl + newLine);
 				bufferedWriter.write(newLine);
 
 				// write the additonal jdbc properties at the end of the properties file
@@ -879,13 +1269,11 @@ public final class UploadUtilities {
 					if (jdbcPropertiesMap.get(key) == null || jdbcPropertiesMap.get(key).toString().isEmpty()) {
 						continue;
 					}
-					writeSmssProperty(bufferedWriter, key, jdbcPropertiesMap.get(key));
+					bufferedWriter.write(key + tab + jdbcPropertiesMap.get(key) + newLine);
 				}
 			}
-			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException e) {
-			classLogger.error("Failed to write external RDBMS database smss file for database {}: {}", databaseName,
-					e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IOException("Could not generate temporary smss file for database");
 		}
 
@@ -893,7 +1281,7 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 *
+	 * 
 	 * @param databaseId
 	 * @param databaseName
 	 * @param owlFile
@@ -953,23 +1341,21 @@ public final class UploadUtilities {
 				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
 				bufferedWriter.write(newLine);
-				writeSmssProperty(bufferedWriter, AbstractDatabaseEngine.DATA_FILE, dataFile.replace('\\', '/'));
+				bufferedWriter.write(AbstractDatabaseEngine.DATA_FILE + tab + dataFile.replace('\\', '/') + newLine);
 				// stringify maps
 				if (newHeaders != null && !newHeaders.isEmpty()) {
-					writeSmssProperty(bufferedWriter, Constants.NEW_HEADERS, GSON.toJson(newHeaders));
+					bufferedWriter.write(Constants.NEW_HEADERS + tab + GSON.toJson(newHeaders) + newLine);
 				}
 				if (dataTypesMap != null && !dataTypesMap.isEmpty()) {
-					writeSmssProperty(bufferedWriter, Constants.SMSS_DATA_TYPES, GSON.toJson(dataTypesMap));
+					bufferedWriter.write(Constants.SMSS_DATA_TYPES + tab + GSON.toJson(dataTypesMap) + newLine);
 				}
 				if (additionalDataTypeMap != null && !additionalDataTypeMap.isEmpty()) {
-					writeSmssProperty(bufferedWriter, Constants.ADDITIONAL_DATA_TYPES,
-							GSON.toJson(additionalDataTypeMap));
+					bufferedWriter.write(
+							Constants.ADDITIONAL_DATA_TYPES + tab + GSON.toJson(additionalDataTypeMap) + newLine);
 				}
 			}
-			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException e) {
-			classLogger.error("Failed to write R native engine smss file for database {}: {}", databaseName,
-					e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IOException("Could not generate temporary smss file for database");
 		}
 
@@ -1048,7 +1434,7 @@ public final class UploadUtilities {
 	 */
 	public static File createTemporaryGuardrailSmss(String engineId, String engineName, String className,
 			Map<String, Object> properties) throws IOException {
-		return createTemporaryEngineSmss(IEngine.CATALOG_TYPE.GUARDRAIL, engineId, engineName, className, properties);
+		return createTemporaryEngineSmss(IEngine.CATALOG_TYPE.STORAGE, engineId, engineName, className, properties);
 	}
 
 	/**
@@ -1106,7 +1492,6 @@ public final class UploadUtilities {
 			bufferedWriter.write(newLine);
 
 			if (properties != null) {
-				removeCatalogName(properties);
 				if (secretStore != null) {
 					properties.put(Constants.ENGINE, engineId);
 					properties.put(Constants.ENGINE_ALIAS, engineName);
@@ -1120,39 +1505,24 @@ public final class UploadUtilities {
 						if (key != null && key.equalsIgnoreCase(Constants.MCP_ENABLED)) {
 							mcpFromUI = true;
 						}
-						writeSmssProperty(bufferedWriter, key.toUpperCase(), properties.get(key));
+						bufferedWriter.write(key.toUpperCase() + tab + properties.get(key) + newLine);
 					}
 
 					// if UI is not sending, we set as default
 					if (!pipelineFromUI) {
-						writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
+						bufferedWriter.write(IEngine.PIPELINE + tab + "pipeline.json" + newLine);
 					}
 					if (!mcpFromUI) {
-						writeSmssProperty(bufferedWriter, Constants.MCP_ENABLED, false);
+						bufferedWriter.write(Constants.MCP_ENABLED + tab + "false" + newLine);
 					}
 				}
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to write engine smss file for engine {}: {}", engineName, e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IOException("Could not generate temporary smss file for model");
 		}
 
 		return engineTempSmss;
-	}
-
-	/**
-	 * Remove the reserved catalog name key, in any case, from engine details before
-	 * they are written to an smss file or the secret store. See
-	 * {@link #CATALOG_NAME_KEY}.
-	 *
-	 * @param details the engine details sent by the caller
-	 */
-	static void removeCatalogName(Map<String, Object> details) {
-		details.keySet().removeIf(CATALOG_NAME_KEY::equalsIgnoreCase);
-	}
-
-	private static void writeSmssProperty(BufferedWriter bufferedWriter, String key, Object value) throws IOException {
-		bufferedWriter.write(PropertiesTextParser.format(key, value) + "\n");
 	}
 
 	/**
@@ -1164,15 +1534,8 @@ public final class UploadUtilities {
 	 * @return
 	 */
 	private static String getEngineTempSmssLoc(IEngine.CATALOG_TYPE engineType, String engineId, String engineName) {
-		// the id and name come from callers and remote APIs, so the file has to stay
-		// in the engine folder; each is checked on its own, since the unique name
-		// normalizes away segments such as ..
-		Utility.requireSafePathSegment(engineId, "engine id");
-		if (engineName != null) {
-			Utility.requireSafePathSegment(engineName, "engine name");
-		}
-		return Utility.childPath(EngineUtility.getLocalEngineBaseDirectory(engineType),
-				SmssUtilities.getUniqueName(engineName, engineId) + ".temp", "engine name");
+		return EngineUtility.getLocalEngineBaseDirectory(engineType) + "/"
+				+ SmssUtilities.getUniqueName(engineName, engineId) + ".temp";
 	}
 
 	/**
@@ -1188,10 +1551,10 @@ public final class UploadUtilities {
 	private static void writeDefaultEngineSettings(BufferedWriter bufferedWriter, String engineId, String engineName,
 			String className, final String newLine, final String tab) throws IOException {
 		bufferedWriter.write("#Base Properties" + newLine);
-		writeSmssProperty(bufferedWriter, Constants.ENGINE, engineId);
-		writeSmssProperty(bufferedWriter, Constants.ENGINE_ALIAS, engineName);
-		writeSmssProperty(bufferedWriter, Constants.ENGINE_DISPLAY_NAME, engineName);
-		writeSmssProperty(bufferedWriter, Constants.ENGINE_TYPE, className);
+		bufferedWriter.write(Constants.ENGINE + tab + engineId + newLine);
+		bufferedWriter.write(Constants.ENGINE_ALIAS + tab + engineName + newLine);
+		bufferedWriter.write(Constants.ENGINE_DISPLAY_NAME + tab + engineName + newLine);
+		bufferedWriter.write(Constants.ENGINE_TYPE + tab + className + newLine);
 	}
 
 	/**
@@ -1211,8 +1574,13 @@ public final class UploadUtilities {
 			throws IOException {
 		writeDefaultEngineSettings(bufferedWriter, databaseId, databaseName, className, newLine, tab);
 		// write owl
-		writeSmssProperty(bufferedWriter, Constants.OWL, owlFile.getName());
+		bufferedWriter.write(Constants.OWL + tab + owlFile.getName() + newLine);
 	}
+
+	/////////////////////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////////////////////
 
 	/*
 	 * Below methods pertain to the insights database
@@ -1293,8 +1661,7 @@ public final class UploadUtilities {
 				retMap.put(SCHEMA_NAME_KEY, schemaName);
 				return retMap;
 			} catch (Exception e) {
-				classLogger.error("Failed to add explore instance insight for database {}: {}", databaseName,
-						e.getMessage(), e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 		return null;
@@ -1347,8 +1714,7 @@ public final class UploadUtilities {
 			retMap.put(SCHEMA_NAME_KEY, schemaName);
 			return retMap;
 		} catch (Exception e) {
-			classLogger.error("Failed to add insight usage stats insight for project {}: {}", projectName,
-					e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 		return null;
 	}
@@ -1399,14 +1765,132 @@ public final class UploadUtilities {
 			retMap.put(SCHEMA_NAME_KEY, schemaName);
 			return retMap;
 		} catch (Exception e) {
-			classLogger.error("Failed to add grid delta insight for database {}: {}", databaseName, e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
+		}
+		return null;
+	}
+
+	/**
+	 * Add the insight to check the modifications made to a column from audit db
+	 * 
+	 * @param databaseId
+	 * @param insightEngine
+	 */
+	public static Map<String, Object> addAuditModificationView(String projectId, String projectName, String databaseId,
+			String databaseName, IRDBMSEngine insightEngine) {
+		InsightAdministrator admin = new InsightAdministrator(insightEngine);
+		String jsonLoc = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER) + DIR_SEPARATOR
+				+ "AuditModificationView.json";
+		File jsonFile = new File(jsonLoc);
+		if (jsonFile.exists()) {
+			String newPixel = "META | AddPanel(0); META | Panel ( 0 ) | SetPanelView ( \"param\" , \"<encode> {\"json\":";
+			try {
+				newPixel += new String(Files.readAllBytes(jsonFile.toPath())).replaceAll("\n|\r|\t", "")
+						.replace("<<ENGINE>>", databaseId)
+						.replace("<<INSIGHT_NAME>>", AUDIT_MODIFICATION_VIEW_INSIGHT_NAME);
+				newPixel += "} </encode>\" ) ;";
+				List<String> pixelRecipeToSave = new ArrayList<>();
+				pixelRecipeToSave.add(newPixel);
+				String insightName = getInsightName(databaseName, AUDIT_MODIFICATION_VIEW_INSIGHT_NAME);
+				boolean global = true;
+				boolean cacheable = Utility.getApplicationCacheInsight();
+				int cacheMinutes = Utility.getApplicationCacheInsightMinutes();
+				boolean cacheEncrypt = Utility.getApplicationCacheEncrypt();
+				String cacheCron = Utility.getApplicationCacheCron();
+				ZonedDateTime cachedOn = null;
+				String description = null;
+				List<String> tags = null;
+				String schemaName = SecurityInsightUtils.makeInsightSchemaNameUnique(projectId, insightName);
+
+				String insightId = admin.addInsight(insightName, AUDIT_MODIFICATION_VIEW_LAYOUT, pixelRecipeToSave,
+						global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, schemaName);
+				// write recipe to file
+				MosfetSyncHelper.makeMosfitFile(projectId, projectName, insightId, insightName,
+						AUDIT_MODIFICATION_VIEW_LAYOUT, pixelRecipeToSave, global, cacheable, cacheMinutes, cacheCron,
+						cachedOn, cacheEncrypt, description, tags, schemaName);
+				// add the insight to git
+				String gitFolder = AssetUtility.getProjectVersionFolder(projectName, projectId);
+				List<String> files = new ArrayList<>();
+				files.add(insightId + "/" + MosfetFile.RECIPE_FILE);
+				GitRepoUtils.addSpecificFiles(gitFolder, files);
+				GitRepoUtils.commitAddedFiles(gitFolder,
+						GitUtils.getDateMessage("Saved " + insightName + " insight on"));
+
+				Map<String, Object> retMap = new HashMap<>();
+				retMap.put(INSIGHT_ID_KEY, insightId);
+				retMap.put(RECIPE_ID_KEY, pixelRecipeToSave);
+				retMap.put(INSIGHT_NAME_KEY, insightName);
+				retMap.put(SCHEMA_NAME_KEY, schemaName);
+				return retMap;
+			} catch (Exception e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Add the insight to check the modifications made to a column over time from
+	 * audit database
+	 * 
+	 * @param databaseId
+	 * @param insightEngine
+	 */
+	public static Map<String, Object> addAuditTimelineView(String projectId, String projectName, String databaseId,
+			String databaseName, IRDBMSEngine insightEngine) {
+		InsightAdministrator admin = new InsightAdministrator(insightEngine);
+		String jsonLoc = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER) + DIR_SEPARATOR
+				+ "AuditTimelineView.json";
+		File jsonFile = new File(jsonLoc);
+		if (jsonFile.exists()) {
+			String newPixel = "META | AddPanel(0); META | Panel ( 0 ) | SetPanelView ( \"param\" , \"<encode> {\"json\":";
+			try {
+				newPixel += new String(Files.readAllBytes(jsonFile.toPath())).replaceAll("\n|\r|\t", "")
+						.replace("<<ENGINE>>", databaseId).replace("<<INSIGHT_NAME>>", AUDIT_TIMELINE_INSIGHT_NAME);
+				newPixel += "} </encode>\" ) ;";
+				List<String> pixelRecipeToSave = new ArrayList<>();
+				pixelRecipeToSave.add(newPixel);
+				String insightName = getInsightName(databaseName, AUDIT_TIMELINE_INSIGHT_NAME);
+				boolean global = true;
+				boolean cacheable = Utility.getApplicationCacheInsight();
+				int cacheMinutes = Utility.getApplicationCacheInsightMinutes();
+				boolean cacheEncrypt = Utility.getApplicationCacheEncrypt();
+				String cacheCron = Utility.getApplicationCacheCron();
+				ZonedDateTime cachedOn = null;
+				String description = null;
+				List<String> tags = null;
+				String schemaName = SecurityInsightUtils.makeInsightSchemaNameUnique(projectId, insightName);
+
+				String insightId = admin.addInsight(insightName, AUDIT_TIMELINE_LAYOUT, pixelRecipeToSave, global,
+						cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, schemaName);
+				// write recipe to file
+				MosfetSyncHelper.makeMosfitFile(projectId, projectName, insightId, insightName, AUDIT_TIMELINE_LAYOUT,
+						pixelRecipeToSave, global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt,
+						description, tags, schemaName);
+				// add the insight to git
+				String gitFolder = AssetUtility.getProjectVersionFolder(projectName, projectId);
+				List<String> files = new ArrayList<>();
+				files.add(insightId + "/" + MosfetFile.RECIPE_FILE);
+				GitRepoUtils.addSpecificFiles(gitFolder, files);
+				GitRepoUtils.commitAddedFiles(gitFolder,
+						GitUtils.getDateMessage("Saved " + insightName + " insight on"));
+
+				Map<String, Object> retMap = new HashMap<>();
+				retMap.put(INSIGHT_ID_KEY, insightId);
+				retMap.put(RECIPE_ID_KEY, pixelRecipeToSave);
+				retMap.put(INSIGHT_NAME_KEY, insightName);
+				retMap.put(SCHEMA_NAME_KEY, schemaName);
+				return retMap;
+			} catch (Exception e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
 		}
 		return null;
 	}
 
 	/**
 	 * Add insert form for csv
-	 *
+	 * 
 	 * @param projectId
 	 * @param projectName
 	 * @param databaseId
@@ -1461,7 +1945,7 @@ public final class UploadUtilities {
 			retMap.put(SCHEMA_NAME_KEY, schemaName);
 			return retMap;
 		} catch (Exception e) {
-			classLogger.error("Failed to add insert form insight for database {}: {}", databaseName, e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		return null;
@@ -1469,7 +1953,7 @@ public final class UploadUtilities {
 
 	/**
 	 * Add insert form for csv
-	 *
+	 * 
 	 * @param projectId
 	 * @param projectName
 	 * @param databaseId
@@ -1524,8 +2008,7 @@ public final class UploadUtilities {
 			retMap.put(SCHEMA_NAME_KEY, schemaName);
 			return retMap;
 		} catch (Exception e) {
-			classLogger.error("Failed to add insert form insight (auto-headers) for database {}: {}", databaseName,
-					e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		return null;
@@ -1533,7 +2016,7 @@ public final class UploadUtilities {
 
 	/**
 	 * Add insert form for excel
-	 *
+	 * 
 	 * @param insightDatabase
 	 * @param projectId
 	 * @param projectName
@@ -1590,8 +2073,7 @@ public final class UploadUtilities {
 			retMap.put(SCHEMA_NAME_KEY, schemaName);
 			return retMap;
 		} catch (Exception e) {
-			classLogger.error("Failed to add Excel insert form insight for sheet {} in database {}: {}", sheetName,
-					databaseName, e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		return null;
@@ -1599,7 +2081,7 @@ public final class UploadUtilities {
 
 	/**
 	 * Create Excel form insight using data validation map
-	 *
+	 * 
 	 * @param insightEngine
 	 * @param projectId
 	 * @param projectName
@@ -1651,8 +2133,7 @@ public final class UploadUtilities {
 			retMap.put(SCHEMA_NAME_KEY, schemaName);
 			return retMap;
 		} catch (Exception e) {
-			classLogger.error("Failed to add Excel form insight (widget JSON) for sheet {} in database {}: {}",
-					sheetName, databaseName, e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		return null;
@@ -1660,7 +2141,7 @@ public final class UploadUtilities {
 
 	/**
 	 * The name of the form insight
-	 *
+	 * 
 	 * @param sheetName
 	 * @return
 	 */
@@ -1708,7 +2189,7 @@ public final class UploadUtilities {
 			}
 		} catch (Exception e) {
 			classLogger.warn("OWL is not formatted properly...");
-			classLogger.error("Failed to read OWL metamodel structure: {}", e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 		return existingMetaModel;
 	}
@@ -1849,6 +2330,11 @@ public final class UploadUtilities {
 		return updateMap;
 	}
 
+	/////////////////////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////////////////////
+
 	/**
 	 * Parse the file
 	 * 
@@ -1918,6 +2404,8 @@ public final class UploadUtilities {
 
 		return new Object[] { headers, types, additionalTypes };
 	}
+	//////////////////////////////////////////////
+	/////////////////////////////////////////////
 
 	/**
 	 * Save metamodel structure to json in database folder
@@ -1934,7 +2422,7 @@ public final class UploadUtilities {
 		Date currDate = Calendar.getInstance().getTime();
 		SimpleDateFormat sdf = new SimpleDateFormat("yyMMddHHmmssZ");
 		String dateName = sdf.format(currDate);
-		String dbFolderPath = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.DATABASE, databaseId,
+		String dbFolderPath = EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.DATABASE, databaseId,
 				databaseName);
 		String metaModelFilePath = dbFolderPath + DIR_SEPARATOR + databaseName + "_" + csvFileName + "_" + dateName
 				+ "_PROP.json";
@@ -1943,11 +2431,10 @@ public final class UploadUtilities {
 		// create file
 		File f = new File(Utility.normalizePath(metaModelFilePath));
 		try {
-			f.getParentFile().mkdirs();
 			// write json to file
-			FileUtils.writeStringToFile(f, json, StandardCharsets.UTF_8);
+			FileUtils.writeStringToFile(f, json);
 		} catch (IOException e1) {
-			classLogger.error("Failed to write metamodel prop file at {}: {}", metaModelFilePath, e1.getMessage(), e1);
+			classLogger.error(Constants.STACKTRACE, e1);
 			return false;
 		}
 		return true;

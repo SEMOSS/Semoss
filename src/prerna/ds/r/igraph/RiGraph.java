@@ -31,6 +31,7 @@ import java.io.BufferedWriter;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -47,12 +48,16 @@ import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
+import prerna.ui.components.playsheets.datamakers.DataMakerComponent;
+import prerna.util.Constants;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
 public class RiGraph extends AbstractTableDataFrame {
 
 	private static final Logger classLogger = LogManager.getLogger(RiGraph.class);
+
+	public static final String DATA_MAKER_NAME = "RiGraph";
 
 	private String graphName = "";
 	private transient AbstractRJavaTranslator rJavaTranslator;
@@ -100,16 +105,16 @@ public class RiGraph extends AbstractTableDataFrame {
 		FileWriter writer = null;
 		BufferedWriter bufferedWriter = null;
 
-		// the script goes into the folder of the insight R runs for
-		String insightFolder = Utility.normalizePath(this.rJavaTranslator.getInsight().getInsightFolder());
-		String path = insightFolder + "/" + Utility.getRandomString(10) + ".r";
+		String insightCacheDir = Utility.getInsightCacheDir();
+		String csvCache = Utility.getCsvInsightCacheDir();
+		String path = insightCacheDir + "/" + csvCache + "/" + Utility.getRandomString(10) + ".r";
 		boolean isError = false;
 		try {
 			writer = new FileWriter(path);
 			bufferedWriter = new BufferedWriter(writer);
 		} catch (IOException ex) {
 			isError = true;
-			throw new IllegalArgumentException("Unable to write the igraph import script", ex);
+			throw new IllegalArgumentException("Unable to write to file to import igraph");
 		} finally {
 			if (isError) {
 				cleanUpWriters(writer, bufferedWriter);
@@ -149,7 +154,8 @@ public class RiGraph extends AbstractTableDataFrame {
 				}
 
 				// this is to replace the addRow method which needs to be called on the first
-				// iteration since edges do not exist yet
+				// iteration
+				// since edges do not exist yet
 				if (!hasRel) {
 					String node = headers[0];
 					Object nodeValue = values[0];
@@ -161,26 +167,22 @@ public class RiGraph extends AbstractTableDataFrame {
 				bufferedWriter.write("\n");
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to write igraph relationship script to file {}", path, e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
 			cleanUpWriters(writer, bufferedWriter);
 		}
 
 		// execute the script which has all the insertions
-		try {
-			String script = "source(\"" + path.replace("\\", "/") + "\")";
-			this.rJavaTranslator.executeEmptyR(script);
-		} finally {
-			// R has read the script, so the file is no longer needed
-			FileSystemUtil.deleteFileIfExists(path);
-		}
+		String script = "source(\"" + path.replace("\\", "/") + "\")";
+		this.rJavaTranslator.executeEmptyR(script);
+		FileSystemUtil.deleteFileIfExists(path);
 	}
 
 	/**
-	 * Closes the writers of an import script. A failure to close is logged.
-	 *
-	 * @param writer         the file's writer, or null
-	 * @param bufferedWriter the writer around it, or null
+	 * Adding this cause this seems to be used a lot
+	 * 
+	 * @param writer
+	 * @param bufferedWriter
 	 */
 	private void cleanUpWriters(FileWriter writer, BufferedWriter bufferedWriter) {
 		try {
@@ -188,14 +190,14 @@ public class RiGraph extends AbstractTableDataFrame {
 				bufferedWriter.close();
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to close buffered writer for igraph import script", e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 		try {
 			if (writer != null) {
 				writer.close();
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to close file writer for igraph import script", e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 	}
 
@@ -286,6 +288,7 @@ public class RiGraph extends AbstractTableDataFrame {
 
 	@Override
 	public long size(String tableName) {
+		// TODO Auto-generated method stub
 		return 0;
 	}
 
@@ -295,46 +298,119 @@ public class RiGraph extends AbstractTableDataFrame {
 	}
 
 	@Override
+	public String getDataMakerName() {
+		return DATA_MAKER_NAME;
+	}
+
+	/*
+	 * public static void main(String[] args) throws Exception {
+	 * TestUtilityMethods.loadDIHelper(); String engineProp =
+	 * "C:\\workspace2\\Semoss_Dev\\db\\LocalMasterDatabase.smss"; IEngine
+	 * coreEngine = new RDBMSNativeEngine();
+	 * coreEngine.setEngineId(Constants.LOCAL_MASTER_DB_NAME);
+	 * coreEngine.open(engineProp);
+	 * DIHelper.getInstance().setLocalProperty(Constants.LOCAL_MASTER_DB_NAME,
+	 * coreEngine);
+	 * 
+	 * engineProp = "C:\\workspace2\\Semoss_Dev\\db\\Movie_RDBMS.smss"; coreEngine =
+	 * new RDBMSNativeEngine(); coreEngine.setEngineId("Movie_RDBMS");
+	 * coreEngine.open(engineProp);
+	 * DIHelper.getInstance().setLocalProperty("Movie_RDBMS", coreEngine);
+	 * 
+	 * Iterator<IHeadersDataRow> it =
+	 * WrapperManager.getInstance().getRawWrapper(coreEngine,
+	 * "Select Title, Movie_Budget from Title");
+	 * 
+	 * 
+	 * Insight in = new Insight(); AbstractRJavaTranslator translator =
+	 * RJavaTranslatorFactory.getRJavaTranslator(in,
+	 * LogManager.getLogger(RiGraph.class.getName())); RiGraph g = new RiGraph("g",
+	 * translator);
+	 * 
+	 * Map<Integer, Set<Integer>> cardinality = new Hashtable<Integer,
+	 * Set<Integer>>(); Set<Integer> s = new HashSet<Integer>(); s.add(1);
+	 * cardinality.put(0, s);
+	 * 
+	 * long start = System.currentTimeMillis(); g.addRelationship(it, cardinality);
+	 * long end = System.currentTimeMillis(); System.out.println("Time to insert = "
+	 * + (end-start) + "ms");
+	 * 
+	 * Object o = translator.executeR("V(g)"); System.out.println(o); o =
+	 * translator.executeR("E(g)"); System.out.println(o); }
+	 */
+
+	@Override
 	public Double getMax(String columnHeader) {
+		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public Double getMin(String columnHeader) {
+		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public IRawSelectWrapper query(String query) {
+		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public IRawSelectWrapper query(SelectQueryStruct qs) {
+		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public IQueryInterpreter getQueryInterpreter() {
+		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public CachePropFileFrameObject save(String fileName, Cipher cipher) {
+		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public void open(CachePropFileFrameObject cf, Cipher cipher) {
+		// TODO Auto-generated method stub
+
 	}
 
 	@Override
 	public void close() {
+		// TODO Auto-generated method stub
+
+	}
+
+	@Override
+	public Iterator<List<Object[]>> scaledUniqueIterator(String uniqueHeaderName,
+			List<String> attributeUniqueHeaderName) {
+		// TODO Auto-generated method stub
+		return null;
+	}
+
+	//////////////////////////////////////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	/*
+	 * Deprecated DataMakerComponent stuff
+	 */
+
+	@Override
+	@Deprecated
+	public void processDataMakerComponent(DataMakerComponent component) {
+		// TODO Auto-generated method stub
 	}
 
 	@Override
 	@Deprecated
 	public void addRow(Object[] cleanCells, String[] headers) {
+		// TODO Auto-generated method stub
 	}
 
 }

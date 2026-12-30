@@ -28,7 +28,11 @@
 package prerna.om;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.Serializable;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.net.URLDecoder;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -41,11 +45,11 @@ import java.util.Vector;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.github.f4b6a3.uuid.alt.GUID;
 import com.google.gson.Gson;
@@ -56,11 +60,14 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.ds.py.PyTranslator;
+import prerna.engine.impl.SaveInsightIntoWorkspace;
 import prerna.engine.impl.model.Room;
 import prerna.project.api.IProject;
 import prerna.query.parsers.GenExpressionWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.reactor.IReactor;
+import prerna.reactor.InsightCustomReactorCompilator;
+import prerna.reactor.browser.PlaywrightBrowserUtil;
 import prerna.reactor.export.IFormatter;
 import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
 import prerna.reactor.frame.r.util.RJavaTranslatorFactory;
@@ -76,6 +83,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.TaskStore;
 import prerna.sablecc2.om.task.options.TaskOptions;
 import prerna.tcp.client.SocketClient;
+import prerna.ui.components.playsheets.datamakers.IDataMaker;
 import prerna.util.AssetUtility;
 import prerna.util.ChromeDriverUtility;
 import prerna.util.CmdExecUtil;
@@ -85,31 +93,28 @@ import prerna.util.insight.InsightUtility;
 
 public class Insight implements Serializable {
 
-	private static final long serialVersionUID = 1L;
-
 	public static final String DEFAULT_SHEET_ID = "0";
 	public static final String DEFAULT_SHEET_LABEL = "Sheet1";
-	/** Tells the user why an export cannot take a picture of an insight. */
-	public static final String NO_WEB_ADDRESS = "The insight has no web address, so no picture can be taken of it. "
-			+ "Open the insight in the user interface, or send the address of the user interface in the Referer "
-			+ "header of the request that creates the insight.";
 
 	private static final Logger classLogger = LogManager.getLogger(Insight.class);
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 
-	// special VarStore key pointing to the currently active frame
+	// need to account for multiple frames to be saved on the insight
+	// we will use a special key
 	public static transient final String CUR_FRAME_KEY = "$CUR_FRAME_KEY";
 	private static transient final String INSIGHT_FOLDER_KEY = "INSIGHT_FOLDER";
 	public static transient final String FILTER_REFRESH_KEY = "$FILTER_REFRESH";
 
-	// unique ID assigned by the InsightCache; varies per live instance
+	// this is the id it is assigned within the InsightCache
+	// it varies from one instance of an insight to another instance of the same
+	// insight
 	protected String insightId;
 
-	// user bound to this insight
+	// new user object
 	protected User user;
 	protected String insightName;
 
-	// set only for saved insights
+	// if this is a saved insight
 	protected String rdbmsId;
 	protected String projectId;
 	protected String projectName;
@@ -118,36 +123,46 @@ public class Insight implements Serializable {
 	protected String cacheCron;
 	protected boolean cacheEncrypt = false;
 	private transient ZonedDateTime cachedDateTime = null;
+	protected int count = 0;
 
-	// room ID when this insight is associated with an agent room
+	// if this is a room
 	protected String roomId;
 
-	// ordered log of every pixel expression run against this insight
+	// list to store the pixels that make this insight
 	private transient PixelList pixelList;
 
-	// holds pixel variable assignments and named frames
+	// keep a map to store various properties
+	// new variable assignments in pixel are also stored here
 	private transient VarStore varStore = new VarStore();
 
-	// outbound messages that are deferred until the next flush
+	// separating out delayed messages
 	private transient BlockingQueue<NounMetadata> delayedMessages = new ArrayBlockingQueue<NounMetadata>(1024);
 
-	// active iterators / task handles returned by data frame operations
+	// this is the store holding all current tasks (iterators) that are run on the
+	// data frames within this insight
 	private transient TaskStore taskStore;
 
-	// temporary single-column frames used by the filter-model feature
-	private transient Map<String, ITableDataFrame> cachedFilterModelFrame = new HashMap<>();
+	// temporal cache for a frame to point to a new frame with 1 column of just the
+	// unique values
+	private transient Map<String, ITableDataFrame> cachedFitlerModelFrame = new HashMap<>();
 
-	// UI layout: sheets are tab-level containers; panels live inside sheets
+	// also store insight sheets
 	private transient Map<String, InsightSheet> insightSheets = new LinkedHashMap<String, InsightSheet>();
+
+	// this is the store holding information around the panels associated with this
+	// insight
 	private transient Map<String, InsightPanel> insightPanels = new LinkedHashMap<String, InsightPanel>();
 	private transient Map<String, Object> insightOrnament = new ConcurrentHashMap<String, Object>();
 
-	// shared R translator for the lifetime of this insight
-	private transient AbstractRJavaTranslator rJavaTranslator;
-	private String rEnvName = null;
-
-	// shared Python translator for the lifetime of this insight
+	// we will keep a central rJavaTranslator for the entire insight
+	// that can be referenced through all the reactors
+	// since reactors have access to insight
+	private transient AbstractRJavaTranslator rJavaTranslator; // need a way keep the environment name so it is
+																// communicated
 	private transient PyTranslator pyTranslator;
+
+	private transient SaveInsightIntoWorkspace workspaceCacheThread = null;
+	private transient boolean cacheInWorkspace = false;
 
 	/*
 	 * TODO: find a better way of doing this keep a list of all the files that are
@@ -155,7 +170,6 @@ public class Insight implements Serializable {
 	 * full databases if the insight is saved
 	 */
 	private transient String insightFolder;
-	private transient boolean insightFolderGranted;
 	private transient String appFolder;
 	private transient String userFolder;
 	private transient List<InsightFile> loadInsightFiles = new Vector<>();
@@ -170,41 +184,54 @@ public class Insight implements Serializable {
 
 	private transient Set<String> queriedDatabaseIds = new HashSet<String>();
 
-	// last panel touched by a reactor (used as default for getLastTaskOptions etc.)
+	// old - for pkql
+	@Deprecated
+	private transient Map<String, Map<String, Object>> pkqlVarMap = new ConcurrentHashMap<String, Map<String, Object>>();
+
+	// need a way to shift between old and new insights...
+	// dont know how else to shift to this
+	protected boolean isOldInsight = false;
+
+	// insight specific reactors
+	private transient Map<String, Class> insightSpecificHash = new HashMap<>();
+
+	// last panel id touched
 	private String lastPanelId = null;
 
-	// pragma settings (cache, raw, parquet, etc.) active for this insight
-	private Map<String, Object> pragmap = new HashMap<>();
+	// pragamp for all the pragmas like cache / raw / parquet etc.
+	private Map pragmap = new HashMap();
 
-	// base URL used when building shareable insight links
+	// base URL
 	private String baseURL = null;
 
-	// shell-command executor; working directory tracks the active context project
+	// cmd util proxy
 	private CmdExecUtil cmdUtil = null;
-
-	// active project context used to resolve project-scoped reactors and assets
 	private String contextProjectId = null;
 	private String contextProjectName = null;
 
-	// set to true after setContext() successfully changes the context
-	private boolean contextReinitialized = false;
-
-	// browser automation utilities
+	// chrome proxy
 	private transient ChromeDriverUtility chromeUtil = null;
 
-	// SQL expression wrappers keyed by an auto-generated ID
-	private transient Map<String, GenExpressionWrapper> sqlWrapperMap = new HashMap<String, GenExpressionWrapper>();
-	private transient Map<String, String> id2SQLMapper = new HashMap<String, String>();
-	private transient AtomicInteger idCount = new AtomicInteger();
+	private String rEnvName = null;
 
-	////////////////////////////////////////////////////////////////
-	// CONSTRUCTORS & INITIALIZATION
-	////////////////////////////////////////////////////////////////
+	private boolean contextReinitialized = false;
+
+	Map<String, GenExpressionWrapper> sqlWrapperMap = new HashMap<String, GenExpressionWrapper>();
+	Map<String, String> id2SQLMapper = new HashMap<String, String>();
+	int idCount = 0;
+
+	// Playwright Browser Util
+	private transient PlaywrightBrowserUtil playwrightUtil = null;
+
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////// START CONSTRUCTORS
+	//////////////////////////////////////////////////////////////////////////////////////// //////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
 
 	/**
-	 * Creates a new transient (unsaved) insight with default task-queue capacity. A
-	 * default sheet is added so legacy pixels that omit an explicit sheet still
-	 * work correctly.
+	 * Create an empty insight
 	 */
 	public Insight() {
 		loadDefaultSettings(500);
@@ -218,16 +245,12 @@ public class Insight implements Serializable {
 	}
 
 	/**
-	 * Creates a saved insight tied to a specific project database record.
-	 *
-	 * @param projectId    the project this insight belongs to
-	 * @param projectName  human-readable project alias
-	 * @param rdbmsId      the database row ID for this saved insight
-	 * @param cacheable    whether results may be cached
-	 * @param cacheMinutes TTL for the cache in minutes; -1 means no expiry
-	 * @param cacheCron    optional cron expression for scheduled cache refresh
-	 * @param cacheEncrypt whether cached data should be encrypted at rest
-	 * @param capacity     initial pixel-list capacity
+	 * Open a saved insight and determine if it is cacheable
+	 * 
+	 * @param projectId
+	 * @param projectName
+	 * @param rdbmsId
+	 * @param cacheable
 	 */
 	public Insight(String projectId, String projectName, String rdbmsId, boolean cacheable, int cacheMinutes,
 			String cacheCron, boolean cacheEncrypt, int capacity) {
@@ -242,11 +265,7 @@ public class Insight implements Serializable {
 	}
 
 	/**
-	 * Initializes fields that are common to all constructors: pixel list, task
-	 * store, and a fresh insight ID. Also applies any server-level pragma defaults
-	 * and, when chroot is enabled, symlinks the insight folder for the user.
-	 *
-	 * @param capacity initial capacity for the pixel list
+	 * Init the insight
 	 */
 	private void loadDefaultSettings(int capacity) {
 		this.pixelList = new PixelList(capacity);
@@ -259,88 +278,43 @@ public class Insight implements Serializable {
 			this.pragmap.put("xCache", Utility.getDIHelperProperty("X_CACHE").trim());
 		}
 		// put the pragmap
-		if (this.user != null) {
-			// asks for the folder, which grants it to the user's sandbox
-			getInsightFolder();
+		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE) + "")) {
+			if (this.user != null) {
+				this.user.getUserSymlinkHelper().symlinkFolder(getInsightFolder());
+			}
 		}
 	}
 
-	////////////////////////////////////////////////////////////////
-	// PIXEL EXECUTION
-	////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	/////////////////////////////////// END CONSTRUCTORS
+	//////////////////////////////////////////////////////////////////////////////////////// ///////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
 
-	/**
-	 * Runs a single pixel expression in the current insight context.
-	 *
-	 * @param pixelString the pixel expression to execute
-	 * @return the PixelRunner containing execution results
-	 */
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	//////////////////////////// START EXECUTION OF PIXEL
+	//////////////////////////////////////////////////////////////////////////////////////// //////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+
 	public PixelRunner runPixel(String pixelString) {
 		List<String> pixelList = new ArrayList<String>();
 		pixelList.add(pixelString);
 		return runPixel(pixelList);
 	}
 
-	/**
-	 * Runs a single pixel expression using an existing PixelRunner so results
-	 * accumulate alongside prior executions.
-	 *
-	 * @param runner      the PixelRunner to append results to
-	 * @param pixelString the pixel expression to execute
-	 * @return the same PixelRunner with the new result appended
-	 */
 	public PixelRunner runPixel(PixelRunner runner, String pixelString) {
 		List<String> pixelList = new ArrayList<String>();
 		pixelList.add(pixelString);
 		return runPixel(runner, pixelList);
 	}
 
-	/**
-	 * Runs a list of pixel expressions in sequence using a fresh PixelRunner.
-	 *
-	 * @param pixelList ordered list of pixel expressions
-	 * @return the PixelRunner containing all results
-	 */
 	public PixelRunner runPixel(List<String> pixelList) {
 		return runPixel(getPixelRunner(), pixelList);
 	}
 
-	/**
-	 * Runs a pixel expression with a pinned project context for this thread only.
-	 * <p>
-	 * The provided projectId/projectName are stored in ThreadStore for the duration
-	 * of the call so that concurrent executions on the same Insight (e.g. parallel
-	 * MCP tool calls) each see their own context without overwriting the shared
-	 * instance fields. Any SetContext / LoadApp reactor inside the pixel string
-	 * will also update the ThreadStore entry rather than the instance fields, so
-	 * its effect is scoped to this thread and does not persist after the call
-	 * returns.
-	 *
-	 * @param projectId   the project to set as context for this execution
-	 * @param projectName human-readable alias for the project
-	 * @param pixelString the pixel expression to execute
-	 * @return the PixelRunner containing execution results
-	 */
-	public PixelRunner runPixelWithContext(String projectId, String projectName, String pixelString) {
-		ThreadStore.setContextProjectIdOverride(projectId);
-		ThreadStore.setContextProjectNameOverride(projectName);
-		try {
-			return runPixel(pixelString);
-		} finally {
-			ThreadStore.clearContextProjectOverride();
-		}
-	}
-
-	/**
-	 * Runs a list of pixel expressions in sequence using the provided PixelRunner.
-	 * Each expression is logged before execution. A {@link SemossPixelException}
-	 * that signals a halt stops the loop; all other exceptions are logged and
-	 * execution continues with the next expression.
-	 *
-	 * @param runner    the PixelRunner to append results to
-	 * @param pixelList ordered list of pixel expressions
-	 * @return the same PixelRunner with all results appended
-	 */
 	public PixelRunner runPixel(PixelRunner runner, List<String> pixelList) {
 		int size = pixelList.size();
 		if (size == 0) {
@@ -354,59 +328,235 @@ public class Insight implements Serializable {
 				try {
 					runner.runPixel(pixelString, this);
 				} catch (SemossPixelException e) {
-					classLogger.error("Pixel execution halted for insight '{}', pixel: '{}'. Reason: {}",
-							this.insightId, pixelString, e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
 					if (!e.isContinueThreadOfExecution()) {
 						break;
 					}
 				} catch (Exception e) {
-					classLogger.error(
-							"Unexpected error during pixel execution for insight '{}', pixel: '{}'. Error: {}",
-							this.insightId, pixelString, e.getMessage(), e);
+					classLogger.error(Constants.STACKTRACE, e);
+				} finally {
+					if (this.user != null && !this.user.isAnonymous() && SaveInsightIntoWorkspace.isCacheUserWorkspace()
+							&& this.cacheInWorkspace && !this.pixelList.isEmpty()) {
+						List<Pixel> returnedPixelList = runner.getReturnPixelList();
+						if (!returnedPixelList.isEmpty()
+								&& !returnedPixelList.get(returnedPixelList.size() - 1).isMeta()) {
+							SaveInsightIntoWorkspace thread = getWorkspaceCacheThread();
+							if (thread != null) {
+								thread.addToQueue(this.pixelList.getPixelRecipe());
+							}
+						}
+					}
 				}
 			}
 		}
+		// track the pixels
+		this.trackPixel(runner);
+		// return
 		return runner;
 	}
 
-	/**
-	 * Creates and returns a fresh PixelRunner for this insight.
-	 *
-	 * @return a new PixelRunner instance
-	 */
+	private void trackPixel(PixelRunner runner) {
+		try {
+		} catch (Exception e) {
+			classLogger.error(Constants.STACKTRACE, e);
+		}
+	}
+
 	public PixelRunner getPixelRunner() {
 		PixelRunner runner = new PixelRunner();
 		return runner;
 	}
 
-	////////////////////////////////////////////////////////////////
-	// RECIPE MANAGEMENT
-	////////////////////////////////////////////////////////////////
+	private SaveInsightIntoWorkspace getWorkspaceCacheThread() {
+		if (this.workspaceCacheThread == null && this.user != null && this.user.isLoggedIn()) {
+			String worksapceId = this.user.getWorkspaceProjectId(this.user.getPrimaryLogin());
+			if (worksapceId != null) {
+				boolean isCacheOfCache = worksapceId.equals(this.projectId);
+				this.workspaceCacheThread = new SaveInsightIntoWorkspace(worksapceId, this.rdbmsId, this.insightName,
+						isCacheOfCache);
+			}
+		}
+		return this.workspaceCacheThread;
+	}
+
+	public void setCacheInWorkspace(boolean cacheInWorkspace) {
+		this.cacheInWorkspace = cacheInWorkspace;
+	}
+
+	public boolean isCacheInWorkspace() {
+		return this.cacheInWorkspace;
+	}
+
+	public void dropWorkspaceCache() {
+		if (this.workspaceCacheThread != null) {
+			this.workspaceCacheThread.killThread();
+			this.workspaceCacheThread.dropWorkspaceCache();
+		}
+		this.cacheInWorkspace = false;
+	}
+
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	///////////////////////////// END EXECUTION OF PIXEL
+	//////////////////////////////////////////////////////////////////////////////////////// ///////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+
+	/////////////////////////////////////////////////////////
+	// insight panels
+
+	public Map<String, InsightPanel> getInsightPanels() {
+		return this.insightPanels;
+	}
+
+	public void setInsightPanels(Map<String, InsightPanel> insightPanels) {
+		this.insightPanels = insightPanels;
+	}
+
+	public InsightPanel getInsightPanel(String panelId) {
+		return this.insightPanels.get(panelId);
+	}
+
+	public void addNewInsightPanel(InsightPanel insightPanel) {
+		this.insightPanels.put(insightPanel.getPanelId(), insightPanel);
+	}
+
+	/////////////////////////////////////////////////////////
+	// insight sheets
+
+	public Map<String, InsightSheet> getInsightSheets() {
+		return this.insightSheets;
+	}
+
+	public void setInsightSheets(Map<String, InsightSheet> insightSheets) {
+		this.insightSheets = insightSheets;
+	}
+
+	public InsightSheet getInsightSheet(String sheetId) {
+		return this.insightSheets.get(sheetId);
+	}
+
+	public void addNewInsightSheet(InsightSheet insightSheet) {
+		this.insightSheets.put(insightSheet.getSheetId(), insightSheet);
+	}
+
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////// GETTERS AND SETTERS
+	//////////////////////////////////////////////////////////////////////////////////////// /////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+
+	public String getInsightFolder() {
+		if (this.insightFolder == null) {
+			// account for unsaved insights vs. saved insights
+			if (!isSavedInsight()) {
+				String sessionId = ThreadStore.getSessionId();
+				sessionId = InsightUtility.getFolderDirSessionId(sessionId);
+				this.insightFolder = Utility.getInsightCacheDir() + DIR_SEPARATOR + sessionId + DIR_SEPARATOR
+						+ this.insightId;
+			} else {
+				this.insightFolder = AssetUtility.getProjectVersionFolder(this.projectName, this.projectId)
+						+ DIR_SEPARATOR + this.rdbmsId;
+			}
+		}
+
+		// make the folder if it doesn't already exist
+		File f = new File(Utility.normalizePath(this.insightFolder));
+		if (!f.exists() || !f.isDirectory()) {
+			f.mkdirs();
+		}
+
+		return this.insightFolder;
+	}
+
+	public void setInsightFolder(String insightFolder) {
+		this.insightFolder = insightFolder;
+	}
+
+	public String getRoomId() {
+		return this.roomId;
+	}
+
+	public void setRoomForInsight(Room room) {
+		this.roomId = room.getId();
+		this.insightFolder = room.getRoomFolderPath();
+	}
+
+	public String getAppFolder() {
+		if (this.appFolder == null) {
+			// account for unsaved insights vs. saved insights
+			if (!isSavedInsight()) {
+				return null;
+			} else {
+				// grab from db folder... technically shouldn't be binding on db + we allow
+				// multiple locations
+				// need to grab from engine
+				this.appFolder = AssetUtility.getProjectAssetsFolder(this.projectName, this.projectId);
+				// if this folder does not exist create it and git init it
+				File file = new File(appFolder);
+				if (!file.exists()) {
+					file.mkdir();
+					// GitRepoUtils.init(appFolder);
+				}
+			}
+		}
+
+		return this.appFolder;
+	}
+
+	public void setAppFolder(String appFolder) {
+		this.appFolder = appFolder;
+	}
+
+	// gets the user folder as well
+	public String getUserFolder() {
+		AuthProvider provider = user.getPrimaryLogin();
+		String projectId = user.getAssetProjectId(provider);
+		this.userFolder = AssetUtility.getUserAssetAndWorkspaceVersionFolder("Asset", projectId);
+		return userFolder;
+	}
 
 	/**
-	 * Returns the raw pixel list backing this insight's recipe.
-	 *
-	 * @return the PixelList
+	 * If the path is a relative one, modify it for the specific insight
+	 * 
+	 * @param filePath
+	 * @return
 	 */
+	public String getAbsoluteInsightFolderPath(String filePath) {
+		// is this one that starts with INSIGHT_FOLDER
+		if (filePath.startsWith(Insight.INSIGHT_FOLDER_KEY)) {
+			filePath = Pattern.compile(Matcher.quoteReplacement(Insight.INSIGHT_FOLDER_KEY)).matcher(filePath)
+					.replaceFirst(Matcher.quoteReplacement(getInsightFolder()));
+		} else {
+			// make sure this is not relative
+			// if it is
+			// turn to absolute based on the insight folder location
+			if (!(new File(filePath).exists())) {
+				String filePrefix = getInsightFolder();
+				if (filePath.startsWith("\\") || filePath.startsWith("/")) {
+					filePath = filePrefix + filePath;
+				} else {
+					filePath = filePrefix + DIR_SEPARATOR + filePath;
+				}
+			}
+		}
+
+		return filePath;
+	}
+
+	public boolean isSavedInsight() {
+		return this.projectId != null && this.rdbmsId != null;
+	}
+
 	public PixelList getPixelList() {
 		return this.pixelList;
 	}
 
 	/**
-	 * Replaces the pixel list entirely.
-	 *
-	 * @param pixelList the new PixelList
-	 */
-	public void setPixelList(PixelList pixelList) {
-		this.pixelList = pixelList;
-	}
-
-	/**
-	 * Returns the optimized (deduplicated/compressed) form of the pixel recipe. The
-	 * optimizer removes redundant steps so the insight can be reproduced with fewer
-	 * expressions.
-	 *
-	 * @return ordered list of optimized pixel expressions
+	 * This method returns the optimized pixel recipe
+	 * 
+	 * @return modifiedRecipe
 	 */
 	public List<String> getOptimizedPixelRecipe() {
 		GetOptimizedRecipeReactor optimizer = new GetOptimizedRecipeReactor();
@@ -414,22 +564,502 @@ public class Insight implements Serializable {
 		return recipe;
 	}
 
-	/**
-	 * Replaces the current pixel recipe with the provided list, clearing any
-	 * previously recorded steps.
-	 *
-	 * @param pixelRecipe the replacement recipe
-	 */
+	public void setPixelList(PixelList pixelList) {
+		this.pixelList = pixelList;
+	}
+
 	public void setPixelRecipe(List<String> pixelRecipe) {
 		this.pixelList.clear();
 		this.pixelList.addPixel(pixelRecipe);
 	}
 
+	public String getInsightId() {
+		return this.insightId;
+	}
+
+	public void setInsightId(String insightId) {
+		this.insightId = insightId;
+	}
+
+	public String getUserId(AuthProvider provider) {
+		if (this.user == null) {
+			return "-1";
+		}
+		return user.getAccessToken(provider).getId();
+	}
+
+	public String getUserId() {
+		if (this.user == null || this.user.isAnonymous()) {
+			return "-1";
+		}
+		return user.getAccessToken(user.getLogins().get(0)).getId();
+	}
+
+	public void setUser(User user) {
+		this.user = user;
+	}
+
+	public User getUser() {
+		if (this.user == null) {
+			return ThreadStore.getUser();
+		}
+		return this.user;
+	}
+
+	public String getRdbmsId() {
+		return rdbmsId;
+	}
+
+	public void setRdbmsId(String rdbmsId) {
+		this.rdbmsId = rdbmsId;
+	}
+
+	public String getProjectId() {
+		return projectId;
+	}
+
+	public void setProjectId(String projectId) {
+		this.projectId = projectId;
+	}
+
+	public String getProjectName() {
+		return projectName;
+	}
+
+	public void setProjectName(String projectName) {
+		this.projectName = projectName;
+	}
+
+	public String getContextProjectId() {
+		return contextProjectId;
+	}
+
+	public void setContextProjectId(String contextProjectId) {
+		this.contextProjectId = contextProjectId;
+	}
+
+	public String getContextProjectName() {
+		return contextProjectName;
+	}
+
+	public void setContextProjectName(String contextProjectName) {
+		this.contextProjectName = contextProjectName;
+	}
+
+	public String getInsightName() {
+		return insightName;
+	}
+
+	public void setInsightName(String insightName) {
+		this.insightName = insightName;
+		if (this.workspaceCacheThread != null) {
+			this.workspaceCacheThread.setInsightName(insightName);
+		}
+	}
+
+	public boolean isCacheable() {
+		return this.cacheable;
+	}
+
+	public void setCacheable(boolean cacheable) {
+		this.cacheable = cacheable;
+	}
+
+	public int getCacheMinutes() {
+		return cacheMinutes;
+	}
+
+	public void setCacheMinutes(int cacheMinutes) {
+		this.cacheMinutes = cacheMinutes;
+	}
+
+	public String getCacheCron() {
+		return cacheCron;
+	}
+
+	public void setCacheCron(String cacheCron) {
+		this.cacheCron = cacheCron;
+	}
+
+	public boolean isCacheEncrypt() {
+		return this.cacheEncrypt;
+	}
+
+	public void setCacheEncrypt(boolean cacheEncrypt) {
+		this.cacheEncrypt = cacheEncrypt;
+	}
+
+	public ZonedDateTime getCachedDateTime() {
+		return cachedDateTime;
+	}
+
+	public void setCachedDateTime(ZonedDateTime cachedDateTime) {
+		this.cachedDateTime = cachedDateTime;
+	}
+
+	public VarStore getVarStore() {
+		return this.varStore;
+	}
+
+	public void setVarStore(VarStore varStore) {
+		this.varStore = varStore;
+	}
+
+	public void addDelayedMessage(NounMetadata noun) {
+		this.delayedMessages.add(noun);
+	}
+
+	public List<NounMetadata> getDelayedMessages() {
+		List<NounMetadata> messages = new Vector<NounMetadata>();
+		NounMetadata noun = null;
+		while ((noun = delayedMessages.poll()) != null) {
+			messages.add(noun);
+		}
+		return messages;
+	}
+
+	public void setInsightOrnament(Map<String, Object> insightOrnament) {
+		this.insightOrnament = insightOrnament;
+	}
+
+	public Map<String, Object> getInsightOrnament() {
+		return this.insightOrnament;
+	}
+
+	public AbstractRJavaTranslator getRJavaTranslator(String className) {
+		Logger logger = LogManager.getLogger(className);
+		return getRJavaTranslator(logger);
+	}
+
+	public AbstractRJavaTranslator getRJavaTranslator(Logger logger) {
+		if (this.rJavaTranslator == null) {
+			this.rJavaTranslator = RJavaTranslatorFactory.getRJavaTranslator(this, logger);
+
+			// set the netty client if the translator is TCP R translator
+			if (this.rJavaTranslator instanceof TCPRTranslator) {
+				// do this so that the netty client is initialized
+				// getPyTranslator();
+				// now set the netty client
+				((TCPRTranslator) this.rJavaTranslator).setClient(this.user.getPythonSocketClient(true));
+				this.rJavaTranslator.setInsight(this);
+				this.rJavaTranslator.startR();
+			}
+		}
+		return this.rJavaTranslator;
+	}
+
+	public void setRJavaTranslator(AbstractRJavaTranslator rJavaTranslator) {
+		this.rJavaTranslator = rJavaTranslator;
+		this.rEnvName = rJavaTranslator.env;
+	}
+
+	public boolean rInstantiated() {
+		return this.rJavaTranslator != null;
+	}
+
+	public TaskStore getTaskStore() {
+		return this.taskStore;
+	}
+
+	public void setTaskStore(TaskStore taskStore) {
+		this.taskStore = taskStore;
+	}
+
 	/**
-	 * Re-runs the insight using the optimized recipe after closing all active
-	 * frames and clearing the variable store and panels.
-	 *
-	 * @return the PixelRunner from the re-execution
+	 * Set the temp frame for caching the filter model
+	 * 
+	 * @param uniqueKey
+	 * @param tempFrame
+	 */
+	public void addCachedFitlerModelFrame(String uniqueKey, ITableDataFrame tempFrame) {
+		this.cachedFitlerModelFrame.put(uniqueKey, tempFrame);
+	}
+
+	/**
+	 * Get the temp frame cached for the filter model
+	 * 
+	 * @param uniqueKey
+	 * @return
+	 */
+	public ITableDataFrame getCachedFitlerModelFrame(String uniqueKey) {
+		return this.cachedFitlerModelFrame.get(uniqueKey);
+	}
+
+	/**
+	 * Get all the cached filter model frames
+	 * 
+	 * @return
+	 */
+	public Map<String, ITableDataFrame> getCachedFilterModelFrame() {
+		return this.cachedFitlerModelFrame;
+	}
+
+	/////////////////////////////////////////////////////////////////
+
+	/*
+	 * For getting file exports from the insight
+	 */
+
+	public void addExportFile(String uniqueKey, InsightFile fileLocation) {
+		this.exportInsightFiles.put(uniqueKey, fileLocation);
+	}
+
+	public String getExportFileLocation(String uniqueKey) {
+		InsightFile insightFile = this.exportInsightFiles.get(uniqueKey);
+		if (insightFile == null) {
+			throw new IllegalArgumentException(
+					"The unique key '" + uniqueKey + "' is an incorrect identifier for the file");
+		}
+		String fileLocation = insightFile.getFilePath();
+		return getAbsoluteInsightFolderPath(fileLocation);
+	}
+
+	public Map<String, InsightFile> getExportInsightFiles() {
+		return this.exportInsightFiles;
+	}
+
+	public void addLoadInsightFile(InsightFile fileMeta) {
+		this.loadInsightFiles.add(fileMeta);
+	}
+
+	public void setLoadInsightFiles(List<InsightFile> insightFiles) {
+		this.loadInsightFiles = insightFiles;
+	}
+
+	public List<InsightFile> getLoadInsightFiles() {
+		return this.loadInsightFiles;
+	}
+
+	public boolean isDeleteFilesOnDropInsight() {
+		return this.deleteFilesOnDropInsight;
+	}
+
+	public void setDeleteFilesOnDropInsight(boolean deleteFilesOnDropInsight) {
+		this.deleteFilesOnDropInsight = deleteFilesOnDropInsight;
+	}
+
+	/////////////////////////////////////////////////////////////////
+
+	public boolean isDeleteREnvOnDropInsight() {
+		return this.deleteREnvOnDropInsight;
+	}
+
+	public void setDeleteREnvOnDropInsight(boolean deleteREnvOnDropInsight) {
+		this.deleteREnvOnDropInsight = deleteREnvOnDropInsight;
+	}
+
+	public boolean isDeletePythonGlobalsOnDropInsight() {
+		return this.deletePythonGlobalsOnDropInsight;
+	}
+
+	public void setDeletePythonGlobalsOnDropInsight(boolean deletePythonGlobalsOnDropInsight) {
+		this.deletePythonGlobalsOnDropInsight = deletePythonGlobalsOnDropInsight;
+	}
+
+	public void setRunSavedInsightMode(boolean isSavedInsightMode) {
+		this.isSavedInsightMode = isSavedInsightMode;
+	}
+
+	public boolean isSavedInsightMode() {
+		return this.isSavedInsightMode;
+	}
+
+	public boolean isSchedulerMode() {
+		return isSchedulerMode;
+	}
+
+	public void setSchedulerMode(boolean isSchedulerMode) {
+		this.isSchedulerMode = isSchedulerMode;
+	}
+
+	/**
+	 * Store the database ids that were queried
+	 * 
+	 * @param databaseId
+	 */
+	public void addQueriedDatabasesese(String databaseId) {
+		// this is a set
+		this.queriedDatabaseIds.add(databaseId);
+	}
+
+	public Set<String> getQueriedDatabaseIds() {
+		return this.queriedDatabaseIds;
+	}
+
+	// TODO: methods i have but dont want to keep
+	// TODO: methods i have but dont want to keep
+	// TODO: methods i have but dont want to keep
+	// TODO: methods i have but dont want to keep
+	// TODO: methods i have but dont want to keep
+	// TODO: methods i have but dont want to keep
+	// TODO: methods i have but dont want to keep
+	// TODO: methods i have but dont want to keep
+
+	public void setIsOldInsight(boolean isOldInsight) {
+		this.isOldInsight = isOldInsight;
+	}
+
+	public boolean isOldInsight() {
+		return this.isOldInsight;
+	}
+
+	public IDataMaker getDataMaker() {
+		NounMetadata curFrameNoun = this.varStore.get(CUR_FRAME_KEY);
+		if (curFrameNoun != null) {
+			return ((IDataMaker) curFrameNoun.getValue());
+		}
+		return null;
+	}
+
+	public ITableDataFrame getCurFrame() {
+		Object frame = getDataMaker();
+		if (frame != null) {
+			return (ITableDataFrame) frame;
+		}
+		return null;
+	}
+
+	public void setDataMaker(IDataMaker datamaker) {
+		this.varStore.put(CUR_FRAME_KEY, new NounMetadata(datamaker, PixelDataType.FRAME, PixelOperationType.FRAME));
+	}
+
+	@Deprecated
+	public String getDataMakerName() {
+		NounMetadata curFrameNoun = this.varStore.get(CUR_FRAME_KEY);
+		if (curFrameNoun != null) {
+			return ((IDataMaker) curFrameNoun.getValue()).getDataMakerName();
+		}
+		// TODO: how do i handle this???
+		// might not be a grid in reality
+		// causing issues since we want to load the data maker before we execute
+		// anything
+		// but if we have multiple frames, we need to be smarter about how we do this
+		return "H2Frame";
+	}
+
+	public Map<String, Object> getWebData() {
+		return null;
+	}
+
+	public String getOrder() {
+		return "0";
+	}
+
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	//////////////////////////// START EXECUTION OF PKQL
+	//////////////////////////////////////////////////////////////////////////////////////// ///////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+
+//	@Deprecated
+//	public Map<String, Object> runPkql(String pkqlString) {
+//		PKQLRunner runner = getPkqlRunner();
+//		try {
+//			logger.info("Running >>> " + pkqlString);
+//			// we need to account for the fact that the data.output
+//			// will create a completely new insight object
+//			// so even though we add the reactors
+//			// we end up with a new translation that needs them again
+//			if(this.getDataMaker() != null) {
+//				runner.runPKQL(pkqlString, this.getDataMaker());
+//			} else {
+//				// ugh... i dont like having to have a h2frame...
+//				// but FE never adds data.frame(grid)
+//				runner.runPKQL(pkqlString, new H2Frame());
+//			}
+//		} catch(Exception e) {
+//			classLogger.error(Constants.STACKTRACE, e);
+//			throw new IllegalArgumentException("Error with " + pkqlString + "\n" + e.getMessage());
+//		}
+//		this.pixelList.addPixel(pkqlString);
+//		return collectPkqlResults(runner);
+//	}
+//
+//	// run a new list of pkql routines
+//	@Deprecated
+//	public Map<String, Object> runPkql(List<String> pqlList) {
+//		PKQLRunner runner = getPkqlRunner();
+//		int size = pqlList.size();
+//		for(int i = 0; i < size; i++) {
+//			String pkqlString = pqlList.get(i);
+//			try {
+//				logger.info("Running >>> " + pkqlString);
+//				if(this.getDataMaker() != null) {
+//					runner.runPKQL(pkqlString, this.getDataMaker());
+//				} else {
+//					// ugh... i dont like having to have a h2frame...
+//					// but FE never adds data.frame(grid)
+//					runner.runPKQL(pkqlString, new H2Frame());
+//				}
+//			} catch(Exception e) {
+//				classLogger.error(Constants.STACKTRACE, e);
+//				throw new IllegalArgumentException("Error with " + pkqlString + "\n" + e.getMessage());
+//			}
+//			this.pixelList.addPixel(pkqlString);
+//		}
+//		return collectPkqlResults(runner);
+//	}
+
+	/**
+	 * A routine to grab all the random data we need for the previously run insight
+	 * pixel routines
+	 * 
+	 * @return
+	 */
+//	@Deprecated
+//	private Map<String, Object> collectPkqlResults(PKQLRunner pkqlRunner) {
+//		Map<String, Object> returnObj = new HashMap<String, Object>();
+//		
+//		// add insight information
+//		returnObj.put("insightID", this.insightId);
+//		IDataMaker datamaker = pkqlRunner.getDataFrame();
+//		if(datamaker != null) {
+//			returnObj.put("dataID", datamaker.getDataId());
+//			// TODO: just cause i want as many things to be in future state as possible
+//			this.varStore.put(CUR_FRAME_KEY, new NounMetadata(datamaker, PixelDataType.FRAME, PixelOperationType.FRAME));
+//		}
+//		
+//		// add the pkql data
+//		returnObj.put("newColumns", pkqlRunner.getNewColumns());
+//		returnObj.put("newInsights", pkqlRunner.getNewInsights());
+//		returnObj.put("clear", pkqlRunner.getDataClear());
+//		returnObj.put("pkqlData", pkqlRunner.getResults());
+//		returnObj.put("feData", pkqlRunner.getFeData());
+//		
+//		// ... in case this is some dashboard object
+//		if(pkqlRunner.getDashboardData() != null) {
+//			Map dashboardMap = new HashMap();
+//			dashboardMap.putAll((Map)pkqlRunner.getDashboardData());
+//			returnObj.put("Dashboard", dashboardMap);
+//		}
+//		
+//		// need to grab the metadata
+//		// in case there is a file used that i need to keep track of
+//		// if this insight is later saved
+////		parseMetadataResponse(pkqlRunner.getMetadataResponse());
+//		
+//		// store the varmap after the operation is done
+//		this.pkqlVarMap = pkqlRunner.getVarMap();
+//		
+//		return returnObj;
+//	}
+
+//	@Deprecated
+//	public Map<String, Object> reRunInsight() {
+//		// just clear the varStore
+//		// TODO: need to do better clean up
+//		// like actually removing the data makers so we do not 
+//		// have too much in memory
+//		this.varStore.clear();
+//		this.insightPanels.clear();
+//		return runPkql(this.pixelList.getPixelRecipe());
+//	}
+
+	/**
+	 * re-run the optimized version of the pixel recipe
+	 * 
+	 * @return runPixel(newList) -- returns pixel data
 	 */
 	public PixelRunner reRunOptimizedPixelInsight() {
 		Set<String> keys = this.varStore.getKeys();
@@ -455,23 +1085,19 @@ public class Insight implements Serializable {
 	}
 
 	/**
-	 * Re-runs the full saved insight recipe, restoring parameters and preserving
-	 * pixel IDs so that the frontend can correlate results with prior positions.
-	 *
-	 * @param appendInsightConfig whether to prepend the stored insight config pixel
-	 * @return the PixelRunner from the re-execution
+	 * 
+	 * @param appendInsightConfig
+	 * @return
 	 */
 	public PixelRunner reRunPixelInsight(boolean appendInsightConfig) {
 		return reRunPixelInsight(appendInsightConfig, false);
 	}
 
 	/**
-	 * Re-runs the full saved insight recipe with optional creation of an initial
-	 * panel 0. Restores parameters and preserves pixel IDs.
-	 *
-	 * @param appendInsightConfig whether to prepend the stored insight config pixel
-	 * @param appendPanel0        whether to pre-create panel "0" before execution
-	 * @return the PixelRunner from the re-execution
+	 * 
+	 * @param appendInsightConfig
+	 * @param appendPanel0
+	 * @return
 	 */
 	public PixelRunner reRunPixelInsight(boolean appendInsightConfig, boolean appendPanel0) {
 		synchronized (this) {
@@ -517,7 +1143,7 @@ public class Insight implements Serializable {
 			List<Map<String, Object>> currentPixelPositions = this.pixelList.getNonMetaPixelPositions();
 			// grab all the pixel recipes
 			List<String> currentRecipe = this.pixelList.getPixelRecipe();
-			// int counterVal = this.pixelList.getCounter();
+//			int counterVal = this.pixelList.getCounter();
 
 			// create a new pixelList
 			this.pixelList = new PixelList(currentRecipe.size());
@@ -558,7 +1184,7 @@ public class Insight implements Serializable {
 			// and set the counter properly
 			// so that way the counter doesn't exponentially
 			// increase with every rerun
-			// this.pixelList.setCounter(counterVal);
+//			this.pixelList.setCounter(counterVal);
 
 			// set the mode back
 			setRunSavedInsightMode(false);
@@ -566,171 +1192,74 @@ public class Insight implements Serializable {
 		}
 	}
 
-	////////////////////////////////////////////////////////////////
-	// PROJECT CONTEXT
-	////////////////////////////////////////////////////////////////
+//	/**
+//	 * Get a new instance of the pkql runner
+//	 * @return
+//	 */
+//	@Deprecated
+//	public PKQLRunner getPkqlRunner() {
+//		PKQLRunner runner = new PKQLRunner();
+//		runner.setInsightId(this.insightId);
+//		runner.setVarMap(this.pkqlVarMap);
+//		return runner;
+//	}
 
-	/**
-	 * Returns the effective context project ID for the current thread. During a
-	 * {@link #runPixelWithContext} call the ThreadStore override is returned;
-	 * otherwise the shared instance field is used. This means multiple concurrent
-	 * scoped executions on the same Insight each see their own project without
-	 * interfering with one another.
-	 *
-	 * @return the active context project ID, or null if none is set
-	 */
-	public String getContextProjectId() {
-		String override = ThreadStore.getContextProjectIdOverride();
-		return override != null ? override : contextProjectId;
-	}
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	///////////////////////////// END EXECUTION OF PKQL
+	//////////////////////////////////////////////////////////////////////////////////////// ////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////////////////////
 
-	/**
-	 * Directly sets the shared context project ID field, bypassing permission
-	 * checks. Prefer {@link #setContext(String)} in most situations.
-	 *
-	 * @param contextProjectId the project ID to set
-	 */
-	public void setContextProjectId(String contextProjectId) {
-		this.contextProjectId = contextProjectId;
-	}
+	///////////////////////////////////////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////////////
+	//////////////////// LOAD
+	/////////////////////////////////////////////////////////////////////////////////////// REACTORS//////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////////////
 
-	/**
-	 * Returns the effective context project name for the current thread. Follows
-	 * the same ThreadStore-first lookup as {@link #getContextProjectId()}.
-	 *
-	 * @return the active context project name, or null if none is set
-	 */
-	public String getContextProjectName() {
-		String override = ThreadStore.getContextProjectNameOverride();
-		return override != null ? override : contextProjectName;
-	}
-
-	/**
-	 * Directly sets the shared context project name field, bypassing permission
-	 * checks. Prefer {@link #setContext(String)} in most situations.
-	 *
-	 * @param contextProjectName the project name to set
-	 */
-	public void setContextProjectName(String contextProjectName) {
-		this.contextProjectName = contextProjectName;
-	}
-
-	/**
-	 * Switches the active project context after verifying that the current user has
-	 * view access to the target project.
-	 * <p>
-	 * When called inside a {@link #runPixelWithContext} scoped execution (detected
-	 * via a non-null ThreadStore override) the change is written to ThreadStore
-	 * only and does not touch the shared instance fields. This keeps the context
-	 * change thread-local: it is visible for the remainder of that pixel execution
-	 * but does not persist to the session afterward and does not affect other
-	 * concurrent threads.
-	 * <p>
-	 * In a normal (non-scoped) execution the instance fields are updated as before.
-	 *
-	 * @param projectId the project to switch to
-	 * @return true if the context was successfully updated; false if the user lacks
-	 *         access or the project could not be found
-	 */
-	// TODO: on tomcat side, when context changes needs to be told
-	public boolean setContext(String projectId) {
-		boolean inScopedExecution = ThreadStore.getContextProjectIdOverride() != null;
-
-		// check against the effective context - ThreadStore override takes precedence
-		String effectiveContextId = inScopedExecution ? ThreadStore.getContextProjectIdOverride()
-				: this.contextProjectId;
-		if (effectiveContextId != null && effectiveContextId.equals(projectId)) {
-			return true;
-		}
-
-		if (!SecurityProjectUtils.userCanViewProject(user, projectId)) {
-			// clear out the current context even if this failed
-			if (inScopedExecution) {
-				ThreadStore.clearContextProjectOverride();
-			} else {
-				this.contextProjectId = null;
-				this.contextProjectName = null;
-			}
-			return false;
-		}
-
-		String resolvedName = SecurityProjectUtils.getProjectAliasForId(projectId);
-		if (inScopedExecution) {
-			// keep the context change thread-local; do not touch instance fields
-			ThreadStore.setContextProjectIdOverride(projectId);
-			ThreadStore.setContextProjectNameOverride(resolvedName);
-		} else {
-			this.contextProjectId = projectId;
-			this.contextProjectName = resolvedName;
-		}
-
-		User user = getUser();
-		if (user != null) {
-			// if we have a chroot, mount the project for that user.
-			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-				user.getSandbox().grantProject(user, projectId);
-			}
-
-			String appRootFolder = AssetUtility.getProjectAssetsFolder(resolvedName, projectId);
-			this.getCmdUtil().setWorkingDir(appRootFolder);
-		}
-
-		this.contextReinitialized = true;
-		return true;
-	}
-
-	/**
-	 * Returns whether {@link #setContext(String)} has been called successfully
-	 * since the flag was last reset.
-	 *
-	 * @return true if the context was re-initialized
-	 */
-	public boolean getContextReinitialized() {
-		return this.contextReinitialized;
-	}
-
-	/**
-	 * Resets the context-reinitialized flag.
-	 *
-	 * @param contextReinitialized the new flag value
-	 */
-	public void setContextReinitialized(boolean contextReinitialized) {
-		this.contextReinitialized = contextReinitialized;
-	}
-
-	/**
-	 * Resolves a reactor class by name, checking the active context project first
-	 * and falling back to the project the insight is saved in. Returns null if no
-	 * matching reactor is found in either project.
-	 *
-	 * @param className the fully-qualified or short reactor class name
-	 * @return the resolved IReactor with this insight set on it, or null
-	 */
+	// get insight specific class
 	public IReactor getReactor(String className) {
+		// try to get to see if this class already exists
+		// no need to recreate if it does
 		IReactor retReac = null;
 
-		// user has manually set the specific context
-		String contextProjectId = getContextProjectId();
-		if (contextProjectId != null) {
-			IProject project = Utility.getProject(contextProjectId);
-			if (project != null) {
-				retReac = project.getReactor(className);
-			} else {
-				classLogger.warn("Insight has context project id '{}' value that could not be loaded",
-						contextProjectId);
+		String key = InsightCustomReactorCompilator.getKey(this);
+		// see if I need to compile this again
+		if (!InsightCustomReactorCompilator.isCompiled(key)) {
+			int status = Utility.compileJava(getInsightFolder(), getCP());
+			if (status == 0) {
+				InsightCustomReactorCompilator.setCompiled(key);
 			}
+		}
+
+		if (insightSpecificHash == null || insightSpecificHash.isEmpty()) {
+			insightSpecificHash = Utility.loadReactors(getInsightFolder(), key);
+		}
+		// creates the insight specific map
+		try {
+			if (insightSpecificHash.containsKey(className.toUpperCase())) {
+				Class thisReactorClass = insightSpecificHash.get(className.toUpperCase());
+				retReac = (IReactor) thisReactorClass.newInstance();
+				return retReac;
+			}
+		} catch (InstantiationException e) {
+			classLogger.error(Constants.STACKTRACE, e);
+		} catch (IllegalAccessException e) {
+			classLogger.error(Constants.STACKTRACE, e);
+		}
+
+		// user has manually set the specific context
+		if (this.contextProjectId != null) {
+			IProject project = Utility.getProject(this.contextProjectId);
+			retReac = project.getReactor(className);
 		}
 
 		// else try to find it the project the insight is saved in
 		// loading it inside of version/classes
 		if (retReac == null && this.projectId != null) {
 			IProject project = Utility.getProject(this.projectId);
-			if (project != null) {
-				retReac = project.getReactor(className);
-			} else {
-				classLogger.warn("Insight is saved within project id '{}' value that could not be loaded",
-						this.projectId);
-			}
+			retReac = project.getReactor(className);
 		}
 
 		// set the insight into the reactor
@@ -741,532 +1270,102 @@ public class Insight implements Serializable {
 		return retReac;
 	}
 
-	////////////////////////////////////////////////////////////////
-	// IDENTITY & METADATA
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Returns the unique runtime ID assigned to this insight instance.
-	 *
-	 * @return the insight ID
-	 */
-	public String getInsightId() {
-		return this.insightId;
+	public void resetClassCache() {
+		String key = InsightCustomReactorCompilator.getKey(this);
+		InsightCustomReactorCompilator.reset(key);
 	}
 
-	/**
-	 * Overrides the insight ID. Use with caution: the ID is used as a cache key.
-	 *
-	 * @param insightId the new insight ID
-	 */
-	public void setInsightId(String insightId) {
-		this.insightId = insightId;
-	}
+	public String getCP() {
+		String envClassPath = null;
 
-	/**
-	 * Returns the display name of this insight.
-	 *
-	 * @return the insight name, or null if not set
-	 */
-	public String getInsightName() {
-		return insightName;
-	}
+		StringBuilder retClassPath = new StringBuilder("");
+		ClassLoader cl = getClass().getClassLoader();
 
-	/**
-	 * Sets the display name of this insight.
-	 *
-	 * @param insightName the name to set
-	 */
-	public void setInsightName(String insightName) {
-		this.insightName = insightName;
-	}
+		// Fix for differing class loaders during runtime in tomcat server and unit
+		// tests.
+		URL[] urls = getUrlsFromClassLoader(cl);
 
-	/**
-	 * Returns the database row ID for this saved insight.
-	 *
-	 * @return the rdbms ID, or null for transient insights
-	 */
-	public String getRdbmsId() {
-		return rdbmsId;
-	}
+		if (System.getProperty("os.name").toLowerCase().contains("win")) {
+			for (URL url : urls) {
+				String thisURL = URLDecoder.decode((url.getFile().replaceFirst("/", "")));
+				if (thisURL.endsWith("/")) {
+					thisURL = thisURL.substring(0, thisURL.length() - 1);
+				}
 
-	/**
-	 * Sets the database row ID for this insight.
-	 *
-	 * @param rdbmsId the rdbms ID
-	 */
-	public void setRdbmsId(String rdbmsId) {
-		this.rdbmsId = rdbmsId;
-	}
+				retClassPath
+						// .append("\"")
+						.append(thisURL)
+						// .append("\"")
+						.append(";");
 
-	/**
-	 * Returns the ID of the project this insight is saved in.
-	 *
-	 * @return the project ID, or null for transient insights
-	 */
-	public String getProjectId() {
-		return projectId;
-	}
-
-	/**
-	 * Sets the project ID for this insight.
-	 *
-	 * @param projectId the project ID
-	 */
-	public void setProjectId(String projectId) {
-		this.projectId = projectId;
-	}
-
-	/**
-	 * Returns the human-readable alias of the project this insight belongs to.
-	 *
-	 * @return the project name
-	 */
-	public String getProjectName() {
-		return projectName;
-	}
-
-	/**
-	 * Sets the project name for this insight.
-	 *
-	 * @param projectName the project name
-	 */
-	public void setProjectName(String projectName) {
-		this.projectName = projectName;
-	}
-
-	/**
-	 * Returns true when this insight is backed by a saved record (both projectId
-	 * and rdbmsId are non-null).
-	 *
-	 * @return true if this is a saved insight
-	 */
-	public boolean isSavedInsight() {
-		return this.projectId != null && this.rdbmsId != null;
-	}
-
-	/**
-	 * Returns the room ID when this insight is associated with an agent room.
-	 *
-	 * @return the room ID, or null if not in a room
-	 */
-	public String getRoomId() {
-		return this.roomId;
-	}
-
-	/**
-	 * Binds this insight to an agent room, setting the room ID and re-rooting the
-	 * insight folder to the room's folder path.
-	 *
-	 * @param room the Room to associate with
-	 */
-	public void setRoomForInsight(Room room) {
-		this.roomId = room.getId();
-		this.insightFolder = room.getRoomFolderPath();
-	}
-
-	////////////////////////////////////////////////////////////////
-	// USER
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Sets the user associated with this insight.
-	 *
-	 * @param user the user
-	 */
-	public void setUser(User user) {
-		this.user = user;
-	}
-
-	/**
-	 * Returns the user for this insight. If no user was explicitly set, falls back
-	 * to the ThreadStore user (set during request processing).
-	 *
-	 * @return the user, or null if neither the instance field nor ThreadStore has
-	 *         one
-	 */
-	public User getUser() {
-		if (this.user == null) {
-			return ThreadStore.getUser();
-		}
-		return this.user;
-	}
-
-	/**
-	 * Returns whether this insight is the given user's: the user set on it is the
-	 * same person, sharing a login with the same id and login type. The ThreadStore
-	 * user {@link #getUser()} falls back to does not count, so an insight with no
-	 * user of its own is no one's.
-	 *
-	 * @param user the user to check, or null
-	 * @return true when the insight's own user is the same person
-	 */
-	public boolean belongsTo(User user) {
-		return this.user != null && this.user.isSamePerson(user);
-	}
-
-	/**
-	 * Returns the user's ID for a specific auth provider.
-	 *
-	 * @param provider the auth provider to look up
-	 * @return the user ID string, or "-1" if no user is set
-	 */
-	public String getUserId(AuthProvider provider) {
-		if (this.user == null) {
-			return "-1";
-		}
-		return user.getAccessToken(provider).getId();
-	}
-
-	/**
-	 * Returns the id of the user's primary login. Returns "-1" when there is no
-	 * user.
-	 *
-	 * @return the user ID string
-	 */
-	public String getUserId() {
-		return getUserIdAndType().getValue0();
-	}
-
-	/**
-	 * Returns the id and login type of the user's primary login, the user that rows
-	 * written for this insight belong to. Returns "-1" with no type when there is
-	 * no user or the user has no login.
-	 *
-	 * @return the user id and login type
-	 */
-	public Pair<String, String> getUserIdAndType() {
-		AuthProvider login = this.user == null ? null : this.user.getPrimaryLogin();
-		if (login == null) {
-			return Pair.with("-1", null);
-		}
-		return Pair.with(this.user.getAccessToken(login).getId(), login.getLabel());
-	}
-
-	////////////////////////////////////////////////////////////////
-	// VARIABLE STORE
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Returns the VarStore holding all pixel variable assignments for this insight.
-	 *
-	 * @return the VarStore
-	 */
-	public VarStore getVarStore() {
-		return this.varStore;
-	}
-
-	/**
-	 * Replaces the VarStore entirely.
-	 *
-	 * @param varStore the new VarStore
-	 */
-	public void setVarStore(VarStore varStore) {
-		this.varStore = varStore;
-	}
-
-	/**
-	 * Returns the unwrapped value stored under a VarStore key, or null if the key
-	 * is not present.
-	 *
-	 * @param varName the variable name
-	 * @return the stored value, or null
-	 */
-	public Object getVar(String varName) {
-		Object retObject = this.varStore.get(varName);
-		if (retObject != null) {
-			return ((NounMetadata) retObject).getValue();
-		}
-		return null;
-	}
-
-	/**
-	 * Registers a named variable in the VarStore after verifying that all frames
-	 * referenced by the variable exist in this insight.
-	 *
-	 * @param var the Variable to add
-	 * @return true if all referenced frames were found and the variable was stored;
-	 *         false if any referenced frame is missing
-	 */
-	public boolean addVariable(Variable var) {
-		// check to see if the frames are there
-		// they may want to use it with a non-semoss frame ?
-		List<String> varFrames = var.getFrames();
-		boolean frameFound = true;
-		for (String varFrame : varFrames) {
-			frameFound = getFrame(varFrame) != null;
-			if (!frameFound) {
-				return false;
 			}
-		}
-
-		NounMetadata varNoun = new NounMetadata(var, PixelDataType.VARIABLE);
-		this.varStore.put(var.getName(), varNoun);
-		return true;
-	}
-
-	/**
-	 * Retrieves a typed Variable from the VarStore by name.
-	 *
-	 * @param name the variable name
-	 * @return the Variable, or null if not present
-	 */
-	public Variable getVariable(String name) {
-		NounMetadata varNoun = this.varStore.get(name);
-		if (varNoun == null) {
-			return null;
-		}
-		return (Variable) varNoun.getValue();
-	}
-
-	/**
-	 * Removes a variable from the VarStore by name.
-	 *
-	 * @param name the variable name
-	 */
-	public void removeVariable(String name) {
-		this.varStore.remove(name);
-	}
-
-	/**
-	 * Returns the names of all dynamic (non-system) variables currently in the
-	 * VarStore.
-	 *
-	 * @return list of variable names
-	 */
-	public List<String> getAllVars() {
-		return this.varStore.getDynamicVarKeys();
-	}
-
-	/**
-	 * Writes the filter-refresh flag to the VarStore and returns the resulting
-	 * NounMetadata.
-	 *
-	 * @param filterRefresh the flag value
-	 * @return the NounMetadata wrapping the flag
-	 */
-	public NounMetadata setInsightFilterRefresh(boolean filterRefresh) {
-		NounMetadata noun = new NounMetadata(filterRefresh, PixelDataType.BOOLEAN);
-		this.varStore.put(FILTER_REFRESH_KEY, noun);
-		return noun;
-	}
-
-	/**
-	 * Returns the current filter-refresh flag from the VarStore, or null if not
-	 * set.
-	 *
-	 * @return the Boolean flag, or null
-	 */
-	public Boolean getInsightFilterRefresh() {
-		return (Boolean) getVar(FILTER_REFRESH_KEY);
-	}
-
-	////////////////////////////////////////////////////////////////
-	// FRAMES & QUERIES
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Returns the data frame stored under the given name in the VarStore.
-	 *
-	 * @param frameName the VarStore key for the frame
-	 * @return the ITableDataFrame, or null if not present
-	 */
-	public ITableDataFrame getFrame(String frameName) {
-		return this.varStore.getFrame(frameName);
-	}
-
-	/**
-	 * Stores the frame under the {@link #CUR_FRAME_KEY} slot in the VarStore,
-	 * marking it as the current frame.
-	 *
-	 * @param frame the frame to set as current
-	 */
-	public void setCurrentFrame(ITableDataFrame frame) {
-		this.varStore.put(CUR_FRAME_KEY, new NounMetadata(frame, PixelDataType.FRAME, PixelOperationType.FRAME));
-	}
-
-	/**
-	 * Returns the current frame ({@link #CUR_FRAME_KEY}) from the VarStore, or null
-	 * if no frame has been set.
-	 *
-	 * @return the current frame, or null
-	 */
-	public ITableDataFrame getCurrentFrame() {
-		NounMetadata curFrameNoun = this.varStore.get(CUR_FRAME_KEY);
-		if (curFrameNoun != null) {
-			return ((ITableDataFrame) curFrameNoun.getValue());
-		}
-		return null;
-	}
-
-	/**
-	 * Executes a SQL query against the named frame, or the current frame if no name
-	 * is provided.
-	 *
-	 * @param sql          the SQL to execute
-	 * @param srcFrameName the frame to query; null or empty uses the current frame
-	 * @return the query result object
-	 * @throws IllegalArgumentException if the named frame cannot be found
-	 */
-	public Object query(String sql, String srcFrameName) {
-		ITableDataFrame frame = null;
-		if (srcFrameName != null && !srcFrameName.isEmpty()) {
-			NounMetadata noun = this.varStore.get(srcFrameName);
-			if (noun == null) {
-				throw new IllegalArgumentException("Unable to find frame = " + srcFrameName);
-			}
-			frame = (ITableDataFrame) noun.getValue();
 		} else {
-			frame = getCurrentFrame();
-		}
-		return frame.querySQL(sql);
-	}
+			for (URL url : urls) {
+				String thisURL = URLDecoder.decode((url.getFile()));
+				if (thisURL.endsWith("/")) {
+					thisURL = thisURL.substring(0, thisURL.length() - 1);
+				}
 
-	/**
-	 * Executes a SQL query against the named frame and returns the result as CSV.
-	 *
-	 * @param sql          the SQL to execute
-	 * @param srcFrameName the frame to query; null or empty uses the current frame
-	 * @return the CSV result
-	 * @throws IllegalArgumentException if the named frame cannot be found
-	 */
-	public Object queryCSV(String sql, String srcFrameName) {
-		ITableDataFrame frame = null;
-		if (srcFrameName != null && !srcFrameName.isEmpty()) {
-			NounMetadata noun = this.varStore.get(srcFrameName);
-			if (noun == null) {
-				throw new IllegalArgumentException("Unable to find frame = " + srcFrameName);
+				retClassPath
+						// .append("\"")
+						.append(thisURL)
+						// .append("\"")
+						.append(":");
 			}
-			frame = (ITableDataFrame) noun.getValue();
-		} else {
-			frame = getCurrentFrame();
 		}
-		return frame.queryCSV(sql);
-	}
+		// Adding it, even though this might not exist
+		if (insightFolder != null) {
+			File file = new File(Utility.normalizePath(insightFolder));
+			if (file.exists()) {
+				retClassPath.append(insightFolder + "/classes;");
 
-	/**
-	 * Executes a SQL query against the named frame and returns the result as JSON.
-	 *
-	 * @param sql          the SQL to execute
-	 * @param srcFrameName the frame to query; null or empty uses the current frame
-	 * @return the JSON result
-	 * @throws IllegalArgumentException if the named frame cannot be found
-	 */
-	public Object queryJSON(String sql, String srcFrameName) {
-		ITableDataFrame frame = null;
-		if (srcFrameName != null && !srcFrameName.isEmpty()) {
-			NounMetadata noun = this.varStore.get(srcFrameName);
-			if (noun == null) {
-				throw new IllegalArgumentException("Unable to find frame = " + srcFrameName);
+				// now the db
+				String dbDir = file.getParentFile().getParent() + "/classes";
+				retClassPath.append(dbDir);
 			}
-			frame = (ITableDataFrame) noun.getValue();
-		} else {
-			frame = getCurrentFrame();
+			// this should also add the db classes folder and the insight classes folder if
+			// one exists
 		}
-		return frame.queryJSON(sql);
+		envClassPath = "\"" + retClassPath.toString() + "\"";
+
+		return envClassPath;
+
+		// we should also add to sys.path for py and then also remove it
+		// sys.path.add
+		// sys.path.remove - the remove is tricky however
 	}
 
 	/**
-	 * Caches a single-column filter-model frame under the given key.
-	 *
-	 * @param uniqueKey the cache key
-	 * @param tempFrame the frame to cache
+	 * Either casts to or creates a URLClassLoader from default class loader This is
+	 * needed because during runtime of unit tests, the default class loader is not
+	 * an instance of URLClassLoader in Java 9+. Also, this now closes the
+	 * URLClassLoader to prevent resource leaks.
+	 * 
+	 * @param cl Class loader to get URLs from
+	 * @return array of URL
 	 */
-	public void addCachedFilterModelFrame(String uniqueKey, ITableDataFrame tempFrame) {
-		this.cachedFilterModelFrame.put(uniqueKey, tempFrame);
+	private URL[] getUrlsFromClassLoader(ClassLoader cl) {
+		URL[] urls = null;
+		if (cl instanceof URLClassLoader) {
+			urls = ((URLClassLoader) cl).getURLs();
+		} else {
+			try (URLClassLoader urlCl = new URLClassLoader(new URL[] {}, cl)) {
+				urls = urlCl.getURLs();
+			} catch (IOException e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
+		}
+		return urls;
 	}
 
-	/**
-	 * Returns the cached filter-model frame for the given key, or null if not
-	 * present.
-	 *
-	 * @param uniqueKey the cache key
-	 * @return the cached ITableDataFrame, or null
-	 */
-	public ITableDataFrame getCachedFilterModelFrame(String uniqueKey) {
-		return this.cachedFilterModelFrame.get(uniqueKey);
+	public void setLastPanelId(String panelId) {
+		this.lastPanelId = panelId;
 	}
 
-	/**
-	 * Returns the full map of cached filter-model frames.
-	 *
-	 * @return map of cache key to ITableDataFrame
-	 */
-	public Map<String, ITableDataFrame> getCachedFilterModelFrame() {
-		return this.cachedFilterModelFrame;
+	public String getLastPanelId() {
+		return this.lastPanelId;
 	}
 
-	/**
-	 * Records that a database was queried during this insight's execution. Used for
-	 * auditing and dependency tracking.
-	 *
-	 * @param databaseId the database engine ID that was queried
-	 */
-	public void addQueriedDatabases(String databaseId) {
-		// this is a set
-		this.queriedDatabaseIds.add(databaseId);
-	}
-
-	/**
-	 * Returns all database IDs that have been queried during this insight session.
-	 *
-	 * @return set of database engine IDs
-	 */
-	public Set<String> getQueriedDatabaseIds() {
-		return this.queriedDatabaseIds;
-	}
-
-	////////////////////////////////////////////////////////////////
-	// PANELS & SHEETS
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Returns all insight panels keyed by panel ID.
-	 *
-	 * @return map of panel ID to InsightPanel
-	 */
-	public Map<String, InsightPanel> getInsightPanels() {
-		return this.insightPanels;
-	}
-
-	/**
-	 * Replaces all insight panels.
-	 *
-	 * @param insightPanels the new panels map
-	 */
-	public void setInsightPanels(Map<String, InsightPanel> insightPanels) {
-		this.insightPanels = insightPanels;
-	}
-
-	/**
-	 * Returns the insight panel with the given ID, or null if not found.
-	 *
-	 * @param panelId the panel ID
-	 * @return the InsightPanel, or null
-	 */
-	public InsightPanel getInsightPanel(String panelId) {
-		return this.insightPanels.get(panelId);
-	}
-
-	/**
-	 * Registers a new panel in this insight.
-	 *
-	 * @param insightPanel the panel to add
-	 */
-	public void addNewInsightPanel(InsightPanel insightPanel) {
-		this.insightPanels.put(insightPanel.getPanelId(), insightPanel);
-	}
-
-	/**
-	 * Sets the final view options (query struct, task options, and formatter) on
-	 * the named panel and records it as the last-touched panel.
-	 *
-	 * @param panelId     the target panel ID
-	 * @param qs          the query struct defining what was visualized
-	 * @param taskOptions the task/visualization options
-	 * @param formatter   the output formatter
-	 * @throws NullPointerException if the panel does not exist
-	 */
 	public void setFinalViewOptions(String panelId, SelectQueryStruct qs, TaskOptions taskOptions,
 			IFormatter formatter) {
 		if (insightPanels.containsKey(panelId)) {
@@ -1279,13 +1378,6 @@ public class Insight implements Serializable {
 		this.lastPanelId = panelId;
 	}
 
-	/**
-	 * Stores the last query struct on the named panel.
-	 *
-	 * @param lastQs  the query struct to store
-	 * @param panelId the target panel ID
-	 * @throws NullPointerException if the panel does not exist
-	 */
 	public void setLastQS(SelectQueryStruct lastQs, String panelId) {
 		if (panelId != null) {
 			InsightPanel panel = this.insightPanels.get(panelId);
@@ -1296,13 +1388,6 @@ public class Insight implements Serializable {
 		}
 	}
 
-	/**
-	 * Returns the last query struct from the named panel, or null if the panel does
-	 * not exist.
-	 *
-	 * @param panelId the panel ID
-	 * @return the last SelectQueryStruct, or null
-	 */
 	public SelectQueryStruct getLastQS(String panelId) {
 		if (panelId != null && insightPanels.containsKey(panelId)) {
 			InsightPanel panel = this.insightPanels.get(panelId);
@@ -1314,22 +1399,10 @@ public class Insight implements Serializable {
 		return null;
 	}
 
-	/**
-	 * Returns the last task options from the most recently touched panel.
-	 *
-	 * @return the TaskOptions, or null
-	 */
 	public TaskOptions getLastTaskOptions() {
 		return getLastTaskOptions(lastPanelId);
 	}
 
-	/**
-	 * Returns the last task options from the named panel, or null if the panel does
-	 * not exist.
-	 *
-	 * @param panelId the panel ID
-	 * @return the TaskOptions, or null
-	 */
 	public TaskOptions getLastTaskOptions(String panelId) {
 		if (panelId != null && insightPanels.containsKey(panelId)) {
 			InsightPanel panel = this.insightPanels.get(panelId);
@@ -1341,298 +1414,99 @@ public class Insight implements Serializable {
 		return null;
 	}
 
-	/**
-	 * Records the ID of the most recently touched panel.
-	 *
-	 * @param panelId the panel ID
-	 */
-	public void setLastPanelId(String panelId) {
-		this.lastPanelId = panelId;
+	// sets the pragma map to be used
+	public void setPragmap(Map pragmap) {
+		this.pragmap = pragmap;
+	}
+
+	// gets the pragma map
+	public Map getPragmap() {
+		return this.pragmap;
+	}
+
+	public void clearPragmap() {
+		this.pragmap.clear();
+	}
+
+	public int getCount() {
+		count++;
+		return count;
+	}
+
+	public void setBaseURL(String baseURL) {
+		this.baseURL = baseURL;
+	}
+
+	public String getBaseURL() {
+		return this.baseURL;
+	}
+
+	public String getInsightURL() {
+		StringBuilder retURL = new StringBuilder(this.baseURL);
+		retURL.append("insight?engine=").append(projectId).append("&").append("id=").append(rdbmsId);
+		return retURL.toString();
+	}
+
+	public String getLiveURL() {
+		StringBuilder retURL = new StringBuilder(this.baseURL);
+		retURL.append("insight?insightId=").append(insightId);
+		return retURL.toString();
+	}
+
+	public String getProperty(String propName) {
+		Object retObject = this.varStore.get(propName);
+		if (retObject != null) {
+			return ((NounMetadata) retObject).getValue().toString();
+		}
+
+		return Utility.getDIHelperProperty(propName);
 	}
 
 	/**
-	 * Returns the ID of the most recently touched panel.
-	 *
-	 * @return the last panel ID, or null
+	 * Set the current context for the user
+	 * 
+	 * @param context
+	 * @return
 	 */
-	public String getLastPanelId() {
-		return this.lastPanelId;
-	}
+	// TODO: on tomcat side, when context changes needs to be told
+	public boolean setContext(String projectId) {
+		// sets the context space for the user
+		// also set the cmd context right here
+		if (this.contextProjectId != null && this.contextProjectId.equals(projectId)) {
+			return true;
+		}
+		if (!SecurityProjectUtils.userCanViewProject(user, projectId)) {
+			// clear out the current context even if this failed
+			this.contextProjectId = null;
+			this.contextProjectName = null;
+			return false;
+		}
+		this.contextProjectId = projectId;
+		this.contextProjectName = SecurityProjectUtils.getProjectAliasForId(projectId);
 
-	/**
-	 * Returns all insight sheets keyed by sheet ID.
-	 *
-	 * @return map of sheet ID to InsightSheet
-	 */
-	public Map<String, InsightSheet> getInsightSheets() {
-		return this.insightSheets;
-	}
-
-	/**
-	 * Replaces all insight sheets.
-	 *
-	 * @param insightSheets the new sheets map
-	 */
-	public void setInsightSheets(Map<String, InsightSheet> insightSheets) {
-		this.insightSheets = insightSheets;
-	}
-
-	/**
-	 * Returns the insight sheet with the given ID, or null if not found.
-	 *
-	 * @param sheetId the sheet ID
-	 * @return the InsightSheet, or null
-	 */
-	public InsightSheet getInsightSheet(String sheetId) {
-		return this.insightSheets.get(sheetId);
-	}
-
-	/**
-	 * Registers a new sheet in this insight.
-	 *
-	 * @param insightSheet the sheet to add
-	 */
-	public void addNewInsightSheet(InsightSheet insightSheet) {
-		this.insightSheets.put(insightSheet.getSheetId(), insightSheet);
-	}
-
-	////////////////////////////////////////////////////////////////
-	// TASK STORE
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Returns the TaskStore holding all active iterator / task handles for frames
-	 * in this insight.
-	 *
-	 * @return the TaskStore
-	 */
-	public TaskStore getTaskStore() {
-		return this.taskStore;
-	}
-
-	/**
-	 * Replaces the TaskStore.
-	 *
-	 * @param taskStore the new TaskStore
-	 */
-	public void setTaskStore(TaskStore taskStore) {
-		this.taskStore = taskStore;
-	}
-
-	////////////////////////////////////////////////////////////////
-	// CACHING
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Returns whether this insight's results may be cached.
-	 *
-	 * @return true if caching is enabled
-	 */
-	public boolean isCacheable() {
-		return this.cacheable;
-	}
-
-	/**
-	 * Sets whether this insight's results may be cached.
-	 *
-	 * @param cacheable true to enable caching
-	 */
-	public void setCacheable(boolean cacheable) {
-		this.cacheable = cacheable;
-	}
-
-	/**
-	 * Returns the cache time-to-live in minutes. -1 means no expiry.
-	 *
-	 * @return cache TTL in minutes
-	 */
-	public int getCacheMinutes() {
-		return cacheMinutes;
-	}
-
-	/**
-	 * Sets the cache time-to-live in minutes.
-	 *
-	 * @param cacheMinutes TTL in minutes; -1 for no expiry
-	 */
-	public void setCacheMinutes(int cacheMinutes) {
-		this.cacheMinutes = cacheMinutes;
-	}
-
-	/**
-	 * Returns the cron expression used for scheduled cache refresh, or null if not
-	 * set.
-	 *
-	 * @return the cache cron expression
-	 */
-	public String getCacheCron() {
-		return cacheCron;
-	}
-
-	/**
-	 * Sets the cron expression for scheduled cache refresh.
-	 *
-	 * @param cacheCron a valid cron expression
-	 */
-	public void setCacheCron(String cacheCron) {
-		this.cacheCron = cacheCron;
-	}
-
-	/**
-	 * Returns whether cached data is encrypted at rest.
-	 *
-	 * @return true if cache encryption is enabled
-	 */
-	public boolean isCacheEncrypt() {
-		return this.cacheEncrypt;
-	}
-
-	/**
-	 * Sets whether cached data should be encrypted at rest.
-	 *
-	 * @param cacheEncrypt true to encrypt
-	 */
-	public void setCacheEncrypt(boolean cacheEncrypt) {
-		this.cacheEncrypt = cacheEncrypt;
-	}
-
-	/**
-	 * Returns the timestamp of the last time this insight's cache was populated.
-	 *
-	 * @return the cached date-time, or null if never cached
-	 */
-	public ZonedDateTime getCachedDateTime() {
-		return cachedDateTime;
-	}
-
-	/**
-	 * Records the timestamp when the cache was last populated.
-	 *
-	 * @param cachedDateTime the timestamp to store
-	 */
-	public void setCachedDateTime(ZonedDateTime cachedDateTime) {
-		this.cachedDateTime = cachedDateTime;
-	}
-
-	////////////////////////////////////////////////////////////////
-	// RUNTIME TRANSLATORS (R, PYTHON, BROWSER)
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Returns the shared R translator for this insight, creating it on first
-	 * access. The logger is sourced from the provided class name.
-	 *
-	 * @param className the class name to use for the translator's logger
-	 * @return the AbstractRJavaTranslator
-	 */
-	public AbstractRJavaTranslator getRJavaTranslator(String className) {
-		Logger logger = LogManager.getLogger(className);
-		return getRJavaTranslator(logger);
-	}
-
-	/**
-	 * Returns the shared R translator for this insight, creating it on first access
-	 * using the provided logger. When a translator that runs R in the user's Java
-	 * worker has lost its connection, such as after the worker crashed, it is
-	 * connected to the worker {@link User#getJavaSocketClient(boolean)} returns,
-	 * which starts a new one, and its R environment is set up there.
-	 *
-	 * @param logger the logger to pass to the translator factory
-	 * @return the AbstractRJavaTranslator
-	 */
-	public AbstractRJavaTranslator getRJavaTranslator(Logger logger) {
-		if (this.rJavaTranslator == null) {
-			this.rJavaTranslator = RJavaTranslatorFactory.getRJavaTranslator(this, logger);
-			if (this.rJavaTranslator instanceof TCPRTranslator tcpTranslator) {
-				connectJavaWorker(tcpTranslator);
+		User user = getUser();
+		if (user != null) {
+			// if we have a chroot, mount the project for that user.
+			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+				user.getUserSymlinkHelper().symlinkProject(this.user, projectId);
 			}
-		} else if (this.rJavaTranslator instanceof TCPRTranslator tcpTranslator && !tcpTranslator.isConnected()) {
-			connectJavaWorker(tcpTranslator);
+
+			String appRootFolder = AssetUtility.getProjectAssetsFolder(this.contextProjectName, this.contextProjectId);
+			this.getCmdUtil().setWorkingDir(appRootFolder);
 		}
-		return this.rJavaTranslator;
-	}
 
-	/**
-	 * Points the R translator at the user's Java worker, starting the worker when
-	 * it is not running, and sets up this insight and its R environment there.
-	 *
-	 * @param translator the R translator to connect
-	 */
-	private void connectJavaWorker(TCPRTranslator translator) {
-		translator.setClient(this.user.getJavaSocketClient(true));
-		translator.setInsight(this);
-		translator.startR();
-	}
-
-	/**
-	 * Replaces the R translator and records the R environment name from it.
-	 *
-	 * @param rJavaTranslator the new translator
-	 */
-	public void setRJavaTranslator(AbstractRJavaTranslator rJavaTranslator) {
-		this.rJavaTranslator = rJavaTranslator;
-		this.rEnvName = rJavaTranslator.env;
-	}
-
-	/**
-	 * Returns true if an R translator has been created for this insight.
-	 *
-	 * @return true if R is instantiated
-	 */
-	public boolean rInstantiated() {
-		return this.rJavaTranslator != null;
-	}
-
-	/**
-	 * Returns the R environment name bound to this insight, or null if R has not
-	 * been initialized.
-	 *
-	 * @return the R environment name
-	 */
-	public String getREnv() {
-		return this.rEnvName;
-	}
-
-	/**
-	 * Returns the shared Python translator for this insight. If the translator is
-	 * null or its underlying socket is disconnected, a new one is created from the
-	 * user's Python socket client.
-	 *
-	 * @return the PyTranslator
-	 */
-	public PyTranslator getPyTranslator() {
-		if (this.pyTranslator == null || this.pyTranslator.getSocketClient() == null
-				|| !this.pyTranslator.getSocketClient().isConnected()) {
-			SocketClient sc = user.getPythonSocketClient(true);
-			this.pyTranslator = new PyTranslator(sc, this);
+		// if we have a chroot, mount the project for that user.
+		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+			this.user.getUserSymlinkHelper().symlinkProject(this.user, projectId);
 		}
-		return this.pyTranslator;
+
+		this.contextReinitialized = true;
+		return true;
 	}
 
 	/**
-	 * Returns the Chrome WebDriver utility for this insight, creating it on first
-	 * access.
-	 *
-	 * @return the ChromeDriverUtility
-	 */
-	public ChromeDriverUtility getChromeDriver() {
-		if (this.chromeUtil == null) {
-			chromeUtil = new ChromeDriverUtility();
-		}
-		return chromeUtil;
-	}
-
-	////////////////////////////////////////////////////////////////
-	// SHELL EXECUTION
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Returns the shell-command executor for this insight, creating it on first
-	 * access. The initial working directory is the active context project's asset
-	 * folder, or the chroot root if no project context is set.
-	 *
-	 * @return the CmdExecUtil
-	 * @throws NullPointerException if no user is bound to this insight
+	 * 
+	 * @return
 	 */
 	public CmdExecUtil getCmdUtil() {
 		if (getUser() == null) {
@@ -1651,515 +1525,184 @@ public class Insight implements Serializable {
 		return this.cmdUtil;
 	}
 
-	////////////////////////////////////////////////////////////////
-	// FOLDERS & FILES
-	////////////////////////////////////////////////////////////////
+	public ITableDataFrame getFrame(String frameName) {
+		return this.varStore.getFrame(frameName);
+	}
 
-	/**
-	 * Returns the filesystem path of this insight's working folder, creating the
-	 * directory if it does not yet exist. For unsaved insights the folder is under
-	 * the session cache directory; for saved insights it lives under the project
-	 * version folder.
-	 *
-	 * @return the absolute insight folder path
-	 */
-	public String getInsightFolder() {
-		if (this.insightFolder == null) {
-			// account for unsaved insights vs. saved insights
-			if (!isSavedInsight()) {
-				String sessionId = ThreadStore.getSessionId();
-				sessionId = InsightUtility.getFolderDirSessionId(sessionId);
-				this.insightFolder = Utility.getInsightCacheDir() + DIR_SEPARATOR + sessionId + DIR_SEPARATOR
-						+ this.insightId;
-			} else {
-				this.insightFolder = AssetUtility.getProjectVersionFolder(this.projectName, this.projectId)
-						+ DIR_SEPARATOR + this.rdbmsId;
+	public boolean addVariable(Variable var) {
+		// check to see if the frames are there
+		// they may want to use it with a non-semoss frame ?
+		List<String> varFrames = var.getFrames();
+		boolean frameFound = true;
+		for (String varFrame : varFrames) {
+			frameFound = getFrame(varFrame) != null;
+			if (!frameFound) {
+				return false;
 			}
 		}
 
-		// make the folder if it doesn't already exist
-		File f = new File(Utility.normalizePath(this.insightFolder));
-		if (!f.exists() || !f.isDirectory()) {
-			f.mkdirs();
-		}
-		grantInsightFolderOnce();
+		NounMetadata varNoun = new NounMetadata(var, PixelDataType.VARIABLE);
+		this.varStore.put(var.getName(), varNoun);
+		return true;
+	}
 
-		return this.insightFolder;
+	public Variable getVariable(String name) {
+		NounMetadata varNoun = this.varStore.get(name);
+		if (varNoun == null) {
+			return null;
+		}
+		return (Variable) varNoun.getValue();
+	}
+
+	public void removeVariable(String name) {
+		this.varStore.remove(name);
+	}
+
+	public List<String> getAllVars() {
+		return this.varStore.getDynamicVarKeys();
 	}
 
 	/**
-	 * Gives the user's sandbox this insight's own folder under the shared insight
-	 * cache, the first time the folder is asked for with a user known. Nothing else
-	 * under the cache is ever granted, so this is the only way the worker reaches
-	 * it. An insight is built before its user is set, so this cannot be done in the
-	 * constructor. A saved insight's folder is inside its project, which is granted
-	 * by the user's permission on the project.
+	 * Utility method to pull from VarStore
+	 * 
+	 * @param varName
+	 * @return
 	 */
-	private void grantInsightFolderOnce() {
-		if (this.insightFolderGranted || isSavedInsight()
-				|| !Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE) + "")) {
-			return;
+	public Object getVar(String varName) {
+		Object retObject = this.varStore.get(varName);
+		if (retObject != null) {
+			return ((NounMetadata) retObject).getValue();
 		}
-		User folderUser = getUser();
-		if (folderUser == null) {
-			return;
+		return null;
+	}
+
+	public NounMetadata setInsightFilterRefresh(boolean filterRefresh) {
+		NounMetadata noun = new NounMetadata(filterRefresh, PixelDataType.BOOLEAN);
+		this.varStore.put(FILTER_REFRESH_KEY, noun);
+		return noun;
+	}
+
+	public Boolean getInsightFilterRefresh() {
+		return (Boolean) getVar(FILTER_REFRESH_KEY);
+	}
+
+	/**
+	 * 
+	 * @return
+	 */
+	public PyTranslator getPyTranslator() {
+		if (this.pyTranslator == null || this.pyTranslator.getSocketClient() == null
+				|| !this.pyTranslator.getSocketClient().isConnected()) {
+			SocketClient sc = user.getPythonSocketClient(true);
+			this.pyTranslator = new PyTranslator(sc, this);
 		}
-		// set first so a grant that asks for the folder again does not recurse
-		this.insightFolderGranted = true;
-		try {
-			if (!folderUser.getSandbox().grantFolder(this.insightFolder)) {
-				// the next time the folder is asked for, try again
-				this.insightFolderGranted = false;
+		return this.pyTranslator;
+	}
+
+	public ChromeDriverUtility getChromeDriver() {
+		if (this.chromeUtil == null) {
+			chromeUtil = new ChromeDriverUtility();
+		}
+		return chromeUtil;
+	}
+
+	// query the frame and get the data
+	public Object query(String sql, String srcFrameName) {
+		ITableDataFrame frame = null;
+		if (srcFrameName != null && !srcFrameName.isEmpty()) {
+			NounMetadata noun = this.varStore.get(srcFrameName);
+			if (noun == null) {
+				throw new IllegalArgumentException("Unable to find frame = " + srcFrameName);
 			}
-		} catch (RuntimeException e) {
-			this.insightFolderGranted = false;
-			classLogger.warn("Could not give the user's sandbox the insight folder {}", this.insightFolder, e);
-		}
-	}
-
-	/**
-	 * Overrides the insight folder path. Use when migrating or re-rooting the
-	 * insight (e.g. when binding to a room).
-	 *
-	 * @param insightFolder the new folder path
-	 */
-	public void setInsightFolder(String insightFolder) {
-		this.insightFolder = insightFolder;
-		this.insightFolderGranted = false;
-	}
-
-	/**
-	 * Returns the project asset folder for this insight. Returns null for transient
-	 * (unsaved) insights. Creates the folder if it does not exist.
-	 *
-	 * @return the absolute app-asset folder path, or null for transient insights
-	 */
-	public String getAppFolder() {
-		if (this.appFolder == null) {
-			// account for unsaved insights vs. saved insights
-			if (!isSavedInsight()) {
-				return null;
-			} else {
-				// grab from db folder... technically shouldn't be binding on db + we allow
-				// multiple locations
-				// need to grab from engine
-				this.appFolder = AssetUtility.getProjectAssetsFolder(this.projectName, this.projectId);
-				// if this folder does not exist create it and git init it
-				File file = new File(appFolder);
-				if (!file.exists()) {
-					file.mkdir();
-					// GitRepoUtils.init(appFolder);
-				}
-			}
-		}
-
-		return this.appFolder;
-	}
-
-	/**
-	 * Overrides the app folder path.
-	 *
-	 * @param appFolder the new app folder path
-	 */
-	public void setAppFolder(String appFolder) {
-		this.appFolder = appFolder;
-	}
-
-	/**
-	 * Returns the versioned asset folder for the current user's personal asset
-	 * project.
-	 *
-	 * @return the absolute user-asset folder path
-	 */
-	public String getUserFolder() {
-		AuthProvider provider = user.getPrimaryLogin();
-		String projectId = user.getAssetProjectId(provider);
-		this.userFolder = AssetUtility.getUserAssetVersionFolder("Asset", projectId);
-		return userFolder;
-	}
-
-	/**
-	 * Resolves a (possibly relative) file path to an absolute path anchored at the
-	 * insight folder. Paths beginning with {@code INSIGHT_FOLDER} are expanded to
-	 * the real folder path. Relative paths are prefixed with the insight folder and
-	 * the platform directory separator.
-	 *
-	 * @param filePath the path to resolve
-	 * @return the absolute path
-	 */
-	public String getAbsoluteInsightFolderPath(String filePath) {
-		// is this one that starts with INSIGHT_FOLDER
-		if (filePath.startsWith(Insight.INSIGHT_FOLDER_KEY)) {
-			// expand only the leading literal token; folder paths need no regex escaping.
-			filePath = getInsightFolder() + filePath.substring(Insight.INSIGHT_FOLDER_KEY.length());
+			frame = (ITableDataFrame) noun.getValue();
 		} else {
-			// make sure this is not relative
-			// if it is turn to absolute based on the insight folder location
-			if (!(new File(filePath).exists())) {
-				String filePrefix = getInsightFolder();
-				if (filePath.startsWith("\\") || filePath.startsWith("/")) {
-					filePath = filePrefix + filePath;
-				} else {
-					filePath = filePrefix + DIR_SEPARATOR + filePath;
-				}
+			frame = getCurFrame();
+		}
+		return frame.querySQL(sql);
+	}
+
+	// query the frame and get the data
+	public Object queryCSV(String sql, String srcFrameName) {
+		ITableDataFrame frame = null;
+		if (srcFrameName != null && !srcFrameName.isEmpty()) {
+			NounMetadata noun = this.varStore.get(srcFrameName);
+			if (noun == null) {
+				throw new IllegalArgumentException("Unable to find frame = " + srcFrameName);
 			}
+			frame = (ITableDataFrame) noun.getValue();
+		} else {
+			frame = getCurFrame();
 		}
-
-		return filePath;
+		return frame.queryCSV(sql);
 	}
 
-	/**
-	 * Registers a file export under a unique key so it can be retrieved later by
-	 * the frontend or a download reactor.
-	 *
-	 * @param uniqueKey    the key to register under
-	 * @param fileLocation the InsightFile descriptor
-	 */
-	public void addExportFile(String uniqueKey, InsightFile fileLocation) {
-		this.exportInsightFiles.put(uniqueKey, fileLocation);
-	}
-
-	/**
-	 * Returns the absolute filesystem path for an export file registered under the
-	 * given key.
-	 *
-	 * @param uniqueKey the registration key
-	 * @return the absolute file path
-	 * @throws IllegalArgumentException if the key is not found
-	 */
-	public String getExportFileLocation(String uniqueKey) {
-		InsightFile insightFile = this.exportInsightFiles.get(uniqueKey);
-		if (insightFile == null) {
-			throw new IllegalArgumentException(
-					"The unique key '" + uniqueKey + "' is an incorrect identifier for the file");
+	// query the frame and get the data
+	public Object queryJSON(String sql, String srcFrameName) {
+		ITableDataFrame frame = null;
+		if (srcFrameName != null && !srcFrameName.isEmpty()) {
+			NounMetadata noun = this.varStore.get(srcFrameName);
+			if (noun == null) {
+				throw new IllegalArgumentException("Unable to find frame = " + srcFrameName);
+			}
+			frame = (ITableDataFrame) noun.getValue();
+		} else {
+			frame = getCurFrame();
 		}
-		String fileLocation = insightFile.getFilePath();
-		return getAbsoluteInsightFolderPath(fileLocation);
+		return frame.queryJSON(sql);
 	}
 
-	/**
-	 * Returns all registered export files keyed by their registration key.
-	 *
-	 * @return map of key to InsightFile
-	 */
-	public Map<String, InsightFile> getExportInsightFiles() {
-		return this.exportInsightFiles;
+	public String getREnv() {
+		return this.rEnvName;
 	}
 
-	/**
-	 * Adds a file to the list of files that were loaded into this insight and that
-	 * should be bundled when the insight is saved.
-	 *
-	 * @param fileMeta the InsightFile descriptor to add
-	 */
-	public void addLoadInsightFile(InsightFile fileMeta) {
-		this.loadInsightFiles.add(fileMeta);
-	}
-
-	/**
-	 * Replaces the entire list of load-insight files.
-	 *
-	 * @param insightFiles the new list
-	 */
-	public void setLoadInsightFiles(List<InsightFile> insightFiles) {
-		this.loadInsightFiles = insightFiles;
-	}
-
-	/**
-	 * Returns the list of files that were loaded into this insight.
-	 *
-	 * @return list of InsightFile descriptors
-	 */
-	public List<InsightFile> getLoadInsightFiles() {
-		return this.loadInsightFiles;
-	}
-
-	/**
-	 * Returns whether temporary files created by this insight should be deleted
-	 * when the insight is dropped.
-	 *
-	 * @return true if files should be deleted on drop
-	 */
-	public boolean isDeleteFilesOnDropInsight() {
-		return this.deleteFilesOnDropInsight;
-	}
-
-	/**
-	 * Sets whether temporary files should be deleted when the insight is dropped.
-	 *
-	 * @param deleteFilesOnDropInsight true to delete files on drop
-	 */
-	public void setDeleteFilesOnDropInsight(boolean deleteFilesOnDropInsight) {
-		this.deleteFilesOnDropInsight = deleteFilesOnDropInsight;
-	}
-
-	////////////////////////////////////////////////////////////////
-	// INSIGHT CONFIG & URLS
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Sets the pragma map controlling low-level execution options such as cache
-	 * strategy, raw mode, and parquet output.
-	 *
-	 * @param pragmap the pragma map to apply
-	 */
-	public void setPragmap(Map<String, Object> pragmap) {
-		this.pragmap = pragmap;
-	}
-
-	/**
-	 * Returns the active pragma map.
-	 *
-	 * @return the pragma map
-	 */
-	public Map<String, Object> getPragmap() {
-		return this.pragmap;
-	}
-
-	/**
-	 * Clears all entries from the pragma map.
-	 */
-	public void clearPragmap() {
-		this.pragmap.clear();
-	}
-
-	/**
-	 * Sets the base URL used when constructing shareable insight links.
-	 *
-	 * @param baseURL the base URL (including trailing slash if needed)
-	 */
-	public void setBaseURL(String baseURL) {
-		this.baseURL = baseURL;
-	}
-
-	/**
-	 * Returns the base URL used when constructing shareable links.
-	 *
-	 * @return the base URL, or null when the insight has none
-	 */
-	public String getBaseURL() {
-		return this.baseURL;
-	}
-
-	/**
-	 * Builds and returns a live URL for this insight using its runtime insight ID.
-	 *
-	 * @return the live insight URL string
-	 * @throws IllegalStateException when the insight has no base URL, as one that
-	 *                               is made by a script or a scheduled job
-	 */
-	public String getLiveURL() {
-		if (this.baseURL == null) {
-			throw new IllegalStateException(NO_WEB_ADDRESS);
-		}
-		StringBuilder retURL = new StringBuilder(this.baseURL);
-		retURL.append("insight?insightId=").append(insightId);
-		return retURL.toString();
-	}
-
-	/**
-	 * Sets the ornament map, which holds arbitrary key-value metadata for the
-	 * insight (e.g. UI hints or workflow annotations).
-	 *
-	 * @param insightOrnament the ornament map to store
-	 */
-	public void setInsightOrnament(Map<String, Object> insightOrnament) {
-		this.insightOrnament = insightOrnament;
-	}
-
-	/**
-	 * Returns the ornament map for this insight.
-	 *
-	 * @return the insight ornament map
-	 */
-	public Map<String, Object> getInsightOrnament() {
-		return this.insightOrnament;
-	}
-
-	////////////////////////////////////////////////////////////////
-	// MODE FLAGS
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Enables or disables saved-insight re-run mode. When true, certain reactors
-	 * behave differently to preserve deterministic replay behavior.
-	 *
-	 * @param isSavedInsightMode true to enable saved-insight mode
-	 */
-	public void setRunSavedInsightMode(boolean isSavedInsightMode) {
-		this.isSavedInsightMode = isSavedInsightMode;
-	}
-
-	/**
-	 * Returns whether this insight is currently executing in saved-insight re-run
-	 * mode.
-	 *
-	 * @return true if in saved-insight mode
-	 */
-	public boolean isSavedInsightMode() {
-		return this.isSavedInsightMode;
-	}
-
-	/**
-	 * Returns whether this insight is executing as part of a scheduled job.
-	 *
-	 * @return true if in scheduler mode
-	 */
-	public boolean isSchedulerMode() {
-		return isSchedulerMode;
-	}
-
-	/**
-	 * Sets whether this insight is executing as part of a scheduled job.
-	 *
-	 * @param isSchedulerMode true to enable scheduler mode
-	 */
-	public void setSchedulerMode(boolean isSchedulerMode) {
-		this.isSchedulerMode = isSchedulerMode;
-	}
-
-	/**
-	 * Returns whether the R environment should be torn down when this insight is
-	 * dropped.
-	 *
-	 * @return true if R env should be deleted on drop
-	 */
-	public boolean isDeleteREnvOnDropInsight() {
-		return this.deleteREnvOnDropInsight;
-	}
-
-	/**
-	 * Sets whether the R environment should be torn down when this insight is
-	 * dropped.
-	 *
-	 * @param deleteREnvOnDropInsight true to delete the R env on drop
-	 */
-	public void setDeleteREnvOnDropInsight(boolean deleteREnvOnDropInsight) {
-		this.deleteREnvOnDropInsight = deleteREnvOnDropInsight;
-	}
-
-	/**
-	 * Returns whether Python globals should be cleared when this insight is
-	 * dropped.
-	 *
-	 * @return true if Python globals should be deleted on drop
-	 */
-	public boolean isDeletePythonGlobalsOnDropInsight() {
-		return this.deletePythonGlobalsOnDropInsight;
-	}
-
-	/**
-	 * Sets whether Python globals should be cleared when this insight is dropped.
-	 *
-	 * @param deletePythonGlobalsOnDropInsight true to clear globals on drop
-	 */
-	public void setDeletePythonGlobalsOnDropInsight(boolean deletePythonGlobalsOnDropInsight) {
-		this.deletePythonGlobalsOnDropInsight = deletePythonGlobalsOnDropInsight;
-	}
-
-	/**
-	 * Marks this insight as serialized or not in the user's insight-serialization
-	 * registry.
-	 *
-	 * @param serialized true if the insight has been serialized
-	 */
 	public void setSerialized(boolean serialized) {
 		this.user.setInsightSerialization(insightId, serialized);
 	}
 
-	/**
-	 * Returns whether this insight has been serialized, according to the user's
-	 * insight-serialization registry.
-	 *
-	 * @return true if the insight is marked as serialized
-	 */
 	public boolean getSerialized() {
 		return this.user.getInsightSerialization(insightId);
 	}
 
-	////////////////////////////////////////////////////////////////
-	// MESSAGING
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Enqueues a message to be delivered to the frontend on the next flush.
-	 * Messages are held in a bounded blocking queue; if the queue is full the call
-	 * will block until space is available.
-	 *
-	 * @param noun the NounMetadata message to enqueue
-	 */
-	public void addDelayedMessage(NounMetadata noun) {
-		this.delayedMessages.add(noun);
+	public void setContextReinitialized(boolean contextReinitialized) {
+		this.contextReinitialized = contextReinitialized;
 	}
 
-	/**
-	 * Drains and returns all pending delayed messages. The internal queue is empty
-	 * after this call returns.
-	 *
-	 * @return list of pending NounMetadata messages
-	 */
-	public List<NounMetadata> getDelayedMessages() {
-		List<NounMetadata> messages = new Vector<NounMetadata>();
-		NounMetadata noun = null;
-		while ((noun = delayedMessages.poll()) != null) {
-			messages.add(noun);
-		}
-		return messages;
+	public boolean getContextReinitialized() {
+		return this.contextReinitialized;
 	}
 
-	////////////////////////////////////////////////////////////////
-	// SQL WRAPPERS
-	////////////////////////////////////////////////////////////////
-
-	/**
-	 * Stores a SQL expression wrapper and returns the auto-generated ID that can be
-	 * used to retrieve it later.
-	 *
-	 * @param sql     the SQL expression being wrapped
-	 * @param wrapper the GenExpressionWrapper to store
-	 * @return the generated ID for this wrapper
-	 */
 	public String setSQLWrapper(String sql, GenExpressionWrapper wrapper) {
-		String id = "id" + idCount.getAndIncrement();
+		String id = "id" + idCount;
+		idCount++;
 		this.sqlWrapperMap.put(sql, wrapper);
 		this.id2SQLMapper.put(id, sql);
 		return id;
 	}
 
-	/**
-	 * Retrieves the SQL expression wrapper associated with the given ID.
-	 *
-	 * @param id the wrapper ID returned by {@link #setSQLWrapper}
-	 * @return the GenExpressionWrapper, or null if not found
-	 */
 	public GenExpressionWrapper getSQLWrapper(String id) {
 		String sql = this.id2SQLMapper.get(id);
 		return this.sqlWrapperMap.get(sql);
 	}
 
-	/**
-	 * Removes the SQL expression wrapper associated with the given ID.
-	 *
-	 * @param id the wrapper ID to remove
-	 */
 	public void removeSQLWrapper(String id) {
 		String sql = this.id2SQLMapper.get(id);
 		id2SQLMapper.remove(id);
 		this.sqlWrapperMap.remove(sql);
 	}
 
-	/**
-	 * Replaces the SQL and wrapper associated with an existing ID. The old SQL
-	 * entry is removed from the wrapper map and the new one is inserted.
-	 *
-	 * @param id      the existing wrapper ID
-	 * @param sql     the replacement SQL expression
-	 * @param wrapper the replacement GenExpressionWrapper
-	 */
 	public void replaceWrapper(String id, String sql, GenExpressionWrapper wrapper) {
 		String origSql = this.id2SQLMapper.get(id);
 		id2SQLMapper.put(id, sql);
 		this.sqlWrapperMap.put(sql, wrapper);
 		this.sqlWrapperMap.remove(origSql);
+
+	}
+
+	public PlaywrightBrowserUtil getPlaywrightUtil() {
+		return this.playwrightUtil;
+	}
+
+	public void setPlaywrightUtil(PlaywrightBrowserUtil pbu) {
+		this.playwrightUtil = pbu;
 	}
 }

@@ -33,35 +33,25 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
-
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.usertracking.AuditEventType;
-import prerna.usertracking.UserAuditTrailUtils;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
-/**
- * Removes scheduled jobs. Each job leaves Quartz, with every trigger that fires
- * it, before its SMSS_JOB_RECIPES row and tags are deleted, so a job Quartz
- * could still run is never hidden from the job list. A run already going when
- * its job is removed finishes, and no run starts after it.
- */
 public class RemoveJobFromDBReactor extends AbstractReactor {
-
+	
 	private static final Logger classLogger = LogManager.getLogger(RemoveJobFromDBReactor.class);
 
 	public RemoveJobFromDBReactor() {
@@ -70,123 +60,92 @@ public class RemoveJobFromDBReactor extends AbstractReactor {
 
 	@Override
 	public NounMetadata execute() {
-		// If scheduler is force disabled, abort execution
-		if (Utility.schedulerForceDisable()) {
-			throw new IllegalArgumentException("Scheduler is not enabled");
-		}
+	    // If scheduler is force disabled, abort execution
+	    if (Utility.schedulerForceDisable()) {
+	        throw new IllegalArgumentException("Scheduler is not enabled");
+	    }
 
-		/**
-		 * This reactor deletes jobs from both Quartz and the Job DB table. It verifies
-		 * permissions before deletion.
-		 */
+	    /**
+	     * This reactor deletes jobs from both Quartz and the Job DB table.
+	     * It verifies permissions before deletion.
+	     */
 
-		organizeKeys();
+	    organizeKeys();
 
-		// Fetch job IDs and groups
-		List<String> jobIdsList = getJobIds();
-		List<String> jobGroupList = getJobGroups();
-
-		if (jobIdsList.size() == 0) {
-			throw new IllegalArgumentException("Must pass in at least one jobId to remove");
-		}
-		// Ensure job IDs and groups are paired up
-		if (jobIdsList.size() != jobGroupList.size()) {
-			throw new IllegalArgumentException("Number of job Ids and job groups must match");
-		}
-
-		// Map of jobIds of successful and failed jobs
-		Map<String, List<String>> jobDeletionResult = new HashMap<>();
-		jobDeletionResult.put("success", new ArrayList<>());
-		jobDeletionResult.put("failed", new ArrayList<>());
-
-		// Return a map containing jobIds of successfully and unsuccessfully deleted (in
-		// both Quartz and DB) jobs
-		NounMetadata retNoun = new NounMetadata(jobDeletionResult, PixelDataType.MAP,
-				PixelOperationType.UNSCHEDULE_JOB);
-		Set<String> permissionErrorIds = new HashSet<>();
-		User user = this.insight.getUser();
-
-		// Get the Scheduler instance and start only once
-		Scheduler scheduler = SchedulerFactorySingleton.getInstance().getScheduler();
+	    // Fetch job IDs and groups
+	    List<String> jobIdsList = getJobIds();
+	    List<String> jobGroupList = getJobGroups();
+	    
+	    if (jobIdsList.size() == 0) {
+	        throw new IllegalArgumentException("Must pass in at least one jobId to remove");
+	    }
+	    // Ensure job IDs and groups are paired up
+	    if (jobIdsList.size() != jobGroupList.size()) {
+	        throw new IllegalArgumentException("Number of job Ids and job groups must match");
+	    }
+	    
+	    // Map of jobIds of successful and failed jobs
+	    Map<String, List<String>> jobDeletionResult = new HashMap<>();
+	    jobDeletionResult.put("success", new ArrayList<>());
+	    jobDeletionResult.put("failed", new ArrayList<>());
+	    
+	    // Return a map containing jobIds of successfully and unsuccessfully deleted (in both Quartz and DB) jobs
+	    NounMetadata retNoun = new NounMetadata(jobDeletionResult, PixelDataType.MAP, PixelOperationType.UNSCHEDULE_JOB);
+        Set<String> permissionErrorIds = new HashSet<>();
+	    User user = this.insight.getUser();
+	    
+	    // Get the Scheduler instance and start only once
+	    Scheduler scheduler = SchedulerFactorySingleton.getInstance().getScheduler();
 		SchedulerDatabaseUtility.startScheduler(scheduler);
 
-		// Iterate through each job ID/group pair
-		for (int i = 0; i < jobIdsList.size(); i++) {
-			String jobId = jobIdsList.get(i).trim();
-			String jobGroup = jobGroupList.get(i).trim();
-			boolean jobDeleted = false;
+	    // Iterate through each job ID/group pair
+	    for (int i = 0; i < jobIdsList.size(); i++) {
+	        String jobId = jobIdsList.get(i).trim();
+	        String jobGroup = jobGroupList.get(i).trim();
+	        boolean jobDeleted = false;
 
-			// Permission check: must be admin or app editor
-			if (!SecurityAdminUtils.userIsAdmin(user) && !SecurityProjectUtils.userCanEditProject(user, jobGroup)) {
-				jobDeletionResult.get("failed").add(jobId);
-				permissionErrorIds.add(jobId);
-				continue;
-			}
+	        // Permission check: must be admin or app editor
+	        if (!SecurityAdminUtils.userIsAdmin(user)
+	            && !SecurityProjectUtils.userCanEditProject(user, jobGroup)) {
+	             jobDeletionResult.get("failed").add(jobId);
+	             permissionErrorIds.add(jobId);
+	             continue;
+	        }
 
-			JobKey jobKey = JobKey.jobKey(jobId, jobGroup);
-			boolean inQuartz;
-			try {
-				inQuartz = scheduler.checkExists(jobKey);
-			} catch (SchedulerException se) {
-				classLogger.error("Failed to look up Quartz job for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
-						se.getMessage(), se);
-				jobDeletionResult.get("failed").add(jobId);
-				continue;
-			}
+	        // Quartz job deletion
+	        try {
+	            JobKey job = JobKey.jobKey(jobId, jobGroup);
+	            if (scheduler.checkExists(job)) {
+	                jobDeleted = scheduler.deleteJob(job);
+	            }
+	        } catch (SchedulerException se) {
+	            classLogger.error(Constants.STACKTRACE, se);
+	            jobDeleted = false;
+	        }
 
-			// a job id sent with a group it is not in finds nothing to remove
-			if (inQuartz || SchedulerDatabaseUtility.existsInJobRecipesTable(jobId, jobGroup)) {
-				// the job's row goes only once Quartz can no longer run it, and stays when
-				// either step fails, so the job stays listed while it could still run
-				jobDeleted = removeFromQuartz(scheduler, jobKey)
-						&& SchedulerDatabaseUtility.removeFromJobRecipesTable(jobId, jobGroup);
-			}
+	        // Remove from SMSS_JOB_RECIPES table if it exists
+	        if (SchedulerDatabaseUtility.existsInJobRecipesTable(jobId, jobGroup)) {
+	            SchedulerDatabaseUtility.removeFromJobRecipesTable(jobId, jobGroup);
+	        }
+	        
+	        // Add jobId in the map based on deletion outcome
+	        if(jobDeleted) {
+	        	jobDeletionResult.get("success").add(jobId);
+	        } else {
+	        	jobDeletionResult.get("failed").add(jobId);
+	        }
+	    }
+	    
+	    // Add any permission errors so user can investigate
+	    for(String error : permissionErrorIds) {
+	        retNoun.addAdditionalReturn(NounMetadata.getWarningNounMessage("User does not have the necesssary permission to remove jobs from group " + error));
+	    }
 
-			// Add jobId in the map based on deletion outcome
-			if (jobDeleted) {
-				jobDeletionResult.get("success").add(jobId);
-				UserAuditTrailUtils.recordJobEvent(user, AuditEventType.JOB_DELETE, jobId, null, jobGroup, null);
-			} else {
-				jobDeletionResult.get("failed").add(jobId);
-			}
-		}
-
-		// Add any permission errors so user can investigate
-		for (String error : permissionErrorIds) {
-			retNoun.addAdditionalReturn(NounMetadata.getWarningNounMessage(
-					"User does not have the necesssary permission to remove jobs from group " + error));
-		}
-
-		return retNoun;
+	    return retNoun;
 	}
-
-	/**
-	 * Removes a job from Quartz with every trigger that fires it: its schedule and
-	 * any run started now that has not begun.
-	 *
-	 * @param scheduler the scheduler
-	 * @param jobKey    the job to remove
-	 * @return true when Quartz holds neither the job nor a trigger of it afterward
-	 */
-	private static boolean removeFromQuartz(Scheduler scheduler, JobKey jobKey) {
-		try {
-			scheduler.deleteJob(jobKey);
-			if (scheduler.checkExists(jobKey) || !scheduler.getTriggersOfJob(jobKey).isEmpty()) {
-				classLogger.error("Quartz still holds job '{}' or a trigger of it after removing it",
-						Utility.cleanLogString(jobKey.toString()));
-				return false;
-			}
-			return true;
-		} catch (SchedulerException se) {
-			classLogger.error("Failed to remove Quartz job '{}': {}", Utility.cleanLogString(jobKey.toString()),
-					se.getMessage(), se);
-			return false;
-		}
-	}
-
+	
 	/**
 	 * Get inputs
-	 * 
 	 * @return list of jobIds to remove
 	 */
 	public List<String> getJobIds() {
@@ -209,10 +168,9 @@ public class RemoveJobFromDBReactor extends AbstractReactor {
 		}
 		return jobIds;
 	}
-
+	
 	/**
 	 * Get inputs
-	 * 
 	 * @return list of job groups
 	 */
 	public List<String> getJobGroups() {
@@ -237,18 +195,18 @@ public class RemoveJobFromDBReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("""
-				Removes scheduled jobs. Each job leaves the scheduler, with every trigger that fires it, \
-				before its stored recipe and tags are deleted; a job either step fails for stays listed. \
-				A run already going finishes, and no run starts after it. The jobs' run history stays. \
-				Returns the ids removed as success and the others as failed. The user must be an admin \
-				or an editor of each job's group.""")
-				.key(ReactorKeysEnum.JOB_ID,
-						"Job IDs to delete. This list should have a corresponding entry in "
-								+ ReactorKeysEnum.JOB_GROUP.getKey())
-				.key(ReactorKeysEnum.JOB_GROUP, "Job Groups where each entry matches the corresponding index in "
-						+ ReactorKeysEnum.JOB_ID.getKey());
+	public String getReactorDescription() {
+	    return "This reactor deletes multiple jobs from both Quartz Scheduler and SMSS_JOB_RECIPES table, ensuring proper permission before deletion.";
+	}
+	
+	@Override
+	protected String getDescriptionForKey(String key) {
+	    if(key.equals(ReactorKeysEnum.JOB_ID.getKey())) {
+	    	return "Job IDs to delete. This list should have a corresponding entry in " + ReactorKeysEnum.JOB_GROUP.getKey();
+	    } else if(key.equals(ReactorKeysEnum.JOB_GROUP.getKey())) {
+	    	return "Job Groups where each entry matches the corresponding index in " + ReactorKeysEnum.JOB_ID.getKey();
+	    }
+	    return super.getDescriptionForKey(key);
 	}
 
 }

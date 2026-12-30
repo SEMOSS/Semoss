@@ -49,7 +49,7 @@ import prerna.engine.api.IEngineWrapper;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.poi.main.helper.excel.ExcelWorkbookFileHelper;
-import prerna.query.querystruct.AbstractQueryStruct;
+import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
 import prerna.query.querystruct.CsvQueryStruct;
 import prerna.query.querystruct.ExcelQueryStruct;
 import prerna.query.querystruct.HardSelectQueryStruct;
@@ -73,24 +73,11 @@ public class BasicIteratorTask extends AbstractTask {
 	private long startLimit = -1;
 	private long startOffset = -1;
 	private transient IRawSelectWrapper iterator;
-
-	/**
-	 * Whether the column list comes from the iterator instead of the query struct.
-	 * A raw query names no columns, so the first {@link #getHeaderInfo()} builds
-	 * the list from the query's results.
-	 */
-	private boolean headerInfoFromIterator = false;
-
-	/**
-	 * Whether the types in {@link #headerInfo} still need reading from the current
-	 * iterator. Set when the task is created and each time the iterator is built,
-	 * and cleared once {@link #getHeaderInfo()} has read them.
-	 */
-	private boolean headerTypesNeedReading = false;
+	private boolean grabFromWrapper = false;
+	private boolean grabTypesFromWrapper = false;
 
 	private long collectLimit = -1;
 	private long collectCounter = 0;
-	private boolean returnRaw = false;
 
 	public BasicIteratorTask(SelectQueryStruct qs) {
 		this.qs = qs;
@@ -149,7 +136,7 @@ public class BasicIteratorTask extends AbstractTask {
 			try {
 				generateIterator();
 			} catch (Exception e) {
-				classLogger.error("Failed to generate the iterator for the query struct", e);
+				classLogger.error(Constants.STACKTRACE, e);
 				throw new SemossPixelException(e.getMessage());
 			}
 		}
@@ -166,10 +153,6 @@ public class BasicIteratorTask extends AbstractTask {
 		return iterator.hasNext();
 	}
 
-	public void setReturnRaw(boolean returnRaw) {
-		this.returnRaw = returnRaw;
-	}
-
 	@Override
 	public IHeadersDataRow next() {
 		if (this.iterator == null) {
@@ -179,11 +162,7 @@ public class BasicIteratorTask extends AbstractTask {
 		if (this.collectLimit > -1) {
 			collectCounter++;
 		}
-		IHeadersDataRow row = iterator.next();
-		if (row != null) {
-			row.setRaw(this.returnRaw);
-		}
-		return row;
+		return iterator.next();
 	}
 
 	@Override
@@ -192,13 +171,12 @@ public class BasicIteratorTask extends AbstractTask {
 		// TODO: bad :(
 		// need to create a proper iterate object that will get this info
 		// instead of how it is set up which takes it from the QS
-		if (this.headerInfo != null && this.headerTypesNeedReading) {
+		if (this.headerInfo != null && this.grabTypesFromWrapper) {
 			if (this.iterator == null) {
 				try {
 					generateIterator();
 				} catch (Exception e) {
-					classLogger.error("Failed to generate the iterator while resolving header types from the wrapper",
-							e);
+					classLogger.error(Constants.STACKTRACE, e);
 					throw new SemossPixelException(e.getMessage());
 				}
 			}
@@ -214,13 +192,12 @@ public class BasicIteratorTask extends AbstractTask {
 					headerInfo.get(i).put("dataType", sTypes[i].toString());
 				}
 			}
-		} else if (this.headerInfoFromIterator && (this.headerInfo == null || this.headerInfo.isEmpty())) {
+		} else if (this.grabFromWrapper && (this.headerInfo == null || this.headerInfo.isEmpty())) {
 			if (this.iterator == null) {
 				try {
 					generateIterator();
 				} catch (Exception e) {
-					classLogger.error("Failed to generate the iterator while resolving header info from the wrapper",
-							e);
+					classLogger.error(Constants.STACKTRACE, e);
 					throw new SemossPixelException(e.getMessage());
 				}
 			}
@@ -256,6 +233,21 @@ public class BasicIteratorTask extends AbstractTask {
 			IEngineWrapper x = (this.iterator);
 			x.close();
 		}
+
+//		// help java gc
+//		this.taskOptions = null;
+//		if(this.headerInfo != null) {
+//			this.headerInfo.clear();
+//			this.headerInfo = null;
+//		}
+//		if(this.sortInfo != null) {
+//			this.sortInfo.clear();
+//			this.sortInfo = null;
+//		}
+//		if(this.filterInfo != null) {
+//			this.filterInfo.clear();
+//			this.filterInfo = null;
+//		}
 	}
 
 	@Override
@@ -263,7 +255,7 @@ public class BasicIteratorTask extends AbstractTask {
 		try {
 			close();
 		} catch (IOException e) {
-			classLogger.error("Failed to close the iterator while resetting the task", e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 		if (this.qs != null) {
 			this.qs.setLimit(this.startLimit);
@@ -276,15 +268,17 @@ public class BasicIteratorTask extends AbstractTask {
 	private void generateIterator() throws Exception {
 		// I need a way here to see if this is already done as a iterator and if so take
 		// a copy of it
-		AbstractQueryStruct.QUERY_STRUCT_TYPE qsType = this.qs.getQsType();
-		if (qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE
-				|| qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY
-				|| qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_JDBC_ENGINE_QUERY) {
+		SelectQueryStruct.QUERY_STRUCT_TYPE qsType = this.qs.getQsType();
+		if (qsType == SelectQueryStruct.QUERY_STRUCT_TYPE.ENGINE
+				|| qsType == SelectQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY
+				|| qsType == SelectQueryStruct.QUERY_STRUCT_TYPE.RAW_JDBC_ENGINE_QUERY) {
 			iterator = WrapperManager.getInstance().getRawWrapper(this.qs.retrieveQueryStructEngine(), this.qs);
-		} else if (qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.CSV_FILE) {
+		} else if (qsType == SelectQueryStruct.QUERY_STRUCT_TYPE.CSV_FILE) {
 			iterator = new CsvFileIterator((CsvQueryStruct) this.qs);
-		} else if (qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.EXCEL_FILE) {
-			iterator = ExcelWorkbookFileHelper.buildSheetIterator((ExcelQueryStruct) this.qs);
+		} else if (qsType == SelectQueryStruct.QUERY_STRUCT_TYPE.EXCEL_FILE) {
+			iterator = ExcelWorkbookFileHelper.buildSheetIterator((ExcelQueryStruct) this.qs); // new
+																								// ExcelFileIterator((ExcelQueryStruct)
+																								// qs);
 		} else {
 			ITableDataFrame frame = this.qs.getFrame();
 			frame.setLogger(classLogger);
@@ -415,9 +409,9 @@ public class BasicIteratorTask extends AbstractTask {
 	}
 
 	private void setQsMetadata(SelectQueryStruct qs) {
-		if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY
-				|| qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_FRAME_QUERY) {
-			this.headerInfoFromIterator = true;
+		if (qs.getQsType() == QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY
+				|| qs.getQsType() == QUERY_STRUCT_TYPE.RAW_FRAME_QUERY) {
+			this.grabFromWrapper = true;
 			setSortInfo(new ArrayList<Map<String, Object>>());
 			setFilterInfo(new GenRowFilters());
 		} else {
@@ -427,17 +421,17 @@ public class BasicIteratorTask extends AbstractTask {
 			// set this at the end because i dont want to
 			// get the iterator in the constructor
 			// of this class
-			this.headerTypesNeedReading = true;
+			this.grabTypesFromWrapper = true;
 		}
 	}
 
 	@Override
 	public List<Map<String, Object>> getHeaderInfo() {
-		if (this.headerInfoFromIterator && (this.headerInfo == null || this.headerInfo.isEmpty())) {
+		if (this.grabFromWrapper && (this.headerInfo == null || this.headerInfo.isEmpty())) {
 			setHeaderInfo(null);
-		} else if (this.headerTypesNeedReading) {
+		} else if (this.grabTypesFromWrapper) {
 			setHeaderInfo(this.headerInfo);
-			this.headerTypesNeedReading = false;
+			this.grabTypesFromWrapper = false;
 		}
 		return this.headerInfo;
 	}

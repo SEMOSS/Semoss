@@ -28,18 +28,20 @@
 package prerna.engine.impl.r;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.SystemUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -55,6 +57,8 @@ public class RserveUtil {
 
 	protected static final Logger classLogger = LogManager.getLogger(RserveUtil.class);
 
+	private static final String R_FOLDER = (Utility.getBaseFolder() + "/" + "R" + "/" + "Temp" + "/").replace('\\',
+			'/');
 	private static final String R_DATA_EXT = ".RData";
 
 	// R binary location
@@ -111,15 +115,12 @@ public class RserveUtil {
 	public static final boolean R_KILL_ON_STARTUP = Boolean
 			.parseBoolean(Utility.getDIHelperProperty(R_KILL_ON_STARTUP_KEY) + "");
 
-	/**
-	 * 
-	 * @param host
-	 * @param port
-	 * @return
-	 * @throws Exception
-	 */
+	//////////////////////////////////////////////////////////////////////
+	// Connections
+	//////////////////////////////////////////////////////////////////////
 	public static RConnection connect(String host, int port) throws Exception {
-		try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		try {
 			Future<RConnection> future = executor.submit(new Callable<RConnection>() {
 				@Override
 				public RConnection call() throws Exception {
@@ -127,15 +128,14 @@ public class RserveUtil {
 				}
 			});
 			return future.get(7L, TimeUnit.SECONDS);
+		} finally {
+			executor.shutdownNow();
 		}
 	}
 
-	/**
-	 * 
-	 * @param port
-	 * @return
-	 * @throws Exception
-	 */
+	//////////////////////////////////////////////////////////////////////
+	// Start and stop
+	//////////////////////////////////////////////////////////////////////
 	public static Process startR(int port) throws Exception {
 		Process process = null;
 		// Start
@@ -144,12 +144,12 @@ public class RserveUtil {
 			File output = new File(baseFolder + "/Rserve.output.log");
 			File error = new File(baseFolder + "/Rserve.error.log");
 
-			String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS);
 			ProcessBuilder pb;
 			if (SystemUtils.IS_OS_WINDOWS) {
 				pb = new ProcessBuilder(rBin, "CMD", rLibs + RSingleton.RSERVE_LOC, "--vanilla", "--RS-port",
 						port + "");
-			} else if (!(Strings.isNullOrEmpty(ulimit))) {
+			} else if (!(Strings.isNullOrEmpty(Utility.getDIHelperProperty("ULIMIT_R_MEM_LIMIT")))) {
+				String ulimit = Utility.getDIHelperProperty("ULIMIT_R_MEM_LIMIT");
 				pb = new ProcessBuilder("/bin/bash", "-c",
 						"ulimit -v " + ulimit + " && " + rBin + " CMD Rserve --vanilla --RS-port " + port);
 				List<String> coms = pb.command();
@@ -162,57 +162,87 @@ public class RserveUtil {
 			pb.redirectError(error);
 			process = pb.start();
 			process.waitFor(7L, TimeUnit.SECONDS);
-			classLogger.info("Rserve started on port {} with process id {}", port, MgmtUtil.getProcessID(process));
+			classLogger.info("R starting Rserve on process id >> " + MgmtUtil.getProcessID(process));
 			MgmtUtil.printChild(MgmtUtil.getProcessID(process));
 		} catch (Exception e) {
-			classLogger.error("Failed to start Rserve process on port {}", port, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw e;
 		}
 		return process;
 	}
 
-	/**
-	 * Stops the Rserve processes listening on a port by killing them.
-	 *
-	 * @param port the Rserve port
-	 * @throws Exception if the processes cannot be looked up
-	 */
 	public static void stopR(int port) throws Exception {
-		for (int pid : MgmtUtil.getPidsByPort(port)) {
-			Optional<ProcessHandle> process = ProcessHandle.of(pid);
-			if (process.isPresent() && process.get().destroyForcibly()) {
-				classLogger.info("Stopped Rserve on port {} with pid {}", port, pid);
+		// Stop
+		File tempFile = new File(R_FOLDER + Utility.getRandomString(12) + ".txt");
+		try {
+			if (SystemUtils.IS_OS_WINDOWS) {
+				// Dump the output of netstat to a file
+				ProcessBuilder pbNetstat = new ProcessBuilder("netstat", "-ano");
+				pbNetstat.redirectOutput(tempFile);
+				Process processNetstat = pbNetstat.start();
+				processNetstat.waitFor(7L, TimeUnit.SECONDS);
+
+				// Parse netstat output to get the PIDs of processes running on Rserve's port
+				List<String> lines = FileUtils.readLines(tempFile, StandardCharsets.UTF_8);
+				List<String> pids = lines.stream().filter(l -> l.contains("LISTENING")) // Only grab processes in
+																						// LISTENING state
+						.map(l -> l.trim().split("\\s+")) // Trim the empty characters and split into rows
+						.filter(r -> r[1].contains(":" + port)) // Only use those that are listening on the right port
+						.map(r -> r[4]) // Grab the pid
+						.collect(Collectors.toList());
+				for (String pid : pids) {
+					try {
+						Integer.parseInt(pid.trim());
+					} catch (NumberFormatException e) {
+						classLogger.error("pid is not a valid pid");
+						classLogger.error(Constants.STACKTRACE, e);
+						throw e;
+					}
+					// Go through and kill these processes
+					ProcessBuilder pbTaskkill = new ProcessBuilder("taskkill", "/PID", pid, "/F").inheritIO();
+					Process processTaskkill = pbTaskkill.start();
+					processTaskkill.waitFor(7L, TimeUnit.SECONDS);
+					classLogger.info("Stopped Rserve running on port " + port + " with the pid "
+							+ Utility.cleanLogString(pid) + ".");
+				}
+
 			} else {
-				classLogger.warn("Could not stop the process {} that listens on Rserve port {}", pid, port);
+				// Dump the output of lsof to a file
+				ProcessBuilder pbLsof = new ProcessBuilder("lsof", "-t", "-i:" + port, "-sTCP:LISTEN");
+				pbLsof.redirectOutput(tempFile);
+				Process processLsof = pbLsof.start();
+				processLsof.waitFor(7L, TimeUnit.SECONDS);
+
+				// Parse lsof output to get the PIDs of processes (in this case each line is
+				// just the pid)
+				List<String> lines = FileUtils.readLines(tempFile, StandardCharsets.UTF_8);
+				for (String pid : lines) {
+					try {
+						Integer.parseInt(pid.trim());
+					} catch (NumberFormatException e) {
+						classLogger.error("pid is not a valid pid");
+						classLogger.error(Constants.STACKTRACE, e);
+						throw e;
+					}
+					ProcessBuilder pbKill = new ProcessBuilder("kill", "-9", pid).inheritIO();
+					Process processKill = pbKill.start();
+					processKill.waitFor(7L, TimeUnit.SECONDS);
+					classLogger.info("Stopped Rserve running on port " + port + " with the pid "
+							+ Utility.cleanLogString(pid) + ".");
+				}
 			}
+		} finally {
+			tempFile.delete();
 		}
 	}
 
-	/**
-	 * 
-	 * @param rDataFileName
-	 * @return
-	 */
+	//////////////////////////////////////////////////////////////////////
+	// Recovery
+	//////////////////////////////////////////////////////////////////////
 	public static String getRDataFile(String rDataFileName) {
-		return getRTempFolder() + rDataFileName + R_DATA_EXT;
+		return R_FOLDER + rDataFileName + R_DATA_EXT;
 	}
 
-	/**
-	 * Returns the R temp folder under the base folder, with forward slashes and a
-	 * trailing slash. The base folder is read on each call.
-	 *
-	 * @return the R temp folder
-	 */
-	private static String getRTempFolder() {
-		return (Utility.getBaseFolder() + "/R/Temp/").replace('\\', '/');
-	}
-
-	/**
-	 * 
-	 * @param rootDirectory
-	 * @param rDataFileName
-	 * @return
-	 */
 	public static String getRDataFile(String rootDirectory, String rDataFileName) {
 		rootDirectory = rootDirectory.replace('\\', '/');
 		if (rootDirectory.endsWith("/")) {
@@ -221,6 +251,9 @@ public class RserveUtil {
 		return rootDirectory.replace('\\', '/') + '/' + rDataFileName + R_DATA_EXT;
 	}
 
+	//////////////////////////////////////////////////////////////////////
+	// End All R
+	//////////////////////////////////////////////////////////////////////
 	/**
 	 * Stops all r processes.
 	 * 
@@ -228,14 +261,21 @@ public class RserveUtil {
 	 */
 	public static void endR() throws Exception {
 		// Need to allow this process to execute the below commands
-		ProcessBuilder pb;
-		if (SystemUtils.IS_OS_WINDOWS) {
-			pb = new ProcessBuilder("taskkill", "/f", "/IM", "Rserve.exe");
-		} else {
-			pb = new ProcessBuilder("pkill", "Rserve");
+//		SecurityManager priorManager = System.getSecurityManager();
+//		System.setSecurityManager(null);
+		try {
+			ProcessBuilder pb;
+			if (SystemUtils.IS_OS_WINDOWS) {
+				pb = new ProcessBuilder("taskkill", "/f", "/IM", "Rserve.exe");
+			} else {
+				pb = new ProcessBuilder("pkill", "Rserve");
+			}
+			Process process = pb.start();
+			process.waitFor(7L, TimeUnit.SECONDS);
+		} finally {
+			// Restore the prior security manager
+//			System.setSecurityManager(priorManager);
 		}
-		Process process = pb.start();
-		process.waitFor(7L, TimeUnit.SECONDS);
 	}
 
 }

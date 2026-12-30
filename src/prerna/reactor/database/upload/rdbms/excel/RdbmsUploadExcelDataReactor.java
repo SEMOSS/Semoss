@@ -58,7 +58,6 @@ import prerna.poi.main.helper.excel.ExcelSheetPreProcessor;
 import prerna.poi.main.helper.excel.ExcelWorkbookFileHelper;
 import prerna.poi.main.helper.excel.ExcelWorkbookFilePreProcessor;
 import prerna.query.querystruct.ExcelQueryStruct;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.database.upload.AbstractDatabaseUploadFileReactor;
 import prerna.reactor.database.upload.rdbms.RDBMSEngineCreationHelper;
 import prerna.reactor.database.upload.rdbms.RdbmsUploadReactorUtility;
@@ -67,6 +66,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -74,38 +74,27 @@ import prerna.util.sql.RdbmsTypeEnum;
 
 public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReactor {
 
+	/*
+	 * There are quite a few things that we need 1) database -> name of the database
+	 * to create 1) filePath -> string contianing the path of the file 2) dataTypes
+	 * -> map of the sheet to another map of the header to the type, this will
+	 * contain the original headers we send to FE 3) newHeaders -> map of the sheet
+	 * to another map containing old header to new headers for the csv file 4)
+	 * additionalTypes -> map of the sheet to another map containing header to an
+	 * additional type specification additional inputs would be {header : currency,
+	 * header : date_format, ... } 5) clean -> boolean if we should clean up the
+	 * strings before insertion, default is true TODO: 6) deduplicate -> boolean if
+	 * we should remove duplicate rows in the relational database 7) existing ->
+	 * boolean if we should add to an existing database, defualt is false
+	 */
+
 	private ExcelWorkbookFileHelper helper;
 
-	/**
-	 * Required and optional inputs:
-	 * <ul>
-	 * <li>database - name of the database to create</li>
-	 * <li>filePath - string containing the path of the file</li>
-	 * <li>dataTypes - map of the sheet to a map of header to type (original headers
-	 * sent to FE)</li>
-	 * <li>newHeaders - map of the sheet to a map of old header to new header</li>
-	 * <li>additionalTypes - map of the sheet to a map of header to additional type
-	 * specification, e.g. {header: currency, header: date_format, ...}</li>
-	 * <li>clean - boolean, whether to clean up strings before insertion (default:
-	 * true)</li>
-	 * <li>deduplicate - boolean, whether to remove duplicate rows (default:
-	 * false)</li>
-	 * <li>existing - boolean, whether to add to an existing database (default:
-	 * false)</li>
-	 * </ul>
-	 */
 	public RdbmsUploadExcelDataReactor() {
 		this.keysToGet = new String[] { UploadInputUtility.DATABASE, UploadInputUtility.FILE_PATH,
 				UploadInputUtility.ADD_TO_EXISTING, UploadInputUtility.DATA_TYPE_MAP, UploadInputUtility.NEW_HEADERS,
 				UploadInputUtility.ADDITIONAL_DATA_TYPES, UploadInputUtility.CLEAN_STRING_VALUES,
 				UploadInputUtility.REMOVE_DUPLICATE_ROWS, UploadInputUtility.REPLACE_EXISTING };
-	}
-
-	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Uploads an Excel file (.xlsx, .xlsm, .xls) to create a new relational (RDBMS) database or append to an existing one. "
-						+ "Each sheet/range is loaded as a table using the user-defined data types, headers, and table names.");
 	}
 
 	@Override
@@ -137,29 +126,29 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 
 		// start by validation
 		int stepCounter = 1;
-		logger.info("{}. Create metadata for database...", stepCounter);
+		logger.info(stepCounter + ". Create metadata for database...");
 		File owlFile = UploadUtilities.generateOwlFile(IEngine.CATALOG_TYPE.DATABASE, this.databaseId, newDatabaseName);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create properties file for database...", stepCounter);
-		this.tempSmss = UploadUtilities.createTemporaryFileBasedRdbmsSmss(this.databaseId, newDatabaseName, owlFile,
+		logger.info(stepCounter + ". Create properties file for database...");
+		this.tempSmss = UploadUtilities.createTemporaryRdbmsSmss(this.databaseId, newDatabaseName, owlFile,
 				RdbmsTypeEnum.H2_DB, null);
 		UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.databaseId, this.tempSmss.getAbsolutePath());
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create database store...", stepCounter);
+		logger.info(stepCounter + ". Create database store...");
 		this.database = new RDBMSNativeEngine();
 		this.database.setEngineId(this.databaseId);
 		this.database.setEngineName(newDatabaseName);
 		Properties smssProps = Utility.loadProperties(this.tempSmss.getAbsolutePath());
 		smssProps.put("TEMP", true);
 		this.database.open(smssProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Start loading data..", stepCounter);
+		logger.info(stepCounter + ". Start loading data..");
 		logger.info("Load excel file...");
 		this.helper = new ExcelWorkbookFileHelper();
 		this.helper.parse(filePath);
@@ -173,7 +162,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 		owlEngine.commit();
 		owlEngine.export();
 		owlEngine.close();
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		// TODO
@@ -302,7 +291,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 		// logger.info("Done getting existing database schema");
 
 		int stepCounter = 1;
-		logger.info("{}. Start loading data..", stepCounter);
+		logger.info(stepCounter + ". Start loading data..");
 		logger.info("Load excel file...");
 		this.helper = new ExcelWorkbookFileHelper();
 		this.helper.parse(filePath);
@@ -319,7 +308,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 		owlEngine.commit();
 		owlEngine.export();
 		owlEngine.close();
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 	}
 
@@ -548,8 +537,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 			sqlTypes = RdbmsUploadReactorUtility.createNewTable(database, tableName, uniqueRowId, headers, types,
 					replace);
 		} catch (Exception e1) {
-			logger.error("Error occurred while creating new RDBMS table for Excel sheet '{}': {}", tableName,
-					e1.getMessage(), e1);
+			logger.error(Constants.STACKTRACE, e1);
 			throw new SemossPixelException(new NounMetadata("Error occurred during upload", PixelDataType.CONST_STRING,
 					PixelOperationType.ERROR));
 		}
@@ -708,7 +696,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 
 				// batch commit based on size
 				if (++count % batchSize == 0) {
-					logger.info("Done inserting {} number of rows", count);
+					logger.info("Done inserting " + count + " number of rows");
 					ps.executeBatch();
 				}
 			}
@@ -716,11 +704,10 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 			// well, we are done looping through now
 			ps.executeBatch(); // insert any remaining records
 			logger.info("Finished");
-			logger.info("Completed {} number of rows", count);
+			logger.info("Completed " + count + " number of rows");
 			ps.close();
 		} catch (SQLException e) {
-			logger.error("Error occurred while bulk inserting Excel data into table '{}': {}", TABLE_NAME,
-					e.getMessage(), e);
+			logger.error(Constants.STACKTRACE, e);
 			String errorMessage = "";
 			if (nextRow == null) {
 				errorMessage = "Error occurred while performing insert on excel row number = " + count;

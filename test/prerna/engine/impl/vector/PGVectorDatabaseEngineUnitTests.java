@@ -33,14 +33,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -61,13 +60,12 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Properties;
 import java.util.Vector;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import org.apache.commons.io.FileUtils;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -93,59 +91,30 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.security.HttpHelperUtility;
 import prerna.tcp.client.SocketClient;
 import prerna.util.Constants;
+import prerna.util.DIHelper;
 import prerna.util.EngineUtility;
-import prerna.util.MockedDIHelper;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SymlinkHelper;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.H2QueryUtil;
+import prerna.util.sql.RDBMSUtility;
 import prerna.util.sql.SqlQueryUtilFactory;
 
 public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
-
 	private User user;
 	private Insight insight;
 	private PGVectorDatabaseEngine engine;
 	private IModelEngine modelEmbedder;
-
-	private MockedConstruction<ClientProcessWrapper> wrapperConstruction;
-
+		
 	@BeforeEach
 	void setUp() throws IOException {
 		FileUtils.cleanDirectory(tempDir.toFile());
 
 		user = mock(User.class);
-		wrapperConstruction = mockWorkerWrapper();
 		engine = new PGVectorDatabaseEngine();
 		insight = mock(Insight.class);
 		modelEmbedder = mock(IModelEngine.class);
-	}
-
-	@AfterEach
-	void closeWrapperConstruction() {
-		wrapperConstruction.close();
-	}
-
-	/**
-	 * Makes the engine's process wrapper a mock whose python process starts once,
-	 * on the first call that needs it, and stays connected. The engine creates its
-	 * wrapper when it is constructed, so this runs before the engine is created.
-	 *
-	 * @return the construction mock, closed after each test
-	 */
-	private static MockedConstruction<ClientProcessWrapper> mockWorkerWrapper() {
-		SocketClient workerClient = mock(SocketClient.class);
-		when(workerClient.isConnected()).thenReturn(true);
-		return Mockito.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
-			AtomicBoolean started = new AtomicBoolean();
-			when(mock.getSocketClient()).thenReturn(workerClient);
-			when(mock.getOrStartSocketClient(any())).thenAnswer(invocation -> {
-				if (started.compareAndSet(false, true)) {
-					invocation.getArgument(0, Runnable.class).run();
-				}
-				return workerClient;
-			});
-		});
 	}
 
 	@Test
@@ -173,9 +142,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(engineNameAndId);
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
-
+		
 		try (MockedStatic<SmssUtilities> su = Mockito.mockStatic(SmssUtilities.class);
 				MockedStatic<SqlQueryUtilFactory> squf = Mockito.mockStatic(SqlQueryUtilFactory.class);
+				MockedStatic<RDBMSUtility> ru = Mockito.mockStatic(RDBMSUtility.class);
 				MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);
 				MockedStatic<PGvector> pgv = Mockito.mockStatic(PGvector.class);) {
 			// used in AbstractDatabaseEngine.open();
@@ -187,10 +157,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				when(queryUtilMock.getConnectionUserKey()).thenReturn("user_key");
 				when(queryUtilMock.getConnectionPasswordKey()).thenReturn("password_key");
 				when(queryUtilMock.setConnectionDetailsFromSMSS(any())).thenReturn(null);
-				when(queryUtilMock.fillFileParameterizedConnectionUrl(nullable(String.class), nullable(String.class),
-						nullable(String.class))).thenReturn(url);
 			}
 			squf.when(() -> SqlQueryUtilFactory.initialize(any())).thenReturn(queryUtilMock);
+			ru.when(() -> RDBMSUtility.fillParameterizedFileConnectionUrl(nullable(String.class),
+					nullable(String.class), nullable(String.class))).thenReturn(url);
 			Connection mockConn = mock();
 			asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
 					any(CaseInsensitiveProperties.class))).thenReturn(mockConn);
@@ -203,19 +173,21 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			when(mockConn.createStatement()).thenReturn(mockStm);// RDBMSNativeEngine.open() -> used in initSQL() ->
 																	// execCreateStatement()
 
-			try (MockedDIHelper dh = MockedDIHelper.start();) {
-				dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+			try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+				DIHelper diMock = mock(DIHelper.class);
+				dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+				when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 				try (MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
 						MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)) {
 
-					eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineAssetFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineVersionFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine,
-							testEngineAlias)).thenReturn(engineAssetFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineAssetFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineVersionFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine, testEngineAlias))
+							.thenReturn(engineAssetFolder.toString());
 
 					engine.open(testProps);
 					assertTrue(Files.exists(engineAssetFolder));
@@ -224,16 +196,16 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 					assertFalse(engineProperties.isEmpty());
 					assertFalse(testProps.isEmpty());
 					for (Entry<Object, Object> testProp : testProps.entrySet()) {
-						assertTrue(engineProperties.containsKey(testProp.getKey()));
+						assertTrue(engineProperties.containsKey(testProp.getKey())); 
 						assertTrue(engineProperties.containsValue(testProp.getValue()));
 					}
-					assertTrue(engineProperties.containsKey(Constants.CONNECTION_URL));
+					assertTrue(engineProperties.containsKey(Constants.CONNECTION_URL)); 
 					assertTrue(engineProperties.containsValue(url));
 				}
 			}
 		}
 	}
-
+	
 	@Test
 	void testOpenNoVectorTableName() throws Exception {
 		Properties testProps = new Properties();
@@ -259,9 +231,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(engineNameAndId);
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
-
+		
 		try (MockedStatic<SmssUtilities> su = Mockito.mockStatic(SmssUtilities.class);
 				MockedStatic<SqlQueryUtilFactory> squf = Mockito.mockStatic(SqlQueryUtilFactory.class);
+				MockedStatic<RDBMSUtility> ru = Mockito.mockStatic(RDBMSUtility.class);
 				MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);
 				MockedStatic<PGvector> pgv = Mockito.mockStatic(PGvector.class);) {
 			// used in AbstractDatabaseEngine.open();
@@ -273,10 +246,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				when(queryUtilMock.getConnectionUserKey()).thenReturn("user_key");
 				when(queryUtilMock.getConnectionPasswordKey()).thenReturn("password_key");
 				when(queryUtilMock.setConnectionDetailsFromSMSS(any())).thenReturn(null);
-				when(queryUtilMock.fillFileParameterizedConnectionUrl(nullable(String.class), nullable(String.class),
-						nullable(String.class))).thenReturn(url);
 			}
 			squf.when(() -> SqlQueryUtilFactory.initialize(any())).thenReturn(queryUtilMock);
+			ru.when(() -> RDBMSUtility.fillParameterizedFileConnectionUrl(nullable(String.class),
+					nullable(String.class), nullable(String.class))).thenReturn(url);
 			Connection mockConn = mock();
 			asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
 					any(CaseInsensitiveProperties.class))).thenReturn(mockConn);
@@ -289,27 +262,31 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			when(mockConn.createStatement()).thenReturn(mockStm);// RDBMSNativeEngine.open() -> used in initSQL() ->
 																	// execCreateStatement()
 
-			try (MockedDIHelper dh = MockedDIHelper.start();) {
-				dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+			try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+				DIHelper diMock = mock(DIHelper.class);
+				dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+				when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 				try (MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
 						MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class);) {
 
-					eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineAssetFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineVersionFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine,
-							testEngineAlias)).thenReturn(engineAssetFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineAssetFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineVersionFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine, testEngineAlias))
+							.thenReturn(engineAssetFolder.toString());
 
-					NullPointerException e = assertThrows(NullPointerException.class, () -> engine.open(testProps));
+					NullPointerException e = assertThrows(
+							NullPointerException.class,
+							()->engine.open(testProps));
 					assertEquals("Must define the vector db table name", e.getMessage());
 				}
 			}
 		}
 	}
-
+	
 	@Test
 	void testOpenIncorrectChunkUnit() throws Exception {
 		Properties testProps = new Properties();
@@ -336,9 +313,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(engineNameAndId);
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
-
+		
 		try (MockedStatic<SmssUtilities> su = Mockito.mockStatic(SmssUtilities.class);
 				MockedStatic<SqlQueryUtilFactory> squf = Mockito.mockStatic(SqlQueryUtilFactory.class);
+				MockedStatic<RDBMSUtility> ru = Mockito.mockStatic(RDBMSUtility.class);
 				MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);
 				MockedStatic<PGvector> pgv = Mockito.mockStatic(PGvector.class);) {
 			// used in AbstractDatabaseEngine.open();
@@ -350,10 +328,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				when(queryUtilMock.getConnectionUserKey()).thenReturn("user_key");
 				when(queryUtilMock.getConnectionPasswordKey()).thenReturn("password_key");
 				when(queryUtilMock.setConnectionDetailsFromSMSS(any())).thenReturn(null);
-				when(queryUtilMock.fillFileParameterizedConnectionUrl(nullable(String.class), nullable(String.class),
-						nullable(String.class))).thenReturn(url);
 			}
 			squf.when(() -> SqlQueryUtilFactory.initialize(any())).thenReturn(queryUtilMock);
+			ru.when(() -> RDBMSUtility.fillParameterizedFileConnectionUrl(nullable(String.class),
+					nullable(String.class), nullable(String.class))).thenReturn(url);
 			Connection mockConn = mock();
 			asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
 					any(CaseInsensitiveProperties.class))).thenReturn(mockConn);
@@ -366,30 +344,33 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			when(mockConn.createStatement()).thenReturn(mockStm);// RDBMSNativeEngine.open() -> used in initSQL() ->
 																	// execCreateStatement()
 
-			try (MockedDIHelper dh = MockedDIHelper.start();) {
-				dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+			try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+				DIHelper diMock = mock(DIHelper.class);
+				dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+				when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 				try (MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
 						MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class);) {
 
-					eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineAssetFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineVersionFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine,
-							testEngineAlias)).thenReturn(engineAssetFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineAssetFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineVersionFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine, testEngineAlias))
+							.thenReturn(engineAssetFolder.toString());
 
-					IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-							() -> engine.open(testProps));
+					IllegalArgumentException e = assertThrows(
+							IllegalArgumentException.class,
+							()->engine.open(testProps));
 					assertEquals("DEFAULT_CHUNK_UNIT should be either 'tokens' or 'characters'", e.getMessage());
 				}
 			}
 		}
 	}
-
+	
 	@Test
-	void testAddEmbeddings() throws Exception {
+	void testAddEmbeddings() throws Exception{
 		String testVectorTableName = "TEST_TABLE_NAME"; // set in openEngine() method
 		String createVectorTableQuery = createTestVectorTableString(testVectorTableName);
 		Map<String, Object> parameters = new HashMap<>();
@@ -409,86 +390,90 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
+		
+        // Create a temporary database file
+        Path dbFile = tempDir.resolve("test_database.db");
+        String dbUrl = "jdbc:sqlite:" + dbFile.toString();
 
-		// Create a temporary database file
-		Path dbFile = tempDir.resolve("test_database.db");
-		String dbUrl = "jdbc:sqlite:" + dbFile.toString();
-
-		// Set up the database
-		try (Connection connection = DriverManager.getConnection(dbUrl);
-				MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);
-				MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
-				MockedStatic<PGvector> pgv = Mockito.mockStatic(PGvector.class);) {
-
-			try (Statement statement = connection.createStatement()) {
-				statement.execute(createVectorTableQuery);
-			}
-
-			String source = "testSource";
-			String modality = "testModality";
-			String divider = "testDivider";
-			String part = "testPart";
-			Number tokens = 10;
-			String content = "testContent";
-
-			VectorDatabaseCSVTable dataTable = new VectorDatabaseCSVTable();
-			dataTable.addRow(source, modality, divider, part, tokens, content);
-
-			asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
+        // Set up the database
+        try (Connection connection = DriverManager.getConnection(dbUrl);
+			MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);
+    		MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);) {
+        	
+        	try (Statement statement = connection.createStatement()){
+        		statement.execute(createVectorTableQuery);
+        	}
+            
+            
+            String source = "testSource";
+            String modality = "testModality";
+            String divider = "testDivider";
+            String part = "testPart";
+            Number tokens = 10;
+            String content = "testContent";
+            
+            VectorDatabaseCSVTable dataTable = new VectorDatabaseCSVTable();
+            dataTable.addRow(source, modality, divider, part, tokens, content);
+            
+            asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
 					any(CaseInsensitiveProperties.class))).thenReturn(connection);
-
-			u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
-			// used in VectorDatabaseCSVTable.generateAndAssingEmbeddings()
-			EmbeddingsModelEngineResponse outputMock = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(any(), any(), nullable(Map.class))).thenReturn(outputMock);
-			when(outputMock.getResponse()).thenReturn(allEmbeddings);
-
+            
+            u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
+            // used in VectorDatabaseCSVTable.generateAndAssingEmbeddings()
+            EmbeddingsModelEngineResponse outputMock = mock(EmbeddingsModelEngineResponse.class);
+            when(modelEmbedder.embeddings(any(), any(), nullable(Map.class))).thenReturn(outputMock);
+            when(outputMock.getResponse()).thenReturn(allEmbeddings);
+            
+            
 			engine.addEmbeddings(dataTable, insight, parameters);
-			pgv.verify(() -> PGvector.addVectorType(connection));
-
-			// Verify data
-			try (Statement statement = connection.createStatement()) {
-				ResultSet resultSet = statement.executeQuery("SELECT * from " + testVectorTableName);
-				int resultSetCount = 0;
-				if (resultSet.next()) {
-					resultSetCount++;
-					String actualEmbeddingsStr = (String) resultSet.getObject("EMBEDDING");
-					String embeddingsString = "["
-							+ String.join(",",
-									firstRowEmbeddings.stream().map(String::valueOf).collect(Collectors.toList()))
-							+ "]";
-					assertEquals(embeddingsString, actualEmbeddingsStr);
-					assertEquals(source, resultSet.getString("SOURCE"));
-					assertEquals(modality, resultSet.getString("MODALITY"));
-					assertEquals(divider, resultSet.getString("DIVIDER"));
-					assertEquals(part, resultSet.getString("PART"));
-					assertEquals(tokens, resultSet.getInt("TOKENS"));
-					assertEquals(content, resultSet.getString("CONTENT"));
-				}
-				assertEquals(1, resultSetCount);
-			}
-		}
+            
+         // Verify data
+            try (Statement statement = connection.createStatement()) {
+                ResultSet resultSet = statement.executeQuery("SELECT * from " + testVectorTableName);
+                int resultSetCount = 0;
+                if (resultSet.next()) {
+                	resultSetCount++;
+                	String actualEmbeddingsStr = (String) resultSet.getObject("EMBEDDING");
+                 	String embeddingsString = "["+String.join(",", firstRowEmbeddings.stream().map(String::valueOf).collect(Collectors.toList()))+"]";
+                	assertEquals(embeddingsString, actualEmbeddingsStr);
+                	assertEquals(source, resultSet.getString("SOURCE"));
+                    assertEquals(modality, resultSet.getString("MODALITY"));
+                    assertEquals(divider, resultSet.getString("DIVIDER"));
+                    assertEquals(part, resultSet.getString("PART"));
+                    assertEquals(tokens, resultSet.getInt("TOKENS"));
+                    assertEquals(content, resultSet.getString("CONTENT"));
+                }
+                assertEquals(1, resultSetCount);
+            }
+        }
 	}
-
-	private String createTestVectorTableString(String tableName) {
-		String query = "CREATE TABLE " + tableName + " (EMBEDDING  blob, " + "SOURCE varchar(100), "
-				+ "MODALITY varchar(100), " + "DIVIDER varchar(100), " + "PART varchar(100), " + "TOKENS int, "
-				+ "CONTENT varchar(100))";
-		return query;
-	}
-
+	
+    private String createTestVectorTableString(String tableName) {
+    	String query = "CREATE TABLE " + tableName 
+    	+ " (EMBEDDING  blob, "
+    	+ "SOURCE varchar(100), "
+    	+ "MODALITY varchar(100), "
+    	+ "DIVIDER varchar(100), "
+    	+ "PART varchar(100), "
+    	+ "TOKENS int, "
+    	+ "CONTENT varchar(100))";
+    	return query;
+    }
+	
 	@Test
-	void testAddEmbeddingsNoInsight() throws Exception {
+	void testAddEmbeddingsNoInsight() throws Exception{
 		Map<String, Object> parameters = new HashMap<>();
 		VectorDatabaseCSVTable vectorCsvTable = new VectorDatabaseCSVTable();
-
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> engine.addEmbeddings(vectorCsvTable, null, parameters));
-		assertEquals("Insight must be provided to run Model Engine Encoder", e.getMessage());
+		
+		IllegalArgumentException e = assertThrows(
+				IllegalArgumentException.class,
+				()->engine.addEmbeddings(vectorCsvTable, null, parameters));
+		assertEquals("Insight must be provided to run Model Engine Encoder",
+				e.getMessage());
 	}
-
+	
 	@Test
 	void testAddEmbedding() throws Exception {
 		String testVectorTableName = "TEST_TABLE_NAME"; // set in openEngine() method
@@ -508,55 +493,56 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
+		
+        // Create a temporary database file
+        Path dbFile = tempDir.resolve("test_database.db");
+        String dbUrl = "jdbc:sqlite:" + dbFile.toString();
 
-		// Create a temporary database file
-		Path dbFile = tempDir.resolve("test_database.db");
-		String dbUrl = "jdbc:sqlite:" + dbFile.toString();
+        // Set up the database
+        try (Connection connection = DriverManager.getConnection(dbUrl);
+			MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);) {
+        	
+        	try (Statement statement = connection.createStatement()){
+        		statement.execute(createVectorTableQuery);
+        	}            
+            String source = "testSource";
+            String modality = "testModality";
+            String divider = "testDivider";
+            String part = "testPart";
+            int tokens = 10;
+            String content = "testContent";
 
-		// Set up the database
-		try (Connection connection = DriverManager.getConnection(dbUrl);
-				MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);) {
-
-			try (Statement statement = connection.createStatement()) {
-				statement.execute(createVectorTableQuery);
-			}
-			String source = "testSource";
-			String modality = "testModality";
-			String divider = "testDivider";
-			String part = "testPart";
-			int tokens = 10;
-			String content = "testContent";
-
-			asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
+            asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
 					any(CaseInsensitiveProperties.class))).thenReturn(connection);
-
+                        
 			engine.addEmbedding(embeddings, source, modality, divider, part, tokens, content, null);
 
-			// Verify data
-			try (Statement statement = connection.createStatement()) {
-				ResultSet resultSet = statement.executeQuery("SELECT * from " + testVectorTableName);
-				int resultSetCount = 0;
-				if (resultSet.next()) {
-					resultSetCount++;
-					String actualEmbeddingsStr = (String) resultSet.getObject("EMBEDDING");
+            
+         // Verify data
+            try (Statement statement = connection.createStatement()) {
+                ResultSet resultSet = statement.executeQuery("SELECT * from " + testVectorTableName);
+                int resultSetCount = 0;
+                if (resultSet.next()) {
+                	resultSetCount++;
+                	String actualEmbeddingsStr = (String) resultSet.getObject("EMBEDDING");
 					String embeddingsString = "["
 							+ String.join(",", embeddings.stream().map(String::valueOf).collect(Collectors.toList()))
 							+ "]";
-					assertEquals(embeddingsString, actualEmbeddingsStr);
-					assertEquals(source, resultSet.getString("SOURCE"));
-					assertEquals(modality, resultSet.getString("MODALITY"));
-					assertEquals(divider, resultSet.getString("DIVIDER"));
-					assertEquals(part, resultSet.getString("PART"));
-					assertEquals(tokens, resultSet.getInt("TOKENS"));
-					assertEquals(content, resultSet.getString("CONTENT"));
-				}
-				assertEquals(1, resultSetCount);
-			}
-		}
+                	assertEquals(embeddingsString, actualEmbeddingsStr);
+                	assertEquals(source, resultSet.getString("SOURCE"));
+                    assertEquals(modality, resultSet.getString("MODALITY"));
+                    assertEquals(divider, resultSet.getString("DIVIDER"));
+                    assertEquals(part, resultSet.getString("PART"));
+                    assertEquals(tokens, resultSet.getInt("TOKENS"));
+                    assertEquals(content, resultSet.getString("CONTENT"));
+                }
+                assertEquals(1, resultSetCount);
+            }
+        }
 	}
-
+	
 	@Test
 	void testAddEmbeddingExecuteFailed() throws Exception {
 		List<Double> embedding = new Vector<>();
@@ -567,23 +553,23 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		int tokens = 4;
 		String content = "content";
 		Map<String, Object> additionalMetadata = new HashMap<>();
-
+		
 		String testEmbedderId = "123-456-789";
 		Map<String, String> extraProps = new HashMap<>();
 		extraProps.put(Constants.EMBEDDER_ENGINE_ID, testEmbedderId);
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
-
+		
 		PreparedStatement psMock = mock(PreparedStatement.class);
 		try (MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);) {
 			Connection mockConn = mock(Connection.class);
 			asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
 					any(CaseInsensitiveProperties.class))).thenReturn(mockConn);
-
-			// used in queryUtil.enhanceConnection()
+			
+			//used in queryUtil.enhanceConnection()
 			Statement mockStm = mock(Statement.class);
 			when(mockStm.execute(any(String.class))).thenReturn(true);
 			when(mockConn.createStatement()).thenReturn(mockStm);
@@ -596,12 +582,13 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			when(psMock.executeUpdate()).thenReturn(PreparedStatement.EXECUTE_FAILED);
 			when(mockConn.getAutoCommit()).thenReturn(true);
 
-			SQLException e = assertThrows(SQLException.class, () -> engine.addEmbedding(embedding, source, modality,
-					divider, part, tokens, content, additionalMetadata));
+			SQLException e = assertThrows(
+					SQLException.class,
+					()->engine.addEmbedding(embedding, source, modality, divider, part, tokens, content, additionalMetadata));
 			assertEquals("Error inserting embeddings data", e.getMessage());
 		}
 	}
-
+	
 	@Test
 	void testRemoveDocument() throws Exception {
 		String indexClass = "index_class";
@@ -612,8 +599,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Map<String, Object> parameters = new HashMap<>();
 		parameters.put("indexClass", indexClass);
 
-		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER)
-				.resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
+		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
 		Path indexDirPath = Paths.get(engineFolder.toString(), "assets", "schema", indexClass);
 		Files.createDirectories(indexDirPath);
 		// create schema/index_class/documents
@@ -647,75 +633,83 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 
 		}
 	}
-
+		
 	@Test
-	void testAddMetadata() throws Exception {
-		String testMetadataTableName = "TEST_TABLE_NAME_METADATA"; // set in openEngine() method
-		String createTableQuery = createTestMetadataTableString(testMetadataTableName);
-
-		String testEmbedderId = "123-456-789";
+    void testAddMetadata() throws Exception {
+    	String testMetadataTableName = "TEST_TABLE_NAME_METADATA"; // set in openEngine() method
+    	String createTableQuery = createTestMetadataTableString(testMetadataTableName);
+    	
+    	
+    	String testEmbedderId = "123-456-789";
 		Map<String, String> extraProps = new HashMap<>();
 		extraProps.put(Constants.EMBEDDER_ENGINE_ID, testEmbedderId);
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
+    	
+        // Create a temporary database file
+        Path dbFile = tempDir.resolve("test_database.db");
+        String dbUrl = "jdbc:sqlite:" + dbFile.toString();
 
-		// Create a temporary database file
-		Path dbFile = tempDir.resolve("test_database.db");
-		String dbUrl = "jdbc:sqlite:" + dbFile.toString();
-
-		// Set up the database
-		try (Connection connection = DriverManager.getConnection(dbUrl);
-				MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);) {
-
-			try (Statement statement = connection.createStatement()) {
-				statement.execute(createTableQuery);
-			}
-
-			String source = "testSource";
-			String attribute = "testAtribute";
-			String strValue = "strValue";
-			Number intValue = 10;
-			Number numValue = 5.555;
-			Boolean boolValue = true;
-			Date currDate = new Date();
-			SemossDate dateValue = new SemossDate(currDate);
-			SemossDate timestampValue = new SemossDate(currDate);
-
-			VectorDatabaseMetadataCSVTable metadataTable = new VectorDatabaseMetadataCSVTable();
-			metadataTable.addRow(source, attribute, strValue, intValue, numValue, boolValue, dateValue, timestampValue);
-
-			asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
+        // Set up the database
+        try (Connection connection = DriverManager.getConnection(dbUrl);
+			MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);) {
+        	
+        	try (Statement statement = connection.createStatement()){
+        		statement.execute(createTableQuery);
+        	}
+            
+            
+            String source = "testSource";
+            String attribute = "testAtribute";
+            String strValue = "strValue";
+            Number intValue = 10;
+            Number numValue = 5.555;
+            Boolean boolValue = true;
+            Date currDate = new Date();
+            SemossDate dateValue = new SemossDate(currDate);
+            SemossDate timestampValue = new SemossDate(currDate);
+            
+            VectorDatabaseMetadataCSVTable metadataTable = new VectorDatabaseMetadataCSVTable();
+            metadataTable.addRow(source, attribute, strValue, intValue, numValue, boolValue, dateValue, timestampValue);
+            
+            asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
 					any(CaseInsensitiveProperties.class))).thenReturn(connection);
-
-			engine.addMetadata(metadataTable);
-
-			// Verify data
-			try (Statement statement = connection.createStatement()) {
-				ResultSet resultSet = statement.executeQuery("SELECT * from " + testMetadataTableName);
-				int resultSetCount = 0;
-				if (resultSet.next()) {
-					resultSetCount++;
-					assertEquals(source, resultSet.getString("SOURCE"));
-					assertEquals(attribute, resultSet.getString("ATTRIBUTE"));
-					assertEquals(strValue, resultSet.getString("STR_VALUE"));
-					assertEquals(intValue, resultSet.getInt("INT_VALUE"));
-					assertEquals(numValue, resultSet.getDouble("NUM_VALUE"));
-					assertEquals(boolValue, resultSet.getBoolean("BOOL_VALUE"));
-					Date dateFromLocalDT = Date.from(LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant());
-					assertEquals(dateFromLocalDT, resultSet.getDate("DATE_VAL"));
-					assertEquals(currDate, resultSet.getTimestamp("TIMESTAMP_VAL"));
-				}
-				assertEquals(1, resultSetCount);
-			}
-		}
-	}
-
-	private String createTestMetadataTableString(String tableName) {
-		String query = "CREATE TABLE " + tableName + " (SOURCE varchar(100), " + "ATTRIBUTE varchar(100), "
-				+ "STR_VALUE varchar(100), " + "INT_VALUE int, " + "NUM_VALUE decimal(20,4), " + "BOOL_VALUE bit, "
-				+ "DATE_VAL Date, " + "TIMESTAMP_VAL datetime)";
-		return query;
-	}
-
+            
+            engine.addMetadata(metadataTable);
+            
+         // Verify data
+            try (Statement statement = connection.createStatement()) {
+                ResultSet resultSet = statement.executeQuery("SELECT * from " + testMetadataTableName);
+                int resultSetCount = 0;
+                if (resultSet.next()) {
+                	resultSetCount++;
+                    assertEquals(source, resultSet.getString("SOURCE"));
+                    assertEquals(attribute, resultSet.getString("ATTRIBUTE"));
+                    assertEquals(strValue, resultSet.getString("STR_VALUE"));
+                    assertEquals(intValue, resultSet.getInt("INT_VALUE"));
+                    assertEquals(numValue, resultSet.getDouble("NUM_VALUE"));
+                    assertEquals(boolValue, resultSet.getBoolean("BOOL_VALUE"));
+                    Date dateFromLocalDT = Date.from(LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant());
+                    assertEquals(dateFromLocalDT, resultSet.getDate("DATE_VAL"));
+                    assertEquals(currDate, resultSet.getTimestamp("TIMESTAMP_VAL"));
+                }
+                assertEquals(1, resultSetCount);
+            }
+        }
+    }
+    
+    private String createTestMetadataTableString(String tableName) {
+    	String query = "CREATE TABLE " + tableName 
+    	+ " (SOURCE varchar(100), "
+    	+ "ATTRIBUTE varchar(100), "
+    	+ "STR_VALUE varchar(100), "
+    	+ "INT_VALUE int, "
+    	+ "NUM_VALUE decimal(20,4), "
+    	+ "BOOL_VALUE bit, "
+    	+ "DATE_VAL Date, "
+    	+ "TIMESTAMP_VAL datetime)";
+    	return query;
+    }
+	
 	@Test
 	void testNearestNeighborCall() throws Exception {
 		Number limit = 1;
@@ -726,9 +720,9 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
-
+		
 		List<List<Double>> allEmbeddings = new Vector<>();
 		List<Double> firstRowEmbeddings = new Vector<>();
 		{
@@ -738,20 +732,19 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			firstRowEmbeddings.add(0.8);
 			allEmbeddings.add(firstRowEmbeddings);
 		}
-
-		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
-				MockedStatic<QueryExecutionUtility> QEU = Mockito.mockStatic(QueryExecutionUtility.class);) {
-			u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
-			EmbeddingsModelEngineResponse mockEmbeddingResponse = mock();
-			when(modelEmbedder.embeddings(any(), any(), nullable(Map.class))).thenReturn(mockEmbeddingResponse);
-			when(mockEmbeddingResponse.getResponse()).thenReturn(allEmbeddings);
-			List<Map<String, Object>> output = new Vector<>();
-			QEU.when(() -> QueryExecutionUtility.flushRsToMap(any(), any())).thenReturn(output);
-
-			List<Map<String, Object>> nnCallOuput = engine.nearestNeighborCall(insight, searchStatement, limit,
-					new HashMap<>());
+		
+		try(MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
+			MockedStatic<QueryExecutionUtility> QEU = Mockito.mockStatic(QueryExecutionUtility.class);){
+            u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
+            EmbeddingsModelEngineResponse mockEmbeddingResponse = mock();
+            when(modelEmbedder.embeddings(any(), any(), nullable(Map.class))).thenReturn(mockEmbeddingResponse);
+            when(mockEmbeddingResponse.getResponse()).thenReturn(allEmbeddings);
+            List<Map<String, Object>> output = new Vector<>();
+            QEU.when(()->QueryExecutionUtility.flushRsToMap(any(), any())).thenReturn(output);
+            
+            List<Map<String, Object>> nnCallOuput = engine.nearestNeighborCall(insight, searchStatement, limit, new HashMap<>());
 			assertEquals(output, nnCallOuput);
-
+			
 			Properties updateEngineProps = engine.getSmssProp();
 			assertNotNull(updateEngineProps);
 			assertTrue(updateEngineProps.containsKey(Constants.MODEL));
@@ -762,16 +755,18 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			assertEquals("None", updateEngineProps.get(Constants.MAX_TOKENS));
 			assertTrue(updateEngineProps.containsKey(Constants.MAX_TOKENS));
 			assertEquals("", updateEngineProps.get(Constants.KEYWORD_ENGINE_ID));
-		}
+		}		
 	}
-
+	
 	@Test
 	void testNearestNeighborCallNoInsight() {
 		Number limit = 1;
 		String searchStatement = "searchStatement";
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> engine.nearestNeighborCall(null, searchStatement, limit, null));
-		assertEquals("Insight must be provided to run Model Engine Encoder", e.getMessage());
+		IllegalArgumentException e = assertThrows(
+				IllegalArgumentException.class,
+				()->engine.nearestNeighborCall(null, searchStatement, limit, null));
+		assertEquals("Insight must be provided to run Model Engine Encoder", 
+				e.getMessage());
 	}
 
 	@Test
@@ -784,8 +779,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Map<String, Object> parameters = new HashMap<>();
 		parameters.put("indexClass", indexClass);
 
-		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER)
-				.resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
+		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
 		Path indexDirPath = Paths.get(engineFolder.toString(), "assets", "schema", indexClass);
 		Files.createDirectories(indexDirPath);
 		// create schema/index_class/documents
@@ -799,7 +793,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			Path newFilePath = docDirPath.resolve(fileName);
 			Files.createFile(newFilePath);
 		}
-
+		
 		try (MockedStatic<QueryExecutionUtility> QEU = Mockito.mockStatic(QueryExecutionUtility.class);) {
 			List<Map<String, Object>> postgresDbOutput = new Vector<>();
 			{
@@ -811,7 +805,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			}
 
 			QEU.when(() -> QueryExecutionUtility.flushRsToMap(any(), any())).thenReturn(postgresDbOutput);
-
+			
 			fileNames.forEach(
 					fileName -> assertTrue(Files.exists(docDirPath.resolve(fileName)), fileName + " should exist"));
 			List<Map<String, Object>> documentsList = engine.listDocuments(parameters);
@@ -829,7 +823,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			}
 		}
 	}
-
+	
 	@Test
 	void testListAllRecords() {
 		List<Map<String, Object>> records = new Vector<>();
@@ -860,36 +854,24 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			}
 		}
 	}
-
+	
 	@Test
 	void testGetCatalogType() {
 		assertEquals(IEngine.CATALOG_TYPE.VECTOR, engine.getCatalogType());
 	}
-
+	
 	@Test
 	void testGetCatalogSubType() {
 		String vectorDatabaseTypeStr = VectorDatabaseTypeEnum.PGVECTOR.toString();
 		// smss properties can be null for this test
 		assertEquals(vectorDatabaseTypeStr, engine.getCatalogSubType(null));
 	}
-
-	@Test
-	void testKeepInputOutputFollowsTheSmssLikeAVectorDatabase() throws Exception {
-		// built on the database engine, which always keeps its input and output, but
-		// follows KEEP_INPUT_OUTPUT as a vector database does; openEngine sets it false
-		openEngine(tempDir, engine, null);
-		assertFalse(engine.keepInputOutput());
-
-		PGVectorDatabaseEngine keeping = new PGVectorDatabaseEngine();
-		openEngine(tempDir, keeping, Map.of(Constants.KEEP_INPUT_OUTPUT, "true"));
-		assertTrue(keeping.keepInputOutput());
-	}
-
+	
 	@Test
 	void testAddDocument() throws Exception {
 		String testEmbedderId = "123-456-789";
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		Map<String, String> extraProps = new HashMap<>();
 		extraProps.put(Constants.EMBEDDER_ENGINE_ID, testEmbedderId);
 		openEngine(tempDir, engine, extraProps); // set initial properties
@@ -903,8 +885,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 
 		String testEngine = "asdf-1234";
 		String testEngineAlias = "TEST_ENGINE_ALIAS";
-		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER)
-				.resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
+		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
 		Path indexDirPath = Paths.get(engineFolder.toString(), "assets", "schema", indexClass);
 		Files.createDirectories(indexDirPath);
 		// create schema/index_class/documents
@@ -928,12 +909,26 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		fileNames.add(file1.toString());
 		fileNames.add(file2.toString());
 
-		try (MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class, // used in
+		SocketClient scMock = mock(SocketClient.class); // used in addDocument()->checkSocketStatus()->startServer()
+		when(scMock.isConnected()).thenReturn(true);
+		try (MockedConstruction<ClientProcessWrapper> mockWrapper = Mockito// used in
+																			// addDocument()->checkSocketStatus()->startServer()
+				.mockConstruction(ClientProcessWrapper.class, (mock, context) -> {
+					doNothing().when(mock).createProcessAndClient(any(boolean.class), nullable(SymlinkHelper.class),
+							any(int.class), nullable(String.class), nullable(String.class), nullable(String.class),
+							any(boolean.class), any(String.class), any(String.class));
+					doNothing().when(mock).shutdown(false);
+					when(mock.getSocketClient()).thenReturn(scMock);
+
+				});
+				MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class, // used in
 																										// addDocument()->checkSocketStatus()->startServer()
-				(mock, context) -> {
-					doNothing().when(mock).runEmptyPy(any());
-					when(mock.runScript(any())).thenReturn("true");
-				}); MockedStatic<VectorDatabaseCSVTable> vdcsvt = Mockito.mockStatic(VectorDatabaseCSVTable.class);) {
+						(mock, context) -> {
+							//doNothing().when(mock).setSocketClient(scMock);
+							doNothing().when(mock).runEmptyPy(any());
+							when(mock.runScript(any())).thenReturn("true");
+						});
+				MockedStatic<VectorDatabaseCSVTable> vdcsvt = Mockito.mockStatic(VectorDatabaseCSVTable.class);) {
 
 			// used for addEmbeddings() portion
 			VectorDatabaseCSVTable vectorCsvTableMock = mock();
@@ -952,9 +947,11 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				when(mockConn.prepareStatement(any())).thenReturn(psMock);
 				when(psMock.executeBatch()).thenReturn(new int[0]);
 
+//				printDirContents(tempDir);
 				assertTrue(Files.exists(file1));
 				assertTrue(Files.exists(file2));
 				engine.addDocument(fileNames, parameters);
+//				printDirContents(tempDir);
 				assertFalse(Files.exists(file1)); // deleted from insight folder
 				assertFalse(Files.exists(file2)); // deleted from insight folder
 				assertTrue(Files.exists(docDirPath.resolve(fileName1))); // moved to doc folder
@@ -962,53 +959,23 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			}
 		}
 	}
-
-	@Test
-	void anUploadUsesItsChunkingStrategyOrTheOneSetOnTheVectorDatabase() throws Exception {
-		Map<String, String> pageByPage = Map.of(Constants.CHUNKING_STRATEGY, "PAGE_BY_PAGE");
-
-		assertChunkingStrategy("ALL", Map.of(), Map.of());
-		assertChunkingStrategy("PAGE_BY_PAGE", pageByPage, Map.of());
-		assertChunkingStrategy("MARKDOWN", pageByPage, Map.of("chunkingStrategy", "MARKDOWN"));
-	}
-
-	private void assertChunkingStrategy(String expected, Map<String, String> settings,
-			Map<String, Object> uploadParameters) throws Exception {
-		String embedderId = "123-456-789";
-		Map<String, String> allSettings = new HashMap<>(settings);
-		allSettings.put(Constants.EMBEDDER_ENGINE_ID, embedderId);
-		PGVectorDatabaseEngine vectorDatabase = new PGVectorDatabaseEngine();
-		openEngine(tempDir, vectorDatabase, allSettings);
-		verifyModelProps(vectorDatabase, embedderId, "embedder_model", "OPEN_AI");
-
-		Map<String, Object> parameters = new HashMap<>(uploadParameters);
-		parameters.put("indexClass", "index_class");
-		parameters.put(Constants.INSIGHT, insight);
-		Path file = Files.createDirectories(tempDir.resolve("insight")).resolve("notes.txt");
-		Files.writeString(file, "some text");
-
-		try (MockedConstruction<PyTranslator> translators = Mockito.mockConstruction(PyTranslator.class);
-				MockedStatic<VectorDatabaseCSVTable> tables = Mockito.mockStatic(VectorDatabaseCSVTable.class);
-				MockedStatic<Utility> utility = Mockito.mockStatic(Utility.class);
-				MockedStatic<AbstractSqlQueryUtil> queryUtils = Mockito.mockStatic(AbstractSqlQueryUtil.class)) {
-			VectorDatabaseCSVTable table = mock(VectorDatabaseCSVTable.class);
-			tables.when(() -> VectorDatabaseCSVTable.initCSVTable(any())).thenReturn(table);
-			utility.when(() -> Utility.getModel(embedderId)).thenReturn(modelEmbedder);
-			utility.when(() -> Utility.normalizePath(file.toString())).thenReturn(file.toString());
-			Connection connection = mock(Connection.class);
-			PreparedStatement statement = mock(PreparedStatement.class);
-			queryUtils.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class),
-					any(String.class), any(CaseInsensitiveProperties.class))).thenReturn(connection);
-			when(connection.prepareStatement(any())).thenReturn(statement);
-			when(statement.executeBatch()).thenReturn(new int[0]);
-
-			vectorDatabase.addDocument(List.of(file.toString()), parameters);
-
-			verify(translators.constructed().get(0))
-					.runScriptNoCancelTrace(contains("chunking_strategy = \"" + expected + "\","));
+		
+	/*
+	 * Used for debugging file directory contents
+	 */
+	private void printDirContents(Path path) {
+		System.out.println(path.toAbsolutePath());
+		if (Files.isDirectory(path)) {
+			try (DirectoryStream<Path> stream = Files.newDirectoryStream(path)) {
+				for (Path entry : stream) {
+					printDirContents(entry);
+				}
+			} catch (IOException e) {
+				e.printStackTrace();
+			}
 		}
 	}
-
+		
 	@Test
 	void testAddDocumentNoInsight() throws Exception {
 		String testEmbedderId = "123-456-789";
@@ -1017,42 +984,41 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
-
+		
 		Map<String, Object> parameters = new HashMap<>();
 		String indexClass = "TEST_INDEX_CLASS";
 		parameters.put("indexClass", indexClass);
-
-		try (MockedConstruction<PyTranslator> mockPYT = Mockito.mockConstruction(PyTranslator.class)) {
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-					() -> engine.addDocument(new Vector<>(), parameters));
-			assertEquals("Insight must be provided to run Model Engine Encoder", e.getMessage());
-		}
+		
+	    IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+				() -> engine.addDocument(new Vector<>(), parameters));
+		assertEquals("Insight must be provided to run Model Engine Encoder", e.getMessage());
 	}
-
+	
 	@Test
 	void testGetIndexFilesPath() {
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> engine.getIndexFilesPath(null));
+		IllegalArgumentException e = assertThrows(
+				IllegalArgumentException.class,
+				()->engine.getIndexFilesPath(null));
 		assertEquals("Indexed files are not persisted for PGVector", e.getMessage());
 	}
-
+	
 	@Test
 	void testGetDocumentsFilesPath() throws Exception {
 		String testEngine = "asdf-1234";
 		String testEngineAlias = "TEST_ENGINE_ALIAS";
 		String indexClass = "TEST_INDEX_CLASS";
-
-		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER)
-				.resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
+		
+		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(SmssUtilities.getUniqueName(testEngineAlias, testEngine));
 		Path indexDirPath = Paths.get(engineFolder.toString(), "assets", "schema", indexClass);
-		Files.createDirectories(indexDirPath);
-		Path docDirPath = indexDirPath.resolve(AbstractVectorDatabaseEngine.DOCUMENTS_FOLDER_NAME);
-
-		openEngine(tempDir, engine, null);
-		assertEquals(Utility.normalizePath(docDirPath.toString()), engine.getDocumentsFilesPath(indexClass));
+ 		Files.createDirectories(indexDirPath);
+	    Path docDirPath = indexDirPath.resolve(AbstractVectorDatabaseEngine.DOCUMENTS_FOLDER_NAME);
+	    
+	    openEngine(tempDir, engine, null);
+	    assertEquals(Utility.normalizePath(docDirPath.toString()), engine.getDocumentsFilesPath(indexClass));
 	}
-
+	
 	@Test
 	void testGetDocumentsFilesPathInvalidDir() throws Exception {
 		String nonExistantClass = "doesNotExist";
@@ -1061,21 +1027,21 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				() -> engine.getDocumentsFilesPath(nonExistantClass));
 		assertEquals("Unable to retieve document csv from a directory that does not exist", e.getMessage());
 	}
-
+	
 	@Test
 	void testUserCanAccessEmbeddingModels() throws Exception {
 		String testEmbedderId = "123-456-789";
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		Map<String, String> extraProps = new HashMap<>();
 		extraProps.put(Constants.EMBEDDER_ENGINE_ID, testEmbedderId);
 		openEngine(tempDir, engine, extraProps); // set initial properties
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
-
-		try (MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class);) {
+		
+		try(MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class);){
 			// used in userCanAccessEmbeddingModels
-			seu.when(() -> SecurityEngineUtils.userCanViewEngine(user, testEmbedderId)).thenReturn(true);
-
+			seu.when(()->SecurityEngineUtils.userCanViewEngine(user, testEmbedderId)).thenReturn(true);
+			
 			assertTrue(engine.userCanAccessEmbeddingModels(user));
 			// verify added embedder engine props
 			Properties updateEngineProps = engine.getSmssProp();
@@ -1090,54 +1056,60 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			assertEquals("", updateEngineProps.get(Constants.KEYWORD_ENGINE_ID));
 		}
 	}
-
+	
 	@Test
 	void testVerifyModelPropsNoEmbedderId() throws Exception {
 		openEngine(tempDir, engine, null); // set initial properties
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> engine.verifyModelProps());
+		IllegalArgumentException e = assertThrows(
+				IllegalArgumentException.class, 
+				() -> engine.verifyModelProps());
 		assertEquals(
 				"Must define the embedder engine id for this vector database using " + Constants.EMBEDDER_ENGINE_ID,
 				e.getMessage());
 	}
-
+	
 	@Test
 	void testVerifyModelPropsNoEmbedderEngine() throws Exception {
 		String testEmbedderId = "123-456-789";
 		Map<String, String> extraProps = new HashMap<>();
 		extraProps.put(Constants.EMBEDDER_ENGINE_ID, testEmbedderId);
 		openEngine(tempDir, engine, extraProps); // set initial properties
-
-		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);) {
+		
+		try(MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);){
 			// used in verifyModelProps
-			u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(null);
-
-			NullPointerException e = assertThrows(NullPointerException.class, () -> engine.verifyModelProps());
-			assertEquals("Could not find the defined embedder engine id for this vector database with value = "
-					+ testEmbedderId, e.getMessage());
+			u.when(()-> Utility.getModel(testEmbedderId)).thenReturn(null);
+			
+			NullPointerException e = assertThrows(
+					NullPointerException.class,
+					()->engine.verifyModelProps());
+			assertEquals("Could not find the defined embedder engine id for this vector database with value = " + testEmbedderId, 
+					e.getMessage());
 		}
 	}
-
+	
 	@Test
 	void testVerifyModelPropsNoModel() throws Exception {
 		String testEmbedderId = "123-456-789";
 		Map<String, String> extraProps = new HashMap<>();
 		extraProps.put(Constants.EMBEDDER_ENGINE_ID, testEmbedderId);
 		openEngine(tempDir, engine, extraProps); // set initial properties
-
-		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);) {
+		
+		try(MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);){
 			// used in verifyModelProps & addEmbeddings
-			u.when(() -> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
-
+			u.when(()-> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
+			
 			// model embedder properties
 			Properties embedderProps = new Properties();
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
-
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> engine.verifyModelProps());
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
+						
+			IllegalArgumentException e = assertThrows(
+					IllegalArgumentException.class,
+					()->engine.verifyModelProps());
 			assertEquals("Embedder engine exists but does not contain key " + Constants.MODEL, e.getMessage());
-
+		
 		}
 	}
-
+	
 	@Test
 	void testGetVectorDatabaseType() {
 		assertEquals(VectorDatabaseTypeEnum.PGVECTOR, engine.getVectorDatabaseType());
@@ -1174,9 +1146,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		Path engineFolder = tempDir.resolve(Constants.VECTOR_FOLDER).resolve(engineNameAndId);
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
-
+		
 		try (MockedStatic<SmssUtilities> su = Mockito.mockStatic(SmssUtilities.class);
 				MockedStatic<SqlQueryUtilFactory> squf = Mockito.mockStatic(SqlQueryUtilFactory.class);
+				MockedStatic<RDBMSUtility> ru = Mockito.mockStatic(RDBMSUtility.class);
 				MockedStatic<AbstractSqlQueryUtil> asqu = Mockito.mockStatic(AbstractSqlQueryUtil.class);
 				MockedStatic<PGvector> pgv = Mockito.mockStatic(PGvector.class);) {
 			// used in AbstractDatabaseEngine.open();
@@ -1188,10 +1161,10 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 				when(queryUtilMock.getConnectionUserKey()).thenReturn("user_key");
 				when(queryUtilMock.getConnectionPasswordKey()).thenReturn("password_key");
 				when(queryUtilMock.setConnectionDetailsFromSMSS(any())).thenReturn(null);
-				when(queryUtilMock.fillFileParameterizedConnectionUrl(nullable(String.class), nullable(String.class),
-						nullable(String.class))).thenReturn(url);
 			}
 			squf.when(() -> SqlQueryUtilFactory.initialize(any())).thenReturn(queryUtilMock);
+			ru.when(() -> RDBMSUtility.fillParameterizedFileConnectionUrl(nullable(String.class),
+					nullable(String.class), nullable(String.class))).thenReturn(url);
 			Connection mockConn = mock();
 			asqu.when(() -> AbstractSqlQueryUtil.makeConnection(any(AbstractSqlQueryUtil.class), any(String.class),
 					any(CaseInsensitiveProperties.class))).thenReturn(mockConn);
@@ -1204,19 +1177,21 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			when(mockConn.createStatement()).thenReturn(mockStm);// RDBMSNativeEngine.open() -> used in initSQL() ->
 																	// execCreateStatement()
 
-			try (MockedDIHelper dh = MockedDIHelper.start();) {
-				dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
+			try (MockedStatic<DIHelper> dh = Mockito.mockStatic(DIHelper.class);) {
+				DIHelper diMock = mock(DIHelper.class);
+				dh.when(() -> DIHelper.getInstance()).thenReturn(diMock);
+				when(diMock.getProperty(Constants.BASE_FOLDER)).thenReturn(engineFolder.toString());
 				try (MockedStatic<HttpHelperUtility> hhu = Mockito.mockStatic(HttpHelperUtility.class);
 						MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class);) {
 
-					eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineAssetFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR,
-							engineNameAndId)).thenReturn(engineVersionFolder.toString());
-					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine,
-							testEngineAlias)).thenReturn(engineAssetFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineAssetFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.VECTOR, engineNameAndId))
+							.thenReturn(engineVersionFolder.toString());
+					eu.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.VECTOR, testEngine, testEngineAlias))
+							.thenReturn(engineAssetFolder.toString());
 
 					engine.open(testProps);
 					assertTrue(Files.exists(engineAssetFolder));
@@ -1225,16 +1200,17 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 					assertFalse(engineProperties.isEmpty());
 					assertFalse(testProps.isEmpty());
 					for (Entry<Object, Object> testProp : testProps.entrySet()) {
-						assertTrue(engineProperties.containsKey(testProp.getKey()));
+						assertTrue(engineProperties.containsKey(testProp.getKey())); 
 						assertTrue(engineProperties.containsValue(testProp.getValue()));
 					}
-					assertTrue(engineProperties.containsKey(Constants.CONNECTION_URL));
+					assertTrue(engineProperties.containsKey(Constants.CONNECTION_URL)); 
 					assertTrue(engineProperties.containsValue(url));
 				}
 			}
 		}
 	}
-
+	
+	
 	void verifyModelProps(PGVectorDatabaseEngine engine, String testEmbedderId, String embedderModel,
 			String embedderModelType) {
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);) {
@@ -1243,7 +1219,7 @@ public class PGVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			Properties embedderProps = new Properties();
 			embedderProps.setProperty(Constants.MODEL, embedderModel);
 			embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 			engine.verifyModelProps();
 		}
 	}

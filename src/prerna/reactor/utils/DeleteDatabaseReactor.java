@@ -29,16 +29,17 @@ package prerna.reactor.utils;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.ArrayList;
+import java.util.Vector;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
-import prerna.auth.utils.UserAssetUtils;
+import prerna.auth.utils.SecurityQueryUtils;
+import prerna.auth.utils.WorkspaceAssetUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteEngineRunner;
 import prerna.engine.api.IDatabaseEngine;
@@ -49,10 +50,8 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.usertracking.AuditEventType;
-import prerna.usertracking.AuditTargetType;
-import prerna.usertracking.UserAuditTrailUtils;
 import prerna.usertracking.UserTrackingUtils;
+import prerna.util.Constants;
 import prerna.util.EngineSyncUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -62,41 +61,39 @@ public class DeleteDatabaseReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(DeleteDatabaseReactor.class);
 
-	@Deprecated
 	public DeleteDatabaseReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.DATABASE.getKey() };
 	}
 
-	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		List<String> databaseIds = getDatabaseIds();
 		// first validate all the inputs
 		User user = this.insight.getUser();
-		for (String databaseId : databaseIds) {
-			// When deletes of this engine type are kept for admins, this reactor
-			// refuses every caller, admins included; admins delete through
-			// AdminDeleteDatabaseReactor
-			if (CatalogAdminSettings.adminOnlyForEngine(databaseId, Operation.DELETE)) {
-				throwFunctionalityOnlyExposedForAdminsError();
-			}
-			if (UserAssetUtils.isAssetProject(databaseId)) {
-				throw new IllegalArgumentException("Users are not allowed to delete your workspace or asset database.");
-			}
-			boolean isOwner = SecurityEngineUtils.userIsOwner(user, databaseId);
-			if (!isOwner) {
-				throw new IllegalArgumentException("Database " + databaseId
-						+ " does not exist or user does not have permissions to delete the database. User must be the owner to perform this function.");
-			}
+		boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
+		if(!isAdmin) {
+			for (String databaseId : databaseIds) {
+				if(AbstractSecurityUtils.adminOnlyEngineDelete(databaseId)) {
+					throwFunctionalityOnlyExposedForAdminsError();
+				}
+				if(WorkspaceAssetUtils.isAssetOrWorkspaceProject(databaseId)) {
+					throw new IllegalArgumentException("Users are not allowed to delete your workspace or asset database.");
+				}
+				// we may have the alias
+				databaseId = SecurityQueryUtils.testUserEngineIdForAlias(this.insight.getUser(), databaseId);
+				boolean isOwner = SecurityEngineUtils.userIsOwner(user, databaseId);
+				if(!isOwner) {
+					throw new IllegalArgumentException("Database " + databaseId + " does not exist or user does not have permissions to delete the database. User must be the owner to perform this function.");
+				}
+			} 
 		}
-
+		
 		for (String databaseId : databaseIds) {
+			// we may have the alias
+			databaseId = SecurityQueryUtils.testUserEngineIdForAlias(this.insight.getUser(), databaseId);
 			IDatabaseEngine database = Utility.getDatabase(databaseId);
-			String databaseName = database.getEngineName();
-
+			
 			deleteDatabase(database);
-			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.ENGINE_DELETE, AuditTargetType.DATABASE,
-					databaseId, databaseName, null);
 			EngineSyncUtility.clearEngineCache(databaseId);
 			UserTrackingUtils.deleteEngine(databaseId);
 			// Run the delete thread in the background for removing from cloud storage
@@ -105,7 +102,7 @@ public class DeleteDatabaseReactor extends AbstractReactor {
 				deleteAppThread.start();
 			}
 		}
-
+		
 		return new NounMetadata(true, PixelDataType.BOOLEAN, PixelOperationType.DELETE_ENGINE);
 	}
 
@@ -121,26 +118,24 @@ public class DeleteDatabaseReactor extends AbstractReactor {
 		DeleteFromMasterDB remover = new DeleteFromMasterDB();
 		remover.deleteEngineRDBMS(engineId);
 		// remove from security
-		SecurityEngineUtils.deleteEngine(this.insight.getUser(), engineId);
+		SecurityEngineUtils.deleteEngine(engineId);
 		// remove from user tracking
 		UserTrackingUtils.deleteEngine(engineId);
-
+		
 		try {
 			database.delete();
 		} catch (IOException e) {
-			classLogger.error("Failed to delete the files of database {}", engineId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 		return true;
 	}
 
 	/**
 	 * Get inputs
-	 * 
 	 * @return list of databases to delete
 	 */
-	@Deprecated
 	public List<String> getDatabaseIds() {
-		List<String> databaseIds = new ArrayList<>();
+		List<String> databaseIds = new Vector<String>();
 
 		// see if added as key
 		GenRowStruct grs = this.store.getGenRowStruct(this.keysToGet[0]);

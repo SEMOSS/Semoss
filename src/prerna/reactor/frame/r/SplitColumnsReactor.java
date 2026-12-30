@@ -27,11 +27,11 @@
  *******************************************************************************/
 package prerna.reactor.frame.r;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import prerna.ds.OwlTemporalEngineMeta;
 import prerna.ds.r.RDataTable;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -42,18 +42,9 @@ import prerna.util.Utility;
 public class SplitColumnsReactor extends AbstractRFrameReactor {
 
 	/**
-	 * <p>
 	 * This reactor splits columns based on a separator It replaces all portions of
-	 * the current cell value that is an exact match to the
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>the separator</li>
-	 * <li>the columns to split</li>
-	 * </ul>
+	 * the current cell value that is an exact match to the input value The inputs
+	 * to the reactor are: 1) the separator 2) the columns to split
 	 */
 
 	private static final String SEARCH_TYPE = "search";
@@ -160,9 +151,19 @@ public class SplitColumnsReactor extends AbstractRFrameReactor {
 				PixelOperationType.FRAME_HEADERS_CHANGE);
 	}
 
+	//////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////
+	///////////////////////// GET PIXEL INPUT ////////////////////////////
+	//////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////
+
 	private String getSeparator() {
-		String separator = getString(keysToGet[2]);
-		if (separator == null || separator.isEmpty()) {
+		GenRowStruct separatorGrs = this.store.getGenRowStruct(keysToGet[2]);
+		if (separatorGrs == null || separatorGrs.isEmpty()) {
+			throw new IllegalArgumentException("Need to define a separator to split the column with");
+		}
+		String separator = separatorGrs.get(0).toString();
+		if (separator.isEmpty()) {
 			throw new IllegalArgumentException("Need to define a separator to split the column with");
 		}
 		return separator;
@@ -181,21 +182,38 @@ public class SplitColumnsReactor extends AbstractRFrameReactor {
 	}
 
 	private List<String> getColumns() {
-		List<String> cols = getListStringFromKeyOrCurRow(keysToGet[1]);
-		if (!cols.isEmpty()) {
+		List<String> cols = new ArrayList<String>();
+
+		// try its own key
+		GenRowStruct colsGrs = this.store.getGenRowStruct(keysToGet[1]);
+		if (colsGrs != null && !colsGrs.isEmpty()) {
+			int size = colsGrs.size();
+			for (int i = 0; i < size; i++) {
+				cols.add(colsGrs.get(i).toString());
+			}
 			return cols;
 		}
+
+		int inputSize = this.getCurRow().size();
+		if (inputSize > 0) {
+			for (int i = 0; i < inputSize; i++) {
+				cols.add(this.getCurRow().get(i).toString());
+			}
+			return cols;
+		}
+
 		throw new IllegalArgumentException("Need to define the columns to split");
 	}
 
 	///////////////////////// KEYS /////////////////////////////////////
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Splits each given column of the R frame on a delimiter into new columns, keeping the original columns. The delimiter is read as a regular expression unless search asks for an exact match.")
-				.key(ReactorKeysEnum.COLUMNS, key -> key.list(String.class))
-				.key(SEARCH_TYPE, "The type of search: Regex or an Exact Match");
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(SEARCH_TYPE)) {
+			return "The type of search: Regex or an Exact Match";
+		} else {
+			return super.getDescriptionForKey(key);
+		}
 	}
 
 }

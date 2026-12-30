@@ -43,7 +43,6 @@ import java.util.Map;
 import java.util.Set;
 
 import com.google.gson.Gson;
-import com.zaxxer.hikari.HikariDataSource;
 
 import prerna.algorithm.api.SemossDataType;
 import prerna.date.SemossDate;
@@ -56,7 +55,6 @@ import prerna.query.querystruct.selectors.QueryConstantSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.sablecc2.om.Join;
-import prerna.util.Utility;
 
 public abstract class AnsiSqlQueryUtil extends AbstractSqlQueryUtil {
 
@@ -71,16 +69,6 @@ public abstract class AnsiSqlQueryUtil extends AbstractSqlQueryUtil {
 	@Override
 	public void enhanceConnection(Connection con) {
 		// default do nothing
-	}
-
-	@Override
-	public void enhanceDataSource(HikariDataSource dataSource) {
-		// default do nothing
-	}
-
-	@Override
-	public String fillFileParameterizedConnectionUrl(String connectionUrl, String engineId, String engineName) {
-		throw new UnsupportedOperationException("Database does not support file based connections");
 	}
 
 	@Override
@@ -772,16 +760,11 @@ public abstract class AnsiSqlQueryUtil extends AbstractSqlQueryUtil {
 
 	@Override
 	public IQueryFilter getSearchRegexFilter(String columnQs, String searchTerm) {
-		return getPreparedSearchRegexFilter(columnQs, escapeForSQLStatement(searchTerm));
-	}
-
-	@Override
-	public IQueryFilter getPreparedSearchRegexFilter(String columnQs, String searchTerm) {
 		FunctionQueryFilter filter = new FunctionQueryFilter();
 		QueryFunctionSelector regexFunction = new QueryFunctionSelector();
 		regexFunction.setFunction(QueryFunctionHelper.REGEXP_LIKE);
 		regexFunction.addInnerSelector(new QueryColumnSelector(columnQs));
-		regexFunction.addInnerSelector(new QueryConstantSelector(searchTerm));
+		regexFunction.addInnerSelector(new QueryConstantSelector(escapeForSQLStatement(searchTerm)));
 		regexFunction.addInnerSelector(new QueryConstantSelector("i"));
 		filter.setFunctionSelector(regexFunction);
 		return filter;
@@ -870,7 +853,7 @@ public abstract class AnsiSqlQueryUtil extends AbstractSqlQueryUtil {
 	public void handleInsertionOfClob(Connection conn, PreparedStatement statement, Object object, int index, Gson gson)
 			throws SQLException, UnsupportedEncodingException {
 		if (object == null) {
-			setNullableLargeText(statement, index, null);
+			statement.setNull(index, java.sql.Types.CLOB);
 			return;
 		}
 
@@ -1803,8 +1786,7 @@ public abstract class AnsiSqlQueryUtil extends AbstractSqlQueryUtil {
 				} else if (value instanceof java.sql.Timestamp) {
 					template.append("'").append(value.toString()).append("'");
 				} else {
-					SemossDate dateValue = SemossDate.genDateOrTimeStampObj(value + "",
-							Utility.getApplicationZoneIdObj());
+					SemossDate dateValue = SemossDate.genTimeStampDateObj(value + "");
 					if (dateValue == null) {
 						template.append(null + "");
 					} else {
@@ -1978,7 +1960,13 @@ public abstract class AnsiSqlQueryUtil extends AbstractSqlQueryUtil {
 
 		this.connectionUrl = this.dbType.getUrlPrefix() + "://" + this.hostname + port + "/" + this.schema;
 
-		this.connectionUrl = appendAdditionalProps(this.connectionUrl);
+		if (this.additionalProps != null && !this.additionalProps.isEmpty()) {
+			if (!this.additionalProps.startsWith(";") && !this.additionalProps.startsWith("&")) {
+				this.connectionUrl += ";" + this.additionalProps;
+			} else {
+				this.connectionUrl += this.additionalProps;
+			}
+		}
 
 		return this.connectionUrl;
 	}

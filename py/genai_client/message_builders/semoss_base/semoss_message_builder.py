@@ -19,7 +19,6 @@ from .semoss_models import (
     SEMOSSToolResultMessagePart,
     SEMOSSUnknownMessagePart,
 )
-from .media_types import read_file_base64
 
 
 class SEMOSSMessageBuilder:
@@ -31,7 +30,6 @@ class SEMOSSMessageBuilder:
         model_settings: ModelSettings,
     ) -> List[SEMOSSMessage]:
         """Convert a list of input messages to SEMOSSMessage objects."""
-        self._read_file_references(input_messages)
         semoss_messages = []
         param_map.pop("question", None)
 
@@ -55,7 +53,6 @@ class SEMOSSMessageBuilder:
                 # loop through the parts
                 # and for each one add in the correct message type
                 semoss_message = SEMOSSMessage(
-                    google_interactions=message.get("google_interactions"),
                     type=message_type,
                     param_map=updated_param_map,
                     tokens=message.get("tokens", 0),
@@ -72,25 +69,14 @@ class SEMOSSMessageBuilder:
                         )
 
                     elif p.get("type") == "TEXT":
-                        text_part = SEMOSSTextMessagePart(
-                            text=p.get("text"),
-                            ui_text=p.get("uiText") or p.get("ui_text"),
-                        )
+                        text_part = SEMOSSTextMessagePart(text=p.get("text"))
                         process_parts.append(text_part)
 
                     elif p.get("type") == "MEDIA":
                         media_part = self._parse_media_from_part_dict(p)
-                        if media_part is not None:
-                            process_parts.append(
-                                SEMOSSMediaMessagePart(media_info=media_part)
-                            )
-
-                    elif (
-                        p.get("type") == "THINKING"
-                        and p.get("source") in {"reasoning_content", "reasoning"}
-                        and model_settings.preserve_reasoning_content
-                    ):
-                        process_parts.append(SEMOSSThinkingMessagePart.model_validate(p))
+                        process_parts.append(
+                            SEMOSSMediaMessagePart(media_info=media_part)
+                        )
 
                     elif p.get("type") == "TOOL_CALL":
                         tc = p.get("toolCall") or p.get("tool_call")
@@ -103,22 +89,18 @@ class SEMOSSMessageBuilder:
                                 ),
                                 id=tc.get("id"),
                                 type="function",
-                                thought_signature=tc.get("thought_signature")
-                                or tc.get("thoughtSignature"),
-                                server_tool=tc.get("server_tool")
-                                or tc.get("serverTool"),
+                                thought_signature=tc.get("thought_signature"),
                             )
                         )
                         process_parts.append(tool_call_part)
 
                     elif p.get("type") == "TOOL_RESULT":
                         tr = p.get("toolResult") or p.get("tool_result")
-                        # SEMOSSToolExecution has AliasChoices on every field,
-                        # so model_validate maps both snake_case and camelCase
-                        # keys (id/toolCallId, tool_name/toolName, server_tool/serverTool, ...)
-                        # without duplicating the alias logic here.
                         tool_result_part = SEMOSSToolResultMessagePart(
-                            tool_result=SEMOSSToolExecution.model_validate(tr)
+                            tool_result=SEMOSSToolExecution(
+                                id=tr.get("id") or tr.get("toolCallId"),
+                                output=tr.get("output"),
+                            )
                         )
                         process_parts.append(tool_result_part)
 
@@ -147,7 +129,6 @@ class SEMOSSMessageBuilder:
                     )
 
             semoss_message = SEMOSSMessage(
-                google_interactions=message.get("google_interactions"),
                 type=SEMOSSMessageType(message_type),
                 content=content,
                 param_map=updated_param_map,
@@ -157,20 +138,16 @@ class SEMOSSMessageBuilder:
             if message_type == "RESPONSE_TOOL" and message.get("tool_responses"):
                 tool_calls = []
                 for tool_resp in message["tool_responses"]:
-                    tool_call_dict = {
-                        "function": {
-                            "name": tool_resp["name"],
-                            "arguments": tool_resp.get("arguments", {}),
-                        },
-                        "id": str(tool_resp["id"]),
-                        "type": "function",
-                    }
-                    # Preserve Vertex/Gemini extended-thinking signature (This is mostly for the agent harnesses for now)
-                    if tool_resp.get("thought_signature"):
-                        tool_call_dict["thought_signature"] = tool_resp[
-                            "thought_signature"
-                        ]
-                    tool_calls.append(tool_call_dict)
+                    tool_calls.append(
+                        {
+                            "function": {
+                                "name": tool_resp["name"],
+                                "arguments": tool_resp.get("arguments", {}),
+                            },
+                            "id": str(tool_resp["id"]),
+                            "type": "function",
+                        }
+                    )
                 semoss_message.tool_calls = tool_calls
 
             if message_type == "INPUT_TOOL_EXEC":
@@ -201,9 +178,7 @@ class SEMOSSMessageBuilder:
         text_parts = []
         for part in parts:
             if isinstance(part, dict) and part.get("type") == "TEXT":
-                text = (
-                    part.get("text") or part.get("uiText") or part.get("ui_text") or ""
-                )
+                text = part.get("text") or part.get("uiText") or part.get("ui_text") or ""
                 if text:
                     text_parts.append(text)
         return "\n".join(text_parts) if text_parts else ""
@@ -219,30 +194,6 @@ class SEMOSSMessageBuilder:
                 media_contents.append(media_info)
 
         return media_contents if media_contents else None
-
-    @staticmethod
-    def _read_file_references(input_messages: List[Dict]) -> None:
-        """Load media SEMOSS sends as a file path into its base64Data, in place.
-
-        SEMOSS sends media with a file in the room folder as the file's checked
-        absolute path in filePath, and media held only in memory as base64Data.
-        Media that already has base64Data keeps it. A file that cannot be read
-        gives empty data, so the media counts as having no readable data.
-        """
-        for message in input_messages or []:
-            if not isinstance(message, dict):
-                continue
-            media_list = list(message.get("mediaInputs") or [])
-            for part in message.get("parts") or []:
-                if isinstance(part, dict) and part.get("type") == "MEDIA":
-                    media_list.append(part.get("mediaInfo") or part.get("media_info"))
-            for media in media_list:
-                if (
-                    isinstance(media, dict)
-                    and not media.get("base64Data")
-                    and media.get("filePath")
-                ):
-                    media["base64Data"] = read_file_base64(media["filePath"]) or ""
 
     def _parse_media_from_part_dict(self, part: Dict) -> SEMOSSMediaContent | None:
         """Extract media content from schemaVersion 2 parts array."""

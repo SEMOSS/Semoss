@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.imports;
 
-import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -52,6 +51,7 @@ import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.Insight;
 import prerna.om.InsightFile;
 import prerna.query.querystruct.AbstractQueryStruct;
+import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
 import prerna.query.querystruct.CsvQueryStruct;
 import prerna.query.querystruct.ExcelQueryStruct;
 import prerna.query.querystruct.HardSelectQueryStruct;
@@ -72,6 +72,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ITask;
+import prerna.util.Constants;
 
 public class MergeReactor extends AbstractReactor {
 
@@ -88,8 +89,8 @@ public class MergeReactor extends AbstractReactor {
 		SelectQueryStruct qs = getQueryStruct();
 		if (qs != null) {
 			AbstractQueryStruct.QUERY_STRUCT_TYPE type = qs.getQsType();
-			if ((type == AbstractQueryStruct.QUERY_STRUCT_TYPE.FRAME
-					|| type == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_FRAME_QUERY) && qs.getFrame() == null) {
+			if ((type == QUERY_STRUCT_TYPE.FRAME || type == QUERY_STRUCT_TYPE.RAW_FRAME_QUERY)
+					&& qs.getFrame() == null) {
 				qs.setFrame(frame);
 			}
 		}
@@ -108,13 +109,13 @@ public class MergeReactor extends AbstractReactor {
 		// btw this can also be valid for HardQueryStruct any frame possibly..
 		ITableDataFrame mergeFrame = null;
 
-		ITableDataFrame curFrame = this.insight.getCurrentFrame();
+		ITableDataFrame curFrame = this.insight.getCurFrame();
 
 		if (frame instanceof NativeFrame) {
 			try {
 				mergeFrame = mergeNative(curFrame, frame, qs, joins);
 			} catch (Exception e) {
-				classLogger.error("Failed to merge data into the native frame", e);
+				classLogger.error(Constants.STACKTRACE, e);
 				throw new SemossPixelException(e.getMessage(), e);
 			}
 		}
@@ -124,7 +125,7 @@ public class MergeReactor extends AbstractReactor {
 				try {
 					mergeFrame = mergeFromQs(frame, qs, joins);
 				} catch (Exception e) {
-					classLogger.error("Failed to merge data from the query struct into the frame", e);
+					classLogger.error(Constants.STACKTRACE, e);
 					throw new SemossPixelException(e.getMessage(), e);
 				}
 			} else {
@@ -133,10 +134,14 @@ public class MergeReactor extends AbstractReactor {
 					try {
 						mergeFrame = mergeFromTask(frame, task, joins);
 					} catch (Exception e) {
-						classLogger.error("Failed to merge data from the task into the frame", e);
+						classLogger.error(Constants.STACKTRACE, e);
 						throw new SemossPixelException(e.getMessage(), e);
 					} finally {
-						closeAfterMerge(task);
+						try {
+							task.close();
+						} catch (IOException e) {
+							classLogger.error(Constants.STACKTRACE, e);
+						}
 					}
 				} else {
 					throw new IllegalArgumentException("Could not find any data input to merge into the frame");
@@ -156,7 +161,7 @@ public class MergeReactor extends AbstractReactor {
 				this.insight.getVarStore().put(frame.getName(), noun);
 			}
 			if (frame == this.insight.getVarStore().get(Insight.CUR_FRAME_KEY).getValue()) {
-				this.insight.setCurrentFrame(mergeFrame);
+				this.insight.setDataMaker(mergeFrame);
 			}
 		}
 
@@ -313,9 +318,7 @@ public class MergeReactor extends AbstractReactor {
 							qs.addImplicitFilter(
 									SimpleQueryFilter.makeColToValFilter(rColumnJoin, "==", values, dataType));
 						} catch (Exception e) {
-							classLogger.error(
-									"Failed to query existing frame values to build the join filter on column {}",
-									leftColumnJoin, e);
+							classLogger.error(Constants.STACKTRACE, e);
 							throw new IllegalArgumentException(
 									"Trying to merge on a column that does not exist within the frame!");
 						}
@@ -339,8 +342,9 @@ public class MergeReactor extends AbstractReactor {
 			classLogger.info("Adjusting merge query with limit 1 because frame is empty");
 		}
 
-		IRawSelectWrapper it = ImportUtility.generateIterator(qs, frame);
+		IRawSelectWrapper it = null;
 		try {
+			it = ImportUtility.generateIterator(qs, frame);
 			if (!FrameSizeRetrictions.importWithinLimit(frame, it)) {
 				SemossPixelException exception = new SemossPixelException(
 						new NounMetadata("Frame size is too large, please limit the data size before proceeding",
@@ -355,32 +359,21 @@ public class MergeReactor extends AbstractReactor {
 			// this only happens for native frame
 			frame = importer.mergeData(joins);
 
-			if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.CSV_FILE) {
+			if (qs.getQsType() == SelectQueryStruct.QUERY_STRUCT_TYPE.CSV_FILE) {
 				storeCsvFileMeta((CsvQueryStruct) qs, this.curRow.getAllJoins());
-			} else if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.EXCEL_FILE) {
+			} else if (qs.getQsType() == SelectQueryStruct.QUERY_STRUCT_TYPE.EXCEL_FILE) {
 				storeExcelFileMeta((ExcelQueryStruct) qs, this.curRow.getAllJoins());
 			}
 
 			return frame;
 		} finally {
-			closeAfterMerge(it);
-		}
-	}
-
-	/**
-	 * Closes the task or iterator a merge read from. The merge has changed the
-	 * frame by then, so a failure to close is logged rather than failing the merge.
-	 *
-	 * @param source the task or iterator, or null
-	 */
-	private static void closeAfterMerge(Closeable source) {
-		if (source == null) {
-			return;
-		}
-		try {
-			source.close();
-		} catch (IOException e) {
-			classLogger.error("Failed to close the data source after merging into the frame", e);
+			if (it != null) {
+				try {
+					it.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
 	}
 
@@ -494,7 +487,7 @@ public class MergeReactor extends AbstractReactor {
 			return (ITableDataFrame) frameCur.get(0).getValue();
 		}
 
-		ITableDataFrame defaultFrame = this.insight.getCurrentFrame();
+		ITableDataFrame defaultFrame = (ITableDataFrame) this.insight.getDataMaker();
 		this.store.makeGenRowStruct(ReactorKeysEnum.FRAME.getKey())
 				.add(new NounMetadata(defaultFrame, PixelDataType.FRAME));
 		return defaultFrame;

@@ -32,6 +32,7 @@ import java.util.List;
 
 import prerna.algorithm.api.SemossDataType;
 import prerna.ds.py.PandasFrame;
+import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -68,18 +69,17 @@ public class ImputeNullValuesReactor extends AbstractPyFrameReactor {
 		// iterate through all passed columns
 		for (String column : columnNames) {
 			SemossDataType columnDataType = SemossDataType.convertStringToDataType(getColumnType(frame, column));
-			// assign back instead of df['col'].fillna(..., inplace=True): that is chained assignment, a no-op under pandas 3
-			String colRef = wrapperDataIndexed + "['" + column + "']";
 			if (columnDataType == SemossDataType.INT || columnDataType == SemossDataType.DOUBLE) {
 				scripts.add(wrapperDataIndexed + "['" + column + "'] = " + wrapperDataIndexed + "['" + column
 						+ "'].fillna(" + wrapperDataIndexed + "['" + column + "'].mean(skipna=True))");
 			} else if (columnDataType == SemossDataType.DATE || columnDataType == SemossDataType.TIMESTAMP) {
-				scripts.add(colRef + " = " + colRef + ".fillna(value=pd.to_datetime(" + colRef + ").ffill())");
+				scripts.add(wrapperDataIndexed + "['" + column + "'].fillna(value=pd.to_datetime(" + wrapperDataIndexed
+						+ "['" + column + "']).ffill(),inplace=True)");
 			} else if (columnDataType == SemossDataType.STRING) {
 				String modeconditional = "'Unknown' if " + wrapperDataIndexed + "['" + column
 						+ "'].mode(dropna=True).empty else " + wrapperDataIndexed + "['" + column
-						+ "'].mode(dropna=True).iloc[0]";
-				scripts.add(colRef + " = " + colRef + ".fillna(" + modeconditional + ")");
+						+ "'].mode(dropna=True)";
+				scripts.add(wrapperDataIndexed + "['" + column + "'].fillna(" + modeconditional + ", inplace=True)");
 			}
 		}
 
@@ -92,10 +92,26 @@ public class ImputeNullValuesReactor extends AbstractPyFrameReactor {
 	}
 
 	private List<String> getColumns() {
-		List<String> cols = getListStringFromKeyOrCurRow(ReactorKeysEnum.COLUMNS.getKey());
-		if (!cols.isEmpty()) {
+		List<String> cols = new ArrayList<String>();
+
+		// try its own key
+		GenRowStruct colsGrs = this.store.getGenRowStruct(ReactorKeysEnum.COLUMNS.getKey());
+		if (colsGrs != null && !colsGrs.isEmpty()) {
+			int size = colsGrs.size();
+			for (int i = 0; i < size; i++) {
+				cols.add(colsGrs.get(i).toString());
+			}
 			return cols;
 		}
+
+		int inputSize = this.getCurRow().size();
+		if (inputSize > 0) {
+			for (int i = 0; i < inputSize; i++) {
+				cols.add(this.getCurRow().get(i).toString());
+			}
+			return cols;
+		}
+
 		throw new IllegalArgumentException("Need to define the columns to impute");
 	}
 }

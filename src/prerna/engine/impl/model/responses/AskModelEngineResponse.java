@@ -28,7 +28,6 @@
 package prerna.engine.impl.model.responses;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -60,7 +59,6 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 	public static final String SCHEMA_VERSION = "schemaVersion";
 	public static final String IO = "io";
 	public static final String PARTS = "parts";
-	public static final String METADATA = "metadata";
 	public static final String CHAT = "CHAT";
 	public static final String TOOL = "TOOL";
 	public static final String IMAGE = "IMAGE";
@@ -80,7 +78,6 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 	protected Integer schemaVersion;
 	protected MessageIO io;
 	protected List<MessagePart> parts;
-	protected Map<String, Object> metadata;
 
 	public AskModelEngineResponse(T response, Integer numberOfTokensInPrompt, Integer numberOfTokensInResponse) {
 		super(response, numberOfTokensInPrompt, numberOfTokensInResponse);
@@ -138,14 +135,6 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 		this.parts = (parts == null) ? null : new ArrayList<>(parts);
 	}
 
-	public Map<String, Object> getMetadata() {
-		return metadata == null ? null : new HashMap<>(metadata);
-	}
-
-	public void setMetadata(Map<String, Object> metadata) {
-		this.metadata = (metadata == null) ? null : new HashMap<>(metadata);
-	}
-
 	@Override
 	public Map<String, Object> toMap() {
 		Map<String, Object> responseMap = super.toMap();
@@ -164,9 +153,6 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 		if (this.thinking != null) {
 			responseMap.put(THINKING, this.thinking);
 		}
-		if (this.metadata != null && !this.metadata.isEmpty()) {
-			responseMap.put(METADATA, this.metadata);
-		}
 		return responseMap;
 	}
 
@@ -180,9 +166,6 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 
 		Integer tokensInPrompt = getTokens(modelResponse.get(NUMBER_OF_TOKENS_IN_PROMPT));
 		Integer tokensInResponse = getTokens(modelResponse.get(NUMBER_OF_TOKENS_IN_RESPONSE));
-		Integer cacheReadTokens = getTokens(modelResponse.get(NUMBER_OF_CACHE_READ_TOKENS));
-		Integer cacheCreationTokens = getTokens(modelResponse.get(NUMBER_OF_CACHE_CREATION_TOKENS));
-		Integer thinkingTokens = getTokens(modelResponse.get(NUMBER_OF_THINKING_TOKENS));
 
 		// Parse parts payload if present (new format).
 		Integer schemaVersion = getTokens(modelResponse.get(SCHEMA_VERSION));
@@ -196,14 +179,6 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 			}
 		}
 		List<MessagePart> parts = parseParts(modelResponse.get(PARTS));
-
-		Map<String, Object> metadata = null;
-		Object metadataObj = modelResponse.get(METADATA);
-		if (metadataObj instanceof Map) {
-			@SuppressWarnings("unchecked")
-			Map<String, Object> md = (Map<String, Object>) metadataObj;
-			metadata = md;
-		}
 
 		// Set default messageType
 		String messageType = CHAT;
@@ -231,15 +206,8 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 			String model = safeString(modelResponse.get("model"));
 			String traceback = safeString(modelResponse.get("traceback"));
 
-			AskErrorModelEngineResponse errorResponse = new AskErrorModelEngineResponse(message, errorType, code,
-					client, model, traceback);
-			errorResponse.setNumberOfTokensInPrompt(tokensInPrompt);
-			errorResponse.setNumberOfTokensInResponse(tokensInResponse);
-			errorResponse.setNumberOfCacheReadTokens(cacheReadTokens);
-			errorResponse.setNumberOfCacheCreationTokens(cacheCreationTokens);
-			errorResponse.setNumberOfThinkingTokens(thinkingTokens);
-			errorResponse.setReason(safeString(modelResponse.get(AskErrorModelEngineResponse.REASON)));
-			errorResponse.setReasonDetail(safeString(modelResponse.get(AskErrorModelEngineResponse.REASON_DETAIL)));
+			AskModelEngineResponse<?> errorResponse = new AskErrorModelEngineResponse(message, errorType, code, client,
+					model, traceback);
 			if (schemaVersion != null) {
 				errorResponse.setSchemaVersion(schemaVersion);
 			}
@@ -248,9 +216,6 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 			}
 			if (parts != null && !parts.isEmpty()) {
 				errorResponse.setParts(parts);
-			}
-			if (metadata != null) {
-				errorResponse.setMetadata(metadata);
 			}
 
 			Object thinkingObj = modelResponse.get(THINKING);
@@ -336,19 +301,6 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 		if (parts != null && !parts.isEmpty()) {
 			askResponse.setParts(parts);
 		}
-		if (metadata != null) {
-			askResponse.setMetadata(metadata);
-		}
-		if (cacheReadTokens != null) {
-			askResponse.setNumberOfCacheReadTokens(cacheReadTokens);
-		}
-		if (cacheCreationTokens != null) {
-			askResponse.setNumberOfCacheCreationTokens(cacheCreationTokens);
-		}
-		if (thinkingTokens != null) {
-			askResponse.setNumberOfThinkingTokens(thinkingTokens);
-		}
-		askResponse.setUsageCapped(isTrue(modelResponse.get(USAGE_CAPPED_KEY)));
 
 		return askResponse;
 	}
@@ -360,10 +312,6 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 		}
 		Map<String, Object> modelResponse = (Map<String, Object>) responseObject;
 		return fromMap(modelResponse);
-	}
-
-	private static boolean isTrue(Object value) {
-		return value instanceof Boolean ? (Boolean) value : value != null && "true".equalsIgnoreCase(value.toString());
 	}
 
 	@SuppressWarnings("unchecked")

@@ -49,16 +49,12 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.BasicIteratorTask;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
 public class SchedulerHistoryReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(SchedulerHistoryReactor.class);
-
-	private static final List<String> RUN_DETAIL_COLUMNS = List.of(SchedulerConstants.EXECUTION_DUE,
-			SchedulerConstants.EXECUTION_TRIGGER, SchedulerConstants.STEP_COUNT, SchedulerConstants.FAILED_STEP_COUNT,
-			SchedulerConstants.ERROR_MESSAGE, SchedulerConstants.EXECUTION_RESULT, SchedulerConstants.REQUESTED_BY,
-			SchedulerConstants.REQUESTED_BY_TYPE, SchedulerConstants.SKIPPED_COUNT, SchedulerConstants.SKIP_REASON);
 
 	public SchedulerHistoryReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILTERS.getKey(), ReactorKeysEnum.SORT.getKey(),
@@ -97,12 +93,6 @@ public class SchedulerHistoryReactor extends AbstractReactor {
 				new QueryColumnSelector(SchedulerConstants.SMSS_AUDIT_TRAIL + "__" + SchedulerConstants.IS_LATEST));
 		qs.addSelector(new QueryColumnSelector(
 				SchedulerConstants.SMSS_AUDIT_TRAIL + "__" + SchedulerConstants.SCHEDULER_OUTPUT));
-		// how the run ended, what started it and who asked for it, when it was due,
-		// what its pixel's steps did, and for run times a schedule dropped, how many
-		// and why
-		for (String column : RUN_DETAIL_COLUMNS) {
-			qs.addSelector(new QueryColumnSelector(SchedulerConstants.SMSS_AUDIT_TRAIL + "__" + column));
-		}
 		qs.addRelation(SchedulerConstants.SMSS_JOB_RECIPES + "__" + SchedulerConstants.JOB_ID,
 				SchedulerConstants.SMSS_AUDIT_TRAIL + "__" + SchedulerConstants.JOB_ID, "left.outer.join");
 
@@ -129,14 +119,14 @@ public class SchedulerHistoryReactor extends AbstractReactor {
 			qs.addOrderBy(SchedulerConstants.SMSS_AUDIT_TRAIL + "__" + SchedulerConstants.EXECUTION_START,
 					QueryColumnOrderBySelector.ORDER_BY_DIRECTION.DESC.toString());
 		}
-		qs.setLimit(getLong(ReactorKeysEnum.LIMIT.getKey(), -1L));
-		qs.setOffSet(getLong(ReactorKeysEnum.OFFSET.getKey(), -1L));
+		qs.setLimit(getLimit());
+		qs.setOffSet(getOffset());
 
 		IRawSelectWrapper iterator = null;
 		try {
 			iterator = WrapperManager.getInstance().getRawWrapper(schedulerDb, qs);
 		} catch (Exception e) {
-			classLogger.error("Failed to query scheduler history from SMSS_AUDIT_TRAIL: {}", e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			String message = e.getMessage();
 			if (message == null || message.isEmpty()) {
 				throw new IllegalArgumentException(message);
@@ -157,16 +147,9 @@ public class SchedulerHistoryReactor extends AbstractReactor {
 	protected GenRowFilters getFilters() {
 		GenRowStruct inputsGRS = this.store.getGenRowStruct(ReactorKeysEnum.FILTERS.getKey());
 		if (inputsGRS != null && !inputsGRS.isEmpty()) {
-			GenRowFilters filters = null;
-			for (int i = 0; i < inputsGRS.size(); i++) {
-				NounMetadata filterNoun = inputsGRS.getNoun(i);
-				SelectQueryStruct qs = (SelectQueryStruct) filterNoun.getValue();
-				if (filters == null) {
-					filters = qs.getCombinedFilters();
-				} else {
-					filters.merge(qs.getCombinedFilters());
-				}
-			}
+			NounMetadata filterNoun = inputsGRS.getNoun(0);
+			SelectQueryStruct qs = (SelectQueryStruct) filterNoun.getValue();
+			GenRowFilters filters = qs.getCombinedFilters();
 			return filters;
 		}
 		return null;
@@ -181,6 +164,24 @@ public class SchedulerHistoryReactor extends AbstractReactor {
 			return orderBy;
 		}
 		return null;
+	}
+
+	protected int getLimit() {
+		GenRowStruct inputsGRS = this.store.getGenRowStruct(ReactorKeysEnum.LIMIT.getKey());
+		if (inputsGRS != null && !inputsGRS.isEmpty()) {
+			NounMetadata limitNoun = inputsGRS.getNoun(0);
+			return ((Number) limitNoun.getValue()).intValue();
+		}
+		return -1;
+	}
+
+	protected int getOffset() {
+		GenRowStruct inputsGRS = this.store.getGenRowStruct(ReactorKeysEnum.OFFSET.getKey());
+		if (inputsGRS != null && !inputsGRS.isEmpty()) {
+			NounMetadata offsetNoun = inputsGRS.getNoun(0);
+			return ((Number) offsetNoun.getValue()).intValue();
+		}
+		return -1;
 	}
 
 	private List<String> getJobTags() {
