@@ -35,12 +35,11 @@ import java.util.UUID;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 
 import prerna.engine.api.IModelEngine;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -50,7 +49,7 @@ public class GeneratePlaywrightStepsReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(GeneratePlaywrightStepsReactor.class);
 
-	private static final Gson PRETTY_GSON = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
+	private ObjectMapper json = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
 	public GeneratePlaywrightStepsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), "sessionId", ReactorKeysEnum.ROOM_ID.getKey(),
@@ -126,7 +125,7 @@ public class GeneratePlaywrightStepsReactor extends AbstractReactor {
 			return result;
 
 		} catch (Exception e) {
-			classLogger.error("Error generating playwright steps", e);
+			classLogger.error("Error generating playwright steps: " + e.getMessage(), e);
 			Map<String, Object> errorResult = new HashMap<>();
 			errorResult.put("success", false);
 			errorResult.put("error", e.getMessage());
@@ -140,7 +139,7 @@ public class GeneratePlaywrightStepsReactor extends AbstractReactor {
 			String userContext) {
 		try {
 			// Convert interactive elements to clean JSON
-			String elementsJson = PRETTY_GSON.toJson(interactiveElements);
+			String elementsJson = json.writeValueAsString(interactiveElements);
 
 			Map<String, Object> summary = (Map<String, Object>) extractionData.get("summary");
 
@@ -223,7 +222,7 @@ public class GeneratePlaywrightStepsReactor extends AbstractReactor {
 							""",
 					elementsJson, extractionData.get("elementCount"), summary.get("hasForm"), userContext);
 		} catch (Exception e) {
-			classLogger.error("Error building prompt for LLM", e);
+			classLogger.error("Error building prompt for LLM: " + e.getMessage(), e);
 			return "Error: Failed to build prompt for LLM. Details: " + e.getMessage();
 		}
 	}
@@ -247,12 +246,21 @@ public class GeneratePlaywrightStepsReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Generates Playwright steps (CLICK and TYPE actions) using an LLM based on extracted webpage elements and a user goal")
-				.key(ReactorKeysEnum.ENGINE, "The id of the model engine")
-				.key("sessionId", "The id of the current session of the playwright").key(ReactorKeysEnum.ROOM_ID,
-						"The id of the room to call the model prompt with the context of the room for generating steps");
+	public String getReactorDescription() {
+		return "Generates Playwright steps (CLICK and TYPE actions) using an LLM based on extracted webpage elements and a user goal";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
+			return "The id of the model engine";
+		} else if (key.equals(ReactorKeysEnum.ROOM_ID.getKey())) {
+			return "The id of the room to call the model prompt with the context of the room for generating steps";
+		} else if (key.equals("sessionId")) {
+			return "The id of the current session of the playwright";
+		}
+
+		return super.getDescriptionForKey(key);
 	}
 
 }

@@ -30,12 +30,7 @@ package prerna.auth.utils.reactors.admin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
@@ -50,19 +45,16 @@ import org.mockito.Mockito;
 import prerna.auth.PasswordRequirements;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.engine.impl.function.mail.engine.SMTPFunctionEngine;
 import prerna.om.Insight;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
+import prerna.util.EmailUtility;
 import prerna.util.SocialPropertiesUtil;
 import prerna.util.Utility;
 
-/**
- * An admin emails the people whose accounts are about to be locked.
- */
-class AdminLockAccountWarningReactorUnitTests {
+public class AdminLockAccountWarningReactorUnitTests {
 
 	private AdminLockAccountWarningReactor reactor;
 	private Insight insight;
@@ -81,7 +73,7 @@ class AdminLockAccountWarningReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testNonAdminThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -91,7 +83,7 @@ class AdminLockAccountWarningReactorUnitTests {
 	}
 
 	@Test
-	void aMissingLockPeriodIsRefused() {
+	void testDaysToLockNegativeThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<PasswordRequirements> pr = Mockito.mockStatic(PasswordRequirements.class)) {
 
@@ -108,7 +100,7 @@ class AdminLockAccountWarningReactorUnitTests {
 	}
 
 	@Test
-	void passwordSettingsThatCannotBeReadAreRefusedAsNoLockPeriod() {
+	void testPasswordRequirementsExceptionThrowsNoValueSet() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<PasswordRequirements> pr = Mockito.mockStatic(PasswordRequirements.class)) {
 
@@ -124,7 +116,7 @@ class AdminLockAccountWarningReactorUnitTests {
 
 	@Test
 	@SuppressWarnings("unchecked")
-	void anEmptyListIsReturnedWhenNobodyIsAboutToBeLocked() {
+	void testSuccessNoUsersToEmail() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<PasswordRequirements> pr = Mockito.mockStatic(PasswordRequirements.class);
 				MockedStatic<SocialPropertiesUtil> spu = Mockito.mockStatic(SocialPropertiesUtil.class)) {
@@ -152,11 +144,12 @@ class AdminLockAccountWarningReactorUnitTests {
 
 	@Test
 	@SuppressWarnings("unchecked")
-	void aPersonAboutToBeLockedIsEmailedAWarning() {
+	void testSuccessWithUsersToEmail() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<PasswordRequirements> pr = Mockito.mockStatic(PasswordRequirements.class);
 				MockedStatic<SocialPropertiesUtil> spu = Mockito.mockStatic(SocialPropertiesUtil.class);
-				MockedStatic<Utility> util = Mockito.mockStatic(Utility.class)) {
+				MockedStatic<Utility> util = Mockito.mockStatic(Utility.class);
+				MockedStatic<EmailUtility> eu = Mockito.mockStatic(EmailUtility.class)) {
 
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -167,8 +160,7 @@ class AdminLockAccountWarningReactorUnitTests {
 
 			SocialPropertiesUtil mockSpu = mock(SocialPropertiesUtil.class);
 			spu.when(SocialPropertiesUtil::getInstance).thenReturn(mockSpu);
-			SMTPFunctionEngine mockMailEngine = mock(SMTPFunctionEngine.class);
-			when(mockSpu.getSmtpEngine()).thenReturn(mockMailEngine);
+			when(mockSpu.getEmailSession()).thenReturn(null);
 			when(mockSpu.getEmailStaticProps()).thenReturn(new HashMap<>());
 			when(mockSpu.getSmtpSender()).thenReturn("admin@test.com");
 
@@ -176,7 +168,8 @@ class AdminLockAccountWarningReactorUnitTests {
 			listToEmail.add(new Object[] { "user@test.com", Long.valueOf(80) });
 			when(s.getUserEmailsGettingLocked()).thenReturn(listToEmail);
 
-			util.when(() -> Utility.getDIHelperProperty(Constants.EMAIL_TEMPLATES)).thenReturn("/nonexistent/path/");
+			util.when(() -> Utility.getDIHelperProperty(Constants.EMAIL_TEMPLATES))
+					.thenReturn("/nonexistent/path/");
 
 			NounMetadata result = reactor.execute();
 
@@ -184,8 +177,6 @@ class AdminLockAccountWarningReactorUnitTests {
 			List<String> emails = (List<String>) result.getValue();
 			assertEquals(1, emails.size());
 			assertEquals("user@test.com", emails.get(0));
-			verify(mockMailEngine, times(1)).sendEmail(eq(new String[] { "user@test.com" }), isNull(), isNull(),
-					eq("admin@test.com"), eq("WARNING! Account Locking Soon"), anyString(), eq(true), isNull());
 		}
 	}
 }

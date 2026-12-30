@@ -28,11 +28,8 @@
 package prerna.reactor.export;
 
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.net.HttpURLConnection;
-import java.net.URLConnection;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -44,7 +41,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.regex.Pattern;
 
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -70,14 +66,9 @@ import org.jsoup.nodes.Attributes;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
-import org.xhtmlrenderer.css.sheet.StylesheetInfo;
-import org.xhtmlrenderer.pdf.ITextOutputDevice;
 import org.xhtmlrenderer.pdf.ITextRenderer;
-import org.xhtmlrenderer.pdf.ITextUserAgent;
-import org.xhtmlrenderer.simple.extend.XhtmlNamespaceHandler;
 
 import com.microsoft.playwright.Browser;
-import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
@@ -88,7 +79,6 @@ import prerna.auth.utils.SecurityQueryUtils;
 import prerna.om.InsightFile;
 import prerna.om.ThreadStore;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.export.mustache.MustacheUtility;
 import prerna.reactor.export.pdf.PDFUtility;
 import prerna.reactor.export.pdf.PDFUtility.FormObject;
@@ -123,44 +113,6 @@ public class ToPdfReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(ToPdfReactor.class);
 	private static final String CLASS_NAME = ToPdfReactor.class.getName();
-	private static final Pattern LOCAL_FILE = Pattern.compile("^file:", Pattern.CASE_INSENSITIVE);
-
-	/**
-	 * Loads what a page refers to for the IText renderer, and leaves out a local
-	 * file that is not in the insight folder.
-	 */
-	private class InsightUserAgent extends ITextUserAgent {
-
-		/** The style sheet every page starts from, which is part of the renderer. */
-		private final String defaultStylesheet = new XhtmlNamespaceHandler().getDefaultStylesheet()
-				.map(StylesheetInfo::getUri).orElse("");
-
-		private InsightUserAgent(ITextOutputDevice outputDevice) {
-			super(outputDevice, ITextRenderer.DEFAULT_DOTS_PER_PIXEL);
-		}
-
-		@Override
-		protected URLConnection openConnection(String address) throws IOException {
-			if (!this.defaultStylesheet.equals(address)) {
-				requireLoadable(address);
-			}
-			return super.openConnection(address);
-		}
-
-		@Override
-		protected URLConnection onHttpConnection(HttpURLConnection origin) throws IOException {
-			// a web address can redirect to a local file
-			URLConnection connection = super.onHttpConnection(origin);
-			requireLoadable(connection.getURL().toString());
-			return connection;
-		}
-
-		private void requireLoadable(String address) throws FileNotFoundException {
-			if (!exportCanLoad(address)) {
-				throw new FileNotFoundException("The export cannot load this address");
-			}
-		}
-	}
 
 	@SuppressWarnings("deprecation")
 	public ToPdfReactor() {
@@ -198,7 +150,6 @@ public class ToPdfReactor extends AbstractReactor {
 		String insightFolder = this.insight.getInsightFolder();
 		List<Path> tempPaths = new ArrayList<>();
 		Integer waitTime = getWaitTime();
-		String outputFileLocation = getOutputFilePath();
 
 		// Get and process HTML content
 		String htmlToParse;
@@ -210,15 +161,15 @@ public class ToPdfReactor extends AbstractReactor {
 				htmlToParse = processMustacheTemplate(htmlToParse);
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to process input HTML content before PDF generation", e);
+			logger.error("Failed to process HTML content", e);
 			throw new IllegalArgumentException("Failed to process HTML content: " + e.getMessage(), e);
 		}
 
 		// Execute appropriate PDF generation approach
 		if (usePlaywright) {
-			return executePlaywrightApproach(htmlToParse, insightFolder, outputFileLocation, tempPaths, waitTime, user);
+			return executePlaywrightApproach(htmlToParse, insightFolder, tempPaths, waitTime, user, logger);
 		} else {
-			return executeLegacyApproach(htmlToParse, insightFolder, outputFileLocation, tempPaths, waitTime, logger);
+			return executeLegacyApproach(htmlToParse, insightFolder, tempPaths, waitTime, user, logger);
 		}
 	}
 
@@ -306,7 +257,7 @@ public class ToPdfReactor extends AbstractReactor {
 			classLogger.debug("Mustache template compiled successfully");
 			return compiled;
 		} catch (Exception e) {
-			classLogger.error("Failed to compile mustache template for PDF export", e);
+			classLogger.error("Mustache compilation failed", e);
 			throw new IllegalArgumentException("Invalid mustache template or variables", e);
 		}
 	}
@@ -361,7 +312,6 @@ public class ToPdfReactor extends AbstractReactor {
 			if (feUrl == null || feUrl.isEmpty()) {
 				throw new IllegalArgumentException("Must pass in the URL for the UI");
 			}
-			semossElements.forEach(element -> requireScreenshotAddress(element.attr("url")));
 			String sessionId = ThreadStore.getSessionId();
 
 			// keep list of paths to clean up and delete once the pdf is created
@@ -408,8 +358,6 @@ public class ToPdfReactor extends AbstractReactor {
 			throw new IllegalArgumentException("URL required for processing <semoss> tags");
 		}
 
-		semossElements.forEach(element -> requireScreenshotAddress(feUrl + element.attr("url")));
-
 		// Process semoss tags in parallel for better performance
 		List<CompletableFuture<Void>> futures = new ArrayList<>();
 		int[] imageCounter = { 1 };
@@ -432,7 +380,7 @@ public class ToPdfReactor extends AbstractReactor {
 						element.attr("style", "max-width: 100%; height: auto;");
 					}
 				} catch (Exception e) {
-					classLogger.error("Failed to process semoss tag for URL '{}'", url, e);
+					classLogger.error("Failed to process semoss tag", e);
 				}
 			});
 
@@ -493,7 +441,7 @@ public class ToPdfReactor extends AbstractReactor {
 			try {
 				startingNumber = Integer.parseInt(startPageInput);
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid starting page number {}, so numbering starts at 1", startPageInput);
+				classLogger.warn("Invalid starting page number, using default: 1");
 			}
 		}
 
@@ -508,25 +456,25 @@ public class ToPdfReactor extends AbstractReactor {
 				}
 
 				PDPage page = document.getPage(i);
+				PDPageContentStream contentStream = new PDPageContentStream(document, page,
+						PDPageContentStream.AppendMode.APPEND, true, true);
 
 				// Add page number at bottom center
 				PDRectangle mediaBox = page.getMediaBox();
 				float x = mediaBox.getWidth() / 2;
 				float y = 20; // 20 points from bottom
 
-				try (PDPageContentStream contentStream = new PDPageContentStream(document, page,
-						PDPageContentStream.AppendMode.APPEND, true, true)) {
-					contentStream.beginText();
-					contentStream.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 10);
-					contentStream.newLineAtOffset(x - 10, y); // Adjust for text width
-					contentStream.showText(String.valueOf(currentPageNum));
-					contentStream.endText();
-				}
+				contentStream.beginText();
+				contentStream.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 10);
+				contentStream.newLineAtOffset(x - 10, y); // Adjust for text width
+				contentStream.showText(String.valueOf(currentPageNum));
+				contentStream.endText();
+				contentStream.close();
 
 				currentPageNum++;
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to add page numbers to PDF", e);
+			classLogger.error("Error adding page numbers", e);
 		}
 	}
 
@@ -542,8 +490,8 @@ public class ToPdfReactor extends AbstractReactor {
 		if (startPageInput != null && !(startPageInput = startPageInput.trim()).isEmpty()) {
 			try {
 				startingNumber = Integer.parseInt(startPageInput);
-			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid starting page number {}, so numbering starts at 1", startPageInput);
+			} catch (Exception ignore) {
+				// Use default value
 			}
 		}
 
@@ -554,20 +502,26 @@ public class ToPdfReactor extends AbstractReactor {
 	 * Get output file path with proper naming
 	 */
 	@SuppressWarnings("deprecation")
-	private String getOutputFilePath() {
+	private String getOutputFilePath(String insightFolder) {
 		String prefixName = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
 		String exportName = AbstractExportTxtReactor.getExportFileName(this.insight.getUser(), prefixName, "pdf");
 
-		return getExportFile(this.keyValue.get(ReactorKeysEnum.OUTPUT_FILE_PATH.getKey()), exportName).getPath();
+		String outputFileLocation = this.keyValue.get(ReactorKeysEnum.OUTPUT_FILE_PATH.getKey());
+		if (outputFileLocation == null || outputFileLocation.isEmpty()) {
+			return insightFolder + DIR_SEPARATOR + exportName;
+		}
+
+		return outputFileLocation + DIR_SEPARATOR + exportName;
 	}
 
 	/**
 	 * Capture screenshot using Playwright
 	 */
 	private void captureScreenshot(String url, String outputPath, Integer waitTime) {
-		try (Playwright pw = Playwright.create();
-				Browser browser = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
-				Page page = browser.newPage()) {
+		try (Playwright pw = Playwright.create()) {
+			Browser browser = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
+			Page page = browser.newPage();
+
 			page.navigate(url);
 			page.waitForLoadState();
 
@@ -579,6 +533,8 @@ public class ToPdfReactor extends AbstractReactor {
 					.setFullPage(true);
 
 			page.screenshot(options);
+			browser.close();
+
 			classLogger.info("Screenshot captured: {}", outputPath);
 		}
 	}
@@ -603,8 +559,8 @@ public class ToPdfReactor extends AbstractReactor {
 	/**
 	 * Complete Playwright approach (toPdf2 style) - independent execution path
 	 */
-	private NounMetadata executePlaywrightApproach(String htmlToParse, String insightFolder, String outputFileLocation,
-			List<Path> tempPaths, Integer waitTime, User user) {
+	private NounMetadata executePlaywrightApproach(String htmlToParse, String insightFolder, List<Path> tempPaths,
+			Integer waitTime, User user, Logger logger) {
 
 		try {
 			// Process custom semoss tags
@@ -615,12 +571,12 @@ public class ToPdfReactor extends AbstractReactor {
 			tempPaths.add(Paths.get(pdfPath));
 
 			// Post-process PDF (signatures, page numbers)
-			String finalPdfPath = postProcessPdf(pdfPath, outputFileLocation);
+			String finalPdfPath = postProcessPdf(pdfPath, insightFolder);
 
 			// Prepare download response
 			return prepareDownloadResponse(finalPdfPath, user);
 		} catch (Exception e) {
-			classLogger.error("Failed to generate PDF using Playwright workflow", e);
+			classLogger.error("Error generating PDF", e);
 			throw new RuntimeException("Failed to generate PDF: " + e.getMessage(), e);
 		} finally {
 			// Cleanup temp files
@@ -637,20 +593,9 @@ public class ToPdfReactor extends AbstractReactor {
 
 		String pdfPath = insightFolder + DIR_SEPARATOR + UUID.randomUUID() + ".pdf";
 
-		try (Playwright pw = Playwright.create();
-				Browser browser = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
-				BrowserContext context = browser.newContext();
-				Page page = context.newPage()) {
-
-			// the page and everything in it, such as a frame or a script, can only
-			// open local files of the insight folder
-			context.route(LOCAL_FILE, route -> {
-				if (exportCanLoad(route.request().url())) {
-					route.resume();
-				} else {
-					route.abort();
-				}
-			});
+		try (Playwright pw = Playwright.create()) {
+			Browser browser = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
+			Page page = browser.newPage();
 
 			// Navigate to HTML file
 			page.navigate("file:///" + tempHtmlPath);
@@ -667,6 +612,7 @@ public class ToPdfReactor extends AbstractReactor {
 					.setBottom("1in").setLeft("1in"));
 
 			page.pdf(pdfOptions);
+			browser.close();
 		}
 
 		// Clean up temp HTML
@@ -679,11 +625,13 @@ public class ToPdfReactor extends AbstractReactor {
 	/**
 	 * Post-process PDF for signatures and page numbers
 	 */
-	private String postProcessPdf(String inputPdfPath, String outputPdfPath) throws Exception {
+	private String postProcessPdf(String inputPdfPath, String insightFolder) throws Exception {
 		boolean addSignatureBlock = Boolean
 				.parseBoolean(this.keyValue.get(ReactorKeysEnum.PDF_SIGNATURE_BLOCK.getKey()) + "");
 		boolean addPageNumbers = Boolean
 				.parseBoolean(this.keyValue.get(ReactorKeysEnum.PDF_PAGE_NUMBERS.getKey()) + "");
+
+		String outputPdfPath = getOutputFilePath(insightFolder);
 
 		if (!addSignatureBlock && !addPageNumbers) {
 			// Even if no post-processing, copy to proper filename
@@ -733,8 +681,8 @@ public class ToPdfReactor extends AbstractReactor {
 	 * Complete Legacy approach (toPdf style) - independent execution path
 	 */
 	@SuppressWarnings("deprecation")
-	private NounMetadata executeLegacyApproach(String htmlToParse, String insightFolder, String outputFileLocation,
-			List<Path> tempPaths, Integer waitTime, Logger logger) {
+	private NounMetadata executeLegacyApproach(String htmlToParse, String insightFolder, List<Path> tempPaths,
+			Integer waitTime, User user, Logger logger) {
 
 		// Process semoss tags using legacy Chrome driver
 		org.jsoup.nodes.Document doc = processSemossTagsLegacy(htmlToParse, insightFolder, tempPaths, waitTime);
@@ -751,17 +699,25 @@ public class ToPdfReactor extends AbstractReactor {
 			}
 		}
 
-		// Convert from html to xhtml, which is read without a document type
-		if (doc.documentType() != null) {
-			doc.documentType().remove();
-		}
+		// Convert from html to xhtml
 		doc.outputSettings().syntax(org.jsoup.nodes.Document.OutputSettings.Syntax.xml);
 
 		String downloadKey = UUID.randomUUID().toString();
 		InsightFile insightFile = new InsightFile();
 		insightFile.setFileKey(downloadKey);
 
-		insightFile.setDeleteOnInsightClose(false);
+		// Get file name and location
+		String prefixName = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
+		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "pdf");
+		String outputFileLocation = this.keyValue.get(ReactorKeysEnum.OUTPUT_FILE_PATH.getKey());
+
+		if (outputFileLocation == null || outputFileLocation.isEmpty()) {
+			outputFileLocation = insightFolder + DIR_SEPARATOR + exportName;
+			insightFile.setDeleteOnInsightClose(false);
+		} else {
+			outputFileLocation += DIR_SEPARATOR + exportName;
+			insightFile.setDeleteOnInsightClose(false);
+		}
 		insightFile.setFilePath(outputFileLocation);
 
 		// Flush xhtml to disk
@@ -772,7 +728,7 @@ public class ToPdfReactor extends AbstractReactor {
 			FileUtils.writeStringToFile(tempXhtml, doc.html(), Charset.forName("UTF-8"));
 			tempPaths.add(Paths.get(tempXhtmlPath));
 		} catch (IOException e1) {
-			classLogger.error("Failed to write the temporary XHTML file {} for PDF conversion", tempXhtmlPath, e1);
+			logger.error("Error writing temp XHTML file", e1);
 		}
 
 		// Convert from xhtml to pdf using IText
@@ -782,16 +738,13 @@ public class ToPdfReactor extends AbstractReactor {
 			org.w3c.dom.Document document = builder.parse(tempXhtml);
 
 			logger.info("Converting html to PDF...");
-			ITextOutputDevice outputDevice = new ITextOutputDevice(ITextRenderer.DEFAULT_DOTS_PER_POINT);
-			ITextRenderer renderer = new ITextRenderer(outputDevice, new InsightUserAgent(outputDevice));
-			// a picture given by its name, such as the one of an insight, is in the insight
-			// folder
-			renderer.setDocument(document, Path.of(insightFolder).toUri().toString());
+			ITextRenderer renderer = new ITextRenderer();
+			renderer.setDocument(document);
 			renderer.layout();
 			renderer.createPDF(fos);
 			logger.info("Done converting html to PDF...");
 		} catch (Exception ex) {
-			classLogger.error("Failed to convert the html to the pdf {}", outputFileLocation, ex);
+			classLogger.error("Unable to convert from html to pdf due to error {}", ex.getMessage(), ex);
 			throw new IllegalArgumentException("Error converting the database metamodel html file to pdf", ex);
 		}
 
@@ -799,7 +752,14 @@ public class ToPdfReactor extends AbstractReactor {
 				.parseBoolean(this.keyValue.get(ReactorKeysEnum.PDF_SIGNATURE_BLOCK.getKey()) + "");
 		boolean addPageNumbers = Boolean
 				.parseBoolean(this.keyValue.get(ReactorKeysEnum.PDF_PAGE_NUMBERS.getKey()) + "");
-		try (PDDocument document = PDFUtility.createDocument(outputFileLocation)) {
+		PDDocument document = null;
+		try {
+			document = PDFUtility.createDocument(outputFileLocation);
+		} catch (IOException e) {
+			classLogger.error("Error creating pdf: ", e);
+		}
+
+		if (document != null) {
 			if (addSignatureBlock || addPageNumbers) {
 				try {
 					if (addSignatureBlock) {
@@ -816,12 +776,17 @@ public class ToPdfReactor extends AbstractReactor {
 					document.save(outputFileLocation);
 					logger.info("PDF post-processing completed");
 				} catch (IOException e) {
-					classLogger.error("Failed to add the signature fields or page numbers to the pdf {}",
-							outputFileLocation, e);
+					logger.error("Error during PDF post-processing", e);
+				} finally {
+					if (document != null) {
+						try {
+							document.close();
+						} catch (IOException e) {
+							logger.error("Error closing PDF document", e);
+						}
+					}
 				}
 			}
-		} catch (IOException e) {
-			classLogger.error("Failed to open the generated pdf {}", outputFileLocation, e);
 		}
 
 		// Clean up temp files
@@ -830,7 +795,8 @@ public class ToPdfReactor extends AbstractReactor {
 		// Store the insight file
 		this.insight.addExportFile(downloadKey, insightFile);
 
-		classLogger.info("Generated PDF at path: {}", outputFileLocation);
+		// Debug logging for PDF generation
+		logger.info("Legacy PDF generated at path: {}", outputFileLocation);
 		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
 				PixelOperationType.FILE_DOWNLOAD);
 		retNoun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully generated the pdf file"));
@@ -854,37 +820,40 @@ public class ToPdfReactor extends AbstractReactor {
 	// ==================== REACTOR DESCRIPTION METHODS ====================
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Converts HTML content to PDF format. Returns a download key for the generated PDF file.")
-				.key(ReactorKeysEnum.PDF_SIGNATURE_LABEL, key -> key.list(String.class).description(
-						"The label texts to look for in the generated PDF; with pdfSignatureBlock true, form fields are placed where these labels appear."))
-				.key(ReactorKeysEnum.HTML,
-						"The HTML content to convert to PDF format - Only use if there is no html file")
-				.key(ReactorKeysEnum.MARKDOWN,
-						"The markdown content to convert to PDF format - Only use if there is no html input")
-				.key(ReactorKeysEnum.FILE_PATH, "Path to an HTML file to convert to PDF")
-				.key(ReactorKeysEnum.OUTPUT_FILE_PATH,
-						"Folder in the insight folder to save the PDF in - should be empty by default, which saves it directly in the insight folder")
-				.key(ReactorKeysEnum.FILE_NAME, "Custom filename for the generated PDF (without extension)")
-				.key(ReactorKeysEnum.URL, "Frontend URL required for processing <semoss> tags")
-				.key(ReactorKeysEnum.MUSTACHE,
-						key -> key.type(Boolean.class)
-								.description("Boolean flag to enable Mustache template processing"))
-				.key(ReactorKeysEnum.MUSTACHE_VARMAP,
-						key -> key.type(Map.class)
-								.description("Map containing variables for Mustache template substitution"))
-				.key(ReactorKeysEnum.PDF_SIGNATURE_BLOCK,
-						key -> key.type(Boolean.class)
-								.description("Boolean flag to add interactive signature fields to the PDF"))
-				.key(ReactorKeysEnum.PDF_PAGE_NUMBERS,
-						key -> key.type(Boolean.class).description("Boolean flag to add page numbers to the PDF"))
-				.key(ReactorKeysEnum.PDF_PAGE_NUMBERS_IGNORE_FIRST,
-						key -> key.type(Boolean.class)
-								.description("Boolean flag to skip page numbering on the first page"))
-				.key(ReactorKeysEnum.PDF_START_PAGE_NUM,
-						key -> key.type(Integer.class).description("Starting page number for PDF page numbering"))
-				.key(ReactorKeysEnum.IMAGE_WAIT_TIME, key -> key.type(Integer.class)
-						.description("Wait time in milliseconds for image generation from <semoss> tags"));
+	public String getReactorDescription() {
+		return "Converts HTML content to PDF format. Returns a download key for the generated PDF file.";
+	}
+
+	@Override
+	@SuppressWarnings("deprecation")
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.HTML.getKey())) {
+			return "The HTML content to convert to PDF format - Only use if there is no html file";
+		} else if (key.equals(ReactorKeysEnum.MARKDOWN.getKey())) {
+			return "The markdown content to convert to PDF format - Only use if there is no html input";
+		} else if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return "Path to an HTML file to convert to PDF";
+		} else if (key.equals(ReactorKeysEnum.MUSTACHE.getKey())) {
+			return "Boolean flag to enable Mustache template processing";
+		} else if (key.equals(ReactorKeysEnum.MUSTACHE_VARMAP.getKey())) {
+			return "Map containing variables for Mustache template substitution";
+		} else if (key.equals(ReactorKeysEnum.PDF_SIGNATURE_BLOCK.getKey())) {
+			return "Boolean flag to add interactive signature fields to the PDF";
+		} else if (key.equals(ReactorKeysEnum.PDF_PAGE_NUMBERS.getKey())) {
+			return "Boolean flag to add page numbers to the PDF";
+		} else if (key.equals(ReactorKeysEnum.PDF_PAGE_NUMBERS_IGNORE_FIRST.getKey())) {
+			return "Boolean flag to skip page numbering on the first page";
+		} else if (key.equals(ReactorKeysEnum.PDF_START_PAGE_NUM.getKey())) {
+			return "Starting page number for PDF page numbering";
+		} else if (key.equals(ReactorKeysEnum.OUTPUT_FILE_PATH.getKey())) {
+			return "Output directory path where the PDF file will be saved - should be empty by default";
+		} else if (key.equals(ReactorKeysEnum.FILE_NAME.getKey())) {
+			return "Custom filename for the generated PDF (without extension)";
+		} else if (key.equals(ReactorKeysEnum.URL.getKey())) {
+			return "Frontend URL required for processing <semoss> tags";
+		} else if (key.equals(ReactorKeysEnum.IMAGE_WAIT_TIME.getKey())) {
+			return "Wait time in milliseconds for image generation from <semoss> tags";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

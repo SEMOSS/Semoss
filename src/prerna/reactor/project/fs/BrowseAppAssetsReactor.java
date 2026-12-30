@@ -31,16 +31,15 @@ import java.util.List;
 import java.util.Map;
 
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.EngineUtility;
+import prerna.util.AssetUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
@@ -54,15 +53,17 @@ public class BrowseAppAssetsReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
+
 		User user = this.insight.getUser();
+		// check if user is logged in
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		String projectId = this.keyValue.get(this.keysToGet[0]);
-		// editors/owners can browse everything; view-only users are confined to the
-		// public folder
-		boolean canEdit = SecurityProjectUtils.userCanEditProject(user, projectId);
-		if (!canEdit && !SecurityProjectUtils.userCanViewProject(user, projectId)) {
+		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			throw new IllegalArgumentException(
-					"Project " + projectId + " does not exist or user does not have access to view assets.");
+					"Project " + projectId + " does not exist or user does not have access to edit assets.");
 		}
 		IProject project = Utility.getProject(projectId);
 
@@ -77,29 +78,31 @@ public class BrowseAppAssetsReactor extends AbstractReactor {
 			}
 		}
 
-		// throws if a view-only user browses outside the public folder; true if we
-		// should only expose the public folder node (view-only user at the assets root)
-		boolean publicFolderOnly = FileSystemUtil.restrictBrowseToPublicFolder(canEdit, relativeFilePath);
-
-		String filePath = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
+		String filePath = AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId());
 		int pathSubstringIndex = filePath.length();
 		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
 			filePath += relativeFilePath;
 		}
 
 		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, filePath, relativeFilePath,
-				pathSubstringIndex, publicFolderOnly);
+				pathSubstringIndex);
 
 		return new NounMetadata(retObj, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"List the files and directories from a relative filePath input from within the projects assets folder")
-				.key(ReactorKeysEnum.PROJECT, "The unique id for the project/app").key(ReactorKeysEnum.FILE_PATH,
-						"The relative file path to list contents from. This relative path should assume the prefix of '/version/assets/' and not include the prefix in the string value.");
+	public String getReactorDescription() {
+		return "List the files and directories from a relative filePath input from within the projects assets folder";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
+			return "The unique id for the project/app";
+		} else if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return "The relative file path to list contents from. This relative path should assume the prefix of '/version/assets/' and not include the prefix in the string value.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

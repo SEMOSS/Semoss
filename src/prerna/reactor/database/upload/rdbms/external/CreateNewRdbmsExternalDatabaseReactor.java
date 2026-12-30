@@ -38,11 +38,10 @@ import prerna.util.sql.RdbmsTypeEnum;
 public class CreateNewRdbmsExternalDatabaseReactor extends CreateNewRdbmsDatabaseReactor {
 
 	public CreateNewRdbmsExternalDatabaseReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CONNECTION_DETAILS.getKey(),
-				UploadInputUtility.CATALOG_NAME + "," + UploadInputUtility.DATABASE,
+		this.keysToGet = new String[] { ReactorKeysEnum.CONNECTION_DETAILS.getKey(), UploadInputUtility.DATABASE,
 				UploadInputUtility.METAMODEL_ADDITIONS };
 	}
-
+	
 	@Override
 	public NounMetadata execute() {
 		this.internal = false;
@@ -50,9 +49,10 @@ public class CreateNewRdbmsExternalDatabaseReactor extends CreateNewRdbmsDatabas
 	}
 
 	@Override
-	protected Map<String, Object> editConnectionDetails(Map<String, Object> connectionDetails,
-			RdbmsTypeEnum driverEnum) {
+	protected Map<String, Object> editConnectionDetails(Map<String, Object> connectionDetails, RdbmsTypeEnum driverEnum) {
 		return connectionDetails;
 	}
-
+	
 }
+	
+

@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
+import java.util.Vector;
 
 import org.apache.logging.log4j.Logger;
 
@@ -43,7 +44,6 @@ import prerna.query.interpreters.RInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.transform.QSAliasToPhysicalConverter;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.frame.r.AbstractRFrameReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
@@ -53,15 +53,14 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
 public class RunClassificationReactor extends AbstractRFrameReactor {
-
 	/**
 	 * RunClassification(classify=[Species],attributes=["PetalLength","PetalWidth","SepalLength","SepalWidth"],
 	 * panel=[0])
 	 * RunClassification(classify=[race],attributes=["age","workclass","education","marital_status","relationship","sex","capital_gain","capital_loss","income"],
 	 * panel=[0])
 	 */
-
 	private static final String CLASS_NAME = RunClassificationReactor.class.getName();
+
 	private static final String CLASSIFICATION_COLUMN = "classify";
 
 	public RunClassificationReactor() {
@@ -293,33 +292,74 @@ public class RunClassificationReactor extends AbstractRFrameReactor {
 		}
 	}
 
+	//////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////
+	////////////////////// Input Methods///////////////////////////
+	//////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////
+
 	private String getClassificationColumn() {
-		String classificationColumn = getStringFromKeyOrCurRow(CLASSIFICATION_COLUMN, 0);
-		if (classificationColumn == null || classificationColumn.isEmpty()) {
+		// see if defined as individual key
+		GenRowStruct columnGrs = this.store.getGenRowStruct(CLASSIFICATION_COLUMN);
+		if (columnGrs != null) {
+			if (columnGrs.size() > 0) {
+				return columnGrs.get(0).toString();
+			}
+		}
+
+		// else, we assume it is the first column
+		if (this.curRow == null || this.curRow.size() == 0) {
 			String errorString = "Could not find the column predict";
 			throw new IllegalArgumentException(errorString);
 		}
-		return classificationColumn;
+		return this.curRow.get(0).toString();
 	}
 
 	private List<String> getColumns() {
+		// see if defined as individual key
 		GenRowStruct columnGrs = this.store.getGenRowStruct(keysToGet[1]);
-		if (columnGrs == null) {
+		if (columnGrs != null) {
+			if (columnGrs.size() > 0) {
+				List<Object> values = columnGrs.getAllValues();
+				List<String> strValues = new Vector<String>();
+				for (Object obj : values) {
+					strValues.add(obj.toString());
+				}
+				return strValues;
+			}
+		} else {
 			throw new IllegalArgumentException("Attribute columns must be specified.");
 		}
-		return getListStringFromKeyOrCurRow(keysToGet[1]);
+
+		// else, we assume it is column values in the curRow
+		List<Object> values = this.curRow.getAllValues();
+		List<String> strValues = new Vector<String>();
+		for (Object obj : values) {
+			strValues.add(obj.toString());
+		}
+
+		return strValues;
 	}
 
 	private String getPanelId() {
-		return getString(keysToGet[2]);
+		// see if defined as individual key
+		GenRowStruct columnGrs = this.store.getGenRowStruct(keysToGet[2]);
+		if (columnGrs != null) {
+			if (columnGrs.size() > 0) {
+				return columnGrs.get(0).toString();
+			}
+		}
+		return null;
 	}
+
+	///////////////////////// KEYS /////////////////////////////////////
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Builds a decision tree on the R frame that predicts the classify column from the attribute columns, using only the filtered rows when the frame has filters. Returns the tree as a dendrogram visualization for the panel, with its accuracy and the relevant predictors.")
-				.key(ReactorKeysEnum.ATTRIBUTES, key -> key.list(String.class))
-				.key(CLASSIFICATION_COLUMN, "The classification column");
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(CLASSIFICATION_COLUMN)) {
+			return "The classification column";
+		} else {
+			return super.getDescriptionForKey(key);
+		}
 	}
-
 }

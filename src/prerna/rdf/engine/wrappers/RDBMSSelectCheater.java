@@ -27,140 +27,231 @@
  *******************************************************************************/
 package prerna.rdf.engine.wrappers;
 
-import java.util.ArrayDeque;
-import java.util.Arrays;
-import java.util.Deque;
-import java.util.List;
-import java.util.NoSuchElementException;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.Hashtable;
+import java.util.Map;
 
-import org.eclipse.rdf4j.model.vocabulary.RDF;
-import org.eclipse.rdf4j.model.vocabulary.RDFS;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.openrdf.model.vocabulary.RDF;
+import org.openrdf.model.vocabulary.RDFS;
 
 import prerna.engine.api.IConstructStatement;
 import prerna.engine.api.IConstructWrapper;
+import prerna.engine.api.IRDBMSEngine;
+import prerna.rdf.util.SQLQueryParser;
+import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
-/**
- * Reads a SQL query as if it was a construct query: the first three columns are
- * the subject, predicate and object of a statement. A row with a predicate also
- * gives a statement that names the relationship the predicate belongs to.
- */
-public class RDBMSSelectCheater extends AbstractRDBMSSelectWrapper implements IConstructWrapper {
+public class RDBMSSelectCheater extends AbstractWrapper implements IConstructWrapper {
 
-	/** The parts of a column name that is a URI and not table.column. */
-	private static final List<String> URI_NAMES = List.of("http://semoss.org/ontologies", RDF.TYPE.stringValue(),
-			RDFS.SUBCLASSOF.stringValue(), RDFS.SUBPROPERTYOF.stringValue());
+	private static final Logger classLogger = LogManager.getLogger(RDBMSSelectCheater.class);
 
-	/** The statements that are read from the current row and not returned yet. */
-	private final Deque<IConstructStatement> statements = new ArrayDeque<>();
+	private ResultSet rs = null;
+	private Connection conn = null;
+	private Statement stmt = null;
+	private Hashtable columnTypes = new Hashtable();
+	private IConstructStatement curStmt = null;
+	private Hashtable columnTables = new Hashtable();
+	private String subjectParent = null;
+	private String subject = null;
+	private String objectParent = null;
+	private String object = null;
+	private String predParent = null;
+	private String predicate = null;
 
-	/**
-	 * Runs the query and checks that it returns at least three columns. The wrapper
-	 * is left closed when it does not.
-	 */
 	@Override
-	public void execute() throws Exception {
-		this.statements.clear();
-		super.execute();
-		if (this.numColumns < 3) {
-			close();
-			throw new IllegalArgumentException("The query must return a subject, predicate and object, but it returns "
-					+ Arrays.toString(this.headers));
+	public void execute() {
+		try {
+			curStmt = null;
+			Map<String, Object> map = (Map<String, Object>) engine.execQuery(query);
+			stmt = (Statement) map.get(IRDBMSEngine.STATEMENT_OBJECT);
+			conn = (Connection) map.get(IRDBMSEngine.CONNECTION_OBJECT);
+			rs = (ResultSet) map.get(IRDBMSEngine.RESULTSET_OBJECT);
+			setVariables(); // get the variables
+		} catch (Exception e) {
+			classLogger.error(Constants.STACKTRACE, e);
+			ConnectionUtils.closeAllConnections(conn, stmt, rs);
 		}
 	}
 
-	/**
-	 * Names each column as the query does, without the table of a table.column
-	 * name.
-	 */
-	@Override
-	protected void nameColumns() {
-		for (int i = 0; i < this.numColumns; i++) {
-			String name = this.headers[i];
-			// MOVIE.TITLE becomes TITLE, but a URI has dots too and stays as it is
-			if (name.contains(".") && URI_NAMES.stream().noneMatch(name::contains)) {
-				this.headers[i] = name.split("\\.")[1].toUpperCase();
-			}
-		}
-		this.rawHeaders = this.headers;
-	}
-
-	/**
-	 * Checks whether there is another statement. A row can give two statements, so
-	 * the next row is read only after both are returned.
-	 */
 	@Override
 	public boolean hasNext() {
-		if (this.statements.isEmpty() && moveToNextRow()) {
-			readRow();
+		boolean hasMore = false;
+		curStmt = null;
+		if (subjectParent == null && objectParent == null && predParent == null) {
+			curStmt = populateQueryResults();
+			if (curStmt != null) {
+				hasMore = true;
+			} else {
+				ConnectionUtils.closeAllConnections(conn, stmt, rs);
+			}
+		} else {
+			hasMore = true;
 		}
-		return !this.statements.isEmpty();
+		return hasMore;
 	}
 
-	/**
-	 * Returns the next statement and removes it from the ones that wait.
-	 *
-	 * @throws NoSuchElementException if there are no more statements
-	 */
+	private IConstructStatement populateQueryResults() {
+		IConstructStatement stmt = null; // I know I need to run the magic of doing multiple indexes, but this is how we
+											// run it for now i.e. assumes 3 only
+		try {
+			if (rs.next()) {
+				stmt = new ConstructStatement();
+				subject = rs.getObject(rawHeaders[0]) + "";
+				predicate = "";
+
+				// var[2] might be empty String for SQL Server because of rs metadata error - if
+				// so, get the header by index instead
+				if (!rawHeaders[2].equals("")) {
+					object = rs.getObject(rawHeaders[2]) + "";
+				} else {
+					object = rs.getObject(3).toString();
+				}
+				if (rs.getObject(rawHeaders[0]) != null && columnTables.contains(rawHeaders[0].toUpperCase())) {
+					String displayName = headers[0];
+					// subjectParent = engine.getTransformedNodeName(Constants.DISPLAY_URI +
+					// displayName, false);
+					subject = Constants.CONCEPT_URI + displayName + "/" + subject + "";
+				}
+				if (rs.getObject(rawHeaders[2]) != null && columnTables.contains(rawHeaders[2].toUpperCase())) {
+					String displayName = headers[2];
+					// objectParent = engine.getTransformedNodeName(Constants.DISPLAY_URI +
+					// displayName, false);
+					object = Constants.CONCEPT_URI + displayName + "/" + object + "";
+				}
+				if (rs.getObject(rawHeaders[1]) != null) {
+					if (!rawHeaders[1].equals("")) {
+						predicate = rs.getObject(rawHeaders[1]) + "";
+					} else {
+						predicate = rs.getObject(2) + "";
+					}
+					predParent = Utility.getQualifiedClassName(predicate);
+				}
+				stmt.setSubject(subject);
+				stmt.setObject(object);
+				stmt.setPredicate(predicate);
+			}
+		} catch (SQLException e) {
+			classLogger.error(Constants.STACKTRACE, e);
+		}
+		return stmt;
+	}
+
 	@Override
 	public IConstructStatement next() {
-		if (!hasNext()) {
-			throw new NoSuchElementException();
+		IConstructStatement retSt = null;
+		if (curStmt != null) {
+			retSt = curStmt;
+			curStmt = null;
+		} else if (subject != null && subjectParent != null) {
+			// give the subject superclass
+			retSt = makeConstruct(subject, RDF.TYPE + "", subjectParent);
+			subject = null;
+			subjectParent = null;
+		} else if (object != null && objectParent != null) {
+			// give the subject superclass
+			retSt = makeConstruct(object, RDF.TYPE + "", objectParent);
+			object = null;
+			objectParent = null;
+		} else if (predicate != null && predParent != null) {
+			// give the subject superclass
+			retSt = makeConstruct(predicate, RDFS.SUBPROPERTYOF + "", predParent);
+			predicate = null;
+			predParent = null;
 		}
-		return this.statements.remove();
+		return retSt;
+	}
+
+	private IConstructStatement makeConstruct(String subject, String predicate, String object) {
+		IConstructStatement retSt = new ConstructStatement();
+		retSt = new ConstructStatement();
+		retSt.setSubject(subject);
+		retSt.setPredicate(predicate);
+		retSt.setObject(object);
+		return retSt;
+
 	}
 
 	/**
-	 * Turns the current row into statements and adds them to the ones that wait.
-	 * The first statement is the row itself. The second one says which relationship
-	 * the predicate belongs to, and is left out for a row without a predicate.
+	 * setting variables to be used when querying for traverse freely/explore an
+	 * instance of a concept. FYI not using displaynames var because we actuallly do
+	 * the translation later when we pass through GraphDataModel.
 	 */
-	private void readRow() {
-		Object predicate = getValue(1);
-		String predicateName = predicate == null ? "" : predicate.toString();
-		addStatement(getNode(0), predicateName, getNode(2));
-		if (predicate != null) {
-			// the relationship is the predicate without its last part: .../Relation/Has for
-			// .../Relation/Has/x
-			String relation = Utility.getQualifiedClassName(predicateName);
-			if (relation != null) {
-				addStatement(predicateName, RDFS.SUBPROPERTYOF.stringValue(), relation);
+	private void setVariables() {
+		try {
+			// get rdbms type
+			// SQLQueryUtil.DB_TYPE dbType = SQLQueryUtil.DB_TYPE.H2_DB;
+			// String dbTypeString = engine.getProperty(Constants.RDBMS_TYPE);
+			// if (dbTypeString != null) {
+			// dbType = (SQLQueryUtil.DB_TYPE.valueOf(dbTypeString));
+			// }
+
+			ResultSetMetaData rsmd = rs.getMetaData();
+			int numColumns = rsmd.getColumnCount();
+
+			rawHeaders = new String[numColumns];
+			headers = new String[numColumns];
+
+			for (int colIndex = 1; colIndex <= numColumns; colIndex++) {
+				String tableName = rsmd.getTableName(colIndex);
+				String colName = rsmd.getColumnName(colIndex);
+				String logName = colName;
+
+				if (query.startsWith("SELECT")) {
+					SQLQueryParser p = new SQLQueryParser(query);
+					Hashtable<String, Hashtable<String, String>> h = p.getReturnVarsFromQuery(query);
+
+					if (h != null && !h.isEmpty()) {
+						for (String tab : h.keySet()) {
+							if (tab.equalsIgnoreCase(tableName)) {
+								for (String col : h.get(tab).keySet()) {
+									if (h.get(tab).get(col).equalsIgnoreCase(colName)) {
+										logName = col;
+										break;
+									}
+								}
+							}
+						}
+					}
+				}
+				// if(columnLabel.isEmpty() && dbType == SQLQueryUtil.DB_TYPE.SQL_Server){
+				// columnLabel = deriveTableName(columnLabel, columnLabel);
+				// }
+
+				// weird thing that happens when we have T.Title -> rs.getObject expects Title,
+				// not T.Title
+				if (logName.contains(".") && !logName.contains("http://semoss.org/ontologies")
+						&& !logName.contains(RDF.TYPE + "") && !logName.contains(RDFS.SUBCLASSOF + "")
+						&& !logName.contains(RDFS.SUBPROPERTYOF + "")) {
+					String[] logSplit = logName.split("\\.");
+					logName = logSplit[1].toUpperCase();
+				}
+
+				rawHeaders[colIndex - 1] = logName;
+				headers[colIndex - 1] = logName;
+
+				int type = rsmd.getColumnType(colIndex);
+				columnTypes.put(headers[colIndex - 1], type);
+
+				if (logName != null && logName.length() != 0) // will use this to find what is the type to strap it
+																// together
+				{
+					columnTables.put(headers[colIndex - 1], logName);
+				}
 			}
+		} catch (SQLException e) {
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 	}
 
-	/**
-	 * Reads the subject or object of a statement. A column with an upper case name
-	 * is a concept, and its values become URIs of that concept.
-	 *
-	 * @param column the column, starting at 0
-	 * @return the URI or the text of the value, which is the word null when the row
-	 *         has no value
-	 */
-	private String getNode(int column) {
-		Object value = getValue(column);
-		String header = this.headers[column];
-		// a name that is in upper case is found in the list by its own upper case form
-		if (value != null && !header.isEmpty() && Arrays.asList(this.headers).contains(header.toUpperCase())) {
-			return Constants.CONCEPT_URI + header + "/" + value;
-		}
-		return String.valueOf(value);
+	@Override
+	public void close() {
+		ConnectionUtils.closeAllConnections(null, stmt, rs);
 	}
-
-	/**
-	 * Adds one statement to the ones that wait.
-	 *
-	 * @param subject   the subject
-	 * @param predicate the predicate
-	 * @param object    the object
-	 */
-	private void addStatement(String subject, String predicate, String object) {
-		IConstructStatement statement = new ConstructStatement();
-		statement.setSubject(subject);
-		statement.setPredicate(predicate);
-		statement.setObject(object);
-		this.statements.add(statement);
-	}
-
 }

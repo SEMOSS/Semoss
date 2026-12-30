@@ -1,4 +1,4 @@
-from typing import List, Optional, Dict, Any, Union, Literal
+from typing import List, Optional, Dict, Any, Union
 from pydantic import BaseModel, field_validator
 
 from ...utils import StringEnum
@@ -30,15 +30,9 @@ class AnthropicImageContentPart(BaseModel):
     source: AnthropicMediaSourceBase64
 
 
-class AnthropicMediaSourceText(BaseModel):
-    type: Literal["text"] = "text"
-    media_type: Literal["text/plain"] = "text/plain"
-    data: str
-
-
 class AnthropicDocumentContentPart(BaseModel):
     type: str = "document"
-    source: Union[AnthropicMediaSourceBase64, AnthropicMediaSourceText]
+    source: AnthropicMediaSourceBase64
 
 
 # FOR HISTORY
@@ -70,18 +64,14 @@ class AnthropicToolUseContentPart(BaseModel):
 class AnthropicToolResultContentPart(BaseModel):
     type: str = "tool_result"
     tool_use_id: str
-    content: Union[
-        str,
-        List[
-            Union[
-                "AnthropicTextContentPart",
-                AnthropicImageContentPart,
-                AnthropicDocumentContentPart,
-            ]
-        ],
-    ]
+    content: str
 
 
+# Result block for Anthropic server-side tools (web_search,
+# code_execution, ...). Lives inside the assistant turn (unlike the regular
+# tool_result block, which only belongs in user turns). The `type` is
+# provider-specific (e.g. "web_search_tool_result") and the content is a
+# structured list of result entries rather than an opaque string.
 class AnthropicServerToolResultContentPart(BaseModel):
     type: str
     tool_use_id: str
@@ -101,25 +91,14 @@ class AnthropicThinkingContentPart(BaseModel):
     signature: Optional[str] = None
 
 
-class AnthropicCacheTTL(StringEnum):
-    FIVE_MINUTES = "5m"
-    ONE_HOUR = "1h"
-
-
 class AnthropicCacheControl(BaseModel):
     type: str = "ephemeral"
-    # Omitted entirely for the 5m default so the request matches what Anthropic
-    # expects when no explicit lifetime is requested.
-    ttl: Optional[AnthropicCacheTTL] = None
 
 
 class AnthropicTextContentPart(BaseModel):
     type: str = "text"
     text: str
     cache_control: Optional[AnthropicCacheControl] = None
-
-
-AnthropicToolResultContentPart.model_rebuild()
 
 
 class AnthropicMessage(BaseModel):
@@ -149,11 +128,12 @@ class AnthropicRequestConfig(BaseModel):
     tools: Optional[List[Dict]] = None
     tool_choice: Optional[Dict[str, str]] = None
     max_tokens: Optional[int] = None
-    extra_body: Optional[Dict[str, Any]] = None
+    temperature: Optional[float] = None
+    top_k: Optional[int] = None
+    top_p: Optional[float] = None
     container: Optional[str] = None
     stop_sequences: Optional[List[str]] = None
     thinking: Optional[Dict[str, Any]] = None
-    output_config: Optional[Dict[str, Any]] = None
 
 
 class AnthropicMessageBuilderResponse(BaseModel):

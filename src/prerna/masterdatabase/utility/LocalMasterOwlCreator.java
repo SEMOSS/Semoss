@@ -28,167 +28,181 @@
 package prerna.masterdatabase.utility;
 
 import java.util.ArrayList;
-import java.util.Arrays;
-
-import org.javatuples.Pair;
+import java.util.List;
 
 import prerna.engine.api.IDatabaseEngine;
-import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.engine.impl.owl.WriteOWLEngine;
-import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.Utility;
 
-public class LocalMasterOwlCreator extends AbstractOwlCreator {
+public class LocalMasterOwlCreator {
 
+	static private List<String> conceptsRequired = new ArrayList<String>();
+	static {
+		conceptsRequired.add("BITLY");
+		conceptsRequired.add("CONCEPT");
+		conceptsRequired.add("CONCEPTMETADATA");
+		conceptsRequired.add("ENGINE");
+		conceptsRequired.add("ENGINECONCEPT");
+		conceptsRequired.add("ENGINERELATION");
+		conceptsRequired.add("KVSTORE");
+		conceptsRequired.add("RELATION");
+		conceptsRequired.add("METAMODELPOSITION");
+	}
+	
+	private IDatabaseEngine localMasterDb;
+	
+	public LocalMasterOwlCreator(IDatabaseEngine localMasterDb) {
+		this.localMasterDb = localMasterDb;
+	}
+	
 	/**
-	 * A database's join names the two ENGINECONCEPT rows it joins by their
-	 * PHYSICALNAMEID
+	 * Determine if we need to remake the OWL
+	 * @return
 	 */
-	private static final String SOURCE_CONCEPT_RELATION = "ENGINECONCEPT.PHYSICALNAMEID.ENGINERELATION.SOURCECONCEPTID";
-	private static final String TARGET_CONCEPT_RELATION = "ENGINECONCEPT.PHYSICALNAMEID.ENGINERELATION.TARGETCONCEPTID";
+	public boolean needsRemake() {
+		/*
+		 * This is a very simple check
+		 * Just looking at the tables
+		 * Not doing anything with columns but should eventually do that
+		 */
+		
+		List<String> cleanConcepts = new ArrayList<String>();
+		List<String> concepts = localMasterDb.getPhysicalConcepts();
+		if(concepts.isEmpty()) {
+			return true;
+		}
+		for(String concept : concepts) {
+			if(concept.equals("http://semoss.org/ontologies/Concept")) {
+				continue;
+			}
+			String cTable = Utility.getInstanceName(concept);
+			cleanConcepts.add(cTable);
+		}
+		
+		if(!cleanConcepts.containsAll(conceptsRequired)) {
+			return true;
+		}
 
-	public LocalMasterOwlCreator(AbstractSqlQueryUtil queryUtil) {
-		super(queryUtil);
+		{
+			// dont need to keep adding a million things to this list
+			// just need the latest change ...
+			List<String> props = localMasterDb.getPropertyUris4PhysicalUri("http://semoss.org/ontologies/Concept/CONCEPTMETADATA");
+			if(!props.contains("http://semoss.org/ontologies/Relation/Contains/METAKEY/CONCEPTMETADATA")) {
+				return true;
+			}
+		}
+		
+		return false;
 	}
-
-	@Override
-	public void createColumnsAndTypes(AbstractSqlQueryUtil queryUtil) {
-		final String CLOB_DATATYPE_NAME = queryUtil.getClobDataTypeName();
-		final String BOOLEAN_DATATYPE_NAME = queryUtil.getBooleanDataTypeName();
-		final String TIMESTAMP_DATATYPE_NAME = queryUtil.getDateWithTimeDataType();
-		final String VARCHAR_255 = "VARCHAR(255)";
-		final String VARCHAR_800 = "VARCHAR(800)";
-
-		this.allSchemas = new ArrayList<>();
-
-		// @formatter:off
-		// the local master: a copy of the metamodel of every database, its tables, columns and
-		// joins, taken from its OWL file by AddToMasterDB.
-		// InternalUtility.synchronizeEngineMetadata copies a database in when it is missing or its
-		// OWL file has changed, and MasterDatabaseUtility reads the copies to list, search and
-		// connect concepts across databases. CONCEPT and RELATION hold the names every database
-		// shares, and ENGINECONCEPT and ENGINERELATION each database's own tables, columns and
-		// joins
-
-		// a conceptual name shared across databases: LOCALCONCEPTID is the same for a table or
-		// column of that name in every database, with one row per logical name it has (LOGICALNAME,
-		// lower case). DOMAINNAME is written as NewDomain and GLOBALID as empty. ENGINECONCEPT rows
-		// point here by LOCALCONCEPTID
-		addTable("CONCEPT", Arrays.asList(
-				Pair.with("LOCALCONCEPTID", VARCHAR_255),
-				Pair.with("CONCEPTUALNAME", VARCHAR_255),
-				Pair.with("LOGICALNAME", VARCHAR_255),
-				Pair.with("DOMAINNAME", VARCHAR_255),
-				Pair.with("GLOBALID", VARCHAR_255)));
-
-		// metadata on one table or column of a database, keyed by its ENGINECONCEPT.PHYSICALNAMEID:
-		// a METAKEY of logical for each of its logical names, or description for its description
-		addTable("CONCEPTMETADATA", Arrays.asList(
-				Pair.with("PHYSICALNAMEID", VARCHAR_255),
-				Pair.with("METAKEY", VARCHAR_800),
-				Pair.with("METAVALUE", CLOB_DATATYPE_NAME)));
-
-		// one row per database copied in: its ID, ENGINENAME, TYPE (TYPE:RDBMS, TYPE:RDF,
-		// TYPE:TINKER or TYPE:R) and MODIFIEDDATE, the time of the OWL file it was copied from,
-		// which tells synchronizeEngineMetadata when to copy it again
-		addTable("ENGINE", Arrays.asList(
-				Pair.with("ID", VARCHAR_255),
-				Pair.with("ENGINENAME", VARCHAR_255),
-				Pair.with("MODIFIEDDATE", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("TYPE", VARCHAR_255)));
-
-		// one table (concept) or column (property) of a database: ENGINE is the database's ID,
-		// SEMOSSNAME and PHYSICALNAME its pixel and physical names, PHYSICALNAMEID its own id and
-		// LOCALCONCEPTID its shared CONCEPT. A column names its table in the PARENT columns; a
-		// table has none and PK true. IGNORE_DATA marks a table whose data is in its columns (RDBMS
-		// and R), and ORIGINAL_TYPE, PROPERTY_TYPE and ADDITIONAL_TYPE give the data type as the
-		// OWL has it, its basic type (such as INT, DOUBLE or DATE) and any additional type
-		addTable("ENGINECONCEPT", Arrays.asList(
-				Pair.with("ENGINE", VARCHAR_255),
-				Pair.with("PARENTSEMOSSNAME", VARCHAR_255),
-				Pair.with("SEMOSSNAME", VARCHAR_255),
-				Pair.with("PARENTPHYSICALNAME", VARCHAR_255),
-				Pair.with("PARENTPHYSICALNAMEID", VARCHAR_255),
-				Pair.with("PHYSICALNAME", VARCHAR_255),
-				Pair.with("PHYSICALNAMEID", VARCHAR_255),
-				Pair.with("PARENTLOCALCONCEPTID", VARCHAR_255),
-				Pair.with("LOCALCONCEPTID", VARCHAR_255),
-				Pair.with("PK", BOOLEAN_DATATYPE_NAME),
-				Pair.with("IGNORE_DATA", BOOLEAN_DATATYPE_NAME),
-				Pair.with("ORIGINAL_TYPE", VARCHAR_255),
-				Pair.with("PROPERTY_TYPE", VARCHAR_255),
-				Pair.with("ADDITIONAL_TYPE", VARCHAR_255)));
-
-		// one join in a database: ENGINE is the database's ID, SOURCECONCEPTID and TARGETCONCEPTID
-		// the PHYSICALNAMEID of the two ENGINECONCEPT rows it joins, SOURCEPROPERTY and
-		// TARGETPROPERTY their pixel names, RELATIONNAME the relationship's name in the OWL,
-		// RELATIONID the shared RELATION and INSTANCERELATIONID this row's own id
-		addTable("ENGINERELATION", Arrays.asList(
-				Pair.with("RELATIONID", VARCHAR_255),
-				Pair.with("ENGINE", VARCHAR_255),
-				Pair.with("INSTANCERELATIONID", VARCHAR_255),
-				Pair.with("SOURCECONCEPTID", VARCHAR_255),
-				Pair.with("TARGETCONCEPTID", VARCHAR_255),
-				Pair.with("SOURCEPROPERTY", VARCHAR_255),
-				Pair.with("TARGETPROPERTY", VARCHAR_255),
-				Pair.with("RELATIONNAME", VARCHAR_255)));
-
-		// key and value pairs for LocalMasterConceptIdHash, which loads them into memory at its
-		// first use and writes its map back with persistBack: the ids the local master gives names,
-		// under keys such as <conceptual name>_CONCEPTUAL, <database name>_ENGINE and
-		// <start>_<end>_RELATION, so a name seen again keeps its id
-		addTable("KVSTORE", Arrays.asList(
-				Pair.with("K", VARCHAR_800),
-				Pair.with("V", VARCHAR_800)));
-
-		// a relationship between two conceptual names, shared across databases: SOURCEID and
-		// TARGETID are CONCEPT.LOCALCONCEPTID values, and GLOBALID is written as empty. Each
-		// database's own joins of the two are ENGINERELATION rows that point here by RELATIONID
-		addTable("RELATION", Arrays.asList(
-				Pair.with("ID", VARCHAR_255),
-				Pair.with("SOURCEID", VARCHAR_255),
-				Pair.with("TARGETID", VARCHAR_255),
-				Pair.with("GLOBALID", VARCHAR_255)));
-
-		// where each table sits in a database's metamodel view: one row per ENGINEID and TABLENAME
-		// with its XPOS and YPOS. SaveOwlPositionsReactor saves them, and copying a database in
-		// reads them from the position file beside its OWL
-		addTable("METAMODELPOSITION", Arrays.asList(
-				Pair.with("ENGINEID", VARCHAR_255),
-				Pair.with("TABLENAME", VARCHAR_255),
-				Pair.with("XPOS", "FLOAT"),
-				Pair.with("YPOS", "FLOAT")));
-		// @formatter:on
+	
+	/**
+	 * Remake the OWL 
+	 * @throws Exception 
+	 */
+	public void remakeOwl() throws Exception {
+		try(WriteOWLEngine owlEngine = localMasterDb.getOWLEngineFactory().getWriteOWL()) {
+			owlEngine.createEmptyOWLFile();
+			// write the new OWL
+			writeNewOwl(owlEngine);
+		}
 	}
+	
+	/**
+	 * Method that uses the OWLER to generate a new OWL structure
+	 * @param owlLocation
+	 * @throws Exception 
+	 */
+	private void writeNewOwl(WriteOWLEngine owler) throws Exception {
+		// BITLY
+		owler.addConcept("BITLY", null, null);
+		owler.addProp("BITLY", "EMBED", "VARCHAR(20000)");
+		owler.addProp("BITLY", "FANCY", "VARCHAR(800)");
+		
+		// CONCEPT
+		owler.addConcept("CONCEPT", null, null);
+		owler.addProp("CONCEPT", "LOCALCONCEPTID", "VARCHAR(255)");
+		owler.addProp("CONCEPT", "CONCEPTUALNAME", "VARCHAR(255)");
+		owler.addProp("CONCEPT", "LOGICALNAME", "VARCHAR(255)");
+		owler.addProp("CONCEPT", "DOMAINNAME", "VARCHAR(255)");
+		owler.addProp("CONCEPT", "GLOBALID", "VARCHAR(255)");
 
-	@Override
-	protected void writeRelations(WriteOWLEngine owler) throws Exception {
+		// CONCEPTMETADATA
+		owler.addConcept("CONCEPTMETADATA", null, null);
+		owler.addProp("CONCEPTMETADATA", "PHYSICALNAMEID", "VARCHAR(255)");
+		owler.addProp("CONCEPTMETADATA", "METAKEY", "VARCHAR(800)");
+		owler.addProp("CONCEPTMETADATA", "METAVALUE", "CLOB");
+
+		// ENGINE
+		owler.addConcept("ENGINE", null, null);
+		owler.addProp("ENGINE", "ID", "VARCHAR(255)");
+		owler.addProp("ENGINE", "ENGINENAME", "VARCHAR(255)");
+		owler.addProp("ENGINE", "MODIFIEDDATE", "TIMESTAMP");
+		owler.addProp("ENGINE", "TYPE", "VARCHAR(255)");
+
+		// ENGINECONCEPT
+		owler.addConcept("ENGINECONCEPT", null, null);
+		owler.addProp("ENGINECONCEPT", "ENGINE", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "PARENTSEMOSSNAME", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "SEMOSSNAME", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "PARENTPHYSICALNAME", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "PARENTPHYSICALNAMEID", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "PHYSICALNAME", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "PHYSICALNAMEID", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "PARENTLOCALCONCEPTID", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "LOCALCONCEPTID", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "PK", "BOOLEAN");
+		owler.addProp("ENGINECONCEPT", "IGNORE_DATA", "BOOLEAN");
+		owler.addProp("ENGINECONCEPT", "ORIGINAL_TYPE", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "PROPERTY_TYPE", "VARCHAR(255)");
+		owler.addProp("ENGINECONCEPT", "ADDITIONAL_TYPE", "VARCHAR(255)");
+		
+		// ENGINERELATION
+		owler.addConcept("ENGINERELATION", null, null);
+		owler.addProp("ENGINERELATION", "RELATIONID", "VARCHAR(255)");
+		owler.addProp("ENGINERELATION", "ENGINE", "VARCHAR(255)");
+		owler.addProp("ENGINERELATION", "INSTANCERELATIONID", "VARCHAR(255)");
+		owler.addProp("ENGINERELATION", "SOURCECONCEPTID", "VARCHAR(255)");
+		owler.addProp("ENGINERELATION", "TARGETCONCEPTID", "VARCHAR(255)");
+		owler.addProp("ENGINERELATION", "SOURCEPROPERTY", "VARCHAR(255)");
+		owler.addProp("ENGINERELATION", "TARGETPROPERTY", "VARCHAR(255)");
+		owler.addProp("ENGINERELATION", "RELATIONNAME", "VARCHAR(255)");
+
+		// KVSTORE
+		owler.addConcept("KVSTORE", null, null);
+		owler.addProp("KVSTORE", "K", "VARCHAR(800)");
+		owler.addProp("KVSTORE", "V", "VARCHAR(800)");
+
+		// RELATION
+		owler.addConcept("RELATION", null, null);
+		owler.addProp("RELATION", "ID", "VARCHAR(255)");
+		owler.addProp("RELATION", "SOURCEID", "VARCHAR(255)");
+		owler.addProp("RELATION", "TARGETID", "VARCHAR(255)");
+		owler.addProp("RELATION", "GLOBALID", "VARCHAR(255)");
+
 		// joins
 		owler.addRelation("ENGINE", "ENGINECONCEPT", "ENGINE.ID.ENGINECONCEPT.ENGINE");
 		owler.addRelation("ENGINE", "ENGINERELATION", "ENGINE.ID.ENGINERELATION.ENGINE");
 
 		owler.addRelation("ENGINECONCEPT", "CONCEPT", "ENGINECONCEPT.LOCALCONCEPTID.CONCEPT.LOCALCONCEPTID");
-		owler.addRelation("ENGINECONCEPT", "ENGINERELATION", SOURCE_CONCEPT_RELATION);
-		owler.addRelation("ENGINECONCEPT", "ENGINERELATION", TARGET_CONCEPT_RELATION);
+		owler.addRelation("ENGINECONCEPT", "ENGINERELATION", "ENGINECONCEPT.LOCALCONCEPTID.ENGINERELATION.SOURCECONCEPTID");
+		owler.addRelation("ENGINECONCEPT", "ENGINERELATION", "ENGINECONCEPT.LOCALCONCEPTID.ENGINERELATION.TARGETCONCEPTID");
 
 		owler.addRelation("ENGINERELATION", "RELATION", "ENGINERELATION.RELATIONID.RELATION.ID");
 
 		owler.addRelation("CONCEPT", "RELATION", "CONCEPT.LOCALCONCEPTID.RELATION.SOURCEID");
 		owler.addRelation("CONCEPT", "RELATION", "CONCEPT.LOCALCONCEPTID.RELATION.TARGETID");
-
+		
+		
+		owler.addConcept("METAMODELPOSITION", null, null);
+		owler.addProp("METAMODELPOSITION", "ENGINEID", "VARCHAR(255)");
+		owler.addProp("METAMODELPOSITION", "TABLENAME", "VARCHAR(255)");
+		owler.addProp("METAMODELPOSITION", "XPOS", "FLOAT");
+		owler.addProp("METAMODELPOSITION", "YPOS", "FLOAT");
+		
 		owler.addRelation("METAMODELPOSITION", "ENGINE", "METAMODELPOSITION.ENGINEID.ENGINE.ID");
+		
+		owler.commit();
+		owler.export();
 	}
-
-	/**
-	 * Remakes an OWL that does not join a database's joins to its tables and
-	 * columns by PHYSICALNAMEID.
-	 *
-	 * @param engine the local master whose persisted OWL is being inspected
-	 * @return true if either join is missing
-	 */
-	@Override
-	protected boolean additionalRemakeChecks(IDatabaseEngine engine) {
-		return relationMissing(engine, "ENGINECONCEPT", "ENGINERELATION", SOURCE_CONCEPT_RELATION)
-				|| relationMissing(engine, "ENGINECONCEPT", "ENGINERELATION", TARGET_CONCEPT_RELATION);
-	}
-
+	
 }

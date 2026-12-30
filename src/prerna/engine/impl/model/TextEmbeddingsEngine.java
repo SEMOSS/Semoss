@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 import org.apache.hc.core5.http.ContentType;
 import org.apache.logging.log4j.LogManager;
@@ -40,13 +41,12 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.ModelTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
-import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.AskStringModelEngineResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.om.Insight;
 import prerna.security.HttpHelperUtility;
+import prerna.util.Constants;
 
 public class TextEmbeddingsEngine extends AbstractRESTModelEngine {
 
@@ -59,8 +59,8 @@ public class TextEmbeddingsEngine extends AbstractRESTModelEngine {
 	private String endpoint;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.endpoint = this.smssProp.getProperty(ENDPOINT);
 		if (this.endpoint == null || (this.endpoint = this.endpoint.trim()).isEmpty()) {
@@ -76,8 +76,7 @@ public class TextEmbeddingsEngine extends AbstractRESTModelEngine {
 				this.batchSize = Integer.valueOf(batchSizeStr);
 			}
 		} catch (NumberFormatException e) {
-			classLogger.error("Model engine {} has an invalid {} value '{}'", this.engineId, BATCH_SIZE, batchSizeStr,
-					e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException("The SMSS has an invalid value for " + BATCH_SIZE
 					+ ". Must be an integer but found " + batchSizeStr);
 		}
@@ -114,8 +113,15 @@ public class TextEmbeddingsEngine extends AbstractRESTModelEngine {
 	}
 
 	@Override
-	protected AskModelEngineResponse askCall(InputMessage inputMessage, Insight insight, String roomId,
+	public EmbeddingsModelEngineResponse imageEmbeddingsCall(List<String> imagesToEmbed, Insight insight,
 			Map<String, Object> parameters) {
+		// TODO Auto-generated method stub
+		return null;
+	}
+
+	@Override
+	protected AskModelEngineResponse askCall(String question, Object fullPrompt, String context, Insight insight,
+			String roomId, Map<String, Object> parameters) {
 		return new AskStringModelEngineResponse("This model does not support text generation.", 0, 0);
 	}
 

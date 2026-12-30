@@ -28,6 +28,7 @@
 package prerna.reactor.insights.fs;
 
 import java.io.File;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -35,7 +36,6 @@ import java.util.regex.PatternSyntaxException;
 
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -44,6 +44,8 @@ import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
 public class SearchInsightAssetsReactor extends AbstractReactor {
+
+	private DateTimeFormatter dateTimeFormatter;
 
 	public SearchInsightAssetsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.SEARCH.getKey(),
@@ -55,6 +57,7 @@ public class SearchInsightAssetsReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		User user = insight.getUser();
+		this.dateTimeFormatter = DateTimeFormatter.ofPattern("MM/dd/yyyy HH:mm:ss").withZone(user.getZoneId());
 
 		String relativeFilePath = keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
 		String rawTerm = keyValue.get(ReactorKeysEnum.SEARCH.getKey());
@@ -96,26 +99,33 @@ public class SearchInsightAssetsReactor extends AbstractReactor {
 		}
 
 		// Recursive search
-		List<Map<String, Object>> results = FileSystemUtil.search(user, rootDir, pattern, baseLen);
+		List<Map<String, Object>> results = FileSystemUtil.search(rootDir, pattern, baseLen, dateTimeFormatter);
 
 		return new NounMetadata(results, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Recursively search files and directories within the insight's assets folder, filtered by search term and optional searching flags.")
-				.key(ReactorKeysEnum.FILE_PATH,
-						"The relative file path to search files from. This relative path should assume the file path till insight's folder and relative path should start onwards")
-				.key(ReactorKeysEnum.SEARCH, "The search term used to filter file and directory names")
-				.key(ReactorKeysEnum.OPTIONS, """
-							A list of zero or more search flags to modify matching behavior.
-						       Valid values are:
-						          "case"  - perform a case-sensitive match
-						          "word"  - match only whole words
-						          "regex" - treat the search term as a full Java regular expression
-						       If omitted, defaults to a case-insensitive file search.
-						""");
+	public String getReactorDescription() {
+		return "Recursively search files and directories within the insight's assets folder, filtered by search term and optional searching flags.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return "The relative file path to search files from. This relative path should assume the file path till insight's folder and relative path should start onwards";
+		} else if (key.equals(ReactorKeysEnum.SEARCH.getKey())) {
+			return "The search term used to filter file and directory names";
+		} else if (key.equals(ReactorKeysEnum.OPTIONS.getKey())) {
+			return """
+						A list of zero or more search flags to modify matching behavior.
+					       Valid values are:
+					          "case"  - perform a case-sensitive match
+					          "word"  - match only whole words
+					          "regex" - treat the search term as a full Java regular expression
+					       If omitted, defaults to a case-insensitive file search.
+					""";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

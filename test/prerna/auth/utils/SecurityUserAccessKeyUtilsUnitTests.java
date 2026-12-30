@@ -33,6 +33,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 
@@ -41,29 +44,36 @@ import org.junit.jupiter.api.Test;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
+import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
+import prerna.util.ConnectionUtils;
+import prerna.util.Constants;
+import prerna.util.SystemEngineRegistry;
 
-/**
- * The access keys a person makes for programs: making, using, listing and
- * deleting them.
- */
-class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
-
+public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+	
 	private static final String SMSS_USER_ACCESS_KEYS_TABLE_NAME = "SMSS_USER_ACCESS_KEYS";
 	private static final String USERID_COL = "USERID";
 	private static final String TYPE_COL = "TYPE";
 	private static final String ACCESS_KEY_COL = "ACCESSKEY";
 	private static final String SECRET_KEY_COL = "SECRETKEY";
-	private static final String SECRET_KEY_SALT_COL = "SECRETSALT";
-	private static final String DATE_CREATED_COL = "DATECREATED";
-	private static final String LAST_USED_COL = "LASTUSED";
+	private static final String SECRET_KEY_SALT_COL =  "SECRETSALT";
+	private static final String DATE_CREATED_COL =  "DATECREATED";
+	private static final String LAST_USED_COL =  "LASTUSED";
 
 	private static final String TOKEN_NAME_COL = "TOKENNAME";
 	private static final String TOKEN_DESCRIPTION_COL = "TOKENDESCRIPTION";
 
+	private static final String SMSS_USER_TABLE_NAME = "SMSS_USER";
+	private static final String SMSS_USER_USERID_COL = SMSS_USER_TABLE_NAME + "__ID";
+	private static final String NAME_COL = SMSS_USER_TABLE_NAME + "__NAME";
+	private static final String USERNAME_COL = SMSS_USER_TABLE_NAME + "__USERNAME";
+	private static final String EMAIL_COL = SMSS_USER_TABLE_NAME + "__EMAIL";
+	
 	private User user;
 	private String id = "test user id";
 	private String email = "test123@test.com";
@@ -76,30 +86,53 @@ class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	private boolean admin = true;
 	private boolean publisher = false;
 	private boolean exporter = false;
+	private String modelUsageRestriction = null;
+	private String modelUsageFrequency = null;
+	private Integer modelMaxTokens = null;
+	private Double modelMaxResponseTime = null;
 	AccessToken accessToken = null;
 
 	@BeforeEach
-	void registerTheUser() {
+	void setUp() throws SQLException {
 		user = new User();
 		user.setPrimaryLogin(prerna.auth.AuthProvider.GOOGLE);
 		accessToken = new AccessToken();
 		accessToken.setProvider(prerna.auth.AuthProvider.GOOGLE);
 		accessToken.setId(id);
 		accessToken.setName(name);
+		accessToken.setUsername("ADMIN_ADDED_USER");
 		accessToken.setEmail(email);
 		user.setGlobalAccessToken(accessToken);
 
-		boolean success = SecurityUpdateUtils.registerUser(null, id, name, email, password, type, phone, phoneextension,
-				countrycode, admin, publisher, exporter, null);
+		IRDBMSEngine securityDb = (IRDBMSEngine) SystemEngineRegistry.getSecurityDb();
+		// clear the session share table before each test
+		Connection conn = null;
+		Statement s = null;
+		List<String> tables = List.of(SMSS_USER_ACCESS_KEYS_TABLE_NAME, SMSS_USER_TABLE_NAME);
+		try {
+			conn = securityDb.getConnection();
+			s = conn.createStatement();
+			for (String t : tables) {
+				s.addBatch("DELETE FROM " + t);
+			}
+			s.executeBatch();
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, s, null);
+		}
+		boolean success = SecurityUpdateUtils.registerUser(id, name, email, password, type, phone, phoneextension,
+				countrycode, admin, publisher, exporter, modelUsageRestriction, modelUsageFrequency, modelMaxTokens,
+				modelMaxResponseTime);
 		assertTrue(success, "Insertion of new user was not successful");
 	}
-
+	
 	@Test
-	void createUserAccessToken_savesAnUnusedKeyWithItsOwnerNameAndDescription() throws Exception {
+	void testCreateUserAccessToken() throws Exception {
 		String tokenName = "test token name";
 		String tokenDescription = "test token description";
-		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(accessToken, tokenName,
-				tokenDescription);
+		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(accessToken, tokenName, tokenDescription);
 		assertNotNull(accessTokenMap);
 		assertFalse(accessTokenMap.isEmpty());
 		try (IRawSelectWrapper wrapper = getAccessKeyTableWrapper()) {
@@ -118,17 +151,16 @@ class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 
 		}
 	}
-
+	
 	@Test
-	void updateAccessTokenLastUsed_setsTheLastUsedDate() throws Exception {
+	void testUpdateAccessTokenLastUsed() throws Exception {
 		String tokenName = "test token name";
 		String tokenDescription = "test token description";
 		// add access token to table
-		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(accessToken, tokenName,
-				tokenDescription);
+		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(accessToken, tokenName, tokenDescription);
 		assertNotNull(accessTokenMap);
 		assertFalse(accessTokenMap.isEmpty());
-		String accessKey = accessTokenMap.get(ACCESS_KEY_COL);
+		String accessKey = (String)accessTokenMap.get(ACCESS_KEY_COL);
 		assertNotNull(accessKey); // verify valid access was retrieved
 		assertFalse(accessKey.equals(""));
 		// update lastUsed
@@ -142,14 +174,13 @@ class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 			assertNotNull(data.get(LAST_USED_COL));
 		}
 	}
-
+	
 	@Test
-	void validateKeysAndReturnToken_returnsTheLoginTheKeyBelongsTo() throws Exception {
+	void testValidateKeysAndReturnUser() throws Exception {
 		String tokenName = "test token name";
 		String tokenDescription = "test token description";
 		// add access token to table
-		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(accessToken, tokenName,
-				tokenDescription);
+		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(accessToken, tokenName, tokenDescription);
 		assertNotNull(accessTokenMap);
 		assertFalse(accessTokenMap.isEmpty());
 		/// verify user was added to table
@@ -167,9 +198,10 @@ class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 			assertEquals(tokenName, data.get(TOKEN_NAME_COL));
 			assertEquals(tokenDescription, data.get(TOKEN_DESCRIPTION_COL));
 		}
-		String accessKey = accessTokenMap.get(ACCESS_KEY_COL);
-		String secretKey = accessTokenMap.get(SECRET_KEY_COL);
-		AccessToken returnedAccessToken = SecurityUserAccessKeyUtils.validateKeysAndReturnToken(accessKey, secretKey);
+		String accessKey = (String)accessTokenMap.get(ACCESS_KEY_COL);
+		String secretKey = (String)accessTokenMap.get(SECRET_KEY_COL);
+		User returnedUser = SecurityUserAccessKeyUtils.validateKeysAndReturnUser(accessKey, secretKey);
+		AccessToken returnedAccessToken = returnedUser.getAccessToken(prerna.auth.AuthProvider.GOOGLE);
 		assertNotNull(returnedAccessToken);
 		assertEquals(accessToken.getProvider(), returnedAccessToken.getProvider());
 		assertEquals(accessToken.getId(), returnedAccessToken.getId());
@@ -177,39 +209,14 @@ class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 		assertEquals(accessToken.getUsername(), returnedAccessToken.getUsername());
 		assertEquals(accessToken.getEmail(), returnedAccessToken.getEmail());
 	}
-
+	
 	@Test
-	void validateKeysAndReturnToken_givesTheKeysOwnLoginWhenTheIdHasTwo() throws Exception {
-		// The same id signs in a second way, as another account with its own name
-		String otherType = prerna.auth.AuthProvider.MICROSOFT.getLabel();
-		String otherName = "Other Login";
-		String otherEmail = "other@test.com";
-		assertTrue(SecurityUpdateUtils.registerUser(null, id, otherName, otherEmail, password, otherType, phone,
-				phoneextension, countrycode, admin, publisher, exporter, null));
-		AccessToken otherLogin = new AccessToken();
-		otherLogin.setProvider(prerna.auth.AuthProvider.MICROSOFT);
-		otherLogin.setId(id);
-
-		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(otherLogin, "token name",
-				"token description");
-		AccessToken returnedAccessToken = SecurityUserAccessKeyUtils
-				.validateKeysAndReturnToken(accessTokenMap.get(ACCESS_KEY_COL), accessTokenMap.get(SECRET_KEY_COL));
-
-		assertNotNull(returnedAccessToken);
-		assertEquals(prerna.auth.AuthProvider.MICROSOFT, returnedAccessToken.getProvider());
-		assertEquals(id, returnedAccessToken.getId());
-		assertEquals(otherName, returnedAccessToken.getName());
-		assertEquals(otherEmail, returnedAccessToken.getEmail());
-	}
-
-	@Test
-	void deleteUserAccessToken_removesTheKey() throws Exception {
+	void testDeleteUserAccessToken() throws Exception {
 		/// add user and create user access token
 		String tokenName = "test token name";
 		String tokenDescription = "test token description";
 		// add access token to table
-		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(accessToken, tokenName,
-				tokenDescription);
+		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(accessToken, tokenName, tokenDescription);
 		assertNotNull(accessTokenMap);
 		assertFalse(accessTokenMap.isEmpty());
 		/// verify user was added to table
@@ -218,9 +225,10 @@ class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 			assertTrue(wrapper.hasNext());
 			assertEquals(1, wrapper.getNumRows());
 		}
-		String accessKey = accessTokenMap.get(ACCESS_KEY_COL);
-		String secretKey = accessTokenMap.get(SECRET_KEY_COL);
-		AccessToken returnedAccessToken = SecurityUserAccessKeyUtils.validateKeysAndReturnToken(accessKey, secretKey);
+		String accessKey = (String) accessTokenMap.get(ACCESS_KEY_COL);
+		String secretKey = (String) accessTokenMap.get(SECRET_KEY_COL);
+		User returnedUser = SecurityUserAccessKeyUtils.validateKeysAndReturnUser(accessKey, secretKey);
+		AccessToken returnedAccessToken = returnedUser.getAccessToken(prerna.auth.AuthProvider.GOOGLE);
 		assertNotNull(returnedAccessToken);
 		/// delete user from table
 		SecurityUserAccessKeyUtils.deleteUserAccessToken(returnedAccessToken, accessKey);
@@ -231,9 +239,9 @@ class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 			assertEquals(0, wrapper.getNumRows());
 		}
 	}
-
+	
 	@Test
-	void getUserAccessKeyInfo_returnsTheKeysNameDescriptionAndCreationDate() throws Exception {
+	void testGetUserAccessKeyInfo() throws Exception {
 		/// add user and create user access token
 		String tokenName = "test token name";
 		String tokenDescription = "test token description";
@@ -248,13 +256,13 @@ class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 			assertTrue(wrapper.hasNext());
 			assertEquals(1, wrapper.getNumRows());
 		}
-		String accessKey = accessTokenMap.get(ACCESS_KEY_COL);
-		String secretKey = accessTokenMap.get(SECRET_KEY_COL);
-		AccessToken returnedAccessToken = SecurityUserAccessKeyUtils.validateKeysAndReturnToken(accessKey, secretKey);
+		String accessKey = (String) accessTokenMap.get(ACCESS_KEY_COL);
+		String secretKey = (String) accessTokenMap.get(SECRET_KEY_COL);
+		User returnedUser = SecurityUserAccessKeyUtils.validateKeysAndReturnUser(accessKey, secretKey);
+		AccessToken returnedAccessToken = returnedUser.getAccessToken(prerna.auth.AuthProvider.GOOGLE);
 		assertNotNull(returnedAccessToken);
 		/// retrieve user access key info
-		List<Map<String, Object>> retrievedUserAccessKeyInfoMap = SecurityUserAccessKeyUtils
-				.getUserAccessKeyInfo(returnedAccessToken, accessKey);
+		List<Map<String, Object>> retrievedUserAccessKeyInfoMap = SecurityUserAccessKeyUtils.getUserAccessKeyInfo(returnedAccessToken, accessKey);
 		assertNotNull(retrievedUserAccessKeyInfoMap);
 		assertEquals(1, retrievedUserAccessKeyInfoMap.size());
 		Map<String, Object> retrievedUserAccessKeyMap = retrievedUserAccessKeyInfoMap.get(0);
@@ -268,6 +276,7 @@ class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitT
 	// used to get a wrapper on the table to validate tests
 	// this wrapper needs to be closed after use
 	private IRawSelectWrapper getAccessKeyTableWrapper() throws Exception {
+		IRDBMSEngine securityDb = (IRDBMSEngine) SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__" + USERID_COL));
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__" + TYPE_COL));

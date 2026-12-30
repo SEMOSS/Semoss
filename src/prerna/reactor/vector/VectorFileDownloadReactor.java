@@ -45,13 +45,13 @@ import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.impl.SmssUtilities;
 import prerna.om.InsightFile;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
@@ -82,10 +82,10 @@ public class VectorFileDownloadReactor extends AbstractReactor {
 		try {
 			return getDownload(engineId, fileNames);
 		} catch (SemossPixelException e) {
-			classLogger.error("Failed to process vector file download request: {}", e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to process vector file download request: {}", e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException(
 					"Error occurred attempting to download the files. Detailed message = " + e.getMessage());
 		}
@@ -110,6 +110,8 @@ public class VectorFileDownloadReactor extends AbstractReactor {
 
 		List<String> warnings = new ArrayList<>();
 
+		FileOutputStream fos = null;
+		ZipOutputStream zos = null;
 		try {
 			if (fileNames.size() == 1) {
 				String filepath = vectorDbDocumentFilePath + DIR_SEPARATOR + fileNames.get(0);
@@ -122,27 +124,43 @@ public class VectorFileDownloadReactor extends AbstractReactor {
 				Files.copy(fileToCheck, new File(outFilePath));
 			} else {
 				outFilePath = outputDir + DIR_SEPARATOR + engineNameAndId + "_files.zip";
-				try (FileOutputStream fos = new FileOutputStream(outFilePath);
-						ZipOutputStream zos = new ZipOutputStream(fos);) {
-					int fileExistsCount = 0;
-					for (String fileName : fileNames) {
-						File filetozip = new File(vectorDbDocumentFilePath + DIR_SEPARATOR + fileName);
-						if (filetozip.exists()) {
-							ZipUtils.addToZipFile(filetozip, zos);
-							fileExistsCount++;
-						} else {
-							warnings.add(fileName);
-						}
+				fos = new FileOutputStream(outFilePath);
+				zos = new ZipOutputStream(fos);
+
+				int fileExistsCount = 0;
+				for (String fileName : fileNames) {
+					File filetozip = new File(vectorDbDocumentFilePath + DIR_SEPARATOR + fileName);
+					if (filetozip.exists()) {
+						ZipUtils.addToZipFile(filetozip, zos);
+						fileExistsCount++;
+					} else {
+						warnings.add(fileName);
 					}
-					if (fileExistsCount == 0) {
-						throw new SemossPixelException(
-								"None of the files selected to download exist in the vector db to download");
-					}
+				}
+				if (fileExistsCount == 0) {
+					throw new SemossPixelException(
+							"None of the files selected to download exist in the vector db to download");
 				}
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to build vector file download package: {}", e.getMessage(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw e;
+		} finally {
+			try {
+				if (zos != null) {
+					zos.flush();
+					zos.close();
+				}
+			} catch (IOException e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
+			try {
+				if (fos != null) {
+					fos.close();
+				}
+			} catch (IOException e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
 		}
 
 		InsightFile insightFile = new InsightFile();
@@ -181,17 +199,29 @@ public class VectorFileDownloadReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"""
-								Downloads original document files from a vector database. \
-								Retrieves the actual source files that were uploaded to the vector database. \
-								Downloads a single file if one file is specified, or a zip archive containing multiple files. \
-								Returns a download key. If this is being called as an MCP, ignore the download key and alert the user it's been added to the room.\
-								""")
-				.key(FILE_NAMES, key -> key.type(List.class)
-						.description("The list of file names to download from the vector database"));
+	protected MCP_KEY_TYPE getKeyTypeForMCP(String key) {
+		if (key.equals(FILE_NAMES)) {
+			return MCP_KEY_TYPE.ARRAY;
+		}
+		return super.getKeyTypeForMCP(key);
+	}
+
+	@Override
+	public String getReactorDescription() {
+		return """
+				Downloads original document files from a vector database. \
+				Retrieves the actual source files that were uploaded to the vector database. \
+				Downloads a single file if one file is specified, or a zip archive containing multiple files. \
+				Returns a download key. If this is being called as an MCP, ignore the download key and alert the user it's been added to the room.\
+				""";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(FILE_NAMES)) {
+			return "The list of file names to download from the vector database";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

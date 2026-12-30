@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.model;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -40,7 +41,6 @@ import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -51,19 +51,12 @@ import prerna.util.Utility;
 @Deprecated
 public class LLM2Reactor extends AbstractReactor {
 
-	/**
-	 * One parameter, two accepted names - 'media' is canonical, 'image' is the
-	 * original and stays as an alias. Matches LLMReactor so a caller moving off
-	 * this deprecated reactor does not have to change the argument name too.
-	 */
-	private static final String MEDIA_KEY = ReactorKeysEnum.MEDIA.getKey() + "," + ReactorKeysEnum.IMAGE.getKey();
-
 	@Deprecated
 	public LLM2Reactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.COMMAND.getKey(),
 				ReactorKeysEnum.CONTEXT.getKey(), ReactorKeysEnum.USE_HISTORY.getKey(),
-				ReactorKeysEnum.PARAM_VALUES_MAP.getKey(), ReactorKeysEnum.ROOM_ID.getKey(), MEDIA_KEY,
-				ReactorKeysEnum.URL.getKey(), };
+				ReactorKeysEnum.PARAM_VALUES_MAP.getKey(), ReactorKeysEnum.ROOM_ID.getKey(),
+				ReactorKeysEnum.IMAGE.getKey(), ReactorKeysEnum.URL.getKey(), };
 		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0 };
 	}
 
@@ -94,45 +87,49 @@ public class LLM2Reactor extends AbstractReactor {
 				.parseBoolean(this.keyValue.getOrDefault(ReactorKeysEnum.USE_HISTORY.getKey(), "true") + "");
 		paramMap.put("use_history", useHistoryParam);
 
-		List<String> inputMedia = getMediaInputs();
-		List<String> inputMediaURLs = getMediaURLs();
+		List<String> inputImages = getImages();
+		List<String> inputImageURLs = getImageURLs();
 
-		Room room = useHistoryParam ? RoomUtils.createRoomIfNotExists(roomId, insight, modelEngine, question)
-				: RoomUtils.createRoomForStatelessAsk(roomId, insight, modelEngine, question);
-		List<String> copiedMedia = RoomUtils.copyFilesToRoomFolder(inputMedia, room, insight);
+		Room room = RoomUtils.createRoomIfNotExists(roomId, insight, modelEngine, question);
+		List<String> copiedImages = RoomUtils.copyFilesToRoomFolder(inputImages, room, insight);
 
 		InputMessage msg = InputMessage.builder(room).withSystemPrompt(context).withText(question)
-				.withModelType(modelEngine.getModelType()).withParamMap(paramMap).withMediaInputs(copiedMedia, room)
-				.withMediaUrls(inputMediaURLs).build();
+				.withModelType(modelEngine.getModelType()).withParamMap(paramMap).withMediaInputs(copiedImages, room)
+				.withMediaUrls(inputImageURLs).build();
 
 		ResponseMessage response = room.ask(msg, modelEngine);
 		return new NounMetadata(response.getModelEngineResponse().toMap(), PixelDataType.MAP,
 				PixelOperationType.OPERATION);
 	}
 
-	// ----------- media/file helpers, paramMap etc. -------------
-	/**
-	 * Media files to attach, from either accepted name. Not images-only: any file
-	 * type the model accepts travels the same way.
-	 */
+	// ----------- image/file helpers, paramMap etc. -------------
 	@Deprecated
-	private List<String> getMediaInputs() {
-		return getFileKeyValues(MEDIA_KEY);
+	public List<String> getImages() {
+		List<String> inputStrings = new ArrayList<>();
+		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.IMAGE.getKey());
+		if (grs != null && !grs.isEmpty()) {
+			int size = grs.size();
+			for (int i = 0; i < size; i++) {
+				inputStrings.add(grs.get(i).toString());
+			}
+			return inputStrings;
+		}
+		int size = this.curRow.size();
+		for (int i = 0; i < size; i++) {
+			inputStrings.add(this.curRow.get(i).toString());
+		}
+		return inputStrings;
 	}
 
 	@Deprecated
-	private List<String> getMediaURLs() {
-		return getFileKeyValues(ReactorKeysEnum.URL.getKey());
-	}
-
-	/**
-	 * Values for an aliased key definition ("media,image"), falling back to the
-	 * unnamed current row only when no alias was supplied - preserving this
-	 * reactor's original positional-argument behavior.
-	 */
-	private List<String> getFileKeyValues(String keyDefinition) {
-		List<String> inputStrings = getListStringForAliasedKey(keyDefinition);
-		if (!inputStrings.isEmpty()) {
+	public List<String> getImageURLs() {
+		List<String> inputStrings = new ArrayList<>();
+		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.URL.getKey());
+		if (grs != null && !grs.isEmpty()) {
+			int size = grs.size();
+			for (int i = 0; i < size; i++) {
+				inputStrings.add(grs.get(i).toString());
+			}
 			return inputStrings;
 		}
 		int size = this.curRow.size();
@@ -162,27 +159,37 @@ public class LLM2Reactor extends AbstractReactor {
 		return null;
 	}
 
+	@Deprecated
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("This method is used to run an LLM text-generation call").key(
-				ReactorKeysEnum.ROOM_ID,
-				"This is the room ID that will be used for storing messages. If no room id is passed in, then insight id will be used for the room")
-				.key(ReactorKeysEnum.COMMAND, "This is the prompt to execute against the LLM")
-				.key(ReactorKeysEnum.CONTEXT, "The system prompt to use for the LLM call")
-				.key(ReactorKeysEnum.MEDIA,
-						"This is an array of media file names that have already been uploaded to the insight folder. "
-								+ "Any file type is accepted - image, pdf, document, spreadsheet, audio, video - and what actually gets used depends on what the model supports.")
-				.key(ReactorKeysEnum.URL,
-						"This is an array of media file urls whose contents will be fetched when building the message content.")
-				.key(ReactorKeysEnum.PARAM_VALUES_MAP,
-						"Map containing the key-value pairs for model parameters like 'temperature', 'top_p', etc. "
-								+ "In addition, you can pass in 'full_prompt' to represent a full prompt and history via ChatML format which will ignore inputs for "
-								+ Arrays.asList(ReactorKeysEnum.COMMAND.getKey(), ReactorKeysEnum.CONTEXT.getKey(),
-										ReactorKeysEnum.USE_HISTORY.getKey()))
-				.key(ReactorKeysEnum.USE_HISTORY,
-						"Boolean true/false to determine if we should incorporate the user's chat history based on the previous chats in this insight id. "
-								+ "Default is true. This is the same as passing 'use_history' in the "
-								+ ReactorKeysEnum.PARAM_VALUES_MAP.getKey() + " key-value map");
+	public String getReactorDescription() {
+		return "This method is used to run an LLM text-generation call";
+	}
+
+	@Deprecated
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.ROOM_ID.getKey())) {
+			return "This is the room ID that will be used for storing messages. If no room id is passed in, then insight id will be used for the room";
+		} else if (key.equals(ReactorKeysEnum.COMMAND.getKey())) {
+			return "This is the prompt to execute against the LLM";
+		} else if (key.equals(ReactorKeysEnum.CONTEXT.getKey())) {
+			return "The system prompt to use for the LLM call";
+		} else if (key.equals(ReactorKeysEnum.IMAGE.getKey())) {
+			return "This is an array of image file names that have already been uploaded to the insight folder.";
+		} else if (key.equals(ReactorKeysEnum.URL.getKey())) {
+			return "This is an array of image file urls whose contents will be fetched when building the message content.";
+		} else if (key.equals(ReactorKeysEnum.PARAM_VALUES_MAP.getKey())) {
+			return "Map containing the key-value pairs for model parameters like 'temperature', 'top_p', etc. "
+					+ "In addition, you can pass in 'full_prompt' to represent a full prompt and history via ChatML format which will ignore inputs for "
+					+ Arrays.asList(ReactorKeysEnum.COMMAND.getKey(), ReactorKeysEnum.CONTEXT.getKey(),
+							ReactorKeysEnum.USE_HISTORY.getKey());
+		} else if (key.equals(ReactorKeysEnum.USE_HISTORY.getKey())) {
+			return "Boolean true/false to determine if we should incorporate the user's chat history based on the previous chats in this insight id. "
+					+ "Default is true. This is the same as passing 'use_history' in the "
+					+ ReactorKeysEnum.PARAM_VALUES_MAP.getKey() + " key-value map";
+		}
+
+		return super.getDescriptionForKey(key);
 	}
 
 }
