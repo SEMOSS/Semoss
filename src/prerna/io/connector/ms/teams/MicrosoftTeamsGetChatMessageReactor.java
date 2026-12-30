@@ -34,11 +34,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Reads one message of a Teams chat.
@@ -68,8 +66,8 @@ public class MicrosoftTeamsGetChatMessageReactor extends AbstractMicrosoftTeamsM
 	@Override
 	protected NounMetadata executeAuthenticated() {
 		this.organizeKeys();
-		String chatId = ValueUtils.trimToNull(this.keyValue.get(CHAT_ID));
-		String messageId = ValueUtils.trimToNull(this.keyValue.get(MESSAGE_ID));
+		String chatId = trimToNull(this.keyValue.get(CHAT_ID));
+		String messageId = trimToNull(this.keyValue.get(MESSAGE_ID));
 		int maxBodyChars = positiveInt(MAX_BODY_CHARS, DEFAULT_MAX_BODY_CHARS, Integer.MAX_VALUE);
 
 		if (chatId == null) {
@@ -99,9 +97,7 @@ public class MicrosoftTeamsGetChatMessageReactor extends AbstractMicrosoftTeamsM
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Read one message of a Microsoft Teams chat.")
-				.key(CHAT_ID, CHAT_ID_DESCRIPTION).key(MESSAGE_ID, MESSAGE_ID_DESCRIPTION)
-				.key(MAX_BODY_CHARS, key -> key.type(Integer.class).minimum(1).description(MAX_BODY_CHARS_DESCRIPTION));
+	public String getReactorDescription() {
+		return "Read one message of a Microsoft Teams chat.";
 	}
 }

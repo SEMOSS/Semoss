@@ -34,8 +34,6 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -72,18 +70,18 @@ public class SalesforceDeleteRecordReactor extends AbstractReactor {
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// deletes from Salesforce, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	public String getReactorDescription() {
+		return "Deletes a Salesforce record by object API name and record Id.";
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Deletes a Salesforce record by object API name and record Id.")
-				.key(SOBJECT_NAME, "Required Salesforce object API name that owns the record (for example, Contact).")
-				.key(RECORD_ID, "Required Salesforce record Id to delete.");
+	protected String getDescriptionForKey(String key) {
+		if (SOBJECT_NAME.equals(key)) {
+			return "Required Salesforce object API name that owns the record (for example, Contact).";
+		} else if (RECORD_ID.equals(key)) {
+			return "Required Salesforce record Id to delete.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

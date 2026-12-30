@@ -34,12 +34,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Starts a Teams chat with one or more people.
@@ -80,8 +77,8 @@ public class MicrosoftTeamsCreateChatReactor extends AbstractMicrosoftTeamsMessa
 	protected NounMetadata executeAuthenticated() {
 		this.organizeKeys();
 		String[] members = values(MEMBERS);
-		String chatType = ValueUtils.trimToNull(this.keyValue.get(CHAT_TYPE));
-		String topic = ValueUtils.trimToNull(this.keyValue.get(TOPIC));
+		String chatType = trimToNull(this.keyValue.get(CHAT_TYPE));
+		String topic = trimToNull(this.keyValue.get(TOPIC));
 
 		if (members == null) {
 			throw new SemossPixelException("At least one other person is required to start a Microsoft Teams chat.");
@@ -112,22 +109,19 @@ public class MicrosoftTeamsCreateChatReactor extends AbstractMicrosoftTeamsMessa
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Start a Microsoft Teams chat with one or more people, or find the existing one on one chat with somebody.")
-				.key(MEMBERS, key -> key.list(String.class).minItems(1).description(
-						"Email addresses or user ids of the other people in the chat, as a list. The signed in user is always included."))
-				.key(CHAT_TYPE, key -> key.allowedValues(MicrosoftTeamsMessageHelper.CHAT_TYPES).description(
-						"Optional kind of chat, either oneOnOne, which takes one other person, or group. Defaults to oneOnOne for one other person and group for several."))
-				.key(TOPIC,
-						"Optional title for a group chat. Microsoft Teams does not let a one on one chat have one.");
+	public String getReactorDescription() {
+		return "Start a Microsoft Teams chat with one or more people, or find the existing one on one chat with somebody.";
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// starts a chat as the user, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(MEMBERS)) {
+			return "Email addresses or user ids of the other people in the chat, passed as several values or as one comma separated value. The signed in user is always included.";
+		} else if (key.equals(CHAT_TYPE)) {
+			return "Optional kind of chat, either oneOnOne or group. Defaults to oneOnOne for one other person and group for several.";
+		} else if (key.equals(TOPIC)) {
+			return "Optional title for a group chat. Microsoft Teams does not let a one on one chat have one.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

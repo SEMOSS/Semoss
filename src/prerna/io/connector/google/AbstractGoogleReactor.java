@@ -28,16 +28,23 @@
 package prerna.io.connector.google;
 
 import prerna.auth.AuthProvider;
-import prerna.io.connector.AbstractConnectorReactor;
+import prerna.reactor.AbstractReactor;
+import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
  * Checks the user's Google login before validating inputs or calling the
  * provider.
  */
-public abstract class AbstractGoogleReactor extends AbstractConnectorReactor {
+public abstract class AbstractGoogleReactor extends AbstractReactor {
 
 	@Override
-	protected final AuthProvider getAuthProvider() {
-		return AuthProvider.GOOGLE;
+	public final NounMetadata execute() {
+		requireLogin(AuthProvider.GOOGLE);
+		return executeAuthenticated();
 	}
+
+	/**
+	 * Runs the reactor after the provider login has been checked.
+	 */
+	protected abstract NounMetadata executeAuthenticated();
 }

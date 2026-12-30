@@ -69,7 +69,7 @@ Run the following Pixel expression in an authenticated SEMOSS context:
 GitHubWebhookDeliveries(project=["<project-id>"], limit=[30]);
 ```
 
-`project` is required, and the caller needs view access to it. The result contains `count` and `deliveries`, with event, HTTP status, time, installation, and repository information. `limit` defaults to `30` and is capped at `100`.
+The caller needs view access to the linked project. Omitting `project` requires administrator access. The result contains `count` and `deliveries`, with event, HTTP status, time, installation, and repository information. `limit` defaults to `30` and is capped at `100`.
 
 The reactor queries GitHub's recent delivery feed and filters the returned page by the project's installation. Results may include other repositories in that installation, and this feed is not a durable synchronization audit log. Pair it with the project's saved branch and Monolith sync logs.
 

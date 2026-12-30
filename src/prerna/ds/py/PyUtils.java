@@ -54,14 +54,6 @@ public final class PyUtils {
 
 	public static final String PY_COMMAND_SEPARATOR = ";";
 
-	/**
-	 * Python call that drops the cached imports of the project modules under the
-	 * asset paths of the current execution, plus the MCP driver aliases in the
-	 * insight globals, so the next import reads the current .py files. Defined by
-	 * {@code smss_clear_app_imports} in gaas_tcp_server_thread_local.py.
-	 */
-	public static final String CLEAR_APP_IMPORTS_SCRIPT = "smss_clear_app_imports()";
-
 	private static Boolean pyEnabled = null;
 
 	/**
@@ -91,9 +83,7 @@ public final class PyUtils {
 	public static String determineStringType(Object obj) {
 		if (obj == null) {
 			return "None";
-		} else if (obj instanceof Number) {
-			// every number is written as a number, including the BigDecimal a JSON decimal
-			// is read as
+		} else if (obj instanceof Integer || obj instanceof Double || obj instanceof Long || obj instanceof Float) {
 			return String.valueOf(obj);
 		} else if (obj instanceof Map) {
 			return constructPyDictFromMap((Map<String, Object>) obj);

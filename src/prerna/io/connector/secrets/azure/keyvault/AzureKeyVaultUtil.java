@@ -42,7 +42,6 @@ import com.azure.security.keyvault.secrets.models.KeyVaultSecret;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonSyntaxException;
-import com.google.gson.ToNumberPolicy;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.IEngine;
@@ -70,9 +69,6 @@ public final class AzureKeyVaultUtil extends AbstractSecrets {
 
 	private SecretClient secretClient;
 
-	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
-			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
-
 	private AzureKeyVaultUtil() {
 		createSecretClient();
 	}
@@ -86,6 +82,8 @@ public final class AzureKeyVaultUtil extends AbstractSecrets {
 
 		TokenCredential creds = null;
 
+		// TODO: build out additional modes for authentication
+		// TODO: build out additional modes for authentication
 		// TODO: build out additional modes for authentication
 		String authMode = getInput(AZURE_AUTHENTICATE_MODE);
 		if (authMode == null) {
@@ -111,17 +109,17 @@ public final class AzureKeyVaultUtil extends AbstractSecrets {
 		}
 
 		if (instance == null) {
-			synchronized (AzureKeyVaultUtil.class) {
-				if (instance == null) {
-					try {
-						instance = new AzureKeyVaultUtil();
-					} catch (Exception e) {
-						classLogger.error(
-								"Failed to initialize AzureKeyVaultUtil singleton. Verify configuration for {} and {}.",
-								AZURE_KEYVAULT_NAME, AZURE_AUTHENTICATE_MODE, e);
+				synchronized (AzureKeyVaultUtil.class) {
+					if (instance == null) {
+						try {
+							instance = new AzureKeyVaultUtil();
+						} catch (Exception e) {
+							classLogger.error(
+									"Failed to initialize AzureKeyVaultUtil singleton. Verify configuration for {} and {}.",
+									AZURE_KEYVAULT_NAME, AZURE_AUTHENTICATE_MODE, e);
+						}
 					}
 				}
-			}
 		}
 
 		return instance;
@@ -160,24 +158,25 @@ public final class AzureKeyVaultUtil extends AbstractSecrets {
 			KeyVaultSecret secret = this.secretClient.getSecret(secretPath);
 			String value = secret.getValue();
 			// we assume this is a map
-			try {
-				Map<String, Object> data = GSON.fromJson(value, new TypeToken<Map<String, Object>>() {
-				}.getType());
-				return data;
-			} catch (JsonSyntaxException e) {
-				classLogger.error(
-						"Failed to parse engine secret payload from Azure Key Vault for secret path '{}' (engineId={}, catalogType={}). Expected a JSON object map.",
+				try {
+					Gson gson = new GsonBuilder().disableHtmlEscaping().create();
+					Map<String, Object> data = gson.fromJson(value, new TypeToken<Map<String, Object>>() {
+					}.getType());
+					return data;
+				} catch (JsonSyntaxException e) {
+					classLogger.error(
+							"Failed to parse engine secret payload from Azure Key Vault for secret path '{}' (engineId={}, catalogType={}). Expected a JSON object map.",
+							secretPath, engineId, eType, e);
+					throw new IllegalArgumentException(
+							"Invalid format for secret storage. Must be a valid string representation of a map");
+				}
+			} catch (Exception e) {
+				classLogger.warn(
+						"Failed to retrieve engine secrets from Azure Key Vault for secret path '{}' (engineId={}, catalogType={}). Returning empty secrets map.",
 						secretPath, engineId, eType, e);
-				throw new IllegalArgumentException(
-						"Invalid format for secret storage. Must be a valid string representation of a map");
+				return new HashMap<>();
 			}
-		} catch (Exception e) {
-			classLogger.warn(
-					"Failed to retrieve engine secrets from Azure Key Vault for secret path '{}' (engineId={}, catalogType={}). Returning empty secrets map.",
-					secretPath, engineId, eType, e);
-			return new HashMap<>();
 		}
-	}
 
 	@Override
 	public Map<String, Object> getInsightSecrets(String projectId, String projectName, String insightId) {
@@ -187,24 +186,25 @@ public final class AzureKeyVaultUtil extends AbstractSecrets {
 			KeyVaultSecret secret = this.secretClient.getSecret(secretPath);
 			String value = secret.getValue();
 			// we assume this is a map
-			try {
-				Map<String, Object> data = GSON.fromJson(value, new TypeToken<Map<String, Object>>() {
-				}.getType());
-				return data;
-			} catch (JsonSyntaxException e) {
-				classLogger.error(
-						"Failed to parse insight secret payload from Azure Key Vault for secret path '{}' (projectId={}, insightId={}). Expected a JSON object map.",
+				try {
+					Gson gson = new GsonBuilder().disableHtmlEscaping().create();
+					Map<String, Object> data = gson.fromJson(value, new TypeToken<Map<String, Object>>() {
+					}.getType());
+					return data;
+				} catch (JsonSyntaxException e) {
+					classLogger.error(
+							"Failed to parse insight secret payload from Azure Key Vault for secret path '{}' (projectId={}, insightId={}). Expected a JSON object map.",
+							secretPath, projectId, insightId, e);
+					throw new IllegalArgumentException(
+							"Invalid format for secret storage. Must be a valid string representation of a map");
+				}
+			} catch (Exception e) {
+				classLogger.warn(
+						"Failed to retrieve insight secrets from Azure Key Vault for secret path '{}' (projectId={}, insightId={}). Returning empty secrets map.",
 						secretPath, projectId, insightId, e);
-				throw new IllegalArgumentException(
-						"Invalid format for secret storage. Must be a valid string representation of a map");
+				return new HashMap<>();
 			}
-		} catch (Exception e) {
-			classLogger.warn(
-					"Failed to retrieve insight secrets from Azure Key Vault for secret path '{}' (projectId={}, insightId={}). Returning empty secrets map.",
-					secretPath, projectId, insightId, e);
-			return new HashMap<>();
 		}
-	}
 
 	@Override
 	public Map<String, Object> getInsightEncryptionSecrets(String projectId, String projectName, String insightId) {
@@ -214,27 +214,25 @@ public final class AzureKeyVaultUtil extends AbstractSecrets {
 			KeyVaultSecret secret = this.secretClient.getSecret(secretPath);
 			String value = secret.getValue();
 			// we assume this is a map
-			try {
-				Map<String, Object> data = GSON.fromJson(value, new TypeToken<Map<String, Object>>() {
-				}.getType());
-				if (data != null && data.containsKey(IV)) {
-					data.put(IV, toInitializationVector(data.get(IV)));
+				try {
+					Gson gson = new GsonBuilder().disableHtmlEscaping().create();
+					Map<String, Object> data = gson.fromJson(value, new TypeToken<Map<String, Object>>() {
+					}.getType());
+					return data;
+				} catch (JsonSyntaxException e) {
+					classLogger.error(
+							"Failed to parse insight encryption secret payload from Azure Key Vault for secret path '{}' (projectId={}, insightId={}). Expected a JSON object map.",
+							secretPath, projectId, insightId, e);
+					throw new IllegalArgumentException(
+							"Invalid format for secret storage. Must be a valid string representation of a map");
 				}
-				return data;
-			} catch (JsonSyntaxException e) {
-				classLogger.error(
-						"Failed to parse insight encryption secret payload from Azure Key Vault for secret path '{}' (projectId={}, insightId={}). Expected a JSON object map.",
+			} catch (Exception e) {
+				classLogger.warn(
+						"Failed to retrieve insight encryption secrets from Azure Key Vault for secret path '{}' (projectId={}, insightId={}). Returning empty secrets map.",
 						secretPath, projectId, insightId, e);
-				throw new IllegalArgumentException(
-						"Invalid format for secret storage. Must be a valid string representation of a map");
+				return new HashMap<>();
 			}
-		} catch (Exception e) {
-			classLogger.warn(
-					"Failed to retrieve insight encryption secrets from Azure Key Vault for secret path '{}' (projectId={}, insightId={}). Returning empty secrets map.",
-					secretPath, projectId, insightId, e);
-			return new HashMap<>();
 		}
-	}
 
 	@Override
 	public boolean appendEngineSecret(IEngine.CATALOG_TYPE eType, String engineId, String engineName, String key,
@@ -255,7 +253,8 @@ public final class AzureKeyVaultUtil extends AbstractSecrets {
 			Map<String, Object> nameValuePairs) {
 		// due to restrictions on path - only using engine id
 		String secretPath = getPathForEngine(eType, engineId);
-		String data = GSON.toJson(nameValuePairs);
+		Gson gson = new GsonBuilder().disableHtmlEscaping().create();
+		String data = gson.toJson(nameValuePairs);
 		secretClient.setSecret(new KeyVaultSecret(secretPath, data));
 		return true;
 	}
@@ -290,7 +289,8 @@ public final class AzureKeyVaultUtil extends AbstractSecrets {
 			Map<String, Object> nameValuePairs) {
 		// due to restrictions on path - only using project id
 		String secretPath = getInsightPath(projectId, insightId);
-		String data = GSON.toJson(nameValuePairs);
+		Gson gson = new GsonBuilder().disableHtmlEscaping().create();
+		String data = gson.toJson(nameValuePairs);
 		secretClient.setSecret(new KeyVaultSecret(secretPath, data));
 		return true;
 	}
@@ -300,7 +300,8 @@ public final class AzureKeyVaultUtil extends AbstractSecrets {
 			Map<String, Object> nameValuePairs) {
 		// due to restrictions on path - only using project id
 		String secretPath = getInsightPath(projectId, insightId) + "-" + INSIGHT_ENCRYPTION_NAME;
-		String data = GSON.toJson(nameValuePairs);
+		Gson gson = new GsonBuilder().disableHtmlEscaping().create();
+		String data = gson.toJson(nameValuePairs);
 		secretClient.setSecret(new KeyVaultSecret(secretPath, data));
 		return true;
 	}

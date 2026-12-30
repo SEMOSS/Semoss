@@ -36,12 +36,11 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.User;
 import prerna.io.connector.ms.AbstractMicrosoftReactor;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Utility;
 
 /**
  * Uploads a file from the insight folder into a channel.
@@ -101,7 +100,7 @@ public class MicrosoftTeamsUploadFileReactor extends AbstractMicrosoftReactor {
 			User user = this.insight.getUser();
 			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 
-			File sourceFile = getInsightFile(path);
+			File sourceFile = resolveInsightFile(path);
 			// default the name in the channel to whatever the source file is called
 			if (name == null || name.trim().isEmpty()) {
 				name = sourceFile.getName();
@@ -119,26 +118,68 @@ public class MicrosoftTeamsUploadFileReactor extends AbstractMicrosoftReactor {
 		}
 	}
 
-	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// shares a file into a team as the user, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	/**
+	 * Resolves a path against the insight folder, which is the root this reactor
+	 * uploads from.
+	 *
+	 * <p>
+	 * {@link Utility#normalizePath} collapses any {@code ..} segments and rejects a
+	 * path that climbs above its root, which is the same guard the insight asset
+	 * reactors use. Stripping a leading slash afterwards keeps an absolute path
+	 * from being read as one, so it resolves under the insight folder like any
+	 * other relative path.
+	 * </p>
+	 *
+	 * @param requestedPath path relative to the insight folder
+	 * @return the resolved, readable file
+	 * @throws SemossPixelException if the path is not valid or does not point at a
+	 *                              readable file
+	 */
+	private File resolveInsightFile(String requestedPath) {
+		String insightFolder = this.insight.getInsightFolder();
+		File insightFolderFile = new File(insightFolder);
+
+		String relativePath;
+		try {
+			relativePath = Utility.normalizePath(requestedPath.trim());
+		} catch (IllegalArgumentException e) {
+			classLogger.error("Rejected an invalid Microsoft Teams upload path '{}'", requestedPath, e);
+			throw new SemossPixelException("The file path is not valid: " + requestedPath);
+		}
+		while (relativePath.startsWith("/")) {
+			relativePath = relativePath.substring(1);
+		}
+		if (relativePath.isEmpty()) {
+			throw new SemossPixelException("File path is required to upload to a Microsoft Teams channel.");
+		}
+
+		File sourceFile = new File(insightFolderFile, relativePath);
+		if (!sourceFile.exists() || !sourceFile.isFile()) {
+			throw new SemossPixelException("No file exists in the insight folder at: " + relativePath);
+		}
+		return sourceFile;
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Upload a file from the insight folder into a Microsoft Teams channel.")
-				.key(TEAM_ID, "Microsoft Teams team ID that owns the channel.")
-				.key(CHANNEL_ID, "Microsoft Teams channel ID to upload into.")
-				.key(ReactorKeysEnum.NAME,
-						"Optional name to assign to the uploaded file in the channel. The source file name is used when omitted.")
-				.key(ReactorKeysEnum.FILE_PATH, "Path of the file to upload, relative to the insight folder.")
-				.key(FOLDER_PATH,
-						"Optional folder path relative to the channel root folder. The file lands in the channel root folder when omitted.")
-				.key(CONFLICT_BEHAVIOR, key -> key.allowedValues(MicrosoftTeamsHelper.CONFLICT_BEHAVIORS).description(
-						"Optional behavior when a file of the same name exists: fail, rename or replace. Defaults to rename."));
+	public String getReactorDescription() {
+		return "Upload a file from the insight folder into a Microsoft Teams channel.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(TEAM_ID)) {
+			return "Microsoft Teams team ID that owns the channel.";
+		} else if (key.equals(CHANNEL_ID)) {
+			return "Microsoft Teams channel ID to upload into.";
+		} else if (key.equals(ReactorKeysEnum.NAME.getKey())) {
+			return "Optional name to assign to the uploaded file in the channel. The source file name is used when omitted.";
+		} else if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return "Path of the file to upload, relative to the insight folder.";
+		} else if (key.equals(FOLDER_PATH)) {
+			return "Optional folder path relative to the channel root folder. The file lands in the channel root folder when omitted.";
+		} else if (key.equals(CONFLICT_BEHAVIOR)) {
+			return "Optional behavior when a file of the same name exists: fail, rename or replace. Defaults to rename.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

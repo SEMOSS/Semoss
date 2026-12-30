@@ -80,9 +80,8 @@ public final class SystemEngineRegistry {
 	 * We have a per-engine caller allowlist (prefix based: covers all subpackages)
 	 */
 
-	private static final Set<String> SECURITY_DB_ALLOWED = Set.of("prerna.auth", "prerna.reactor.agent.admin",
-			"prerna.reactor.security", "prerna.semoss.web.services.config", "prerna.usertracking", "prerna.util",
-			"prerna.web.conf");
+	private static final Set<String> SECURITY_DB_ALLOWED = Set.of("prerna.auth", "prerna.reactor.security",
+			"prerna.semoss.web.services.config", "prerna.util", "prerna.web.conf");
 
 	private static final Set<String> LOCAL_MASTER_DB_ALLOWED = Set.of("prerna.auth", "prerna.masterdatabase",
 			"prerna.reactor.masterdatabase", "prerna.reactor.utils", "prerna.util", "prerna.web.conf");
@@ -102,9 +101,6 @@ public final class SystemEngineRegistry {
 	private static final Set<String> NOTIFICATION_DB_ALLOWED = Set.of("prerna.auth", "prerna.notifications",
 			"prerna.util", "prerna.web.conf");
 
-	private static final Set<String> COLLABORATION_DB_ALLOWED = Set.of("prerna.auth", "prerna.collaboration",
-			"prerna.util", "prerna.web.conf");
-
 	private static final Set<String> AUDIT_LOGS_DB_ALLOWED = Set.of("prerna.auth", "prerna.engine.logging",
 			"prerna.logging", "prerna.util", "prerna.web.conf");
 
@@ -117,15 +113,13 @@ public final class SystemEngineRegistry {
 	private static final Set<String> REGISTRATION_ALLOWED = Set.of("prerna.util");
 
 	/**
-	 * The canonical set of system engine IDs, keyed by their Constants values.
-	 * InternalUtility.loadEngine() uses it to keep these engines off the normal
-	 * load path, {@link SystemDefaultEngines} builds its system database lists from
-	 * it, and {@link #getSystemEngineIds()} returns it.
+	 * The canonical set of system engine IDs, keyed by their Constants values. Used
+	 * to guard Utility.loadEngine() from accidentally loading these engines through
+	 * the normal path.
 	 */
 	static final Set<String> SYSTEM_ENGINE_IDS = Set.of(Constants.SECURITY_DB, Constants.LOCAL_MASTER_DB,
 			Constants.SCHEDULER_DB, Constants.THEMING_DB, Constants.USER_TRACKING_DB, Constants.PROMPT_DB,
-			Constants.NOTIFICATION_DB, Constants.COLLABORATION_DB, Constants.AUDIT_LOGS_DB,
-			Constants.MODEL_INFERENCE_LOGS_DB);
+			Constants.NOTIFICATION_DB, Constants.AUDIT_LOGS_DB, Constants.MODEL_INFERENCE_LOGS_DB);
 
 	/**
 	 * Cache of proxy-verified callers. The classloader check result is stable for
@@ -141,7 +135,6 @@ public final class SystemEngineRegistry {
 	private static volatile Supplier<IRDBMSEngine> userTrackingDbHolder;
 	private static volatile Supplier<IRDBMSEngine> promptDbHolder;
 	private static volatile Supplier<IRDBMSEngine> notificationDbHolder;
-	private static volatile Supplier<IRDBMSEngine> collaborationDbHolder;
 	private static volatile Supplier<IRDBMSEngine> auditLogsDbHolder;
 	private static volatile Supplier<IRDBMSEngine> modelInferenceLogsDbHolder;
 
@@ -186,11 +179,6 @@ public final class SystemEngineRegistry {
 	public static IRDBMSEngine getNotificationDb() {
 		checkAccess(NOTIFICATION_DB_ALLOWED, "NotificationDb");
 		return notificationDbHolder != null ? notificationDbHolder.get() : null;
-	}
-
-	public static IRDBMSEngine getCollaborationDb() {
-		checkAccess(COLLABORATION_DB_ALLOWED, "CollaborationDb");
-		return collaborationDbHolder != null ? collaborationDbHolder.get() : null;
 	}
 
 	public static IRDBMSEngine getAuditLogsDb() {
@@ -240,11 +228,6 @@ public final class SystemEngineRegistry {
 	/** Returns true if the NotificationDb has been loaded and registered. */
 	public static boolean isNotificationDbLoaded() {
 		return notificationDbHolder != null;
-	}
-
-	/** Returns true if the CollaborationDb has been loaded and registered. */
-	public static boolean isCollaborationDbLoaded() {
-		return collaborationDbHolder != null;
 	}
 
 	/** Returns true if the AuditLogsDb has been loaded and registered. */
@@ -297,24 +280,14 @@ public final class SystemEngineRegistry {
 
 	/**
 	 * Returns true if the given engine ID belongs to one of the known system
-	 * engines. Used by InternalUtility.loadEngine() to block the normal load path
-	 * for these engines.
+	 * engines. Used by Utility.loadEngine() to block the normal load path for these
+	 * engines.
 	 * 
 	 * @param engineId
 	 * @return
 	 */
 	public static boolean isSystemEngine(String engineId) {
 		return engineId != null && SYSTEM_ENGINE_IDS.contains(engineId);
-	}
-
-	/**
-	 * Returns the ids of every system engine, whether loaded or not, such as for
-	 * shutdown to close each one {@link #getSystemEngine} finds loaded.
-	 *
-	 * @return the system engine ids, unmodifiable
-	 */
-	public static Set<String> getSystemEngineIds() {
-		return SYSTEM_ENGINE_IDS;
 	}
 
 	/**
@@ -400,13 +373,6 @@ public final class SystemEngineRegistry {
 			IRDBMSEngine guardedNotificationDb = wrapWithGuard(engine, "NotificationDb");
 			notificationDbHolder = () -> guardedNotificationDb;
 		}
-		case Constants.COLLABORATION_DB -> {
-			if (collaborationDbHolder != null) {
-				throw new IllegalStateException("CollaborationDb is already registered");
-			}
-			IRDBMSEngine guardedCollaborationDb = wrapWithGuard(engine, "CollaborationDb");
-			collaborationDbHolder = () -> guardedCollaborationDb;
-		}
 		case Constants.AUDIT_LOGS_DB -> {
 			if (auditLogsDbHolder != null) {
 				throw new IllegalStateException("AuditLogsDb is already registered");
@@ -453,9 +419,6 @@ public final class SystemEngineRegistry {
 		}
 		case Constants.NOTIFICATION_DB -> {
 			return getNotificationDb();
-		}
-		case Constants.COLLABORATION_DB -> {
-			return getCollaborationDb();
 		}
 		case Constants.AUDIT_LOGS_DB -> {
 			return getAuditLogsDb();

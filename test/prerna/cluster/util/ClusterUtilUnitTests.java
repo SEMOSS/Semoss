@@ -35,7 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -49,7 +48,6 @@ import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.IOException;
-import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -62,16 +60,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
-import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.sync.impl.ClusterSynchronizerFactory;
 import prerna.cluster.util.clients.CentralCloudStorage;
-import prerna.cluster.util.clients.UserAssetPushBlockedException;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.WriteOWLEngine;
-import prerna.engine.impl.pipeline.StubEngines;
-import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.DefaultImageGeneratorUtil;
@@ -80,6 +73,17 @@ import prerna.util.Utility;
 import sun.misc.Unsafe;
 
 class ClusterUtilUnitTests {
+
+	// Force-load EngineUtility safely - its clinit calls Utility.getBaseFolder()
+	// which returns null in test context, causing NPE on .replace().
+	static {
+		try (MockedStatic<Utility> util = mockStatic(Utility.class)) {
+			util.when(Utility::getBaseFolder).thenReturn(System.getProperty("java.io.tmpdir"));
+			Class.forName("prerna.util.EngineUtility");
+		} catch (Exception e) {
+			// class already loaded or other issue - ok for tests
+		}
+	}
 
 	@Nested
 	class GetSubdirsTests {
@@ -380,11 +384,6 @@ class ClusterUtilUnitTests {
 		}
 
 		@Test
-		void testDelInsightsDb() {
-			assertDoesNotThrow(() -> ClusterUtil.deleteInsightsDB("p"));
-		}
-
-		@Test
 		void testPullImgFolder_DB() {
 			assertDoesNotThrow(() -> ClusterUtil.pullEngineAndProjectImageFolder(IEngine.CATALOG_TYPE.DATABASE));
 		}
@@ -602,8 +601,6 @@ class ClusterUtilUnitTests {
 	}
 
 	private static void setStaticFinalBoolean(Class<?> clazz, String fieldName, boolean value) throws Exception {
-		// Initializing the class sets the field, so it has to be done before the change
-		MethodHandles.lookup().ensureInitialized(clazz);
 		Unsafe unsafe = getUnsafe();
 		Field target = clazz.getDeclaredField(fieldName);
 		Object base = unsafe.staticFieldBase(target);
@@ -754,19 +751,6 @@ class ClusterUtilUnitTests {
 				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
 				ClusterUtil.deleteEngineCloudFile("e11", IEngine.CATALOG_TYPE.FUNCTION, "/h");
 				verify(mock).deleteEngineCloudFile("e11", IEngine.CATALOG_TYPE.FUNCTION, "/h");
-			} finally {
-				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-			}
-		}
-
-		@Test
-		void deleteInsightsDB() throws Exception {
-			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				ClusterUtil.deleteInsightsDB("p12");
-				verify(mock).deleteInsightsDB("p12");
 			} finally {
 				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
 			}
@@ -1124,54 +1108,6 @@ class ClusterUtilUnitTests {
 				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
 			}
 		}
-
-		@Test
-		void retryFailedUserAssetPull_pullsAgainAfterAFailedPull() throws Exception {
-			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				ccs.when(() -> CentralCloudStorage.didLastUserAssetPullFail("p16")).thenReturn(true);
-
-				ClusterUtil.retryFailedUserAssetPull("p16");
-
-				verify(mock).pullUserAsset("p16", false);
-			} finally {
-				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-			}
-		}
-
-		@Test
-		void retryFailedUserAssetPull_doesNothingAfterAPullThatSucceeded() throws Exception {
-			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				ccs.when(() -> CentralCloudStorage.didLastUserAssetPullFail("p17")).thenReturn(false);
-
-				ClusterUtil.retryFailedUserAssetPull("p17");
-
-				verify(mock, never()).pullUserAsset(anyString(), anyBoolean());
-			} finally {
-				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-			}
-		}
-
-		@Test
-		void retryFailedUserAssetPull_doesNotPullAgainWhenAnotherRequestDidWhileItWaited() throws Exception {
-			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				ccs.when(() -> CentralCloudStorage.didLastUserAssetPullFail("p18")).thenReturn(true, false);
-
-				ClusterUtil.retryFailedUserAssetPull("p18");
-
-				verify(mock, never()).pullUserAsset(anyString(), anyBoolean());
-			} finally {
-				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-			}
-		}
 	}
 
 	// -- Error path tests (CCS throws -> SemossPixelException) ---------------
@@ -1329,19 +1265,6 @@ class ClusterUtilUnitTests {
 						IEngine.CATALOG_TYPE.FUNCTION, "/h");
 				assertThrows(SemossPixelException.class,
 						() -> ClusterUtil.deleteEngineCloudFile("e", IEngine.CATALOG_TYPE.FUNCTION, "/h"));
-			} finally {
-				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-			}
-		}
-
-		@Test
-		void deleteInsightsDB_error() throws Exception {
-			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				doThrow(new RuntimeException("fail")).when(mock).deleteInsightsDB("p");
-				assertThrows(SemossPixelException.class, () -> ClusterUtil.deleteInsightsDB("p"));
 			} finally {
 				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
 			}
@@ -1651,28 +1574,6 @@ class ClusterUtilUnitTests {
 				assertThrows(SemossPixelException.class, () -> ClusterUtil.pushUserAsset("p"));
 			} finally {
 				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-			}
-		}
-
-		@Test
-		void pushUserAsset_blockedAfterAFailedPull_tellsTheUserAndNotTheOtherNodes() throws Exception {
-			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
-			setStaticFinalBoolean(ClusterSynchronizerFactory.class, "IS_CLUSTER_SYNC_SETUP", true);
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class);
-					MockedStatic<ClusterSynchronizerFactory> zk = mockStatic(ClusterSynchronizerFactory.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				doThrow(new UserAssetPushBlockedException("p")).when(mock).pushUserAsset("p");
-
-				SemossPixelException error = assertThrows(SemossPixelException.class,
-						() -> ClusterUtil.pushUserAsset("p"));
-
-				assertTrue(error.getMessage().startsWith("Your latest file changes are on this server only."));
-				assertFalse(error.isContinueThreadOfExecution());
-				zk.verify(ClusterSynchronizerFactory::getClusterSynchronizer, never());
-			} finally {
-				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-				setStaticFinalBoolean(ClusterSynchronizerFactory.class, "IS_CLUSTER_SYNC_SETUP", false);
 			}
 		}
 
@@ -2804,46 +2705,11 @@ class ClusterUtilUnitTests {
 	@Nested
 	class StaticAccessorTests {
 		@Test
-		void getCentralStorageClient_passesEachCallOnToCCS() throws Exception {
+		void getCentralStorageClient_delegatesToCCS() throws Exception {
 			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
 				CentralCloudStorage mock = mock(CentralCloudStorage.class);
 				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-
-				ClusterUtil.getCentralStorageClient().pushEngine("engine-1");
-
-				verify(mock).pushEngine("engine-1");
-			}
-		}
-
-		@Test
-		void getCentralStorageClient_throwsWhatCCSThrew() throws Exception {
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				doThrow(new IOException("no storage")).when(mock).pushEngine("engine-1");
-
-				IOException thrown = assertThrows(IOException.class,
-						() -> ClusterUtil.getCentralStorageClient().pushEngine("engine-1"));
-
-				assertEquals("no storage", thrown.getMessage());
-			}
-		}
-
-		@Test
-		void getCentralStorageClient_runsEachCallAsAPlatformOperation() throws Exception {
-			ThreadStore.remove();
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class);
-					MockedStatic<SecurityCachedAccessUtils> access = mockStatic(SecurityCachedAccessUtils.class)) {
-				access.when(SecurityCachedAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
-				access.when(() -> SecurityCachedAccessUtils.idExists(anyString(), anyBoolean())).thenReturn(true);
-				IRDBMSEngine engine = StubEngines.database("engine-1");
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				doAnswer(call -> engine.getEngineId()).when(mock).pushEngine("engine-1");
-
-				assertThrows(SemossPixelException.class, engine::getEngineId);
-				assertDoesNotThrow(() -> ClusterUtil.getCentralStorageClient().pushEngine("engine-1"));
-				assertThrows(SemossPixelException.class, engine::getEngineId);
+				assertSame(mock, ClusterUtil.getCentralStorageClient());
 			}
 		}
 

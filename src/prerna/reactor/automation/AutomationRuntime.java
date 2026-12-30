@@ -33,14 +33,12 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.UUID;
 
-import prerna.reactor.automation.definition.AutomationDefinitionValidator;
 import prerna.reactor.automation.utils.AutomationRuntimeUtils;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -53,26 +51,18 @@ import prerna.util.Utility;
  * with only the source selected for the current node and a bounded JSON scope.
  * This class never discovers or executes arbitrary project files.
  */
-public final class AutomationRuntime {
+final class AutomationRuntime {
 
 	private AutomationRuntime() {
 	}
 
-	public static List<Map<String, Object>> nodesForRun(
-			AutomationDefinitionValidator.ValidatedDefinition definition) {
-		return nodesForGraph(definition.nodes(), definition.edges());
-	}
-
-	/** Returns graph nodes in run-history order with runtime defaults applied. */
-	public static List<Map<String, Object>> nodesForGraph(List<Map<String, Object>> graphNodes,
-			List<Map<String, Object>> graphEdges) {
+	static List<Map<String, Object>> nodesForRun(AutomationDefinitionValidator.ValidatedDefinition definition) {
 		List<Map<String, Object>> nodes = new ArrayList<>();
-		for (Map<String, Object> original : controlOrderedNodes(graphNodes, graphEdges)) {
+		for (Map<String, Object> original : controlOrderedNodes(definition)) {
 			Map<String, Object> node = new LinkedHashMap<>(original);
 			node.putIfAbsent(AutomationConstants.NODE_FIELD_LABEL, node.get(AutomationConstants.NODE_FIELD_ID));
 			Object nodeType = node.get(AutomationConstants.NODE_FIELD_TYPE);
-			if (AutomationConstants.NODE_CONTROL_IF.equals(nodeType)
-					|| AutomationConstants.NODE_CONTROL_JEV.equals(nodeType)) {
+			if (AutomationNodeType.fromType((String) nodeType).getCategory() == AutomationNodeType.Category.CONTROL) {
 				node.remove(AutomationConstants.NODE_FIELD_OUTPUT_VAR);
 			} else if (!AutomationConstants.NODE_START.equals(nodeType)) {
 				node.putIfAbsent(AutomationConstants.NODE_FIELD_OUTPUT_VAR, defaultOutputVariable(node));
@@ -80,43 +70,6 @@ public final class AutomationRuntime {
 			nodes.add(node);
 		}
 		return nodes;
-	}
-
-	/**
-	 * Returns canonical nodes from the parent graph and every loop body. Loop-body
-	 * nodes remain ordinary source-owning nodes even though they are materialized
-	 * into run history only when an iteration executes.
-	 */
-	public static List<Map<String, Object>> allNodes(
-			AutomationDefinitionValidator.ValidatedDefinition definition) {
-		List<Map<String, Object>> nodes = new ArrayList<>();
-		for (Map<String, Object> node : definition.nodes()) {
-			nodes.add(node);
-			nodes.addAll(loopBodyNodes(node));
-		}
-		return nodes;
-	}
-
-	/** Returns the canonical nodes owned by one loop body. */
-	@SuppressWarnings("unchecked")
-	public static List<Map<String, Object>> loopBodyNodes(Map<String, Object> loopNode) {
-		Object body = loopNode.get(AutomationConstants.NODE_FIELD_BODY);
-		if (!(body instanceof Map<?, ?> bodyMap)
-				|| !(((Map<String, Object>) bodyMap).get(AutomationConstants.DOC_NODES) instanceof List<?> nodes)) {
-			return List.of();
-		}
-		return (List<Map<String, Object>>) (List<?>) nodes;
-	}
-
-	/** Returns the canonical edges owned by one loop body. */
-	@SuppressWarnings("unchecked")
-	public static List<Map<String, Object>> loopBodyEdges(Map<String, Object> loopNode) {
-		Object body = loopNode.get(AutomationConstants.NODE_FIELD_BODY);
-		if (!(body instanceof Map<?, ?> bodyMap)
-				|| !(((Map<String, Object>) bodyMap).get(AutomationConstants.DOC_EDGES) instanceof List<?> edges)) {
-			return List.of();
-		}
-		return (List<Map<String, Object>>) (List<?>) edges;
 	}
 
 	private static String defaultOutputVariable(Map<String, Object> node) {
@@ -133,23 +86,16 @@ public final class AutomationRuntime {
 	 * initialization. Runtime traversal still selects only one condition path and
 	 * remains Java-owned.
 	 */
-	static List<Map<String, Object>> controlOrderedNodes(
-			AutomationDefinitionValidator.ValidatedDefinition definition) {
-		return controlOrderedNodes(definition.nodes(), definition.edges());
-	}
-
-	/** Returns a deterministic topological order for an already validated graph. */
-	static List<Map<String, Object>> controlOrderedNodes(List<Map<String, Object>> graphNodes,
-			List<Map<String, Object>> graphEdges) {
+	static List<Map<String, Object>> controlOrderedNodes(AutomationDefinitionValidator.ValidatedDefinition definition) {
 		Map<String, Map<String, Object>> nodes = new LinkedHashMap<>();
 		Map<String, Integer> incoming = new LinkedHashMap<>();
-		for (Map<String, Object> node : graphNodes) {
+		for (Map<String, Object> node : definition.nodes()) {
 			String id = (String) node.get(AutomationConstants.NODE_FIELD_ID);
 			nodes.put(id, node);
 			incoming.put(id, 0);
 		}
 		Map<String, List<String>> outgoing = new HashMap<>();
-		for (Map<String, Object> edge : graphEdges) {
+		for (Map<String, Object> edge : definition.edges()) {
 			if (!AutomationConstants.EDGE_KIND_CONTROL.equals(edge.get(AutomationConstants.EDGE_FIELD_KIND))) {
 				continue;
 			}
@@ -182,7 +128,7 @@ public final class AutomationRuntime {
 		return ordered;
 	}
 
-	public static String startNodeId(AutomationDefinitionValidator.ValidatedDefinition definition) {
+	static String startNodeId(AutomationDefinitionValidator.ValidatedDefinition definition) {
 		for (Map<String, Object> node : definition.nodes()) {
 			if (AutomationConstants.NODE_START.equals(node.get(AutomationConstants.NODE_FIELD_TYPE))) {
 				return (String) node.get(AutomationConstants.NODE_FIELD_ID);
@@ -191,15 +137,10 @@ public final class AutomationRuntime {
 		throw new IllegalArgumentException("Automation definition has no trigger.start node.");
 	}
 
-	public static Map<String, Map<String, String>> controlTargets(
+	static Map<String, Map<String, String>> controlTargets(
 			AutomationDefinitionValidator.ValidatedDefinition definition) {
-		return controlTargets(definition.edges());
-	}
-
-	/** Indexes each control edge by source node and source port. */
-	public static Map<String, Map<String, String>> controlTargets(List<Map<String, Object>> edges) {
 		Map<String, Map<String, String>> targets = new LinkedHashMap<>();
-		for (Map<String, Object> edge : edges) {
+		for (Map<String, Object> edge : definition.edges()) {
 			if (!AutomationConstants.EDGE_KIND_CONTROL.equals(edge.get(AutomationConstants.EDGE_FIELD_KIND))) {
 				continue;
 			}
@@ -211,77 +152,154 @@ public final class AutomationRuntime {
 		return targets;
 	}
 
-	/** Returns the sole zero-incoming node in an already validated loop body. */
-	public static String graphEntryNodeId(List<Map<String, Object>> nodes, List<Map<String, Object>> edges) {
-		Map<String, Integer> incoming = new LinkedHashMap<>();
-		for (Map<String, Object> node : nodes) {
-			incoming.put((String) node.get(AutomationConstants.NODE_FIELD_ID), 0);
-		}
-		for (Map<String, Object> edge : edges) {
+	static Map<String, List<String>> controlOutgoingTargets(
+			AutomationDefinitionValidator.ValidatedDefinition definition) {
+		Map<String, List<String>> targets = new LinkedHashMap<>();
+		for (Map<String, Object> edge : definition.edges()) {
 			if (AutomationConstants.EDGE_KIND_CONTROL.equals(edge.get(AutomationConstants.EDGE_FIELD_KIND))) {
-				incoming.compute((String) edge.get(AutomationConstants.EDGE_FIELD_TARGET),
-						(ignored, count) -> count + 1);
+				String source = (String) edge.get(AutomationConstants.EDGE_FIELD_SOURCE);
+				String target = (String) edge.get(AutomationConstants.EDGE_FIELD_TARGET);
+				targets.computeIfAbsent(source, ignored -> new ArrayList<>()).add(target);
 			}
 		}
-		return incoming.entrySet().stream().filter(entry -> entry.getValue() == 0).map(Map.Entry::getKey).findFirst()
-				.orElseThrow(() -> new IllegalArgumentException("Loop body has no entry node."));
+		return targets;
 	}
 
 	/**
-	 * Builds the Python invocation for one persisted node source.
-	 *
-	 * <p>
-	 * The logical {@code scope} remains the public node contract. The serialized
-	 * transport contains changed values plus placeholders for aliases rebound to
-	 * live Insight-owned frames or retained JSON values.
-	 *
-	 * @param source             persisted Python source defining {@code run(scope)}
-	 * @param scope              bounded run scope supplied by the Java scheduler
-	 * @param outputVariable     node output alias used in diagnostics
-	 * @param frameBindings      scope aliases backed by live Python frames
-	 * @param valueBindings      scope aliases backed by retained JSON values
-	 * @return Python script that invokes the Automation runtime boundary
-	 * @throws IllegalStateException when the Automation Python runtime is unavailable
+	 * Runs one node module with the workflow scope supplied by the Java scheduler.
 	 */
-	public static String buildNodeInvocationScript(String source, Map<String, Object> scope, String outputVariable,
-			Map<String, String> frameBindings, Collection<String> valueBindings) {
+	static String buildNodeInvocationScript(String source, Map<String, Object> scope, String runId) {
+		return buildPythonInvocation("execute_node", source, scope, runId);
+	}
+
+	/**
+	 * Executes trigger Python in an isolated module and returns its non-private,
+	 * JSON-compatible globals. A trigger may also return a map from
+	 * {@code run(scope)} to define computed globals.
+	 */
+	static String buildTriggerInvocationScript(String source, Map<String, Object> scope, String runId) {
+		return buildPythonInvocation("execute_trigger", source, scope, runId);
+	}
+
+	/**
+	 * Applies the same retained-value boundary to a result completed by Java after
+	 * the node's initial Python call, such as a monitored agent run.
+	 */
+	static String buildPreparedNodeResultScript(Object value) {
+		String encodedValue = encode(AutomationRuntimeUtils.toBoundedRuntimeJson(value,
+				AutomationConstants.RETAINED_DATA_MAX_VALUE_BYTES, "Automation node result"));
+		String invocation = """
+				_automation_data_state = globals().setdefault("_automation_data_state", {})
+				_automation_runtime.prepare_node_result(
+				    "%s", %d, %d, %d, %d, %d, _automation_data_state)
+				""".formatted(encodedValue, AutomationConstants.NODE_OUTPUT_MAX_BYTES,
+				AutomationConstants.DATA_REFERENCE_INLINE_MAX_BYTES,
+				AutomationConstants.RETAINED_DATA_MAX_VALUE_BYTES,
+				AutomationConstants.RETAINED_DATA_MAX_RUN_BYTES,
+				AutomationConstants.RETAINED_DATA_MAX_RUN_VALUES);
+		return runtimeModuleScript(invocation);
+	}
+
+	/** Builds the Python call that reads one bounded page from run-owned data. */
+	static String buildDataPageInvocationScript(AutomationDataReference reference, int offset, int limit) {
+		String invocation = """
+				_automation_data_state = globals().setdefault("_automation_data_state", {})
+				_automation_runtime.read_data_page(
+				    %s, %d, %d, %d, _automation_data_state)
+				""".formatted(AutomationRuntimeUtils.GSON.toJson(reference.toMap()), offset, limit,
+				AutomationConstants.NODE_OUTPUT_MAX_BYTES);
+		return runtimeModuleScript(invocation);
+	}
+
+	private static String buildPythonInvocation(String function, String source, Map<String, Object> scope,
+			String runId) {
+		String encodedScope = encode(AutomationRuntimeUtils.toBoundedRuntimeJson(scope != null ? scope : Map.of(),
+				AutomationConstants.RUN_SCOPE_MAX_BYTES, "Automation run scope"));
+		String encodedSource = encode(source != null ? source : "");
+		String invocation;
+		if ("execute_node".equals(function)) {
+			invocation = """
+					_automation_data_state = globals().setdefault("_automation_data_state", {})
+					_automation_runtime.execute_node(
+					    "%s", "%s", %d, %d, %d, %d, %d, %s, _automation_data_state)
+					""".formatted(encodedScope, encodedSource, AutomationConstants.NODE_OUTPUT_MAX_BYTES,
+						AutomationConstants.DATA_REFERENCE_INLINE_MAX_BYTES,
+						AutomationConstants.RETAINED_DATA_MAX_VALUE_BYTES,
+						AutomationConstants.RETAINED_DATA_MAX_RUN_BYTES,
+						AutomationConstants.RETAINED_DATA_MAX_RUN_VALUES,
+						AutomationRuntimeUtils.GSON.toJson(runId));
+		} else {
+			invocation = """
+					_automation_data_state = globals().setdefault("_automation_data_state", {})
+					_automation_runtime.execute_trigger(
+					    "%s", "%s", %d, %d, %d, %d, %d, %s, _automation_data_state)
+					""".formatted(encodedScope, encodedSource, AutomationConstants.NODE_OUTPUT_MAX_BYTES,
+						AutomationConstants.DATA_REFERENCE_INLINE_MAX_BYTES,
+						AutomationConstants.RETAINED_DATA_MAX_VALUE_BYTES,
+						AutomationConstants.RETAINED_DATA_MAX_RUN_BYTES,
+						AutomationConstants.RETAINED_DATA_MAX_RUN_VALUES,
+						AutomationRuntimeUtils.GSON.toJson(runId));
+		}
+		return runtimeModuleScript(invocation);
+	}
+
+	private static String runtimeModuleScript(String invocation) {
 		Path runtimePath = Path.of(Utility.getBaseFolder(), Constants.PY_BASE_FOLDER, "semoss_automation_runtime.py")
 				.toAbsolutePath().normalize();
 		if (!Files.isRegularFile(runtimePath)) {
 			throw new IllegalStateException("Automation Python runtime is unavailable: " + runtimePath);
 		}
+		return buildPythonInvocation(invocation, runtimePath);
+	}
+
+	static String buildPythonInvocation(String function, String source, Map<String, Object> scope,
+			Path runtimePath) {
+		String encodedScope = encode(AutomationRuntimeUtils.toBoundedRuntimeJson(scope != null ? scope : Map.of(),
+				AutomationConstants.RUN_SCOPE_MAX_BYTES, "Automation run scope"));
+		String encodedSource = encode(source != null ? source : "");
+		String invocation = """
+				_automation_data_state = globals().setdefault("_automation_data_state", {})
+				_automation_runtime.%s(
+				    "%s", "%s", %d, %d, %d, %d, %d, null, _automation_data_state)
+				""".formatted(function, encodedScope, encodedSource, AutomationConstants.NODE_OUTPUT_MAX_BYTES,
+				AutomationConstants.DATA_REFERENCE_INLINE_MAX_BYTES, AutomationConstants.RETAINED_DATA_MAX_VALUE_BYTES,
+				AutomationConstants.RETAINED_DATA_MAX_RUN_BYTES, AutomationConstants.RETAINED_DATA_MAX_RUN_VALUES);
+		return buildPythonInvocation(invocation, runtimePath);
+	}
+
+	private static String buildPythonInvocation(String invocation, Path runtimePath) {
+		String suffix = UUID.randomUUID().toString().replace("-", "");
+		String runFunction = "_automation_run_" + suffix;
+		String importer = "_automation_importlib_" + suffix;
+		String spec = "_automation_spec_" + suffix;
+		String runtime = "_automation_runtime_" + suffix;
+		String result = "_automation_result_" + suffix;
+		StringBuilder indentedInvocation = new StringBuilder();
+		for (String line : invocation.replace("_automation_runtime", runtime).split("\\R")) {
+			indentedInvocation.append("        ").append(line).append('\n');
+		}
 		return """
-				import importlib.util as _automation_importlib
-				_automation_spec = _automation_importlib.spec_from_file_location(
-				    "_semoss_automation_runtime", %s)
-				_automation_runtime = _automation_importlib.module_from_spec(_automation_spec)
-				_automation_spec.loader.exec_module(_automation_runtime)
-				_automation_runtime.execute_node("%s", "%s", %d, %s, globals(), %s, %s)
-				""".formatted(AutomationRuntimeUtils.GSON.toJson(runtimePath.toString()),
-				encode(AutomationRuntimeUtils.toBoundedRuntimeJson(scope != null ? scope : Map.of(),
-						AutomationConstants.RUN_SCOPE_MAX_BYTES, "Automation run scope")),
-				encode(source != null ? source : ""), AutomationConstants.NODE_OUTPUT_MAX_BYTES,
-				AutomationRuntimeUtils.GSON.toJson(outputVariable),
-				AutomationRuntimeUtils.GSON.toJson(frameBindings != null ? frameBindings : Map.of()),
-				AutomationRuntimeUtils.GSON.toJson(valueBindings != null ? valueBindings : List.of()));
-	}
-
-	/** Builds a node invocation with no retained JSON-backed scope values. */
-	public static String buildNodeInvocationScript(String source, Map<String, Object> scope, String outputVariable,
-			Map<String, String> frameBindings) {
-		return buildNodeInvocationScript(source, scope, outputVariable, frameBindings, List.of());
-	}
-
-	/** Builds a node invocation with no live frame-backed scope values. */
-	public static String buildNodeInvocationScript(String source, Map<String, Object> scope, String outputVariable) {
-		return buildNodeInvocationScript(source, scope, outputVariable, Map.of());
+				def %s():
+				    import importlib.util as %s
+				    %s = %s.spec_from_file_location("_semoss_automation_runtime", %s)
+				    %s = %s.module_from_spec(%s)
+				    %s.loader.exec_module(%s)
+				%s
+				try:
+				    %s = %s()
+				finally:
+				    del %s
+				globals().pop("%s")
+				""".formatted(runFunction, importer, spec, importer,
+				AutomationRuntimeUtils.GSON.toJson(runtimePath.toString()), runtime, importer, spec, spec, runtime,
+				indentedInvocation, result, runFunction, runFunction, result);
 	}
 
 	/**
 	 * Returns each trigger global's declared default for Get/Save responses and
 	 * playground defaults.
 	 */
-	public static Map<String, Object> declaredGlobals(AutomationDefinitionValidator.ValidatedDefinition definition) {
+	static Map<String, Object> declaredGlobals(AutomationDefinitionValidator.ValidatedDefinition definition) {
 		for (Map<String, Object> node : definition.nodes()) {
 			if (AutomationConstants.NODE_START.equals(node.get(AutomationConstants.NODE_FIELD_TYPE))) {
 				return triggerGlobalDefaults(node);
@@ -294,7 +312,7 @@ public final class AutomationRuntime {
 	 * Returns the trigger declarations held in
 	 * {@code trigger.start.config.globals}.
 	 */
-	public static List<Map<String, Object>> triggerGlobalDefinitions(
+	static List<Map<String, Object>> triggerGlobalDefinitions(
 			AutomationDefinitionValidator.ValidatedDefinition definition) {
 		for (Map<String, Object> node : definition.nodes()) {
 			if (AutomationConstants.NODE_START.equals(node.get(AutomationConstants.NODE_FIELD_TYPE))) {
@@ -321,10 +339,23 @@ public final class AutomationRuntime {
 	}
 
 	/**
+	 * Returns the optional setup source held in
+	 * {@code trigger.start.config.pythonSource}.
+	 */
+	@SuppressWarnings("unchecked")
+	static String triggerSource(Map<String, Object> node) {
+		Object rawConfig = node.get(AutomationConstants.NODE_FIELD_CONFIG);
+		if (rawConfig instanceof Map<?, ?> raw) {
+			return sourceValue(((Map<String, Object>) raw).get(AutomationConstants.CONFIG_PYTHON_SOURCE));
+		}
+		return null;
+	}
+
+	/**
 	 * Returns the declared default for each trigger global the run should seed into
 	 * scope.
 	 */
-	public static Map<String, Object> triggerGlobalDefaults(Map<String, Object> node) {
+	static Map<String, Object> triggerGlobalDefaults(Map<String, Object> node) {
 		Map<String, Object> globals = new LinkedHashMap<>();
 		for (Map<String, Object> global : triggerGlobalDefinitions(node)) {
 			if (global.get("name") instanceof String name
@@ -341,7 +372,7 @@ public final class AutomationRuntime {
 	 * run-history reader compare a child agent's returned workspace against this
 	 * value, so they resolve it the same way.
 	 */
-	public static String configuredAgentWorkspaceId(Map<String, Object> node) {
+	static String configuredAgentWorkspaceId(Map<String, Object> node) {
 		if (!AutomationConstants.NODE_AGENT_RUN.equals(node.get(AutomationConstants.NODE_FIELD_TYPE))) {
 			return null;
 		}
@@ -360,7 +391,7 @@ public final class AutomationRuntime {
 		return value instanceof String source && !source.isBlank() ? source : null;
 	}
 
-	public static Object normalizeNodeResult(Object output) {
+	static Object normalizeNodeResult(Object output) {
 		Object value = output;
 		if (value instanceof String string) {
 			try {
@@ -380,42 +411,6 @@ public final class AutomationRuntime {
 			return result;
 		}
 		return value;
-	}
-
-	/**
-	 * Decodes the runtime-owned Python result envelope. User values remain nested in
-	 * the envelope, so ordinary JSON cannot impersonate a retained frame.
-	 *
-	 * @param output raw value returned by the Python translator
-	 * @return decoded ordinary value or retained-frame signal
-	 * @throws IllegalStateException when the runtime envelope is malformed
-	 */
-	public static NodeResult decodeNodeResult(Object output) {
-		Object normalized = normalizeNodeResult(output);
-		if (!(normalized instanceof Map<?, ?> result)
-				|| !(result.get(AutomationConstants.INTERNAL_NODE_RESULT_KIND) instanceof String kind)) {
-			throw new IllegalStateException("Python automation node returned an invalid runtime result.");
-		}
-		if (AutomationConstants.INTERNAL_NODE_RESULT_KIND_VALUE.equals(kind)) {
-			if (result.size() != 2 || !result.containsKey(AutomationConstants.INTERNAL_NODE_RESULT_VALUE)) {
-				throw new IllegalStateException("Python automation value result is missing its value.");
-			}
-			return new NodeResult(result.get(AutomationConstants.INTERNAL_NODE_RESULT_VALUE), false);
-		}
-		if (AutomationConstants.INTERNAL_NODE_RESULT_KIND_FRAME.equals(kind)) {
-			if (result.size() != 1) {
-				throw new IllegalStateException("Python automation frame result contains unexpected values.");
-			}
-			return new NodeResult(null, true);
-		}
-		throw new IllegalStateException("Python automation node returned an unknown runtime result kind.");
-	}
-
-	/** Decoded result returned by the Python Automation runtime. */
-	public record NodeResult(Object value, boolean frame) {
-		public NodeResult(Object value) {
-			this(value, false);
-		}
 	}
 
 	private static String encode(String value) {
