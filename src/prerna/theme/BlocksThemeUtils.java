@@ -53,17 +53,18 @@ import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class BlocksThemeUtils extends AbstractThemeUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(BlocksThemeUtils.class);
 
 	private static final String BLOCK_QUERY = "INSERT INTO " + ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName()
-			+ " (ID, NAME, SECTION, HOVER_TEXT, BLOCK_JSON, DATE_ADDED, IS_LATEST, CREATED_BY, CREATED_BY_TYPE) "
-			+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+			+ " (ID, NAME, SECTION, HOVER_TEXT, BLOCK_JSON, DATE_ADDED, IS_LATEST, CREATED_BY) "
+			+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 
 	public static String[] BLOCK_COLUMN_NAMES = new String[] { "ID", "NAME", "SECTION", "HOVER_TEXT", "BLOCK_JSON",
-			"DATE_ADDED", "IS_LATEST", "CREATED_BY", "CREATED_BY_TYPE" };
+			"DATE_ADDED", "IS_LATEST", "CREATED_BY" };
 
 	private BlocksThemeUtils() {
 
@@ -226,8 +227,6 @@ public class BlocksThemeUtils extends AbstractThemeUtils {
 				blockPS.setBoolean(parameterIndex++, true);
 				// blockPS.setBoolean(parameterIndex++, true); // IS_LATEST
 				blockPS.setString(parameterIndex++, String.valueOf(blockDetails.get("created_by"))); // CREATED_BY
-				themeDb.getQueryUtil().setNullableString(blockPS, parameterIndex++,
-						(String) blockDetails.get("created_by_type")); // CREATED_BY_TYPE
 			});
 		} catch (Exception e) {
 			classLogger.error(Constants.STACKTRACE, e);
@@ -253,6 +252,12 @@ public class BlocksThemeUtils extends AbstractThemeUtils {
 			classLogger.error(Constants.STACKTRACE, e);
 			return false;
 		}
+	}
+
+	public static String[] getThemeColTypes(AbstractSqlQueryUtil queryUtil) {
+		return new String[] { "varchar(255)", "varchar(255)", "varchar(255)", "varchar(500)",
+				queryUtil.getClobDataTypeName(), queryUtil.getDateWithTimeDataType(),
+				queryUtil.getBooleanDataTypeName(), "varchar(255)" };
 	}
 
 }

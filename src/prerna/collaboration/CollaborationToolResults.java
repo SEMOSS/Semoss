@@ -219,9 +219,7 @@ final class CollaborationToolResults {
 	// a message this run has already seen whole, with no more of its body in this copy, keeps only what names it
 	@SuppressWarnings("unchecked")
 	private static void stubSeenMail(Object result, Map<String, Integer> seen) {
-		// A thread read explicitly asks to see the messages again, including their bodies and recipients.
-		if (seen == null || !(result instanceof Map<?, ?> page) || page.containsKey("conversationId")
-				|| !(page.get("messages") instanceof List<?> messages)) {
+		if (seen == null || !(result instanceof Map<?, ?> page) || !(page.get("messages") instanceof List<?> messages)) {
 			return;
 		}
 		for (Object item : messages) {
@@ -465,7 +463,7 @@ final class CollaborationToolResults {
 		}
 	}
 
-	private static String ownEmail(User user) {
+	static String ownEmail(User user) {
 		try {
 			String email = user == null ? null : MicrosoftLoginUtils.getMicrosoftEmail(user);
 			return email == null ? "" : email.toLowerCase(Locale.ROOT);

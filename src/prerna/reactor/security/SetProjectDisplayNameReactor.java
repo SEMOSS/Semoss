@@ -28,15 +28,12 @@
 package prerna.reactor.security;
 
 import java.io.IOException;
-import java.nio.file.Path;
-import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.engine.impl.SmssFile;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -44,7 +41,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
-import prerna.util.ProjectSyncUtility;
+import prerna.util.InternalUtility;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
@@ -71,23 +68,17 @@ public class SetProjectDisplayNameReactor extends AbstractReactor {
 			throw new IllegalArgumentException(e.getMessage());
 		}
 
-		// update smss file, in-memory project object, and push to cloud, under the lock
-		// every save of this smss holds, so two saves at once keep both changes
-		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
-		lock.lock();
-		try {
-			IProject project = Utility.getProject(projectId);
-			if (project != null) {
-				try {
-					SmssFile.update(Path.of(project.getSmssFilePath()), Constants.PROJECT_DISPLAY_NAME, displayName);
-				} catch (IOException e) {
-					classLogger.error("Failed to write the display name to the smss file of project {}", projectId, e);
-				}
-				project.setDisplayName(displayName);
-				ClusterUtil.pushProjectSmss(projectId);
+		// update smss file, in-memory project object, and push to cloud
+		IProject project = Utility.getProject(projectId);
+		if (project != null) {
+			String smssFilePath = project.getSmssFilePath();
+			try {
+				InternalUtility.changePropertiesFileValue(smssFilePath, Constants.PROJECT_DISPLAY_NAME, displayName);
+			} catch (IOException e) {
+				classLogger.error("Error occurred updating the project smss file for display name", e);
 			}
-		} finally {
-			lock.unlock();
+			project.setDisplayName(displayName);
+			ClusterUtil.pushProjectSmss(projectId);
 		}
 
 		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);

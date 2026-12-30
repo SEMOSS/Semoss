@@ -93,8 +93,7 @@ public class ServerLogsJDBCAppender extends AbstractBatchingJdbcAppender {
 		put(values, "LOGGER_LOCATION", SemossLogUtils.appendSourceInfo(event));
 		put(values, "THREAD_NAME", event.getThreadName());
 		put(values, "LOG_TIMESTAMP", new Timestamp(event.getTimeMillis()));
-		// the row is built from the event, so the layout's %maskMsg never runs on it
-		put(values, "MESSAGE", MaskingPatternConverter.mask(event.getMessage().getFormattedMessage()));
+		put(values, "MESSAGE", event.getMessage().getFormattedMessage());
 		return values;
 	}
 

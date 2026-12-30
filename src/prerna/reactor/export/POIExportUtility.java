@@ -216,7 +216,7 @@ public class POIExportUtility {
 					}
 				}
 			} catch (Exception e) {
-				classLogger.debug("The value {} is not a number of decimals to round to", round);
+				// ignore
 			}
 			if (format == null && (hasPrepend || hasAppend)) {
 				format = "General";
@@ -247,8 +247,7 @@ public class POIExportUtility {
 					metamodelAdditionalDataType = customDataFormat.get("type").toLowerCase();
 				}
 			} catch (JsonSyntaxException e) {
-				// the additional type is the name of a format, which is read below, and not
-				// a map
+				// ignore
 			} catch (Exception e) {
 				classLogger.error("Failed to parse metamodel additional data type formatting {}",
 						metamodelAdditionalDataType, e);
@@ -275,7 +274,7 @@ public class POIExportUtility {
 					}
 				}
 			} catch (Exception e) {
-				classLogger.debug("The value {} is not a number of decimals to round to", round);
+				// ignore
 			}
 			if (format == null && (hasPrepend || hasAppend)) {
 				format = "General";
