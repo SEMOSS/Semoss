@@ -32,7 +32,6 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.engine.api.IModelEngine;
@@ -40,12 +39,8 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
-import prerna.engine.impl.pipeline.AgentRunOperation;
 import prerna.om.Insight;
-import prerna.om.ThreadStore;
-import prerna.reactor.agent.AgentUseAccess;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 /**
  * Fire-and-forget background naming for agent-run rooms, mirroring the
@@ -82,57 +77,49 @@ public final class AgentRoomNamer {
 	}
 
 	/**
-	 * Names the room from the run's initial user input on a virtual thread. Returns
-	 * immediately; the agent run proceeds regardless of the naming outcome.
+	 * Names the room from the run's initial user input on a background daemon
+	 * thread. Returns immediately; the agent run proceeds regardless of the naming
+	 * outcome.
 	 *
-	 * @param roomId        room to name
-	 * @param input         the user's original request for this run
-	 * @param modelId       resolved model engine id used for title generation; when
-	 *                      null/blank the name falls back to the truncated input
-	 * @param userIdAndType the id and login type of the room's owner on the ROOM
-	 *                      row
-	 * @param insight       caller insight used for the one-off model ask
-	 * @param agentId       the agent the run is for, or null; when the person may
-	 *                      use it ({@link AgentUseAccess#mayUseAgent}), the title
-	 *                      is asked with the permissions it was given, so a model
-	 *                      given to the agent names the room too
+	 * @param roomId  room to name
+	 * @param input   the user's original request for this run
+	 * @param modelId resolved model engine id used for title generation; when
+	 *                null/blank the name falls back to the truncated input
+	 * @param userId  owner user id on the ROOM row
+	 * @param insight caller insight used for the one-off model ask
 	 */
-	public static void nameRoomAsync(String roomId, String input, String modelId, Pair<String, String> userIdAndType,
-			Insight insight, String agentId) {
-		if (roomId == null || roomId.trim().isEmpty() || input == null || input.trim().isEmpty()
-				|| userIdAndType == null || ValueUtils.isBlank(userIdAndType.getValue0())) {
+	public static void nameRoomAsync(String roomId, String input, String modelId, String userId, Insight insight) {
+		if (roomId == null || roomId.trim().isEmpty() || input == null || input.trim().isEmpty() || userId == null
+				|| userId.trim().isEmpty()) {
 			return;
 		}
-		Thread.ofVirtual().name("agent-room-namer-" + roomId).start(() -> {
+		Thread namer = new Thread(() -> {
 			try {
-				if (insight != null) {
-					ThreadStore.setInsightId(insight.getInsightId());
-					ThreadStore.setUser(insight.getUser());
-				}
-				nameRoom(roomId, input, modelId, userIdAndType, insight, agentId);
+				nameRoom(roomId, input, modelId, userId, insight);
 			} catch (Exception e) {
 				logger.warn("AgentRoomNamer: room rename failed for room='{}' - run unaffected: {}", roomId,
 						e.getMessage(), e);
 			}
-		});
+		}, "agent-room-namer-" + roomId);
+		namer.setDaemon(true);
+		namer.start();
 	}
 
-	private static void nameRoom(String roomId, String input, String modelId, Pair<String, String> userIdAndType,
-			Insight insight, String agentId) {
+	private static void nameRoom(String roomId, String input, String modelId, String userId, Insight insight) {
 		String defaultName = truncate(input.trim(), DEFAULT_NAME_CHAR_LIMIT);
 
 		// Skip the model call entirely when the room already carries a custom name.
-		String currentName = ModelInferenceLogsUtils.doGetRoomName(userIdAndType, roomId);
+		String currentName = ModelInferenceLogsUtils.doGetRoomName(userId, roomId);
 		if (currentName != null && !currentName.trim().isEmpty() && !currentName.equals(defaultName)) {
 			return;
 		}
 
-		String title = generateTitle(roomId, input, modelId, userIdAndType, insight, agentId);
+		String title = generateTitle(roomId, input, modelId, userId, insight);
 		if (title == null || title.trim().isEmpty()) {
 			title = defaultName;
 		}
 
-		boolean updated = ModelInferenceLogsUtils.doSetNameForRoomIfDefault(userIdAndType, roomId, title, defaultName);
+		boolean updated = ModelInferenceLogsUtils.doSetNameForRoomIfDefault(userId, roomId, title, defaultName);
 		if (updated) {
 			syncCachedRoomName(roomId, title, insight);
 			logger.info("AgentRoomNamer: room='{}' named '{}'", roomId, title);
@@ -143,47 +130,40 @@ public final class AgentRoomNamer {
 	 * One-off title generation mirroring GenerateRoomNameReactor: use_history off
 	 * and appendToHistory=false so nothing is written back to the room. Runs
 	 * against a detached Room instance so the shared room lock held by the run's
-	 * own asks is never touched. The model is asked as the person, with the
-	 * permissions the agent was given when the person may use the agent.
+	 * own asks is never touched.
 	 *
 	 * @return cleaned title, or {@code null} when generation is unavailable or
 	 *         fails
 	 */
-	private static String generateTitle(String roomId, String input, String modelId, Pair<String, String> userIdAndType,
-			Insight insight, String agentId) {
+	private static String generateTitle(String roomId, String input, String modelId, String userId, Insight insight) {
 		if (modelId == null || modelId.trim().isEmpty()) {
 			return null;
 		}
 		try {
-			Room detached = ModelInferenceLogsUtils.getRoomById(roomId, userIdAndType);
+			IModelEngine modelEngine = Utility.getModel(modelId);
+			if (modelEngine == null) {
+				return null;
+			}
+			Room detached = ModelInferenceLogsUtils.getRoomById(roomId, userId);
 			if (detached == null) {
 				return null;
 			}
 			detached.setInsight(insight);
-			User user = insight == null ? null : insight.getUser();
-			try (AgentRunOperation agentRun = AgentUseAccess.beginAgentRun(user, detached, agentId)) {
-				IModelEngine modelEngine = Utility.getModel(modelId);
-				if (modelEngine == null) {
-					return null;
-				}
 
-				Map<String, Object> paramMap = new HashMap<>();
-				paramMap.put("use_history", false);
-				// a title needs none of the room's tools
-				paramMap.put(Room.WITHOUT_ROOM_TOOLS_PARAM, true);
+			Map<String, Object> paramMap = new HashMap<>();
+			paramMap.put("use_history", false);
 
-				InputMessage inputMsg = InputMessage.builder(detached)
-						.withText(TITLE_INSTRUCTION + "\n\n" + truncate(input, PROMPT_CHAR_LIMIT))
-						.withModelType(modelEngine.getModelType()).withParamMap(paramMap).build();
+			InputMessage inputMsg = InputMessage.builder(detached)
+					.withText(TITLE_INSTRUCTION + "\n\n" + truncate(input, PROMPT_CHAR_LIMIT))
+					.withModelType(modelEngine.getModelType()).withParamMap(paramMap).build();
 
-				ResponseMessage response = detached.ask(inputMsg, modelEngine, null, false);
-				String raw = response == null ? null : response.getContent();
-				if (raw == null || raw.trim().isEmpty()) {
-					return null;
-				}
-				String title = raw.trim().replaceAll("^[\"']+|[\"']+$", "").replaceAll("\\s+", " ").trim();
-				return truncate(title, DEFAULT_NAME_CHAR_LIMIT);
+			ResponseMessage response = detached.ask(inputMsg, modelEngine, null, false);
+			String raw = response == null ? null : response.getContent();
+			if (raw == null || raw.trim().isEmpty()) {
+				return null;
 			}
+			String title = raw.trim().replaceAll("^[\"']+|[\"']+$", "").replaceAll("\\s+", " ").trim();
+			return truncate(title, DEFAULT_NAME_CHAR_LIMIT);
 		} catch (Exception e) {
 			logger.warn("AgentRoomNamer: title generation failed for room='{}', falling back to truncated input: {}",
 					roomId, e.getMessage());

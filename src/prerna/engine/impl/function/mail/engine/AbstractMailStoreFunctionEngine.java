@@ -40,7 +40,6 @@ import java.util.Set;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.AbstractFunctionEngine;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.engine.impl.function.mail.adapter.graph.GraphMailboxClient;
@@ -59,7 +58,6 @@ import prerna.io.connector.ms.MicrosoftGraphAppTokenProvider;
 import prerna.io.connector.ms.outlook.MicrosoftOutlookMailHelper;
 import prerna.om.Insight;
 import prerna.util.Constants;
-import prerna.util.ValueUtils;
 
 /**
  * What a reading mail engine looks like from outside.
@@ -141,8 +139,8 @@ public abstract class AbstractMailStoreFunctionEngine extends AbstractFunctionEn
 	private MailboxClient mailboxClient;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties sourceProperties) throws Exception {
-		super.openEngine(sourceProperties);
+	public void open(Properties sourceProperties) throws Exception {
+		super.open(sourceProperties);
 		Properties properties = MailProperties.normalize(sourceProperties);
 		this.readPolicy = MailReadPolicy.from(properties);
 		this.attachmentStore = new AttachmentStore(this.readPolicy.maxAttachmentSize());
@@ -154,12 +152,12 @@ public abstract class AbstractMailStoreFunctionEngine extends AbstractFunctionEn
 		this.allowedSenderDomains = this.readPolicy.allowedSenderDomains();
 
 		this.transportName = Microsoft365MailOAuth.resolveTransport(properties, getDefaultTransport());
-		this.username = ValueUtils.trimToNull(properties.getProperty(key(USERNAME_SUFFIX)));
+		this.username = MailProperties.trimToNull(properties.getProperty(key(USERNAME_SUFFIX)));
 		if (this.username == null) {
 			throw new IllegalArgumentException(
 					"Must define " + key(USERNAME_SUFFIX) + " to know which mailbox to open");
 		}
-		this.password = ValueUtils.trimToNull(properties.getProperty(key(PASSWORD_SUFFIX)));
+		this.password = MailProperties.trimToNull(properties.getProperty(key(PASSWORD_SUFFIX)));
 
 		openProtocolProperties(properties);
 		if (isGraphTransport()) {
@@ -498,6 +496,23 @@ public abstract class AbstractMailStoreFunctionEngine extends AbstractFunctionEn
 	 */
 	protected static List<String> splitList(String value) {
 		return MailProperties.splitList(value);
+	}
+
+	/**
+	 * @param value        the configured value
+	 * @param defaultValue what it is when nothing was configured
+	 * @return the value
+	 */
+	protected static boolean parseBoolean(String value, boolean defaultValue) {
+		return MailProperties.parseBoolean(value, defaultValue);
+	}
+
+	/**
+	 * @param value the value to trim
+	 * @return it without surrounding space, or null when there is nothing left
+	 */
+	protected static String trimToNull(String value) {
+		return MailProperties.trimToNull(value);
 	}
 
 	/**

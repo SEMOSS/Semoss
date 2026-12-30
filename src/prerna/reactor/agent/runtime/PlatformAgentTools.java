@@ -55,7 +55,6 @@ public final class PlatformAgentTools {
 	private static final String PARAM_TOOLS = "tools";
 	private static final String PROP_DEFAULT_TOOLS_MCP_ID = "AGENT_DEFAULT_TOOLS_MCP_ID";
 	private static final String PROP_DEFAULT_TOOLS_MCP_PROJECT_ID = "AGENT_DEFAULT_TOOLS_MCP_PROJECT_ID";
-	private static final Set<String> DEFERRED_DEFAULT_TOOLS = Set.of("InspectPptx", "MultiEdit");
 
 	private static final Map<String, PlatformAgentToolHandlers.ToolHandler> PLATFORM_TOOLS =
 			PlatformAgentToolHandlers.handlersByName();
@@ -90,16 +89,6 @@ public final class PlatformAgentTools {
 		return resolved;
 	}
 
-	/**
-	 * Whether the deployment replaces the built-in default tools with a toolbox
-	 * ({@code AGENT_DEFAULT_TOOLS_MCP_ID}, or {@code AGENT_DEFAULT_TOOLS_MCP_PROJECT_ID} when unset). The harness then leaves out its prompt
-	 * blocks about the built-in tools: that toolbox's tools are described by their
-	 * own definitions, even where a name matches.
-	 */
-	static boolean defaultToolsReplaced() {
-		return getDefaultToolsMcpId() != null;
-	}
-
 	static ToolExecutionResult policyDenialResult(String toolName, AgentRunContext ctx) {
 		if (toolName == null || toolName.trim().isEmpty() || ctx == null) {
 			return null;
@@ -124,9 +113,6 @@ public final class PlatformAgentTools {
 	}
 
 	static String executeDefaultTool(String toolName, Map<String, Object> params, AgentRunContext ctx) throws Exception {
-        Map<String, Object> effective = new LinkedHashMap<>(ctx.getAgentConfig().getToolParameterDefaults(toolName));
-        if (params != null) effective.putAll(params);
-        params = effective;
 		String overrideMcpId = getDefaultToolsMcpId();
 		if (overrideMcpId != null) {
 			JSONObject tool = findMcpTool(overrideMcpId, toolName);
@@ -149,10 +135,6 @@ public final class PlatformAgentTools {
 			AgentRunContext ctx) throws Exception {
 		String output = executeDefaultTool(toolName, params, ctx);
 		if (getDefaultToolsMcpId() == null && output != null && output.startsWith("Error:")) {
-			return ToolExecutionResult.error(output, output);
-		}
-		if (getDefaultToolsMcpId() == null && "InspectPptx".equals(toolName) && output != null
-				&& "failed".equals(new JSONObject(output).optString("status"))) {
 			return ToolExecutionResult.error(output, output);
 		}
 		return ToolExecutionResult.success(output);
@@ -190,11 +172,7 @@ public final class PlatformAgentTools {
 	private static List<Map<String, Object>> getPlatformToolDefinitions() {
 		List<Map<String, Object>> tools = new ArrayList<>();
 		for (PlatformAgentToolHandlers.ToolHandler handler : PLATFORM_TOOLS.values()) {
-			JSONObject tool = handler.asToolDefinition();
-			if (DEFERRED_DEFAULT_TOOLS.contains(handler.getName())) {
-				tool.getJSONObject("_meta").put(MCPUtility.SMSS_MCP_DEFERRED, true);
-			}
-			tools.add(tool.toMap());
+			tools.add(handler.asToolDefinition().toMap());
 		}
 		return tools;
 	}
@@ -216,7 +194,7 @@ public final class PlatformAgentTools {
 		return tools;
 	}
 
-	static JSONObject findMcpTool(String mcpId, String toolName) {
+	private static JSONObject findMcpTool(String mcpId, String toolName) {
 		JSONObject toolMap = getMcpToolsJson(mcpId);
 		JSONArray arr = toolMap != null ? toolMap.optJSONArray(PARAM_TOOLS) : null;
 		if (arr == null) {

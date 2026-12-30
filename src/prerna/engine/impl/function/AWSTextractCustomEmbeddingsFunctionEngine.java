@@ -43,7 +43,6 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IStorageEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -57,13 +56,13 @@ public class AWSTextractCustomEmbeddingsFunctionEngine extends AWSTextractFuncti
 	private static final Logger classLogger = LogManager.getLogger(AWSTextractCustomEmbeddingsFunctionEngine.class);
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+	public void open(Properties smssProp) throws Exception {
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY,
 				"AWS Textract Custom Embeddings - For Use With Vector Database Engines");
 		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute AWS Textract");
 
-		super.openEngine(smssProp);
+		super.open(smssProp);
 	}
 
 	@Override
@@ -79,7 +78,7 @@ public class AWSTextractCustomEmbeddingsFunctionEngine extends AWSTextractFuncti
 			try {
 				return PDFUtility.pdfContainsImages(fileToProcess.getAbsolutePath());
 			} catch (IOException e) {
-				classLogger.error("Failed to check whether {} contains images", fileToProcess.getName(), e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 		return false;
@@ -141,7 +140,7 @@ public class AWSTextractCustomEmbeddingsFunctionEngine extends AWSTextractFuncti
 
 			return writer.getRowsInCsv();
 		} catch (Exception e) {
-			classLogger.error("Failed to extract the text of {} with Textract", fileToProcess.getName(), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException(e);
 		}
 	}

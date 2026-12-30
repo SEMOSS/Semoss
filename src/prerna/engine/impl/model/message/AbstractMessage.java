@@ -69,27 +69,12 @@ public abstract class AbstractMessage {
 	@SerializedName("parts")
 	protected List<MessagePart> parts = new ArrayList<>();
 
-	@SerializedName("google_interactions")
-	protected Map<String, Object> googleInteractions;
-
-	public Map<String, Object> getGoogleInteractions() {
-		return googleInteractions;
-	}
-
-	public void setGoogleInteractions(Object state) {
-		this.googleInteractions = GoogleInteractionsState.validate(state);
-	}
-
 	protected String modelId;
 	protected ModelTypeEnum modelType;
 	protected String messageId;
 	protected String transactionId;
 	protected String parentMessageId;
 	protected String summaryLeafMessageId;
-
-	@SerializedName("agentRun")
-	protected AgentRunMessageContext agentRun;
-
 	protected MessageFeedback feedback;
 	protected int tokens;
 
@@ -131,7 +116,6 @@ public abstract class AbstractMessage {
 	 * vice-versa).
 	 */
 	public void normalizeAfterLoad(Room room) {
-		GoogleInteractionsState.validate(googleInteractions);
 		if (room != null) {
 			setRoom(room);
 		}
@@ -142,10 +126,6 @@ public abstract class AbstractMessage {
 	 * format.
 	 */
 	public void normalizeForWrite() {
-		GoogleInteractionsState.validate(googleInteractions);
-		if (agentRun != null) {
-			agentRun.validate();
-		}
 		if (schemaVersion == null || schemaVersion < LATEST_SCHEMA_VERSION) {
 			schemaVersion = LATEST_SCHEMA_VERSION;
 		}
@@ -319,21 +299,6 @@ public abstract class AbstractMessage {
 		this.summaryLeafMessageId = summaryLeafMessageId;
 	}
 
-	/**
-	 * Returns first-class agent-run attribution, or a read-only projection of the
-	 * legacy ornament fields when loading an older message.
-	 */
-	public AgentRunMessageContext getAgentRun() {
-		return agentRun != null ? agentRun : AgentRunMessageContext.fromLegacyOrnaments(ornaments);
-	}
-
-	public void setAgentRun(AgentRunMessageContext agentRun) {
-		if (agentRun != null) {
-			agentRun.validate();
-		}
-		this.agentRun = agentRun;
-	}
-
 	public MessageFeedback getFeedback() {
 		return feedback;
 	}
@@ -428,12 +393,5 @@ public abstract class AbstractMessage {
 
 	public Object getOrnament(String key) {
 		return ornaments != null ? ornaments.get(key) : null;
-	}
-
-	/** Takes an ornament off the message; a message without it is left as it is. */
-	public void removeOrnament(String key) {
-		if (ornaments != null) {
-			ornaments.remove(key);
-		}
 	}
 }

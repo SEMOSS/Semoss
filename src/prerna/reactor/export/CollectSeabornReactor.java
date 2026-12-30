@@ -49,7 +49,6 @@ import prerna.om.Insight;
 import prerna.query.interpreters.PandasInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.transform.QSAliasToPhysicalConverter;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.frame.convert.ConvertReactor;
 import prerna.reactor.task.TaskBuilderReactor;
 import prerna.sablecc2.om.GenRowStruct;
@@ -60,7 +59,6 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.util.Utility;
-import prerna.util.sandbox.SandboxPaths;
 
 public class CollectSeabornReactor extends TaskBuilderReactor {
 
@@ -178,8 +176,7 @@ public class CollectSeabornReactor extends TaskBuilderReactor {
 		String runPlot = command;
 		String seabornFile = Utility.getRandomString(6);
 		String printFile = "print(saveFile)";
-		String workerRoot = SandboxPaths.toWorkerPath(insight.getUser(), ROOT, true);
-		String saveFileName = "saveFile = '" + workerRoot + "/" + seabornFile + "." + format + "'";
+		String saveFileName = "saveFile = '" + ROOT + "/" + seabornFile + "." + format + "'";
 		String savePlot = "plt.savefig(saveFile)";
 		String removeFrame = "";
 		String removeSeaborn = "del(sns)";
@@ -192,8 +189,6 @@ public class CollectSeabornReactor extends TaskBuilderReactor {
 
 		String IF = insight.getInsightFolder();
 		seabornFile = Utility.normalizePath(seabornFile.replace("$IF", IF));
-		// a sandboxed worker leaves the plot in its own copy of the folder
-		SandboxPaths.pullFromWorker(insight.getUser(), seabornFile);
 
 		StringWriter sw = new StringWriter();
 		try {
@@ -259,8 +254,11 @@ public class CollectSeabornReactor extends TaskBuilderReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Draws a seaborn chart in Python from the data of the incoming task and returns it as an embedded image, PNG by default. The plot expression refers to the data as plotterframe, and data=<frame name> is rewritten to it.");
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "The number to collect";
+		} else {
+			return super.getDescriptionForKey(key);
+		}
 	}
 }

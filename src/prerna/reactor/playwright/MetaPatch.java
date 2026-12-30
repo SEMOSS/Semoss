@@ -28,8 +28,7 @@
 package prerna.reactor.playwright;
 
 import java.util.Map;
-
-import prerna.util.ValueUtils;
+import java.util.Objects;
 
 /**
  * Represents a patch for updating metadata, specifically the title,
@@ -57,9 +56,11 @@ public record MetaPatch(String title, String description, String intent) {
 		if (paramValues == null) {
 			return new MetaPatch(null, null, null);
 		}
-		return new MetaPatch(ValueUtils.toStringOrNull(paramValues.get("title")),
-				ValueUtils.toStringOrNull(paramValues.get("description")),
-				ValueUtils.toStringOrNull(paramValues.get("intent")));
+		return new MetaPatch(stringValue(paramValues.get("title")), stringValue(paramValues.get("description")),
+				stringValue(paramValues.get("intent")));
 	}
 
+	private static String stringValue(Object value) {
+		return value == null ? null : Objects.toString(value);
+	}
 }

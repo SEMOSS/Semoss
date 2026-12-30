@@ -29,26 +29,19 @@ package prerna.cluster.util;
 
 import java.io.File;
 import java.io.FileFilter;
+import java.io.FilenameFilter;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import com.google.common.cache.Cache;
-import com.google.common.cache.CacheBuilder;
-
 import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.sync.impl.ClusterSynchronizerFactory;
 import prerna.cluster.util.clients.CentralCloudStorage;
-import prerna.cluster.util.clients.ClusterSyncCloudClient;
-import prerna.cluster.util.clients.ICloudClient;
-import prerna.cluster.util.clients.UserAssetPushBlockedException;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.project.api.IProject;
@@ -59,7 +52,6 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.DefaultImageGeneratorUtil;
 import prerna.util.EngineUtility;
-import prerna.util.ProjectSyncUtility;
 import prerna.util.Utility;
 
 public class ClusterUtil {
@@ -98,11 +90,7 @@ public class ClusterUtil {
 
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 
-	// A successful folder refresh covers every resource in that catalog.
-	// Keep only a short, bounded in-memory record so stock-only cards do not
-	// each pull it again.
-	private static final Cache<String, Boolean> IMAGE_FOLDER_REFRESHES = CacheBuilder.newBuilder().maximumSize(64)
-			.expireAfterWrite(Duration.ofSeconds(30)).build();
+	public static String IMAGES_FOLDER_PATH = Utility.getBaseFolder() + DIR_SEPARATOR + "images";
 	private static final String SCHEDULER_EXECUTOR_KEY = "SCHEDULER_EXECUTOR";
 
 	private static final String IS_CLUSTERED_SCHEDULER_KEY = "SEMOSS_SCHEDULER_IS_CLUSTER";
@@ -115,24 +103,22 @@ public class ClusterUtil {
 							? Boolean.parseBoolean(System.getenv(IS_CLUSTERED_SCHEDULER_KEY))
 							: IS_CLUSTER);
 
-	/**
-	 * Returns the folder under the base folder that holds the engine and project
-	 * images. The base folder is read on each call.
-	 *
-	 * @return the images folder
+	/*
+	 * private static final String MULTIPLE_STORAGE_ACCOUNTS_KEY =
+	 * "MULTIPLE_STORAGE_ACCOUNTS"; public static final boolean
+	 * MULTIPLE_STORAGE_ACCOUNTS =
+	 * System.getenv().containsKey(MULTIPLE_STORAGE_ACCOUNTS_KEY) ?
+	 * Boolean.parseBoolean(System.getenv(MULTIPLE_STORAGE_ACCOUNTS_KEY)) : false;
+	 * 
+	 * private static final String MAIN_STORAGE_ACCOUNT_KEY =
+	 * "MAIN_STORAGE_ACCOUNT"; public static final String MAIN_STORAGE_ACOUNT =
+	 * System.getenv(MAIN_STORAGE_ACCOUNT_KEY);
+	 * 
+	 * 
+	 * //redis table info public static final String REDIS_STORAGE_ACCOUNT =
+	 * "storageAccount"; public static final String REDIS_TIMESTAMP = "timestamp";
 	 */
-	public static String getImagesFolderPath() {
-		return Utility.getBaseFolder() + DIR_SEPARATOR + "images";
-	}
 
-	/**
-	 * Determines whether this node runs the scheduled jobs. Outside a cluster every
-	 * node does. In a cluster the SCHEDULER_EXECUTOR setting decides, read from
-	 * RDF_Map and then the environment, and without it the ZooKeeper leader
-	 * election does.
-	 *
-	 * @return true if this node runs the scheduled jobs
-	 */
 	public static boolean isSchedulerExecutor() {
 		if (ClusterUtil.IS_CLUSTER) {
 			classLogger.info("Checking if pod is leader");
@@ -180,17 +166,12 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Returns the client for the cluster's central cloud storage, which holds the
-	 * engines, projects, insights, rooms, user assets and images every node pulls.
-	 * Each call the client makes runs as a platform operation
-	 * ({@link ClusterSyncCloudClient}), since a sync is the platform's own work,
-	 * whoever's request set it off.
-	 *
-	 * @return the central cloud storage client
-	 * @throws Exception if the client cannot be created from the storage settings
+	 * 
+	 * @return
+	 * @throws Exception
 	 */
-	static ICloudClient getCentralStorageClient() throws Exception {
-		return ClusterSyncCloudClient.of(CentralCloudStorage.getInstance());
+	public static CentralCloudStorage getCentralStorageClient() throws Exception {
+		return CentralCloudStorage.getInstance();
 	}
 
 	/**
@@ -200,19 +181,13 @@ public class ClusterUtil {
 	 * @return the active {@link IClusterSynchronizer} for the configured backend
 	 * @throws Exception if no backend is configured or it fails to initialize
 	 */
-	static IClusterSynchronizer getClusterSynchronizer() throws Exception {
+	public static IClusterSynchronizer getClusterSynchronizer() throws Exception {
 		return ClusterSynchronizerFactory.getClusterSynchronizer();
 	}
 
 	/**
-	 * Downloads an engine's folder and smss file from cloud storage to this node,
-	 * reading its type from the security database. An engine open on this node
-	 * keeps running on its old files; see
-	 * {@link #pullEngine(String, IEngine.CATALOG_TYPE, boolean)} to close and
-	 * reopen it. Does nothing outside a cluster.
-	 *
-	 * @param engineId the engine to pull
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param databaseId
 	 */
 	public static void pullEngine(String engineId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -229,13 +204,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads an engine's folder and smss file from cloud storage to this node.
-	 * An engine open on this node keeps running on its old files. Does nothing
-	 * outside a cluster.
-	 *
-	 * @param engineId   the engine to pull
-	 * @param engineType the engine's type
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param databaseId
 	 */
 	public static void pullEngine(String engineId, IEngine.CATALOG_TYPE engineType) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -253,16 +223,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads an engine's folder and smss file from cloud storage to this node.
-	 * When the engine is open here, it is closed first, under its engine lock, and
-	 * opened again from the new files after, so the running engine picks them up.
-	 * Does nothing outside a cluster.
-	 *
-	 * @param engineId            the engine to pull
-	 * @param engineType          the engine's type, or null to read it from the
-	 *                            open engine or the security database
-	 * @param engineAlreadyLoaded whether the engine is open on this node
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param engineId
+	 * @param engineAlreadyLoaded
 	 */
 	public static void pullEngine(String engineId, IEngine.CATALOG_TYPE engineType, boolean engineAlreadyLoaded) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -280,15 +243,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads an engine's folder and smss file to cloud storage, then tells the
-	 * other nodes in the cluster to pull the engine
-	 * ({@link ClusterSyncMethod#PULL_ENGINE}). The upload runs only in a cluster,
-	 * and the notice only when a cluster synchronizer is set up.
-	 *
-	 * @param engineId the engine to push
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param engineId
 	 */
 	public static void pushEngine(String engineId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -317,16 +273,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads an engine's smss file to cloud storage after it changed, reading its
-	 * type from the security database, then tells the other nodes to pull the
-	 * engine ({@link ClusterSyncMethod#PULL_ENGINE}), so a node that has it open
-	 * closes it and opens it again with the new smss. The upload runs only in a
-	 * cluster, and the notice only when a cluster synchronizer is set up.
-	 *
-	 * @param engineId the engine whose smss changed
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param engineId
 	 */
 	public static void pushEngineSmss(String engineId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -354,17 +302,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads an engine's smss file to cloud storage after it changed, then tells
-	 * the other nodes to pull the engine ({@link ClusterSyncMethod#PULL_ENGINE}),
-	 * so a node that has it open closes it and opens it again with the new smss.
-	 * The upload runs only in a cluster, and the notice only when a cluster
-	 * synchronizer is set up.
-	 *
-	 * @param engineId   the engine whose smss changed
-	 * @param engineType the engine's type
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param engineId
 	 */
 	public static void pushEngineSmss(String engineId, IEngine.CATALOG_TYPE engineType) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -394,33 +333,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Asks the other nodes in the cluster to close the engine where they have it
-	 * open, so each one opens it again from its current files on next use. Runs
-	 * through the active cluster synchronizer, ZooKeeper or Redis, and does nothing
-	 * when no synchronizer is configured.
-	 *
-	 * @param engineId the engine to close on the other nodes
-	 */
-	public static void publishEngineClose(String engineId) {
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
-			try {
-				getClusterSynchronizer().publishEngineChange(engineId, ClusterSyncMethod.CLOSE_ENGINE, engineId);
-			} catch (Exception e) {
-				classLogger.error("Failed to publish the close of engine '{}' to the cluster", engineId, e);
-				SemossPixelException err = new SemossPixelException(
-						"Failed to publish the close of engine '" + engineId + "' to the other nodes in the cluster");
-				err.setContinueThreadOfExecution(true);
-				throw err;
-			}
-		}
-	}
-
-	/**
-	 * Deletes an engine's folder and smss file from cloud storage, reading its type
-	 * from the security database. Does nothing outside a cluster.
-	 *
-	 * @param engineId the engine to delete
-	 * @throws SemossPixelException if the delete fails, which stops the pixel
+	 * 
+	 * @param engineId
 	 */
 	public static void deleteEngine(String engineId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -437,12 +351,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Deletes an engine's folder and smss file from cloud storage. Does nothing
-	 * outside a cluster.
-	 *
-	 * @param engineId   the engine to delete
-	 * @param engineType the engine's type
-	 * @throws SemossPixelException if the delete fails, which stops the pixel
+	 * 
+	 * @param engineId
+	 * @param engineType
 	 */
 	public static void deleteEngine(String engineId, IEngine.CATALOG_TYPE engineType) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -460,14 +371,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads one file of an engine to cloud storage, at the same path relative to
-	 * the engine folder that it has on this node. Does nothing outside a cluster.
-	 *
-	 * @param engineId   the engine the file belongs to
-	 * @param engineType the engine's type
-	 * @param filePath   the file's absolute path, inside the engine folder on this
-	 *                   node
-	 * @throws SemossPixelException if the upload fails, which stops the pixel
+	 * 
+	 * @param engineId
+	 * @param engineType
+	 * @param filePath
 	 */
 	public static void copyLocalFileToEngineCloudFolder(String engineId, IEngine.CATALOG_TYPE engineType,
 			String filePath) {
@@ -484,15 +391,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads one file of an engine from cloud storage to the given path on this
-	 * node, taking it from the same path relative to the engine folder. Does
-	 * nothing outside a cluster.
-	 *
-	 * @param engineId   the engine the file belongs to
-	 * @param engineType the engine's type
-	 * @param filePath   the absolute path to write the file to, inside the engine
-	 *                   folder on this node
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param engineId
+	 * @param engineType
+	 * @param filePath
 	 */
 	public static void copyEngineCloudFileToLocalFile(String engineId, IEngine.CATALOG_TYPE engineType,
 			String filePath) {
@@ -509,15 +411,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Deletes one file of an engine from cloud storage, the one at the same path
-	 * relative to the engine folder as the given local path. Does nothing outside a
-	 * cluster.
-	 *
-	 * @param engineId   the engine the file belongs to
-	 * @param engineType the engine's type
-	 * @param filePath   the file's absolute path inside the engine folder on this
-	 *                   node
-	 * @throws SemossPixelException if the delete fails, which stops the pixel
+	 * 
+	 * @param engineId
+	 * @param engineType
+	 * @param filePath
 	 */
 	public static void deleteEngineCloudFile(String engineId, IEngine.CATALOG_TYPE engineType, String filePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -533,12 +430,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads the image folder of one catalog type, such as databases, models or
-	 * projects, from cloud storage, so this node has every uploaded image of that
-	 * type. Does nothing outside a cluster.
-	 *
-	 * @param engineType the catalog type whose images to pull
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param engineType
 	 */
 	public static void pullEngineAndProjectImageFolder(IEngine.CATALOG_TYPE engineType) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -556,13 +449,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads one engine or project image from the local image folder of its
-	 * catalog type to cloud storage. Does nothing outside a cluster.
-	 *
-	 * @param engineType the catalog type the image belongs to
-	 * @param fileName   the image's file name in that folder, named by the engine
-	 *                   or project id
-	 * @throws SemossPixelException if the upload fails, which stops the pixel
+	 * 
+	 * @param engineType
+	 * @param fileName
 	 */
 	public static void pushEngineAndProjectImage(IEngine.CATALOG_TYPE engineType, String fileName) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -580,12 +469,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Deletes one engine or project image from cloud storage. Does nothing outside
-	 * a cluster.
-	 *
-	 * @param engineType the catalog type the image belongs to
-	 * @param fileName   the image's file name
-	 * @throws SemossPixelException if the delete fails, which stops the pixel
+	 * 
+	 * @param engineType
+	 * @param fileName
 	 */
 	public static void deleteEngineAndProjectImage(IEngine.CATALOG_TYPE engineType, String fileName) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -603,13 +489,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Deletes every image of an engine or project from cloud storage: the files in
-	 * the local image folder of its catalog type whose names start with its id.
-	 * Does nothing outside a cluster.
-	 *
-	 * @param engineType the catalog type the engine or project belongs to
-	 * @param engineId   the engine or project id
-	 * @throws SemossPixelException if the delete fails, which stops the pixel
+	 * 
+	 * @param engineType
+	 * @param fileName
 	 */
 	public static void deleteEngineAndProjectImageById(IEngine.CATALOG_TYPE engineType, String engineId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -627,13 +509,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads a project's folder and smss file from cloud storage to this node. A
-	 * project open on this node keeps running on its old files; see
-	 * {@link #pullProject(String, boolean)} to close and reopen it. Does nothing
-	 * outside a cluster.
-	 *
-	 * @param projectId the project to pull
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param projectId
 	 */
 	public static void pullProject(String projectId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -650,13 +527,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads a project's folder and smss file from cloud storage to this node.
-	 * When the project is open here, it is closed first, under its project lock,
-	 * and opened again from the new files after. Does nothing outside a cluster.
-	 *
-	 * @param projectId            the project to pull
-	 * @param projectAlreadyLoaded whether the project is open on this node
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param projectId
+	 * @param projectAlreadyLoaded
 	 */
 	public static void pullProject(String projectId, boolean projectAlreadyLoaded) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -674,11 +547,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Deletes a project's folder and smss file from cloud storage. Does nothing
-	 * outside a cluster.
-	 *
-	 * @param projectId the project to delete
-	 * @throws SemossPixelException if the delete fails, which stops the pixel
+	 * 
+	 * @param projectId
 	 */
 	public static void deleteProject(String projectId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -695,11 +565,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads a project's insights database from cloud storage, so this node
-	 * lists the project's current insights. Does nothing outside a cluster.
-	 *
-	 * @param projectId the project whose insights database to pull
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param projectId
 	 */
 	public static void pullInsightsDB(String projectId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -717,15 +584,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads a project's insights database to cloud storage after an insight was
-	 * added, changed or removed, then tells the other nodes to pull it
-	 * ({@link ClusterSyncMethod#PULL_INSIGHTS_DB}). The upload runs only in a
-	 * cluster, and the notice only when a cluster synchronizer is set up.
-	 *
-	 * @param projectId the project whose insights database to push
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param projectId
 	 */
 	public static void pushInsightDB(String projectId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -754,48 +614,16 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Deletes a project's insights database files from cloud storage, for a project
-	 * that never opens an insights database. Does nothing outside a cluster. The
-	 * other nodes delete their own copies when they open the project, so they are
-	 * not told.
-	 *
-	 * @param projectId the project whose insights database files to delete
-	 * @throws SemossPixelException if the delete fails, which stops the pixel
-	 */
-	public static void deleteInsightsDB(String projectId) {
-		if (ClusterUtil.IS_CLUSTER) {
-			try {
-				getCentralStorageClient().deleteInsightsDB(projectId);
-			} catch (Exception e) {
-				classLogger.error("Failed to delete project '{}' insight database from cloud storage", projectId, e);
-				SemossPixelException err = new SemossPixelException(
-						"Failed to delete project '" + projectId + "' insight database from cloud storage");
-				err.setContinueThreadOfExecution(false);
-				throw err;
-			}
-		}
-	}
-
-	/**
-	 * Downloads a database's OWL file from cloud storage, through a write OWL
-	 * engine taken from the database. See {@link #pullOwl(String, WriteOWLEngine)}.
-	 *
-	 * @param databaseId the database whose OWL to pull
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param databaseId
 	 */
 	public static void pullOwl(String databaseId) {
 		pullOwl(databaseId, null);
 	}
 
 	/**
-	 * Downloads a database's OWL file and its positions file from cloud storage.
-	 * The OWL is closed for the download and reloaded from the new file after. Does
-	 * nothing outside a cluster.
-	 *
-	 * @param databaseId the database whose OWL to pull
-	 * @param owlEngine  the write OWL engine to close and reload, or null to take
-	 *                   one from the database
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param databaseId
 	 */
 	public static void pullOwl(String databaseId, WriteOWLEngine owlEngine) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -813,30 +641,17 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads a database's OWL file to cloud storage, through a write OWL engine
-	 * taken from the database. See {@link #pushOwl(String, WriteOWLEngine)}.
-	 *
-	 * @param databaseId the database whose OWL to push
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param databaseId
 	 */
 	public static void pushOwl(String databaseId) {
 		pushOwl(databaseId, null);
 	}
 
 	/**
-	 * Uploads a database's OWL file and its positions file to cloud storage after
-	 * the metadata changed, then tells the other nodes to pull the OWL
-	 * ({@link ClusterSyncMethod#PULL_OWL}). The upload runs only in a cluster, and
-	 * the notice only when a cluster synchronizer is set up.
-	 *
-	 * @param databaseId the database whose OWL to push
-	 * @param owlEngine  the write OWL engine holding the OWL, or null to take one
-	 *                   from the database
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param databaseId
+	 * @param owlEngine
 	 */
 	public static void pushOwl(String databaseId, WriteOWLEngine owlEngine) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -865,16 +680,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads a project's folder and smss file to cloud storage, then tells the
-	 * other nodes to pull the project ({@link ClusterSyncMethod#PULL_PROJECT}), so
-	 * a node that has it open closes it and opens it again from the new files. The
-	 * upload runs only in a cluster, and the notice only when a cluster
-	 * synchronizer is set up.
-	 *
-	 * @param projectId the project to push
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param projectId
 	 */
 	public static void pushProject(String projectId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -904,33 +711,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Asks the other nodes in the cluster to clear the project modules cached in
-	 * the project python process where they have it running, so the next import
-	 * reads the current .py files. Runs through the active cluster synchronizer,
-	 * ZooKeeper or Redis, and does nothing when no synchronizer is configured.
-	 *
-	 * @param projectId the project to reload on the other nodes
-	 */
-	public static void publishProjectReload(String projectId) {
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
-			try {
-				getClusterSynchronizer().publishProjectChange(projectId, ClusterSyncMethod.RELOAD_PROJECT, projectId);
-			} catch (Exception e) {
-				classLogger.error("Failed to publish the reload of project '{}' to the cluster", projectId, e);
-				SemossPixelException err = new SemossPixelException("Failed to publish the reload of project '"
-						+ projectId + "' to the other nodes in the cluster");
-				err.setContinueThreadOfExecution(true);
-				throw err;
-			}
-		}
-	}
-
-	/**
-	 * Pushes a project's smss file to cloud storage after it changed, then tells
-	 * the other nodes in the cluster to pull the project, so a node that has it
-	 * open closes it and opens it again with the new smss.
 	 * 
-	 * @param projectId the project whose smss changed
+	 * @param projectId
 	 */
 	public static void pushProjectSmss(String projectId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -945,30 +727,12 @@ public class ClusterUtil {
 				throw err;
 			}
 		}
-
-		if (ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP) {
-			try {
-				getClusterSynchronizer().publishProjectChange(projectId, ClusterSyncMethod.PULL_PROJECT, projectId);
-			} catch (Exception e) {
-				classLogger.error("Failed to publish project '{}' smss change to the cluster", projectId, e);
-				SemossPixelException err = new SemossPixelException(
-						"Failed to publish project '" + projectId + "' to sync with the cluster");
-				err.setContinueThreadOfExecution(true);
-				throw err;
-			}
-		}
 	}
 
 	/**
-	 * Uploads one folder of a project to cloud storage, then tells the other nodes
-	 * to pull it. See {@link #pushProjectFolder(IProject, String, String)}.
-	 *
-	 * @param project      the project the folder belongs to
-	 * @param absolutePath the folder's absolute path, inside the project folder on
-	 *                     this node
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param project
+	 * @param absolutePath
 	 */
 	public static void pushProjectFolder(IProject project, String absolutePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -977,19 +741,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads one folder of a project to cloud storage, at the same path relative
-	 * to the project folder that it has on this node, then tells the other nodes to
-	 * pull it ({@link ClusterSyncMethod#PULL_PROJECT_FOLDER}). Does nothing outside
-	 * a cluster.
-	 *
-	 * @param project      the project the folder belongs to
-	 * @param absolutePath the folder's absolute path, or a folder above it, inside
-	 *                     the project folder on this node
-	 * @param relativePath the folder's path below absolutePath, or null or blank
-	 *                     when absolutePath is the folder
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param project
+	 * @param absolutePath
+	 * @param relativePath
 	 */
 	public static void pushProjectFolder(IProject project, String absolutePath, String relativePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1010,19 +765,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads one folder of a project to cloud storage at the given path, then
-	 * tells the other nodes to pull it
-	 * ({@link ClusterSyncMethod#PULL_PROJECT_FOLDER}) with the same paths. The
-	 * upload runs only in a cluster, and the notice only when a cluster
-	 * synchronizer is set up.
-	 *
-	 * @param projectId          the project the folder belongs to
-	 * @param absolutePath       the folder's absolute path on this node
-	 * @param remoteRelativePath the folder's path in cloud storage, relative to the
-	 *                           project
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param projectId
+	 * @param absolutePath
+	 * @param remoteRelativePath
 	 */
 	public static void pushProjectFolder(String projectId, String absolutePath, String remoteRelativePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1050,13 +796,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads one folder of a project from cloud storage. See
-	 * {@link #pullProjectFolder(IProject, String, String)}.
-	 *
-	 * @param project      the project the folder belongs to
-	 * @param absolutePath the folder's absolute path, inside the project folder on
-	 *                     this node
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param project
+	 * @param absolutePath
 	 */
 	public static void pullProjectFolder(IProject project, String absolutePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1065,16 +807,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads one folder of a project from cloud storage, from the same path
-	 * relative to the project folder that it has on this node. Does nothing outside
-	 * a cluster.
-	 *
-	 * @param project      the project the folder belongs to
-	 * @param absolutePath the folder's absolute path, or a folder above it, inside
-	 *                     the project folder on this node
-	 * @param relativePath the folder's path below absolutePath, or null or blank
-	 *                     when absolutePath is the folder
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param project
+	 * @param absolutePath
+	 * @param relativePath
 	 */
 	public static void pullProjectFolder(IProject project, String absolutePath, String relativePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1095,14 +831,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads one folder of a project from the given path in cloud storage to the
-	 * given path on this node. Does nothing outside a cluster.
-	 *
-	 * @param projectId          the project the folder belongs to
-	 * @param absolutePath       the folder's absolute path on this node
-	 * @param remoteRelativePath the folder's path in cloud storage, relative to the
-	 *                           project
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param projectId
+	 * @param absolutePath
+	 * @param remoteRelativePath
 	 */
 	public static void pullProjectFolder(String projectId, String absolutePath, String remoteRelativePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1119,15 +851,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads one folder of an engine to cloud storage, then tells the other nodes
-	 * to pull it. See {@link #pushEngineFolder(IEngine, String, String)}.
-	 *
-	 * @param engine       the engine the folder belongs to
-	 * @param absolutePath the folder's absolute path, inside the engine folder on
-	 *                     this node
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param project
+	 * @param absolutePath
 	 */
 	public static void pushEngineFolder(IEngine engine, String absolutePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1136,20 +862,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads one folder of an engine to cloud storage, at the same path relative
-	 * to the engine folder that it has on this node, then tells the other nodes to
-	 * pull it ({@link ClusterSyncMethod#PULL_ENGINE_FOLDER}). The other nodes
-	 * replace the files without restarting the engine. Does nothing outside a
-	 * cluster.
-	 *
-	 * @param engine       the engine the folder belongs to
-	 * @param absolutePath the folder's absolute path, or a folder above it, inside
-	 *                     the engine folder on this node
-	 * @param relativePath the folder's path below absolutePath, or null or blank
-	 *                     when absolutePath is the folder
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param project
+	 * @param absolutePath
+	 * @param relativePath
 	 */
 	public static void pushEngineFolder(IEngine engine, String absolutePath, String relativePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1170,19 +886,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads one folder of an engine to cloud storage at the given path, then
-	 * tells the other nodes to pull it
-	 * ({@link ClusterSyncMethod#PULL_ENGINE_FOLDER}) with the same paths. The
-	 * upload runs only in a cluster, and the notice only when a cluster
-	 * synchronizer is set up.
-	 *
-	 * @param engineId           the engine the folder belongs to
-	 * @param absolutePath       the folder's absolute path on this node
-	 * @param remoteRelativePath the folder's path in cloud storage, relative to the
-	 *                           engine
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param projectId
+	 * @param absolutePath
+	 * @param remoteRelativePath
 	 */
 	public static void pushEngineFolder(String engineId, String absolutePath, String remoteRelativePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1209,13 +916,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads one folder of an engine from cloud storage. See
-	 * {@link #pullEngineFolder(IEngine, String, String)}.
-	 *
-	 * @param engine       the engine the folder belongs to
-	 * @param absolutePath the folder's absolute path, inside the engine folder on
-	 *                     this node
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param project
+	 * @param absolutePath
 	 */
 	public static void pullEngineFolder(IEngine engine, String absolutePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1224,16 +927,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads one folder of an engine from cloud storage, from the same path
-	 * relative to the engine folder that it has on this node. Does nothing outside
-	 * a cluster.
-	 *
-	 * @param engine       the engine the folder belongs to
-	 * @param absolutePath the folder's absolute path, or a folder above it, inside
-	 *                     the engine folder on this node
-	 * @param relativePath the folder's path below absolutePath, or null or blank
-	 *                     when absolutePath is the folder
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param engine
+	 * @param absolutePath
+	 * @param relativePath
 	 */
 	public static void pullEngineFolder(IEngine engine, String absolutePath, String relativePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1254,14 +951,10 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads one folder of an engine from the given path in cloud storage to the
-	 * given path on this node. Does nothing outside a cluster.
-	 *
-	 * @param engineId           the engine the folder belongs to
-	 * @param absolutePath       the folder's absolute path on this node
-	 * @param remoteRelativePath the folder's path in cloud storage, relative to the
-	 *                           engine
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param engineId
+	 * @param absolutePath
+	 * @param remoteRelativePath
 	 */
 	public static void pullEngineFolder(String engineId, String absolutePath, String remoteRelativePath) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1277,16 +970,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Uploads one insight's folder of a project to cloud storage after the insight
-	 * was saved, then tells the other nodes to pull it
-	 * ({@link ClusterSyncMethod#PULL_INSIGHT}). The upload runs only in a cluster,
-	 * and the notice only when a cluster synchronizer is set up.
-	 *
-	 * @param projectId the project the insight belongs to
-	 * @param rdbmsId   the insight to push
-	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
-	 *                              if the other nodes cannot be told, which lets
-	 *                              the pixel continue
+	 * 
+	 * @param projectId
+	 * @param rdbmsId
 	 */
 	public static void pushInsight(String projectId, String rdbmsId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1316,12 +1002,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads one insight's folder of a project from cloud storage. Does nothing
-	 * outside a cluster.
-	 *
-	 * @param projectId the project the insight belongs to
-	 * @param rdbmsId   the insight to pull
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param projectId
+	 * @param rdbmsId
 	 */
 	public static void pullInsight(String projectId, String rdbmsId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1338,18 +1021,6 @@ public class ClusterUtil {
 		}
 	}
 
-	/**
-	 * Uploads an insight's image to cloud storage, deleting the image it replaces
-	 * there first. Does nothing outside a cluster.
-	 *
-	 * @param projectId     the project the insight belongs to
-	 * @param insightId     the insight the image belongs to
-	 * @param oldImageName  the file name of the image it replaces, or null when
-	 *                      there is none
-	 * @param imageFileName the file name of the new image, in the insight folder on
-	 *                      this node
-	 * @throws SemossPixelException if the upload fails, which stops the pixel
-	 */
 	public static void pushInsightImage(String projectId, String insightId, String oldImageName, String imageFileName) {
 		if (ClusterUtil.IS_CLUSTER) {
 			try {
@@ -1364,18 +1035,11 @@ public class ClusterUtil {
 		}
 	}
 
-	/**
-	 * Uploads a chat room's folder to cloud storage and waits for the upload. Does
-	 * nothing outside a cluster.
-	 *
-	 * @param roomId the room to push
-	 * @throws SemossPixelException if the upload fails, which stops the pixel
-	 */
 	public static void pushRoom(String roomId) {
 		if (ClusterUtil.IS_CLUSTER) {
 			classLogger.info("ClusterUtil.pushRoom - pushing room '{}' to cloud storage", roomId);
 			try {
-				CentralCloudStorage.getInstance().pushRoomFolderToCloud(roomId);
+				getCentralStorageClient().pushRoomFolderToCloud(roomId);
 			} catch (Exception e) {
 				classLogger.error("Failed to push room '{}' to cloud storage", roomId, e);
 				SemossPixelException err = new SemossPixelException("Failed to push room to cloud storage");
@@ -1385,19 +1049,12 @@ public class ClusterUtil {
 		}
 	}
 
-	/**
-	 * Uploads a chat room's folder to cloud storage on a virtual thread, without
-	 * waiting for it. Nothing waits for the upload, so a failure is only logged on
-	 * that thread. Does nothing outside a cluster.
-	 *
-	 * @param roomId the room to push
-	 */
 	public static void pushRoomAsync(String roomId) {
 		if (ClusterUtil.IS_CLUSTER) {
 			Thread.ofVirtual().start(() -> {
 				classLogger.info("ClusterUtil.pushRoom - pushing room '{}' to cloud storage", roomId);
 				try {
-					CentralCloudStorage.getInstance().pushRoomFolderToCloud(roomId);
+					getCentralStorageClient().pushRoomFolderToCloud(roomId);
 				} catch (Exception e) {
 					classLogger.error("Failed to push room '{}' to cloud storage", roomId, e);
 					SemossPixelException err = new SemossPixelException("Failed to push room to cloud storage");
@@ -1408,39 +1065,10 @@ public class ClusterUtil {
 		}
 	}
 
-	/**
-	 * Uploads one folder inside a chat room's folder to cloud storage on a virtual
-	 * thread, without waiting for it. The rest of the room's files in storage are
-	 * left as they are. A failure is only logged. Does nothing outside a cluster.
-	 *
-	 * @param roomId         the room
-	 * @param relativeFolder the folder's path inside the room's folder
-	 */
-	public static void pushRoomSubfolderAsync(String roomId, String relativeFolder) {
-		if (ClusterUtil.IS_CLUSTER) {
-			Thread.ofVirtual().start(() -> {
-				classLogger.info("ClusterUtil.pushRoomSubfolderAsync - pushing '{}' of room '{}' to cloud storage",
-						relativeFolder, roomId);
-				try {
-					CentralCloudStorage.getInstance().pushRoomSubfolderToCloud(roomId, relativeFolder);
-				} catch (Exception e) {
-					classLogger.error("Failed to push '{}' of room '{}' to cloud storage", relativeFolder, roomId, e);
-				}
-			});
-		}
-	}
-
-	/**
-	 * Downloads a chat room's folder from cloud storage. Does nothing outside a
-	 * cluster.
-	 *
-	 * @param roomId the room to pull
-	 * @throws SemossPixelException if the download fails, which stops the pixel
-	 */
 	public static void pullRoom(String roomId) {
 		if (ClusterUtil.IS_CLUSTER) {
 			try {
-				CentralCloudStorage.getInstance().pullRoomFolderFromCloud(roomId);
+				getCentralStorageClient().pullRoomFolderFromCloud(roomId);
 			} catch (Exception e) {
 				classLogger.error("Failed to pull room '{}' from cloud storage", roomId, e);
 				SemossPixelException err = new SemossPixelException("Failed to pull room to cloud storage");
@@ -1457,31 +1085,13 @@ public class ClusterUtil {
 	 */
 
 	/**
-	 * Uploads a user's asset project, which holds the user's own files, to cloud
-	 * storage, then tells the other nodes to pull it
-	 * ({@link ClusterSyncMethod#PULL_USER_ASSET}). The upload runs only in a
-	 * cluster, and the notice only when a cluster synchronizer is set up. A project
-	 * whose last download to this node failed is not uploaded, and the other nodes
-	 * are not told, until a download succeeds.
-	 *
-	 * @param projectId the user's asset project
-	 * @throws SemossPixelException if the upload fails or is blocked, which stops
-	 *                              the pixel, or if the other nodes cannot be told,
-	 *                              which lets the pixel continue
+	 * 
+	 * @param project
 	 */
 	public static void pushUserAsset(String projectId) {
 		if (ClusterUtil.IS_CLUSTER) {
 			try {
 				getCentralStorageClient().pushUserAsset(projectId);
-			} catch (UserAssetPushBlockedException e) {
-				// the download that failed is in the log with its own cause
-				classLogger.warn("Blocked the push of user asset project '{}': {}", projectId, e.getMessage());
-				SemossPixelException err = new SemossPixelException(
-						"Your latest file changes are on this server only. They were not uploaded to cloud storage, "
-								+ "because an earlier download of your files failed. "
-								+ "Keep a copy of the changes and try again later.");
-				err.setContinueThreadOfExecution(false);
-				throw err;
 			} catch (Exception e) {
 				classLogger.error("Failed to push user asset project '{}' to cloud storage", projectId, e);
 				SemossPixelException err = new SemossPixelException("Failed to push user asset project");
@@ -1504,11 +1114,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads a user's asset project from cloud storage, as one that is not open
-	 * on this node. See {@link #pullUserAsset(String, boolean)}.
-	 *
-	 * @param projectId the user's asset project
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param project
 	 */
 	public static void pullUserAsset(String projectId) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1524,100 +1131,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Downloads a user's asset project again when its last download to this node
-	 * failed, so what is read and saved next is on top of every stored file. Does
-	 * nothing when the last download succeeded, and outside a cluster.
-	 *
-	 * @param projectId the user's asset project
-	 * @throws SemossPixelException if the download fails again, which stops the
-	 *                              pixel
-	 */
-	public static void retryFailedUserAssetPull(String projectId) {
-		if (!ClusterUtil.IS_CLUSTER || !CentralCloudStorage.didLastUserAssetPullFail(projectId)) {
-			return;
-		}
-		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
-		lock.lock();
-		try {
-			// a request that held the lock before this one may have downloaded it, and
-			// one more download would replace what that request saves next
-			if (CentralCloudStorage.didLastUserAssetPullFail(projectId)) {
-				pullUserAsset(projectId, false);
-			}
-		} finally {
-			lock.unlock();
-		}
-	}
-
-	/**
-	 * Downloads one folder of a user's asset project from cloud storage into a
-	 * local folder of the caller's, without loading or writing the asset project on
-	 * this node. Use it to read another user's files:
-	 * {@link #pullUserAsset(String)} mirrors the whole project and deletes what its
-	 * owner has saved here and not pushed yet. Does nothing outside a cluster.
-	 *
-	 * @param projectId           the user's asset project
-	 * @param storageRelativePath the folder inside it, such as
-	 *                            app_root/version/assets/reports
-	 * @param localFolderPath     the local folder its files are copied into
-	 * @throws SemossPixelException if the download fails, which stops the pixel
-	 */
-	public static void pullUserAssetFolder(String projectId, String storageRelativePath, String localFolderPath) {
-		if (ClusterUtil.IS_CLUSTER) {
-			try {
-				CentralCloudStorage.getInstance().pullUserAssetFolder(projectId, storageRelativePath, localFolderPath);
-			} catch (Exception e) {
-				classLogger.error("Failed to pull folder '{}' of user asset project '{}' from cloud storage",
-						storageRelativePath, projectId, e);
-				SemossPixelException err = new SemossPixelException("Failed to pull user asset folder");
-				err.setContinueThreadOfExecution(false);
-				throw err;
-			}
-		}
-	}
-
-	/**
-	 * Uploads the smss file of a user's asset project to cloud storage, and nothing
-	 * else of the project. Use it for an smss file written again on this node, so
-	 * the stored copy is the readable one too: {@link #pushUserAsset(String)}
-	 * closes the project and uploads its whole folder. Does nothing outside a
-	 * cluster.
-	 *
-	 * @param projectId the user's asset project
-	 * @throws SemossPixelException if the upload fails, which stops the pixel
-	 * @deprecated 2026-12-22. Only
-	 *             {@link prerna.util.InternalUtility#readOrRepairUserAssetSmss(String, String)}
-	 *             uses it, to upload a user asset smss file it repaired. Remove it
-	 *             together with that method, whose javadoc says when that is
-	 *             possible, and with
-	 *             {@link CentralCloudStorage#pushUserAssetSmss(String)} and
-	 *             {@link prerna.util.InternalUtility#readSmssThatNamesAProject(java.io.File)}.
-	 *             {@link #pushUserAsset(String)} uploads the smss file with the
-	 *             rest of the project
-	 */
-	@Deprecated
-	public static void pushUserAssetSmss(String projectId) {
-		if (ClusterUtil.IS_CLUSTER) {
-			try {
-				CentralCloudStorage.getInstance().pushUserAssetSmss(projectId);
-			} catch (Exception e) {
-				classLogger.error("Failed to push the smss file of user asset project '{}' to cloud storage", projectId,
-						e);
-				SemossPixelException err = new SemossPixelException("Failed to push user asset smss file");
-				err.setContinueThreadOfExecution(false);
-				throw err;
-			}
-		}
-	}
-
-	/**
-	 * Downloads a user's asset project from cloud storage. When it is open on this
-	 * node, it is closed first and opened again from the new files after. Does
-	 * nothing outside a cluster.
-	 *
-	 * @param projectId     the user's asset project
-	 * @param alreadyLoaded whether the asset project is open on this node
-	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 * 
+	 * @param project
+	 * @param alreadyLoaded
 	 */
 	public static void pullUserAsset(String projectId, boolean alreadyLoaded) {
 		if (ClusterUtil.IS_CLUSTER) {
@@ -1634,72 +1150,76 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Returns an engine or project's image, with the default theme for the stock
-	 * image. See
-	 * {@link #getEngineAndProjectImage(String, IEngine.CATALOG_TYPE, String)}.
-	 *
-	 * @param engineId   the engine or project id
-	 * @param engineType the catalog type the engine or project belongs to
-	 * @return the uploaded image, or the shared stock image when there is none
-	 * @throws Exception if the image folder cannot be pulled from cloud storage
+	 * 
+	 * @param storageId
+	 * @return
+	 * @throws Exception
 	 */
 	public static File getEngineAndProjectImage(String engineId, IEngine.CATALOG_TYPE engineType) throws Exception {
-		return getEngineAndProjectImage(engineId, engineType, null);
-	}
-
-	/**
-	 * Returns an existing resource image, refreshing the cloud image folder at most
-	 * once per 30 seconds when an image is missing. A missing custom image uses the
-	 * shared stock file without creating or uploading a per-resource copy. Locally
-	 * available uploads take precedence immediately, even during the refresh
-	 * window.
-	 *
-	 * @param engineId   the engine or project id
-	 * @param engineType the catalog type the engine or project belongs to
-	 * @param theme      the theme of the stock image, used only when the resource
-	 *                   has no uploaded image; null for the default
-	 * @return the uploaded image, or the shared stock image when there is none
-	 * @throws Exception if the image folder cannot be pulled from cloud storage
-	 */
-	public static File getEngineAndProjectImage(String engineId, IEngine.CATALOG_TYPE engineType, String theme)
-			throws Exception {
 		File localEngineImageFolder = new File(EngineUtility.getLocalEngineImageDirectory(engineType));
-		File image = findEngineAndProjectImage(localEngineImageFolder, engineId);
-		if (image != null) {
-			return image;
-		}
-
-		String folderKey = engineType + ":" + localEngineImageFolder.getAbsolutePath();
-		IMAGE_FOLDER_REFRESHES.get(folderKey, () -> {
+		// if it doesn't exist locally
+		// pull from cloud storage
+		boolean pulled = false;
+		if (!localEngineImageFolder.exists() || !localEngineImageFolder.isDirectory()) {
 			getCentralStorageClient().pullEngineAndProjectImageFolder(engineType);
-			return Boolean.TRUE;
-		});
-		image = findEngineAndProjectImage(localEngineImageFolder, engineId);
-		if (image != null) {
-			return image;
+			pulled = true;
 		}
-		String imageFilePath = localEngineImageFolder.getAbsolutePath() + DIR_SEPARATOR + engineId + ".png";
-		return DefaultImageGeneratorUtil.getStockImageForPath(imageFilePath, theme);
+
+		File imageFile = null;
+		String imageFilePath = null;
+		;
+
+		// so i dont always know the extension
+		// but every image should be named by the engineid
+		// which means i need to search the folder for something like the file
+		File[] images = localEngineImageFolder.listFiles(new FilenameFilter() {
+			@Override
+			public boolean accept(File dir, String name) {
+				return name.contains(engineId);
+			}
+		});
+		if (images != null && images.length > 0) {
+			// we got a file hopefully there is only 1 file if there is more, return [0] for
+			// now
+			return images[0];
+		} else {
+			if (!pulled) {
+				// we haven't pulled the image
+				// maybe this was created in another container
+				// lets pull again just in case
+				getCentralStorageClient().pullEngineAndProjectImageFolder(engineType);
+			}
+
+			images = localEngineImageFolder.listFiles(new FilenameFilter() {
+				@Override
+				public boolean accept(File dir, String name) {
+					return name.contains(engineId);
+				}
+			});
+			if (images.length > 0) {
+				// we got a file. hopefully there is only 1 file if there is more, return [0]
+				// for now
+				return images[0];
+			}
+
+			// if i hit this point
+			// after pulling, i dont have the engine id
+			// so lets make the image
+			imageFilePath = localEngineImageFolder.getAbsolutePath() + DIR_SEPARATOR + engineId + ".png";
+			imageFile = new File(imageFilePath);
+
+			DefaultImageGeneratorUtil.pickRandomImage(imageFilePath);
+			getCentralStorageClient().pushEngineAndProjectImage(engineType, imageFile.getName());
+
+			// TODO:
+			// need to also push to engine version folder?
+		}
+		return imageFile;
 	}
 
 	/**
-	 * Finds an engine or project's uploaded image in an image folder.
-	 *
-	 * @param folder   the image folder of the catalog type
-	 * @param engineId the engine or project id
-	 * @return the first file whose name contains the id, or null when there is none
-	 */
-	private static File findEngineAndProjectImage(File folder, String engineId) {
-		File[] images = folder.listFiles((dir, name) -> name.contains(engineId));
-		return images != null && images.length > 0 ? images[0] : null;
-	}
-
-	/**
-	 * Adds a hidden placeholder file to every empty folder under the given folder,
-	 * at any depth, so the empty folders survive an upload to cloud storage, which
-	 * keeps files rather than folders.
-	 *
-	 * @param folderPath the folder to check
+	 * 
+	 * @param folderPath
 	 */
 	public static void validateFolder(String folderPath) {
 		List<File> subdirs = getSubdirs(folderPath);
@@ -1711,11 +1231,9 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Lists every folder under a folder, at any depth.
-	 *
-	 * @param path the folder to list
-	 * @return the folders under it, each folder before the ones inside it
-	 * @throws IllegalArgumentException if the path is not a folder
+	 * 
+	 * @param path
+	 * @return
 	 */
 	public static List<File> getSubdirs(String path) {
 		File file = new File(path);
@@ -1739,10 +1257,8 @@ public class ClusterUtil {
 	}
 
 	/**
-	 * Creates the hidden placeholder file ({@link Constants#HIDDEN_FILE_EXTENSION})
-	 * in a folder. A failure to create it is logged.
-	 *
-	 * @param folder the folder to add it to
+	 * 
+	 * @param folder
 	 */
 	public static void addHiddenFileToDir(File folder) {
 		File hiddenFile = new File(folder.getAbsolutePath() + DIR_SEPARATOR + Constants.HIDDEN_FILE_EXTENSION);

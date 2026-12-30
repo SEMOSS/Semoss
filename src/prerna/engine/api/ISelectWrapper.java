@@ -29,33 +29,15 @@ package prerna.engine.api;
 
 import java.util.Iterator;
 
-/**
- * Reads the rows that a query returns, each as a statement with a value for
- * every variable.
- */
-public interface ISelectWrapper extends IEngineWrapper, Iterator<ISelectStatement> {
+public interface ISelectWrapper extends IEngineWrapper, Iterator {
 
-	/**
-	 * Gets the names of the variables.
-	 *
-	 * @return the same names as {@link #getDisplayVariables()}
-	 * @deprecated use {@link #getDisplayVariables()}
-	 */
+	public ISelectStatement next();
+	
 	@Deprecated
-	String[] getVariables();
-
-	/**
-	 * Gets the names that a statement has its values under.
-	 *
-	 * @return the names, in the order of the query
-	 */
-	String[] getDisplayVariables();
-
-	/**
-	 * Gets the names of the variables as the engine returns them.
-	 *
-	 * @return the names, in the order of the query
-	 */
-	String[] getPhysicalVariables();
-
+	public String [] getVariables(); //use getDisplayVariables instead
+	
+	public String [] getDisplayVariables();
+	
+	public String [] getPhysicalVariables();
+	
 }

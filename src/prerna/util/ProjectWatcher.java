@@ -29,8 +29,11 @@ package prerna.util;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
@@ -50,11 +53,7 @@ public class ProjectWatcher extends AbstractFileWatcher {
 
 	@Override
 	public void process(String fileName) {
-		// init() owns platform projects, including a web search folder RDF_Map left off
-		if (INIT_LIST.contains(fileName)) {
-			return;
-		}
-		InternalUtility.catalogProject(fileName, folderToWatch);
+		catalogProject(fileName, folderToWatch);
 	}
 
 	@Override
@@ -65,18 +64,19 @@ public class ProjectWatcher extends AbstractFileWatcher {
 			String fileName = engineId + this.extension;
 			if (new File(folderToWatch + "/platform__" + fileName).exists()) {
 				try {
-					InternalUtility.catalogProject("platform__" + fileName, folderToWatch, true);
+					catalogProject("platform__" + fileName, folderToWatch, true);
 					INIT_LIST.add("platform__" + fileName);
-					SystemProjectSeeder.seed(engineId, folderToWatch + "/platform__" + fileName, "APP", "SYSTEM");
+					SecurityProjectUtils.setProjectCompletelyGlobal(engineId);
+					ensureProjectTags(engineId, "APP", "SYSTEM");
+					ensureTemplateFlag(engineId, folderToWatch + "/platform__" + fileName);
 					Utility.getProject(engineId, false);
 				} catch (Exception e) {
 					classLogger.error("Failed to load and initialize the {}", engineId, e);
 					continue;
 				}
 			} else {
-				classLogger.warn(
-						"Platform app '{}' is registered but {}/platform__{} is missing; it will not be available",
-						engineId, folderToWatch, fileName);
+				classLogger.warn("Platform app '{}' is registered but {}/platform__{} is missing; it will not be "
+						+ "available", engineId, folderToWatch, fileName);
 			}
 		}
 
@@ -88,10 +88,15 @@ public class ProjectWatcher extends AbstractFileWatcher {
 			if (new File(folderToWatch + "/platform__" + fileName).exists()) {
 				try {
 					// set all as global
-					InternalUtility.catalogProject("platform__" + fileName, folderToWatch, true);
+					catalogProject("platform__" + fileName, folderToWatch, true);
 					INIT_LIST.add("platform__" + fileName);
-					SystemProjectSeeder.seed(engineId, folderToWatch + "/platform__" + fileName,
-							ProjectHelper.SKILL_PROJECT_TAG, "SYSTEM");
+					// the global flag passed to catalogProject only lands on the initial
+					// insert - addProject early-returns once the row exists. A skill whose
+					// row was created by any other path first (the generic folder scan, or
+					// a boot before it was registered here) stays non-global and drops out
+					// of MyProjects. Mirror the MCP/agent branches and force it every boot.
+					SecurityProjectUtils.setProjectCompletelyGlobal(engineId);
+					ensureProjectTags(engineId, ProjectHelper.SKILL_PROJECT_TAG, "SYSTEM");
 					// load the project object and don't pull from cloud
 					Utility.getProject(engineId, false);
 				} catch (Exception e) {
@@ -108,9 +113,10 @@ public class ProjectWatcher extends AbstractFileWatcher {
 			String fileName = engineId + this.extension;
 			if (new File(folderToWatch + "/platform__" + fileName).exists()) {
 				try {
-					InternalUtility.catalogProject("platform__" + fileName, folderToWatch, true);
+					catalogProject("platform__" + fileName, folderToWatch, true);
 					INIT_LIST.add("platform__" + fileName);
-					SystemProjectSeeder.seed(engineId, folderToWatch + "/platform__" + fileName, "MCP", "SYSTEM");
+					SecurityProjectUtils.setProjectCompletelyGlobal(engineId);
+					ensureProjectTags(engineId, "MCP", "SYSTEM");
 					// load the project object and don't pull from cloud
 					Utility.getProject(engineId, false);
 				} catch (Exception e) {
@@ -123,25 +129,18 @@ public class ProjectWatcher extends AbstractFileWatcher {
 						+ "not be available", engineId, folderToWatch, fileName);
 			}
 		}
-		// the web search folder ships in every build; when RDF_Map leaves it off, mark
-		// it handled so loadFirst() does not catalog it as an ordinary project
-		if (!Utility.isWebSearchEnabled()) {
-			INIT_LIST.add("platform__" + Constants.MCP_WEB_SEARCH + this.extension);
-		}
 
 		// loading platform agents (immutable, global system workspaces)
 		List<String> defaultAgents = SystemDefaultEngines.getSystemAgents();
-		List<String> seededAgents = new ArrayList<>();
 		for (String engineId : defaultAgents) {
 			String fileName = engineId + this.extension;
 			if (new File(folderToWatch + "/platform__" + fileName).exists()) {
 				try {
-					InternalUtility.catalogProject("platform__" + fileName, folderToWatch, true);
+					catalogProject("platform__" + fileName, folderToWatch, true);
 					INIT_LIST.add("platform__" + fileName);
-					SystemProjectSeeder.seed(engineId, folderToWatch + "/platform__" + fileName,
-							ModelInferenceLogsUtils.WORKSPACE_PROJECT_TAG, "SYSTEM");
+					SecurityProjectUtils.setProjectCompletelyGlobal(engineId);
+					ensureProjectTags(engineId, ModelInferenceLogsUtils.WORKSPACE_PROJECT_TAG, "SYSTEM");
 					SystemAgentSeeder.seed(engineId);
-					seededAgents.add(engineId);
 					// load the project object and don't pull from cloud
 					Utility.getProject(engineId, false);
 				} catch (Exception e) {
@@ -150,7 +149,64 @@ public class ProjectWatcher extends AbstractFileWatcher {
 				}
 			}
 		}
-		seededAgents.forEach(SystemAgentSeeder::recordDependencies);
+	}
+
+	/**
+	 * Ensures a platform project carries each of the given PROJECTMETA tags (e.g.
+	 * "SKILL", "MCP", "SYSTEM"). addProject early-returns when the project already
+	 * exists in the security db, so this runs on every boot; it is idempotent (only
+	 * writes when a tag is missing) and preserves any other tag values already on
+	 * the project. Never blocks project load. The literal "MCP" tag matches
+	 * MCPUtility.addMCPTag.
+	 */
+	private static void ensureProjectTags(String projectId, String... requiredTags) {
+		try {
+			Map<String, Object> meta = SecurityProjectUtils.getAggregateProjectMetadata(projectId, Arrays.asList("tag"),
+					false);
+			List<Object> tags = new ArrayList<>();
+			Object existing = meta.get("tag");
+			if (existing instanceof List) {
+				tags.addAll((List<?>) existing);
+			} else if (existing != null) {
+				tags.add(existing);
+			}
+			boolean changed = false;
+			for (String req : requiredTags) {
+				if (!tags.contains(req)) {
+					tags.add(req);
+					changed = true;
+				}
+			}
+			if (changed) {
+				Map<String, Object> update = new HashMap<>();
+				update.put("tag", tags);
+				SecurityProjectUtils.updateProjectMetadata(projectId, update);
+			}
+		} catch (Exception e) {
+			classLogger.warn("Failed to ensure tags {} on platform project '{}': {}", Arrays.toString(requiredTags),
+					projectId, e.getMessage());
+		}
+	}
+
+	/**
+	 * Heals PROJECT.IS_TEMPLATE from a platform project's smss on every boot.
+	 * addProject only reads IS_TEMPLATE on the initial insert, so a security db
+	 * row created by an older build (or before the flag was added to the smss)
+	 * would otherwise stay non-cloneable forever. One-directional on purpose: an
+	 * smss without IS_TEMPLATE=true leaves the db value alone, so a flag enabled
+	 * at runtime through the REST endpoint is never clobbered. Never blocks
+	 * project load.
+	 */
+	private static void ensureTemplateFlag(String projectId, String smssPath) {
+		try {
+			Properties prop = Utility.loadProperties(smssPath);
+			boolean isTemplate = Boolean.parseBoolean(prop.getProperty(Constants.IS_TEMPLATE, "false"));
+			if (isTemplate) {
+				SecurityProjectUtils.setProjectTemplate(projectId, true);
+			}
+		} catch (Exception e) {
+			classLogger.warn("Failed to ensure template flag on platform project '{}': {}", projectId, e.getMessage());
+		}
 	}
 
 	/**
@@ -175,7 +231,7 @@ public class ProjectWatcher extends AbstractFileWatcher {
 				}
 
 				// we need to add projects to security db
-				String loadedProject = InternalUtility.catalogProject(fileName, folderToWatch);
+				String loadedProject = catalogProject(fileName, folderToWatch);
 				projectIds.add(loadedProject);
 			} catch (RuntimeException ex) {
 				classLogger.error("Project failed to load: {}/{}", folderToWatch, fileNames[fileIdx], ex);
@@ -195,10 +251,56 @@ public class ProjectWatcher extends AbstractFileWatcher {
 			List<String> projects = SecurityProjectUtils.getAllProjectIds();
 			for (String project : projects) {
 				if (!projectIds.contains(project) && !reservedProjects.contains(project)) {
-					SecurityProjectUtils.deleteProject(null, project);
+					SecurityProjectUtils.deleteProject(project);
 				}
 			}
 		}
+	}
+
+	/**
+	 * Loads a new project by setting a specific engine with associated properties.
+	 * 
+	 * @param Specifies properties to load
+	 */
+	public static String catalogProject(String newFile, String folderToWatch) {
+		return catalogProject(newFile, folderToWatch, false);
+	}
+
+	/**
+	 * Loads a new project by setting a specific engine with associated properties.
+	 * 
+	 * @param Specifies properties to load
+	 */
+	public static String catalogProject(String newFile, String folderToWatch, boolean global) {
+		String projects = DIHelper.getInstance().getProjectProperty(Constants.PROJECTS) + "";
+		String projectId = null;
+		try {
+			String smssFile = Utility.normalizePath(folderToWatch) + "/" + Utility.normalizePath(newFile);
+			Properties prop = Utility.loadProperties(smssFile);
+
+			projectId = prop.getProperty(Constants.PROJECT);
+
+			if (projects.startsWith(projectId) || projects.contains(";" + projectId + ";")
+					|| projects.endsWith(";" + projectId)) {
+				classLogger.debug("Project {}<>{} is already loaded...", folderToWatch, newFile);
+			} else {
+				String fileName = folderToWatch + "/" + newFile;
+				DIHelper.getInstance().setProjectProperty(projectId + "_" + Constants.STORE, fileName);
+
+				String projectNames = (String) DIHelper.getInstance().getProjectProperty(Constants.PROJECTS);
+				if (!(projects.startsWith(projectId) || projects.contains(";" + projectId + ";")
+						|| projects.endsWith(";" + projectId))) {
+					projectNames = projectNames + ";" + projectId;
+					DIHelper.getInstance().setProjectProperty(Constants.PROJECTS, projectNames);
+				}
+
+				SecurityProjectUtils.addProject(projectId, global, null);
+			}
+		} catch (Exception e) {
+			classLogger.error("Failed to catalog project from smss file {}/{}", folderToWatch, newFile, e);
+		}
+
+		return projectId;
 	}
 
 }

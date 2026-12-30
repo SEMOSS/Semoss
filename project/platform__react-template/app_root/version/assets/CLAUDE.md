@@ -39,11 +39,6 @@ agent operating on a cloned app.
 - Report the build/publish result. Success proves that assets were built and
   published; do not claim the UI behavior was verified unless it was actually
   opened and tested.
-- The template builds cleanly as shipped. The build runs `tsc -b` on
-  TypeScript 6, so leave `client/tsconfig*.json`, `client/index.html`, and
-  `client/vite.config.ts` unchanged unless the task is about them. Do not add
-  `baseUrl` (TypeScript 6 rejects it); `import.meta.env`, CSS, and image
-  imports are already typed through `"types": ["vite/client"]`.
 
 ## Safe implementation defaults
 
@@ -52,11 +47,6 @@ agent operating on a cloned app.
 - Keep secrets out of source, `.env`, and generated portal assets. Do not add
   access keys to client-side variables.
 - Prefer a small, task-specific UI and only add dependencies that it imports.
-- Put dependency overrides and other pnpm settings in
-  `client/pnpm-workspace.yaml`, never in a `pnpm` field of `package.json`. The
-  build receives only `client/` and runs pnpm 11, which reads them from that
-  file. Keep the `overrides` list in the top-level `pnpm-workspace.yaml` the
-  same as the one in `client/pnpm-workspace.yaml`.
 - If the request needs a model, database, vector engine, storage, or a new
   backend tool, first inspect the app's configured resources and ask for
   direction when no approved resource exists.

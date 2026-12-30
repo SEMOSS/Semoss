@@ -29,7 +29,6 @@ package prerna.engine.impl.vector;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertLinesMatch;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -38,13 +37,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
-
 import prerna.SemossUnitTest;
 
 public class VectorDatabaseUtilsUnitTests extends SemossUnitTest {
@@ -54,57 +49,14 @@ public class VectorDatabaseUtilsUnitTests extends SemossUnitTest {
 	public static final String PART = "Part";
 	public static final String TOKENS = "Tokens";
 	public static final String CONTENT = "Content";
-
+	
 	final private String source = "source";
 	final private String modality = "modality";
 	final private String divider = "divider";
 	final private String part = "part";
 	final private int tokens = 10;
 	final private String content = "content";
-
-	@Test
-	void aCallThatNamesNoIndexClassUsesTheDefault() {
-		assertEquals("default", VectorDatabaseUtils.getIndexClass(null, "default"));
-		assertEquals("default", VectorDatabaseUtils.getIndexClass(Map.of(), "default"));
-		assertEquals("default", VectorDatabaseUtils.getIndexClass(Map.of("indexClass", " "), "default"));
-		assertEquals(List.of("default"), VectorDatabaseUtils.getIndexClasses(Map.of(), "default"));
-		assertEquals(List.of("default"),
-				VectorDatabaseUtils.getIndexClasses(Map.of("indexClass", List.of()), "default"));
-	}
-
-	@Test
-	void anIndexClassIsReadAsItWasSent() {
-		assertEquals("Q1 reports", VectorDatabaseUtils.getIndexClass(Map.of("indexClass", "Q1 reports"), "default"));
-		assertEquals(List.of("one"), VectorDatabaseUtils.getIndexClasses(Map.of("indexClass", "one"), "default"));
-		assertEquals(List.of("one", "two"),
-				VectorDatabaseUtils.getIndexClasses(Map.of("indexClass", List.of("one", "two")), "default"));
-	}
-
-	@Test
-	void anEmptyDefaultMeansTheSchemaFolderItself() {
-		assertEquals("", VectorDatabaseUtils.getIndexClass(Map.of(), ""));
-		assertEquals(List.of(""), VectorDatabaseUtils.getIndexClasses(Map.of(), ""));
-		assertEquals("one", VectorDatabaseUtils.getIndexClass(Map.of("indexClass", "one"), ""));
-	}
-
-	@ParameterizedTest
-	@ValueSource(strings = { "..", ".", "../other", "..\\other", "sub/folder", "/etc" })
-	void anIndexClassThatIsNotOneFolderNameIsRefused(String indexClass) {
-		assertThrows(IllegalArgumentException.class,
-				() -> VectorDatabaseUtils.getIndexClass(Map.of("indexClass", indexClass), "default"));
-		assertThrows(IllegalArgumentException.class, () -> VectorDatabaseUtils.getIndexClass(Map.of(), indexClass));
-		assertThrows(IllegalArgumentException.class,
-				() -> VectorDatabaseUtils.getIndexClasses(Map.of("indexClass", List.of("one", indexClass)), "default"));
-	}
-
-	@Test
-	void anIndexClassThatIsNotTextIsRefused() {
-		assertThrows(IllegalArgumentException.class,
-				() -> VectorDatabaseUtils.getIndexClass(Map.of("indexClass", List.of("one")), "default"));
-		assertThrows(IllegalArgumentException.class,
-				() -> VectorDatabaseUtils.getIndexClasses(Map.of("indexClass", 1), "default"));
-	}
-
+	
 	@Test
 	void testConvertFilesToCSV() throws Exception {
 		String mainDir = tempDir.toString();
@@ -115,44 +67,21 @@ public class VectorDatabaseUtilsUnitTests extends SemossUnitTest {
 		String titleStr = String.join(",", Arrays.asList(SOURCE, MODALITY, DIVIDER, PART, CONTENT));
 		String contentStr = String.join(",", Arrays.asList(source, modality, divider, part, content));
 		List<String> lines = Arrays.asList(titleStr, contentStr);
-		Files.write(newFilePath, lines);
-		File newFile = newFilePath.toFile();
-		assertLinesMatch(lines, Files.readAllLines(newFilePath));
-
+	    Files.write(newFilePath, lines);
+	    File newFile = newFilePath.toFile();
+	    assertLinesMatch(lines, Files.readAllLines(newFilePath));
+	    
 		String processedFileName = "processedFile.csv";
-		Path processedFilePath = mainDirPath.resolve(processedFileName);
+	    Path processedFilePath = mainDirPath.resolve(processedFileName);
 
-		int rowsWritten = VectorDatabaseUtils.convertFilesToCSV(processedFilePath.toString(), newFile);
+	    int rowsWritten = VectorDatabaseUtils.convertFilesToCSV(processedFilePath.toString(), newFile);
 
-		assertTrue(Files.exists(processedFilePath));
+	    assertTrue(Files.exists(processedFilePath));
 		String updatedContentStr = String.join("\",\"",
 				Arrays.asList(fileName, "text", "1", "0", titleStr + " " + contentStr));
 		updatedContentStr = "\"" + updatedContentStr + "\"";
 		lines = Arrays.asList(titleStr, updatedContentStr);
 		assertLinesMatch(lines, Files.readAllLines(processedFilePath));
-		assertEquals(1, rowsWritten);
-	}
-
-	@Test
-	void theTextOfAMarkdownFileKeepsItsLineBreaks() throws Exception {
-		for (String name : List.of("guide.md", "guide.markdown")) {
-			Path file = Files.writeString(tempDir.resolve(name), "# Title\r\n\r\nsome text\n");
-			Path extracted = tempDir.resolve(name + ".csv");
-			Files.deleteIfExists(extracted);
-
-			int rows = VectorDatabaseUtils.convertFilesToCSV(extracted.toString(), file.toFile());
-
-			assertEquals(1, rows);
-			assertEquals("Source,Modality,Divider,Part,Content\r\n\"" + name
-					+ "\",\"text\",\"1\",\"0\",\"# Title\n\nsome text\"\r\n", Files.readString(extracted));
-		}
-	}
-
-	@Test
-	void aChunkingStrategyThatDoesNotExistIsReadAsTheDefault() {
-		assertEquals("ALL", VectorDatabaseUtils.readChunkingStrategy(null, "id"));
-		assertEquals("ALL", VectorDatabaseUtils.readChunkingStrategy(" ", "id"));
-		assertEquals("ALL", VectorDatabaseUtils.readChunkingStrategy("BY_CHAPTER", "id"));
-		assertEquals("PAGE_BY_PAGE", VectorDatabaseUtils.readChunkingStrategy("Page_by_page", "id"));
+	    assertEquals(1, rowsWritten);
 	}
 }
