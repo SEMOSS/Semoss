@@ -40,6 +40,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
@@ -48,7 +49,6 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.IRCloneStorage;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -85,8 +85,8 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 	 * @throws Exception
 	 */
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 		if (smssProp.containsKey(RCLONE_KEY)) {
 			String rcloneValue = smssProp.getProperty(RCLONE_KEY);
 			if (rcloneValue != null && !(rcloneValue = rcloneValue.trim()).isEmpty()) {
@@ -115,78 +115,55 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 
 	@Override
 	public List<String> list(String path) throws IOException, InterruptedException {
-		return listWithConfig(path, null);
+		return list(path, null);
 	}
 
 	@Override
 	public List<Map<String, Object>> listDetails(String path) throws IOException, InterruptedException {
-		return listDetailsWithConfig(path, null);
+		return listDetails(path, null);
 	}
 
 	@Override
-	public StorageSyncStatus syncLocalToStorage(String localPath, String storagePath, Map<String, Object> metadata)
+	public void syncLocalToStorage(String localPath, String storagePath, Map<String, Object> metadata)
 			throws IOException, InterruptedException {
-		return syncLocalToStorageWithConfig(localPath, storagePath, null, metadata);
+		syncLocalToStorage(localPath, storagePath, null, metadata);
 	}
 
 	@Override
 	public void syncStorageToLocal(String storagePath, String localPath) throws IOException, InterruptedException {
-		syncStorageToLocalWithConfig(storagePath, localPath, null);
+		syncStorageToLocal(storagePath, localPath, null);
 	}
 
 	@Override
-	public String copyToStorage(String localFilePath, String storageFolderPath, Map<String, Object> metadata)
+	public void copyToStorage(String localFilePath, String storageFolderPath, Map<String, Object> metadata)
 			throws IOException, InterruptedException {
-		copyToStorageWithConfig(localFilePath, storageFolderPath, null, metadata);
-		return null;
+		copyToStorage(localFilePath, storageFolderPath, null, metadata);
 	}
 
 	@Override
 	public void copyToLocal(String storageFilePath, String localFolderPath) throws IOException, InterruptedException {
-		copyToLocalWithConfig(storageFilePath, localFolderPath, null);
-	}
-
-	/**
-	 * Note the third argument here is a version id, which is not the same as the
-	 * config that copyToLocalWithConfig takes. These two used to be the same method
-	 * by erasure, so a caller asking for a specific version silently had it treated
-	 * as a config name.
-	 *
-	 * @param storageFilePath the file in storage to download
-	 * @param localFolderPath where to put it
-	 * @param versionId       must be null or empty, this engine has no concept of
-	 *                        object versions
-	 * @throws UnsupportedOperationException if a version id is supplied
-	 */
-	@Override
-	public void copyToLocal(String storageFilePath, String localFolderPath, String versionId)
-			throws IOException, InterruptedException {
-		if (versionId != null && !versionId.trim().isEmpty()) {
-			throw new UnsupportedOperationException("Object versioning is not supported by this storage engine");
-		}
-		copyToLocalWithConfig(storageFilePath, localFolderPath, null);
+		copyToLocal(storageFilePath, localFolderPath, null);
 	}
 
 	@Override
 	public void deleteFromStorage(String storagePath) throws IOException, InterruptedException {
-		deleteFromStorageWithConfig(storagePath, false, null);
+		deleteFromStorage(storagePath, false, null);
 	}
 
 	@Override
-	public void deleteFromStorageWithConfig(String storagePath, String rCloneConfig)
-			throws IOException, InterruptedException {
-		deleteFromStorageWithConfig(storagePath, false, rCloneConfig);
+	public void deleteFromStorage(String storagePath, String rCloneConfig) throws IOException, InterruptedException {
+		deleteFromStorage(storagePath, false, rCloneConfig);
 	}
 
 	@Override
 	public void deleteFromStorage(String storagePath, boolean leaveFolderStructure)
 			throws IOException, InterruptedException {
-		deleteFromStorageWithConfig(storagePath, leaveFolderStructure, null);
+		deleteFromStorage(storagePath, leaveFolderStructure, null);
 	}
 
 	@Override
 	public void deleteFolderFromStorage(String storageFolderPath) throws IOException, InterruptedException {
-		deleteFolderFromStorageWithConfig(storageFolderPath, null);
+		deleteFolderFromStorage(storageFolderPath, null);
 	}
 
 	/**
@@ -206,11 +183,16 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 		}
 	}
 
+	//////////////////////////////////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////////////////////////////////
+
 	/**
 	 * List the folders/files in the path
 	 */
 	@Override
-	public List<String> listWithConfig(String path, String rCloneConfig) throws IOException, InterruptedException {
+	public List<String> list(String path, String rCloneConfig) throws IOException, InterruptedException {
 		boolean delete = false;
 		if (rCloneConfig == null || rCloneConfig.isEmpty()) {
 			rCloneConfig = createRCloneConfig();
@@ -229,6 +211,10 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 					rClonePath += path;
 				}
 			}
+			// wrap in quotes just in case of spaces, etc.
+//			if(!rClonePath.startsWith("'")) {
+//				rClonePath = "'"+rClonePath+"'";
+//			}
 			List<String> results = runRcloneFastListProcess(rCloneConfig, RCLONE, "lsf", rClonePath);
 			return results;
 		} finally {
@@ -242,7 +228,7 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 	 * List the folders/files in the path
 	 */
 	@Override
-	public List<Map<String, Object>> listDetailsWithConfig(String path, String rCloneConfig)
+	public List<Map<String, Object>> listDetails(String path, String rCloneConfig)
 			throws IOException, InterruptedException {
 		boolean delete = false;
 		String basePath = "";
@@ -270,6 +256,10 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 					basePath = basePath.substring(0, basePath.length() - 1);
 				}
 			}
+			// wrap in quotes just in case of spaces, etc.
+//			if(!rClonePath.startsWith("'")) {
+//				rClonePath = "'"+rClonePath+"'";
+//			}
 			List<Map<String, Object>> results = runRcloneListJsonProcess(rCloneConfig, RCLONE, "lsjson", rClonePath,
 					"--max-depth=1", "--metadata");
 			List<Map<String, Object>> standardized = new ArrayList<>(results.size());
@@ -316,7 +306,7 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 	}
 
 	@Override
-	public StorageSyncStatus syncLocalToStorageWithConfig(String localPath, String storagePath, String rCloneConfig,
+	public void syncLocalToStorage(String localPath, String storagePath, String rCloneConfig,
 			Map<String, Object> metadata) throws IOException, InterruptedException {
 		boolean delete = false;
 		if (rCloneConfig == null || rCloneConfig.isEmpty()) {
@@ -342,6 +332,15 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 				storagePath = "/" + storagePath;
 			}
 			rClonePath += storagePath;
+
+			// wrap in quotes just in case of spaces, etc.
+//			if(!rClonePath.startsWith("'")) {
+//				rClonePath = "'"+rClonePath+"'";
+//			}
+//			// wrap in quotes just in case of spaces, etc.
+//			if(!localPath.startsWith("'")) {
+//				localPath = "'"+localPath+"'";
+//			}
 
 			// Initialize metadata to an empty map if it is null
 			if (metadata == null) {
@@ -372,13 +371,10 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 			}
 		}
 
-		// rclone does the walking, so there is nothing to enumerate here. A failure
-		// throws out of runRcloneTransferProcess, so reaching this point is success
-		return StorageSyncStatus.of(storagePath, null, null, null);
 	}
 
 	@Override
-	public void syncStorageToLocalWithConfig(String storagePath, String localPath, String rCloneConfig)
+	public void syncStorageToLocal(String storagePath, String localPath, String rCloneConfig)
 			throws IOException, InterruptedException {
 		boolean delete = false;
 		if (rCloneConfig == null || rCloneConfig.isEmpty()) {
@@ -405,6 +401,14 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 			}
 			rClonePath += storagePath;
 
+			// wrap in quotes just in case of spaces, etc.
+//			if(!rClonePath.startsWith("'")) {
+//				rClonePath = "'"+rClonePath+"'";
+//			}
+//			// wrap in quotes just in case of spaces, etc.
+//			if(!localPath.startsWith("'")) {
+//				localPath = "'"+localPath+"'";
+//			}
 			runRcloneTransferProcess(rCloneConfig, RCLONE, "sync", rClonePath, localPath);
 		} finally {
 			if (delete && rCloneConfig != null) {
@@ -414,7 +418,7 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 	}
 
 	@Override
-	public void copyToStorageWithConfig(String localFilePath, String storageFolderPath, String rCloneConfig,
+	public void copyToStorage(String localFilePath, String storageFolderPath, String rCloneConfig,
 			Map<String, Object> metadata) throws IOException, InterruptedException {
 		boolean delete = false;
 		if (rCloneConfig == null || rCloneConfig.isEmpty()) {
@@ -440,6 +444,15 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 				storageFolderPath = "/" + storageFolderPath;
 			}
 			rClonePath += storageFolderPath;
+
+//			// wrap in quotes just in case of spaces, etc.
+//			if(!rClonePath.startsWith("'")) {
+//				rClonePath = "'"+rClonePath+"'";
+//			}
+//			// wrap in quotes just in case of spaces, etc.
+//			if(!localFilePath.startsWith("'")) {
+//				localFilePath = "'"+localFilePath+"'";
+//			}
 
 			// Initialize metadata to an empty map if it is null
 			if (metadata == null) {
@@ -472,7 +485,7 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 	}
 
 	@Override
-	public void copyToLocalWithConfig(String storageFilePath, String localFolderPath, String rCloneConfig)
+	public void copyToLocal(String storageFilePath, String localFolderPath, String rCloneConfig)
 			throws IOException, InterruptedException {
 		boolean delete = false;
 		if (rCloneConfig == null || rCloneConfig.isEmpty()) {
@@ -499,6 +512,14 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 			}
 			rClonePath += storageFilePath;
 
+//			// wrap in quotes just in case of spaces, etc.
+//			if(!rClonePath.startsWith("'")) {
+//				rClonePath = "'"+rClonePath+"'";
+//			}
+//			// wrap in quotes just in case of spaces, etc.
+//			if(!localFolderPath.startsWith("'")) {
+//				localFolderPath = "'"+localFolderPath+"'";
+//			}
 			runRcloneTransferProcess(rCloneConfig, RCLONE, "copy", rClonePath, localFolderPath);
 		} finally {
 			if (delete && rCloneConfig != null) {
@@ -508,7 +529,7 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 	}
 
 	@Override
-	public void deleteFromStorageWithConfig(String storagePath, boolean leaveFolderStructure, String rCloneConfig)
+	public void deleteFromStorage(String storagePath, boolean leaveFolderStructure, String rCloneConfig)
 			throws IOException, InterruptedException {
 		boolean delete = false;
 		if (rCloneConfig == null || rCloneConfig.isEmpty()) {
@@ -531,6 +552,11 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 			}
 			rClonePath += storagePath;
 
+//			// wrap in quotes just in case of spaces, etc.
+//			if(!rClonePath.startsWith("'")) {
+//				rClonePath = "'"+rClonePath+"'";
+//			}
+
 			if (leaveFolderStructure) {
 				// always do delete
 				runRcloneDeleteFileProcess(rCloneConfig, RCLONE, "delete", rClonePath);
@@ -552,7 +578,7 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 	}
 
 	@Override
-	public void deleteFolderFromStorageWithConfig(String storageFolderPath, String rCloneConfig)
+	public void deleteFolderFromStorage(String storageFolderPath, String rCloneConfig)
 			throws IOException, InterruptedException {
 		boolean delete = false;
 		if (rCloneConfig == null || rCloneConfig.isEmpty()) {
@@ -575,6 +601,11 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 			}
 			rClonePath += storageFolderPath;
 
+//			// wrap in quotes just in case of spaces, etc.
+//			if(!rClonePath.startsWith("'")) {
+//				rClonePath = "'"+rClonePath+"'";
+//			}
+
 			runRcloneDeleteFileProcess(rCloneConfig, RCLONE, "purge", rClonePath);
 		} finally {
 			if (delete && rCloneConfig != null) {
@@ -583,6 +614,11 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 		}
 
 	}
+
+	//////////////////////////////////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////////////////////////////////
 
 	/**
 	 * 

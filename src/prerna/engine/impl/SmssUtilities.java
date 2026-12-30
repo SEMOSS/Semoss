@@ -27,12 +27,16 @@
  *******************************************************************************/
 package prerna.engine.impl;
 
+import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
@@ -40,13 +44,16 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.model.AbstractModelEngine;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
+import prerna.engine.impl.storage.AzureBlobStorageEngine;
+import prerna.engine.impl.storage.MinioStorageEngine;
+import prerna.engine.impl.storage.S3StorageEngine;
 import prerna.project.api.IProject;
-import prerna.query.parsers.PropertiesTextEditor;
-import prerna.query.parsers.PropertiesTextParser;
-import prerna.security.SensitiveKeys;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
@@ -60,6 +67,30 @@ public class SmssUtilities {
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 	public static final String ENGINE_REPLACEMENT = "@" + Constants.ENGINE + "@";
 	public static final String PROJECT_REPLACEMENT = "@" + Constants.PROJECT + "@";
+
+	// @formatter:off
+	public static final List<String> SENSITIVE_KEYWORDS = Arrays.asList(
+			// standard
+			AbstractSqlQueryUtil.PASSWORD.toUpperCase(), 
+			AbstractSqlQueryUtil.SECRET_KEY.toUpperCase(),
+			Constants.API_KEY,
+
+			// model
+			AbstractModelEngine.OPEN_AI_KEY.toUpperCase(), 
+			AbstractModelEngine.AWS_SECRET_KEY.toUpperCase(),
+			AbstractModelEngine.AWS_ACCESS_KEY.toUpperCase(),
+			AbstractModelEngine.GCP_SERVICE_ACCOUNT_KEY.toUpperCase(),
+
+			// storage
+			S3StorageEngine.S3_SECRET_KEY.toUpperCase(), 
+			MinioStorageEngine.MINIO_SECRET_KEY.toUpperCase(),
+			AzureBlobStorageEngine.AZ_PRIMARY_KEY.toUpperCase(),
+			AzureBlobStorageEngine.AZ_CONN_STRING.toUpperCase(),
+
+			// TODO should create a constants for this
+			"SERVICE_ACCOUNT_CREDENTIALS"
+		);
+	// @formatter:on
 
 	private SmssUtilities() {
 
@@ -111,10 +142,9 @@ public class SmssUtilities {
 			Path path = Paths.get(owlPropStr);
 			String filename = path.getFileName().toString();
 			try {
-				SmssFile.update(Paths.get(smssFilePath), Constants.OWL, filename);
+				Utility.changePropertiesFileValue(smssFilePath, Constants.OWL, filename);
 			} catch (IOException e) {
-				classLogger.error("Failed to update the OWL file location in the smss file {} for engine {}",
-						smssFilePath, engineId, e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 			prop = Utility.loadProperties(smssFilePath);
 		}
@@ -132,7 +162,7 @@ public class SmssUtilities {
 			return null;
 		}
 		String rdbmsInsightsType = prop.getProperty(Constants.RDBMS_INSIGHTS_TYPE, "H2_DB");
-		RdbmsTypeEnum rdbmsType = RdbmsTypeEnum.getEnumFromStringOrThrow(rdbmsInsightsType);
+		RdbmsTypeEnum rdbmsType = RdbmsTypeEnum.valueOf(rdbmsInsightsType);
 
 		String baseFolder = Utility.getBaseFolder();
 		String rdbmsInsights = Utility.normalizePath(baseFolder) + DIR_SEPARATOR
@@ -314,6 +344,92 @@ public class SmssUtilities {
 				Utility.normalizePath(tinkerFile.replace(ENGINE_REPLACEMENT, getUniqueName(engineName, engineId))));
 	}
 
+	/**
+	 * Get the data file for an embedded neo4j graph
+	 * 
+	 * @param prop
+	 * @return
+	 */
+	public static File getNeo4jFile(Properties prop) {
+		if (prop.getProperty(Constants.NEO4J_FILE) == null) {
+			return null;
+		}
+		String baseFolder = Utility.getBaseFolder();
+		String neo4jFile = null;
+		String neoConfPath = prop.getProperty(Constants.NEO4J_FILE);
+		if (neoConfPath.contains("@BaseFolder@")) {
+			neo4jFile = neoConfPath.replace("@BaseFolder@", baseFolder);
+		} else {
+			// could be external file outside of semoss base folder
+			neo4jFile = neoConfPath;
+		}
+		String engineId = prop.getProperty(Constants.ENGINE);
+		String engineName = prop.getProperty(Constants.ENGINE_ALIAS);
+
+		return new File(
+				Utility.normalizePath(neo4jFile.replace(ENGINE_REPLACEMENT, getUniqueName(engineName, engineId))));
+	}
+
+	/**
+	 * Get the data file
+	 * 
+	 * @param prop
+	 * @return
+	 */
+	public static File getJanusFile(Properties prop) {
+		if (prop.getProperty(Constants.JANUS_CONF) == null) {
+			return null;
+		}
+		String baseFolder = Utility.getBaseFolder();
+		String janusFile = null;
+		String janusConfPath = prop.getProperty(Constants.JANUS_CONF);
+		if (janusConfPath.contains("@BaseFolder@")) {
+			janusFile = janusConfPath.replace("@BaseFolder@", baseFolder);
+		} else {
+			// could be external file outside of semoss base folder
+			janusFile = janusConfPath;
+		}
+		String engineId = prop.getProperty(Constants.ENGINE);
+		String engineName = prop.getProperty(Constants.ENGINE_ALIAS);
+
+		return new File(
+				Utility.normalizePath(janusFile.replace(ENGINE_REPLACEMENT, getUniqueName(engineName, engineId))));
+	}
+
+	/**
+	 * Custom file reader/writer to modify the app name and keep the same order of
+	 * the smss properties. Need to change the engine alias
+	 * 
+	 * @param smssFile
+	 * @param newSmssFile
+	 * @param newAppName
+	 * @throws IOException
+	 */
+	public static void changeAppName(String smssFile, String newSmssFile, String newAppName) throws IOException {
+		final String newLine = "\n";
+		final String tab = "\t";
+		File f1 = new File(smssFile);
+		String line = null;
+		try (FileReader fr = new FileReader(f1);
+				BufferedReader br = new BufferedReader(fr);
+				FileWriter fw = new FileWriter(newSmssFile);
+				BufferedWriter out = new BufferedWriter(fw);) {
+			while ((line = br.readLine()) != null) {
+				if (line.contains(Constants.ENGINE_ALIAS)) {
+					line = Constants.ENGINE_ALIAS + tab + newAppName;
+				}
+				// if (line.startsWith(Constants.OWL)) {
+				// String owlLocation = "db" + DIR_SEPARATOR + ENGINE_REPLACEMENT +
+				// DIR_SEPARATOR + newAppName
+				// + "_OWL.OWL";
+				// owlLocation = owlLocation.replace('\\', '/');
+				// line = Constants.OWL + tab + owlLocation;
+				// }
+				out.write(line + newLine);
+			}
+		}
+	}
+
 	//////////////////////////////////////////////////////////////
 	//////////////////////////////////////////////////////////////
 	//////////////////////////////////////////////////////////////
@@ -399,7 +515,7 @@ public class SmssUtilities {
 		} else {
 			connectionUrl = "jdbc:h2:nio:" + baseFolder + Constants.PROJECT_FOLDER + DIR_SEPARATOR
 					+ SmssUtilities.getUniqueName(projectName, projectId) + DIR_SEPARATOR
-					+ "insights_database;query_timeout=180000;cache_size=32768";
+					+ "insights_database;query_timeout=180000;early_filter=true;query_cache_size=24;cache_size=32768";
 		}
 		// regardless of OS, connection url is always /
 		connectionUrl = connectionUrl.replace('\\', '/');
@@ -407,50 +523,21 @@ public class SmssUtilities {
 	}
 
 	/**
-	 * Write a new project's smss to a .temp file, with only the properties every
-	 * project of its type has. See
-	 * {@link #createTemporaryProjectSmss(String, String, IProject.PROJECT_TYPE, String, String, RdbmsTypeEnum, Map)}.
-	 *
-	 * @param projectId                the project id
-	 * @param projectName              the project name
-	 * @param projectEnumType          the project type
-	 * @param gitProvider              the git provider, or null
-	 * @param gitCloneUrl              the git clone URL, or null
-	 * @param forceInsightDatabaseType the insights database type, or null for the
-	 *                                 DEFAULT_INSIGHTS_RDBMS setting (H2 when it is
-	 *                                 not set)
-	 * @return the .temp smss file
-	 * @throws IOException if the file cannot be written
+	 * Generate the SMSS for the project
+	 * 
+	 * @param projectId
+	 * @param projectName
+	 * @param hasPortal
+	 * @param portalName
+	 * @param gitProvider
+	 * @param gitCloneUrl
+	 * @param forceInsightDatabaseType
+	 * @return
+	 * @throws IOException
 	 */
 	public static File createTemporaryProjectSmss(String projectId, String projectName,
 			IProject.PROJECT_TYPE projectEnumType, String gitProvider, String gitCloneUrl,
 			RdbmsTypeEnum forceInsightDatabaseType) throws IOException {
-		return createTemporaryProjectSmss(projectId, projectName, projectEnumType, gitProvider, gitCloneUrl,
-				forceInsightDatabaseType, Map.of());
-	}
-
-	/**
-	 * Write a new project's smss to a .temp file. Only a project type that holds
-	 * insights gets the insights database properties, so no other project ever
-	 * makes an insights database file. The additional properties, such as a
-	 * project's external MCP server, come last. Every value from the caller is
-	 * written escaped, so it reads back exactly as given.
-	 *
-	 * @param projectId                the project id
-	 * @param projectName              the project name
-	 * @param projectEnumType          the project type
-	 * @param gitProvider              the git provider, or null
-	 * @param gitCloneUrl              the git clone URL, or null
-	 * @param forceInsightDatabaseType the insights database type, or null for the
-	 *                                 DEFAULT_INSIGHTS_RDBMS setting (H2 when it is
-	 *                                 not set)
-	 * @param additionalProperties     more keys for the smss, with their values
-	 * @return the .temp smss file
-	 * @throws IOException if the file cannot be written
-	 */
-	public static File createTemporaryProjectSmss(String projectId, String projectName,
-			IProject.PROJECT_TYPE projectEnumType, String gitProvider, String gitCloneUrl,
-			RdbmsTypeEnum forceInsightDatabaseType, Map<String, String> additionalProperties) throws IOException {
 		String projectTempSmssLoc = Utility.normalizePath(getProjectTempSmssLoc(projectId, projectName));
 
 		// i am okay with deleting the .temp if it exists
@@ -462,82 +549,90 @@ public class SmssUtilities {
 			projectTempSmss.delete();
 		}
 
+		final String newLine = "\n";
+		final String tab = "\t";
+
 		// also write the base properties
-		File newFile = new File(projectTempSmssLoc);
-		try (FileWriter writer = new FileWriter(newFile); BufferedWriter bufferedWriter = new BufferedWriter(writer);) {
-			bufferedWriter.write("#Base Properties\n");
-			writeProperty(bufferedWriter, Constants.PROJECT, projectId);
-			writeProperty(bufferedWriter, Constants.PROJECT_ALIAS, projectName);
-			writeProperty(bufferedWriter, Constants.PROJECT_DISPLAY_NAME, projectName);
-			writeProperty(bufferedWriter, Constants.PROJECT_TYPE, prerna.project.impl.Project.class.getName());
-			writeProperty(bufferedWriter, Constants.PROJECT_ENUM_TYPE, projectEnumType.name());
+		FileWriter writer = null;
+		BufferedWriter bufferedWriter = null;
+		try {
+			File newFile = new File(projectTempSmssLoc);
+			writer = new FileWriter(newFile);
+			bufferedWriter = new BufferedWriter(writer);
+			bufferedWriter.write("#Base Properties" + newLine);
+			bufferedWriter.write(Constants.PROJECT + tab + projectId + newLine);
+			bufferedWriter.write(Constants.PROJECT_ALIAS + tab + projectName + newLine);
+			bufferedWriter.write(Constants.PROJECT_DISPLAY_NAME + tab + projectName + newLine);
+			bufferedWriter.write(Constants.PROJECT_TYPE + tab + prerna.project.impl.Project.class.getName() + newLine);
+			bufferedWriter.write(Constants.PROJECT_ENUM_TYPE + tab + projectEnumType.name() + newLine);
 
 			// git details
 			if (gitProvider != null && !(gitProvider = gitProvider.trim()).isEmpty()) {
-				writeProperty(bufferedWriter, Constants.PROJECT_GIT_PROVIDER, gitProvider);
+				bufferedWriter.write(Constants.PROJECT_GIT_PROVIDER + tab + gitProvider + newLine);
 			}
 			if (gitCloneUrl != null && !(gitCloneUrl = gitCloneUrl.trim()).isEmpty()) {
-				writeProperty(bufferedWriter, Constants.PROJECT_GIT_CLONE, gitCloneUrl);
+				bufferedWriter.write(Constants.PROJECT_GIT_CLONE + tab + gitCloneUrl + newLine);
 			}
 
-			if (projectEnumType.holdsInsights()) {
-				String rdbmsTypeStr = null;
-				RdbmsTypeEnum rdbmsType = null;
-				if (forceInsightDatabaseType != null) {
-					rdbmsType = forceInsightDatabaseType;
-				} else {
-					rdbmsTypeStr = Utility.getDIHelperProperty(Constants.DEFAULT_INSIGHTS_RDBMS);
-					if (rdbmsTypeStr == null) {
-						// default h2
-						rdbmsType = RdbmsTypeEnum.H2_DB;
-					} else {
-						rdbmsType = RdbmsTypeEnum.getEnumFromStringOrThrow(rdbmsTypeStr);
-					}
-				}
-				// the configured value may differ in case or spacing, so the smss gets the
-				// label
+			String rdbmsTypeStr = null;
+			RdbmsTypeEnum rdbmsType = null;
+			if (forceInsightDatabaseType != null) {
+				rdbmsType = forceInsightDatabaseType;
 				rdbmsTypeStr = rdbmsType.getLabel();
-
-				writeProperty(bufferedWriter, Constants.RDBMS_INSIGHTS,
-						getParamedSmssInsightDatabaseLocation(rdbmsTypeStr));
-				writeProperty(bufferedWriter, Constants.RDBMS_INSIGHTS_TYPE, rdbmsTypeStr);
-				writeProperty(bufferedWriter, Constants.DRIVER, rdbmsType.getDriver());
-				writeProperty(bufferedWriter, Constants.RDBMS_TYPE, rdbmsType.getLabel());
-				if (rdbmsType == RdbmsTypeEnum.SQLITE) {
-					// sqlite has no username/password
-					writeProperty(bufferedWriter, Constants.USERNAME, "");
-					writeProperty(bufferedWriter, Constants.PASSWORD, "");
-				} else {
-					writeProperty(bufferedWriter, Constants.USERNAME, "sa");
-					writeProperty(bufferedWriter, Constants.PASSWORD, "");
+			} else {
+				rdbmsTypeStr = Utility.getDIHelperProperty(Constants.DEFAULT_INSIGHTS_RDBMS);
+				if (rdbmsTypeStr == null) {
+					// default will be h2
+					rdbmsTypeStr = "H2_DB";
 				}
-				String connectionUrl = getParamedNewInsightDatabaseConnectionUrl(rdbmsType, projectId, projectName);
-				writeProperty(bufferedWriter, Constants.CONNECTION_URL, connectionUrl);
+				rdbmsType = RdbmsTypeEnum.valueOf(rdbmsTypeStr);
 			}
 
-			writeProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
-
-			for (Map.Entry<String, String> property : additionalProperties.entrySet()) {
-				writeProperty(bufferedWriter, property.getKey(), property.getValue());
+			bufferedWriter.write(
+					Constants.RDBMS_INSIGHTS + tab + getParamedSmssInsightDatabaseLocation(rdbmsTypeStr) + newLine);
+			bufferedWriter.write(Constants.RDBMS_INSIGHTS_TYPE + tab + rdbmsTypeStr + newLine);
+			bufferedWriter.write(Constants.DRIVER + tab + rdbmsType.getDriver() + newLine);
+			bufferedWriter.write(Constants.RDBMS_TYPE + tab + rdbmsType.getLabel() + newLine);
+			if (rdbmsType == RdbmsTypeEnum.SQLITE) {
+				// sqlite has no username/password
+				bufferedWriter.write(Constants.USERNAME + tab + "" + newLine);
+				bufferedWriter.write(Constants.PASSWORD + tab + "" + newLine);
+			} else {
+				bufferedWriter.write(Constants.USERNAME + tab + "sa" + newLine);
+				bufferedWriter.write(Constants.PASSWORD + tab + "" + newLine);
 			}
+			String connectionUrl = getParamedNewInsightDatabaseConnectionUrl(rdbmsType, projectId, projectName);
+			bufferedWriter.write(Constants.CONNECTION_URL + tab + connectionUrl + newLine);
+
+			bufferedWriter.write(IEngine.PIPELINE + tab + "pipeline.json" + newLine);
 		} catch (IOException e) {
-			classLogger.error("Failed to write the temporary project smss file for project {}", projectId, e);
+			classLogger.info(Constants.STACKTRACE, e);
 			throw new IOException("Could not generate project smss file");
+		} finally {
+			try {
+				if (bufferedWriter != null) {
+					bufferedWriter.close();
+				}
+				if (writer != null) {
+					writer.close();
+				}
+			} catch (IOException e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
 		}
 
 		return projectTempSmss;
 	}
 
 	/**
-	 * Generate the SMSS for the user asset project
-	 *
-	 * @param projectId
-	 * @param projectName
-	 * @param forceInsightDatabaseType
+	 * Generate the SMSS for the project
+	 * 
+	 * @param appId
+	 * @param appName
 	 * @return
 	 * @throws IOException
 	 */
-	public static File createTemporaryAssetSmss(String projectId, String projectName,
+	public static File createTemporaryAssetAndWorkspaceSmss(String projectId, String projectName, boolean isAsset,
 			RdbmsTypeEnum forceInsightDatabaseType) throws IOException {
 		String baseFolder = Utility.getBaseFolder();
 		if (!baseFolder.endsWith("\\") && !baseFolder.endsWith("/")) {
@@ -555,53 +650,68 @@ public class SmssUtilities {
 			projectTempSmss.delete();
 		}
 
+		final String newLine = "\n";
+		final String tab = "\t";
+
 		// also write the base properties
-		File newFile = new File(projectTempSmssLoc);
-		try (FileWriter writer = new FileWriter(newFile); BufferedWriter bufferedWriter = new BufferedWriter(writer);) {
-			bufferedWriter.write("#Base Properties\n");
-			writeProperty(bufferedWriter, Constants.PROJECT, projectId);
-			writeProperty(bufferedWriter, Constants.PROJECT_ALIAS, projectName);
-			writeProperty(bufferedWriter, Constants.PROJECT_DISPLAY_NAME, projectName);
-			writeProperty(bufferedWriter, Constants.PROJECT_TYPE, prerna.project.impl.Project.class.getName());
+		FileWriter writer = null;
+		BufferedWriter bufferedWriter = null;
+		try {
+			File newFile = new File(projectTempSmssLoc);
+			writer = new FileWriter(newFile);
+			bufferedWriter = new BufferedWriter(writer);
+			bufferedWriter.write("#Base Properties" + newLine);
+			bufferedWriter.write(Constants.PROJECT + tab + projectId + newLine);
+			bufferedWriter.write(Constants.PROJECT_ALIAS + tab + projectName + newLine);
+			bufferedWriter.write(Constants.PROJECT_DISPLAY_NAME + tab + projectName + newLine);
+			bufferedWriter.write(Constants.PROJECT_TYPE + tab + prerna.project.impl.Project.class.getName() + newLine);
 
 			String rdbmsTypeStr = null;
 			RdbmsTypeEnum rdbmsType = null;
 			if (forceInsightDatabaseType != null) {
 				rdbmsType = forceInsightDatabaseType;
+				rdbmsTypeStr = rdbmsType.getLabel();
 			} else {
 				rdbmsTypeStr = Utility.getDIHelperProperty(Constants.DEFAULT_INSIGHTS_RDBMS);
 				if (rdbmsTypeStr == null) {
-					// default h2
-					rdbmsType = RdbmsTypeEnum.H2_DB;
-				} else {
-					rdbmsType = RdbmsTypeEnum.getEnumFromStringOrThrow(rdbmsTypeStr);
+					// default will be h2
+					rdbmsTypeStr = "H2_DB";
 				}
+				rdbmsType = RdbmsTypeEnum.valueOf(rdbmsTypeStr);
 			}
-			// the configured value may differ in case or spacing, so the smss gets the
-			// label
-			rdbmsTypeStr = rdbmsType.getLabel();
 
-			// this smss is only ever generated for a user asset project
-			writeProperty(bufferedWriter, Constants.IS_ASSET_APP, "true");
+			// include if an asset or something else
+			bufferedWriter.write(Constants.IS_ASSET_APP + tab + isAsset + newLine);
 			// normal output
-			writeProperty(bufferedWriter, Constants.RDBMS_INSIGHTS,
-					getParamedSmssInsightDatabaseLocation(rdbmsTypeStr));
-			writeProperty(bufferedWriter, Constants.RDBMS_INSIGHTS_TYPE, rdbmsTypeStr);
-			writeProperty(bufferedWriter, Constants.DRIVER, rdbmsType.getDriver());
-			writeProperty(bufferedWriter, Constants.RDBMS_TYPE, rdbmsType.getLabel());
+			bufferedWriter.write(
+					Constants.RDBMS_INSIGHTS + tab + getParamedSmssInsightDatabaseLocation(rdbmsTypeStr) + newLine);
+			bufferedWriter.write(Constants.RDBMS_INSIGHTS_TYPE + tab + rdbmsTypeStr + newLine);
+			bufferedWriter.write(Constants.DRIVER + tab + rdbmsType.getDriver() + newLine);
+			bufferedWriter.write(Constants.RDBMS_TYPE + tab + rdbmsType.getLabel() + newLine);
 			if (rdbmsType == RdbmsTypeEnum.SQLITE) {
 				// sqlite has no username/password
-				writeProperty(bufferedWriter, Constants.USERNAME, "");
-				writeProperty(bufferedWriter, Constants.PASSWORD, "");
+				bufferedWriter.write(Constants.USERNAME + tab + "" + newLine);
+				bufferedWriter.write(Constants.PASSWORD + tab + "" + newLine);
 			} else {
-				writeProperty(bufferedWriter, Constants.USERNAME, "sa");
-				writeProperty(bufferedWriter, Constants.PASSWORD, "");
+				bufferedWriter.write(Constants.USERNAME + tab + "sa" + newLine);
+				bufferedWriter.write(Constants.PASSWORD + tab + "" + newLine);
 			}
 			String connectionUrl = getParamedNewInsightDatabaseConnectionUrl(rdbmsType, projectId, projectName);
-			writeProperty(bufferedWriter, Constants.CONNECTION_URL, connectionUrl);
+			bufferedWriter.write(Constants.CONNECTION_URL + tab + connectionUrl + newLine);
 		} catch (IOException e) {
-			classLogger.error("Failed to write the temporary asset smss file for project {}", projectId, e);
+			classLogger.info(Constants.STACKTRACE, e);
 			throw new IOException("Could not generate project smss file");
+		} finally {
+			try {
+				if (bufferedWriter != null) {
+					bufferedWriter.close();
+				}
+				if (writer != null) {
+					writer.close();
+				}
+			} catch (IOException e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
 		}
 
 		return projectTempSmss;
@@ -620,6 +730,21 @@ public class SmssUtilities {
 	public static File validateProject(User user, String projectName, String projectId) throws IOException {
 		if (projectName == null || projectName.isEmpty()) {
 			throw new IllegalArgumentException("Need to provide a name for the project");
+		}
+
+		// if admin only set public is true, the project name just needs to be user
+		// unique vs globally unique
+		if (AbstractSecurityUtils.adminOnlyProjectSetPublic()) {
+			if (SecurityProjectUtils.userHasProjectWithName(user, projectName)) {
+				throw new IOException(
+						"You already have at least one project with this name. Please choose a unique project name.");
+			}
+		} else {
+			// need to make sure the app is unique
+			boolean containsProject = AbstractSecurityUtils.containsProjectName(projectName);
+			if (containsProject) {
+				throw new IOException("Project name already exists. Please provide a unique project name");
+			}
 		}
 
 		// need to make sure app folder doesn't already exist
@@ -648,7 +773,7 @@ public class SmssUtilities {
 			// default will be h2
 			rdbmsTypeStr = "H2_DB";
 		}
-		RdbmsTypeEnum rdbmsType = RdbmsTypeEnum.getEnumFromStringOrThrow(rdbmsTypeStr);
+		RdbmsTypeEnum rdbmsType = RdbmsTypeEnum.valueOf(rdbmsTypeStr);
 
 		Properties insightSmssProp = new Properties();
 		/*
@@ -696,8 +821,7 @@ public class SmssUtilities {
 						"QUESTION_ORDER", "QUESTION_DATA_MAKER", "QUESTION_MAKEUP", "DATA_TABLE_ALIGN",
 						"HIDDEN_INSIGHT", "CACHEABLE", "QUESTION_PKQL" };
 				types = new String[] { "VARCHAR(50)", "VARCHAR(255)", "VARCHAR(255)", "VARCHAR(255)", "INT",
-						"VARCHAR(255)", "CLOB", "VARCHAR(500)", "BOOLEAN", "BOOLEAN", "VARCHAR ARRAY" };
-				// H2 2.x needs a typed array; matches what migrated 1.4 files get
+						"VARCHAR(255)", "CLOB", "VARCHAR(500)", "BOOLEAN", "BOOLEAN", "ARRAY" };
 				// this is annoying
 				// need to adjust if the engine allows array data types
 				if (!queryUtil.allowArrayDatatype()) {
@@ -716,7 +840,7 @@ public class SmssUtilities {
 			}
 
 		} catch (Exception e) {
-			classLogger.error("Failed to create the QUESTION_ID or INSIGHTMETA table in the insights database", e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		/*
@@ -749,7 +873,7 @@ public class SmssUtilities {
 					insightEngine.insertData(queryUtil.createTable("PARAMETER_ID", columns, types));
 				}
 			} catch (Exception e) {
-				classLogger.error("Failed to create the legacy PARAMETER_ID table in the insights database", e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 
 			try {
@@ -760,75 +884,123 @@ public class SmssUtilities {
 					insightEngine.insertData(queryUtil.createTable("UI", columns, types));
 				}
 			} catch (Exception e) {
-				classLogger.error("Failed to create the legacy UI table in the insights database", e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 
 		insightEngine.commit();
 	}
 
-	private static void writeProperty(BufferedWriter bufferedWriter, String key, Object value) throws IOException {
-		bufferedWriter.write(PropertiesTextParser.format(key, value) + "\n");
-	}
-
 	/**
-	 * Hides the values of the secret keys in smss text, so the text can be shown in
-	 * the smss editor. Each secret key keeps its place, on one line, with the value
-	 * replaced by {@link Constants#SENSITIVE_INFO_MASK}, and the text ends in a
-	 * line break. Which keys are secret is decided by
-	 * {@link SensitiveKeys#isSensitiveKey(String)}.
-	 *
-	 * @param currentSmssContent the smss text
-	 * @return the smss text with secret values masked
+	 * 
+	 * @param currentSmssContent
+	 * @return
 	 */
 	public static String concealSmssSensitiveInfo(String currentSmssContent) {
-		PropertiesTextEditor smss = new PropertiesTextEditor(currentSmssContent);
-		smss.replaceValues((key, value) -> SensitiveKeys.isSensitiveKey(key) ? Constants.SENSITIVE_INFO_MASK : value);
-		String concealedSmssContent = smss.text();
-		return concealedSmssContent.endsWith("\n") ? concealedSmssContent : concealedSmssContent + "\n";
+		StringBuilder concealedSmssContent = new StringBuilder();
+		String[] currentSmssLines = currentSmssContent.split("\n");
+
+		for (String curLine : currentSmssLines) {
+			String curLineUpperMatch = curLine.toUpperCase();
+
+			// loop through all the keys to find
+			boolean found = false;
+			for (String key : SmssUtilities.SENSITIVE_KEYWORDS) {
+				if (curLineUpperMatch.startsWith(key + "\t") || curLineUpperMatch.startsWith(key + " ")
+						|| curLineUpperMatch.startsWith(key + "=")) {
+					concealedSmssContent.append(key).append("\t").append(Constants.SENSITIVE_INFO_MASK);
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				concealedSmssContent.append(curLine);
+			}
+			concealedSmssContent.append("\n");
+		}
+
+		return concealedSmssContent.toString();
 	}
 
 	/**
-	 * Puts the saved secret values back into edited smss text. A secret key whose
-	 * value is still {@link Constants#SENSITIVE_INFO_MASK} gets its value from the
-	 * current smss; a secret key given a new value keeps the new value.
-	 *
-	 * @param newSmssContent        the edited smss text
-	 * @param currentSmssProperties the engine's current smss values
-	 * @return the smss text to save
+	 * 
+	 * @param newSmssContent
+	 * @param currentSmssProperties
+	 * @return
 	 */
 	public static String unconcealSmssSensitiveInfo(String newSmssContent, Properties currentSmssProperties) {
 		return unconcealSmssSensitiveInfo(newSmssContent, currentSmssProperties, null);
 	}
 
 	/**
-	 * Puts the saved secret values back into edited smss text. A secret key whose
-	 * value is still {@link Constants#SENSITIVE_INFO_MASK} gets its value from the
-	 * current smss or the secret store; a secret key given a new value keeps the
-	 * new value.
-	 *
-	 * @param newSmssContent        the edited smss text
-	 * @param currentSmssProperties the engine's current smss values
-	 * @param secretStoreValues     the engine's values in the secret store, or null
-	 * @return the smss text to save
+	 * 
+	 * @param newSmssContent
+	 * @param currentSmssProperties
+	 * @param secretStoreValues
+	 * @return
 	 */
 	public static String unconcealSmssSensitiveInfo(String newSmssContent, Properties currentSmssProperties,
 			Map<String, Object> secretStoreValues) {
-		// Refuses a text no engine could load, such as one with a broken unicode escape
-		Utility.loadPropertiesString(newSmssContent);
-
-		CaseInsensitiveProperties currentValues = new CaseInsensitiveProperties(currentSmssProperties);
-		if (secretStoreValues != null) {
-			currentValues.putAll(secretStoreValues);
+		Properties newProperties = Utility.loadPropertiesString(newSmssContent);
+		if (newProperties == null) {
+			throw new IllegalArgumentException("New SMSS content is not a valid properties file format");
 		}
-		PropertiesTextEditor smss = new PropertiesTextEditor(newSmssContent);
-		// Spaces around a value are not part of it, so a mask with a space after it is
-		// still the mask
-		smss.replaceValues((key, value) -> {
-			boolean isMasked = SensitiveKeys.isSensitiveKey(key) && Constants.SENSITIVE_INFO_MASK.equals(value.trim());
-			return isMasked ? currentValues.get(key) : value;
-		});
-		return smss.text();
+		CaseInsensitiveProperties allUpperProps = new CaseInsensitiveProperties(newProperties);
+
+		boolean requireProcessing = false;
+		for (String key : SmssUtilities.SENSITIVE_KEYWORDS) {
+			if (allUpperProps.containsKey(key) && allUpperProps.get(key).equals(Constants.SENSITIVE_INFO_MASK)) {
+				requireProcessing = true;
+				break;
+			}
+		}
+
+		if (!requireProcessing) {
+			return newSmssContent;
+		}
+
+		// okay, we found a key that is all sensitive info
+		// lets fix it
+
+		CaseInsensitiveProperties allUpperCurrentSmss = new CaseInsensitiveProperties(currentSmssProperties);
+		// add any secrets that might be there
+		if (secretStoreValues != null) {
+			allUpperCurrentSmss.putAll(secretStoreValues);
+		}
+		StringBuilder constructedSmssContent = new StringBuilder();
+		String[] currentSmssLines = newSmssContent.split("\n");
+
+		for (String curLine : currentSmssLines) {
+			String curLineUpperMatch = curLine.toUpperCase();
+
+			// loop through all the keys to find
+			boolean found = false;
+			for (String key : SmssUtilities.SENSITIVE_KEYWORDS) {
+				if (curLineUpperMatch.startsWith(key + "\t") || curLineUpperMatch.startsWith(key + " ")
+						|| curLineUpperMatch.startsWith(key + "=")) {
+					// check if we are still the concealed value or not
+					if (allUpperProps.get(key).equals(Constants.SENSITIVE_INFO_MASK)) {
+						// write the key with the original value in the current smss file
+						// value might be an empty string which could return a null
+						Object value = "";
+						if (allUpperCurrentSmss.get(key) != null) {
+							value = allUpperCurrentSmss.get(key);
+						}
+						constructedSmssContent.append(key).append("\t").append(value);
+					} else {
+						// the value has been changed
+						constructedSmssContent.append(curLine);
+					}
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				constructedSmssContent.append(curLine);
+			}
+			constructedSmssContent.append("\n");
+		}
+		return constructedSmssContent.toString();
 	}
 
 }

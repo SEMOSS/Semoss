@@ -38,13 +38,12 @@ import java.util.Properties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import prerna.SemossUnitTest;
 import prerna.auth.User;
 import prerna.engine.api.IFunctionEngine;
 import prerna.om.Insight;
 import prerna.util.Constants;
 
-public class ImageDescriptionFunctionEngineUnitTests extends SemossUnitTest {
+public class ImageDescriptionFunctionEngineUnitTests {
 	private Insight insight;
 	private User user;
 	private ImageDescriptionFunctionEngine engine;

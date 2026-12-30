@@ -29,6 +29,9 @@ package prerna.reactor.database.upload.gremlin.file;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -44,11 +47,9 @@ import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.engine.impl.tinker.TinkerEngine;
 import prerna.poi.main.helper.CSVFileHelper;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.database.upload.AbstractDatabaseUploadFileReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.util.Constants;
@@ -64,35 +65,27 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		this.keysToGet = new String[] { UploadInputUtility.DATABASE, UploadInputUtility.FILE_PATH,
 				UploadInputUtility.ADD_TO_EXISTING, UploadInputUtility.DELIMITER, UploadInputUtility.DATA_TYPE_MAP,
 				UploadInputUtility.NEW_HEADERS, UploadInputUtility.METAMODEL, UploadInputUtility.PROP_FILE,
-				UploadInputUtility.START_ROW, UploadInputUtility.END_ROW, UploadInputUtility.ADDITIONAL_DATA_TYPES,
-				TINKER_DRIVER_TYPE };
+				UploadInputUtility.ADD_TO_EXISTING, UploadInputUtility.START_ROW, UploadInputUtility.END_ROW,
+				UploadInputUtility.ADDITIONAL_DATA_TYPES, TINKER_DRIVER_TYPE };
 	}
 
 	private CSVFileHelper helper;
-
-	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Uploads a delimited file (CSV, TSV, etc.) to create a new graph database or append to an existing one. "
-						+ "The graph is stored using a TinkerPop-backed engine and is built from a user-defined metamodel "
-						+ "of nodes, properties, and relationships.");
-	}
 
 	@Override
 	public void generateNewDatabase(User user, String newDatabaseName, String filePath) throws Exception {
 		final String delimiter = UploadInputUtility.getDelimiter(this.store);
 
 		int stepCounter = 1;
-		logger.info("{}. Create metadata for database...", stepCounter);
+		logger.info(stepCounter + ". Create metadata for database...");
 		File owlFile = UploadUtilities.generateOwlFile(IEngine.CATALOG_TYPE.DATABASE, this.databaseId, newDatabaseName);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create properties file for database...", stepCounter);
+		logger.info(stepCounter + ". Create properties file for database...");
 		this.tempSmss = UploadUtilities.createTemporaryTinkerSmss(this.databaseId, newDatabaseName, owlFile,
 				getTinkerDriverType());
 		UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.databaseId, this.tempSmss.getAbsolutePath());
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		// get metamodel
@@ -102,15 +95,15 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		/*
 		 * Load data into tinker database
 		 */
-		logger.info("{}. Create  Tinker database...", stepCounter);
+		logger.info(stepCounter + ". Create  Tinker database...");
 		this.database = new TinkerEngine();
 		this.database.setEngineId(this.databaseId);
 		this.database.setEngineName(newDatabaseName);
 		this.database.open(this.tempSmss.getAbsolutePath());
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Start loading data..", stepCounter);
+		logger.info(stepCounter + ". Start loading data..");
 		this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap,
 				(Map<String, String>) metamodelProps.get(UploadInputUtility.NEW_HEADERS));
 		Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(this.helper, dataTypesMap,
@@ -133,10 +126,10 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		}
 		processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
 		this.database.commit();
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Commit database metadata...", stepCounter);
+		logger.info(stepCounter + ". Commit database metadata...");
 		// add the owl metadata
 		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
 				(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
@@ -144,25 +137,24 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		owlEngine.commit();
 		owlEngine.export();
 		owlEngine.close();
-		logger.info("{}. Complete...", stepCounter);
+		logger.info(stepCounter + ". Complete...");
 		stepCounter++;
 
-		// the smss keeps the maps as JSON, for the engine to read when it opens again
-		TinkerEngine tinkerEngine = (TinkerEngine) this.database;
-		SmssFile.update(this.tempSmss.toPath(), smss -> {
-			smss.set(Constants.TYPE_MAP, GSON.toJson(tinkerEngine.getTypeMap()));
-			smss.set(Constants.NAME_MAP, GSON.toJson(tinkerEngine.getNameMap()));
-		});
+		String json = GSON.toJson(((TinkerEngine) this.database).getTypeMap());
+		String mapProp = "TYPE_MAP" + "\t" + json + "\n";
+		json = GSON.toJson(((TinkerEngine) this.database).getNameMap());
+		mapProp += "NAME_MAP" + "\t" + json + "\n";
+		Files.write(Paths.get(this.tempSmss.getAbsolutePath()), mapProp.getBytes(), StandardOpenOption.APPEND);
 
 //		logger.info(stepCounter + ". Start generating default database insights");
 //		// note, on database creation, we auto create an insights database + add explore an instance
 //		// TODO: should add some new ones...
-//		logger.info("{}. Complete", stepCounter);
+//		logger.info(stepCounter + ". Complete");
 //		stepCounter++;
 
-		logger.info("{}. Save csv metamodel prop file	", stepCounter);
+		logger.info(stepCounter + ". Save csv metamodel prop file	");
 		UploadUtilities.createPropFile(this.databaseId, newDatabaseName, filePath, metamodelProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 	}
 
 	@Override
@@ -172,15 +164,15 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		}
 
 		int stepCounter = 1;
-		logger.info("{}. Get database upload input...", stepCounter);
+		logger.info(stepCounter + ". Get database upload input...");
 		final String delimiter = UploadInputUtility.getDelimiter(this.store);
 		Map<String, Object> metamodelProps = UploadInputUtility.getMetamodelProps(this.store, this.insight);
 		Map<String, String> dataTypesMap = (Map<String, String>) metamodelProps.get(Constants.DATA_TYPES);
 		;
-		logger.info("{}. Done...", stepCounter);
+		logger.info(stepCounter + ". Done...");
 		stepCounter++;
 
-		logger.info("{}Parsing file metadata...", stepCounter);
+		logger.info(stepCounter + "Parsing file metadata...");
 		this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap,
 				(Map<String, String>) metamodelProps.get(UploadInputUtility.NEW_HEADERS));
 		// get the user selected datatypes for each header
@@ -189,10 +181,10 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		String[] headers = (String[]) headerTypesArr[0];
 		SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
 		String[] additionalTypes = (String[]) headerTypesArr[2];
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Start loading data..", stepCounter);
+		logger.info(stepCounter + ". Start loading data..");
 		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
 
 		if (metamodelProps.get(Constants.DATA_TYPES) == null) {
@@ -207,10 +199,10 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		}
 		processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
 		this.database.commit();
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.warn("{}. Committing database metadata....", stepCounter);
+		logger.warn(stepCounter + ". Committing database metadata....");
 		// add the owl metadata
 		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
 				(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
@@ -218,15 +210,15 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		owlEngine.commit();
 		owlEngine.export();
 		owlEngine.close();
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		// TODO generate new database insights for tinker
 		// TODO update type map and node name map in smss
 
-		logger.info("{}. Save csv metamodel prop file	", stepCounter);
+		logger.info(stepCounter + ". Save csv metamodel prop file	");
 		UploadUtilities.createPropFile(this.databaseId, this.database.getEngineName(), filePath, metamodelProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 	}
 
 	@Override
@@ -412,7 +404,7 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 			}
 		}
 		metamodel.put(Constants.END_ROW, count);
-		logger.info("FINAL COUNT {}", count);
+		logger.info("FINAL COUNT " + count);
 	}
 
 	public String getInstanceURI(String nodeType) {

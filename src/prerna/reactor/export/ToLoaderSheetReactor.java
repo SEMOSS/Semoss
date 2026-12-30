@@ -57,12 +57,10 @@ import prerna.date.SemossDate;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IDatabaseEngine.DATABASE_TYPE;
 import prerna.engine.api.IHeadersDataRow;
-import prerna.engine.api.IRDFDatabase;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.SmssUtilities;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.om.InsightFile;
-import prerna.poi.main.helper.excel.ExcelUtility;
 import prerna.query.querystruct.AbstractQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.QueryColumnOrderBySelector;
@@ -77,7 +75,7 @@ import prerna.util.Utility;
 
 public class ToLoaderSheetReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(ToLoaderSheetReactor.class);
+	private static final Logger classLogger = LogManager.getLogger(QueryRowCountReactor.class);
 	private static final String CLASS_NAME = ToLoaderSheetReactor.class.getName();
 
 	public ToLoaderSheetReactor() {
@@ -98,7 +96,6 @@ public class ToLoaderSheetReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Need to specify the app to export");
 		}
 		String databaseId = MasterDatabaseUtility.testDatabaseIdIfAlias(engineId);
-		databaseId = testDatabaseId(databaseId, false);
 		IDatabaseEngine engine = Utility.getDatabase(databaseId);
 		if (engine == null) {
 			throw new IllegalArgumentException("Cannot find the specified engine");
@@ -113,44 +110,7 @@ public class ToLoaderSheetReactor extends AbstractReactor {
 		if (f.exists()) {
 			f.delete();
 		}
-		try (XSSFWorkbook workbook = new XSSFWorkbook()) {
-			writeSheets(engine, workbook, logger);
-
-			logger.info("Start exporting");
-			ExcelUtility.writeToFile(workbook, fileLoc);
-			logger.info("Done exporting worksheet for engine = {}", engineId);
-		} catch (IOException e) {
-			classLogger.error("Failed to close the workbook written to {}", fileLoc, e);
-			throw new IllegalStateException("Could not write the Excel file", e);
-		}
-
-		String downloadKey = UUID.randomUUID().toString();
-		InsightFile insightFile = new InsightFile();
-		insightFile.setFileKey(downloadKey);
-		insightFile.setDeleteOnInsightClose(true);
-		insightFile.setFilePath(fileLoc);
-		// store the insight file
-		// in the insight so the FE can download it
-		// only from the given insight
-		this.insight.addExportFile(downloadKey, insightFile);
-
-		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
-				PixelOperationType.FILE_DOWNLOAD);
-		retNoun.addAdditionalReturn(
-				NounMetadata.getSuccessNounMessage("Successfully generated the excel loader workbook"));
-		return retNoun;
-	}
-
-	/**
-	 * Write one sheet for each concept and each relationship of the database, then
-	 * the loader sheet that lists them. A concept or relationship that cannot be
-	 * read is logged and left out.
-	 *
-	 * @param engine   the database to read
-	 * @param workbook the empty workbook to fill
-	 * @param logger   the progress log of the export
-	 */
-	private void writeSheets(IDatabaseEngine engine, Workbook workbook, Logger logger) {
+		Workbook workbook = new XSSFWorkbook();
 		CreationHelper createHelper = workbook.getCreationHelper();
 		// style dates
 		CellStyle dateCellStyle = workbook.createCellStyle();
@@ -196,28 +156,51 @@ public class ToLoaderSheetReactor extends AbstractReactor {
 			}
 
 			logger.info("Start node sheet for concept = {}", conceptPixelName);
-			try (IRawSelectWrapper iterator = WrapperManager.getInstance().getRawWrapper(engine, qs)) {
+			IRawSelectWrapper iterator = null;
+			try {
+				iterator = WrapperManager.getInstance().getRawWrapper(engine, qs);
 				writeNodePropSheet(engine, workbook, dateCellStyle, timeStampCellStyle, doubleCellStyle, iterator,
 						physicalConceptName, properties);
 			} catch (Exception e) {
 				classLogger.error("Failed to write the node sheet for concept {}", conceptPixelName, e);
+			} finally {
+				if (iterator != null) {
+					try {
+						iterator.close();
+					} catch (IOException e) {
+						classLogger.error("Failed to close the iterator after writing the node sheet for concept {}",
+								conceptPixelName, e);
+					}
+				}
 			}
-			logger.info("Finished node sheet for concept = {}", conceptPixelName);
+			logger.info("Finsihed node sheet for concept = {}", conceptPixelName);
 		}
 
 		// now i need all the relationships
 		List<String[]> rels = engine.getPhysicalRelationships();
-		if (IRDFDatabase.isRDFDbType(engine.getDatabaseType())) {
+		if (engine.getDatabaseType() == DATABASE_TYPE.SESAME) {
 			for (String[] rel : rels) {
 				logger.info("Start rel sheet for {}", Utility.cleanLogString(Arrays.toString(rel)));
 				List<String> edgeProps = getEdgeProperties(engine, rel[0], rel[1], rel[2]);
 				String query = generateSparqlQuery(engine, rel[0], rel[1], rel[2], edgeProps);
-				try (IRawSelectWrapper iterator = WrapperManager.getInstance().getRawWrapper(engine, query)) {
+				IRawSelectWrapper iterator = null;
+				try {
+					iterator = WrapperManager.getInstance().getRawWrapper(engine, query);
 					writeRelationshipSheet(engine, workbook, dateCellStyle, timeStampCellStyle, doubleCellStyle,
 							iterator, rel, edgeProps);
 				} catch (Exception e) {
 					classLogger.error("Failed to write the relationship sheet for {}",
 							Utility.cleanLogString(Arrays.toString(rel)), e);
+				} finally {
+					if (iterator != null) {
+						try {
+							iterator.close();
+						} catch (IOException e) {
+							classLogger.error(
+									"Failed to close the iterator after writing the relationship sheet for {}",
+									Utility.cleanLogString(Arrays.toString(rel)), e);
+						}
+					}
 				}
 				logger.info("Finished rel sheet for {}", Utility.cleanLogString(Arrays.toString(rel)));
 			}
@@ -236,12 +219,24 @@ public class ToLoaderSheetReactor extends AbstractReactor {
 
 				logger.info("Start rel sheet for {}",
 						Arrays.toString(new String[] { toConceptualName, fromConceptualName }));
-				try (IRawSelectWrapper iterator = WrapperManager.getInstance().getRawWrapper(engine, qs)) {
+				IRawSelectWrapper iterator = null;
+				try {
+					iterator = WrapperManager.getInstance().getRawWrapper(engine, qs);
 					writeRelationshipSheet(engine, workbook, dateCellStyle, timeStampCellStyle, doubleCellStyle,
 							iterator, rel, new ArrayList<String>());
 				} catch (Exception e) {
 					classLogger.error("Failed to write the relationship sheet for {}",
 							Utility.cleanLogString(Arrays.toString(rel)), e);
+				} finally {
+					if (iterator != null) {
+						try {
+							iterator.close();
+						} catch (IOException e) {
+							classLogger.error(
+									"Failed to close the iterator after writing the relationship sheet for {}",
+									Utility.cleanLogString(Arrays.toString(rel)), e);
+						}
+					}
 				}
 				logger.info("Finished rel sheet for {}", Utility.cleanLogString(Arrays.toString(rel)));
 			}
@@ -249,7 +244,27 @@ public class ToLoaderSheetReactor extends AbstractReactor {
 
 		logger.info("Start writing loader sheet");
 		writeLoader(workbook);
-		logger.info("Finished writing loader sheet");
+		logger.info("Finsihed Writing loader sheet");
+
+		logger.info("Start exporting");
+		Utility.writeWorkbook(workbook, fileLoc);
+		logger.info("Done exporting worksheet for engine = {}", engineId);
+
+		String downloadKey = UUID.randomUUID().toString();
+		InsightFile insightFile = new InsightFile();
+		insightFile.setFileKey(downloadKey);
+		insightFile.setDeleteOnInsightClose(true);
+		insightFile.setFilePath(fileLoc);
+		// store the insight file
+		// in the insight so the FE can download it
+		// only from the given insight
+		this.insight.addExportFile(downloadKey, insightFile);
+
+		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
+				PixelOperationType.FILE_DOWNLOAD);
+		retNoun.addAdditionalReturn(
+				NounMetadata.getSuccessNounMessage("Successfully generated the excel loader workbook"));
+		return retNoun;
 	}
 
 	public static void writeNodePropSheet(IDatabaseEngine engine, Workbook workbook, CellStyle dateCellStyle,
@@ -485,12 +500,24 @@ public class ToLoaderSheetReactor extends AbstractReactor {
 				+ "{?rel ?propUri ?prop}" + "} order by ?propUri";
 
 		List<String> props = new Vector<>();
-		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(engine, startQ)) {
+		IRawSelectWrapper it = null;
+		try {
+			it = WrapperManager.getInstance().getRawWrapper(engine, startQ);
 			while (it.hasNext()) {
 				props.add(it.next().getValues()[0].toString());
 			}
 		} catch (Exception e) {
 			classLogger.error("Failed to retrieve the edge properties for relationship {}", relName, e);
+		} finally {
+			if (it != null) {
+				try {
+					it.close();
+				} catch (IOException e) {
+					classLogger.error(
+							"Failed to close the iterator after retrieving the edge properties for relationship {}",
+							relName, e);
+				}
+			}
 		}
 
 		return props;

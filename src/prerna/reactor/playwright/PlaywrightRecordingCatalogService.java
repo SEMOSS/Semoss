@@ -44,30 +44,22 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
-import com.google.gson.JsonElement;
-import com.google.gson.JsonNull;
-import com.google.gson.JsonParser;
-import com.google.gson.JsonPrimitive;
-
-import prerna.util.ValueUtils;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 /** Discovers, summarizes, and ranks Playwright recording JSON files. */
 public class PlaywrightRecordingCatalogService {
 
-	private static final Logger classLogger = LogManager.getLogger(PlaywrightRecordingCatalogService.class);
-
 	static final int MAX_FILES_PER_SOURCE = 500;
 	static final long MAX_RECORDING_BYTES = 5L * 1024L * 1024L;
 
+	private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 	private static final Pattern SEARCH_PREFIX = Pattern.compile("^(?:https?://)?(?:www\\.)?",
 			Pattern.CASE_INSENSITIVE);
 	private static final Pattern JSON_SUFFIX = Pattern.compile("\\.json$", Pattern.CASE_INSENSITIVE);
 	private static final Pattern NON_ALPHANUMERIC = Pattern.compile("[^a-z0-9]+");
-	private static final Set<String> IGNORED_TOKENS = Set.of("com", "net", "org", "edu", "gov", "www", "http", "https",
-			"html", "json");
+	private static final Set<String> IGNORED_TOKENS = Set.of("com", "net", "org", "edu", "gov", "www",
+			"http", "https", "html", "json");
 	private static final List<String> META_SEARCH_FIELDS = List.of("title", "description", "intent", "id",
 			"requestedStartUrl");
 	private static final List<String> STEP_SEARCH_FIELDS = List.of("url", "text", "label", "description", "prompt",
@@ -77,8 +69,8 @@ public class PlaywrightRecordingCatalogService {
 
 	public Map<String, Object> resolve(Path roomFolder, Path projectRecordingsFolder, String projectId,
 			String recordingNameHint, String recordingFile) {
-		String hint = ValueUtils.trimToEmpty(recordingNameHint);
-		String requestedFile = ValueUtils.trimToEmpty(recordingFile);
+		String hint = trim(recordingNameHint);
+		String requestedFile = trim(recordingFile);
 		if (hint.isEmpty() && requestedFile.isEmpty()) {
 			throw new IllegalArgumentException("recording_name_hint or recording_file is required");
 		}
@@ -108,12 +100,13 @@ public class PlaywrightRecordingCatalogService {
 	 * when deterministic text matching is inconclusive.
 	 */
 	public Map<String, Object> findRoomRecordings(Path roomFolder, String query, int maxCandidates) {
-		String hint = ValueUtils.trimToEmpty(query);
+		String hint = trim(query);
 		Catalog catalog = catalog(roomFolder, null, "", hint, "");
 		List<Candidate> all = catalog.candidates;
 		sortCandidates(all);
 
-		int limit = maxCandidates <= 0 ? DEFAULT_CANDIDATE_LIMIT : Math.min(maxCandidates, MAX_CANDIDATE_LIMIT);
+		int limit = maxCandidates <= 0 ? DEFAULT_CANDIDATE_LIMIT
+				: Math.min(maxCandidates, MAX_CANDIDATE_LIMIT);
 		List<Map<String, Object>> recordings = new ArrayList<>();
 		for (int i = 0; i < Math.min(limit, all.size()); i++) {
 			recordings.add(all.get(i).toMap());
@@ -124,17 +117,17 @@ public class PlaywrightRecordingCatalogService {
 		result.put("recordingCount", catalog.roomCount);
 		result.put("recordings", recordings);
 		result.put("selectionGuidance",
-				"Compare filenames, metadata, URLs, hosts, and stepPreview. If the user did not provide an exact filename, identify the closest candidate and ask for confirmation before calling replay_browser_recording with recording_file.");
+				"Compare filenames, metadata, URLs, hosts, and stepPreview. If the user did not provide an exact filename, identify the closest candidate and ask for confirmation before calling PlayPlaywrightSocketsRoomRecording with recording_file.");
 		return result;
 	}
 
 	private Catalog catalog(Path roomFolder, Path projectRecordingsFolder, String projectId, String hint,
 			String requestedFile) {
 		List<Candidate> candidates = new ArrayList<>();
-		int roomCount = addCandidates(candidates, roomFolder == null ? null : roomFolder.resolve("playwright"), "room",
-				"", hint, requestedFile);
-		int projectCount = addCandidates(candidates, projectRecordingsFolder, "project",
-				ValueUtils.trimToEmpty(projectId), hint, requestedFile);
+		int roomCount = addCandidates(candidates, roomFolder == null ? null : roomFolder.resolve("playwright"),
+				"room", "", hint, requestedFile);
+		int projectCount = addCandidates(candidates, projectRecordingsFolder, "project", trim(projectId), hint,
+				requestedFile);
 		return new Catalog(candidates, roomCount, projectCount);
 	}
 
@@ -153,12 +146,9 @@ public class PlaywrightRecordingCatalogService {
 		Path normalizedDirectory = directory.toAbsolutePath().normalize();
 		List<Path> files = new ArrayList<>();
 		try (Stream<Path> paths = Files.list(normalizedDirectory)) {
-			paths.filter(Files::isRegularFile)
-					.filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".json")).sorted()
-					.limit(MAX_FILES_PER_SOURCE).forEach(files::add);
+			paths.filter(Files::isRegularFile).filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT)
+					.endsWith(".json")).sorted().limit(MAX_FILES_PER_SOURCE).forEach(files::add);
 		} catch (IOException e) {
-			classLogger.warn("Unable to list recording files in directory '{}'; skipping source", normalizedDirectory,
-					e);
 			return 0;
 		}
 
@@ -168,7 +158,7 @@ public class PlaywrightRecordingCatalogService {
 			if (!normalizedFile.startsWith(normalizedDirectory)) {
 				continue;
 			}
-			JsonElement recording = readRecording(normalizedFile);
+			JsonNode recording = readRecording(normalizedFile);
 			if (recording == null) {
 				continue;
 			}
@@ -179,24 +169,23 @@ public class PlaywrightRecordingCatalogService {
 		return parsedCount;
 	}
 
-	private JsonElement readRecording(Path file) {
+	private JsonNode readRecording(Path file) {
 		try {
 			long size = Files.size(file);
 			if (size <= 0 || size > MAX_RECORDING_BYTES) {
 				return null;
 			}
 			String json = Files.readString(file, StandardCharsets.UTF_8);
-			JsonElement recording = JsonParser.parseString(json);
-			return recording != null && recording.isJsonObject() ? recording : null;
+			JsonNode recording = JSON_MAPPER.readTree(json);
+			return recording != null && recording.isObject() ? recording : null;
 		} catch (IOException | RuntimeException e) {
-			classLogger.warn("Unable to read/parse recording file '{}'; skipping it", file, e);
 			return null;
 		}
 	}
 
-	private Candidate toCandidate(String source, String projectId, String fileName, JsonElement recording, String hint,
+	private Candidate toCandidate(String source, String projectId, String fileName, JsonNode recording, String hint,
 			String requestedFile) {
-		List<JsonElement> steps = flattenSteps(recording);
+		List<JsonNode> steps = flattenSteps(recording);
 		String searchText = buildSearchText(fileName, recording, steps);
 		String normalizedSearch = normalizeSearch(searchText);
 		String normalizedFile = normalizeSearch(requestedFile);
@@ -229,7 +218,7 @@ public class PlaywrightRecordingCatalogService {
 
 		String firstUrl = firstUrl(steps);
 		if (firstUrl.isEmpty()) {
-			firstUrl = text(path(recording, "meta"), "requestedStartUrl");
+			firstUrl = text(recording.path("meta"), "requestedStartUrl");
 		}
 		String host = host(firstUrl);
 		for (String token : hintTokens) {
@@ -244,65 +233,65 @@ public class PlaywrightRecordingCatalogService {
 		}
 
 		Map<String, Object> summary = summarize(fileName, recording, steps);
-		String reason = reasons.isEmpty() ? "no match"
-				: String.join(", ", new ArrayList<>(reasons).subList(0, Math.min(4, reasons.size())));
-		return new Candidate(source, projectId, fileName, "room".equals(source) ? "/playwright/" + fileName : "", score,
-				reason, firstUrl, summary);
+		String reason = reasons.isEmpty() ? "no match" : String.join(", ", new ArrayList<>(reasons).subList(0,
+				Math.min(4, reasons.size())));
+		return new Candidate(source, projectId, fileName,
+				"room".equals(source) ? "/playwright/" + fileName : "", score, reason, firstUrl, summary);
 	}
 
-	private static List<JsonElement> flattenSteps(JsonElement recording) {
-		List<JsonElement> output = new ArrayList<>();
-		JsonElement steps = path(recording, "steps");
-		if (steps.isJsonObject()) {
-			steps.getAsJsonObject().entrySet().forEach(entry -> collectStepNodes(entry.getValue(), output));
+	private static List<JsonNode> flattenSteps(JsonNode recording) {
+		List<JsonNode> output = new ArrayList<>();
+		JsonNode steps = recording.path("steps");
+		if (steps.isObject()) {
+			steps.elements().forEachRemaining(node -> collectStepNodes(node, output));
 		}
 		return output;
 	}
 
-	private static void collectStepNodes(JsonElement node, List<JsonElement> output) {
-		if (node == null || node.isJsonNull()) {
+	private static void collectStepNodes(JsonNode node, List<JsonNode> output) {
+		if (node == null || node.isNull()) {
 			return;
 		}
-		if (node.isJsonArray()) {
-			node.getAsJsonArray().forEach(child -> collectStepNodes(child, output));
-		} else if (node.isJsonObject()) {
+		if (node.isArray()) {
+			node.elements().forEachRemaining(child -> collectStepNodes(child, output));
+		} else if (node.isObject()) {
 			output.add(node);
 		}
 	}
 
-	private static String buildSearchText(String fileName, JsonElement recording, List<JsonElement> steps) {
+	private static String buildSearchText(String fileName, JsonNode recording, List<JsonNode> steps) {
 		StringBuilder text = new StringBuilder(fileName);
-		JsonElement meta = path(recording, "meta");
+		JsonNode meta = recording.path("meta");
 		for (String field : META_SEARCH_FIELDS) {
-			appendText(text, path(meta, field));
+			appendText(text, meta.path(field));
 		}
-		JsonElement searchTerms = path(meta, "searchTerms");
-		if (searchTerms.isJsonArray()) {
-			searchTerms.getAsJsonArray().forEach(term -> appendText(text, term));
+		JsonNode searchTerms = meta.path("searchTerms");
+		if (searchTerms.isArray()) {
+			searchTerms.elements().forEachRemaining(term -> appendText(text, term));
 		}
-		for (JsonElement step : steps) {
+		for (JsonNode step : steps) {
 			for (String field : STEP_SEARCH_FIELDS) {
-				if ("text".equals(field) && asBoolean(step, "isPassword")) {
+				if ("text".equals(field) && step.path("isPassword").asBoolean(false)) {
 					continue;
 				}
-				appendText(text, path(step, field));
+				appendText(text, step.path(field));
 			}
 		}
 		return text.toString().toLowerCase(Locale.ROOT);
 	}
 
-	private static void appendText(StringBuilder output, JsonElement node) {
-		if (isString(node) && !node.getAsString().isBlank()) {
-			output.append(' ').append(node.getAsString());
+	private static void appendText(StringBuilder output, JsonNode node) {
+		if (node != null && node.isTextual() && !node.textValue().isBlank()) {
+			output.append(' ').append(node.textValue());
 		}
 	}
 
-	private static Map<String, Object> summarize(String fileName, JsonElement recording, List<JsonElement> steps) {
+	private static Map<String, Object> summarize(String fileName, JsonNode recording, List<JsonNode> steps) {
 		List<String> urls = new ArrayList<>();
 		List<String> typedValues = new ArrayList<>();
 		List<String> stepPreview = new ArrayList<>();
 		LinkedHashSet<String> hosts = new LinkedHashSet<>();
-		for (JsonElement step : steps) {
+		for (JsonNode step : steps) {
 			String url = text(step, "url");
 			if (!url.isEmpty()) {
 				urls.add(url);
@@ -311,7 +300,7 @@ public class PlaywrightRecordingCatalogService {
 					hosts.add(host);
 				}
 			}
-			if ("TYPE".equalsIgnoreCase(text(step, "type")) && !asBoolean(step, "isPassword")) {
+			if ("TYPE".equalsIgnoreCase(text(step, "type")) && !step.path("isPassword").asBoolean(false)) {
 				String typed = text(step, "text");
 				if (!typed.isEmpty()) {
 					typedValues.add(typed);
@@ -322,7 +311,7 @@ public class PlaywrightRecordingCatalogService {
 			}
 		}
 
-		JsonElement meta = path(recording, "meta");
+		JsonNode meta = recording.path("meta");
 		Map<String, Object> summary = new LinkedHashMap<>();
 		summary.put("fileName", fileName);
 		summary.put("stepCount", steps.size());
@@ -341,11 +330,11 @@ public class PlaywrightRecordingCatalogService {
 		return summary;
 	}
 
-	private static String summarizeStep(JsonElement step) {
+	private static String summarizeStep(JsonNode step) {
 		String type = text(step, "type");
 		String detail = firstNonBlank(text(step, "description"), text(step, "label"), text(step, "prompt"),
 				text(step, "url"));
-		if (detail.isEmpty() && !asBoolean(step, "isPassword")) {
+		if (detail.isEmpty() && !step.path("isPassword").asBoolean(false)) {
 			detail = text(step, "text");
 		}
 		String summary = type.isEmpty() ? "STEP" : type.toUpperCase(Locale.ROOT);
@@ -364,8 +353,8 @@ public class PlaywrightRecordingCatalogService {
 		return "";
 	}
 
-	private static String firstUrl(List<JsonElement> steps) {
-		for (JsonElement step : steps) {
+	private static String firstUrl(List<JsonNode> steps) {
+		for (JsonNode step : steps) {
 			String value = text(step, "url");
 			if (!value.isEmpty()) {
 				return value;
@@ -382,20 +371,19 @@ public class PlaywrightRecordingCatalogService {
 			String host = URI.create(url).getHost();
 			return host == null ? "" : host.toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
 		} catch (IllegalArgumentException e) {
-			classLogger.debug("Unable to parse host from URL '{}'", url, e);
 			return "";
 		}
 	}
 
 	private static String normalizeSearch(String value) {
-		String normalized = ValueUtils.trimToEmpty(value).toLowerCase(Locale.ROOT);
+		String normalized = trim(value).toLowerCase(Locale.ROOT);
 		normalized = SEARCH_PREFIX.matcher(normalized).replaceFirst("");
 		normalized = JSON_SUFFIX.matcher(normalized).replaceFirst("");
 		return NON_ALPHANUMERIC.matcher(normalized).replaceAll("");
 	}
 
 	private static List<String> tokens(String value) {
-		String normalized = ValueUtils.trimToEmpty(value).toLowerCase(Locale.ROOT);
+		String normalized = trim(value).toLowerCase(Locale.ROOT);
 		normalized = SEARCH_PREFIX.matcher(normalized).replaceFirst("");
 		normalized = JSON_SUFFIX.matcher(normalized).replaceFirst("");
 		Set<String> seen = new HashSet<>();
@@ -408,37 +396,16 @@ public class PlaywrightRecordingCatalogService {
 		return output;
 	}
 
-	private static String text(JsonElement parent, String field) {
-		JsonElement value = path(parent, field);
-		return isString(value) ? value.getAsString().trim() : "";
+	private static String text(JsonNode parent, String field) {
+		if (parent == null) {
+			return "";
+		}
+		JsonNode value = parent.path(field);
+		return value.isTextual() ? value.textValue().trim() : "";
 	}
 
-	private static JsonElement path(JsonElement parent, String field) {
-		if (parent == null || !parent.isJsonObject()) {
-			return JsonNull.INSTANCE;
-		}
-		JsonElement value = parent.getAsJsonObject().get(field);
-		return value == null ? JsonNull.INSTANCE : value;
-	}
-
-	private static boolean isString(JsonElement node) {
-		return node != null && node.isJsonPrimitive() && node.getAsJsonPrimitive().isString();
-	}
-
-	/**
-	 * Reads a boolean field, tolerating recordings that store the flag as the
-	 * strings "true"/"false". Anything else is treated as false.
-	 */
-	private static boolean asBoolean(JsonElement parent, String field) {
-		JsonElement value = path(parent, field);
-		if (!value.isJsonPrimitive()) {
-			return false;
-		}
-		JsonPrimitive primitive = value.getAsJsonPrimitive();
-		if (primitive.isBoolean()) {
-			return primitive.getAsBoolean();
-		}
-		return primitive.isString() && Boolean.parseBoolean(primitive.getAsString().trim());
+	private static String trim(String value) {
+		return value == null ? "" : value.trim();
 	}
 
 	private static final class Catalog {
