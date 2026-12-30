@@ -34,14 +34,12 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.json.JSONObject;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.EmbeddedModelEngine;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -55,9 +53,9 @@ public class EmbedderKeywordExtractionReactor extends AbstractReactor {
 	private static final String PERCENTILE = "percentile";
 
 	public EmbedderKeywordExtractionReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.MODEL.getKey(), ReactorKeysEnum.INPUT.getKey(), PERCENTILE,
-				ReactorKeysEnum.LIMIT.getKey() };
-		this.keyRequired = new int[] { 1, 1, 0, 0 };
+		this.keysToGet = new String[] {ReactorKeysEnum.MODEL.getKey(), ReactorKeysEnum.INPUT.getKey(), 
+				PERCENTILE, ReactorKeysEnum.LIMIT.getKey()};
+		this.keyRequired = new int[] {1, 1, 0, 0};
 	}
 
 	@Override
@@ -71,7 +69,7 @@ public class EmbedderKeywordExtractionReactor extends AbstractReactor {
 		}
 
 		IModelEngine modelE = Utility.getModel(engineId);
-		if (!(modelE instanceof EmbeddedModelEngine)) {
+		if( !(modelE instanceof EmbeddedModelEngine)) {
 			throw new IllegalArgumentException("This method only works for Local EmbeddedModelEngines");
 		}
 
@@ -80,18 +78,22 @@ public class EmbedderKeywordExtractionReactor extends AbstractReactor {
 
 		EmbeddedModelEngine eme = (EmbeddedModelEngine) modelE;
 		Map<String, Object> parameters = new HashMap<>();
-		if (percentile != null && !(percentile = percentile.trim()).isEmpty()) {
+		if(percentile != null && !(percentile=percentile.trim()).isEmpty()) {
 			parameters.put("percentile", ((Number) Double.parseDouble(percentile)).intValue());
 		}
-		if (limit != null && !(limit = limit.trim()).isEmpty()) {
+		if(limit != null && !(limit=limit.trim()).isEmpty()) {
 			parameters.put("max_keywords", ((Number) Double.parseDouble(limit)).intValue());
 		}
 
 		List<String> input = getInput();
-		if (input.isEmpty()) {
+		if(input.isEmpty()) {
 			throw new IllegalArgumentException("Must pass in list of inputs");
 		}
-		List<String> keywords = eme.keywordExtraction(input, insight, parameters);
+		List<String> decoded = new ArrayList<>(input.size());
+		for(int i = 0; i < input.size(); i++) {
+			decoded.add( Utility.decodeURIComponent(input.get(i)) );
+		}
+		List<String> keywords = eme.keywordExtraction(decoded, insight, parameters);
 		return new NounMetadata(keywords, PixelDataType.VECTOR);
 	}
 
@@ -117,31 +119,23 @@ public class EmbedderKeywordExtractionReactor extends AbstractReactor {
 
 		return columns;
 	}
-
+	
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Utilizes a keyBERT model to extract the keywords from the text input")
-				.key(ReactorKeysEnum.MODEL, "The id of the local embedded model engine to extract keywords with.")
-				.key(ReactorKeysEnum.INPUT,
-						key -> key.list(String.class).description(
-								"""
-										The input array of string values to extract keywords from. Each string input will result in a space delimited list of keywords. \
-										For convenience, instead of escaping quotes or backslashes you can wrap \
-										each element within "<encode>your_text</encode>" and the system will encode it for you.
-										"""))
-				.key(PERCENTILE, key -> key.type(Integer.class).description(
-						"The percentile (integer) cutoff for the words within the text to be considered a keyword. Values must be between 0 and 100 inclusive."))
-				.key(ReactorKeysEnum.LIMIT, key -> key.type(Integer.class).description(
-						"The limit to be applied after the percentile for the maximum number of keywords to be returned for each string input"));
+	public String getReactorDescription() {
+		return "Utilizes a keyBERT model to extract the keywords from the text input";
 	}
-
+	
 	@Override
-	public JSONObject getMcpProperties() {
-		JSONObject properties = super.getMcpProperties();
-		properties.getJSONObject(ReactorKeysEnum.INPUT.getKey()).put("description",
-				"The input array of string values to extract keywords from. Each string input will result in a space delimited list of keywords.");
-		return properties;
+	protected String getDescriptionForKey(String key) {
+		if(key.equals(ReactorKeysEnum.INPUT.getKey())) {
+			return "The input array of string values to extract keywords from. Each string input will result in a space delimited list of keywords. "
+					+ "Each element in input should be encoded using <encode></encode> for special character escaping";
+		} else if(key.equals(PERCENTILE)) {
+			return "The percentile (integer) cutoff for the words within the text to be considered a keyword. Values must be between 0 and 100 inclusive.";
+		} else if(key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "The limit to be applied after the percentile for the maximum number of keywords to be returned for each string input";
+		}
+		return super.getDescriptionForKey(key);
 	}
-
 }
+

@@ -36,55 +36,53 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.om.PixelList;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class PositionInsightRecipeReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(PositionInsightRecipeReactor.class);
+	private static final Logger logger = LogManager.getLogger(PositionInsightRecipeReactor.class);
 
 	private static final String POSITION = "positionMap";
-
+	
 	public PositionInsightRecipeReactor() {
-		this.keysToGet = new String[] { POSITION };
+		this.keysToGet = new String[] {POSITION};
 	}
-
+	
 	@Override
 	public NounMetadata execute() {
 		PixelList pixelList = this.insight.getPixelList();
-
+		
 		List<Map<String, Object>> positionMap = getPosition();
-		if (positionMap == null || positionMap.isEmpty()) {
-			classLogger.info("No positions defined for setting the position map");
+		if(positionMap == null || positionMap.isEmpty()) {
+			logger.info("No positions defined for setting the position map");
 			return new NounMetadata(false, PixelDataType.BOOLEAN);
 		}
-
+		
 		int size = positionMap.size();
-		for (int i = 0; i < size; i++) {
+		for(int i = 0; i < size; i++) {
 			Map<String, Object> position = positionMap.get(i);
-			if (position != null && !position.isEmpty()) {
+			if(position != null && !position.isEmpty()) {
 				pixelList.get(i).setPositionMap(position);
 			}
 		}
-
+		
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
 
 	/**
 	 * Get the list of position maps
-	 * 
 	 * @return
 	 */
 	private List<Map<String, Object>> getPosition() {
 		List<Map<String, Object>> positionList = new Vector<>();
 		// grab from noun store
 		GenRowStruct grs = this.store.getGenRowStruct(POSITION);
-		if (grs != null && grs.isEmpty()) {
-			for (int i = 0; i < grs.size(); i++) {
+		if(grs != null && grs.isEmpty()) {
+			for(int i = 0; i < grs.size(); i++) {
 				Object val = grs.get(i);
-				if (val == null) {
+				if(val == null) {
 					positionList.add(null);
 				} else {
 					positionList.add((Map<String, Object>) val);
@@ -92,27 +90,27 @@ public class PositionInsightRecipeReactor extends AbstractReactor {
 			}
 			return positionList;
 		}
-
+		
 		// else grab from current row
-		for (int i = 0; i < this.curRow.size(); i++) {
+		for(int i = 0; i < this.curRow.size(); i++) {
 			Object val = this.curRow.get(i);
-			if (val == null) {
+			if(val == null) {
 				positionList.add(null);
 			} else {
 				positionList.add((Map<String, Object>) val);
 			}
 		}
-
+		
 		// return the list
 		return positionList;
 	}
-
+	
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Sets the position maps of the insight's recipe steps in order, the first map to the first step and so on, and returns whether any positions were given.")
-				.key(POSITION,
-						"The list of position maps containing {'top'=[value1], 'left'=[value2]} where value1,value2 are integers");
+	protected String getDescriptionForKey(String key) {
+		if(key.equals(POSITION)) {
+			return "The list of position maps containing {'top'=[value1], 'left'=[value2]} where value1,value2 are integers";
+		}
+		return super.getDescriptionForKey(key);
 	}
-
+	
 }

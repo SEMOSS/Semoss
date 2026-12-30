@@ -41,6 +41,8 @@ import java.util.Map;
 
 import javax.crypto.Cipher;
 import javax.crypto.CipherOutputStream;
+import javax.ws.rs.WebApplicationException;
+import javax.ws.rs.core.StreamingOutput;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -48,9 +50,8 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
-import jakarta.ws.rs.WebApplicationException;
-import jakarta.ws.rs.core.StreamingOutput;
 import prerna.algorithm.api.ITableDataFrame;
+import prerna.date.SemossDate;
 import prerna.ds.shared.CachedIterator;
 import prerna.ds.shared.RawCachedWrapper;
 import prerna.engine.api.IHeadersDataRow;
@@ -61,7 +62,7 @@ import prerna.om.InsightPanel;
 import prerna.om.InsightSheet;
 import prerna.om.Pixel;
 import prerna.om.ThreadStore;
-import prerna.query.querystruct.AbstractQueryStruct;
+import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.reactor.export.GraphFormatter;
 import prerna.reactor.frame.FrameFactory;
@@ -74,12 +75,13 @@ import prerna.sablecc2.om.task.AbstractTask;
 import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.sablecc2.om.task.ITask;
-import prerna.security.SecretRedactor;
+import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.gson.GsonUtility;
 import prerna.util.gson.InsightPanelAdapter;
 import prerna.util.gson.InsightSheetAdapter;
 import prerna.util.gson.NumberAdapter;
+import prerna.util.gson.SemossDateAdapter;
 import prerna.util.insight.InsightUtility;
 
 public class PixelStreamUtility {
@@ -89,38 +91,19 @@ public class PixelStreamUtility {
 	private static Gson getPanelGson() {
 		return new GsonBuilder().disableHtmlEscaping().excludeFieldsWithModifiers(Modifier.STATIC)
 				.registerTypeAdapter(Double.class, new NumberAdapter())
+				.registerTypeAdapter(SemossDate.class, new SemossDateAdapter())
 				.registerTypeAdapter(InsightPanel.class, new InsightPanelAdapter(true))
 				.registerTypeAdapter(InsightSheet.class, new InsightSheetAdapter()).create();
 	}
 
 	/**
-	 * Collect pixel data from the runner and stream the JSON response to the
-	 * caller.
-	 *
-	 * @param runner         the pixel runner whose results will be streamed
-	 * @param pixelJobRunner optional job runner used to publish status transitions;
-	 *                       may be null
-	 * @return a {@link StreamingOutput} that writes the runner's JSON response when
-	 *         consumed
+	 * Collect pixel data from the runner
+	 * 
+	 * @param runner
+	 * @param jt
+	 * @return
 	 */
-	public static StreamingOutput collectPixelData(PixelRunner runner, PixelJobRunner pixelJobRunner) {
-		return collectPixelData(runner, pixelJobRunner, null);
-	}
-
-	/**
-	 * Collect pixel data from the runner and stream the JSON response to the
-	 * caller, invoking {@code afterWrite} once the stream has been fully written.
-	 *
-	 * @param runner         the pixel runner whose results will be streamed
-	 * @param pixelJobRunner optional job runner used to publish status transitions;
-	 *                       may be null
-	 * @param afterWrite     optional hook executed after the stream has been
-	 *                       written; may be null
-	 * @return a {@link StreamingOutput} that writes the runner's JSON response when
-	 *         consumed
-	 */
-	public static StreamingOutput collectPixelData(PixelRunner runner, PixelJobRunner pixelJobRunner,
-			Runnable afterWrite) {
+	public static StreamingOutput collectPixelData(PixelRunner runner, PixelJobRunner jt) {
 		// get the default gson object
 		Gson gson = GsonUtility.getDefaultGson();
 
@@ -131,8 +114,8 @@ public class PixelStreamUtility {
 
 				@Override
 				public void write(OutputStream outputStream) throws IOException, WebApplicationException {
-					if (pixelJobRunner != null && pixelJobRunner.getPixelJobStatus() != PixelJobStatus.CANCELED) {
-						pixelJobRunner.setStatus(PixelJobStatus.STREAMING);
+					if (jt != null && jt.getPixelJobStatus() != PixelJobStatus.CANCELED) {
+						jt.setStatus(PixelJobStatus.STREAMING);
 					}
 					try {
 						ps = new PrintStream(outputStream, true, StandardCharsets.UTF_8);
@@ -141,65 +124,36 @@ public class PixelStreamUtility {
 						long start = System.currentTimeMillis();
 						processPixelRunner(ps, gson, runner);
 						long end = System.currentTimeMillis();
-						classLogger.debug("Time to generate json response = {}ms", (end - start));
+						classLogger.debug("Time to generate json response = " + (end - start) + "ms");
 					} catch (Exception e) {
-						classLogger.error("Failed to stream pixel response to output", e);
+						classLogger.error(Constants.STACKTRACE, e);
 					} finally {
 						if (ps != null) {
 							ps.close();
 						}
 						ThreadStore.remove();
-
-						if (afterWrite != null) {
-							try {
-								afterWrite.run();
-							} catch (Exception e) {
-								classLogger.error("Error occurred with processing the post streaming runnable", e);
-							}
-						}
 					}
-					if (pixelJobRunner != null && pixelJobRunner.getPixelJobStatus() != PixelJobStatus.CANCELED) {
-						pixelJobRunner.setStatus(PixelJobStatus.COMPLETE);
+					if (jt != null && jt.getPixelJobStatus() != PixelJobStatus.CANCELED) {
+						jt.setStatus(PixelJobStatus.COMPLETE);
 					}
-
 				}
 			};
 		} catch (Exception e) {
-			classLogger.error("Failed to construct streaming output for pixel runner", e);
-			if (pixelJobRunner != null && pixelJobRunner.getPixelJobStatus() != PixelJobStatus.CANCELED) {
-				pixelJobRunner.setStatus(PixelJobStatus.ERROR);
+			classLogger.error(Constants.STACKTRACE, e);
+			if (jt != null && jt.getPixelJobStatus() != PixelJobStatus.CANCELED) {
+				jt.setStatus(PixelJobStatus.ERROR);
 			}
 		}
 		return null;
 	}
 
 	/**
-	 * Write the pixel runner's JSON response to disk, optionally encrypting the
-	 * output.
-	 *
-	 * @param runner      the pixel runner whose results will be written
-	 * @param fileToWrite destination file for the serialized response
-	 * @param cipher      optional cipher used to encrypt the output stream; may be
-	 *                    null
-	 * @return the {@code fileToWrite} reference for chaining
+	 * Collect pixel data from the runner
+	 * 
+	 * @param runner
+	 * @return
 	 */
 	public static File writePixelData(PixelRunner runner, File fileToWrite, Cipher cipher) {
-		return writePixelData(runner, fileToWrite, cipher, null);
-	}
-
-	/**
-	 * Write the pixel runner's JSON response to disk, optionally encrypting the
-	 * output, and invoke {@code afterWrite} once the file has been written.
-	 *
-	 * @param runner      the pixel runner whose results will be written
-	 * @param fileToWrite destination file for the serialized response
-	 * @param cipher      optional cipher used to encrypt the output stream; may be
-	 *                    null
-	 * @param afterWrite  optional hook executed after the file has been written;
-	 *                    may be null
-	 * @return the {@code fileToWrite} reference for chaining
-	 */
-	public static File writePixelData(PixelRunner runner, File fileToWrite, Cipher cipher, Runnable afterWrite) {
 		// get the default gson object
 		Gson gson = GsonUtility.getDefaultGson();
 
@@ -215,18 +169,11 @@ public class PixelStreamUtility {
 			}
 			processPixelRunner(ps, gson, runner);
 		} catch (Exception e) {
-			classLogger.error("Failed to write object to stream", e);
+			classLogger.error("Failed to write object to stream");
 		} finally {
 			if (ps != null) {
 				ps.flush();
 				ps.close();
-			}
-			if (afterWrite != null) {
-				try {
-					afterWrite.run();
-				} catch (Exception e) {
-					classLogger.error("Error occurred with processing the post streaming runnable", e);
-				}
 			}
 		}
 
@@ -234,13 +181,10 @@ public class PixelStreamUtility {
 	}
 
 	/**
-	 * Serialize the pixel runner's results, including any delayed messages, as a
-	 * JSON object containing the insight id and an array of pixel returns.
-	 *
-	 * @param ps     print stream the JSON response is written to
-	 * @param gson   gson instance used to serialize values
-	 * @param runner pixel runner providing the results and pixel expressions to
-	 *               emit
+	 * 
+	 * @param ps
+	 * @param gson
+	 * @param runner
 	 */
 	private static void processPixelRunner(PrintStream ps, Gson gson, PixelRunner runner) {
 		// get the values we need from the runner
@@ -462,7 +406,7 @@ public class PixelStreamUtility {
 				// if we have a task
 				// we gotta iterate through it to return the data
 				ITask task = (ITask) noun.getValue();
-				classLogger.debug("Start flushing task = {}", task.getId());
+				classLogger.debug("Start flushing task = " + task.getId());
 				int numCollect = task.getNumCollect();
 				boolean collectAll = numCollect == -1;
 				String formatType = task.getFormatter().getFormatType();
@@ -508,7 +452,7 @@ public class PixelStreamUtility {
 						}
 						if (!noCache && task instanceof BasicIteratorTask) {
 							SelectQueryStruct qs = ((BasicIteratorTask) task).getQueryStruct();
-							if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.FRAME) {
+							if (qs.getQsType() == QUERY_STRUCT_TYPE.FRAME) {
 								noCache = !FrameFactory.canCacheFrameQueries(qs.getFrame());
 							} else {
 								// you are not a frame
@@ -610,10 +554,11 @@ public class PixelStreamUtility {
 							cit.processCache();
 						}
 					} catch (Exception e) {
-						classLogger.error("Failed to flush task {} data to stream", task.getId(), e);
+						// on no, this is not good
+						classLogger.error(Constants.STACKTRACE, e);
 						// let us send back an error
 						ps.print("\"output\":");
-						ps.print(gson.toJson(SecretRedactor.redactError(e.getMessage())));
+						ps.print(gson.toJson(e.getMessage()));
 						ps.print(",\"operationType\":");
 						ps.print(gson.toJson(new PixelOperationType[] { PixelOperationType.ERROR }));
 						// close the map
@@ -627,7 +572,7 @@ public class PixelStreamUtility {
 						try {
 							task.close();
 						} catch (IOException e2) {
-							classLogger.error("Failed to close task {} after streaming error", task.getId(), e2);
+							classLogger.error(Constants.STACKTRACE, e2);
 						}
 						return;
 					}
@@ -658,7 +603,7 @@ public class PixelStreamUtility {
 					ps.print("}");
 					ps.flush();
 
-					classLogger.debug("Done flushing sending task = {}", task.getId());
+					classLogger.debug("Done flushing sending task = " + task.getId());
 				} else if (formatType.equals("GRAPH")) {
 //					// format type is probably graph
 //					ps.print("\"output\":{");
@@ -696,7 +641,7 @@ public class PixelStreamUtility {
 					try {
 						task.close();
 					} catch (IOException e) {
-						classLogger.error("Failed to close task {} after streaming completed", task.getId(), e);
+						classLogger.error(Constants.STACKTRACE, e);
 					}
 				}
 			}
@@ -723,7 +668,7 @@ public class PixelStreamUtility {
 					ps.print(gson.toJson(noun.getValue()));
 					ps.flush();
 					long end = System.currentTimeMillis();
-					classLogger.info("Total time to convert to json = {}ms", (end - start));
+					classLogger.info("Total time to convert to json = " + (end - start) + "ms");
 				}
 				ps.print(",\"operationType\":");
 				ps.print(gson.toJson(noun.getOpType()));
@@ -864,13 +809,11 @@ public class PixelStreamUtility {
 	}
 
 	/**
-	 * Stream a graph-formatted data map (meta, nodes, edges) directly to the print
-	 * stream so the collections are not held in memory as a single serialized
-	 * string.
-	 *
-	 * @param ps      print stream the JSON fragment is written to
-	 * @param retData graph-formatted map containing meta, nodes, and edges entries
-	 * @param gson    gson instance used to serialize values
+	 * Logic to more efficiently print out the map formatted data
+	 * 
+	 * @param ps
+	 * @param retData
+	 * @param gson
 	 */
 	private static void printMapData(PrintStream ps, Map<String, Object> retData, Gson gson) {
 		ps.print("\"data\":");

@@ -44,15 +44,11 @@ import org.mockito.Mockito;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.om.Insight;
-import prerna.reactor.cluster.VersionReactor;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-/**
- * An admin reads the properties of the instance, such as its version and host.
- */
-class AdminGetSystemInfoReactorUnitTests {
+public class AdminGetSystemInfoReactorUnitTests {
 
 	private AdminGetSystemInfoReactor reactor;
 	private Insight insight;
@@ -71,7 +67,7 @@ class AdminGetSystemInfoReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testNonAdminThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -81,7 +77,8 @@ class AdminGetSystemInfoReactorUnitTests {
 	}
 
 	@Test
-	void theHostClusterAndBuildPropertiesAreReturned() {
+	@SuppressWarnings("unchecked")
+	void testSuccess() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -90,38 +87,18 @@ class AdminGetSystemInfoReactorUnitTests {
 
 			assertNotNull(result);
 			assertEquals(PixelDataType.MAP, result.getNounType());
-			Map<?, ?> map = (Map<?, ?>) result.getValue();
+			Map<String, Object> map = (Map<String, Object>) result.getValue();
 			assertTrue(map.containsKey("hostname"));
 			assertTrue(map.containsKey("ipaddress"));
 			assertTrue(map.containsKey("isCluster"));
 			assertTrue(map.containsKey("storageProvider"));
 			assertTrue(map.containsKey("isClusterScheduler"));
-			assertTrue(map.containsKey("clusterContainerIp"));
-			assertTrue(map.containsKey("isClusterSync"));
-			assertTrue(map.containsKey("semossVersion"));
-			assertTrue(map.containsKey("buildDate"));
-			assertTrue(map.containsKey("buildCommit"));
+			assertTrue(map.containsKey("isClusterZK"));
 		}
 	}
 
 	@Test
-	void theVersionAndBuildAreUnknownWithoutABuildFile() {
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
-				MockedStatic<VersionReactor> versions = Mockito.mockStatic(VersionReactor.class)) {
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(mock(SecurityAdminUtils.class));
-			versions.when(() -> VersionReactor.getVersionMap(false)).thenReturn(Map.of());
-			versions.when(VersionReactor::getBuildCommit).thenReturn(null);
-
-			Map<?, ?> map = (Map<?, ?>) reactor.execute().getValue();
-
-			assertEquals("unknown", map.get("semossVersion"));
-			assertEquals("unknown", map.get("buildDate"));
-			assertEquals("unknown", map.get("buildCommit"));
-		}
-	}
-
-	@Test
-	void theReactorHasADescription() {
-		assertNotNull(reactor.getReactorDefinition().getDescription());
+	void testGetReactorDescription() {
+		assertNotNull(reactor.getReactorDescription());
 	}
 }

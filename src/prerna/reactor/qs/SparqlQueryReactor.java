@@ -27,36 +27,26 @@
  *******************************************************************************/
 package prerna.reactor.qs;
 
-import org.json.JSONObject;
-
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.util.Utility;
 
 /**
- * Executes a SPARQL SELECT query against an RDF database.
+ * Executes a URI-encoded SPARQL SELECT query against an RDF database. The query
+ * should be wrapped in encode/decode blocks for proper encoding.
  */
 public class SparqlQueryReactor extends AbstractSparqlQueryReactor {
 
 	@Override
 	protected String getDecodedQuery() {
-		return this.keyValue.get(ReactorKeysEnum.QUERY_KEY.getKey());
+		return Utility.decodeURIComponent(this.keyValue.get(ReactorKeysEnum.QUERY_KEY.getKey()));
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().key(ReactorKeysEnum.QUERY_KEY, """
-				The SPARQL SELECT query to execute. \
-				For convenience, instead of escaping quotes or backslashes you can wrap \
-				the input within "<encode>your_text</encode>" and the system will encode it for you.
-				""");
-	}
-
-	@Override
-	public JSONObject getMcpProperties() {
-		JSONObject properties = super.getMcpProperties();
-		properties.getJSONObject(ReactorKeysEnum.QUERY_KEY.getKey()).put("description",
-				"The SPARQL SELECT query to execute.");
-		return properties;
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.QUERY_KEY.getKey())) {
+			return "The SPARQL SELECT query to execute. The query should be passed within <encode> </encode> blocks for proper encoding";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

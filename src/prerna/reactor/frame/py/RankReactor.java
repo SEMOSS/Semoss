@@ -33,7 +33,6 @@ import java.util.List;
 import prerna.algorithm.api.SemossDataType;
 import prerna.ds.OwlTemporalEngineMeta;
 import prerna.ds.py.PandasFrame;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -43,19 +42,10 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class RankReactor extends AbstractPyFrameReactor {
 
 	/**
-	 * <p>
 	 * This reactor ranks the data based on a given column(s) and sort direction.
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>the column(s) to be used for rank</li>
-	 * <li>the name of the rank column</li>
-	 * <li>the sorting order for each column</li>
-	 * <li>the partition column's to be used for rank</li>
-	 * </ul>
+	 * The inputs to the reactor are: 1) the column(s) to be used for rank 2) the
+	 * name of the rank column 3) the sorting order for each column 4) the partition
+	 * column's to be used for rank
 	 */
 
 	private static final String PARTITION_BY_COLS = "partitionByCols";
@@ -280,14 +270,11 @@ public class RankReactor extends AbstractPyFrameReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Adds a dense rank column to the current Python frame, ranking rows by the given columns in their sort directions, optionally restarting the rank within each partition, and sorts the frame by the rank.")
-				.key(ReactorKeysEnum.COLUMNS, key -> key.list(String.class))
-				.key(ReactorKeysEnum.SORT, key -> key.list(String.class).description(
-						"The sort direction for each rank column, in the same order: asc or desc; a column without one is ascending."))
-				.key(PARTITION_BY_COLS,
-						key -> key.list(String.class).description("The columns used for partitioning the rank"));
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(PARTITION_BY_COLS)) {
+			return "The columns used for partitioning the rank";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

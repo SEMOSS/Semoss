@@ -42,17 +42,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class ColumnAverageReactor extends AbstractPyFrameReactor {
 
 	/**
-	 * <p>
-	 * This reactor averages columns
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>the columns</li>
-	 * <li>the new column name</li>
-	 * </ul>
+	 * This reactor averages columns 1) the columns 2) the new column name
 	 */
 
 	public ColumnAverageReactor() {

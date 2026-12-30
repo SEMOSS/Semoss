@@ -38,6 +38,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.query.querystruct.AbstractQueryStruct;
+import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.TemporalEngineHardQueryStruct;
 import prerna.reactor.EmbeddedRoutineReactor;
@@ -51,6 +52,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
+import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
@@ -91,7 +93,7 @@ public class DirectJdbcConnectionReactor extends AbstractQueryStructReactor {
 			con = AbstractSqlQueryUtil.makeConnection(queryUtil, connectionUrl, connectionDetails);
 			queryUtil.enhanceConnection(con);
 		} catch (SQLException e) {
-			classLogger.error("Failed to establish the JDBC connection given the provided connection details", e);
+			classLogger.error(Constants.STACKTRACE, e);
 			String driverError = e.getMessage();
 			String errorMessage = "Unable to establish connection given the connection details.\nDriver produced error: \" ";
 			errorMessage += driverError;
@@ -107,10 +109,11 @@ public class DirectJdbcConnectionReactor extends AbstractQueryStructReactor {
 		temporalEngine.setQueryUtil(queryUtil);
 
 		TemporalEngineHardQueryStruct qs = new TemporalEngineHardQueryStruct();
-		qs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_JDBC_ENGINE_QUERY);
+		qs.setQsType(QUERY_STRUCT_TYPE.RAW_JDBC_ENGINE_QUERY);
 		qs.setConfig(connectionDetails);
 		qs.setEngine(temporalEngine);
 		if (query != null && !query.isEmpty()) {
+			query = Utility.decodeURIComponent(query);
 			qs.setQuery(query);
 		}
 		this.qs = qs;
@@ -144,10 +147,11 @@ public class DirectJdbcConnectionReactor extends AbstractQueryStructReactor {
 		Map<String, Object> connectionDetails = getConDetails();
 
 		TemporalEngineHardQueryStruct qs = new TemporalEngineHardQueryStruct();
-		qs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_JDBC_ENGINE_QUERY);
+		qs.setQsType(QUERY_STRUCT_TYPE.RAW_JDBC_ENGINE_QUERY);
 		qs.setConfig(connectionDetails);
 		qs.setEngineId("FAKE_ENGINE");
 		if (query != null && !query.isEmpty()) {
+			query = Utility.decodeURIComponent(query);
 			qs.setQuery(query);
 		}
 		this.qs = qs;

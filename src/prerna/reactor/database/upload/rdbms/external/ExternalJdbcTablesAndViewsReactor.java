@@ -57,12 +57,11 @@ import prerna.util.sql.SqlQueryUtilFactory;
 
 public class ExternalJdbcTablesAndViewsReactor extends AbstractReactor {
 
+	private static final String CLASS_NAME = ExternalJdbcTablesAndViewsReactor.class.getName();
 	private static final Logger classLogger = LogManager.getLogger(ExternalJdbcTablesAndViewsReactor.class);
 
-	private static final String CLASS_NAME = ExternalJdbcTablesAndViewsReactor.class.getName();
-
 	public ExternalJdbcTablesAndViewsReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CONNECTION_DETAILS.getKey() };
+		this.keysToGet = new String[]{ ReactorKeysEnum.CONNECTION_DETAILS.getKey() };
 	}
 
 	@Override
@@ -70,11 +69,11 @@ public class ExternalJdbcTablesAndViewsReactor extends AbstractReactor {
 		Logger logger = getLogger(CLASS_NAME);
 
 		Map<String, Object> connectionDetails = getConDetails();
-		if (connectionDetails != null) {
+		if(connectionDetails != null) {
 			String host = (String) connectionDetails.get(AbstractSqlQueryUtil.HOSTNAME);
-			if (host != null) {
+			if(host != null) {
 				String testUpdatedHost = this.insight.getAbsoluteInsightFolderPath(host);
-				if (new File(testUpdatedHost).exists()) {
+				if(new File(testUpdatedHost).exists()) {
 					host = testUpdatedHost;
 					connectionDetails.put(AbstractSqlQueryUtil.HOSTNAME, host);
 				}
@@ -82,7 +81,7 @@ public class ExternalJdbcTablesAndViewsReactor extends AbstractReactor {
 		}
 
 		String driver = (String) connectionDetails.get(Constants.RDBMS_TYPE);
-		if (driver == null) {
+		if(driver == null) {
 			driver = (String) connectionDetails.get(AbstractSqlQueryUtil.DRIVER_NAME);
 		}
 		RdbmsTypeEnum driverEnum = RdbmsTypeEnum.getEnumFromString(driver);
@@ -97,67 +96,59 @@ public class ExternalJdbcTablesAndViewsReactor extends AbstractReactor {
 			try {
 				connectionUrl = queryUtil.setConnectionDetailsfromMap(connectionDetails);
 			} catch (RuntimeException e) {
-				throw new SemossPixelException(
-						new NounMetadata("Unable to generation connection url with message " + e.getMessage(),
-								PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+				throw new SemossPixelException(new NounMetadata("Unable to generation connection url with message " + e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 			}
-
+	
 			try {
 				con = AbstractSqlQueryUtil.makeConnection(queryUtil, connectionUrl, connectionDetails);
 			} catch (SQLException e) {
-				classLogger.error("Failed to establish JDBC connection using driver {}", driverEnum, e);
+				classLogger.error(Constants.STACKTRACE, e);
 				String driverError = e.getMessage();
 				String errorMessage = "Unable to establish connection given the connection details.\nDriver produced error: \" ";
 				errorMessage += driverError;
 				errorMessage += " \"";
-				throw new SemossPixelException(
-						new NounMetadata(errorMessage, PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+				throw new SemossPixelException(new NounMetadata(errorMessage, PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 			}
-
+	
 			try {
 				meta = con.getMetaData();
 			} catch (SQLException e) {
-				classLogger.error("Failed to retrieve database metadata from JDBC connection", e);
-				throw new SemossPixelException(new NounMetadata("Unable to get the database metadata",
-						PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+				classLogger.error(Constants.STACKTRACE, e);
+				throw new SemossPixelException(new NounMetadata("Unable to get the database metadata", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 			}
-
+	
 			String catalogFilter = queryUtil.getDatabaseMetadataCatalogFilter();
-			if (catalogFilter == null) {
+			if(catalogFilter == null) {
 				try {
 					catalogFilter = con.getCatalog();
 				} catch (SQLException e) {
 					// we can ignore this
-					classLogger.error(
-							"Failed to retrieve catalog from JDBC connection; continuing without catalog filter", e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
-
+	
 			String schemaFilter = queryUtil.getDatabaseMetadataSchemaFilter();
-			if (schemaFilter == null) {
+			if(schemaFilter == null) {
 				schemaFilter = (String) connectionDetails.get(AbstractSqlQueryUtil.SCHEMA);
 			}
-			if (schemaFilter == null) {
+			if(schemaFilter == null) {
 				schemaFilter = RdbmsConnectionHelper.getSchema(meta, con, connectionUrl, driverEnum);
 			}
-
+			
 			try {
 				tableStmt = con.createStatement();
-				tablesRs = RdbmsConnectionHelper.getTables(con, tableStmt, meta, catalogFilter, schemaFilter,
-						driverEnum);
+				tablesRs = RdbmsConnectionHelper.getTables(con, tableStmt, meta, catalogFilter, schemaFilter, driverEnum);
 			} catch (SQLException e) {
-				classLogger.error("Failed to fetch tables and views from database metadata (catalog={}, schema={})",
-						catalogFilter, schemaFilter, e);
-				throw new SemossPixelException(new NounMetadata("Unable to get tables and views from database metadata",
-						PixelDataType.CONST_STRING, PixelOperationType.ERROR));
-			}
-
+				classLogger.error(Constants.STACKTRACE, e);
+				throw new SemossPixelException(new NounMetadata("Unable to get tables and views from database metadata", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+			} 
+	
 			// keep a list of tables and views
 			List<String> tableSchemas = new ArrayList<String>();
 			List<String> tables = new ArrayList<String>();
 			List<String> viewSchemas = new ArrayList<String>();
 			List<String> views = new ArrayList<String>();
-
+	
 			String[] tableKeys = RdbmsConnectionHelper.getTableKeys(driverEnum);
 			final String TABLE_NAME_STR = tableKeys[0];
 			final String TABLE_TYPE_STR = tableKeys[1];
@@ -167,37 +158,37 @@ public class ExternalJdbcTablesAndViewsReactor extends AbstractReactor {
 					String table = tablesRs.getString(TABLE_NAME_STR);
 					// this will be table or view
 					String tableType = tablesRs.getString(TABLE_TYPE_STR);
-					if (tableType != null) {
+					if(tableType != null) {
 						tableType = tableType.toUpperCase();
 					}
 					// get schema
 					String tableSchema = null;
 					if (driverEnum.equals(RdbmsTypeEnum.ORACLE)) {
-						tableSchema = meta.getUserName();
+						tableSchema =  meta.getUserName();
 					} else {
 						tableSchema = tablesRs.getString(TABLE_SCHEMA_STR);
 					}
-					if (tableSchema != null) {
+					if(tableSchema != null) {
 						tableSchema = tableSchema.toUpperCase();
 					}
-					if (tableType.toUpperCase().contains("TABLE")) {
-						logger.info("Found table = {}", Utility.cleanLogString(table));
+					if(tableType.toUpperCase().contains("TABLE")) {
+						logger.info("Found table = " + Utility.cleanLogString(table));
 						tables.add(table);
 						tableSchemas.add(tableSchema);
 					} else {
 						// there may be views built from sys or information schema
 						// we want to ignore these
-						logger.info("Found view = {}", Utility.cleanLogString(table));
+						logger.info("Found view = " + Utility.cleanLogString(table));
 						views.add(table);
 						viewSchemas.add(tableSchema);
 					}
 				}
 			} catch (SQLException e) {
-				classLogger.error("Error iterating over tables/views result set from database metadata", e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
-
+			
 			logger.info("Done parsing database metadata");
-
+	
 			Map<String, List<String>> ret = new HashMap<String, List<String>>();
 			ret.put("tables", tables);
 			ret.put("tableSchemas", tableSchemas);
@@ -213,30 +204,29 @@ public class ExternalJdbcTablesAndViewsReactor extends AbstractReactor {
 
 	/**
 	 * Close a connection, statement, or result set
-	 * 
 	 * @param closeable
 	 */
 	private void closeAutoClosable(AutoCloseable closeable, Logger logger) {
-		if (closeable != null) {
+		if(closeable != null) {
 			try {
 				closeable.close();
 			} catch (Exception e) {
-				logger.error("Failed to close JDBC resource {}", closeable.getClass().getSimpleName(), e);
+				logger.error(Constants.STACKTRACE, e);
 			}
 		}
 	}
 
 	private Map<String, Object> getConDetails() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.CONNECTION_DETAILS.getKey());
-		if (grs != null && !grs.isEmpty()) {
+		if(grs != null && !grs.isEmpty()) {
 			List<Object> mapInput = grs.getValuesOfType(PixelDataType.MAP);
-			if (mapInput != null && !mapInput.isEmpty()) {
+			if(mapInput != null && !mapInput.isEmpty()) {
 				return (Map<String, Object>) mapInput.get(0);
 			}
 		}
 
 		List<Object> mapInput = grs.getValuesOfType(PixelDataType.MAP);
-		if (mapInput != null && !mapInput.isEmpty()) {
+		if(mapInput != null && !mapInput.isEmpty()) {
 			return (Map<String, Object>) mapInput.get(0);
 		}
 

@@ -29,13 +29,11 @@ package prerna.reactor.agent;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import prerna.reactor.agent.ClaudeCodeTranscriptModels.AssistantText;
-import prerna.reactor.agent.ClaudeCodeTranscriptModels.AssistantThinking;
 import prerna.reactor.agent.ClaudeCodeTranscriptModels.MaxTurnsReached;
 import prerna.reactor.agent.ClaudeCodeTranscriptModels.ToolInvocation;
 import prerna.reactor.agent.ClaudeCodeTranscriptModels.ToolResult;
@@ -116,20 +114,18 @@ public class ClaudeCodeTranscriptParser {
 		// Get tool_use_id and text content from message.content array if present
 		String toolUseId = null;
 		String contentText = null;
-		boolean blockError = false;
 		JSONObject message = raw.optJSONObject("message");
 		if (message != null) {
 			JSONArray content = message.optJSONArray("content");
 			if (content != null && content.length() > 0) {
 				JSONObject firstBlock = content.getJSONObject(0);
 				toolUseId = firstBlock.optString("tool_use_id", null);
-				blockError = firstBlock.optBoolean("is_error", false);
 				// Extract text from nested content blocks inside the tool_result
 				contentText = extractTextFromToolResultBlock(firstBlock);
 			}
 		}
 
-		String status = blockError ? "error" : "completed";
+		String status = "completed";
 		long durationMs = 0;
 		ToolStats stats = null;
 		String filePath = null;
@@ -202,8 +198,7 @@ public class ClaudeCodeTranscriptParser {
 			if ("tool_result".equals(block.optString("type"))) {
 				String contentText = extractTextFromToolResultBlock(block);
 
-				String status = block.optBoolean("is_error", false) ? "error" : "completed";
-				ToolResult result = new ToolResult(block.optString("tool_use_id", null), status, 0, null, null,
+				ToolResult result = new ToolResult(block.optString("tool_use_id", null), "completed", 0, null, null,
 						contentText, raw.optString("timestamp", ""));
 				return toEvent("tool_result", toolResultToJson(result), raw);
 			}
@@ -242,8 +237,8 @@ public class ClaudeCodeTranscriptParser {
 	/**
 	 * Extract and concatenate all meaningful entries from a content array.
 	 *
-	 * Recognized entry types: - type="text" -> appends the text value directly -
-	 * type="tool_reference" -> appends "[Tool: {tool_name}]"
+	 * Recognized entry types: - type="text" → appends the text value directly -
+	 * type="tool_reference" → appends "[Tool: {tool_name}]"
 	 */
 	private static String extractTextFromContentArray(JSONArray contentArray) {
 		if (contentArray == null || contentArray.length() == 0) {
@@ -301,11 +296,9 @@ public class ClaudeCodeTranscriptParser {
 
 	/**
 	 * An "assistant" line contains message.content[] blocks that can be: -
-	 * type="text" AssistantText - type="tool_use" ToolInvocation - type="thinking"
-	 * / type="redacted_thinking" AssistantThinking
+	 * type="text" AssistantText - type="tool_use" ToolInvocation
 	 *
-	 * We return one event per line, with lists of thinking blocks, texts and tool
-	 * invocations.
+	 * We return one event per line, with lists of texts and tool invocations.
 	 */
 	private static JSONObject parseAssistantLine(JSONObject raw) {
 		JSONObject message = raw.optJSONObject("message");
@@ -325,7 +318,6 @@ public class ClaudeCodeTranscriptParser {
 				: null;
 		JSONObject usage = message.optJSONObject("usage");
 
-		List<JSONObject> thinking = new ArrayList<>();
 		List<JSONObject> texts = new ArrayList<>();
 		List<JSONObject> toolInvocations = new ArrayList<>();
 
@@ -337,32 +329,16 @@ public class ClaudeCodeTranscriptParser {
 				AssistantText at = new AssistantText(block.optString("text", ""), model, timestamp);
 				texts.add(assistantTextToJson(at));
 
-			} else if ("thinking".equals(blockType)) {
-				// Extended-thinking reasoning block. The "thinking" field holds the human-readable
-				// text; the "signature" field (opaque) is not surfaced to the frontend.
-				AssistantThinking th = new AssistantThinking(block.optString("thinking", ""), false, model, timestamp);
-				thinking.add(assistantThinkingToJson(th));
-
-			} else if ("redacted_thinking".equals(blockType)) {
-				// Encrypted reasoning the API redacted. The "data" field is not human-readable,
-				// so we emit a marker block with no text and let the frontend render a placeholder.
-				AssistantThinking th = new AssistantThinking(null, true, model, timestamp);
-				thinking.add(assistantThinkingToJson(th));
-
 			} else if ("tool_use".equals(blockType)) {
 				JSONObject input = block.optJSONObject("input");
 				ToolInvocation ti = new ToolInvocation(block.optString("id", ""), block.optString("name", ""),
 						extractDescription(input), input != null ? input.optString("subagent_type", null) : null,
-						input != null ? input.toMap() : Map.of(),
 						timestamp);
 				toolInvocations.add(toolInvocationToJson(ti));
 			}
 		}
 
 		JSONObject data = new JSONObject();
-		if (!thinking.isEmpty()) {
-			data.put("thinking", new JSONArray(thinking));
-		}
 		if (!texts.isEmpty()) {
 			data.put("texts", new JSONArray(texts));
 		}
@@ -380,7 +356,8 @@ public class ClaudeCodeTranscriptParser {
 		return toEvent("assistant", data, raw);
 	}
 
-	// - Helpers to extract a useful description from tool input
+	// --- Helpers to extract a useful description from tool input ---
+
 	private static String extractDescription(JSONObject input) {
 		if (input == null) {
 			return "";
@@ -422,7 +399,6 @@ public class ClaudeCodeTranscriptParser {
 		j.put("toolName", ti.toolName());
 		j.put("description", ti.description());
 		j.put("subagentType", ti.subagentType() != null ? ti.subagentType() : JSONObject.NULL);
-		j.put("arguments", ti.arguments());
 		j.put("timestamp", ti.timestamp());
 		return j;
 	}
@@ -432,15 +408,6 @@ public class ClaudeCodeTranscriptParser {
 		j.put("text", at.text());
 		j.put("model", at.model());
 		j.put("timestamp", at.timestamp());
-		return j;
-	}
-
-	private static JSONObject assistantThinkingToJson(AssistantThinking th) {
-		JSONObject j = new JSONObject();
-		j.put("thinking", th.thinking() != null ? th.thinking() : JSONObject.NULL);
-		j.put("redacted", th.redacted());
-		j.put("model", th.model());
-		j.put("timestamp", th.timestamp());
 		return j;
 	}
 

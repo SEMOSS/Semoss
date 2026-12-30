@@ -35,6 +35,7 @@ import prerna.auth.utils.SecurityAdminUtils;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDFDatabase;
 import prerna.query.querystruct.AbstractQueryStruct;
+import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
 import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.delete.DeleteSqlInterpreter;
@@ -47,13 +48,10 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.usertracking.DatabaseWriteAudit;
 
 public class AdminExecQueryReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(AdminExecQueryReactor.class);
-
-	private static final String REACTOR_NAME = "AdminExecQuery";
+	private static final Logger logger = LogManager.getLogger(AdminExecQueryReactor.class);
 
 	private NounMetadata qStruct = null;
 
@@ -69,8 +67,6 @@ public class AdminExecQueryReactor extends AbstractReactor {
 			throw new IllegalArgumentException("User must be an admin to perform this function");
 		}
 
-		// A query struct set through setQueryStruct is used as is, and otherwise
-		// it is read from the inputs
 		if (qStruct == null) {
 			qStruct = getQueryStruct();
 		}
@@ -80,8 +76,7 @@ public class AdminExecQueryReactor extends AbstractReactor {
 
 		if (qStruct.getValue() instanceof AbstractQueryStruct) {
 			qs = ((AbstractQueryStruct) qStruct.getValue());
-			if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE
-					|| qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY) {
+			if (qs.getQsType() == QUERY_STRUCT_TYPE.ENGINE || qs.getQsType() == QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY) {
 				engine = qs.retrieveQueryStructEngine();
 				if (engine == null) {
 					throw new NullPointerException("No engine passed in to execute the query");
@@ -97,39 +92,54 @@ public class AdminExecQueryReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Input to exec query requires a query struct");
 		}
 
-		// A raw query runs as written, an update query struct becomes an UPDATE,
-		// and any other select query struct becomes a DELETE of the rows it
-		// filters to
+		// used for audit but we dont use this for admin databases
+		boolean update = false;
+		boolean custom = false;
+
 		String query = null;
+		// grab query && determine how to store in audit db
 		if (qs instanceof HardSelectQueryStruct) {
 			query = ((HardSelectQueryStruct) qs).getQuery();
+			custom = true;
 		} else if (qs instanceof UpdateQueryStruct) {
 			UpdateSqlInterpreter interp = new UpdateSqlInterpreter((UpdateQueryStruct) qs);
 			query = interp.composeQuery();
+			update = true;
 		} else if (qs instanceof SelectQueryStruct) {
 			DeleteSqlInterpreter interp = new DeleteSqlInterpreter((SelectQueryStruct) qs);
 			query = interp.composeQuery();
+			update = false;
 		}
 
-		classLogger.info("EXEC QUERY.... {}", query);
+		logger.info("EXEC QUERY.... {}", query);
 		try {
 			engine.insertData(query);
 		} catch (Exception e) {
-			classLogger.error("Unable to execute the admin database query.", e);
-			// Recorded as one statement, none of which ran or wrote, so the audit
-			// shows the write as rolled back
-			DatabaseWriteAudit.recordAsAdmin(this.insight, engine,
-					DatabaseWriteAudit.Write.perStatement(REACTOR_NAME, query, 1, 0, 0, e));
+			logger.error("Unable to execute the admin database query.", e);
 			String errorMessage = "An error occurred trying to execute the query in the database";
 			if (e.getMessage() != null && !e.getMessage().isEmpty()) {
 				errorMessage += ": " + e.getMessage();
 			}
 			throw new SemossPixelException(NounMetadata.getErrorNounMessage(errorMessage));
 		}
-		// Recorded as one statement that ran and wrote, so the audit shows it
-		// committed
-		DatabaseWriteAudit.recordAsAdmin(this.insight, engine,
-				DatabaseWriteAudit.Write.perStatement(REACTOR_NAME, query, 1, 1, 1, null));
+
+//		// store query in audit db
+//		try {
+//			AuditDatabase audit = engine.generateAudit();
+//			if(audit != null) {
+//				if (custom) {
+//					audit.storeQuery(userId, query);
+//				} else {
+//					if (update) {
+//						audit.auditUpdateQuery((UpdateQueryStruct) qs, userId, query);
+//					} else {
+//						audit.auditDeleteQuery((SelectQueryStruct) qs, userId, query);
+//					}
+//				}
+//			}
+//		} catch(Exception e) {
+//			logger.error(Constants.STACKTRACE, e);
+//		}
 
 		return new NounMetadata(true, PixelDataType.BOOLEAN, PixelOperationType.ALTER_DATABASE);
 	}
@@ -137,8 +147,6 @@ public class AdminExecQueryReactor extends AbstractReactor {
 	private NounMetadata getQueryStruct() {
 		NounMetadata object = new NounMetadata(null, PixelDataType.QUERY_STRUCT);
 		GenRowStruct allNouns = getNounStore().getGenRowStruct(PixelDataType.QUERY_STRUCT.getKey());
-		// Without a query struct input a false noun comes back, which execute
-		// refuses as not being a query struct
 		NounMetadata f = new NounMetadata(false, PixelDataType.BOOLEAN);
 		if (allNouns != null) {
 			object = allNouns.getNoun(0);

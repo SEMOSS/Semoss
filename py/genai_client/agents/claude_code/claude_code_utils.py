@@ -7,7 +7,6 @@ from claude_agent_sdk import (
     AssistantMessage,
     ResultMessage,
     TextBlock,
-    ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
@@ -77,13 +76,10 @@ def make_user_prompt_event(
 
 
 def make_assistant_event(msg: AssistantMessage) -> Optional[dict]:
-    """One envelope per AssistantMessage, bundling all ThinkingBlock, TextBlock
-    and ToolUseBlock content just like the Java parser (ClaudeCodeTranscriptParser)
-    does. The thinking shape mirrors assistantThinkingToJson so live streaming and
-    history replay produce the same envelope for the frontend."""
+    """One envelope per AssistantMessage, bundling all TextBlock and
+    ToolUseBlock content just like the Java parser does."""
     timestamp = _iso_now()
     model = msg.model or ""
-    thinking: list[dict] = []
     texts: list[dict] = []
     tool_invocations: list[dict] = []
 
@@ -96,15 +92,6 @@ def make_assistant_event(msg: AssistantMessage) -> Optional[dict]:
                     "timestamp": timestamp,
                 }
             )
-        elif isinstance(block, ThinkingBlock):
-            thinking.append(
-                {
-                    "thinking": block.thinking,
-                    "redacted": False,
-                    "model": model,
-                    "timestamp": timestamp,
-                }
-            )
         elif isinstance(block, ToolUseBlock):
             tool_input = block.input if isinstance(block.input, dict) else {}
             tool_invocations.append(
@@ -113,17 +100,14 @@ def make_assistant_event(msg: AssistantMessage) -> Optional[dict]:
                     "toolName": block.name,
                     "description": _extract_description(tool_input),
                     "subagentType": tool_input.get("subagent_type"),
-                    "arguments": tool_input,
                     "timestamp": timestamp,
                 }
             )
 
-    if not thinking and not texts and not tool_invocations:
+    if not texts and not tool_invocations:
         return None
 
     data: dict = {"model": model}
-    if thinking:
-        data["thinking"] = thinking
     if texts:
         data["texts"] = texts
     if tool_invocations:
@@ -230,7 +214,7 @@ def make_tool_result_event(msg: UserMessage) -> Optional[dict]:
 
 
 def make_result_event(msg: ResultMessage) -> dict:
-    """Envelope for a ResultMessage - emitted once at the end of a session.
+    """Envelope for a ResultMessage — emitted once at the end of a session.
     Surfaces subtype, error state, turn count, cost, and any error strings."""
     data: dict = {
         "subtype": msg.subtype,
@@ -250,3 +234,44 @@ def make_result_event(msg: ResultMessage) -> dict:
         uuid_val=msg.uuid,
         session_id=msg.session_id or "",
     )
+
+
+def _build_change_logger(cwd: str):
+    """
+    Factory that returns a PostToolUse hook callback bound to the given cwd.
+    Logs every file-modifying tool call to {cwd}/.claude/logs/change_log.txt.
+    """
+    log_path = os.path.join(cwd, ".claude", "logs", "change_log.txt")
+
+    async def log_change(input_data: dict, tool_use_id: str | None, context) -> dict:
+        tool_name = input_data.get("tool_name", "unknown")
+        tool_input = input_data.get("tool_input", {})
+        timestamp = datetime.now(timezone.utc).isoformat()
+
+        file_path = (
+            tool_input.get("file_path")
+            or tool_input.get("path")
+            or tool_input.get("file")
+            or "N/A"
+        )
+
+        if tool_name == "Bash":
+            command = tool_input.get("command", "N/A")
+            entry = f"[{timestamp}] TOOL={tool_name} CMD={command}\n"
+        else:
+            description = tool_input.get("description", "")
+            entry = f"[{timestamp}] TOOL={tool_name} FILE={file_path}"
+            if description:
+                entry += f" DESC={description}"
+            entry += "\n"
+
+        try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(entry)
+        except OSError:
+            pass
+
+        return {}
+
+    return log_change

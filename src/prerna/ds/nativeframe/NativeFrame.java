@@ -33,9 +33,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Reader;
 import java.io.Writer;
@@ -68,7 +66,7 @@ import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.interpreters.IQueryInterpreter;
-import prerna.query.querystruct.AbstractQueryStruct;
+import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
 import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.IQueryFilter;
@@ -78,12 +76,16 @@ import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.query.querystruct.transform.QSAliasToPhysicalConverter;
 import prerna.rdf.engine.wrappers.WrapperManager;
+import prerna.ui.components.playsheets.datamakers.DataMakerComponent;
+import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.gson.SelectQueryStructAdapter;
 
 public class NativeFrame extends AbstractTableDataFrame {
 
-	private static final Logger classLogger = LogManager.getLogger(NativeFrame.class);
+	private static final Logger logger = LogManager.getLogger(NativeFrame.class);
+
+	public static final String DATA_MAKER_NAME = "NativeFrame";
 
 	private static List<IDatabaseEngine.DATABASE_TYPE> cacheEngines = new ArrayList<>();
 	static {
@@ -92,28 +94,31 @@ public class NativeFrame extends AbstractTableDataFrame {
 		cacheEngines.add(IDatabaseEngine.DATABASE_TYPE.JENA);
 		cacheEngines.add(IDatabaseEngine.DATABASE_TYPE.JENA_TDB);
 		cacheEngines.add(IDatabaseEngine.DATABASE_TYPE.RDBMS);
+		cacheEngines.add(IDatabaseEngine.DATABASE_TYPE.IMPALA);
+//		cacheEngines.add(IDatabaseEngine.DATABASE_TYPE.NEO4J_EMBEDDED);
+		cacheEngines.add(IDatabaseEngine.DATABASE_TYPE.NEO4J);
 	}
 
 	private SelectQueryStruct originalQs;
 	private SelectQueryStruct queryQs;
-
+	
 	public NativeFrame() {
 		super();
 		this.originalQs = new SelectQueryStruct();
 		this.originalQs.setFrame(this);
 		// by default set to engine
-		this.originalQs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE);
+		this.originalQs.setQsType(QUERY_STRUCT_TYPE.ENGINE);
 		setDefaultName();
 		this.originalName = this.frameName;
 		this.queryQs = originalQs;
 	}
-
+	
 	public NativeFrame(String alias) {
 		super();
 		this.originalQs = new SelectQueryStruct();
 		this.originalQs.setFrame(this);
 		// by default set to engine
-		this.originalQs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE);
+		this.originalQs.setQsType(QUERY_STRUCT_TYPE.ENGINE);
 		this.frameName = alias;
 		this.originalName = this.frameName;
 		this.queryQs = originalQs;
@@ -121,15 +126,15 @@ public class NativeFrame extends AbstractTableDataFrame {
 
 	private void setDefaultName() {
 		String uuid = UUID.randomUUID().toString().toUpperCase();
-		uuid = uuid.replace("-", "_");
+		uuid = uuid.replaceAll("-", "_");
 		setName("NATIVE_" + uuid);
 	}
-
+	
 	@Override
 	public void setName(String name) {
-		if (name != null && !name.isEmpty()) {
+		if(name != null && !name.isEmpty()) {
 			this.frameName = name;
-			if (this.frameName.equals(this.originalName)) {
+			if(this.frameName.equals(this.originalName)) {
 				// set back to the original qs
 				this.queryQs = originalQs;
 			}
@@ -144,7 +149,7 @@ public class NativeFrame extends AbstractTableDataFrame {
 	@Override
 	public Double getMax(String columnHeader) {
 		SemossDataType dataType = this.metaData.getHeaderTypeAsEnum(columnHeader);
-		if (dataType == SemossDataType.INT || dataType == SemossDataType.DOUBLE) {
+		if (dataType == SemossDataType.INT|| dataType == SemossDataType.DOUBLE) {
 			QueryFunctionSelector selector = new QueryFunctionSelector();
 			QueryColumnSelector innerSelector = new QueryColumnSelector(columnHeader);
 			selector.addInnerSelector(innerSelector);
@@ -159,14 +164,21 @@ public class NativeFrame extends AbstractTableDataFrame {
 			// merge the joins
 			mQs.mergeRelations(queryQs.getRelations());
 
-			Double max = null;
-			try (IRawSelectWrapper it = query(mQs)) {
-				max = ((Number) it.next().getValues()[1]).doubleValue();
+			IRawSelectWrapper it = null;
+			try {
+				it = query(mQs);
+				return ((Number) it.next().getValues()[1]).doubleValue();
 			} catch (Exception e) {
-				logger.error("Failed to query the max value for column {}", columnHeader);
-				classLogger.error("Failed to query the max value for column {}", columnHeader, e);
+				logger.error(Constants.STACKTRACE, e);
+			} finally {
+				if(it != null) {
+					try {
+						it.close();
+					} catch (IOException e) {
+						logger.error(Constants.STACKTRACE, e);
+					}
+				}
 			}
-			return max;
 		}
 		return null;
 	}
@@ -174,7 +186,7 @@ public class NativeFrame extends AbstractTableDataFrame {
 	@Override
 	public Double getMin(String columnHeader) {
 		SemossDataType dataType = this.metaData.getHeaderTypeAsEnum(columnHeader);
-		if (dataType == SemossDataType.INT || dataType == SemossDataType.DOUBLE) {
+		if (dataType == SemossDataType.INT|| dataType == SemossDataType.DOUBLE) {
 			QueryFunctionSelector selector = new QueryFunctionSelector();
 			QueryColumnSelector innerSelector = new QueryColumnSelector(columnHeader);
 			selector.addInnerSelector(innerSelector);
@@ -189,14 +201,21 @@ public class NativeFrame extends AbstractTableDataFrame {
 			// merge the joins
 			mQs.mergeRelations(queryQs.getRelations());
 
-			Double min = null;
-			try (IRawSelectWrapper it = query(mQs)) {
-				min = ((Number) it.next().getValues()[1]).doubleValue();
+			IRawSelectWrapper it = null;
+			try {
+				it = query(mQs);
+				return ((Number) it.next().getValues()[1]).doubleValue();
 			} catch (Exception e) {
-				logger.error("Failed to query the min value for column {}", columnHeader);
-				classLogger.error("Failed to query the min value for column {}", columnHeader, e);
+				logger.error(Constants.STACKTRACE, e);
+			} finally {
+				if(it != null) {
+					try {
+						it.close();
+					} catch (IOException e) {
+						logger.error(Constants.STACKTRACE, e);
+					}
+				}
 			}
-			return min;
 		}
 		return null;
 	}
@@ -218,13 +237,22 @@ public class NativeFrame extends AbstractTableDataFrame {
 
 		List<Object> values = new Vector<Object>();
 
-		try (IRawSelectWrapper it = query(newQs)) {
-			while (it.hasNext()) {
+		IRawSelectWrapper it = null;
+		try {
+			it = query(newQs);
+			while(it.hasNext()) {
 				values.add(it.next().getValues()[0]);
 			}
 		} catch (Exception e) {
-			logger.error("Failed to query the numeric column {}", columnHeader);
-			classLogger.error("Failed to query the numeric column {}", columnHeader, e);
+			logger.error(Constants.STACKTRACE, e);
+		} finally {
+			if(it != null) {
+				try {
+					it.close();
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
 		return values.toArray(new Double[values.size()]);
 	}
@@ -246,16 +274,30 @@ public class NativeFrame extends AbstractTableDataFrame {
 
 		List<Object> values = new Vector<>();
 
-		try (IRawSelectWrapper it = query(newQs)) {
-			while (it.hasNext()) {
+		IRawSelectWrapper it = null;
+		try {
+			it = query(newQs);
+			while(it.hasNext()) {
 				values.add(it.next().getValues()[0]);
 			}
 		} catch (Exception e) {
-			logger.error("Failed to query the column {}", columnHeader);
-			classLogger.error("Failed to query the column {}", columnHeader, e);
+			logger.error(Constants.STACKTRACE, e);
+		} finally {
+			if(it != null) {
+				try {
+					it.close();
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
-
+		
 		return values.toArray();
+	}
+
+	@Override
+	public String getDataMakerName() {
+		return DATA_MAKER_NAME;
 	}
 
 	public void mergeQueryStruct(SelectQueryStruct qs) {
@@ -269,11 +311,11 @@ public class NativeFrame extends AbstractTableDataFrame {
 	public SelectQueryStruct getQueryStruct() {
 		return this.queryQs;
 	}
-
+	
 	public SelectQueryStruct getOriginalQueryStruct() {
 		return this.originalQs;
 	}
-
+	
 	public void setQueryStruct(SelectQueryStruct qs) {
 		this.queryQs = qs;
 	}
@@ -287,18 +329,27 @@ public class NativeFrame extends AbstractTableDataFrame {
 	@Override
 	public boolean isEmpty() {
 		IDatabaseEngine engine = this.queryQs.retrieveQueryStructEngine();
-		if (engine == null) {
+		if(engine == null) {
 			return true;
 		}
-
+		
 		boolean empty = false;
-		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(engine, this.queryQs)) {
+		IRawSelectWrapper it = null;
+		try {
+			it = WrapperManager.getInstance().getRawWrapper(engine, this.queryQs);
 			empty = !(it.hasNext());
 		} catch (Exception e) {
-			logger.error("Failed to check if the native frame is empty");
-			classLogger.error("Failed to check if the native frame is empty", e);
+			logger.error(Constants.STACKTRACE, e);
+		} finally {
+			if(it != null) {
+				try {
+					it.close();
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
-
+		
 		return empty;
 	}
 
@@ -306,11 +357,10 @@ public class NativeFrame extends AbstractTableDataFrame {
 	public IRawSelectWrapper query(String query) throws Exception {
 		long start = System.currentTimeMillis();
 		IDatabaseEngine engine = this.queryQs.retrieveQueryStructEngine();
-		logger.info("Executing query on engine {}", engine.getEngineId());
-		IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.queryQs.retrieveQueryStructEngine(),
-				query);
+		logger.info("Executing query on engine " + engine.getEngineId());
+		IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.queryQs.retrieveQueryStructEngine(), query);
 		long end = System.currentTimeMillis();
-		logger.info("Engine execution time = {}ms", (end - start));
+		logger.info("Engine execution time = " + (end-start) + "ms");
 		return it;
 	}
 
@@ -322,19 +372,19 @@ public class NativeFrame extends AbstractTableDataFrame {
 		qs = prepQsForExecution(qs);
 		// we can cache a few different engine types
 		boolean cache = false;
-		if (qs.getPragmap() != null && qs.getPragmap().containsKey("xCache")) {
-			cache = ((String) qs.getPragmap().get("xCache")).equalsIgnoreCase("True") ? true : false;
+		if(qs.getPragmap() != null && qs.getPragmap().containsKey("xCache")) {
+			cache = ((String)qs.getPragmap().get("xCache")).equalsIgnoreCase("True") ? true : false;
 		}
 
 		IRawSelectWrapper it = null;
-		if (cache) {
-			if (NativeFrame.cacheEngines.contains(this.queryQs.retrieveQueryStructEngine().getDatabaseType())) {
+		if(cache) {
+			if(NativeFrame.cacheEngines.contains(this.queryQs.retrieveQueryStructEngine().getDatabaseType())) {
 				// this is an engine whose results can be cached
 				IQueryInterpreter interpreter = this.queryQs.retrieveQueryStructEngine().getQueryInterpreter();
 				interpreter.setQueryStruct(qs);
 				String query = interpreter.composeQuery();
 
-				if (this.queryCache.containsKey(query)) {
+				if(this.queryCache.containsKey(query)) {
 					CachedIterator cached = this.queryCache.get(query);
 					RawCachedWrapper rcw = new RawCachedWrapper();
 					rcw.setIterator(cached);
@@ -345,30 +395,30 @@ public class NativeFrame extends AbstractTableDataFrame {
 
 		// if we still dont have an iterator
 		// create it
-		if (it == null) {
+		if(it == null) {
 			IDatabaseEngine engine = this.queryQs.retrieveQueryStructEngine();
-			logger.info("Executing query on engine {}", Utility.cleanLogString(engine.getEngineId()));
+			logger.info("Executing query on engine " + Utility.cleanLogString(engine.getEngineId()));
 			it = WrapperManager.getInstance().getRawWrapper(engine, qs);
 			long end = System.currentTimeMillis();
-			logger.info("Engine execution time = {}ms", (end - start));
+			logger.info("Engine execution time = " + (end-start) + "ms");
 			return it;
 		}
 
 		return it;
 	}
-
+	
 	public SelectQueryStruct prepQsForExecution(SelectQueryStruct qs) {
 		IDatabaseEngine engine = this.queryQs.retrieveQueryStructEngine();
 		// account for potential double aggregations
 		// TODO: account for double aggregation on other DB types...
 		boolean doubleAggregation = false;
-		if (engine instanceof IRDBMSEngine) {
-			if (this.queryQs.getGroupBy() != null && !this.queryQs.getGroupBy().isEmpty()) {
+		if(engine instanceof IRDBMSEngine) {
+			if(this.queryQs.getGroupBy() != null && !this.queryQs.getGroupBy().isEmpty()) {
 				// we have a double aggregation
 				// need to properly account for this
 				// get the current this.QS and flush it to a query
 				// and use that as a custom from
-
+				
 				IQueryInterpreter interpreter = engine.getQueryInterpreter();
 				interpreter.setQueryStruct(this.queryQs);
 				String newFromQuery = interpreter.composeQuery();
@@ -380,7 +430,7 @@ public class NativeFrame extends AbstractTableDataFrame {
 			}
 		}
 		// normal combination
-		if (!doubleAggregation) {
+		if(!doubleAggregation) {
 			// only convert at the beginning
 			// since this.qs already has
 			// everything as the physical
@@ -400,12 +450,12 @@ public class NativeFrame extends AbstractTableDataFrame {
 			// if the qsFilterCols doesn't have the base import filter
 			// add the filter
 			// otherwise, do nothing
-			for (IQueryFilter filter : importFilters) {
+			for(IQueryFilter filter : importFilters) {
 				// we only do this for the simple filters
-				// since the get added together / combined
-				if (filter instanceof SimpleQueryFilter) {
+				// since the get added together / combined 
+				if(filter instanceof SimpleQueryFilter) {
 					Set<String> importColsFilters = filter.getAllUsedColumns();
-					if (!qsFilterCols.containsAll(importColsFilters)) {
+					if(!qsFilterCols.containsAll(importColsFilters)) {
 						// the import filter is not being overridden
 						// so add it into the qs to sue
 						qs.addImplicitFilter(filter);
@@ -421,10 +471,10 @@ public class NativeFrame extends AbstractTableDataFrame {
 		qs.setEngine(this.queryQs.getEngine());
 		qs.setRelations(this.queryQs.getRelations());
 		qs.setBigDataEngine(this.queryQs.getBigDataEngine());
-
+		
 		return qs;
 	}
-
+	
 	@Override
 	public IQueryInterpreter getQueryInterpreter() {
 		return this.queryQs.retrieveQueryStructEngine().getQueryInterpreter();
@@ -442,17 +492,37 @@ public class NativeFrame extends AbstractTableDataFrame {
 		cf.setFrameName(randFrameName);
 		String frameFileName = folderDir + DIR_SEPARATOR + randFrameName + ".json";
 		File frameFile = new File(Utility.normalizePath(frameFileName));
-		try (OutputStream fileStream = new FileOutputStream(frameFile);
-				Writer writer = new BufferedWriter(new OutputStreamWriter(
-						cipher != null ? new CipherOutputStream(fileStream, cipher) : fileStream));
-				JsonWriter jWriter = new JsonWriter(writer)) {
+		Writer writer = null;
+		JsonWriter jWriter = null;
+		try {
+			if(cipher != null) {
+				writer = new BufferedWriter(new OutputStreamWriter(new CipherOutputStream(new FileOutputStream(frameFile), cipher)));
+			} else {
+				writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(frameFile)));
+			}
+			jWriter = new JsonWriter(writer);
 			SelectQueryStructAdapter adapter = new SelectQueryStructAdapter();
 			adapter.write(jWriter, this.originalQs);
 			jWriter.flush();
+			jWriter.close();
 		} catch (IOException e) {
-			logger.error("Failed to save the native frame to {}", frameFileName);
-			classLogger.error("Failed to save the native frame to {}", frameFileName, e);
-			throw new IOException("Error occurred attempting to save native frame", e);
+			logger.error(Constants.STACKTRACE, e);
+			throw new IOException("Error occurred attempting to save native frame");
+		} finally {
+			if(writer != null) {
+				try {
+					writer.close();
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
+				}
+			}
+			if(jWriter != null) {
+				try {
+					jWriter.close();
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
 		cf.setFrameCacheLocation(frameFileName);
 
@@ -465,28 +535,47 @@ public class NativeFrame extends AbstractTableDataFrame {
 	public void open(CachePropFileFrameObject cf, Cipher cipher) {
 		// load the frame
 		// this is just the QS
-		File frameFile = new File(Utility.normalizePath(cf.getFrameCacheLocation()));
-		try (InputStream fileStream = new FileInputStream(frameFile);
-				Reader reader = new BufferedReader(
-						new InputStreamReader(cipher != null ? new CipherInputStream(fileStream, cipher) : fileStream));
-				JsonReader jReader = new JsonReader(reader)) {
+		Reader reader = null;
+		JsonReader jReader = null;
+		try {
+			File frameFile = new File(Utility.normalizePath(cf.getFrameCacheLocation()));
+			if(cipher != null) {
+				reader = new BufferedReader(new InputStreamReader(new CipherInputStream(new FileInputStream(frameFile), cipher)));
+			} else {
+				reader = new BufferedReader(new InputStreamReader(new FileInputStream(frameFile)));
+			}
+			jReader = new JsonReader(reader);
 			SelectQueryStructAdapter adapter = new SelectQueryStructAdapter();
 			this.originalQs = adapter.read(jReader);
 			this.queryQs = this.originalQs;
 		} catch (IOException e) {
-			logger.error("Failed to open the native frame from cache");
-			classLogger.error("Failed to open the native frame from cache", e);
+			logger.error(Constants.STACKTRACE, e);
+		} finally {
+			if(reader != null) {
+				try {
+					reader.close();
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
+				}
+			}
+			if(jReader != null) {
+				try {
+					jReader.close();
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
 
 		// open the meta details
 		this.openCacheMeta(cf, cipher);
 	}
-
+	
 	@Override
 	public DataFrameTypeEnum getFrameType() {
 		return DataFrameTypeEnum.NATIVE;
 	}
-
+	
 	public String getEngineQuery(SelectQueryStruct qs) {
 		qs = prepQsForExecution(qs);
 		IDatabaseEngine engine = this.queryQs.retrieveQueryStructEngine();
@@ -494,31 +583,69 @@ public class NativeFrame extends AbstractTableDataFrame {
 		interpreter.setQueryStruct(qs);
 		return interpreter.composeQuery();
 	}
-
+	
 	@Override
 	public Object querySQL(String query) {
-		Map<String, Object> retMap = null;
-
+		Map<String, Object> retMap = new HashMap<>();
+		List <List<Object>> data = new ArrayList<List<Object>>();
+		
 		HardSelectQueryStruct qs = new HardSelectQueryStruct();
 		qs.setQuery(query);
-		try (IRawSelectWrapper it = query(qs)) {
-			List<List<Object>> data = new ArrayList<List<Object>>();
-			while (it.hasNext()) {
-				data.add(Arrays.asList(it.next().getValues()));
+		IRawSelectWrapper it = null;
+		try {
+			it = query(qs);
+			while(it.hasNext()) {
+				data.add( Arrays.asList(it.next().getValues()) );
 			}
-			retMap = new HashMap<>();
-			retMap.put("types", SemossDataType.convertSemossDataTypeArrToStringArr(it.getTypes()));
-			retMap.put("columns", it.getHeaders());
-			retMap.put("data", data);
 		} catch (Exception e) {
-			logger.error("Failed to execute sql query {}", query);
-			classLogger.error("Failed to execute sql query {}", query, e);
-		}
-
-		if (retMap == null) {
+			logger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException("Error executing sql: " + query);
+		} finally {
+			if(it != null) {
+				try {
+					it.close();
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
+		
+		retMap.put("data", data);
+		retMap.put("types", SemossDataType.convertSemossDataTypeArrToStringArr( it.getTypes()) );
+		retMap.put("columns", it.getHeaders());
 		return retMap;
+	}
+
+	/******************************* UNNECESSARY ON NATIVE FRAME FOR NOW BUT NEED TO OVERRIDE *************************************************/
+
+//	@Override
+//	@Deprecated
+//	public Map<String, String> getScriptReactors() {
+//		Map<String, String> reactorNames = super.getScriptReactors();
+//		reactorNames.put(PKQLEnum.DATA_CONNECTDB, "prerna.sablecc.DataConnectDBReactor");
+//		reactorNames.put(PKQLEnum.DATA_FRAME, "prerna.sablecc.DataFrameReactor");
+//		reactorNames.put(PKQLEnum.API, "prerna.sablecc.NativeApiReactor");
+//		reactorNames.put(PKQLEnum.IMPORT_DATA, "prerna.sablecc.NativeImportDataReactor");
+//
+//		reactorNames.put(PKQLEnum.EXPR_TERM, "prerna.sablecc.ExprReactor");
+//		reactorNames.put(PKQLEnum.EXPR_SCRIPT, "prerna.sablecc.ExprReactor");
+//		reactorNames.put(PKQLReactor.MATH_FUN.toString(),"prerna.sablecc.MathReactor");
+//		reactorNames.put(PKQLEnum.COL_CSV, "prerna.sablecc.ColCsvReactor"); // it almost feels like I need a way to tell when to do this and when not but let me see
+//		reactorNames.put(PKQLEnum.ROW_CSV, "prerna.sablecc.RowCsvReactor");
+//		reactorNames.put(PKQLEnum.WHERE, "prerna.sablecc.ColWhereReactor");
+//		reactorNames.put(PKQLEnum.REL_DEF, "prerna.sablecc.RelReactor");
+//		reactorNames.put(PKQLEnum.FILTER_DATA, "prerna.sablecc.ColFilterReactor");
+//		reactorNames.put(PKQLEnum.VIZ, "prerna.sablecc.VizReactor");
+//		reactorNames.put(PKQLEnum.UNFILTER_DATA, "prerna.sablecc.ColUnfilterReactor");
+//		reactorNames.put(PKQLEnum.DATA_CONNECT, "prerna.sablecc.DataConnectReactor");
+//
+//		reactorNames.put(PKQLEnum.QUERY_API, "prerna.sablecc.NativeApiReactor");
+//		return reactorNames;
+//	}
+
+	@Override
+	@Deprecated
+	public void processDataMakerComponent(DataMakerComponent component) {
 	}
 
 	@Override
