@@ -46,11 +46,10 @@ import prerna.util.ValueUtils;
 
 /**
  * Reads one message in full from the signed in user's own Microsoft 365
- * mailbox or their Online Archive, with what is attached to it.
+ * mailbox, with what is attached to it.
  *
  * <p>
- * Required delegated Microsoft Graph scope: {@code Mail.Read}, and
- * {@code User.Read.All} to read the Online Archive.
+ * Required delegated Microsoft Graph scope: {@code Mail.Read}.
  * </p>
  */
 public class MicrosoftOutlookGetMailReactor extends AbstractGetMailReactor {
@@ -63,13 +62,9 @@ public class MicrosoftOutlookGetMailReactor extends AbstractGetMailReactor {
 	@Override
 	protected MailMessage getMail(User user, GetMailRequest request) throws Exception {
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
-		// the main mailbox, or the Online Archive for a message listed from it
-		MicrosoftOutlookArchive.Read read = MicrosoftOutlookArchive.read(accessToken, request.id());
-		MicrosoftOutlookMailHelper helper = read.helper();
-		String mailbox = read.mailbox();
-		String id = read.id();
+		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
 
-		Map<String, Object> message = helper.getMessage(accessToken, mailbox, id);
+		Map<String, Object> message = helper.getMessage(accessToken, null, request.id());
 		if (message == null) {
 			throw new IllegalArgumentException("No message exists in your mailbox with id: " + request.id());
 		}
@@ -78,7 +73,7 @@ public class MicrosoftOutlookGetMailReactor extends AbstractGetMailReactor {
 		// graph leaves pictures shown in the body out of hasAttachments, so a message
 		// with only those is still read for them
 		List<Map<String, Object>> summaries = (request.includeAttachments() && hasFiles) || request.readsInlineImages()
-				? helper.listAttachmentSummaries(accessToken, mailbox, id)
+				? helper.listAttachmentSummaries(accessToken, null, request.id())
 				: List.of();
 		List<MailAttachment> attachments = null;
 		if (request.includeAttachments()) {
@@ -93,13 +88,13 @@ public class MicrosoftOutlookGetMailReactor extends AbstractGetMailReactor {
 		if (request.includeDisplayBody()) {
 			// the message itself was read as Outlook's text rendering, so the body as it
 			// was written is read on its own
-			Map<String, Object> written = helper.getMessageBody(accessToken, mailbox, id);
+			Map<String, Object> written = helper.getMessageBody(accessToken, null, request.id());
 			displayBody = MicrosoftMessageDisplay.body(
 					Map.of("body", written != null && written.get("body") instanceof Map<?, ?> body ? body : Map.of()),
 					MicrosoftOutlookMessageMapper.bodyOf(message));
 			if (request.readsInlineImages() && "html".equals(displayBody.get("contentType"))) {
 				displayBody.putAll(MailInlineImages.collect(String.valueOf(displayBody.get("content")),
-						inlinePictures(helper, accessToken, mailbox, id, summaries)));
+						inlinePictures(helper, accessToken, request.id(), summaries)));
 			}
 		}
 		MailRecipients replyRecipients = request.includeReplyRecipients()
@@ -108,8 +103,7 @@ public class MicrosoftOutlookGetMailReactor extends AbstractGetMailReactor {
 						MicrosoftOutlookMessageMapper.addresses(message.get("toRecipients")),
 						MicrosoftOutlookMessageMapper.addresses(message.get("ccRecipients")), accountEmail(user))
 				: null;
-		return MicrosoftOutlookMessageMapper.toMailMessage(read.marked(message), attachments, displayBody,
-				replyRecipients);
+		return MicrosoftOutlookMessageMapper.toMailMessage(message, attachments, displayBody, replyRecipients);
 	}
 
 	/**
@@ -118,13 +112,12 @@ public class MicrosoftOutlookGetMailReactor extends AbstractGetMailReactor {
 	 *
 	 * @param helper      the Graph calls
 	 * @param accessToken the token to read with
-	 * @param mailbox     the mailbox the message is in, or null for the main one
 	 * @param messageId   the message
 	 * @param summaries   what is attached to it, without the bytes
 	 * @return the pictures to offer {@link MailInlineImages#collect}
 	 */
 	private static List<MailInlineImages.Candidate> inlinePictures(MicrosoftOutlookMailHelper helper,
-			String accessToken, String mailbox, String messageId, List<Map<String, Object>> summaries) {
+			String accessToken, String messageId, List<Map<String, Object>> summaries) {
 		List<MailInlineImages.Candidate> candidates = new ArrayList<>();
 		for (Map<String, Object> summary : summaries) {
 			String attachmentId = ValueUtils.toStringOrNull(summary.get("id"));
@@ -133,7 +126,7 @@ public class MicrosoftOutlookGetMailReactor extends AbstractGetMailReactor {
 			}
 			candidates.add(new MailInlineImages.Candidate(null, ValueUtils.toStringOrNull(summary.get("contentType")),
 					summary.get("size") instanceof Number size ? size.longValue() : null, () -> {
-						Map<String, Object> attachment = helper.getAttachment(accessToken, mailbox, messageId,
+						Map<String, Object> attachment = helper.getAttachment(accessToken, null, messageId,
 								attachmentId);
 						if (attachment == null || !(attachment.get("contentBytes") instanceof String bytes)) {
 							return null;

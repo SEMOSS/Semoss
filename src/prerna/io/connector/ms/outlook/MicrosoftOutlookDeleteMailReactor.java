@@ -49,7 +49,6 @@ public class MicrosoftOutlookDeleteMailReactor extends AbstractDeleteMailReactor
 
 	@Override
 	protected void deleteMail(User user, String id) throws Exception {
-		MicrosoftOutlookArchive.requireMain(id);
 		new MicrosoftOutlookMailHelper().deleteMessage(MicrosoftLoginUtils.getValidAccessToken(user), null, id);
 	}
 }

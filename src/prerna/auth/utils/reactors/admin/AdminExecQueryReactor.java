@@ -69,8 +69,6 @@ public class AdminExecQueryReactor extends AbstractReactor {
 			throw new IllegalArgumentException("User must be an admin to perform this function");
 		}
 
-		// A query struct set through setQueryStruct is used as is, and otherwise
-		// it is read from the inputs
 		if (qStruct == null) {
 			qStruct = getQueryStruct();
 		}
@@ -97,9 +95,6 @@ public class AdminExecQueryReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Input to exec query requires a query struct");
 		}
 
-		// A raw query runs as written, an update query struct becomes an UPDATE,
-		// and any other select query struct becomes a DELETE of the rows it
-		// filters to
 		String query = null;
 		if (qs instanceof HardSelectQueryStruct) {
 			query = ((HardSelectQueryStruct) qs).getQuery();
@@ -116,8 +111,6 @@ public class AdminExecQueryReactor extends AbstractReactor {
 			engine.insertData(query);
 		} catch (Exception e) {
 			classLogger.error("Unable to execute the admin database query.", e);
-			// Recorded as one statement, none of which ran or wrote, so the audit
-			// shows the write as rolled back
 			DatabaseWriteAudit.recordAsAdmin(this.insight, engine,
 					DatabaseWriteAudit.Write.perStatement(REACTOR_NAME, query, 1, 0, 0, e));
 			String errorMessage = "An error occurred trying to execute the query in the database";
@@ -126,8 +119,6 @@ public class AdminExecQueryReactor extends AbstractReactor {
 			}
 			throw new SemossPixelException(NounMetadata.getErrorNounMessage(errorMessage));
 		}
-		// Recorded as one statement that ran and wrote, so the audit shows it
-		// committed
 		DatabaseWriteAudit.recordAsAdmin(this.insight, engine,
 				DatabaseWriteAudit.Write.perStatement(REACTOR_NAME, query, 1, 1, 1, null));
 
@@ -137,8 +128,6 @@ public class AdminExecQueryReactor extends AbstractReactor {
 	private NounMetadata getQueryStruct() {
 		NounMetadata object = new NounMetadata(null, PixelDataType.QUERY_STRUCT);
 		GenRowStruct allNouns = getNounStore().getGenRowStruct(PixelDataType.QUERY_STRUCT.getKey());
-		// Without a query struct input a false noun comes back, which execute
-		// refuses as not being a query struct
 		NounMetadata f = new NounMetadata(false, PixelDataType.BOOLEAN);
 		if (allNouns != null) {
 			object = allNouns.getNoun(0);

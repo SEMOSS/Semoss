@@ -47,7 +47,7 @@ import org.mockito.ArgumentCaptor;
 
 import prerna.engine.impl.model.responses.AskStringModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageReport;
-import prerna.engine.impl.model.usage.AdmittedModelCall;
+import prerna.engine.impl.model.usage.ModelUsageTicket;
 
 public class ModelUsageRestrictionUtilityUnitTests {
 
@@ -56,22 +56,22 @@ public class ModelUsageRestrictionUtilityUnitTests {
 		Map<String, Object> parameters = new HashMap<>();
 		parameters.put("max_tokens", 100);
 		assertSame(parameters,
-				ModelUsageRestrictionUtility.withUsageCeiling(parameters, AdmittedModelCall.none(), null));
-		assertFalse(parameters.containsKey(AdmittedModelCall.USAGE_CEILING));
+				ModelUsageRestrictionUtility.withUsageCeiling(parameters, ModelUsageTicket.none(), null));
+		assertFalse(parameters.containsKey(ModelUsageTicket.USAGE_CEILING));
 	}
 
 	@Test
 	void theCeilingIsAddedToACopyOfTheParameters() {
 		Map<String, Object> parameters = new HashMap<>();
 		parameters.put("temperature", 0.2);
-		AdmittedModelCall admittedCall = mock(AdmittedModelCall.class);
-		when(admittedCall.pythonCeiling()).thenReturn(ceiling(5000L, null));
+		ModelUsageTicket ticket = mock(ModelUsageTicket.class);
+		when(ticket.pythonCeiling()).thenReturn(ceiling(5000L, null));
 
-		Map<String, Object> withCeiling = ModelUsageRestrictionUtility.withUsageCeiling(parameters, admittedCall, null);
+		Map<String, Object> withCeiling = ModelUsageRestrictionUtility.withUsageCeiling(parameters, ticket, null);
 
-		assertFalse(parameters.containsKey(AdmittedModelCall.USAGE_CEILING));
+		assertFalse(parameters.containsKey(ModelUsageTicket.USAGE_CEILING));
 		assertEquals(0.2, withCeiling.get("temperature"));
-		assertEquals(5000L, ((Map<?, ?>) withCeiling.get(AdmittedModelCall.USAGE_CEILING)).get("tokens"));
+		assertEquals(5000L, ((Map<?, ?>) withCeiling.get(ModelUsageTicket.USAGE_CEILING)).get("tokens"));
 	}
 
 	@Test
@@ -90,10 +90,10 @@ public class ModelUsageRestrictionUtilityUnitTests {
 
 	@Test
 	void aCeilingPassedOnAsJsonIsRead() {
-		AdmittedModelCall admittedCall = AdmittedModelCall.none();
-		Map<String, Object> withCeiling = ModelUsageRestrictionUtility.withUsageCeiling(null, admittedCall,
+		ModelUsageTicket ticket = ModelUsageTicket.none();
+		Map<String, Object> withCeiling = ModelUsageRestrictionUtility.withUsageCeiling(null, ticket,
 				"{\"tokens\": 3000, \"cost_micros\": null, \"min_output_tokens\": 256, \"margin\": 0.05}");
-		Map<?, ?> ceiling = (Map<?, ?>) withCeiling.get(AdmittedModelCall.USAGE_CEILING);
+		Map<?, ?> ceiling = (Map<?, ?>) withCeiling.get(ModelUsageTicket.USAGE_CEILING);
 		assertEquals(3000.0, ((Number) ceiling.get("tokens")).doubleValue());
 	}
 
@@ -101,7 +101,7 @@ public class ModelUsageRestrictionUtilityUnitTests {
 	void takeUsageCeilingRemovesIt() {
 		Map<String, Object> parameters = new HashMap<>();
 		Map<String, Object> passedOn = ceiling(10L, null);
-		parameters.put(AdmittedModelCall.USAGE_CEILING, passedOn);
+		parameters.put(ModelUsageTicket.USAGE_CEILING, passedOn);
 		assertSame(passedOn, ModelUsageRestrictionUtility.takeUsageCeiling(parameters));
 		assertTrue(parameters.isEmpty());
 		assertNull(ModelUsageRestrictionUtility.takeUsageCeiling(null));
@@ -120,21 +120,21 @@ public class ModelUsageRestrictionUtilityUnitTests {
 
 	@Test
 	void billPutsTheUsageOnTheResponse() {
-		AdmittedModelCall admittedCall = mock(AdmittedModelCall.class);
+		ModelUsageTicket ticket = mock(ModelUsageTicket.class);
 		Map<String, Object> restriction = Map.of("restrictedBy", "token", "currentValue", 120L, "maxValue", 1000L);
 		Map<String, Object> limits = Map.of("capped", true);
-		when(admittedCall.bill(any())).thenReturn(42L);
-		when(admittedCall.responseUsageRestriction()).thenReturn(restriction);
-		when(admittedCall.responseUsageLimits(true)).thenReturn(limits);
+		when(ticket.bill(any())).thenReturn(42L);
+		when(ticket.responseUsageRestriction()).thenReturn(restriction);
+		when(ticket.responseUsageLimits(true)).thenReturn(limits);
 		AskStringModelEngineResponse response = new AskStringModelEngineResponse("hi", 100, 20);
 		response.setUsageCapped(true);
 		ZonedDateTime start = ZonedDateTime.now();
 
-		Long cost = ModelUsageRestrictionUtility.bill(admittedCall, response, start, start.plusNanos(1_500_000_000L));
+		Long cost = ModelUsageRestrictionUtility.bill(ticket, response, start, start.plusNanos(1_500_000_000L));
 
 		assertEquals(42L, cost);
 		ArgumentCaptor<ModelUsageReport> report = ArgumentCaptor.forClass(ModelUsageReport.class);
-		verify(admittedCall).bill(report.capture());
+		verify(ticket).bill(report.capture());
 		assertEquals(120L, report.getValue().totalTokens());
 		assertEquals(1500L, report.getValue().getResponseTimeMillis());
 		assertSame(restriction, response.getUsageRestriction());
@@ -144,7 +144,7 @@ public class ModelUsageRestrictionUtilityUnitTests {
 	}
 
 	@Test
-	void billWithNoAdmittedCallDoesNothing() {
+	void billWithNoTicketDoesNothing() {
 		assertNull(ModelUsageRestrictionUtility.bill(null, null, null, null));
 	}
 

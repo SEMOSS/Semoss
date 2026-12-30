@@ -74,10 +74,8 @@ public class GetAuditLogsReportFilterOptionListReactor extends AbstractReactor {
 		// validate access to the project/engine and resolve which user's logs the
 		// caller is allowed to see (non-owners are restricted to their own)
 		AuditLogReportSecurityUtils.AuditLogAccess access = AuditLogReportSecurityUtils.authorize(this.insight,
-				projectId, engineId, roomId, getString(map, SemossLogUtils.FILTER_USER_ID),
-				getString(map, SemossLogUtils.FILTER_USER_TYPE));
+				projectId, engineId, roomId, getString(map, SemossLogUtils.FILTER_USER_ID));
 		String filterUserId = access.getFilterUserId();
-		String filterUserType = access.getFilterUserType();
 
 		// resolve the same date range as the table so the dropdown only offers values
 		// that actually appear in the currently visible rows. This endpoint is never
@@ -95,8 +93,8 @@ public class GetAuditLogsReportFilterOptionListReactor extends AbstractReactor {
 		int limit = parseIntWithDefault(limitStr, -1);
 		int offset = parseIntWithDefault(offsetStr, -1);
 
-		List<String[]> resultList = AuditLogsDbUtils.getAuditLogFilterOptionList(filterUserId, filterUserType,
-				projectId, engineId, engineType, filterName, search, startDate, endDate, limit, offset);
+		List<String[]> resultList = AuditLogsDbUtils.getAuditLogFilterOptionList(filterUserId, projectId, engineId,
+				engineType, filterName, search, startDate, endDate, limit, offset);
 
 		return new NounMetadata(resultList, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.LOGGING_DATA);
 	}

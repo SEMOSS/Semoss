@@ -65,7 +65,7 @@ public class ExecuteScheduledJobReactor extends AbstractReactor {
 		// the job group is the app the user is in
 		// user must be an admin or editor of the app
 		// to add a scheduled job
-		User user = requireUser();
+		User user = this.insight.getUser();
 		if (!SecurityAdminUtils.userIsAdmin(user) && !SecurityProjectUtils.userCanEditProject(user, jobGroup)) {
 			throw new IllegalArgumentException("User does not have proper permissions to schedule jobs");
 		}
@@ -74,8 +74,7 @@ public class ExecuteScheduledJobReactor extends AbstractReactor {
 		Scheduler scheduler = SchedulerFactorySingleton.getInstance().getScheduler();
 		try {
 			if (scheduler.checkExists(jobKey)) {
-				// the run carries who asked for it, which its history keeps
-				scheduler.triggerJob(jobKey, JobRunRequester.of(user).jobData());
+				scheduler.triggerJob(jobKey);
 			} else {
 				throw new IllegalArgumentException(
 						"Could not find job with name = " + jobId + " and group = " + jobGroup);

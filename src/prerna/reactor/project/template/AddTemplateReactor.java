@@ -78,8 +78,14 @@ public class AddTemplateReactor extends AbstractReactor {
 
 		IProject project = Utility.getProject(projectId);
 		String versionFolder = AssetUtility.getProjectAppRootFolder(project.getProjectName(), projectId);
-		File f = TemplateUtility.getTemplateFileInFolder(versionFolder, templateFile);
-		String fileToMove = f.getPath();
+		String fileToMove = versionFolder;
+		if (templateFile.startsWith("/") || templateFile.startsWith("\\")) {
+			fileToMove += templateFile;
+		} else {
+			fileToMove += "/" + templateFile;
+		}
+		fileToMove = fileToMove.replace('\\', '/');
+		File f = new File(fileToMove);
 		// we will move this file over
 		String baseF = this.insight.getInsightFolder();
 		String tempMove = baseF + "/" + UUID.randomUUID().toString() + "." + FilenameUtils.getExtension(fileToMove);

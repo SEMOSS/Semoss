@@ -53,39 +53,36 @@ import java.io.Closeable;
 public interface IEngineWrapper extends Closeable {
 
 	/**
-	 * Runs the query. The results can be read only after this. The engine and the
-	 * query must be set first, which {@code WrapperManager} does for its callers.
-	 *
-	 * @throws Exception if the query cannot run
+	 * This method needs to be called to actually run the query
 	 */
 	void execute() throws Exception;
 
 	/**
-	 * Sets the query to run.
-	 *
-	 * @param query the query, in the language of the engine
+	 * Set the query
+	 * 
+	 * @param query
 	 */
 	void setQuery(String query);
 
 	/**
-	 * Gets the query to run.
-	 *
-	 * @return the query, or null when none is set
+	 * Get the set query
+	 * 
+	 * @return
 	 */
 	String getQuery();
 
 	/**
-	 * Sets the engine that runs the query.
-	 *
-	 * @param engine the engine
+	 * Set the engine
+	 * 
+	 * @param engine
 	 */
 	void setEngine(IDatabaseEngine engine);
 
 	/**
-	 * Gets the engine that runs the query.
-	 *
-	 * @return the engine, or null when none is set
+	 * Get the engine
+	 * 
+	 * @return
 	 */
-	IDatabaseEngine getEngine();
+	public IDatabaseEngine getEngine();
 
 }
