@@ -29,28 +29,44 @@ package prerna.engine.impl.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.engine.api.IModelEngine;
+import prerna.engine.impl.model.message.InputMessage;
+import prerna.engine.impl.model.message.MediaMessagePart;
+import prerna.engine.impl.model.message.ResponseMessage;
+import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.om.Insight;
 import prerna.reactor.model.LLMReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.util.Utility;
 
 public class LLMReactorUnitTests {
+	private static final String LINK = "https://example.com/cat.png";
+	private static final String IMAGE = "data:image/png;base64,iVBORw0KGgo=";
+
 	private User user;
 	private NounStore ns;
 	private Insight insight;
@@ -262,6 +278,87 @@ public class LLMReactorUnitTests {
 //			assertEquals(output, nm.getValue());
 //		}
 //	}
+
+	@Test
+	void theModelAndThePromptPassedWithoutNamesAreNotMedia() {
+		assertEquals(new Attached(List.of(), List.of()), attachedBy(Map.of(), "engine-1", "What is this?"));
+		// a prompt that is only a link is still the prompt
+		assertEquals(new Attached(List.of(), List.of()), attachedBy(Map.of(), "engine-1", LINK));
+		assertEquals(new Attached(List.of(), List.of()),
+				attachedBy(Map.of("engine", "engine-1", "command", "What is this?")));
+	}
+
+	@Test
+	void theOtherValuesPassedWithoutNamesAreAttachedOnceEach() {
+		assertEquals(new Attached(List.of(LINK), List.of("cat.png", IMAGE)),
+				attachedBy(Map.of(), "engine-1", "What is this?", LINK, "cat.png", IMAGE));
+		// with the model and the prompt named, the first unnamed value can be media
+		assertEquals(new Attached(List.of(LINK), List.of()),
+				attachedBy(Map.of("engine", "engine-1", "command", "What is this?"), LINK));
+	}
+
+	@Test
+	void theNamedMediaAndUrlAreAttachedAsTheyAre() {
+		assertEquals(new Attached(List.of(LINK), List.of("cat.png")),
+				attachedBy(Map.of("url", LINK, "media", "cat.png"), "engine-1", "What is this?"));
+	}
+
+	/** The links on the message sent to the model, and the files copied for it */
+	private record Attached(List<String> links, List<String> files) {
+	}
+
+	/**
+	 * Runs the reactor with a room and a model that only record what they are sent.
+	 *
+	 * @param named   the values passed by name
+	 * @param unnamed the values passed without a name, in order
+	 * @return what the reactor attached
+	 */
+	private Attached attachedBy(Map<String, String> named, String... unnamed) {
+		LLMReactor call = new LLMReactor();
+		NounStore nouns = new NounStore("LLM");
+		named.forEach((key, value) -> nouns.makeGenRowStruct(key).addLiteral(value));
+		call.setInsight(insight);
+		call.setNounStore(nouns);
+		call.In();
+		for (String value : unnamed) {
+			call.getCurRow().addLiteral(value);
+		}
+
+		IModelEngine model = mock(IModelEngine.class);
+		Room room = mock(Room.class);
+		when(room.getId()).thenReturn("room-1");
+		AskModelEngineResponse<?> answer = mock(AskModelEngineResponse.class);
+		when(answer.toMap()).thenReturn(Map.of());
+		ResponseMessage response = mock(ResponseMessage.class);
+		doReturn(answer).when(response).getModelEngineResponse();
+		when(room.ask(any(InputMessage.class), any(IModelEngine.class))).thenReturn(response);
+
+		List<String> files = new ArrayList<>();
+		try (MockedStatic<SecurityEngineUtils> access = mockStatic(SecurityEngineUtils.class);
+				MockedStatic<Utility> utility = mockStatic(Utility.class,
+						used -> "getModel".equals(used.getMethod().getName()) ? model : used.callRealMethod());
+				MockedStatic<RoomUtils> rooms = mockStatic(RoomUtils.class, used -> {
+					String method = used.getMethod().getName();
+					if (method.startsWith("createRoom")) {
+						return room;
+					}
+					if ("copyFilesToRoomFolder".equals(method)) {
+						files.addAll(used.<List<String>>getArgument(0));
+						return List.of();
+					}
+					return used.callRealMethod();
+				})) {
+			access.when(() -> SecurityEngineUtils.userCanViewEngine(user, "engine-1")).thenReturn(true);
+			call.execute();
+		}
+
+		ArgumentCaptor<InputMessage> sent = ArgumentCaptor.forClass(InputMessage.class);
+		verify(room).ask(sent.capture(), any(IModelEngine.class));
+		List<String> links = sent.getValue().getParts().stream().filter(MediaMessagePart.class::isInstance)
+				.map(part -> ((MediaMessagePart) part).getMediaInfo().getSourceUrl()).toList();
+		return new Attached(links, files);
+	}
 
 	@Test
 	void executeGetReactorDescription() {

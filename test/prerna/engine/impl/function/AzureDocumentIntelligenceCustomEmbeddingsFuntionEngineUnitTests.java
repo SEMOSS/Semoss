@@ -36,11 +36,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.util.Map.Entry;
 import java.util.Properties;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
 
@@ -53,18 +56,33 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IFunctionEngine;
 import prerna.om.Insight;
 import prerna.util.Constants;
+import prerna.util.InternalUtility;
 
 public class AzureDocumentIntelligenceCustomEmbeddingsFuntionEngineUnitTests {
 	private Insight insight;
 	private User user;
 	private AzureDocumentIntelligenceCustomEmbeddingsFuntionEngine engine;
+	private Properties savedSettings;
+
+	@TempDir
+	Path baseFolder;
 	
 	@BeforeEach
 	void setUp() {
+		// opening an engine reads the server's base folder
+		savedSettings = InternalUtility.getCoreProp();
+		Properties settings = new Properties();
+		settings.setProperty(Constants.BASE_FOLDER, baseFolder.toString());
+		InternalUtility.setCoreProp(settings);
 		user = mock(User.class);
 		// using inner class to access abstract methods
 		engine = new AzureDocumentIntelligenceCustomEmbeddingsFuntionEngine();
 		insight = mock(Insight.class);
+	}
+
+	@AfterEach
+	void tearDown() {
+		InternalUtility.setCoreProp(savedSettings);
 	}
 	
 	@Test

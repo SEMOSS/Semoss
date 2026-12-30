@@ -32,9 +32,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -243,31 +245,6 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// getAllInsightIds
-	///
-
-	@Test
-	void testGetAllInsightIds_empty() {
-		List<String> insightIds = SecurityInsightUtils.getAllInsightIds();
-		assertEquals(0, insightIds.size());
-	}
-
-	@Test
-	void testGetAllInsightIds() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insightId1", "Insight1", "grid");
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insightId2", "Insight2", "grid");
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insightId3", "Insight3", "grid");
-
-		List<String> insightIds = SecurityInsightUtils.getAllInsightIds();
-		assertEquals(3, insightIds.size());
-		assertTrue(insightIds.contains("insightId1"));
-		assertTrue(insightIds.contains("insightId2"));
-		assertTrue(insightIds.contains("insightId3"));
-	}
-
-	///
 	/// insightIsGlobal
 	///
 
@@ -291,6 +268,23 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 		boolean isGlobal = SecurityInsightUtils.insightIsGlobal("testProjectId", "testInsightId");
 		assertTrue(isGlobal);
+	}
+
+	@Test
+	void testSetInsightGlobalWithinProject_aFailedSaveIsAnError() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+
+		addCheck("TEST_REFUSE_GLOBAL", "INSIGHT", "GLOBAL = FALSE");
+		try {
+			IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> SecurityInsightUtils
+					.setInsightGlobalWithinProject(user, "testProjectId", "testInsightId", true));
+			assertEquals("An error occurred saving whether the insight is public", ex.getMessage());
+		} finally {
+			dropCheck("TEST_REFUSE_GLOBAL", "INSIGHT");
+		}
+		assertFalse(SecurityInsightUtils.insightIsGlobal("testProjectId", "testInsightId"));
 	}
 
 	///
@@ -980,6 +974,21 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertEquals("MySchemaName", schemaName);
 	}
 
+	/**
+	 * The names in use cannot be read while the INSIGHT table is away, which ends
+	 * the search for a free name with an error.
+	 */
+	@Test
+	void testMakeInsightSchemaNameUnique_aQueryThatFailsIsAnError() throws Exception {
+		securityDb.insertData("ALTER TABLE INSIGHT RENAME TO INSIGHT_AWAY");
+		try {
+			assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(IllegalArgumentException.class,
+					() -> SecurityInsightUtils.makeInsightSchemaNameUnique("testProjectId", "MySchema")));
+		} finally {
+			securityDb.insertData("ALTER TABLE INSIGHT_AWAY RENAME TO INSIGHT");
+		}
+	}
+
 	///
 	/// getUserInsightPermission
 	///
@@ -1363,6 +1372,23 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertEquals("admin@test.com", owners.get(0));
 	}
 
+	@Test
+	void testGetInsightOwners_leavesOutAnOwnerWithNoEmail() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createUser("user3", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.addUserInsightCreator(user, "testProjectId", "testInsightId");
+		SecurityInsightUtils.addInsightUser(user, "user2id", null, "testProjectId", "testInsightId", "OWNER", null);
+		SecurityInsightUtils.addInsightUser(user, "user3id", null, "testProjectId", "testInsightId", "OWNER", null);
+		securityDb.insertData("UPDATE SMSS_USER SET EMAIL=NULL WHERE ID='adminid'");
+		securityDb.insertData("UPDATE SMSS_USER SET EMAIL=' ' WHERE ID='user2id'");
+
+		assertEquals(List.of("user3@test.com"),
+				SecurityInsightUtils.getInsightOwners("testProjectId", "testInsightId"));
+	}
+
 	///
 	/// getActualUserInsightPermission
 	///
@@ -1449,6 +1475,24 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		Map<String, Object> metadata = SecurityInsightUtils.getSpecificInsightMetadata("testProjectId", "testInsightId",
 				metakeys);
 		assertNotNull(metadata);
+	}
+
+	/**
+	 * Tags come back by their saved order, not by the order of the rows.
+	 */
+	@Test
+	void testGetSpecificInsightMetadata_tagsInTheirSavedOrder() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.updateInsightTags(user, "testProjectId", "testInsightId", List.of("a", "b", "c"));
+		// the rows stay where they are and their order is turned around
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"UPDATE INSIGHTMETA SET METAORDER = 10 - METAORDER WHERE INSIGHTID=?",
+				ps -> ps.setString(1, "testInsightId"));
+
+		assertEquals(List.of("c", "b", "a"), SecurityInsightUtils
+				.getSpecificInsightMetadata("testProjectId", "testInsightId", List.of("tag")).get("tags"));
 	}
 
 	///
@@ -1711,20 +1755,6 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// predictInsightSearch
-	///
-
-	@Test
-	void testPredictInsightSearch() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
-
-		List<String> predictions = SecurityInsightUtils.predictInsightSearch("Test", "10", "0");
-		assertNotNull(predictions);
-	}
-
-	///
 	/// updateMetakeyOptions
 	///
 
@@ -1753,6 +1783,38 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertEquals(2, metakeys.size());
 		assertTrue(metakeys.contains("description"));
 		assertTrue(metakeys.contains("tag"));
+	}
+
+	/**
+	 * The default values are the choices a key offers. Saving the definitions keeps
+	 * them for a key given without them, and replaces them for one given with them.
+	 */
+	@Test
+	void testUpdateMetakeyOptions_keepsTheDefaultValuesNotGiven() {
+		Map<String, Object> classification = new HashMap<>();
+		classification.put("metakey", "data classification");
+		classification.put("singlemulti", "multi");
+		classification.put("order", 1);
+		classification.put("displayoptions", "select-box");
+		classification.put("displayvalues", "Public,Restricted");
+		assertTrue(SecurityInsightUtils.updateMetakeyOptions(List.of(classification)));
+
+		classification.remove("displayvalues");
+		classification.put("order", 2);
+		assertTrue(SecurityInsightUtils.updateMetakeyOptions(List.of(classification)));
+		Map<String, Object> saved = SecurityInsightUtils.getMetakeyOptions("data classification").getFirst();
+		assertEquals("Public,Restricted", saved.get("display_values"));
+		assertEquals(2, ((Number) saved.get("display_order")).intValue());
+
+		classification.put("displayvalues", "Internal Only");
+		assertTrue(SecurityInsightUtils.updateMetakeyOptions(List.of(classification)));
+		saved = SecurityInsightUtils.getMetakeyOptions("data classification").getFirst();
+		assertEquals("Internal Only", saved.get("display_values"));
+
+		classification.put("displayvalues", null);
+		assertTrue(SecurityInsightUtils.updateMetakeyOptions(List.of(classification)));
+		saved = SecurityInsightUtils.getMetakeyOptions("data classification").getFirst();
+		assertNull(saved.get("display_values"));
 	}
 
 	@Test

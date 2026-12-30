@@ -28,7 +28,7 @@
 package prerna.engine.impl.pipeline;
 
 import prerna.auth.access.EngineGrantee;
-import prerna.auth.utils.SecurityEngineAccessUtils;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.util.SandboxedClassLoading;
 
 /**
@@ -73,6 +73,13 @@ public final class AgentRunOperation implements AutoCloseable {
 	private final AgentRunOperation outer;
 	private boolean closed;
 
+	/**
+	 * Creates a run for the thread that begins it. It counts once
+	 * {@link #begin(String)} marks it as running.
+	 *
+	 * @param agentId the agent
+	 * @param outer   the run this one begins inside, or null for none
+	 */
 	private AgentRunOperation(String agentId, AgentRunOperation outer) {
 		this.agentId = agentId;
 		this.thread = Thread.currentThread();
@@ -93,6 +100,8 @@ public final class AgentRunOperation implements AutoCloseable {
 			throw new IllegalArgumentException("An agent run needs the agent's id");
 		}
 		AgentRunOperation run = new AgentRunOperation(agentId.trim(), RUNNING.get());
+		// Called under a project's custom code, the run is handed back but never marked
+		// as running, so it gives nothing
 		if (!SandboxedClassLoading.projectCodeIsOnTheStack()) {
 			RUNNING.set(run);
 		}
@@ -105,13 +114,17 @@ public final class AgentRunOperation implements AutoCloseable {
 	 */
 	@Override
 	public void close() {
+		// Closing twice, or from another thread, changes nothing
 		if (this.closed || Thread.currentThread() != this.thread) {
 			return;
 		}
 		this.closed = true;
+		// One begun inside this one is still running,
+		// and stays the running one until it closes
 		if (RUNNING.get() != this) {
 			return;
 		}
+		// Go back to the nearest run around this one that has not been closed yet
 		AgentRunOperation stillRunning = this.outer;
 		while (stillRunning != null && stillRunning.closed) {
 			stillRunning = stillRunning.outer;
@@ -137,15 +150,15 @@ public final class AgentRunOperation implements AutoCloseable {
 	 * an engine or a project, for the checks a run makes before it calls one, such
 	 * as whether its model may be used.
 	 *
-	 * @param targetId the engine or project
-	 * @param project  whether it is a project
+	 * @param targetId        the engine or project
+	 * @param targetIsProject whether the target is a project
 	 * @return whether a run is going and the engine or project gives its agent a
 	 *         permission that is in effect
 	 */
-	public static boolean runningAgentCanUse(String targetId, boolean project) {
+	public static boolean runningAgentCanUse(String targetId, boolean targetIsProject) {
 		String agentId = runningAgent();
-		return agentId != null && targetId != null && SecurityEngineAccessUtils
-				.getGranteePermission(EngineGrantee.ofApp(agentId), targetId, project) != null;
+		return agentId != null && targetId != null && SecurityCachedAccessUtils
+				.getDelegatedPermission(EngineGrantee.ofProject(agentId), targetId, targetIsProject) != null;
 	}
 
 	/**
@@ -156,6 +169,8 @@ public final class AgentRunOperation implements AutoCloseable {
 	 */
 	public static String runningAgent() {
 		AgentRunOperation run = RUNNING.get();
+		// A project's custom code running inside the run
+		// acts as its own project, never as the agent
 		if (run == null || SandboxedClassLoading.projectCodeIsOnTheStack()) {
 			return null;
 		}

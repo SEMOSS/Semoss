@@ -100,7 +100,9 @@ public class MgmtUtil {
 		if (process == null) {
 			return 0;
 		}
-		return process.getResidentSetSize();
+		// the private working set on Windows, as Task Manager shows it, and the
+		// resident set size elsewhere, as ps and top show it
+		return SystemUtils.IS_OS_WINDOWS ? process.getPrivateResidentMemory() : process.getResidentMemory();
 	}
 
 	/**

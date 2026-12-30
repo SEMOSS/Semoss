@@ -51,7 +51,7 @@ public final class InboxBriefHarness implements IAgentHarness {
 	@Override
 	public AgentHarnessResult execute(AgentRunContext ctx) {
 		String wikiBlock = CollaborationUtils.brainEnabled() ? ""
-				: CollaborationWikiUtils.promptBlock(ctx.getInsight().getUser(), true);
+				: CollaborationWikiUtils.promptBlock(ctx.getInsight().getUser(), true, null);
 		String systemPrompt = (wikiBlock == null || wikiBlock.isBlank()) ? INSTRUCTIONS
 				: INSTRUCTIONS + "\n\n" + wikiBlock;
 		InputMessage input = InputMessage.builder(ctx.getRoom()).withSystemPrompt(systemPrompt)

@@ -149,11 +149,11 @@ public class SnowflakePutReactor extends AbstractReactor {
 
 		IDatabaseEngine snowflake = Utility.getDatabase(databaseId);
 		if (!(snowflake instanceof IRDBMSEngine)) {
-			throw new IllegalArgumentException("Database is not a snowlfake db");
+			throw new IllegalArgumentException("Database is not a Snowflake database");
 		}
 		IRDBMSEngine snowflakeRdbms = (IRDBMSEngine) snowflake;
 		if (snowflakeRdbms.getDbType() != RdbmsTypeEnum.SNOWFLAKE) {
-			throw new IllegalArgumentException("Database is not a snowlfake db");
+			throw new IllegalArgumentException("Database is not a Snowflake database");
 		}
 		Statement stmt = null;
 		ResultSet rs = null;

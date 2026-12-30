@@ -30,20 +30,15 @@ package prerna.util;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
-import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
-import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.net.URLConnection;
 import java.net.URLDecoder;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -54,13 +49,10 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
-import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -89,12 +81,13 @@ import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
-import prerna.engine.impl.pipeline.EngineCallPermission;
+import prerna.engine.impl.pipeline.RunningEngineCall;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.masterdatabase.AddToMasterDB;
 import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.project.api.IProject;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.tcp.PayloadStruct;
 import prerna.tcp.SocketServerHandler;
 import prerna.tcp.workers.EngineSocketWrapper;
@@ -386,7 +379,15 @@ public final class InternalUtility {
 		DIHelper.getInstance().setProjectProperty(projectId, project);
 	}
 
-	/** Whether this is the catalog instance registered on this server for the given project id. */
+	/**
+	 * Whether this is the catalog instance registered on this server for the given
+	 * project id.
+	 *
+	 * @param projectId the project, or null
+	 * @param project   the project object to compare, or null
+	 * @return true when it is the same object as the one registered for the id;
+	 *         false when either is null
+	 */
 	public static boolean isLoadedProject(String projectId, IProject project) {
 		return projectId != null && project != null && DIHelper.getInstance().getProjectProperty(projectId) == project;
 	}
@@ -440,6 +441,14 @@ public final class InternalUtility {
 		deleteLocalFile(smss, projectId);
 	}
 
+	/**
+	 * Whether an id is one of the ids in a list kept as text, which is how DIHelper
+	 * keeps the ids of the engines and projects cataloged on this server.
+	 *
+	 * @param ids the ids, separated by semicolons, or null or empty for none
+	 * @param id  the id to look for
+	 * @return true when one of the ids is exactly this one
+	 */
 	private static boolean isListed(String ids, String id) {
 		if (ids == null || ids.isEmpty()) {
 			return false;
@@ -455,6 +464,10 @@ public final class InternalUtility {
 	/**
 	 * Closes an engine or project this server loaded, before it is removed from the
 	 * server. A close that fails is logged, and the removal goes on.
+	 *
+	 * @param loaded    the loaded engine or project, or null when this server did
+	 *                  not load it, which does nothing
+	 * @param catalogId its id, named in the log
 	 */
 	private static void closeBeforeRemoving(IEngine loaded, String catalogId) {
 		if (loaded == null) {
@@ -471,6 +484,11 @@ public final class InternalUtility {
 	/**
 	 * Deletes a file or folder an engine or project keeps on this server. One that
 	 * cannot be deleted is logged.
+	 *
+	 * @param file      the file or folder; null or one that does not exist does
+	 *                  nothing
+	 * @param catalogId the id of the engine or project it belongs to, named in the
+	 *                  log
 	 */
 	private static void deleteLocalFile(File file, String catalogId) {
 		if (file == null || !file.exists()) {
@@ -502,11 +520,19 @@ public final class InternalUtility {
 			}
 		}
 
+		String projectId = smssProp.getProperty(Constants.PROJECT);
+		String projectClass = smssProp.getProperty(Constants.PROJECT_TYPE);
+		// an smss that names no project or no project class has nothing to load,
+		// such as a file that is empty or was cut short while it was written
+		if (!namesAProject(smssProp)) {
+			classLogger.error("Failed to load a project from the smss file {}, as it has no {} or no {} value",
+					smssFilePath, Constants.PROJECT, Constants.PROJECT_TYPE);
+			return null;
+		}
+
 		IProject project = null;
 		try {
 			String projects = DIHelper.getInstance().getProjectProperty(Constants.PROJECTS) + "";
-			String projectId = smssProp.getProperty(Constants.PROJECT);
-			String projectClass = smssProp.getProperty(Constants.PROJECT_TYPE);
 
 			if (projects.startsWith(projectId) || projects.contains(";" + projectId + ";")
 					|| projects.endsWith(";" + projectId)) {
@@ -541,14 +567,9 @@ public final class InternalUtility {
 			if (!project.isAsset()) {
 				SecurityProjectUtils.addProject(projectId, null);
 			}
-		} catch (InstantiationException ie) {
-			classLogger.error("Failed to load project from SMSS metadata: {}", ie.getMessage(), ie);
-		} catch (IllegalAccessException iae) {
-			classLogger.error("Failed to load project from SMSS metadata: {}", iae.getMessage(), iae);
-		} catch (ClassNotFoundException cnfe) {
-			classLogger.error("Failed to load project from SMSS metadata: {}", cnfe.getMessage(), cnfe);
 		} catch (Exception e) {
-			classLogger.error("Failed to load project from SMSS metadata: {}", e.getMessage(), e);
+			classLogger.error("Failed to load project {} from the smss file {}: {}", projectId, smssFilePath,
+					e.getMessage(), e);
 		}
 
 		return project;
@@ -557,10 +578,13 @@ public final class InternalUtility {
 	/**
 	 * Loads an engine from its smss and opens it, and registers it with DIHelper,
 	 * the local master database and the security database
-	 * 
-	 * @param smssFilePath
-	 * @param smssProp
-	 * @return
+	 *
+	 * @param smssFilePath the path of the engine's smss file, or null to open the
+	 *                     engine from the properties alone
+	 * @param smssProp     the contents of the smss file; the spaces around its
+	 *                     values are removed
+	 * @return the engine, or the one already loaded for the id; null when it is a
+	 *         system engine or fails to load, which is logged
 	 */
 	static IEngine loadEngine(String smssFilePath, Properties smssProp) {
 		String engineId = smssProp.getProperty(Constants.ENGINE);
@@ -613,7 +637,7 @@ public final class InternalUtility {
 					SmssUtilities.getUniqueName(engineName, engineId), hasAssetsFolder);
 
 			IEngine.CATALOG_TYPE catalogType = engine.getCatalogType();
-			try (EngineCallPermission.Opening opening = EngineCallPermission.opening(engineId,
+			try (RunningEngineCall.Opening opening = RunningEngineCall.opening(engineId,
 					catalogType == null ? null : catalogType.name())) {
 				if (smssFilePath == null) {
 					engine.open(smssProp);
@@ -701,9 +725,10 @@ public final class InternalUtility {
 				String smssFile = Utility.getDIHelperProperty(Constants.BASE_FOLDER) + "/" + Constants.USER_FOLDER + "/"
 						+ SmssUtilities.getUniqueName(folderName, projectId) + ".smss";
 				// Start up the project using the details in the smss
-				if (smssFile != null && new File(Utility.normalizePath(smssFile)).exists()) {
+				Properties smssProp = readOrRepairUserAssetSmss(projectId, smssFile);
+				if (smssProp != null) {
 					// actual load project process
-					project = loadProject(smssFile, Utility.loadProperties(Utility.normalizePath(smssFile)));
+					project = loadProject(smssFile, smssProp);
 				} else {
 					classLogger.debug("There is no SMSS File for the user asset project {}...", projectId);
 				}
@@ -714,6 +739,128 @@ public final class InternalUtility {
 		}
 
 		return project;
+	}
+
+	/**
+	 * Reads the smss file of a user asset project, and repairs the file first when
+	 * it is corrupted or missing. This method only exists to repair corrupted user
+	 * asset smss files. A file is corrupted when it names no project, such as one
+	 * that is empty or was cut short. The repair has two steps:
+	 * <ol>
+	 * <li>In a cluster, a file that names no project is removed from this node and
+	 * the project is pulled again, which downloads the stored copy.</li>
+	 * <li>When there is still no file that names the project, and the security
+	 * database lists the id as a user's asset project, the file is written again
+	 * from the project id and, in a cluster, uploaded to cloud storage.</li>
+	 * </ol>
+	 * A pull that fails ends the read with its exception, so the file is written
+	 * again only when storage has no readable copy of it. The caller holds the
+	 * project's lock.
+	 *
+	 * @param projectId    the user asset project
+	 * @param smssFilePath where its smss file is on this node
+	 * @return the values of the smss file, or null when the project has no smss
+	 *         file and none is written for it
+	 * @deprecated 2026-12-22. It only repairs files that are already corrupted. A
+	 *             pull, a push and a load of the same project all hold the
+	 *             project's lock, so none of them reads or uploads a file another
+	 *             is still writing. Once every stored user asset smss file names
+	 *             its project, remove this method and have
+	 *             {@link #getUserAssetProject(String)} read the file, when there is
+	 *             one, with {@link Utility#loadProperties(File)}. Remove the
+	 *             methods that only this one needs with it:
+	 *             {@link #readSmssThatNamesAProject(File)},
+	 *             {@link ClusterUtil#pushUserAssetSmss(String)} and
+	 *             {@link prerna.cluster.util.clients.CentralCloudStorage#pushUserAssetSmss(String)}
+	 */
+	@Deprecated
+	private static Properties readOrRepairUserAssetSmss(String projectId, String smssFilePath) {
+		File smssFile = new File(Utility.normalizePath(smssFilePath));
+		Properties smssProp = readSmssThatNamesAProject(smssFile);
+		if (smssProp != null) {
+			return smssProp;
+		}
+
+		if (smssFile.exists() && ClusterUtil.IS_CLUSTER) {
+			// a pull keeps a file on this node that is newer than the stored one, so the
+			// file is removed for the pull to download the stored copy
+			classLogger.warn("The smss file of user asset project {} names no project on this server, "
+					+ "downloading it again from cloud storage", projectId);
+			FileUtils.deleteQuietly(smssFile);
+			ClusterUtil.pullUserAsset(projectId, false);
+			smssProp = readSmssThatNamesAProject(smssFile);
+			if (smssProp != null) {
+				return smssProp;
+			}
+		}
+
+		// only a project the security database lists gets its file written again, so
+		// an asset project that was deleted is not brought back
+		if (!UserAssetUtils.isAssetProject(projectId)) {
+			return null;
+		}
+		classLogger.warn("User asset project {} has no smss file that names it, writing the file again", projectId);
+		try {
+			File userFolder = smssFile.getParentFile();
+			if (!userFolder.isDirectory() && !userFolder.mkdirs()) {
+				throw new IOException("Could not create the folder " + userFolder.getAbsolutePath());
+			}
+			File newSmssFile = SmssUtilities.createTemporaryAssetSmss(projectId, UserAssetUtils.ASSET_APP_NAME, null);
+			Files.move(newSmssFile.toPath(), smssFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		} catch (IOException e) {
+			classLogger.error("Failed to write the smss file of user asset project {} again", projectId, e);
+			return null;
+		}
+
+		smssProp = readSmssThatNamesAProject(smssFile);
+		if (smssProp != null) {
+			try {
+				// the stored copy is replaced too, so a pull on any node gets the file
+				ClusterUtil.pushUserAssetSmss(projectId);
+			} catch (SemossPixelException e) {
+				// the file on this node is readable, and the next push of the project
+				// uploads it
+				classLogger.warn("The smss file of user asset project {} was written again on this server only",
+						projectId);
+			}
+		}
+		return smssProp;
+	}
+
+	/**
+	 * Reads an smss file, when it is there and names a project.
+	 *
+	 * @param smssFile the smss file
+	 * @return the values of the file, or null when there is no file or it names no
+	 *         project
+	 * @deprecated 2026-12-22. Only
+	 *             {@link #readOrRepairUserAssetSmss(String, String)} uses it, to
+	 *             tell a corrupted user asset smss file from a readable one. Remove
+	 *             it together with that method, whose javadoc says when that is
+	 *             possible, and with {@link ClusterUtil#pushUserAssetSmss(String)}
+	 *             and
+	 *             {@link prerna.cluster.util.clients.CentralCloudStorage#pushUserAssetSmss(String)}
+	 */
+	@Deprecated
+	private static Properties readSmssThatNamesAProject(File smssFile) {
+		if (!smssFile.isFile()) {
+			return null;
+		}
+		Properties smssProp = Utility.loadProperties(smssFile);
+		return namesAProject(smssProp) ? smssProp : null;
+	}
+
+	/**
+	 * Whether the values of an smss name a project: its id and the class that loads
+	 * it. A file that is empty, or that was cut short while it was written, names
+	 * none. {@link #loadProject(String, Properties)} checks every project with it.
+	 *
+	 * @param smssProp the values of the smss
+	 * @return true when both values are there
+	 */
+	private static boolean namesAProject(Properties smssProp) {
+		return !ValueUtils.isBlank(smssProp.getProperty(Constants.PROJECT))
+				&& !ValueUtils.isBlank(smssProp.getProperty(Constants.PROJECT_TYPE));
 	}
 
 	/**
@@ -736,10 +883,13 @@ public final class InternalUtility {
 	 * Returns a loaded engine, or pulls it from cloud storage when needed and loads
 	 * it from its smss. This is the engine itself, before {@link Utility} wraps it
 	 * in its proxy, so only the {@link Utility} engine getters call it.
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 *
+	 * @param engineId     the engine
+	 * @param pullIfNeeded whether to pull the engine from cloud storage before
+	 *                     loading it, which only happens on a cluster
+	 * @return the engine, or null when there is no smss for it or it fails to load;
+	 *         in a process outside the main server, a wrapper that sends its calls
+	 *         over the socket when the engine's details cannot be read
 	 */
 	static IEngine baseGetEngine(String engineId, boolean pullIfNeeded) {
 		IEngine engine = null;
@@ -858,207 +1008,6 @@ public final class InternalUtility {
 	}
 
 	/**
-	 * Changes the value for one key in a properties file, adding the key at the end
-	 * when no line starts with it.
-	 *
-	 * @param filePath       the properties file
-	 * @param keyToAlter     the key to change
-	 * @param valueToProvide the key's new value as plain text, written escaped
-	 * @throws IOException when the file cannot be read or replaced
-	 * @see #changePropertiesFileValue(String, Map, boolean)
-	 */
-	public static void changePropertiesFileValue(String filePath, String keyToAlter, String valueToProvide)
-			throws IOException {
-		changePropertiesFileValue(filePath, keyToAlter, valueToProvide, false);
-	}
-
-	/**
-	 * Changes the value for one key in a properties file, adding the key at the end
-	 * when no line has it.
-	 *
-	 * @param filePath       the properties file
-	 * @param keyToAlter     the key to change
-	 * @param valueToProvide the key's new value as plain text, written escaped
-	 * @param contains       whether a line matches when it contains the key
-	 *                       anywhere, rather than when it starts with the key
-	 * @throws IOException when the file cannot be read or replaced
-	 * @see #changePropertiesFileValue(String, Map, boolean)
-	 */
-	public static void changePropertiesFileValue(String filePath, String keyToAlter, String valueToProvide,
-			boolean contains) throws IOException {
-		Map<String, String> keyToNewValue = new HashMap<>();
-		keyToNewValue.put(keyToAlter, valueToProvide);
-		changePropertiesFileValue(filePath, keyToNewValue, contains);
-	}
-
-	/**
-	 * Changes the values for several keys in a properties file. A line for a key is
-	 * rewritten as the key, a tab and the new value; a key no line has is added at
-	 * the end. Each value is written escaped ({@link Utility#escapePropertyValue}),
-	 * so it reads back exactly as given and can never add a line of its own. With
-	 * {@code contains}, a line matches when it contains the key, otherwise when it
-	 * starts with the key and a tab or space. The file is replaced whole, so a
-	 * write that fails leaves it as it was.
-	 *
-	 * @param filePath      the properties file
-	 * @param keyToNewValue the keys to change, with their new values as plain text
-	 * @param contains      whether a line matches when it contains a key anywhere,
-	 *                      rather than when it starts with the key
-	 * @throws IOException when the file cannot be read or replaced
-	 */
-	public static void changePropertiesFileValue(String filePath, Map<String, String> keyToNewValue, boolean contains)
-			throws IOException {
-		File file = new File(filePath);
-		List<String> lines = readPropertiesFileLines(file);
-
-		List<String> newLines = new ArrayList<>(lines.size() + keyToNewValue.size());
-		Set<String> updatedKeys = new HashSet<>();
-		for (String line : lines) {
-			// A line takes the value of the first key it matches; every other line is
-			// kept as it is
-			String matchedKey = keyToNewValue.keySet().stream()
-					.filter(key -> contains ? line.contains(key) : lineStartsWithKey(line, key)).findFirst()
-					.orElse(null);
-			if (matchedKey == null) {
-				newLines.add(line);
-			} else {
-				newLines.add(propertyLine(matchedKey, keyToNewValue.get(matchedKey)));
-				updatedKeys.add(matchedKey);
-			}
-		}
-		for (Map.Entry<String, String> entry : keyToNewValue.entrySet()) {
-			if (!updatedKeys.contains(entry.getKey())) {
-				newLines.add(propertyLine(entry.getKey(), entry.getValue()));
-			}
-		}
-
-		replacePropertiesFileLines(file, newLines);
-	}
-
-	/**
-	 * Adds keys to a properties file, each written as the key, a tab and its
-	 * escaped value ({@link Utility#escapePropertyValue}), right after the line for
-	 * another key, or after a blank line at the end when no line has that key.
-	 * Every line already in the file is kept. The file is replaced whole, so a
-	 * write that fails leaves it as it was.
-	 *
-	 * @param propertiesFile the properties file
-	 * @param locInFile      the key whose line the new keys follow, or null to add
-	 *                       them at the end
-	 * @param mods           the keys to add, with their values as plain text
-	 * @throws IOException when the file cannot be read or replaced
-	 */
-	public static void addKeysAtLocationIntoPropertiesFile(String propertiesFile, String locInFile,
-			Map<String, String> mods) throws IOException {
-		File file = new File(propertiesFile);
-		List<String> lines = readPropertiesFileLines(file);
-		List<String> addedLines = mods.entrySet().stream().map(entry -> propertyLine(entry.getKey(), entry.getValue()))
-				.toList();
-
-		List<String> newLines = new ArrayList<>(lines.size() + addedLines.size() + 1);
-		boolean found = false;
-		for (String line : lines) {
-			newLines.add(line);
-			if (locInFile != null && lineStartsWithKey(line, locInFile)) {
-				found = true;
-				newLines.addAll(addedLines);
-			}
-		}
-		if (!found) {
-			newLines.add("");
-			newLines.addAll(addedLines);
-		}
-
-		replacePropertiesFileLines(file, newLines);
-	}
-
-	/**
-	 * One line of a properties file: the key, a tab and the escaped value.
-	 *
-	 * @param key   the key
-	 * @param value the value as plain text
-	 * @return the line
-	 */
-	private static String propertyLine(String key, String value) {
-		return key + "\t" + Utility.escapePropertyValue(value);
-	}
-
-	/**
-	 * Whether a properties file line is the line for a key: it starts with the key
-	 * and a tab or space.
-	 */
-	private static boolean lineStartsWithKey(String line, String key) {
-		return line.startsWith(key + "\t") || line.startsWith(key + " ");
-	}
-
-	/**
-	 * Reads every line of a properties file, in the default charset.
-	 *
-	 * @throws IOException when the file cannot be read
-	 */
-	private static List<String> readPropertiesFileLines(File file) throws IOException {
-		List<String> lines = new ArrayList<>();
-		try (FileReader fr = new FileReader(file); BufferedReader reader = new BufferedReader(fr)) {
-			String line;
-			while ((line = reader.readLine()) != null) {
-				lines.add(line);
-			}
-		} catch (IOException e) {
-			classLogger.error("Failed to read properties file {}: {}", file, e.getMessage(), e);
-			throw e;
-		}
-		return lines;
-	}
-
-	/**
-	 * Replaces a properties file with these lines, each ending in a line feed, in
-	 * the default charset. The lines go to a temporary file in the same folder,
-	 * which is then moved over the file, so the file is always either all old or
-	 * all new: a write that fails part way, such as on a full disk, leaves the old
-	 * file as it was. The file keeps its POSIX permissions, and a symbolic link to
-	 * it stays a link.
-	 *
-	 * @throws IOException when the temporary file cannot be written or moved
-	 */
-	private static void replacePropertiesFileLines(File file, List<String> lines) throws IOException {
-		// The real path, so a symbolic link is followed and not replaced
-		Path target = file.toPath().toRealPath();
-		Path temporary = null;
-		try {
-			// The name ends in .tmp, so the smss file watchers ignore it
-			temporary = Files.createTempFile(target.getParent(), target.getFileName() + ".", ".tmp");
-			StringBuilder content = new StringBuilder();
-			for (String line : lines) {
-				content.append(line).append('\n');
-			}
-			Files.write(temporary, content.toString().getBytes(Charset.defaultCharset()));
-			// A new temporary file can be read by its owner only
-			if (target.getFileSystem().supportedFileAttributeViews().contains("posix")) {
-				Files.setPosixFilePermissions(temporary, Files.getPosixFilePermissions(target));
-			}
-
-			try {
-				Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-			} catch (AtomicMoveNotSupportedException e) {
-				Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
-			}
-		} catch (IOException e) {
-			classLogger.error("Failed to write properties file {}: {}", file, e.getMessage(), e);
-			throw e;
-		} finally {
-			// The move took the temporary file when it worked, so this only clears up
-			// after a failure
-			if (temporary != null) {
-				try {
-					Files.deleteIfExists(temporary);
-				} catch (IOException e) {
-					classLogger.warn("Failed to delete temporary file {}: {}", temporary, e.getMessage(), e);
-				}
-			}
-		}
-	}
-
-	/**
 	 * Registers the engine an smss file describes, unless it is registered already:
 	 * reads its id from the file, records the smss path and adds the engine to the
 	 * security database, and a database's metadata to the local master database, as
@@ -1155,10 +1104,12 @@ public final class InternalUtility {
 	 * Registers an engine in DIHelper from its smss (its smss path, type and id),
 	 * syncs a database engine's metadata to the local master database, and adds the
 	 * engine to the security database.
-	 * 
-	 * @param smssFilePath
-	 * @param smssProp
-	 * @param engineId
+	 *
+	 * @param smssFilePath the path of the engine's smss file
+	 * @param smssProp     the contents of the smss file, whose engine class gives
+	 *                     the type; when the class cannot be created, only the smss
+	 *                     path is registered
+	 * @param engineId     the engine
 	 */
 	public static void catalogEngineByType(String smssFilePath, Properties smssProp, String engineId) {
 		String engines = DIHelper.getInstance().getEngineProperty(Constants.ENGINES) + "";
@@ -1364,17 +1315,6 @@ public final class InternalUtility {
 				// engine owlFileName
 				FileUtils.writeStringToFile(owlFile, owl);
 				prop.replace(Constants.OWL, owlFile.getAbsolutePath());
-
-				// give the properties back
-				// write the properties file as well
-				// File propFile = new File(engineDir.getAbsolutePath() + File.separator +
-				// engineId + ".smss");
-				// write the propfile also into it
-				// prop.put("PROP_FILE_LOCATION", propFile.getAbsolutePath());
-				// FileWriter fw = new FileWriter(propFile);
-//				prop.list(new PrintWriter(fw));
-//				fw.flush();
-//				fw.close();
 			}
 		} catch (Exception ex) {
 			classLogger.error("Failed to read engine metadata from SMSS file: {}", ex.getMessage(), ex);
@@ -1450,6 +1390,19 @@ public final class InternalUtility {
 		return status;
 	}
 
+	/**
+	 * Compiles Java files into the {@code classes} folder of a project or insight.
+	 * What the compiler reports is written to {@code compileerror.out} in that
+	 * folder, which replaces the file of the compile before.
+	 *
+	 * @param files     the Java files to compile
+	 * @param folder    the project or insight folder
+	 * @param classpath the classpath to compile against, with or without double
+	 *                  quotes around it; entries that do not exist are left out
+	 * @return 0 when the compile worked, or -1 when it did not
+	 * @throws IOException when the classes folder or {@code compileerror.out}
+	 *                     cannot be created or written
+	 */
 	private static int compileJava(List<File> files, String folder, String classpath) throws IOException {
 		String outputFolder = folder + "/classes";
 		Files.createDirectories(Paths.get(Utility.normalizePath(outputFolder)));
@@ -1493,6 +1446,23 @@ public final class InternalUtility {
 		}
 	}
 
+	/**
+	 * Runs the compiler and writes what it reports, followed by the project
+	 * sandbox's notices ({@link #logSandboxNotices}) when the compile worked. The
+	 * file manager and the output are closed at the end.
+	 *
+	 * @param os               where the report is written, as UTF-8
+	 * @param compiler         the compiler
+	 * @param fileManager      finds the classes to compile against
+	 * @param diagnostics      collects the errors and warnings of the compile
+	 * @param options          the compiler options
+	 * @param compilationUnits the source files, as the compiler takes them
+	 * @param classesFolder    the folder the classes are compiled into
+	 * @param sources          the same source files, to name in the notices
+	 * @return 0 when the compile worked, or -1 when it did not
+	 * @throws IOException when the file manager cannot be closed or the compiled
+	 *                     classes cannot be read
+	 */
 	private static int compileJava(OutputStream os, JavaCompiler compiler, StandardJavaFileManager fileManager,
 			DiagnosticCollector<JavaFileObject> diagnostics, List<String> options,
 			Iterable<? extends JavaFileObject> compilationUnits, Path classesFolder, List<File> sources)
@@ -1513,6 +1483,15 @@ public final class InternalUtility {
 		}
 	}
 
+	/**
+	 * Whether a file is in a hidden folder, which is one whose name starts with a
+	 * dot. The folders from the file up to the given folder are checked, with the
+	 * given folder itself.
+	 *
+	 * @param file   the file
+	 * @param folder the folder to stop at
+	 * @return whether any of them is hidden
+	 */
 	private static boolean fileInRelativeHiddenDirectory(Path file, Path folder) {
 		do {
 			file = file.getParent();
@@ -1532,10 +1511,23 @@ public final class InternalUtility {
 		return false;
 	}
 
+	/**
+	 * Whether a file is Java source, by its {@code java} extension.
+	 *
+	 * @param path the file
+	 * @return whether its extension is {@code java}
+	 */
 	private static boolean isJavaFile(Path path) {
 		return FilenameUtils.getExtension(path.toString()).equals("java");
 	}
 
+	/**
+	 * Writes each error and warning of a compile on its own line, with its kind,
+	 * source file, line number and message.
+	 *
+	 * @param diagnostics what the compiler reported
+	 * @param pw          the compile output
+	 */
 	private static void logDiagnostics(List<Diagnostic<? extends JavaFileObject>> diagnostics, PrintWriter pw) {
 		for (Diagnostic<? extends JavaFileObject> x : diagnostics) {
 			if (x.getSource() != null) {
@@ -1601,32 +1593,6 @@ public final class InternalUtility {
 			}
 		}
 		return null;
-	}
-
-	/**
-	 * Downloads the text at a URL into a file, line by line.
-	 * 
-	 * @param urlString
-	 * @param filePath
-	 */
-	public static void copyURLtoFile(String urlString, String filePath) {
-		try (PrintWriter out = new PrintWriter(filePath)) {
-			URL url = new URL(urlString);
-			URLConnection conn = url.openConnection();
-			BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-			String inputLine;
-
-			// write file
-			while ((inputLine = in.readLine()) != null) {
-				out.write(inputLine + System.getProperty("line.separator"));
-			}
-			out.close();
-			in.close();
-		} catch (MalformedURLException mue) {
-			classLogger.error("Failed to copy URL content to file: {}", mue.getMessage(), mue);
-		} catch (IOException ioe) {
-			classLogger.error("Failed to copy URL content to file: {}", ioe.getMessage(), ioe);
-		}
 	}
 
 	/**

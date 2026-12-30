@@ -55,6 +55,7 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
+import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssUtilities;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
@@ -247,6 +248,7 @@ public class UploadProjectAppReactor extends AbstractReactor {
 						exception.setContinueThreadOfExecution(false);
 						throw exception;
 					} else {
+						SecurityProjectUtils.requireNotTwinForDeletion(projectId);
 						replacingExistingProject = true;
 						// make sure we pull the project from cloud
 						IProject project = Utility.getProject(projectId);
@@ -357,8 +359,7 @@ public class UploadProjectAppReactor extends AbstractReactor {
 			String displayName = smssProps.getProperty(Constants.PROJECT_DISPLAY_NAME);
 			if (displayName == null || displayName.trim().isEmpty()) {
 				try {
-					InternalUtility.changePropertiesFileValue(finalProjectSmssF.getAbsolutePath(),
-							Constants.PROJECT_DISPLAY_NAME, projectName);
+					SmssFile.update(finalProjectSmssF.toPath(), Constants.PROJECT_DISPLAY_NAME, projectName);
 				} catch (IOException e) {
 					classLogger.error("Failed to write {} into the smss file for project {}",
 							Constants.PROJECT_DISPLAY_NAME, projectId, e);
@@ -527,7 +528,7 @@ public class UploadProjectAppReactor extends AbstractReactor {
 				.key(MODE_KEY, """
 						Optional paramter that is either 'create' or 'replace'.
 						'create' is the default and will break if the app id already exists.
-						'replace' will replace if the app id exist but user must be an owner of the app.
+						'replace' requires ownership. Digital Twins and personas cannot be replaced.
 						Default is 'create' if no value is passed in.
 						""");
 	}

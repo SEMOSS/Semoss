@@ -12,7 +12,6 @@ from genai_client import (
     OpenAiEmbedder,
     AzureOpenAiEmbedder,
     TextEmbeddingsInference,
-    VertexAiEmbedder,
 )
 
 from genai_client.constants import EmbeddingsModelEngineResponse
@@ -89,29 +88,6 @@ class EmbeddingsModelTests(unittest.TestCase):
             api_key=api_key,
             endpoint="***REMOVED***",
             api_version="2023-05-15",
-        )
-
-        # make sure the ask expected
-        ask_response = embedder.ask(question="what is the capital of france ey?")
-        self.assertIsInstance(ask_response, Dict)
-        self.assertEqual(
-            ask_response["response"], "This model does not support text generation."
-        )
-
-        embeddings_response = embedder.embeddings_call(strings_to_embed=["hello"])
-        self.assertIsInstance(embeddings_response, EmbeddingsModelEngineResponse)
-        # self.assertEqual(len(embeddings_response.response), 8192)
-
-    def test_vertex_embedder(self):
-        import os
-
-        vertex_sercive_key_path = os.environ.get("GOOGLE_SERVIVE_ACCOUNT_FILE_PATH")
-
-        # declare the model
-        embedder = VertexAiEmbedder(
-            model_name="textembedding-gecko@001",
-            service_account_key_file=vertex_sercive_key_path,
-            region="us-central1",
         )
 
         # make sure the ask expected

@@ -47,7 +47,7 @@ SOURCES    1. Direct Limit             the first login with a grant whose limit 
                                        model makes; skipped (HAS_GRANT) for a person with a grant
                                        or a team's
            4. Public Use Limit         skipped (NOT_PUBLIC) when the model is not public
-           5. User's Total Model Limit the first login with one defined, primary first
+           5. User's General Limit     the first login with one defined, primary first
            6. General Platform Limit
 ```
 
@@ -61,15 +61,15 @@ engineId, grantee)`, which adds the grantee's step
 and before public use. The step applies to a person whose only way to the model
 is that app or engine: the Direct Limit is skipped (`NO_GRANT`) and there are no
 team steps. Its limit is then billed when it is defined, and otherwise the call
-passes on to the Public Use Limit on a public model, the person's User's Total
-Model Limit and the General Platform Limit. For a person with a grant of their
+passes on to the Public Use Limit on a public model, the person's User's General
+Limit and the General Platform Limit. For a person with a grant of their
 own or a team's, the step is skipped (`HAS_GRANT`) and their own sources decide.
 A call no app or engine with a permission makes is resolved without the step.
 
 The engine proxy's access check knows which app or engine is making a call, and
 keeps it for the engine answering the call when the engine gives that app or
 engine a permission
-([EngineCallPermission](../../src/prerna/engine/impl/pipeline/EngineCallPermission.java)).
+([RunningEngineCall](../../src/prerna/engine/impl/pipeline/RunningEngineCall.java)).
 `ModelUsageGuard.admit` reads it and resolves the path with it.
 
 The source billed is the **first one with a limit defined**: rules or Unlimited.
@@ -79,7 +79,7 @@ only the ceilings are checked.
 
 **Example.** Model `gpt5` is public, with a Public Use Limit of 50,000 tokens a
 day. Erin has no direct grant, is in team `analysts` (a grant on `gpt5`, no limit
-defined), and has a User's Total Model Limit of $20 a day.
+defined), and has a User's General Limit of $20 a day.
 
 | Step | Result |
 | --- | --- |
@@ -87,7 +87,7 @@ defined), and has a User's Total Model Limit of $20 a day.
 | 1. Direct | SKIPPED, `NO_GRANT` |
 | 2. Team `analysts` | NOT_DEFINED |
 | 3. Public Use | **billed**: 50,000 tokens a day |
-| 4. User's Total Model Limit | NOT_REACHED |
+| 4. User's General Limit | EARLIER_LIMIT_APPLIES |
 
 ## Team billing order
 
@@ -121,17 +121,17 @@ are used only if `green` reaches its Team Total, or Frank leaves `green`.
 | `DEFINED` | resolver | has a limit defined (rules or Unlimited) |
 | `NOT_DEFINED` | resolver | no limit defined here |
 | `SKIPPED`, with `NO_GRANT`, `HAS_GRANT` or `NOT_PUBLIC` | resolver | does not apply to this person or model |
-| `NOT_REACHED` | resolver | defined, but an earlier source is billed |
+| `EARLIER_LIMIT_APPLIES` | resolver | defined, but not used: an earlier source is billed |
 | `CHECKED` | resolver, guard | a ceiling with a limit, checked on every call and with usage left |
 | `BILLED` | guard | the source this call counts against |
 | `NEXT` | guard | a team after the billed one, used when it runs out |
-| `REACHED` | guard | nothing left: the call is refused here, or a team passes it on |
+| `USED_UP` | guard | nothing left: the call is refused here, or the team passes it on |
 
 ## Reading a path
 
 [ModelUsagePathView](../../src/prerna/engine/impl/model/usage/ModelUsagePathView.java)
 writes a path as JSON for the endpoints and the UI: `engineId`, `person`,
-`billedLimitType`, `ceilings` and `steps`, where each step has its `layer`,
-`limitType`, `id`, `type`, `state`, `reason`, `accessSince`, `unlimited`, `rules`
-(with `used` and `resetsAt` when read with usage) and a team's `teamTotal`. Who may
-read whose path is in [who sets limits](who_sets_limits.md#reading-a-persons-path).
+`billedLimitType`, `ceilings` and `steps`, where each step has its `layer`
+(`CEILING` or `SOURCE`), `limitType`, `id`, `type`, `state`, `reason`,
+`accessSince`, `unlimited`, `rules` (with `used` and `resetsAt` when read with
+usage) and a team's `teamTotal`. Who may read whose path is in [who sets limits](who_sets_limits.md#reading-a-persons-path).

@@ -58,6 +58,7 @@ import prerna.io.connector.ms.MicrosoftGraphDriveClient;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.security.HttpHelperUtility;
+import prerna.util.Utility;
 
 /**
  * Shared behavior for storage engines backed by a Microsoft Graph drive.
@@ -427,7 +428,7 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 			transfers.add(() -> {
 				try {
 					byte[] bytes = this.driveClient.downloadBytes(item, remotePath);
-					Path target = ConnectorGuards.resolveWithin(localDirectory, relative);
+					Path target = Utility.resolveWithin(localDirectory, relative);
 					if (target.getParent() != null) {
 						Files.createDirectories(target.getParent());
 					}
@@ -513,7 +514,7 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 			String remotePath = MicrosoftGraphDriveClient.joinPath(storageFolder, relative);
 			transfers.add(() -> {
 				try {
-					Path target = ConnectorGuards.resolveWithin(localRoot, relative);
+					Path target = Utility.resolveWithin(localRoot, relative);
 					if (needsDownload(target, item)) {
 						byte[] bytes = this.driveClient.downloadBytes(item, remotePath);
 						if (target.getParent() != null) {
@@ -677,7 +678,7 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 				versionId);
 		Object itemName = item.get(MicrosoftGraphDriveClient.NAME);
 		String fileName = itemName != null ? itemName.toString() : baseName(normalized);
-		Path target = ConnectorGuards.resolveWithin(localDirectory, fileName);
+		Path target = Utility.resolveWithin(localDirectory, fileName);
 		Files.write(target, bytes);
 		classLogger.info("Downloaded version {} of '{}' to {}", versionId, normalized, target);
 	}

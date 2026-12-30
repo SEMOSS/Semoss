@@ -235,7 +235,8 @@ final class ModelUsageLimitColumnMigration {
 			try {
 				int[] counts = QueryExecutionUtility.write(securityDb, connection -> copyLimits(connection, table,
 						allCols, oldColumns, firstSubjectColumn, secondSubjectColumn, keyOf, onModels));
-				SecurityModelUsageLimitUtils.markChanged();
+				// After the commit, so the limits cached on this server are read again
+				AccessChangeVersion.markChanged();
 				classLogger.info("Copied {} model usage limits from {} and skipped {} rows", counts[0], table,
 						counts[1]);
 				return true;
@@ -247,8 +248,8 @@ final class ModelUsageLimitColumnMigration {
 					return true;
 				}
 				if (attempt >= COPY_ATTEMPTS) {
-					classLogger.error("Unable to copy the model usage limits from " + table
-							+ ". Its limit columns are kept, and the copy runs again on the next start.", e);
+					classLogger.error("Unable to copy the model usage limits from {}. Its limit columns are kept, and "
+							+ "the copy runs again on the next start.", table, e);
 					return false;
 				}
 				classLogger.warn("Unable to copy the model usage limits from {}, such as while another server "
@@ -264,9 +265,25 @@ final class ModelUsageLimitColumnMigration {
 	}
 
 	/**
-	 * The copy, in the caller's transaction
+	 * Copies the limits kept in one table's columns to the usage limit tables, in
+	 * the caller's transaction.
 	 *
+	 * @param connection          the security database connection, in the caller's
+	 *                            transaction
+	 * @param table               the table whose columns keep the limits
+	 * @param allCols             every column the table has
+	 * @param oldColumns          the columns that keep a limit, the metric it
+	 *                            counts first
+	 * @param firstSubjectColumn  the first column that names whose limit a row
+	 *                            keeps
+	 * @param secondSubjectColumn the second column that names it
+	 * @param keyOf               makes the limit's key from the values of those two
+	 *                            columns
+	 * @param onModels            whether the limits are on one model each, rather
+	 *                            than across all models
 	 * @return how many limits were copied and how many rows skipped
+	 * @throws Exception when the limits cannot be copied, which rolls the whole
+	 *                   copy back
 	 */
 	private static int[] copyLimits(Connection connection, String table, List<String> allCols, String[] oldColumns,
 			String firstSubjectColumn, String secondSubjectColumn, BiFunction<String, String, ModelUsageLimitKey> keyOf,

@@ -67,7 +67,8 @@ public class MicrosoftOutlookSaveDraftReactor extends AbstractSaveDraftReactor {
 		BrainDraftFormat.Format look = BrainDraftFormat.forOwner(user);
 		String[] sender = look == null ? null : BrainDraftFormat.sender(user);
 		Map<String, Object> message = MicrosoftOutlookMailHelper.buildMessage(mail.subject(),
-				look == null ? mail.body() : BrainDraftFormat.body(look, mail.body(), mail.html()), look != null || mail.html(),
+				look == null ? (mail.html() ? BrainDraftFormat.safeHtml(mail.body()) : mail.body())
+						: BrainDraftFormat.body(look, mail.body(), mail.html()), look != null || mail.html(),
 				mail.toArray(), mail.ccArray(), mail.bccArray(), sender == null ? null : sender[0],
 				sender == null ? null : sender[1], mail.attachmentPaths());
 		// a null mailbox addresses /me, so the draft is saved in the signed in user's
@@ -94,7 +95,7 @@ public class MicrosoftOutlookSaveDraftReactor extends AbstractSaveDraftReactor {
 	}
 
 	// a Brain emailRef is mapped to its Outlook id, and only for mail in the owner's own Brain
-	private static String outlookId(User user, String id) {
+	static String outlookId(User user, String id) {
 		if (!id.startsWith("email:")) {
 			return id;
 		}

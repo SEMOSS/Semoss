@@ -1,0 +1,218 @@
+{
+  "name": "Acme",
+  "landingPageName": "Acme Home",
+  "logo": "data:image/png;base64,TE9HTw==",
+  "logoLight": "https://acme.example/logo-light.png",
+  "isLogoUrl": true,
+  "includeNameWithLogo": true,
+  "loginHeroImage": "https://acme.example/hero.png",
+  "featureFlags": {
+    "enableDarkMode": true
+  },
+  "homeIntroObj": {
+    "homeIntroHtml": "<p>Welcome</p>"
+  },
+  "helpDropdown": {
+    "showHelp": true
+  },
+  "materialTheme": {
+    "palette": {
+      "primary": {
+        "main": "#101010"
+      }
+    }
+  },
+  "homeLeftNavItems": [
+    "catalog"
+  ],
+  "loginImage": "https://acme.example/login.png",
+  "isLoginImageUrl": true,
+  "homeIntroImage": "https://acme.example/intro.png",
+  "isHomeIntroImageUrl": true,
+  "backgroundImage": "https://acme.example/background.png",
+  "backgroundImageOpacity": 0.5,
+  "visualizationColorPalette": "Semoss",
+  "visualizationBackgroundColor": "#ffffff",
+  "cookiePolicyMessageReact": "We use cookies",
+  "loginCenterHTML": "<p>Center</p>",
+  "loginAndSignupTextCustomHtml": "<p>Sign up</p>",
+  "cookiePolicyBannerReact": "<p>Banner</p>",
+  "cookiePolicyModalHeaderReact": "<h2>Your cookies</h2>",
+  "cookiePolicyModalBodyReact": "<p>Choose</p>",
+  "cookiePolicyNoticePage": "<p>Cookie notice</p>",
+  "privacyNoticePage": "<p>Privacy notice</p>",
+  "termsHeaderReact": "<h2>Terms</h2>",
+  "termsReact": "<p>Be kind</p>",
+  "cookiePolicyOrderReact": [
+    "Performance",
+    "Required"
+  ],
+  "cookiePoliciesReact": {
+    "Required": "<p>Needed to sign in</p>",
+    "Performance": "<p>Measures speed</p>",
+    "Unlisted": "<p>Not in the order</p>"
+  },
+  "helpBannerOrder": [
+    "docs",
+    "tutorials",
+    "support"
+  ],
+  "helpBannerValues": {
+    "support": {
+      "label": "Support",
+      "src": "mailto:help@acme.example",
+      "disabled": true
+    },
+    "docs": {
+      "label": "Documentation",
+      "src": "https://acme.example/docs"
+    },
+    "tutorials": {
+      "label": "Tutorials",
+      "src": "https://acme.example/tutorials"
+    }
+  },
+  "playground": {
+    "name": "Acme Chat",
+    "images": {
+      "app": "https://acme.example/chat.png",
+      "logo": "https://acme.example/chat-old.png",
+      "logoDark": "https://acme.example/chat-dark.png",
+      "tabIcon": "https://acme.example/tab.ico",
+      "login": "https://acme.example/chat-login.png",
+      "loginDark": "https://acme.example/chat-login-dark.png",
+      "landing": "https://acme.example/landing.svg",
+      "landingDark": "https://acme.example/landing-dark.svg",
+      "workspace": "https://acme.example/workspace.svg",
+      "workspaceDark": "https://acme.example/workspace-dark.svg",
+      "error": "https://acme.example/error.svg",
+      "errorDark": "https://acme.example/error-dark.svg"
+    },
+    "variables": {
+      "backgroundColor": "#fafafa",
+      "primaryColor": "#0055aa",
+      "secondaryColor": "#00aa55"
+    },
+    "bannerBackgroundColor": "#000000",
+    "bannerTextColor": "#ffffff",
+    "overrides": {
+      "button": "rounded"
+    },
+    "banner": "<p>For internal use</p>",
+    "description": "<p>Ask anything</p>",
+    "fileDragDisclaimer": "<p>Do not upload secrets</p>",
+    "footer": "<p>Answers can be wrong</p>",
+    "landing": "<h1>Hello</h1>",
+    "altLanding": "<h1>Hello again</h1>",
+    "altLandingKey": "spring",
+    "sidebar": {
+      "expandedByDefault": true,
+      "chatHistoryDate": false,
+      "headerItems": [
+        "new-chat"
+      ],
+      "footerItems": [
+        "help"
+      ]
+    },
+    "tour": {
+      "steps": [
+        {
+          "title": "Start here"
+        }
+      ]
+    },
+    "dialog": {
+      "title": "What is new",
+      "body": "<p>Read this first</p>"
+    },
+    "defaultRoomSettings": {
+      "temperature": 0.2
+    },
+    "toolAutoExecutionLimit": 12,
+    "allowedFileTypes": [
+      "pdf",
+      "docx"
+    ],
+    "allowedUrlPrefixes": [
+      "https://acme.example/"
+    ],
+    "defaultTools": [
+      {
+        "id": "search"
+      }
+    ],
+    "gracefulErrors": [
+      {
+        "match": "timeout",
+        "message": "Try again"
+      }
+    ],
+    "defaultCompactionStrategy": "summary",
+    "globalSystemPrompt": "Answer briefly.",
+    "systemPromptVars": {
+      "company": "Acme"
+    },
+    "hideSystemMessages": true,
+    "preChatTool": {
+      "id": "classify"
+    },
+    "defaultEmbedderId": "embedder-1",
+    "connectors": {
+      "outlook": true
+    },
+    "hideToolsInIframe": true,
+    "enableKnowledgeMCP": "true",
+    "allowEmbeddingOptions": false,
+    "showPlatformLinks": true,
+    "featureFlags": {
+      "showPlatformLinks": false,
+      "enableRewrite": true,
+      "agentModeOnly": false,
+      "modeFollowsAgent": true,
+      "enableAgentHarness": true
+    }
+  },
+  "collaboration": {
+    "name": "Acme Together",
+    "nameAccent": "Together",
+    "images": {
+      "logo": "https://acme.example/together.png",
+      "mark": "https://acme.example/together-mark.png",
+      "markDark": "https://acme.example/together-mark-dark.png",
+      "favicon": "https://acme.example/together.ico",
+      "hero": "https://acme.example/together-hero.png"
+    },
+    "colors": {
+      "brand": "#123456",
+      "light": {
+        "primary": "#0055aa",
+        "ring-offset": "#ffffff"
+      },
+      "dark": {
+        "primary": "#66aaff"
+      }
+    },
+    "typeface": "Inter",
+    "draftFolderName": "Acme Drafts",
+    "email": {
+      "header": "Acme Daily",
+      "headerAccent": "Daily",
+      "preparedBy": "Prepared by Acme",
+      "font": "Arial",
+      "headerBackground": "#0055aa",
+      "headerText": "#ffffff",
+      "headerMuted": "#cccccc",
+      "accent": "#00aa55",
+      "text": "#111111",
+      "muted": "#666666",
+      "line": "#dddddd",
+      "fill": "#f5f5f5",
+      "link": "#0044cc"
+    },
+    "digitalTwinMcpAppIds": [
+      "app-1",
+      "app-2"
+    ]
+  }
+}

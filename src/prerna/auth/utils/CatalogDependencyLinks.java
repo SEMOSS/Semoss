@@ -41,14 +41,14 @@ import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
 
 /**
  * Every catalog dependency link, read from the security database in one query
- * and kept, so the reads that follow links all the way, such as the graph of the
- * whole platform and the paths a person's calls take
+ * and cached, so the reads that follow links all the way, such as the graph of
+ * the whole platform and the paths a person's calls take
  * ({@link CatalogDependencyReach}), answer from memory.
  *
  * <p>
  * The links are read again as soon as a link is written on this server
- * ({@link #markChanged()}), and no later than {@link #KEPT_FOR} after a link
- * written on another server of a cluster. Each read is one complete,
+ * ({@link #markChanged()}), and no later than {@link #CACHE_LIFETIME} after a
+ * link written on another server of a cluster. Each read is one complete,
  * unchangeable snapshot, replaced as a whole, so a reader always sees the links
  * of one moment.
  * </p>
@@ -56,12 +56,12 @@ import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
 final class CatalogDependencyLinks {
 
 	/**
-	 * How long a read is kept before the links are read again. It is also the
+	 * How long a read is used before the links are read again. It is also the
 	 * longest a link written on another server of a cluster takes to show here.
 	 */
-	private static final Duration KEPT_FOR = Duration.ofSeconds(30);
+	private static final Duration CACHE_LIFETIME = Duration.ofSeconds(30);
 	/** Held while the links are read again, so only one thread reads them. */
-	private static final Object RELOAD_LOCK = new Object();
+	private static final Object CACHE_LOCK = new Object();
 	/**
 	 * Moved on after every write to the links on this server has committed, so a
 	 * read made before it is read again.
@@ -80,11 +80,21 @@ final class CatalogDependencyLinks {
 	 * dependency and the role, as the security database sorts them.
 	 */
 	private final List<DependencyLink> links;
-	/** Where each catalog item's links to what it depends on are in {@link #links}. */
+	/**
+	 * Where each catalog item's links to what it depends on are in {@link #links}.
+	 */
 	private final Map<String, List<Integer>> positionsByCatalogId;
 	/** Where the links to each dependency are in {@link #links}. */
 	private final Map<String, List<Integer>> positionsByDependencyId;
 
+	/**
+	 * Holds one read of the links, with the places each catalog item and each
+	 * dependency has in it.
+	 *
+	 * @param version the {@link #VERSION} the links were read under
+	 * @param readAt  when they were read, as {@link System#nanoTime()}
+	 * @param links   every link, in the order the security database sorts them
+	 */
 	private CatalogDependencyLinks(long version, long readAt, List<DependencyLink> links) {
 		this.version = version;
 		this.readAt = readAt;
@@ -105,7 +115,7 @@ final class CatalogDependencyLinks {
 	/**
 	 * The links as last read, read again first when they were never read, a link
 	 * was written on this server since, or the last read is older than
-	 * {@link #KEPT_FOR}.
+	 * {@link #CACHE_LIFETIME}.
 	 *
 	 * @return the links
 	 * @throws IllegalStateException when they cannot be read
@@ -116,7 +126,7 @@ final class CatalogDependencyLinks {
 		if (isCurrent(read, VERSION.get(), System.nanoTime())) {
 			return read;
 		}
-		synchronized (RELOAD_LOCK) {
+		synchronized (CACHE_LOCK) {
 			// The version is taken before the links are read, so a write that commits
 			// while they are read moves the version past this read, and the next call
 			// reads them again
@@ -204,11 +214,11 @@ final class CatalogDependencyLinks {
 	 * @param version the {@link #VERSION} now
 	 * @param now     the time now, as {@link System#nanoTime()}
 	 * @return whether it was made under the version now and less than
-	 *         {@link #KEPT_FOR} ago
+	 *         {@link #CACHE_LIFETIME} ago
 	 */
 	private static boolean isCurrent(CatalogDependencyLinks read, long version, long now) {
 		// No link was written on this server since the read, and a link written on
-		// another server has had no more than KEPT_FOR to show
-		return read != null && read.version == version && now - read.readAt < KEPT_FOR.toNanos();
+		// another server has had no more than CACHE_LIFETIME to show
+		return read != null && read.version == version && now - read.readAt < CACHE_LIFETIME.toNanos();
 	}
 }

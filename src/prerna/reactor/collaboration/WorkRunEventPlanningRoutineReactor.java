@@ -29,39 +29,22 @@ package prerna.reactor.collaboration;
 
 import java.util.Map;
 
-import prerna.collaboration.WorkEventPlanningRoutine;
+import prerna.collaboration.WorkRoutineRoom;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkRunEventPlanningRoutine(); is the scheduler's recipe and keeps to the chosen day; now=[true] starts a run off
-// schedule on the scheduler, which runs WorkRunEventPlanningRoutine(manual=[true]); on any day
+/** @deprecated An existing scheduler recipe removes itself on its next firing. */
+@Deprecated
 public class WorkRunEventPlanningRoutineReactor extends AbstractCollaborationReactor {
-	private static final String NOW = "now";
-	private static final String MANUAL = "manual";
-
-	public WorkRunEventPlanningRoutineReactor() {
-		this.keysToGet = new String[] { NOW, MANUAL };
-		this.keyRequired = new int[] { 0, 0 };
-	}
-
 	@Override
 	public NounMetadata execute() {
-		getUser();
-		if (Boolean.TRUE.equals(getBoolean(NOW))) {
-			WorkEventPlanningRoutine.runNow(this.insight.getUser());
-			return mapResult(Map.of("status", "started"));
-		}
-		if (Boolean.TRUE.equals(getBoolean(MANUAL))) {
-			return mapResult(WorkEventPlanningRoutine.runManual(this.insight));
-		}
-		return mapResult(WorkEventPlanningRoutine.run(this.insight));
+		return mapResult(WorkRoutineRoom.retire(getUser(), "event-planning"));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Runs the signed-in user's event planning on its selected day, or now on the scheduler with now=true")
-				.key(NOW, "Start a run now, off the schedule")
-				.key(MANUAL, "Set by the scheduler on the run that now=true started");
+		return super.getReactorDefinition().noKeys()
+				.description("Removes the signed-in user's retired event-planning schedule")
+				.output(Map.class, "Retirement status");
 	}
 }

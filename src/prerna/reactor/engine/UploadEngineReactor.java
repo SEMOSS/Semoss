@@ -54,6 +54,7 @@ import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssUtilities;
 import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.reactor.AbstractReactor;
@@ -314,8 +315,7 @@ public class UploadEngineReactor extends AbstractReactor {
 			String displayName = prop.getProperty(Constants.ENGINE_DISPLAY_NAME);
 			if (displayName == null || displayName.trim().isEmpty()) {
 				try {
-					InternalUtility.changePropertiesFileValue(finalEngineSmss.getAbsolutePath(),
-							Constants.ENGINE_DISPLAY_NAME, engineName);
+					SmssFile.update(finalEngineSmss.toPath(), Constants.ENGINE_DISPLAY_NAME, engineName);
 				} catch (IOException e) {
 					classLogger.error("Failed to add the display name to the smss of engine {}", engineId, e);
 				}

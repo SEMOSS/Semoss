@@ -132,16 +132,6 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	@Test
-	void testCheckUserExistByCredentials() throws Exception {
-		assertTrue(SecurityQueryUtils.checkUserExist(testUsername, testEmail));
-	}
-
-	@Test
-	void testCheckUserEmailExist() throws Exception {
-		assertTrue(SecurityQueryUtils.checkUserEmailExist(testEmail));
-	}
-
-	@Test
 	void testCheckUsernameExist() throws Exception {
 		assertTrue(SecurityQueryUtils.checkUsernameExist(testUsername));
 	}

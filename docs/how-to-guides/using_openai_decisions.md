@@ -1,9 +1,9 @@
 # OpenAI Decisions
 
 Use `OpenAIDecisions(engine, input, questions, paramValues)` to call OpenAI's
-Decisions API through a registered OpenAI model engine. This operation uses
-OpenAI's native question and answer formats. It is separate from `TypeSafe(...)`
-and is not available in the TypeSafe decision router.
+Decisions API through a registered OpenAI or Azure OpenAI model engine. This
+operation uses OpenAI's native question and answer formats. It is separate from
+`TypeSafe(...)` and is not available in the TypeSafe decision router.
 
 ## Configure a model
 
@@ -24,10 +24,31 @@ Existing OpenAI engines can be used if their configured model and endpoint
 support Decisions. For a compatible server, pass its API root as the client's
 `endpoint` argument, such as `endpoint='http://localhost:8080/v1'`.
 
+An `AzureOpenAiEngine` calls Decisions on its Azure OpenAI resource, with its
+deployment name as the model. Set `MODEL` to a deployment of a model that Azure
+serves Decisions for:
+
+```properties
+ENGINE <azure-engine-id>
+ENGINE_ALIAS Azure OpenAI Decisions
+ENGINE_TYPE prerna.engine.impl.model.AzureOpenAiEngine
+MODEL_TYPE AZURE_OPEN_AI
+MODEL <deployment-name>
+OPEN_AI_KEY <api-key>
+ENDPOINT https://<resource>.openai.azure.com/
+API_VERSION <api-version>
+INIT_MODEL_ENGINE import genai_client;${VAR_NAME} = genai_client.AzureOpenAiClient(api_key = '${OPEN_AI_KEY}', endpoint = '${ENDPOINT}', model_name = '${MODEL}', api_version = '${API_VERSION}')
+```
+
+The engine sends the call to the resource's `/openai/v1/decisions` route, both
+for a resource url as above and for Foundry's v1 url, such as
+`https://<resource>.services.ai.azure.com/openai/v1`. Its other calls use the
+endpoint as configured.
+
 The engine's Python environment needs the updated `genai_client` and OpenAI
 Python SDK 3.26.0 or newer; the project's pinned SDK version satisfies this
 requirement. Rebuild/restart SEMOSS to load the Java changes and discover the
-reactor. The Azure engine does not expose this operation.
+reactor.
 
 ## Call from Pixel
 
@@ -61,7 +82,7 @@ OpenAIDecisions(
 );
 ```
 
-Replace the engine ID with the registered OpenAI engine's UUID. The engine owns
+Replace the engine ID with the registered OpenAI or Azure OpenAI engine's UUID. The engine owns
 model selection and credentials. `paramValues` cannot override `model`, `input`,
 or `questions`, including through `extra_body`.
 `paramValues` is optional and accepts supported native Decisions SDK options.
@@ -145,4 +166,6 @@ Python passthrough endpoints do not yet expose `/decisions`.
 For direct Python calls, see the
 [OpenAI client documentation](../python_genai_client/text_generation/openai.md#decisions-api).
 For native schemas and supported models, see the
-[OpenAI Decisions guide](https://developers.openai.com/api/docs/guides/decisions).
+[OpenAI Decisions guide](https://developers.openai.com/api/docs/guides/decisions)
+and, for Azure deployments, the
+[Azure OpenAI Decisions guide](https://learn.microsoft.com/azure/foundry/openai/how-to/decisions).

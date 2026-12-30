@@ -60,6 +60,7 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.MockedStatic;
@@ -95,6 +96,7 @@ import prerna.util.sql.SqlQueryUtilFactory;
  * Brain memory against an in-memory H2 Collaboration schema: migration, owner
  * and assistant writes, topics.
  */
+@ExtendWith(BrainOnExtension.class)
 class BrainMemoryDbUnitTests {
 
 	private static final Source CHAT = new Source(BrainMemoryUtils.FROM_CHAT, "th-1", "room-1", "msg-1", null, null);
@@ -432,19 +434,16 @@ class BrainMemoryDbUnitTests {
 	@Test
 	void deletingATopicTakesItsOnlyMemoriesAndUndoPutsThemBack() throws Exception {
 		topic("t-acme", "Acme");
-		taskTopic("task-1", "t-acme", true);
 		String onlyTopic = (String) BrainMemoryUtils.saveMemory(user, Map.of("text", "Procurement needs three quotes",
 				"about", List.of(Map.of("type", "topic", "id", "t-acme")))).get("id");
 		String shared = (String) BrainMemoryUtils.saveMemory(user, Map.of("text", "Priya approves Acme spend", "about",
 				List.of(Map.of("type", "topic", "id", "t-acme"), ABOUT_PRIYA))).get("id");
 
 		String changeId = (String) BrainTopicUtils.deleteTopic(user, "t-acme").get("changeId");
-		assertTrue(taskTopics("task-1").isEmpty());
 		assertNull(BrainMemoryUtils.find(ownerId, ownerType, onlyTopic));
 		assertEquals(List.of(new Ref("person", "p-priya")), BrainMemoryUtils.find(ownerId, ownerType, shared).about());
 
 		BrainTopicChangeUtils.undo(user, changeId);
-		assertEquals(List.of("t-acme"), taskTopics("task-1"));
 		assertEquals(List.of(new Ref("topic", "t-acme")), BrainMemoryUtils.find(ownerId, ownerType, onlyTopic).about());
 		assertEquals(new TreeSet<>(List.of("person:p-priya", "topic:t-acme")),
 				refs(BrainMemoryUtils.find(ownerId, ownerType, shared)));
@@ -454,9 +453,6 @@ class BrainMemoryDbUnitTests {
 	void mergingTopicsMovesMemoryLinksAndUndoSplitsThemAgain() throws Exception {
 		topic("t-a", "Acme renewal");
 		topic("t-b", "Acme");
-		taskTopic("task-1", "t-a", true);
-		taskTopic("task-2", "t-a", true);
-		taskTopic("task-2", "t-b", false);
 		String onSource = (String) BrainMemoryUtils.saveMemory(user,
 				Map.of("text", "Renewal is due in March", "about", List.of(Map.of("type", "topic", "id", "t-a"))))
 				.get("id");
@@ -467,14 +463,10 @@ class BrainMemoryDbUnitTests {
 				.get("id");
 
 		String changeId = (String) BrainTopicUtils.mergeTopics(user, "t-a", "t-b").get("changeId");
-		assertEquals(List.of("t-b"), taskTopics("task-1"));
-		assertEquals(List.of("t-b"), taskTopics("task-2"));
 		assertEquals(List.of(new Ref("topic", "t-b")), BrainMemoryUtils.find(ownerId, ownerType, onSource).about());
 		assertEquals(List.of(new Ref("topic", "t-b")), BrainMemoryUtils.find(ownerId, ownerType, onBoth).about());
 
 		BrainTopicChangeUtils.undo(user, changeId);
-		assertEquals(List.of("t-a"), taskTopics("task-1"));
-		assertEquals(List.of("t-a", "t-b"), taskTopics("task-2"));
 		assertEquals(List.of(new Ref("topic", "t-a")), BrainMemoryUtils.find(ownerId, ownerType, onSource).about());
 		assertEquals(new TreeSet<>(List.of("topic:t-a", "topic:t-b")),
 				refs(BrainMemoryUtils.find(ownerId, ownerType, onBoth)));
@@ -536,7 +528,7 @@ class BrainMemoryDbUnitTests {
 		sql("UPDATE BRAIN_MEMORY_LINK SET REF_ID = 'th-2' WHERE MEMORY_ID = (SELECT MEMORY_ID FROM BRAIN_MEMORY "
 				+ "WHERE TEXT = 'Wrong thread')");
 
-		List<String> ids = ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, 4000));
+		List<String> ids = ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, null, 4000));
 		assertEquals(Set.of(preference, aboutThread, aboutPriya, aboutAcme, aboutAccount), Set.copyOf(ids));
 		assertEquals(List.of(preference, aboutThread, aboutPriya), ids.subList(0, 3));
 
@@ -545,10 +537,10 @@ class BrainMemoryDbUnitTests {
 		sql("INSERT INTO BRAIN_RULE (OWNER_ID, OWNER_TYPE, RULE_ID, KIND, CHANNEL, CREATED_AT) VALUES (?, ?, 'r1', "
 				+ "'exclude_channel', 'outlook', CURRENT_TIMESTAMP)", ownerId, ownerType);
 		assertEquals(Set.of(preference, aboutAcme, aboutAccount),
-				Set.copyOf(ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, 4000))));
+				Set.copyOf(ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, null, 4000))));
 
 		// a /new session only gets what applies everywhere
-		assertEquals(List.of(preference), ids(BrainMemoryRecall.recall(ownerId, ownerType, "session:abc", null, 4000)));
+		assertEquals(List.of(preference), ids(BrainMemoryRecall.recall(ownerId, ownerType, "session:abc", null, null, 4000)));
 
 		Map<String, Object> shown = BrainMemoryRecall.recallMemories(user, "th-1", null);
 		assertEquals(true, shown.get("enabled"));
@@ -559,7 +551,7 @@ class BrainMemoryDbUnitTests {
 		when(room.getId()).thenReturn("room-1");
 		when(room.getProjectId()).thenReturn(CollaborationUtils.COLLABORATION_PROJECT_ID);
 		when(room.getOptionsMap()).thenReturn(Map.of("source", Map.of("threadId", "th-1")));
-		String block = BrainMemoryRecall.promptBlock(user, room);
+		String block = BrainMemoryRecall.promptBlock(user, room, null);
 		assertTrue(block.contains("### What you remember for this thread"));
 		// only the thread's chat gets its topic memories; a room not read as one would
 		// fall back to the session's
@@ -568,7 +560,7 @@ class BrainMemoryDbUnitTests {
 		// memory off: no block for the prompt and nothing recalled
 		sql("INSERT INTO BRAIN_SETTINGS (OWNER_ID, OWNER_TYPE, FILE_AT, ASK_AT, VERSION, MEMORY_USE) "
 				+ "VALUES (?, ?, 85, 40, 1, FALSE)", ownerId, ownerType);
-		assertNull(BrainMemoryRecall.promptBlock(user, room));
+		assertNull(BrainMemoryRecall.promptBlock(user, room, null));
 		assertEquals(false, BrainMemoryRecall.recallMemories(user, "th-1", null).get("enabled"));
 		assertThrows(IllegalArgumentException.class, () -> BrainMemoryUtils.requireAssistantMemory(user));
 	}
@@ -594,8 +586,8 @@ class BrainMemoryDbUnitTests {
 		save("Mark signs Acme contracts", null, Map.of("type", "person", "id", "p-mark"),
 				Map.of("type", "topic", "id", "t-acme"));
 
-		assertEquals(List.of(), ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, 4000)));
-		assertEquals(List.of(aboutPriya), ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-2", null, 4000)));
+		assertEquals(List.of(), ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-1", null, null, 4000)));
+		assertEquals(List.of(aboutPriya), ids(BrainMemoryRecall.recall(ownerId, ownerType, "th-2", null, null, 4000)));
 		assertEquals(0, BrainMemoryUtils.search(user, "Mark contracts", null, null).get("total"));
 	}
 
@@ -1099,27 +1091,6 @@ class BrainMemoryDbUnitTests {
 			}
 		}
 		return threads;
-	}
-
-	private void taskTopic(String taskId, String topicId, boolean primary) throws Exception {
-		sql("INSERT INTO WORK_TASK_TOPIC (OWNER_ID, OWNER_TYPE, TASK_ID, TOPIC_ID, IS_PRIMARY, CREATED_AT) "
-				+ "VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)", ownerId, ownerType, taskId, topicId, primary);
-	}
-
-	private List<String> taskTopics(String taskId) throws Exception {
-		List<String> topics = new ArrayList<>();
-		try (PreparedStatement statement = connection.prepareStatement("SELECT TOPIC_ID FROM WORK_TASK_TOPIC "
-				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TASK_ID = ? ORDER BY TOPIC_ID")) {
-			statement.setString(1, ownerId);
-			statement.setString(2, ownerType);
-			statement.setString(3, taskId);
-			try (ResultSet rs = statement.executeQuery()) {
-				while (rs.next()) {
-					topics.add(rs.getString(1));
-				}
-			}
-		}
-		return topics;
 	}
 
 	private void topic(String topicId, String name) throws Exception {

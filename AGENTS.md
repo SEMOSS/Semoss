@@ -57,6 +57,10 @@ public ReactorDefinition getReactorDefinition() {
 
 - **Metadata only.** `keysToGet` and `keyRequired` still decide how a call's inputs are read.
   The definition can say more, such as `key.required(true)`, without changing that.
+- **Say which values a key takes.** A key whose reactor refuses some values says which it takes, with
+  the methods named after JSON Schema's keywords, such as `key.minimum(1)`, `key.maxLength(100)` or
+  `key.allowedValues(List.of("day", "week"))`. The reactor still checks the value. When it adjusts a
+  value instead of refusing it, such as a limit it caps, the key's description says so.
 - **No keys on purpose.** A reactor that takes no input says `.noKeys()`.
 - **Admin reactors say so first.** A reactor only admins can run starts its description with
   `Admin Only: `, such as `"Admin Only: Returns every engine on the server, ..."`. A reactor that
@@ -73,6 +77,72 @@ public ReactorDefinition getReactorDefinition() {
 - **Migrating.** Those three methods are deprecated. New code does not override them, and a
   change that touches a reactor still overriding them moves the values into
   `getReactorDefinition()`, as each method's javadoc shows, and deletes the old methods.
+
+## A path a caller sends goes through a shared method
+
+A file path, a file name or an id that becomes part of a path can come from a caller: a reactor or
+REST input, an agent, a remote service, or a file or table a user can write. It has to stay inside
+the folder it is meant for. These methods check that, so new code calls one of them. It does not join
+the value to a folder by hand and does not add a check of its own, such as a search for `..`:
+
+| What you have | What to call |
+| --- | --- |
+| A caller's file to read, in a reactor | `AbstractReactor.getInsightFile` |
+| Several of a caller's files to read, in a reactor | `AbstractReactor.readInsightFiles` |
+| A place to save a caller's file, in a reactor | `AbstractReactor.getInsightFileToSave` |
+| A place to save an export the user downloads, in a reactor | `AbstractReactor.getExportFile` |
+| An address in a page that an export renders, such as a picture or a frame | `AbstractReactor.exportCanLoad` |
+| The address of a page to take a picture of, in a reactor | `AbstractReactor.requireScreenshotAddress` |
+| An existing file in any other folder | `Utility.resolveContainedFile` |
+| A path in any other folder that may not exist yet | `Utility.resolveWithin` |
+| One name directly in a folder, such as an engine id | `Utility.childPath` |
+| A file name that may carry folders, to keep only its last part | `Utility.baseName` |
+| A path the server built, to tidy, compare or log | `Utility.normalizePath` |
+
+```java
+File source = getInsightFile(path);
+File target = getInsightFileToSave(path);
+File export = getExportFile(folder, fileName);
+Path cached = Utility.resolveWithin(cacheFolder, path);
+```
+
+- **`normalizePath` is not a check.** Tidying a path is canonicalization, and checking that it stays in
+  a folder is containment. `normalizePath` only does the first: an absolute path stays absolute, a
+  folder joined with `../secret.txt` becomes a path beside the folder, and links are not looked at.
+  Using it as the check is a path traversal bug.
+- **What an insight path means.** It is relative to the insight folder. A leading slash is the root of
+  that folder, not of the server.
+- **What is refused.** A path or a symbolic link that leads out of the folder. The errors of the
+  `AbstractReactor` methods do not name the folder on the server.
+- **An export.** The folder is one in the insight folder. Folders the path names are made when they are
+  missing.
+- **A page that an export renders.** Chrome, IText and Docx4j open what the HTML refers to by themselves,
+  so each one asks `exportCanLoad` before it opens an address. Web addresses load, and a local file loads
+  only from the insight folder. A renderer added later asks it too.
+- **A case none of them covers.** Extend `Utility`, or `AbstractReactor` for reactors, with a test
+  beside `UtilityUnitTests` or `AbstractReactorInsightFileUnitTests`, instead of writing the check in
+  the class that needs it.
+
+## A connector tool that changes something asks the user first
+
+A connector reactor that writes, sends, shares or deletes declares that an agent asks the user before
+running it:
+
+```java
+@Override
+public Map<String, String> getMcpToolMetadata() {
+	Map<String, String> meta = super.getMcpToolMetadata();
+	meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+	return meta;
+}
+```
+
+- **It covers the whole tool.** A reactor that reads and writes by its `action` asks for every action,
+  so reading has a reactor of its own that runs right away, as `JiraGetComments` does next to
+  `JiraComment`. A scheduled routine can only use one that runs right away.
+- **The mail and calendar abstracts** declare it with `getExecution()` instead.
+- **A tool that runs right away** is listed in `ConnectorReactorApprovalTest`, which fails for a new
+  connector reactor that neither asks nor is on that list.
 
 ## A value goes into a pixel through PixelUtility.toPixelJson
 
@@ -94,3 +164,30 @@ String pixel = "SetProjectMetadata(project=[" + PixelUtility.toPixelJson(project
   recipe step. The block is the whole quoted value: its opening tag right after the opening quote
   and its closing tag right before the closing quote. Each value can be its own block, and a tag
   anywhere else in a value is part of its text.
+
+## An smss file is changed through SmssFile
+
+Code that changes a value in an engine's or project's smss file calls `SmssFile`, under the lock
+of that engine or project:
+
+```java
+ReentrantLock lock = EngineSyncUtility.getEngineLock(engineId);
+lock.lock();
+try {
+	SmssFile.update(Path.of(engine.getSmssFilePath()), Constants.OWL, "Sales.owl");
+	engine.getSmssProp().setProperty(Constants.OWL, "Sales.owl");
+	ClusterUtil.pushEngineSmss(engineId);
+} finally {
+	lock.unlock();
+}
+```
+
+- **Values are plain text.** `SmssFile` escapes them, so the caller never does.
+- **Several changes.** `SmssFile.update` also takes a function in place of the key and value. It
+  makes them all on a `PropertiesTextEditor`, and the file is written once.
+- **The lock.** `EngineSyncUtility.getEngineLock` for an engine and
+  `ProjectSyncUtility.getProjectLock` for a project, held for the file, the loaded properties and
+  the push together, so two saves at once keep both changes. A new smss no one can use yet needs
+  no lock.
+- **Writing a new smss.** Each line is `PropertiesTextParser.format(key, value)`, never a key, a tab
+  and a value joined by hand.

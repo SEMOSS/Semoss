@@ -51,7 +51,7 @@ import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
-import prerna.engine.impl.model.usage.ModelUsageTicket;
+import prerna.engine.impl.model.usage.AdmittedModelCall;
 import prerna.om.Insight;
 
 class AbstractPythonModelEngineUsageCeilingUnitTests {
@@ -72,7 +72,7 @@ class AbstractPythonModelEngineUsageCeilingUnitTests {
 		Map<String, Object> parameters = new LinkedHashMap<>();
 		parameters.put("message_json", "[]");
 		parameters.put("max_tokens", 4096);
-		parameters.put(ModelUsageTicket.USAGE_CEILING, ceiling);
+		parameters.put(AdmittedModelCall.USAGE_CEILING, ceiling);
 
 		String command = ask(engine, parameters, Map.of("response", "ok"));
 
@@ -125,7 +125,7 @@ class AbstractPythonModelEngineUsageCeilingUnitTests {
 		Map<String, Object> ceiling = new LinkedHashMap<>();
 		ceiling.put("tokens", 500L);
 		Map<String, Object> parameters = new LinkedHashMap<>();
-		parameters.put(ModelUsageTicket.USAGE_CEILING, ceiling);
+		parameters.put(AdmittedModelCall.USAGE_CEILING, ceiling);
 
 		ModelUsageLimitException e = assertThrows(ModelUsageLimitException.class, () -> engine
 				.multiModalEmbeddings(List.of("a"), List.of("image"), null, mock(Insight.class), parameters));
@@ -134,7 +134,7 @@ class AbstractPythonModelEngineUsageCeilingUnitTests {
 		verify(engine.pyTranslator).runDirectPyNoCancelTrace(command.capture());
 		assertTrue(command.getValue().contains("usage_ceiling={\"tokens\": 500}"), command.getValue());
 		// the caller's parameters are left as they are
-		assertTrue(parameters.containsKey(ModelUsageTicket.USAGE_CEILING));
+		assertTrue(parameters.containsKey(AdmittedModelCall.USAGE_CEILING));
 	}
 
 	@Test

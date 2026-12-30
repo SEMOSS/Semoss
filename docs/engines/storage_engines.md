@@ -12,8 +12,10 @@ This interface defines the standard operations for storage engines:
 *   `listDetails(String path)`: Provides a more detailed listing of assets, typically including names, sizes, types (file/folder), and last modified timestamps. Returns a list of maps, where each map represents an asset.
 *   `syncLocalToStorage(String localPath, String storagePath, Map<String, Object> metadata)`: Synchronizes a local directory or file to a specified path in the storage engine. `metadata` can provide additional context.
 *   `syncStorageToLocal(String storagePath, String localPath)`: Synchronizes an asset or directory from the storage engine to the local file system.
+*   `syncStorageToLocalRequireAllFiles(String storagePath, String localPath)`: Synchronizes like `syncStorageToLocal`, and throws an `IncompleteDownloadException` naming the files when a stored file could not be downloaded. Available on the Azure Blob, S3, MinIO, Google Cloud Storage and local file system engines.
 *   `copyToStorage(String localFilePath, String storageFolderPath, Map<String, Object> metadata)`: Copies a single local file to a specified folder path in the storage engine.
 *   `copyToLocal(String storageFilePath, String localFolderPath)`: Copies a single file from the storage engine to a local folder.
+*   `copyToLocalRequireAllFiles(String storageFilePath, String localFolderPath)`: Copies like `copyToLocal`, and throws an `IncompleteDownloadException` naming the files when a stored file could not be downloaded. Available on the same engines.
 *   `deleteFromStorage(String storagePath)` / `deleteFolderFromStorage(String storageFolderPath)`: Deletes a file or an entire folder (recursively) from the storage engine.
 *   `getStorageType()`: Returns a `StorageTypeEnum` (e.g., `LOCAL_FS`, `AWS_S3`, `AZURE_BLOB_STORAGE`) indicating the type of storage system.
 *   Other methods may include creating folders, checking existence, retrieving file streams, etc.

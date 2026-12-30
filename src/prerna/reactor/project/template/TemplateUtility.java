@@ -32,6 +32,7 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -108,11 +109,24 @@ public class TemplateUtility {
 		String assetFolder = AssetUtility.getProjectAppRootFolder(projectId).replace('\\', '/');
 		String fileName = getTemplateList(projectId).get(templateName);
 		// returns the project template folder appended with the template file name
-		if (fileName.startsWith("/") || fileName.startsWith("\\")) {
-			return assetFolder + fileName;
-		} else {
-			return assetFolder + DIR_SEPARATOR + fileName;
-		}
+		return getTemplateFileInFolder(assetFolder, fileName).getPath();
+	}
+
+	/**
+	 * Finds a template file below a folder of its project. The path comes from a
+	 * caller or from the template properties file, which anyone who can edit the
+	 * project can write, so it has to stay inside the folder. A leading slash is
+	 * the root of that folder.
+	 *
+	 * @param folder       the folder the path is in
+	 * @param templateFile the path of the template file below it
+	 * @return the template file, which may not exist yet
+	 * @throws IllegalArgumentException when the path is blank or leads out of the
+	 *                                  folder, also through a symbolic link
+	 */
+	static File getTemplateFileInFolder(String folder, String templateFile) {
+		String relative = templateFile == null ? null : templateFile.replace('\\', '/').replaceFirst("^/+", "");
+		return Utility.resolveWithin(Path.of(folder), relative).toFile();
 	}
 
 	/**
@@ -136,13 +150,7 @@ public class TemplateUtility {
 		templateRelativeFilePath = templateRelativeFilePath.replace('\\', '/');
 		// deleting the corresponding template file by appending
 		// the template folder and filename to the project asset folder
-		File file = null;
-		if (templateRelativeFilePath.startsWith("/") || templateRelativeFilePath.startsWith("\\")) {
-			file = new File(assetFolder + templateRelativeFilePath);
-		} else {
-			file = new File(assetFolder + DIR_SEPARATOR + templateRelativeFilePath);
-		}
-		file.delete();
+		getTemplateFileInFolder(assetFolder, templateRelativeFilePath).delete();
 
 		File templatePropsFile = new File(assetFolder + DIR_SEPARATOR + TEMPLATE + DIR_SEPARATOR + TEMPLATE_PROPS_FILE);
 		Properties templateProps = Utility.loadProperties(templatePropsFile.getAbsolutePath());
@@ -162,8 +170,8 @@ public class TemplateUtility {
 			classLogger.error("Failed to open the template properties file {} to remove template {}",
 					templatePropsFile.getAbsolutePath(), templateName, e);
 		} catch (IOException e) {
-			classLogger.error("Failed to remove template {} from the template properties file {}",
-					templateName, templatePropsFile.getAbsolutePath(), e);
+			classLogger.error("Failed to remove template {} from the template properties file {}", templateName,
+					templatePropsFile.getAbsolutePath(), e);
 		} finally {
 			try {
 				if (out != null) {
@@ -214,7 +222,7 @@ public class TemplateUtility {
 		FileOutputStream out = null;
 		try {
 			if (templateProps.containsKey(templateName) && !filename.isEmpty()) {
-				File fileToDelete = new File(assetFolder + filename);
+				File fileToDelete = getTemplateFileInFolder(assetFolder, filename);
 				// deleting the corresponding template file by appending the template folder and
 				// filename to the app asset folder before throwing exception
 				fileToDelete.delete();
@@ -278,13 +286,7 @@ public class TemplateUtility {
 		String removeTemplateRelativePath = (String) templateProps.get(templateName);
 		// deleting the corresponding template file by appending
 		// the template folder and filename to the app asset folder
-		File file = null;
-		if (removeTemplateRelativePath.startsWith("/") || removeTemplateRelativePath.startsWith("\\")) {
-			file = new File(Utility.normalizePath(assetFolder + removeTemplateRelativePath));
-		} else {
-			file = new File(Utility.normalizePath(assetFolder + DIR_SEPARATOR + removeTemplateRelativePath));
-		}
-		file.delete();
+		getTemplateFileInFolder(assetFolder, removeTemplateRelativePath).delete();
 
 		// now we will update the prop file to point to the new file
 		FileOutputStream out = null;
@@ -353,8 +355,8 @@ public class TemplateUtility {
 		} catch (FileNotFoundException e) {
 			classLogger.error("Failed to find the file of template {} in project {}", templateName, projectId, e);
 		} catch (IOException e) {
-			classLogger.error("Failed to read the placeholders of template {} in project {}", templateName,
-					projectId, e);
+			classLogger.error("Failed to read the placeholders of template {} in project {}", templateName, projectId,
+					e);
 		} finally {
 			if (wb != null) {
 				try {

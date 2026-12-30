@@ -396,7 +396,17 @@ def azure_openai_client(api_key: str, endpoint: Optional[str], **kwargs):
 
     if endpoint and "/openai/v1" in endpoint:
         kwargs.pop("api_version", None)
-        base_url = endpoint.split("/openai/v1")[0] + "/openai/v1"
-        return OpenAI(api_key=api_key, base_url=base_url, **kwargs)
+        return OpenAI(api_key=api_key, base_url=azure_openai_v1_url(endpoint), **kwargs)
     kwargs["azure_endpoint"] = endpoint
     return AzureOpenAI(api_key=api_key, **kwargs)
+
+
+def azure_openai_v1_url(endpoint: str) -> str:
+    """
+    The v1 url of an Azure OpenAI endpoint, in either form a portal shows: a
+    resource url (https://x.openai.azure.com) gains /openai/v1, and Foundry's v1
+    url, or a route under it, is cut to .../openai/v1.
+    """
+    if "/openai/v1" in endpoint:
+        return endpoint.split("/openai/v1")[0] + "/openai/v1"
+    return endpoint.rstrip("/") + "/openai/v1"

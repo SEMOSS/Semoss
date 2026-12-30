@@ -111,7 +111,7 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 			getFiles(rootFolder, validFiles);
 			if (validFiles.isEmpty()) {
 				throw new IllegalArgumentException(
-						"Please provide valid input files using \"filePaths\". File types supported are pdf, word, ppt, or txt files");
+						"Please provide valid input files using \"filePaths\". File types supported are pdf, word, ppt, txt, or markdown files");
 			}
 
 			for (String filePath : validFiles) {
@@ -231,7 +231,8 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 				if (isZipFile(filePath)) {
 					File zipFileExtractFolder = new File(rootFolder, PATH_TO_UNZIP_FILES);
 					zipFileExtractFolder.mkdirs();
-					// each zip gets its own folder so zips with the same file names never overwrite each other
+					// each zip gets its own folder so zips with the
+					// same file names never overwrite each other
 					Path zipDir = Files.createTempDirectory(zipFileExtractFolder.toPath(), "zip-");
 					validFiles.addAll(ZipUtils.unzipNested(filePath, zipDir.toString()));
 				} else {
@@ -280,14 +281,14 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description("""
 				Creates embeddings from documents and adds them to a vector database. \
-				This reactor processes files (pdf, word, ppt, txt, or zip archives containing these files) \
+				This reactor processes files (pdf, word, ppt, txt, markdown, or zip archives containing these files) \
 				and stores their embeddings in the specified vector database engine. \
 				Files can be located in the insight or project space.\
 				""").key(ReactorKeysEnum.ENGINE, "The vector database engine ID to add embeddings into.")
 				.key(FILE_PATHS_KEY,
 						key -> key.type(List.class).description(
 								"""
-										The list of file paths to process. Can include pdf, word, ppt, txt files or zip archives. \
+										The list of file paths to process. Can include pdf, word, ppt, txt, markdown files or zip archives. \
 										Paths are resolved relative to the selected `space` (or current insight when `space` is omitted).\
 										"""))
 				.key(ReactorKeysEnum.SPACE, """

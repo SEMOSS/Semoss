@@ -57,6 +57,7 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
@@ -73,6 +74,7 @@ import prerna.util.sql.SqlQueryUtilFactory;
  * New mail reaching a chat against an in-memory H2 Collaboration schema: importing headers through the gate, replies
  * Outlook filed apart, a chat's pull, a webhook's owner, and the thread brief.
  */
+@ExtendWith(BrainOnExtension.class)
 class BrainThreadFreshnessDbUnitTests {
 
 	private static final Instant NOW = Instant.parse("2026-10-01T13:00:00Z");

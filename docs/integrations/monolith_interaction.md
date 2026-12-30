@@ -58,6 +58,7 @@ All routes in this table belong to `/Monolith/api`. Brace-delimited values are p
 | `/Monolith/api/e-{engineId}/*` | Shared engine type, configuration, and catalog-image operations |
 | `/Monolith/api/project-{projectId}/*` | Project reactors, assets, configuration, and images, including workspace agents and skills |
 | `/Monolith/api/model/openai/*`, `/Monolith/api/model/anthropic/*`, `/Monolith/api/model/ollama/*` | Model compatibility protocols |
+| `/Monolith/api/desktop/steps/*` | Model calls a person's own computer answers: `POST /poll`, `/start`, `/progress`, `/answer`, `/fail`; see [DesktopCliModelEngine](../engines/model_engines.md#prernaengineimplmodeldesktopclimodelengine) |
 | `/Monolith/api/ext/mcp/{toolbox_id}/comms`, `/Monolith/api/ext/a2a/workspace/{workspaceId}/*` | MCP and A2A integration |
 | `/Monolith/api/auth/*`, `/Monolith/api/authorization/*` | Authentication and resource permissions, including `/api/auth/admin/*` |
 | `GET /Monolith/api/config/endpoints` | Discover registered main-application methods and resource-relative paths |
@@ -94,7 +95,7 @@ See [agent runs](../agents/agent_runs.md) and [the SEMOSS harness](../agents/sem
 
 ## Build and deploy together
 
-Build and install Semoss before building Monolith, with matching `ci.version` values. Monolith consumes the core artifact's `shaded-dependencies` classifier. The current backend uses Java 21 and Tomcat 11/Jakarta Servlet 6.1.
+Build and install Semoss before building Monolith, with matching `ci.version` values. Monolith consumes the core `org.semoss:semoss` jar. The current backend uses Java 21 and Tomcat 11/Jakarta Servlet 6.1.
 
 Use [Monolith's local Docker workflow](https://github.com/SEMOSS/Monolith#quick-start-with-docker) to test local Java changes. Its image preserves the base image's `web.xml`; verify the effective descriptor when testing routes or filters. Package matching frontend and platform project assets when changing workbench agents or skills.
 

@@ -56,6 +56,9 @@ public abstract class AbstractThemeUtils {
 		}
 		initialize(themeDb, owlCreator.getDBSchema());
 		initialized = true;
+		// older themes become version 3 first, so the seeder and every reader see one shape
+		ThemeMigrator.migrateAll();
+		ThemeSeeder.seedIfChanged();
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
 	}
 

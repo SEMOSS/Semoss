@@ -45,13 +45,16 @@ import prerna.query.querystruct.CsvQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.reactor.qs.AbstractQueryStructReactor;
 import prerna.security.HttpHelperUtility;
-import prerna.util.Constants;
+import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Reads a Google Sheet or a csv file from the user's Google Drive. The file is
+ * downloaded to the insight folder, and the import deletes it.
+ */
 public class GoogleFileRetrieverReactor extends AbstractQueryStructReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(GoogleFileRetrieverReactor.class);
-	private static final String CLASS_NAME = GoogleFileRetrieverReactor.class.getName();
 
 	public GoogleFileRetrieverReactor() {
 		this.keysToGet = new String[] { "id", "type" };
@@ -67,7 +70,6 @@ public class GoogleFileRetrieverReactor extends AbstractQueryStructReactor {
 	protected SelectQueryStruct createQueryStruct() {
 		String accessToken = requireLogin(AuthProvider.GOOGLE).getAccess_token();
 		// get keys
-		Logger logger = getLogger(CLASS_NAME);
 		organizeKeys();
 		String fileID = this.keyValue.get(this.keysToGet[0]);
 		if (fileID == null || fileID.length() <= 0) {
@@ -78,23 +80,19 @@ public class GoogleFileRetrieverReactor extends AbstractQueryStructReactor {
 			throw new IllegalArgumentException("Need to specify file type");
 		}
 
-		// Initialize variables
-		Map<String, Object> params = new HashMap<>();
 		CsvQueryStruct qs = new CsvQueryStruct();
 
-		// filepath for the download/export
-		String filePath = Utility.getDIHelperProperty(Constants.INSIGHT_CACHE_DIR) + "\\"
-				+ Utility.getDIHelperProperty(Constants.CSV_INSIGHT_CACHE_FOLDER);
-		filePath += "\\" + Utility.getRandomString(10) + ".csv";
-		filePath = filePath.replace("\\", "/");
+		// the download goes into the insight folder
+		String filePath = Utility.normalizePath(this.insight.getInsightFolder()) + DIR_SEPARATOR
+				+ Utility.getRandomString(10) + ".csv";
+		// a Google Sheet is exported as csv, and a csv file is downloaded as it is
 		String url_str = null;
+		Map<String, Object> params = new HashMap<>();
 		if (type.contains("google-apps.spreadsheet")) {
 			url_str = "https://www.googleapis.com/drive/v3/files/" + fileID + "/export";
-			params = new HashMap<>();
 			params.put("mimeType", "text/csv");
 		} else if (type.contains("text/csv")) {
 			url_str = "https://www.googleapis.com/drive/v3/files/" + fileID;
-			params = new HashMap<>();
 			params.put("alt", "media");
 		} else {
 			throw new IllegalArgumentException("Illegal file type");
@@ -124,14 +122,18 @@ public class GoogleFileRetrieverReactor extends AbstractQueryStructReactor {
 			helper.clear();
 			qs.merge(this.qs);
 			qs.setFilePath(filePath);
+			// a download is fetched again on every run, so the import deletes the file once
+			// its rows are in the frame
+			qs.setSource(CsvQueryStruct.ORIG_SOURCE.API_CALL);
 			qs.setDelimiter(',');
 			qs.setColumnTypes(dataTypes);
 			qs.setAdditionalTypes(additionalDataTypes);
 			return qs;
 		} catch (IOException e) {
-			classLogger.error("Error occurred downloading and parsing the Google file", e);
+			classLogger.error("Failed to download the Google file {}", Utility.cleanLogString(fileID), e);
+			// nothing imports a failed download, so remove what was written of it
+			FileSystemUtil.deleteFileIfExists(outputFile);
+			throw new IllegalArgumentException("Could not download the Google file", e);
 		}
-
-		return qs;
 	}
 }

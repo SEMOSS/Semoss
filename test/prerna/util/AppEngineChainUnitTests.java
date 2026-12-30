@@ -77,7 +77,7 @@ import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.AskStringModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.engine.impl.pipeline.AgentRunOperation;
-import prerna.engine.impl.pipeline.EngineCallPermission;
+import prerna.engine.impl.pipeline.RunningEngineCall;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.engine.impl.pipeline.StubEngines;
 import prerna.om.Insight;
@@ -192,14 +192,14 @@ class AppEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
 
 		IModelEngine model = StubEngines.unguardedModel(MODEL, Map.of("ask", () -> {
-			seenByTheModel.set(EngineCallPermission.granteeMakingTheCall());
+			seenByTheModel.set(RunningEngineCall.granteeMakingTheCall());
 			return new AskStringModelEngineResponse("Order 42 ships on Friday", 0, 0);
 		}, "getSmssProp", AppEngineChainUnitTests::settingsWithAPipeline));
 		writePipeline(model);
 		DIHelperTestUtils.setLoadedEngine(MODEL, model);
 		DIHelperTestUtils.setLoadedEngine(GUARDRAIL, new JudgeAskingGuardrail(seenByTheGuardrail));
 		DIHelperTestUtils.setLoadedEngine(JUDGE, StubEngines.unguardedModel(JUDGE, Map.of("ask", () -> {
-			seenByTheJudge.set(EngineCallPermission.granteeMakingTheCall());
+			seenByTheJudge.set(RunningEngineCall.granteeMakingTheCall());
 			return new AskStringModelEngineResponse("SAFE", 0, 0);
 		})));
 		ThreadStore.setUser(person);
@@ -209,7 +209,7 @@ class AppEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	void takeTheGrantsAwayAndUnload() throws Exception {
 		ThreadStore.remove();
 		for (String[] grant : grants) {
-			SecurityEngineUtils.removeEngineGranteePermission(owner, grant[0], grant[1], grant[2]);
+			SecurityEngineUtils.removeEngineDelegatedPermission(owner, grant[0], grant[1], grant[2]);
 		}
 		grants.clear();
 		InternalUtility.removeLoadedEngine(MODEL);
@@ -226,7 +226,7 @@ class AppEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 		assertEquals("Order 42 ships on Friday", runTheAppsReactor());
 
-		assertEquals(EngineGrantee.ofApp(APP), seenByTheModel.get());
+		assertEquals(EngineGrantee.ofProject(APP), seenByTheModel.get());
 		assertEquals(new EngineGrantee(MODEL, "MODEL"), seenByTheGuardrail.get());
 		assertEquals(new EngineGrantee(GUARDRAIL, "GUARDRAIL"), seenByTheJudge.get());
 	}
@@ -239,9 +239,9 @@ class AppEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 		assertEquals("Order 42 ships on Friday", runTheAppsReactor());
 
-		assertEquals(EngineGrantee.ofApp(APP), seenByTheModel.get());
-		assertEquals(EngineGrantee.ofApp(APP), seenByTheGuardrail.get());
-		assertEquals(EngineGrantee.ofApp(APP), seenByTheJudge.get());
+		assertEquals(EngineGrantee.ofProject(APP), seenByTheModel.get());
+		assertEquals(EngineGrantee.ofProject(APP), seenByTheGuardrail.get());
+		assertEquals(EngineGrantee.ofProject(APP), seenByTheJudge.get());
 	}
 
 	@Test
@@ -328,7 +328,8 @@ class AppEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	 */
 	private void give(String engineId, String granteeId, String granteeType) {
 		try {
-			SecurityEngineUtils.setEngineGranteePermission(owner, granteeId, granteeType, engineId, "READ_ONLY", null);
+			SecurityEngineUtils.setEngineDelegatedPermission(owner, granteeId, granteeType, engineId, "READ_ONLY",
+					null);
 		} catch (IllegalAccessException e) {
 			throw new IllegalStateException(e);
 		}
@@ -345,7 +346,7 @@ class AppEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	 * @throws IllegalAccessException when the owner may not take it away
 	 */
 	private void takeAway(String engineId, String granteeId, String granteeType) throws IllegalAccessException {
-		SecurityEngineUtils.removeEngineGranteePermission(owner, granteeId, granteeType, engineId);
+		SecurityEngineUtils.removeEngineDelegatedPermission(owner, granteeId, granteeType, engineId);
 		grants.removeIf(
 				grant -> grant[0].equals(granteeId) && grant[1].equals(granteeType) && grant[2].equals(engineId));
 	}
@@ -460,7 +461,7 @@ class AppEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 		@Override
 		public GuardrailNounMetadata execute(NounStore ns, GenRowStruct curRow) {
-			this.seen.set(EngineCallPermission.granteeMakingTheCall());
+			this.seen.set(RunningEngineCall.granteeMakingTheCall());
 			GenRowStruct prompt = ns.getGenRowStruct("prompt");
 			String text = prompt == null || prompt.isEmpty() ? "" : String.valueOf(prompt.get(0));
 			AskModelEngineResponse<?> verdict = Utility.getModel(JUDGE).ask("Is this safe? " + text, null, null,

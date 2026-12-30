@@ -63,6 +63,7 @@ import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
@@ -111,6 +112,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	private int contentOverlap = 0;
 
 	private String defaultChunkUnit;
+	private String defaultChunkingStrategy;
 //	protected String defaultExtractionMethod;
 
 	protected boolean customDocumentProcessor = false;
@@ -190,6 +192,9 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				throw new IllegalArgumentException("DEFAULT_CHUNK_UNIT should be either 'tokens' or 'characters'");
 			}
 		}
+
+		this.defaultChunkingStrategy = VectorDatabaseUtils
+				.readChunkingStrategy(this.smssProp.getProperty(Constants.CHUNKING_STRATEGY), this.engineId);
 
 //		this.defaultExtractionMethod = this.smssProp.getProperty(Constants.EXTRACTION_METHOD, "None");
 		this.distanceMethod = this.smssProp.getProperty(Constants.DISTANCE_METHOD, "Cosine Similarity");
@@ -570,10 +575,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
 
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -743,12 +745,12 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		List<IQueryFilter> filters = null;
 		List<IQueryFilter> metaFilters = null;
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.FILTERS_KEY)) {
-			filters = PGVectorQueryFitlerTranslationHelper.convertFilters(
+			filters = PGVectorQueryFilterTranslationHelper.convertFilters(
 					(List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.FILTERS_KEY),
 					this.vectorTableName);
 		}
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.METADATA_FILTERS_KEY)) {
-			metaFilters = PGVectorQueryMetaFitlerTranslationHelper.convertFilters(
+			metaFilters = PGVectorQueryMetaFilterTranslationHelper.convertFilters(
 					(List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.METADATA_FILTERS_KEY),
 					this.vectorTableMetadataName);
 		}
@@ -760,8 +762,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		}
 
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
-		EmbeddingsModelEngineResponse embeddingsResponse = engine
-				.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
+		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
+				Arrays.asList(new String[] { searchStatement }), insight, EmbeddingPurposeEnum.QUERY.toParameters());
 
 		final String tablePrefix = this.vectorTableName + "__";
 //		final String metaTablePrefix = this.vectorTableMetadataName+"__";
@@ -827,10 +829,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		qs.addSelector(new QueryColumnSelector(tablePrefix + VectorDatabaseCSVTable.SOURCE, "fileName"));
 		List<Map<String, Object>> sourcesInPostgresDb = QueryExecutionUtility.flushRsToMap(this, qs);
 
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + "/" + indexClass + "/"
 				+ AbstractVectorDatabaseEngine.DOCUMENTS_FOLDER_NAME);
@@ -1039,10 +1038,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			}
 		}
 
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		int chunkMaxTokenLength = this.contentLength;
 		if (parameters.containsKey(VectorDatabaseParamOptionsEnum.CONTENT_LENGTH.getKey())) {
@@ -1096,7 +1092,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			// create a list to store all the net new files so we
 			// can push them to the cloud
 			List<String> filesToCopyToCloud = new ArrayList<>();
-			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault("chunkingStrategy", "ALL"));
+			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault(
+					VectorDatabaseParamOptionsEnum.CHUNKING_STRATEGY.getKey(), this.defaultChunkingStrategy));
 
 			// move the documents from insight into documents folder
 			for (String fileName : filePaths) {
@@ -1189,9 +1186,10 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 						classLogger.info("Creating chunks from extracted text for {}", documentName);
 
 						StringBuilder splitTextCommand = new StringBuilder();
-						splitTextCommand.append("vector_database.split_text(csv_file_location = '")
-								.append(extractedFileName).append("', chunk_unit = '").append(chunkUnit)
-								.append("', chunk_size = ").append(chunkMaxTokenLength).append(", chunk_overlap = ")
+						splitTextCommand.append("vector_database.split_text(csv_file_location = ")
+								.append(PyUtils.pyQuote(extractedFileName)).append(", chunk_unit = ")
+								.append(PyUtils.pyQuote(chunkUnit)).append(", chunk_size = ")
+								.append(chunkMaxTokenLength).append(", chunk_overlap = ")
 								.append(tokenOverlapBetweenChunks).append(", chunking_strategy = ")
 								.append(chunkingStrategy).append(", cfg_tokenizer = cfg_tokenizer)");
 

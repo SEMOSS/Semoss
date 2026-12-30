@@ -126,7 +126,7 @@ public class GetWorkspaceReactor extends AbstractReactor {
 
 		try {
 			AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, workspaceId);
-			permission = level == null ? null : level.getPermission();
+			permission = level == null ? null : level.getLevelName();
 			userCount = SecurityProjectUtils.getProjectUsersCount(user, workspaceId, null, null);
 		} catch (IllegalAccessException e) {
 			classLogger.error("Failed to fetch workspace permission/collaborator info for workspace '{}'.", workspaceId,

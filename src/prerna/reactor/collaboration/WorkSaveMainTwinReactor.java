@@ -61,7 +61,9 @@ public class WorkSaveMainTwinReactor extends AbstractCollaborationReactor {
 						+ "which is made from the user's first name")
 				.key(IMAGE, "The picture as base64 with no data: prefix, in any common image format, up to 1,400,000 "
 						+ "characters (about 1 MB of picture; an option from WorkGenerateTwinAvatar fits). It is kept "
-						+ "as a PNG of at most 192 pixels. Empty removes the picture")
-				.output(Map.class, "name as it now is, and image (a base64 PNG) when a picture is set");
+						+ "as a PNG of at most 192 pixels. Empty removes the picture. Passing image also removes "
+						+ "any full-body character and scenes")
+				.output(Map.class, "name as it now is, image (a base64 PNG) when a picture is set, and hasStudio "
+						+ "when a full-body character is saved");
 	}
 }

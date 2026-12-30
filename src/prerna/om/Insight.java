@@ -89,6 +89,10 @@ public class Insight implements Serializable {
 
 	public static final String DEFAULT_SHEET_ID = "0";
 	public static final String DEFAULT_SHEET_LABEL = "Sheet1";
+	/** Tells the user why an export cannot take a picture of an insight. */
+	public static final String NO_WEB_ADDRESS = "The insight has no web address, so no picture can be taken of it. "
+			+ "Open the insight in the user interface, or send the address of the user interface in the Referer "
+			+ "header of the request that creates the insight.";
 
 	private static final Logger classLogger = LogManager.getLogger(Insight.class);
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
@@ -131,7 +135,7 @@ public class Insight implements Serializable {
 	private transient TaskStore taskStore;
 
 	// temporary single-column frames used by the filter-model feature
-	private transient Map<String, ITableDataFrame> cachedFitlerModelFrame = new HashMap<>();
+	private transient Map<String, ITableDataFrame> cachedFilterModelFrame = new HashMap<>();
 
 	// UI layout: sheets are tab-level containers; panels live inside sheets
 	private transient Map<String, InsightSheet> insightSheets = new LinkedHashMap<String, InsightSheet>();
@@ -664,16 +668,11 @@ public class Insight implements Serializable {
 		if (user != null) {
 			// if we have a chroot, mount the project for that user.
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-				user.getSandbox().grantProject(this.user, projectId);
+				user.getSandbox().grantProject(user, projectId);
 			}
 
 			String appRootFolder = AssetUtility.getProjectAssetsFolder(resolvedName, projectId);
 			this.getCmdUtil().setWorkingDir(appRootFolder);
-		}
-
-		// if we have a chroot, mount the project for that user.
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-			this.user.getSandbox().grantProject(this.user, projectId);
 		}
 
 		this.contextReinitialized = true;
@@ -891,6 +890,19 @@ public class Insight implements Serializable {
 			return ThreadStore.getUser();
 		}
 		return this.user;
+	}
+
+	/**
+	 * Returns whether this insight is the given user's: the user set on it is the
+	 * same person, sharing a login with the same id and login type. The ThreadStore
+	 * user {@link #getUser()} falls back to does not count, so an insight with no
+	 * user of its own is no one's.
+	 *
+	 * @param user the user to check, or null
+	 * @return true when the insight's own user is the same person
+	 */
+	public boolean belongsTo(User user) {
+		return this.user != null && this.user.isSamePerson(user);
 	}
 
 	/**
@@ -1160,8 +1172,8 @@ public class Insight implements Serializable {
 	 * @param uniqueKey the cache key
 	 * @param tempFrame the frame to cache
 	 */
-	public void addCachedFitlerModelFrame(String uniqueKey, ITableDataFrame tempFrame) {
-		this.cachedFitlerModelFrame.put(uniqueKey, tempFrame);
+	public void addCachedFilterModelFrame(String uniqueKey, ITableDataFrame tempFrame) {
+		this.cachedFilterModelFrame.put(uniqueKey, tempFrame);
 	}
 
 	/**
@@ -1171,8 +1183,8 @@ public class Insight implements Serializable {
 	 * @param uniqueKey the cache key
 	 * @return the cached ITableDataFrame, or null
 	 */
-	public ITableDataFrame getCachedFitlerModelFrame(String uniqueKey) {
-		return this.cachedFitlerModelFrame.get(uniqueKey);
+	public ITableDataFrame getCachedFilterModelFrame(String uniqueKey) {
+		return this.cachedFilterModelFrame.get(uniqueKey);
 	}
 
 	/**
@@ -1181,7 +1193,7 @@ public class Insight implements Serializable {
 	 * @return map of cache key to ITableDataFrame
 	 */
 	public Map<String, ITableDataFrame> getCachedFilterModelFrame() {
-		return this.cachedFitlerModelFrame;
+		return this.cachedFilterModelFrame;
 	}
 
 	/**
@@ -1923,7 +1935,7 @@ public class Insight implements Serializable {
 	/**
 	 * Returns the base URL used when constructing shareable links.
 	 *
-	 * @return the base URL
+	 * @return the base URL, or null when the insight has none
 	 */
 	public String getBaseURL() {
 		return this.baseURL;
@@ -1933,8 +1945,13 @@ public class Insight implements Serializable {
 	 * Builds and returns a live URL for this insight using its runtime insight ID.
 	 *
 	 * @return the live insight URL string
+	 * @throws IllegalStateException when the insight has no base URL, as one that
+	 *                               is made by a script or a scheduled job
 	 */
 	public String getLiveURL() {
+		if (this.baseURL == null) {
+			throw new IllegalStateException(NO_WEB_ADDRESS);
+		}
 		StringBuilder retURL = new StringBuilder(this.baseURL);
 		retURL.append("insight?insightId=").append(insightId);
 		return retURL.toString();

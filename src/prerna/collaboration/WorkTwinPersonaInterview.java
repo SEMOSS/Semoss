@@ -1257,10 +1257,7 @@ public final class WorkTwinPersonaInterview {
 						.from(Instant.now().minus(BrainStyleLearning.WINDOW_DAYS, ChronoUnit.DAYS));
 				List<BrainStyleLearning.Sample> sent = BrainStyleLearning.sampleEmails(user, owner.getValue0(),
 						owner.getValue1(), email, since);
-				// with nothing sent there is nothing to sort the personal mail out of
-				return sent.isEmpty() ? List.of()
-						: BrainStyleLearning.keepPersonal(user, sent).stream().map(BrainStyleLearning.Sample::text)
-								.toList();
+				return sent.stream().map(BrainStyleLearning.Sample::text).toList();
 			}
 
 			@Override

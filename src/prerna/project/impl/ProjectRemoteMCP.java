@@ -37,6 +37,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -46,12 +48,14 @@ import prerna.auth.utils.CatalogAdminSettings;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.RemoteMCP;
+import prerna.engine.impl.SmssFile;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
+import prerna.util.ProjectSyncUtility;
 import prerna.util.ValueUtils;
 
 /**
@@ -70,10 +74,10 @@ public final class ProjectRemoteMCP {
 
 	// the smss keys of a project's external MCP server; the project reads them only
 	// when MCP_ENDPOINT has a value
-	private static final List<String> EXTERNAL_MCP_KEYS = List.of(IProject.MCP_ENDPOINT, IProject.MCP_AUTH_SCHEME,
-			IProject.MCP_AUTH_TOKEN, IProject.MCP_CLIENT_REQUEST_TIMEOUT_SECONDS,
-			IProject.MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS, IProject.MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS,
-			IProject.MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB);
+	private static final List<String> EXTERNAL_MCP_KEYS = Stream.concat(PrivateKeyJwtProfile.SMSS_KEYS.stream(),
+			Stream.of(IProject.MCP_AUTH_SCHEME, IProject.MCP_AUTH_TOKEN, IProject.MCP_CLIENT_REQUEST_TIMEOUT_SECONDS,
+					IProject.MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS, IProject.MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS,
+					IProject.MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB)).toList();
 
 	/**
 	 * An external MCP server for a project: its http or https url, and the optional
@@ -159,7 +163,7 @@ public final class ProjectRemoteMCP {
 	private ProjectRemoteMCP() {
 	}
 
-	/** Whether this scheme gets a bearer token with the project's administrator-configured signing key. */
+	/** Whether this scheme gets a bearer token with the project's administrator-approved signing key. */
 	public static boolean usesPrivateKeyJwt(String authScheme) {
 		return "private_key_jwt".equalsIgnoreCase(ValueUtils.trimToNull(authScheme));
 	}
@@ -174,18 +178,20 @@ public final class ProjectRemoteMCP {
 		if (!InternalUtility.isLoadedProject(projectId, project)) {
 			throw new IllegalStateException("MCP private_key_jwt authentication requires the registered project.");
 		}
-		// Only the administrator's settings can authorize a destination or select a signing key.
-		Properties settings = InternalUtility.getCoreProp();
-		String prefix = "MCP_PRIVATE_KEY_JWT." + projectId + ".";
-		String approvedEndpoint = requiredSetting(settings, prefix, "MCP_ENDPOINT");
+		Properties settings = PrivateKeyJwtProfile.fromRdf(projectId, InternalUtility.getCoreProp());
+		if (settings.isEmpty()) {
+			settings = PrivateKeyJwtProfile.approvedSmss(projectId, project.getSmssProp(),
+					InternalUtility.getRDFMapFileLocation());
+		}
+		String approvedEndpoint = requiredSetting(settings, IProject.MCP_ENDPOINT);
 		if (!approvedEndpoint.equals(ValueUtils.trimToNull(endpoint))) {
 			throw new IllegalArgumentException("The MCP endpoint does not match this project's private_key_jwt profile.");
 		}
 		managedMcpEndpoint(approvedEndpoint);
-		URI tokenEndpoint = httpsEndpoint(requiredSetting(settings, prefix, "TOKEN_ENDPOINT"), "token");
+		URI tokenEndpoint = httpsEndpoint(requiredSetting(settings, IProject.MCP_TOKEN_ENDPOINT), "token");
 		Path keyFile;
 		try {
-			keyFile = Path.of(requiredSetting(settings, prefix, "PRIVATE_KEY_FILE"));
+			keyFile = Path.of(requiredSetting(settings, IProject.MCP_PRIVATE_KEY_FILE));
 		} catch (InvalidPathException e) {
 			throw new IllegalArgumentException("The MCP private_key_jwt PRIVATE_KEY_FILE must be an absolute path.");
 		}
@@ -193,14 +199,14 @@ public final class ProjectRemoteMCP {
 			throw new IllegalArgumentException("The MCP private_key_jwt PRIVATE_KEY_FILE must be an absolute path.");
 		}
 		PrivateKeyJwtTokenProvider provider = new PrivateKeyJwtTokenProvider(tokenEndpoint,
-				requiredSetting(settings, prefix, "CLIENT_ID"), requiredSetting(settings, prefix, "ASSERTION_AUDIENCE"),
-				ValueUtils.trimToNull(settings.getProperty(prefix + "TOKEN_AUDIENCE")),
-				ValueUtils.trimToNull(settings.getProperty(prefix + "KEY_ID")), keyFile, Clock.systemUTC());
+				requiredSetting(settings, IProject.MCP_CLIENT_ID), requiredSetting(settings, IProject.MCP_ASSERTION_AUDIENCE),
+				ValueUtils.trimToNull(settings.getProperty(IProject.MCP_TOKEN_AUDIENCE)),
+				ValueUtils.trimToNull(settings.getProperty(IProject.MCP_KEY_ID)), keyFile, Clock.systemUTC());
 		return RemoteMCP.withBearerTokenProvider(project, approvedEndpoint, config, provider::getAccessToken);
 	}
 
-	private static String requiredSetting(Properties settings, String prefix, String key) {
-		return ValueUtils.requireNonBlank(settings == null ? null : settings.getProperty(prefix + key),
+	private static String requiredSetting(Properties settings, String key) {
+		return ValueUtils.requireNonBlank(settings.getProperty(key),
 				"The project's MCP private_key_jwt profile requires " + key + ".");
 	}
 
@@ -335,7 +341,7 @@ public final class ProjectRemoteMCP {
 	 * again. The values are trimmed and written escaped. The loaded project follows
 	 * the smss, its cached MCP handler is dropped so the next MCP call uses the new
 	 * endpoint, the credential is recorded for redaction, and the smss is pushed to
-	 * the cluster.
+	 * the cluster. All of it runs under the project's lock.
 	 *
 	 * @param project    the project
 	 * @param endpoint   the http or https url of the external MCP server, or null
@@ -354,28 +360,35 @@ public final class ProjectRemoteMCP {
 				: new ExternalServer(endpoint, authScheme, authToken).smssValues();
 
 		String projectId = project.getProjectId();
+		// Every save of this smss holds this lock, so two at once keep both changes
+		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
+		lock.lock();
 		try {
-			InternalUtility.changePropertiesFileValue(project.getSmssFilePath(), smssUpdates, false);
-		} catch (IOException e) {
-			classLogger.error("Could not write the remote MCP to the smss file of project {}: {}", projectId,
-					e.getMessage(), e);
-			throw new IllegalArgumentException(
-					"Error occurred updating the project smss file for the remote MCP. Detailed error = "
-							+ e.getMessage());
-		}
+			try {
+				SmssFile.update(Path.of(project.getSmssFilePath()), smss -> smssUpdates.forEach(smss::set));
+			} catch (IOException e) {
+				classLogger.error("Could not write the remote MCP to the smss file of project {}: {}", projectId,
+						e.getMessage(), e);
+				throw new IllegalArgumentException(
+						"Error occurred updating the project smss file for the remote MCP. Detailed error = "
+								+ e.getMessage());
+			}
 
-		// the loaded project reads the new values, and the next MCP call builds a
-		// new handler against them
-		Properties smssProp = project.getSmssProp();
-		if (smssProp != null) {
-			smssUpdates.forEach(smssProp::setProperty);
+			// the loaded project reads the new values, and the next MCP call builds a
+			// new handler against them
+			Properties smssProp = project.getSmssProp();
+			if (smssProp != null) {
+				smssUpdates.forEach(smssProp::setProperty);
+			}
+			// MCP_AUTH_TOKEN is a sensitive key, so error text that contains the new
+			// token is redacted
+			Properties updatedValues = new Properties();
+			updatedValues.putAll(smssUpdates);
+			SecretRedactor.recordSecrets(projectId, updatedValues);
+			project.resetMCP();
+			ClusterUtil.pushProjectSmss(projectId);
+		} finally {
+			lock.unlock();
 		}
-		// MCP_AUTH_TOKEN is a sensitive key, so error text that contains the new
-		// token is redacted
-		Properties updatedValues = new Properties();
-		updatedValues.putAll(smssUpdates);
-		SecretRedactor.recordSecrets(projectId, updatedValues);
-		project.resetMCP();
-		ClusterUtil.pushProjectSmss(projectId);
 	}
 }

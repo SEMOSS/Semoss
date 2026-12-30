@@ -21,7 +21,7 @@ The workflows in [.github/workflows](../../.github/workflows/) build Java artifa
 
 The current core CI uses a Maven 3.9.9 / Java 21 container. It sets `ci.version` and chooses development or publication paths based on the workflow event and repository configuration. Test execution is affected by the configured skip variable; a successful publishing job is not by itself proof that all integrations ran.
 
-Semoss produces core artifacts, including the `shaded-dependencies` artifact consumed by Monolith. [Monolith's workflow](https://github.com/SEMOSS/Monolith/blob/dev/.github/workflows/monolith_dev_workflow.yml) builds the web application. Keep their artifact versions compatible.
+Semoss produces core artifacts, including the `org.semoss:semoss` jar consumed by Monolith. [Monolith's workflow](https://github.com/SEMOSS/Monolith/blob/dev/.github/workflows/monolith_dev_workflow.yml) builds the web application. Keep their artifact versions compatible.
 
 ## Runtime and application images
 

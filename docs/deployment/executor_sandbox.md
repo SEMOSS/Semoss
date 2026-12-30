@@ -411,7 +411,7 @@ All sandbox settings, including the other modes, are listed in
 ## Verifying a deployment
 
 - **The class actually deployed.** Unpack `prerna/om/ClientProcessWrapper.class` from the
-  deployed `semoss-*-shaded-dependencies.jar` and check it with `javap -p` for
+  deployed `semoss-*.jar` and check it with `javap -p` for
   `fetchBackChangedPaths`; a build log is not proof.
 - **A write reaches the host.** Write a file from `Py()` in a loaded project and look for
   `Fetch-back wrote` in the server log and the file in the project folder.

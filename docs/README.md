@@ -36,6 +36,7 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 | Data and queries | [DataFrames and QueryStructs](concepts/data_frames_and_query_struct.md) |
 | Execution context | [The Insight object](concepts/insight_object.md) |
 | Projects, agents, and skill packages | [Project types](engines/project_engines.md) |
+| Who can use what | [Access and permissions](concepts/access_and_permissions.md) |
 
 ## Engine integrations
 
@@ -56,7 +57,7 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 - [Authentication and authorization](platform_services/authentication_and_authorization.md)
 - [Secret settings](platform_services/secret_settings.md): which settings are secret, where their values are hidden, and how secrets are kept out of error text and model provider errors.
 - [Project reactor sandbox](platform_services/project_reactor_sandbox.md): what a project's custom reactors can use, what the sandbox replaces, and the test that guards each rule.
-- [Engine access](platform_services/engine_access.md): the permission every engine and project method needs, how each call is checked, how an engine gives an app a permission for its custom reactors, and the test that guards each rule.
+- [Engine access](platform_services/engine_access.md): the permission every engine and project method needs, how each call is checked, how an engine or a project gives an app, an agent or another engine a delegated permission, and the test that guards each rule. New to it? Start with [access and permissions](concepts/access_and_permissions.md).
 - [Model usage limits](model_usage_limits/README.md): token, cost and compute-time limits on model calls, who sets them, and how every call is checked and billed.
 - [Java–Python communication](platform_services/java_python_communication.md)
 - [Monolith integration and API request flow](integrations/monolith_interaction.md)
@@ -69,6 +70,8 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 - [Development guides](development_guides/README.md)
 - [Configuration and environment](development_guides/configuration_and_environment.md)
 - [Java developer onboarding](development_guides/java_developer_onboarding.md)
+- [Sample clients for models answered on your own computer](development_guides/desktop_model_sample_client/README.md): try a `DESKTOP_CLI` model with `claude` or Ollama, with a [simple client](development_guides/desktop_model_sample_client/simple_client.py) or one that [streams](development_guides/desktop_model_sample_client/streaming_client.py).
+- [Plan: answering model calls from a person's own computer](development_guides/desktop_model_client_plan.md)
 - [How-to index](how-to-guides/README.md)
 - [Write a custom reactor](how-to-guides/writing_custom_reactors.md)
 - [Interact with databases](how-to-guides/interacting_with_databases.md)

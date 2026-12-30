@@ -44,7 +44,7 @@ public abstract class AbstractFileProcessor implements IFileProcessor {
 	 * The kinds of files the processors know how to parse
 	 */
 	public enum FILE_PROCESSOR_TYPE {
-		DOC, PPT, PDF, EML, MSG, TEXT
+		DOC, PPT, PDF, EML, MSG, MARKDOWN, TEXT
 	}
 
 	protected String filePath = null;
@@ -102,6 +102,8 @@ public abstract class AbstractFileProcessor implements IFileProcessor {
 		} else if (mimeType.equalsIgnoreCase("application/vnd.ms-outlook") || (filetype.equals("msg"))) {
 			// msg email
 			return FILE_PROCESSOR_TYPE.MSG;
+		} else if (mimeType.equalsIgnoreCase("text/markdown")) {
+			return FILE_PROCESSOR_TYPE.MARKDOWN;
 		} else if (mimeType.equalsIgnoreCase("text/plain") || mimeType.equalsIgnoreCase("application/rtf")
 				|| mimeType.equalsIgnoreCase("text/txt") || mimeType.equalsIgnoreCase("text/rtf")
 				|| mimeType.equalsIgnoreCase("text/richtext") || mimeType.equalsIgnoreCase("application/json")
@@ -140,6 +142,8 @@ public abstract class AbstractFileProcessor implements IFileProcessor {
 			return new EMLProcessor(file.getAbsolutePath(), writer);
 		case MSG:
 			return new MSGProcessor(file.getAbsolutePath(), writer);
+		case MARKDOWN:
+			return new MarkdownFileProcessor(file.getAbsolutePath(), writer);
 		case TEXT:
 			return new TextFileProcessor(file.getAbsolutePath(), writer);
 		default:

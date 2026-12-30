@@ -14,7 +14,7 @@ files below, so pick a variant and point `docker compose -f` at it.
 | [semoss-with-postgres-minio-zk.yml](semoss-with-postgres-minio-zk.yml) | Two-node SEMOSS cluster + PostgreSQL + MinIO + Apache ZooKeeper. Nodes sync via `ClusterSynchronizer`. The ZooKeeper counterpart to the Redis example. | ZooKeeper | 2 |
 
 All four use the SEMOSS image
-`quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu22-latest` and the Postgres
+`quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu24-latest` and the Postgres
 credentials `myuser` / `mypassword` (local-dev defaults).
 
 ## Shared support files
@@ -40,6 +40,12 @@ document conversion and [node-builder](engines/semoss-maintained/node-builder/)
 for building project client apps. Every variant already sets `UNOSERVER` and
 `NODE_SERVER_ENDPOINT` to their container names, so bringing them up is all it
 takes to turn those features on.
+
+## SAML login
+
+[keycloak/](keycloak/) runs a Keycloak login server next to a single-node
+variant, set up so you can sign in to SEMOSS with SAML right away. See
+[keycloak/README.md](keycloak/README.md).
 
 ## Usage
 

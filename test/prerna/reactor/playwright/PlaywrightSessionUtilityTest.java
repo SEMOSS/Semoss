@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -40,6 +41,7 @@ import java.util.Map;
 
 import org.apache.commons.io.FileUtils;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -52,6 +54,9 @@ import prerna.SemossUnitTest;
 
 class PlaywrightSessionUtilityTest extends SemossUnitTest {
 
+	/** Why the browser of these tests cannot be started, or null when it can. */
+	private static String browserProblem;
+
 	private Playwright playwright;
 	private Browser browser;
 	private BrowserContext context;
@@ -59,8 +64,27 @@ class PlaywrightSessionUtilityTest extends SemossUnitTest {
 	private PlaywrightSession session;
 	private Path htmlFile;
 
+	/**
+	 * Starts the browser once to find out whether these tests can run. A server
+	 * that builds the project may not have the browser, or the system libraries it
+	 * needs.
+	 */
+	@BeforeAll
+	static void lookForTheBrowser() {
+		try (Playwright playwright = Playwright.create(); Browser browser = playwright.webkit().launch()) {
+			browserProblem = browser.isConnected() ? null : "it closed after it started";
+		} catch (RuntimeException e) {
+			browserProblem = String.valueOf(e.getMessage());
+		}
+	}
+
+	/**
+	 * Writes a small page with inputs, buttons and a link, and opens a session with
+	 * an empty tab. Skips the test where the browser cannot be started.
+	 */
 	@BeforeEach
 	void setUp() throws IOException {
+		assumeTrue(browserProblem == null, () -> "WebKit cannot be started: " + browserProblem);
 		if (Files.exists(tempDir)) {
 			FileUtils.cleanDirectory(tempDir.toFile());
 		}
@@ -92,6 +116,7 @@ class PlaywrightSessionUtilityTest extends SemossUnitTest {
 		session = new PlaywrightSession(context, page);
 	}
 
+	/** Closes what the test opened, from the page up to Playwright itself. */
 	@AfterEach
 	void tearDown() {
 		if (page != null) {
@@ -108,7 +133,10 @@ class PlaywrightSessionUtilityTest extends SemossUnitTest {
 		}
 	}
 
-	// Helper method to create PlaywrightStep with all parameters
+	/**
+	 * Creates a step from the values that these tests use, and leaves the other
+	 * values of a step at null or at a fixed value.
+	 */
 	private PlaywrightStep createStep(int id, PlaywrightStepType type, String url, Selector selector,
 			Coords coords, String text, String label, boolean isPassword, boolean storeValue,
 			Integer waitAfterMs, Integer deltaY, Boolean pressEnter, String tag) {

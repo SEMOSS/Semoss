@@ -46,10 +46,10 @@ import javax.crypto.spec.SecretKeySpec;
  * authenticated encryption (SP 800-38D).
  *
  * <p>
- * Replaces the previous jasypt {@code StandardPBEByteEncryptor} usage, which
- * defaulted to {@code PBEWithMD5AndDES}. Neither MD5 nor single DES is an
- * approved algorithm, and both are unavailable once the BouncyCastle FIPS
- * provider runs in approved-only mode.
+ * This class takes the place of jasypt's {@code StandardPBEByteEncryptor},
+ * whose default is {@code PBEWithMD5AndDES}. Neither MD5 nor single DES is an
+ * approved algorithm, and the FIPS image's provider list (BCFIPS, BCJSSE, SUN)
+ * has no {@code PBEWithMD5AndDES} cipher.
  *
  * <p>
  * Payload layout, all big-endian, no separators:

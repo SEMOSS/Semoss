@@ -132,6 +132,19 @@ public class SystemDefaultEngines {
 	}
 
 	/**
+	 * Extra MCPs for the owner's private Digital Twin. Never seed these on the
+	 * Collaboration Agent itself, since unattended routines also run that agent.
+	 */
+	public static List<String> getMainTwinMCPs() {
+		return Utility.isWebSearchEnabled() ? List.of(Constants.MCP_WEB_SEARCH) : List.of();
+	}
+
+	/** Skip these projects even if a room or workspace saved them before the deployment disabled them. */
+	public static List<String> getDisabledMCPs() {
+		return Utility.isWebSearchEnabled() ? List.of() : List.of(Constants.MCP_WEB_SEARCH);
+	}
+
+	/**
 	 * Platform MCPs to catalog at boot. Web search joins them only when RDF_Map
 	 * sets {@code WEB_SEARCH_ENABLED}, since it needs a SearXNG service not every
 	 * instance runs.

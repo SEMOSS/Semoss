@@ -67,7 +67,7 @@ class ModelUsageBilledToUnitTests {
 		assertEquals("Ops Team Limit", new ModelUsageBilledTo(ModelUsageBilledTo.TEAM, "Ops", "CUSTOM").label());
 		assertEquals("Team Limit", new ModelUsageBilledTo(ModelUsageBilledTo.TEAM, null, null).label());
 		assertEquals("Public Use Limit", new ModelUsageBilledTo(ModelUsageBilledTo.PUBLIC, null, null).label());
-		assertEquals("User's Total Model Limit",
+		assertEquals("User's General Limit",
 				new ModelUsageBilledTo(ModelUsageBilledTo.ALL_MODELS, "u-1", "NATIVE").label());
 		assertEquals("General Platform Limit", new ModelUsageBilledTo(ModelUsageBilledTo.PLATFORM, null, null).label());
 		assertEquals("SOMETHING_NEW", new ModelUsageBilledTo("SOMETHING_NEW", null, null).label());

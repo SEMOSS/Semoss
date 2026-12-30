@@ -42,12 +42,14 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
@@ -56,13 +58,10 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -77,6 +76,8 @@ import org.mockito.Mockito;
 
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.auth.utils.UserAssetUtils;
+import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -89,9 +90,13 @@ import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.project.api.IProject;
 import prerna.project.impl.Project;
+import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.security.SecretRedactor;
 import prerna.tcp.PayloadStruct;
 import prerna.tcp.SocketServerHandler;
 import prerna.tcp.workers.EngineSocketWrapper;
+import prerna.usertracking.AuditSanitizer;
+import sun.misc.Unsafe;
 
 /**
  * What InternalUtility does to this server's registrations, settings and files.
@@ -172,6 +177,19 @@ class InternalUtilityUnitTests {
 		assertEquals(rdfMap.toString(), InternalUtility.getRDFMapFileLocation());
 		assertEquals("/semoss", Utility.getDIHelperProperty(Constants.BASE_FOLDER));
 		assertEquals("on", Utility.getDIHelperProperty("SOME_SETTING"));
+	}
+
+	@Test
+	void loadCorePropRecordsTheSecretsOfTheFile() throws IOException {
+		Path rdfMap = writeFile("RDF_Map.prop", "REDIS_PASSWORD\tzq9xwv7kplm2", "REDIS_HOST\tredis-host-1");
+		try {
+			InternalUtility.loadCoreProp(rdfMap.toString());
+
+			assertEquals("redis-host-1 refused " + AuditSanitizer.REDACTED,
+					SecretRedactor.redactError("redis-host-1 refused zq9xwv7kplm2"));
+		} finally {
+			SecretRedactor.forgetSecrets(rdfMap.toString());
+		}
 	}
 
 	@Test
@@ -501,6 +519,24 @@ class InternalUtilityUnitTests {
 	}
 
 	@Test
+	void loadProjectIsNullForAnSmssThatNamesNoProjectOrNoProjectClass() {
+		InternalUtility.setProjectIds(OTHER_PROJECT_ID);
+		String smssPath = "/semoss/user/Asset__project-1.smss";
+
+		try (MockedConstruction<Project> created = mockConstruction(Project.class)) {
+			assertNull(InternalUtility.loadProject(smssPath, new Properties()));
+			assertNull(InternalUtility.loadProject(smssPath, projectSmss(" ", PROJECT_CLASS)));
+			assertNull(InternalUtility.loadProject(smssPath, projectSmss(PROJECT_ID, " ")));
+			assertTrue(created.constructed().isEmpty());
+		}
+
+		assertNull(this.helper.getProjectProperty(PROJECT_ID));
+		assertNull(InternalUtility.getProjectSmssPath(PROJECT_ID));
+		assertEquals(OTHER_PROJECT_ID, InternalUtility.getProjectIds());
+		this.securityProjects.verifyNoInteractions();
+	}
+
+	@Test
 	void loadProjectIsNullForAProjectClassThatDoesNotExist() {
 		InternalUtility.setProjectIds(OTHER_PROJECT_ID);
 
@@ -600,9 +636,112 @@ class InternalUtilityUnitTests {
 	}
 
 	@Test
-	void getUserAssetProjectIsNullForAProjectWithNoSmssFile() {
-		assertNull(InternalUtility.getUserAssetProject(PROJECT_ID));
+	void getUserAssetProjectIsNullForAProjectWithNoSmssFileThatIsNotListedAsAnAssetProject() {
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class)) {
+			assertNull(InternalUtility.getUserAssetProject(PROJECT_ID));
+		}
+
 		assertNull(this.helper.getProjectProperty(PROJECT_ID));
+		assertFalse(Files.exists(userAssetSmss()));
+	}
+
+	@Test
+	void getUserAssetProjectWritesTheSmssFileAgainWhenItNamesNoProject() throws Exception {
+		// an smss file cut short while it was written
+		writeFile(Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".smss", "");
+		InternalUtility.setProjectIds(OTHER_PROJECT_ID);
+
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class);
+				MockedConstruction<Project> created = mockConstruction(Project.class,
+						(project, context) -> when(project.isAsset()).thenReturn(true))) {
+			assets.when(() -> UserAssetUtils.isAssetProject(PROJECT_ID)).thenReturn(true);
+
+			IProject project = InternalUtility.getUserAssetProject(PROJECT_ID);
+
+			assertSame(created.constructed().get(0), project);
+			verify(project).open(this.directory + "/" + Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".smss");
+			assertSame(project, this.helper.getProjectProperty(PROJECT_ID));
+		}
+		Properties smssProp = Utility.loadProperties(userAssetSmss().toFile());
+		assertEquals(PROJECT_ID, smssProp.getProperty(Constants.PROJECT));
+		assertEquals(PROJECT_CLASS, smssProp.getProperty(Constants.PROJECT_TYPE));
+		assertEquals(UserAssetUtils.ASSET_APP_NAME, smssProp.getProperty(Constants.PROJECT_ALIAS));
+		assertEquals("true", smssProp.getProperty(Constants.IS_ASSET_APP));
+		assertFalse(Files.exists(this.directory.resolve(Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".temp")));
+	}
+
+	@Test
+	void getUserAssetProjectWritesTheSmssFileOfAListedAssetProjectThatHasNone() {
+		InternalUtility.setProjectIds(OTHER_PROJECT_ID);
+
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class);
+				MockedConstruction<Project> created = mockConstruction(Project.class,
+						(project, context) -> when(project.isAsset()).thenReturn(true))) {
+			assets.when(() -> UserAssetUtils.isAssetProject(PROJECT_ID)).thenReturn(true);
+
+			IProject project = InternalUtility.getUserAssetProject(PROJECT_ID);
+
+			assertSame(created.constructed().get(0), project);
+		}
+		assertEquals(PROJECT_ID, Utility.loadProperties(userAssetSmss().toFile()).getProperty(Constants.PROJECT));
+	}
+
+	@Test
+	void getUserAssetProjectLeavesAnSmssFileThatNamesNoProjectWhenTheProjectIsNotListedAsAnAssetProject()
+			throws Exception {
+		writeFile(Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".smss", "");
+
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class);
+				MockedConstruction<Project> created = mockConstruction(Project.class)) {
+			assertNull(InternalUtility.getUserAssetProject(PROJECT_ID));
+			assertTrue(created.constructed().isEmpty());
+		}
+
+		assertNull(this.helper.getProjectProperty(PROJECT_ID));
+		assertTrue(Utility.loadProperties(userAssetSmss().toFile()).isEmpty());
+	}
+
+	@Test
+	void getUserAssetProjectWritesNoSmssFileWhenThePullFails() throws Exception {
+		setInCluster(true);
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class);
+				MockedStatic<ClusterUtil> cluster = mockStatic(ClusterUtil.class);
+				MockedConstruction<Project> created = mockConstruction(Project.class)) {
+			assets.when(() -> UserAssetUtils.isAssetProject(PROJECT_ID)).thenReturn(true);
+			cluster.when(() -> ClusterUtil.pullUserAsset(PROJECT_ID, false))
+					.thenThrow(new SemossPixelException("Failed to pull user asset project"));
+
+			assertThrows(SemossPixelException.class, () -> InternalUtility.getUserAssetProject(PROJECT_ID));
+
+			cluster.verify(() -> ClusterUtil.pushUserAssetSmss(PROJECT_ID), never());
+			assertTrue(created.constructed().isEmpty());
+		} finally {
+			setInCluster(false);
+		}
+		assertNull(this.helper.getProjectProperty(PROJECT_ID));
+		assertFalse(Files.exists(userAssetSmss()));
+	}
+
+	@Test
+	void getUserAssetProjectWritesNoSmssFileWhenTheStoredCopyOfAnUnreadableOneCannotBePulled() throws Exception {
+		writeFile(Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".smss", "");
+		setInCluster(true);
+		try (MockedStatic<UserAssetUtils> assets = mockStatic(UserAssetUtils.class);
+				MockedStatic<ClusterUtil> cluster = mockStatic(ClusterUtil.class);
+				MockedConstruction<Project> created = mockConstruction(Project.class)) {
+			assets.when(() -> UserAssetUtils.isAssetProject(PROJECT_ID)).thenReturn(true);
+			// the first pull leaves the unreadable file, the one for its stored copy fails
+			cluster.when(() -> ClusterUtil.pullUserAsset(PROJECT_ID, false)).thenAnswer(call -> null)
+					.thenThrow(new SemossPixelException("Failed to pull user asset project"));
+
+			assertThrows(SemossPixelException.class, () -> InternalUtility.getUserAssetProject(PROJECT_ID));
+
+			cluster.verify(() -> ClusterUtil.pushUserAssetSmss(PROJECT_ID), never());
+			assertTrue(created.constructed().isEmpty());
+		} finally {
+			setInCluster(false);
+		}
+		assertFalse(Files.exists(userAssetSmss()));
 	}
 
 	@Test
@@ -670,161 +809,6 @@ class InternalUtilityUnitTests {
 
 		assertInstanceOf(EngineSocketWrapper.class, InternalUtility.baseGetEngine(ENGINE_ID, false));
 		assertNull(InternalUtility.getLoadedEngine(ENGINE_ID));
-	}
-
-	@Test
-	void changePropertiesFileValueRewritesTheLineForTheKeyOnly() throws IOException {
-		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_TYPE\tprerna.Engine", "OWL db/old.owl");
-
-		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl");
-		InternalUtility.changePropertiesFileValue(file.toString(), "ENGINE", "engine-2");
-
-		assertEquals(List.of("ENGINE\tengine-2", "ENGINE_TYPE\tprerna.Engine", "OWL\tSales.owl"),
-				Files.readAllLines(file));
-	}
-
-	@Test
-	void changePropertiesFileValueAddsAKeyNoLineStartsWith() throws IOException {
-		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "  OWL  db/old.owl");
-
-		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl", false);
-
-		assertEquals(List.of("ENGINE\tengine-1", "  OWL  db/old.owl", "OWL\tSales.owl"), Files.readAllLines(file));
-	}
-
-	@Test
-	void changePropertiesFileValueByContainsRewritesAnyLineWithTheKey() throws IOException {
-		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "  OWL  db/old.owl");
-
-		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl", true);
-
-		assertEquals(List.of("ENGINE\tengine-1", "OWL\tSales.owl"), Files.readAllLines(file));
-	}
-
-	@Test
-	void changePropertiesFileValueChangesSeveralKeysAtOnce() throws IOException {
-		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_ALIAS\tSales", "OWL\told.owl");
-		Map<String, String> values = new LinkedHashMap<>();
-		values.put("ENGINE_ALIAS", "Revenue");
-		values.put("OWL", "Revenue.owl");
-
-		InternalUtility.changePropertiesFileValue(file.toString(), values, false);
-
-		assertEquals(List.of("ENGINE\tengine-1", "ENGINE_ALIAS\tRevenue", "OWL\tRevenue.owl"),
-				Files.readAllLines(file));
-	}
-
-	@Test
-	void changePropertiesFileValueWritesAValueThatReadsBackExactlyAndAddsNoKey() throws IOException {
-		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_DISPLAY_NAME\tSales",
-				"CONNECTION_URL\tjdbc:h2:mem:sales");
-		// A name that tries to end its line and set the connection of its own
-		String displayName = "Caf\u00e9 \\ Sales\nCONNECTION_URL\tjdbc:h2:mem:other";
-
-		InternalUtility.changePropertiesFileValue(file.toString(), "ENGINE_DISPLAY_NAME", displayName);
-
-		Properties read = Utility.loadProperties(file.toFile());
-		assertEquals(displayName, read.getProperty("ENGINE_DISPLAY_NAME"));
-		assertEquals("jdbc:h2:mem:sales", read.getProperty("CONNECTION_URL"));
-		assertEquals(3, read.size());
-		assertEquals(3, Files.readAllLines(file).size());
-	}
-
-	@Test
-	void addKeysAtLocationIntoPropertiesFileWritesAValueThatReadsBackExactly() throws IOException {
-		Path file = writeFile("engine.smss", "ENGINE\tengine-1");
-		String owl = "C:\\semoss\\db\\Sales.owl\nENGINE\tengine-2";
-
-		InternalUtility.addKeysAtLocationIntoPropertiesFile(file.toString(), "ENGINE", Map.of("OWL", owl));
-
-		Properties read = Utility.loadProperties(file.toFile());
-		assertEquals(owl, read.getProperty("OWL"));
-		assertEquals("engine-1", read.getProperty("ENGINE"));
-		assertEquals(2, read.size());
-	}
-
-	@Test
-	void changePropertiesFileValueThrowsForAFileThatIsNotThere() {
-		Path missing = this.directory.resolve("missing.smss");
-
-		assertThrows(IOException.class,
-				() -> InternalUtility.changePropertiesFileValue(missing.toString(), "OWL", "Sales.owl"));
-		assertFalse(Files.exists(missing));
-	}
-
-	@Test
-	void addKeysAtLocationIntoPropertiesFileAddsTheKeysAfterTheLineForAKey() throws IOException {
-		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_ALIAS\tSales", "ENGINE_TYPE\tprerna.Engine");
-
-		InternalUtility.addKeysAtLocationIntoPropertiesFile(file.toString(), "ENGINE_ALIAS",
-				Map.of("OWL", "Sales.owl"));
-
-		assertEquals(List.of("ENGINE\tengine-1", "ENGINE_ALIAS\tSales", "OWL\tSales.owl", "ENGINE_TYPE\tprerna.Engine"),
-				Files.readAllLines(file));
-	}
-
-	@Test
-	void addKeysAtLocationIntoPropertiesFileAddsTheKeysAtTheEndWhenNoLineHasTheKey() throws IOException {
-		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "ENGINE_ALIAS\tSales");
-
-		InternalUtility.addKeysAtLocationIntoPropertiesFile(file.toString(), null, Map.of("OWL", "Sales.owl"));
-
-		assertEquals(List.of("ENGINE\tengine-1", "ENGINE_ALIAS\tSales", "", "OWL\tSales.owl"),
-				Files.readAllLines(file));
-	}
-
-	@Test
-	void changePropertiesFileValueLeavesOnlyTheFileInItsFolder() throws IOException {
-		Path file = writeFile("props/engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
-
-		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl");
-
-		try (Stream<Path> files = Files.list(file.getParent())) {
-			assertEquals(List.of(file), files.toList());
-		}
-	}
-
-	@Test
-	void changePropertiesFileValueKeepsTheFilePermissions() throws IOException {
-		assumeTrue(isUnixLike());
-		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
-		Set<PosixFilePermission> ownerWriteGroupRead = PosixFilePermissions.fromString("rw-r-----");
-		Files.setPosixFilePermissions(file, ownerWriteGroupRead);
-
-		InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl");
-
-		assertEquals(ownerWriteGroupRead, Files.getPosixFilePermissions(file));
-	}
-
-	@Test
-	void changePropertiesFileValueThroughASymbolicLinkChangesTheFileItPointsTo() throws IOException {
-		assumeTrue(isUnixLike());
-		Path file = writeFile("engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
-		Path link = Files.createSymbolicLink(this.directory.resolve("link.smss"), file);
-
-		InternalUtility.changePropertiesFileValue(link.toString(), "OWL", "Sales.owl");
-
-		assertTrue(Files.isSymbolicLink(link));
-		assertEquals(List.of("ENGINE\tengine-1", "OWL\tSales.owl"), Files.readAllLines(file));
-	}
-
-	@Test
-	void changePropertiesFileValueLeavesTheFileAsItWasWhenItCannotBeReplaced() throws IOException {
-		assumeTrue(isUnixLike());
-		Path file = writeFile("props/engine.smss", "ENGINE\tengine-1", "OWL\told.owl");
-		Path folder = file.getParent();
-		// A folder that takes no new files stops the replacement
-		Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"));
-		try {
-			// A user that ignores permissions, such as root, can still write there
-			assumeTrue(!Files.isWritable(folder));
-
-			assertThrows(IOException.class,
-					() -> InternalUtility.changePropertiesFileValue(file.toString(), "OWL", "Sales.owl"));
-			assertEquals(List.of("ENGINE\tengine-1", "OWL\told.owl"), Files.readAllLines(file));
-		} finally {
-			Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"));
-		}
 	}
 
 	@Test
@@ -1126,25 +1110,6 @@ class InternalUtilityUnitTests {
 	}
 
 	@Test
-	void copyURLtoFileCopiesTheTextAtAUrlLineByLine() throws IOException {
-		Path source = writeFile("source.csv", "name,age", "Ada,36");
-		Path target = this.directory.resolve("copy.csv");
-
-		InternalUtility.copyURLtoFile(source.toUri().toString(), target.toString());
-
-		assertEquals(List.of("name,age", "Ada,36"), Files.readAllLines(target));
-	}
-
-	@Test
-	void copyURLtoFileWritesNothingForATextItCannotRead() throws IOException {
-		Path target = this.directory.resolve("copy.csv");
-
-		InternalUtility.copyURLtoFile("not a url", target.toString());
-
-		assertEquals(0, Files.size(target));
-	}
-
-	@Test
 	void setOwnerAndGroupPermissionsRecursivelyGivesTheOwnerAndGroupFullAccess() throws Exception {
 		assumeTrue(isUnixLike());
 		Path schema = this.directory.resolve("schema");
@@ -1195,6 +1160,29 @@ class InternalUtilityUnitTests {
 	 * Writes a file under the test's folder, one line per value, creating the
 	 * folders it is in.
 	 */
+	/**
+	 * Where the smss file of the user asset project is on this server.
+	 */
+	/**
+	 * Sets whether this server is part of a cluster, which it reads once from its
+	 * settings.
+	 *
+	 * @param inCluster true for a server that is part of a cluster
+	 */
+	private static void setInCluster(boolean inCluster) throws ReflectiveOperationException {
+		// loading the class reads the setting, so it has to be done before the change
+		MethodHandles.lookup().ensureInitialized(ClusterUtil.class);
+		Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
+		unsafeField.setAccessible(true);
+		Unsafe unsafe = (Unsafe) unsafeField.get(null);
+		Field setting = ClusterUtil.class.getDeclaredField("IS_CLUSTER");
+		unsafe.putBoolean(unsafe.staticFieldBase(setting), unsafe.staticFieldOffset(setting), inCluster);
+	}
+
+	private Path userAssetSmss() {
+		return this.directory.resolve(Constants.USER_FOLDER + "/Asset__" + PROJECT_ID + ".smss");
+	}
+
 	private Path writeFile(String name, String... lines) throws IOException {
 		Path file = this.directory.resolve(name);
 		Files.createDirectories(file.getParent());

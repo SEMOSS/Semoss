@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.sql.Timestamp;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AccessToken;
@@ -48,6 +50,7 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.om.Insight;
 import prerna.util.JdbcTestDatabase;
+import prerna.util.Utility;
 
 /**
  * A run records its owner as an id and a login type, and the worker and the
@@ -67,7 +70,8 @@ class AgentRunStoreUnitTests {
 				+ "WORKSPACE_ID VARCHAR, MODEL_ID VARCHAR, HARNESS_TYPE VARCHAR, JOB_ID VARCHAR, STATUS VARCHAR, "
 				+ "INPUT CLOB, REQUEST_JSON CLOB, INPUT_MESSAGE_ID VARCHAR, FINAL_OUTPUT CLOB, "
 				+ "FINAL_OUTPUT_MESSAGE_ID VARCHAR, ERROR_MESSAGE CLOB, PROGRESS_JSON CLOB, DATE_CREATED TIMESTAMP, "
-				+ "STARTED_AT TIMESTAMP, COMPLETED_AT TIMESTAMP, USER_ID VARCHAR, USER_TYPE VARCHAR)",
+				+ "STARTED_AT TIMESTAMP, COMPLETED_AT TIMESTAMP, USER_ID VARCHAR, USER_TYPE VARCHAR, "
+				+ "QUEUE_STATE VARCHAR)",
 				"CREATE TABLE ROOM (ROOM_ID VARCHAR, USER_ID VARCHAR, ROOM_NAME VARCHAR, IS_ACTIVE BOOLEAN)");
 	}
 
@@ -191,6 +195,166 @@ class AgentRunStoreUnitTests {
 		assertEquals("Agent run cancelled: an admin closed the room", AgentRunStore.getErrorMessage("run1"));
 		assertEquals("Here is the summary.", db.value("SELECT FINAL_OUTPUT FROM AGENT_RUN WHERE RUN_ID = 'run1'"));
 		assertEquals(null, db.value("SELECT FINAL_OUTPUT FROM AGENT_RUN WHERE RUN_ID = 'run2'"));
+	}
+
+	private static final Pair<String, String> ALICE = Pair.with("alice", "MICROSOFT");
+
+	/** A message sent while a run works in the room. */
+	private static AgentRunRequest message(String roomId, String delivery) {
+		return request(roomId).withDelivery(delivery);
+	}
+
+	/** The time before which a claim counts as cut off. */
+	private static Timestamp aMinuteAgo() {
+		return Timestamp.valueOf(Utility.getCurrentSqlTimestampUTC().toLocalDateTime().minusSeconds(60));
+	}
+
+	private Object column(String column, String runId) throws Exception {
+		return db.value("SELECT " + column + " FROM AGENT_RUN WHERE RUN_ID = '" + runId + "'");
+	}
+
+	private void createdAt(String runId, String time) throws Exception {
+		db.execute("UPDATE AGENT_RUN SET DATE_CREATED = TIMESTAMP '2026-10-01 " + time + ":00' WHERE RUN_ID = '"
+				+ runId + "'");
+	}
+
+	@Test
+	void aWaitingMessageIsReadStartedOrRemovedByExactlyOneOfThem() throws Exception {
+		AgentRunStore.insertSubmitted("read", message("r1", "steer"), "alice", "MICROSOFT");
+		AgentRunStore.insertSubmitted("started", message("r1", "steer"), "alice", "MICROSOFT");
+		AgentRunStore.insertSubmitted("removed", message("r1", "after"), "alice", "MICROSOFT");
+
+		// the working run claims it: the queue, a stop and its sender all lose
+		assertEquals(true, AgentRunStore.claimWaitingRun("read"));
+		assertEquals(false, AgentRunStore.claimWaitingRun("read"));
+		assertEquals(false, AgentRunStore.markRunningIfSubmitted("read", "read"));
+		assertEquals(false, AgentRunStore.removeWaitingRun("read", aMinuteAgo()));
+		assertEquals(false, AgentRunStore.markCancelledIfNotTerminal("read", "read", "Agent run cancelled"));
+		assertEquals(true, AgentRunStore.markWaitingRunRead("read", "message-1"));
+		assertEquals(false, AgentRunStore.markWaitingRunRead("read", "message-2"));
+		assertEquals("COMPLETED", column("STATUS", "read"));
+		assertEquals("READ", AgentRunStore.getQueueState("read"));
+		assertEquals("message-1", column("INPUT_MESSAGE_ID", "read"));
+		assertEquals(true, AgentRunStore.hasEnded("read"));
+
+		// the queue starts it: no run reads it and its sender cannot remove it
+		assertEquals(true, AgentRunStore.markRunningIfSubmitted("started", "started"));
+		assertEquals(false, AgentRunStore.claimWaitingRun("started"));
+		assertEquals(false, AgentRunStore.removeWaitingRun("started", aMinuteAgo()));
+		assertEquals("RUNNING", column("STATUS", "started"));
+		assertNull(AgentRunStore.getQueueState("started"));
+		assertEquals(false, AgentRunStore.hasEnded("started"));
+
+		// its sender removes it: no run reads it and the queue never starts it
+		assertEquals(true, AgentRunStore.removeWaitingRun("removed", aMinuteAgo()));
+		assertEquals(false, AgentRunStore.removeWaitingRun("removed", aMinuteAgo()));
+		assertEquals(false, AgentRunStore.claimWaitingRun("removed"));
+		assertEquals(false, AgentRunStore.markRunningIfSubmitted("removed", "removed"));
+		assertEquals("CANCELLED", column("STATUS", "removed"));
+		assertEquals("REMOVED", AgentRunStore.getQueueState("removed"));
+		assertEquals(false, AgentRunStore.hasEnded("missing"));
+	}
+
+	@Test
+	void aClaimThatIsNotSavedGoesBackInLineAndOneCutOffCanBeRemoved() throws Exception {
+		AgentRunStore.insertSubmitted("back", message("r1", "steer"), "alice", "MICROSOFT");
+		AgentRunStore.insertSubmitted("cut-off", message("r1", "steer"), "alice", "MICROSOFT");
+
+		// the save failed: the message waits again, and starts as a run of its own
+		assertEquals(true, AgentRunStore.claimWaitingRun("back"));
+		assertEquals(true, AgentRunStore.releaseWaitingRun("back"));
+		assertEquals(false, AgentRunStore.releaseWaitingRun("back"));
+		assertNull(column("STARTED_AT", "back"));
+		assertEquals(true, AgentRunStore.markRunningIfSubmitted("back", "back"));
+
+		// the run that claimed it died: after a minute its sender can remove it
+		assertEquals(true, AgentRunStore.claimWaitingRun("cut-off"));
+		assertEquals(false, AgentRunStore.removeWaitingRun("cut-off", aMinuteAgo()));
+		db.execute("UPDATE AGENT_RUN SET STARTED_AT = TIMESTAMP '2026-10-01 10:00:00' WHERE RUN_ID = 'cut-off'");
+		assertEquals(true, AgentRunStore.removeWaitingRun("cut-off", aMinuteAgo()));
+	}
+
+	@Test
+	void onlyTheOwnersRunsThatNeverStartedWaitAndAClaimedOneDoesNotHoldTheLine() throws Exception {
+		AgentRunStore.insertSubmitted("working", request("r1"), "alice", "MICROSOFT");
+		AgentRunStore.markRunningIfSubmitted("working", "working");
+		AgentRunStore.insertSubmitted("first", message("r1", "after"), "alice", "MICROSOFT");
+		AgentRunStore.insertSubmitted("second", message("r1", "steer"), "alice", "MICROSOFT");
+		AgentRunStore.insertSubmitted("bobs", message("r1", "steer"), "bob", "MICROSOFT");
+		AgentRunStore.insertSubmitted("other-room", message("r2", "steer"), "alice", "MICROSOFT");
+		createdAt("working", "10:00");
+		createdAt("first", "10:01");
+		createdAt("second", "10:02");
+		createdAt("bobs", "10:03");
+
+		List<AgentRunStore.WaitingRun> waiting = AgentRunStore.getWaitingRuns("r1", ALICE);
+		assertEquals(List.of("first", "second"), waiting.stream().map(AgentRunStore.WaitingRun::runId).toList());
+		// how it is delivered survives the stored request
+		assertEquals(List.of("after", "steer"), waiting.stream().map(run -> run.request().getDelivery()).toList());
+		assertNull(waiting.get(0).claimedAt());
+		assertEquals("working", AgentRunStore.getWorkingRunMap("r1", signedInAs("alice", AuthProvider.MICROSOFT))
+				.get("runId"));
+		assertNull(AgentRunStore.getWorkingRunMap("r1", signedInAs("carol", AuthProvider.MICROSOFT)));
+
+		// the oldest unclaimed run is next; a claimed one is listed but holds nobody up
+		assertEquals(true, AgentRunStore.isOldestSubmittedRunForRoom("first", "r1"));
+		assertEquals(true, AgentRunStore.claimWaitingRun("first"));
+		assertEquals(false, AgentRunStore.isOldestSubmittedRunForRoom("first", "r1"));
+		assertEquals(true, AgentRunStore.isOldestSubmittedRunForRoom("second", "r1"));
+		waiting = AgentRunStore.getWaitingRuns("r1", ALICE);
+		assertEquals(List.of("first", "second"), waiting.stream().map(AgentRunStore.WaitingRun::runId).toList());
+		assertEquals(true, waiting.get(0).claimedAt() != null);
+	}
+
+	@Test
+	void aPausedRunHoldsWhatWasSentAfterIt() throws Exception {
+		AgentRunStore.insertSubmitted("paused", request("r1"), "alice", "MICROSOFT");
+		AgentRunStore.markRunningIfSubmitted("paused", "paused");
+		AgentRunStore.markInputRequired("paused", "paused");
+		AgentRunStore.insertSubmitted("later", message("r1", "steer"), "alice", "MICROSOFT");
+		AgentRunStore.insertSubmitted("elsewhere", message("r2", "steer"), "alice", "MICROSOFT");
+		createdAt("paused", "10:00");
+		createdAt("later", "10:05");
+		createdAt("elsewhere", "10:05");
+
+		assertEquals(true, AgentRunStore.hasOlderPausedRun("later", "r1"));
+		assertEquals(false, AgentRunStore.hasOlderPausedRun("elsewhere", "r2"));
+		// a paused run that is not a waiting message is not one of them
+		assertEquals(List.of("later"),
+				AgentRunStore.getWaitingRuns("r1", ALICE).stream().map(AgentRunStore.WaitingRun::runId).toList());
+
+		// answered: the run goes back in line, ahead of what was sent after it
+		assertEquals(true, AgentRunStore.markResumed("paused", "paused"));
+		assertEquals(false, AgentRunStore.hasOlderPausedRun("paused", "r1"));
+		assertEquals(false, AgentRunStore.hasOlderPausedRun("later", "r1"));
+		assertEquals(true, AgentRunStore.isOldestSubmittedRunForRoom("paused", "r1"));
+		assertEquals(List.of("later"),
+				AgentRunStore.getWaitingRuns("r1", ALICE).stream().map(AgentRunStore.WaitingRun::runId).toList());
+		assertEquals("paused", AgentRunStore.getWorkingRunMap("r1", signedInAs("alice", AuthProvider.MICROSOFT))
+				.get("runId"));
+	}
+
+	@Test
+	void aMessageThatWasReadOrRemovedIsNotARunOfTheRoom() throws Exception {
+		AgentRunStore.insertSubmitted("run1", request("r1"), "alice", "MICROSOFT");
+		AgentRunStore.insertSubmitted("read", message("r1", "steer"), "alice", "MICROSOFT");
+		AgentRunStore.insertSubmitted("removed", message("r1", "after"), "alice", "MICROSOFT");
+		AgentRunStore.insertSubmitted("run2", request("r1"), "alice", "MICROSOFT");
+		createdAt("run1", "10:00");
+		createdAt("read", "10:01");
+		createdAt("removed", "10:02");
+		createdAt("run2", "10:03");
+		AgentRunStore.claimWaitingRun("read");
+		AgentRunStore.markWaitingRunRead("read", "message-1");
+		AgentRunStore.removeWaitingRun("removed", aMinuteAgo());
+		Insight alice = signedInAs("alice", AuthProvider.MICROSOFT);
+
+		assertEquals(Set.of("run1", "run2"), Set.copyOf(
+				AgentRunStore.getRunsForRoomByLogin(alice, "r1").stream().map(run -> run.get("runId")).toList()));
+		assertEquals("run1", AgentRunStore.getPreviousRunId("r1", ALICE, "run2"));
+		// read by id, the row still says what became of the message
+		assertEquals("READ", AgentRunStore.getRunMap("read", alice).get("queueState"));
+		assertEquals(false, AgentRunStore.getRunMap("run1", alice).containsKey("queueState"));
 	}
 
 	@Test

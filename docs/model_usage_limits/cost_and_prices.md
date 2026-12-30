@@ -102,12 +102,12 @@ to fit the output in the cost left.
   one otherwise ("This model has no known prices, so its limits cannot count
   cost"). `getPermissions` returns `costLimitsAvailable` for a model, so the editor
   shows Cost disabled before anything is staged.
-- **Across models** (the User's Total Model Limit, the General Platform Limit and
+- **Across models** (the User's General Limit, the General Platform Limit and
   the Team Total), cost rules count the models with known prices; a model without
   them adds nothing to a cost rule. A token rule in the same limit counts every
   model.
 - **The price at the time of the call.** The guard reads the price entry when it
-  admits a call, and the ticket bills at that entry. The cost goes on the call's
+  admits a call, and the admitted call bills at that entry. The cost goes on the call's
   `MESSAGE` row as `COST_MICROS`. A later price change applies to later calls.
 - **Filling a cost counter from the logs** adds the window's `COST_MICROS`, plus the
   rows logged before calls recorded a cost, priced per model at the model's base

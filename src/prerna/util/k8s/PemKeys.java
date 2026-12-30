@@ -50,9 +50,8 @@ import java.util.regex.Pattern;
  * The JDK reads PKCS#8 ({@code PRIVATE KEY}) but not the SEC1
  * ({@code EC PRIVATE KEY}) that k3s writes, nor PKCS#1
  * ({@code RSA PRIVATE KEY}); both become PKCS#8 by wrapping them in a few DER
- * bytes. BouncyCastle's PEMParser would do it, but SEMOSS ships both of its
- * families (FIPS and jdk18on), and when the FIPS pkix jar loads first it fails
- * on an EC key with a NoSuchMethodError.
+ * bytes. Reading them with the JDK keeps this class independent of which
+ * BouncyCastle jars a deployment provides.
  */
 public final class PemKeys {
 
@@ -98,7 +97,9 @@ public final class PemKeys {
 		return certificates;
 	}
 
-	/** Reads an unencrypted PEM private key. The label identifies the key in errors. */
+	/**
+	 * Reads an unencrypted PEM private key. The label identifies the key in errors.
+	 */
 	public static PrivateKey privateKey(String pem, String what) {
 		byte[] curve = null;
 		for (Block block : blocks(pem, what)) {
@@ -149,9 +150,10 @@ public final class PemKeys {
 	}
 
 	/**
-	 * SEC1 {@code ECPrivateKey ::= SEQUENCE { version, privateKey, [0] parameters, [1] publicKey }}
-	 * becomes PKCS#8 with the curve, taken from [0] or from a separate EC PARAMETERS
-	 * block, in the algorithm identifier.
+	 * SEC1
+	 * {@code ECPrivateKey ::= SEQUENCE { version, privateKey, [0] parameters, [1] publicKey }}
+	 * becomes PKCS#8 with the curve, taken from [0] or from a separate EC
+	 * PARAMETERS block, in the algorithm identifier.
 	 */
 	private static byte[] ecToPkcs8(byte[] sec1, byte[] curveFromParameters, String what) {
 		byte[] curve = curveFromParameters;
