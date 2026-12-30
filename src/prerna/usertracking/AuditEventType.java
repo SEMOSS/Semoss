@@ -126,8 +126,6 @@ public enum AuditEventType {
 	GROUP_DELETE(GROUP_ADMIN, HIGH),
 	/** A member was added to a custom team */
 	GROUP_MEMBER_ADD(GROUP_ADMIN, MEDIUM),
-	/** The end date of a member of a custom team was changed or removed */
-	GROUP_MEMBER_UPDATE(GROUP_ADMIN, MEDIUM),
 	/** A member was removed from a custom team */
 	GROUP_MEMBER_REMOVE(GROUP_ADMIN, MEDIUM),
 	/** A manager was added to a custom team */
@@ -237,12 +235,10 @@ public enum AuditEventType {
 	ENGINE_EXPORT(ENGINE, HIGH),
 	/** A model engine was created */
 	MODEL_CREATE(ENGINE, LOW),
-	/** A model served by KServe or Run:ai was started */
+	/** A model served by KServe was started (its InferenceService's stop annotation lifted) */
 	MODEL_SERVING_START(ENGINE, MEDIUM),
-	/** A model served by KServe or Run:ai was stopped */
+	/** A model served by KServe was stopped (its pods deleted, the GPU freed) */
 	MODEL_SERVING_STOP(ENGINE, MEDIUM),
-	/** A served model's replicas or compute resources were scaled */
-	MODEL_SERVING_SCALE(ENGINE, MEDIUM),
 	/** A model was defined for KServe from the serving catalog */
 	MODEL_SERVING_DEFINE(ENGINE, MEDIUM),
 	/** A model SEMOSS defined for KServe was removed */

@@ -30,6 +30,8 @@ package prerna.auth.utils;
 import java.sql.Connection;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -107,13 +109,6 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 */
 	private static final String CLAIM_ACCOUNT = "UPDATE SMSS_USER SET ID=?, TYPE=?, NAME=COALESCE(?, NAME), "
 			+ "USERNAME=COALESCE(?, USERNAME), EMAIL=COALESCE(?, EMAIL) WHERE ID=?";
-	/**
-	 * Saves the name, username and email a login provider sent for a person,
-	 * keeping the account's own where the value is null: the name, username and
-	 * email, then the login's id and login type
-	 */
-	private static final String UPDATE_OAUTH_USER = "UPDATE SMSS_USER SET NAME=COALESCE(?, NAME), "
-			+ "USERNAME=COALESCE(?, USERNAME), EMAIL=COALESCE(?, EMAIL) WHERE ID=? AND TYPE=?";
 	/**
 	 * Adds a person who signs in with a login provider: the person, when they made
 	 * the account and last signed in, who made it for them, then true, since the
@@ -242,11 +237,11 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 			// an account made for this login that awaits its first sign in is claimed
 			ClaimedAccount claimed = QueryExecutionUtility.write(securityDb,
 					connection -> claimAccountAwaitingLogin(connection, queryUtil, newUser));
-			// Null means no account was claimed. Otherwise grants and limits that moved
-			// are marked changed, and the account's new id is recorded, after the commit
+			// Null means no account was claimed. Otherwise limits that moved are marked
+			// changed, and the account's new id is recorded, after the commit
 			if (claimed != null) {
 				if (claimed.limitsMoved()) {
-					AccessChangeVersion.markChanged();
+					SecurityModelUsageLimitUtils.markChanged();
 				}
 				auditAccountClaimed(claimed.id(), claimed.type(), newUser, addedBy);
 				return false;
@@ -277,8 +272,8 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 							throw new SemossPixelException("User limit exceeded the max value of " + userLimit);
 						}
 					} catch (NumberFormatException e) {
-						classLogger.error("The user limit {} is not a whole number, so no limit is applied",
-								Utility.cleanLogString(userLimitStr), e);
+						classLogger.error("Unable to add or synchronize OAuth user records.", e);
+						classLogger.error("User limit is not a valid numeric value");
 					}
 				}
 
@@ -449,9 +444,8 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 * Moves what an admin set up for a person to the id and login type they sign in
 	 * with the first time, in the caller's transaction: their permissions, the
 	 * model usage limits on their grants and their all-models default, which keeps
-	 * the limits the admin set. The caller calls
-	 * {@link AccessChangeVersion#markChanged()} after its transaction commits, when
-	 * this returns true.
+	 * the limits the admin set. The caller marks the limits changed after its
+	 * transaction commits, when this returns true.
 	 *
 	 * @param connection the connection of the caller's transaction
 	 * @param oldId      the id the admin added the person with
@@ -519,10 +513,10 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 * records the login time, ends the account's wait for its first sign in, and
 	 * saves or loads the token's user metadata. Only the token's values for keys in
 	 * USERMETAKEYS are saved.
-	 *
-	 * @param newUser the login's token, which gets the locked flag, the dates and
-	 *                the metadata
-	 * @throws Exception when the account or the password rules cannot be read
+	 * 
+	 * @param newUser
+	 * @return
+	 * @throws Exception
 	 */
 	public static void validateUserLogin(AccessToken newUser) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -652,12 +646,12 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 				// the grants and limits kept with no login type move to the type
 				return moveAdminAddedUser(connection, id, "", id, type);
 			});
-			// Null means no account was kept with no login type. Grants and limits that
-			// moved are marked changed after the commit
+			// Null means no account was kept with no login type. Limits that moved are
+			// marked changed after the commit
 			if (limitsMoved != null) {
 				classLogger.info("Gave the account {} kept with no login type the login type {}", id, type);
 				if (limitsMoved) {
-					AccessChangeVersion.markChanged();
+					SecurityModelUsageLimitUtils.markChanged();
 				}
 			}
 		} catch (Exception e) {
@@ -750,39 +744,66 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Saves the name, username and email a login provider sent for a person to
-	 * their account. A blank value leaves the one the account has, and the email is
-	 * saved in lower case.
+	 * The statement {@link #updateOAuthUser} runs, setting only the columns that
+	 * have a value. The space before WHERE matters: the driver numbers the
+	 * parameters, and PostgreSQL rejects a parameter that runs straight into a
+	 * keyword ({@code $1WHERE}).
 	 *
-	 * @param existingToken the login's token, with the person's id, login type and
-	 *                      details
-	 * @return true when the account was updated, false when every value is blank or
-	 *         the update fails
-	 * @throws IllegalArgumentException declared for callers; a database error is
-	 *                                  logged and returns false
+	 * @return the statement, or null when no column has a value
+	 */
+	static String buildUpdateOAuthUserQuery(boolean updateName, boolean updateUsername, boolean updateEmail) {
+		List<String> set = new ArrayList<>();
+		if (updateName) {
+			set.add("NAME=?");
+		}
+		if (updateUsername) {
+			set.add("USERNAME=?");
+		}
+		if (updateEmail) {
+			set.add("EMAIL=?");
+		}
+		if (set.isEmpty()) {
+			return null;
+		}
+		return "UPDATE SMSS_USER SET " + String.join(", ", set) + " WHERE ID=? AND TYPE=?";
+	}
+
+	/**
+	 * Update OAuth user credentials
+	 * 
+	 * @param existingUser
+	 * @return
+	 * @throws IllegalArgumentException
 	 */
 	public static boolean updateOAuthUser(AccessToken existingToken) throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		// A blank value is read as null, for which UPDATE_OAUTH_USER keeps the one the
-		// account has
-		String name = ValueUtils.trimToNull(existingToken.getName());
-		String username = ValueUtils.trimToNull(existingToken.getUsername());
-		String email = ValueUtils.trimToNull(existingToken.getEmail());
+		String name = existingToken.getName();
+		String username = existingToken.getUsername();
+		String email = existingToken.getEmail();
+		// Each value is trimmed as it is checked, the email also lower cased, and
+		// only values that are not blank are updated
+		boolean updateName = name != null && !(name = name.trim()).isEmpty();
+		boolean updateUsername = username != null && !(username = username.trim()).isEmpty();
+		boolean updateEmail = email != null && !(email = email.trim().toLowerCase()).isEmpty();
+
+		List<Boolean> hasVal = new ArrayList<>(Arrays.asList(updateName, updateUsername, updateEmail));
+		List<String> values = new ArrayList<>(Arrays.asList(name, username, email));
+
+		String updateQuery = buildUpdateOAuthUserQuery(updateName, updateUsername, updateEmail);
 		// nothing here to update...
-		if (name == null && username == null && email == null) {
+		if (updateQuery == null) {
 			return false;
 		}
-		String lowerCaseEmail = email == null ? null : email.toLowerCase();
-
-		AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
 		try {
-			QueryExecutionUtility.executeUpdate(securityDb, UPDATE_OAUTH_USER, ps -> {
+			QueryExecutionUtility.executeUpdate(securityDb, updateQuery, ps -> {
 				int parameterIndex = 1;
-				// SET
-				queryUtil.setNullableString(ps, parameterIndex++, name);
-				queryUtil.setNullableString(ps, parameterIndex++, username);
-				queryUtil.setNullableString(ps, parameterIndex++, lowerCaseEmail);
-				// WHERE
+				// loop through the set for the values
+				for (int i = 0; i < hasVal.size(); i++) {
+					if (hasVal.get(i)) {
+						ps.setString(parameterIndex++, values.get(i));
+					}
+				}
+				// always ahve the where clause
 				ps.setString(parameterIndex++, existingToken.getId());
 				ps.setString(parameterIndex++, existingToken.getProvider().toString());
 			});
@@ -796,13 +817,6 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		return true;
 	}
 
-	/**
-	 * Locks or unlocks a user's account. A database error is logged and not thrown.
-	 *
-	 * @param isLocked true to lock the account, false to unlock it
-	 * @param userId   the user's id
-	 * @param type     the user's login type
-	 */
 	static void lockUserAccount(boolean isLocked, String userId, AuthProvider type) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String updateQuery = "UPDATE SMSS_USER SET LOCKED=? WHERE ID=? AND TYPE=?";
@@ -821,13 +835,6 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		}
 	}
 
-	/**
-	 * Records that a user signed in now, as the last login on their account. A
-	 * database error is logged and not thrown.
-	 *
-	 * @param userId the user's id
-	 * @param type   the user's login type
-	 */
 	static void updateUserLastLogin(String userId, AuthProvider type) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		// update the user last login
@@ -853,32 +860,26 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 * transaction. Does not create any relations, simply the node. The account
 	 * awaits the person's first sign in, which may claim it under another id (see
 	 * {@link #addOAuthUser(AccessToken, User)}), and the default is kept then.
-	 *
+	 * 
 	 * @param addedBy         the admin adding the person, recorded as the account's
 	 *                        creator
-	 * @param id              the person's user id, which is also the username of a
-	 *                        native user
-	 * @param name            the person's name, or null to take it from their login
-	 *                        provider when they first sign in
-	 * @param email           the person's email, saved in lower case, or null for
-	 *                        none
+	 * @param id
+	 * @param name
+	 * @param email
 	 * @param password        the initial password, which a native user signs in
 	 *                        with; other login types sign in with their provider
 	 *                        and keep no password
 	 * @param type            the login type, such as {@code NATIVE}
-	 * @param phone           the person's phone number, or null for none
-	 * @param phoneextension  the extension of the phone number, or null for none
-	 * @param countrycode     the country code of the phone number, or null for none
-	 * @param admin           whether the person is an admin
-	 * @param publisher       whether the person is a publisher
-	 * @param exporter        whether the person is an exporter
+	 * @param admin
+	 * @param publisher
+	 * @param exporter
 	 * @param modelUsageLimit the person's model usage limit across all models, or
 	 *                        null for no limit defined
 	 * @return true when the person is added, false when an account has their id and
 	 *         login type already
 	 * @throws IllegalArgumentException when the login type is missing, a native
-	 *                                  user has no password, the limit is not
-	 *                                  valid, or the person cannot be saved
+	 *                                  user has no password, or the limit is not
+	 *                                  valid
 	 */
 	public static boolean registerUser(User addedBy, String id, String name, String email, String password, String type,
 			String phone, String phoneextension, String countrycode, boolean admin, boolean publisher, boolean exporter,
@@ -903,7 +904,6 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 * @param id the first admin's user id
 	 * @return true when the account is added, false when an account has the id
 	 *         already
-	 * @throws IllegalArgumentException when the account cannot be saved
 	 */
 	public static boolean registerInitialAdmin(String id) {
 		return addAccount(null, id, null, null, null, null, null, null, null, true, true, true, null);
@@ -916,29 +916,14 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 *
 	 * @param creator         the id and login type of the person making the
 	 *                        account, or null for the first admin's
-	 * @param id              the person's user id, which is also the username of a
-	 *                        native user
-	 * @param name            the person's name, or null to take it from their login
-	 *                        provider when they first sign in
-	 * @param email           the person's email, saved in lower case, or null for
-	 *                        none
-	 * @param password        the initial password, saved only for a native user, or
-	 *                        null for none
 	 * @param type            the login type, such as {@code NATIVE}; null keeps the
 	 *                        account with no login type, as this person under any
 	 *                        login type
-	 * @param phone           the person's phone number, or null for none
-	 * @param phoneextension  the extension of the phone number, or null for none
-	 * @param countrycode     the country code of the phone number, or null for none
-	 * @param admin           whether the person is an admin
-	 * @param publisher       whether the person is a publisher
-	 * @param exporter        whether the person is an exporter
 	 * @param modelUsageLimit the person's model usage limit across all models, or
 	 *                        null for no limit defined
 	 * @return true when the person is added, false when an account has their id and
 	 *         login type already
-	 * @throws IllegalArgumentException when the limit is not valid, or the account
-	 *                                  cannot be saved
+	 * @throws IllegalArgumentException when the limit is not valid
 	 */
 	private static boolean addAccount(Pair<String, String> creator, String id, String name, String email,
 			String password, String type, String phone, String phoneextension, String countrycode, boolean admin,
@@ -961,8 +946,8 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 					throw new SemossPixelException("User limit exceeded the max value of " + userLimit);
 				}
 			} catch (NumberFormatException e) {
-				classLogger.error("The user limit {} is not a whole number, so no limit is applied",
-						Utility.cleanLogString(userLimitStr), e);
+				classLogger.error("Unable to update the user last-login timestamp.", e);
+				classLogger.error("User limit is not a valid numeric value");
 			}
 		}
 
@@ -1046,7 +1031,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 			// Once the insert has committed, mark the limits changed and record the
 			// admin's change
 			if (allModelsDefault != null) {
-				AccessChangeVersion.markChanged();
+				SecurityModelUsageLimitUtils.markChanged();
 				ModelUsageLimitAudit.recordAdminChange(null, allModelsKey, null, allModelsDefault);
 			}
 			Map<String, Object> created = new HashMap<>();
@@ -1061,8 +1046,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to add the account of {}", Utility.cleanLogString(id), e);
-			throw new IllegalArgumentException("An error occurred adding the user", e);
+			classLogger.error("Unable to update the user last-login timestamp.", e);
 		}
 		return true;
 	}

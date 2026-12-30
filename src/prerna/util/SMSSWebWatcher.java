@@ -31,13 +31,14 @@ import java.io.File;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.PermissionTablesLoginTypeMigration;
+import prerna.auth.utils.GrantLoginTypeFill;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.collaboration.CollaborationDbUtils;
@@ -138,7 +139,7 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 		// a person's grants kept with no login type take their id's login type, or
 		// are removed when the id has logins of several types or no account; after
 		// the user tracking database, which keeps the audit of the removals
-		PermissionTablesLoginTypeMigration.typeOrRemoveUntypedGrants();
+		GrantLoginTypeFill.typeOrRemoveUntypedGrants();
 
 		String themingDbName = Constants.THEMING_DB + this.extension;
 		int themingDbNameIndex = ArrayUtilityMethods.calculateIndexOfArray(fileNames, themingDbName);
@@ -179,6 +180,7 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 					SystemEngineRegistry
 							.loadSystemEngine(folderToWatch + "/" + fileNames[modelInferenceLogsDBNameIndex]);
 					ModelInferenceLogsUtils.initModelInferenceLogsDatabase();
+					ModelInferenceLogsUtils.fillMessageLoginTypesInBackground();
 				} catch (Exception e) {
 					classLogger.error("Failed to load and initialize the model inference logs database", e);
 				}

@@ -57,7 +57,6 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
@@ -131,6 +130,19 @@ public final class EngineCloneUtility {
 		 */
 		private String apply(String value) {
 			return value.replace(this.sourceUniqueName, this.cloneUniqueName).replace(this.sourceId, this.cloneId);
+		}
+
+		/**
+		 * Replaces the source folder name and id in the text of a properties file, such
+		 * as an smss, with the clone's. The file holds its values escaped, so the
+		 * folder names are matched and written escaped too.
+		 *
+		 * @param text the properties file text to rewrite
+		 * @return the text pointing at the clone
+		 */
+		private String applyToPropertiesText(String text) {
+			return text.replace(Utility.escapePropertyValue(this.sourceUniqueName),
+					Utility.escapePropertyValue(this.cloneUniqueName)).replace(this.sourceId, this.cloneId);
 		}
 	}
 
@@ -345,12 +357,15 @@ public final class EngineCloneUtility {
 	 * @throws IOException if the file cannot be read or written
 	 */
 	private static void rewriteSmss(File cloneSmss, IdentityRewrite rewrite) throws IOException {
-		SmssFile.update(cloneSmss.toPath(), smss -> {
-			smss.replaceValues((key, value) -> rewrite.apply(value));
-			smss.set(Constants.ENGINE, rewrite.cloneId);
-			smss.set(Constants.ENGINE_ALIAS, rewrite.cloneName);
-			smss.set(Constants.ENGINE_DISPLAY_NAME, rewrite.cloneName);
-		});
+		Path smssPath = cloneSmss.toPath();
+		String content = Files.readString(smssPath, StandardCharsets.UTF_8);
+		Files.writeString(smssPath, rewrite.applyToPropertiesText(content), StandardCharsets.UTF_8);
+
+		Map<String, String> identity = new LinkedHashMap<>();
+		identity.put(Constants.ENGINE, rewrite.cloneId);
+		identity.put(Constants.ENGINE_ALIAS, rewrite.cloneName);
+		identity.put(Constants.ENGINE_DISPLAY_NAME, rewrite.cloneName);
+		InternalUtility.changePropertiesFileValue(cloneSmss.getAbsolutePath(), identity, false);
 	}
 
 	/**

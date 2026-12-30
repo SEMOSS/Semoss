@@ -28,7 +28,6 @@
 package prerna.reactor.collaboration;
 
 import prerna.collaboration.BrainResetUtils;
-import prerna.collaboration.CollaborationBrand;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
@@ -46,7 +45,7 @@ public class BrainResetMyDataReactor extends AbstractCollaborationReactor {
 	public NounMetadata execute() {
 		// the word itself, so a stray call never wipes anything
 		if (!"reset".equals(getString(CONFIRM))) {
-			throw new IllegalArgumentException("Pass confirm=[\"reset\"] to delete all of your " + CollaborationBrand.name() + " data");
+			throw new IllegalArgumentException("Pass confirm=[\"reset\"] to delete all of your Teamwork data");
 		}
 		return mapResult(BrainResetUtils.resetMyData(getUser()));
 	}

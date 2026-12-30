@@ -160,38 +160,17 @@ class SymlinkHelperUnitTests {
 
 		SymlinkHelper.copyForViewer(appRoot, copy);
 
-		Path script = copy.resolve("version/assets/py/script.py");
-		for (Path part : new Path[] { copy, copy.resolve("version/assets"), script }) {
-			assertHasNoWritePermission(part, part.toString());
-			assertTrue(Files.getPosixFilePermissions(part).contains(PosixFilePermission.OTHERS_READ), part.toString());
+		for (Path part : new Path[] { copy, copy.resolve("version/assets"), copy.resolve("version/assets/py/script.py") }) {
+			Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(part);
+			assertFalse(permissions.contains(PosixFilePermission.OWNER_WRITE), part.toString());
+			assertFalse(permissions.contains(PosixFilePermission.GROUP_WRITE), part.toString());
+			assertFalse(permissions.contains(PosixFilePermission.OTHERS_WRITE), part.toString());
+			assertTrue(permissions.contains(PosixFilePermission.OTHERS_READ), part.toString());
 		}
-		assertWritingIsRefused(script, script.toString());
+		assertThrows(AccessDeniedException.class,
+				() -> Files.write(copy.resolve("version/assets/py/script.py"), new byte[] { 1 }));
 		assertFalse(Files.exists(copy.resolve("version/assets/java")));
 		SymlinkHelper.makeWritable(copy);
-	}
-
-	/**
-	 * Checks that the permissions of a copied file or folder let nobody write to
-	 * it, not even its owner.
-	 */
-	private static void assertHasNoWritePermission(Path part, String message) throws IOException {
-		Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(part);
-		assertFalse(permissions.contains(PosixFilePermission.OWNER_WRITE), message);
-		assertFalse(permissions.contains(PosixFilePermission.GROUP_WRITE), message);
-		assertFalse(permissions.contains(PosixFilePermission.OTHERS_WRITE), message);
-	}
-
-	/**
-	 * Checks that writing to a copied file fails. Root can write to a file whatever
-	 * its permissions are, so there is nothing to check when root runs the tests,
-	 * as in a container.
-	 */
-	private static void assertWritingIsRefused(Path file, String message) throws IOException {
-		// the owner of the copy is the user who runs the tests
-		boolean root = Integer.valueOf(0).equals(Files.getAttribute(file, "unix:uid"));
-		if (!root) {
-			assertThrows(AccessDeniedException.class, () -> Files.writeString(file, "tampered"), message);
-		}
 	}
 
 	@Test
@@ -557,9 +536,13 @@ class SymlinkHelperUnitTests {
 					mode + ": nested py file not copied");
 			assertFalse(Files.exists(chrootPy.resolve("__pycache__")), mode + ": __pycache__ should be skipped");
 
-			assertHasNoWritePermission(chrootPy, mode + ": py/ dir is writable");
-			assertHasNoWritePermission(chrootPy.resolve("semoss.py"), mode + ": py/ file is writable");
-			assertWritingIsRefused(chrootPy.resolve("semoss.py"), mode + ": writing to copied py/ file should fail");
+			Set<PosixFilePermission> dirPerms = Files.getPosixFilePermissions(chrootPy);
+			Set<PosixFilePermission> filePerms = Files.getPosixFilePermissions(chrootPy.resolve("semoss.py"));
+			assertFalse(dirPerms.contains(PosixFilePermission.OWNER_WRITE), mode + ": py/ dir is writable");
+			assertFalse(filePerms.contains(PosixFilePermission.OWNER_WRITE), mode + ": py/ file is writable");
+			assertThrows(AccessDeniedException.class,
+					() -> Files.writeString(chrootPy.resolve("semoss.py"), "tampered"),
+					mode + ": writing to copied py/ file should fail");
 
 			helper.removeChrootFolder();
 			assertFalse(Files.exists(chroot), mode + ": removeChrootFolder should delete read-only py/ copy");
@@ -747,10 +730,6 @@ class SymlinkHelperUnitTests {
 		}
 	}
 
-	/**
-	 * Creates the app_root folder of a project with one file in each kind of
-	 * folder: those that are copied for a viewer, and those that are left out.
-	 */
 	private Path project() throws IOException {
 		Path appRoot = this.folder.resolve("semosshome/project/Orders__" + PROJECT_ID + "/app_root");
 		write(appRoot.resolve("version/assets/py/script.py"));
@@ -762,10 +741,6 @@ class SymlinkHelperUnitTests {
 		return appRoot;
 	}
 
-	/**
-	 * Creates a file and the folders above it. The file holds its own name, so a
-	 * test can tell which file it reads.
-	 */
 	private static void write(Path file) throws IOException {
 		Files.createDirectories(file.getParent());
 		Files.write(file, file.getFileName().toString().getBytes(StandardCharsets.UTF_8));

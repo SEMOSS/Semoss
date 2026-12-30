@@ -33,7 +33,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
-import java.util.Map;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -62,68 +61,6 @@ class ReactorDefinitionTest {
 					.key("count", key -> key.type(Integer.class))
 					.key("value", key -> key.type(Object.class).description("Any value"))
 					.outputList(String.class, "The names found");
-		}
-	}
-
-	enum Period {
-		DAY, WEEK
-	}
-
-	record Range(int from, int to) {
-	}
-
-	/** Says which values each kind of key takes, with every keyword a key has. */
-	static class LimitedReactor extends AbstractReactor {
-		LimitedReactor() {
-			this.keysToGet = new String[] { "count", "ratio", "code", "tags", "options", "period", "sort", "range" };
-			this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0 };
-		}
-
-		@Override
-		public NounMetadata execute() {
-			return null;
-		}
-
-		@Override
-		public ReactorDefinition getReactorDefinition() {
-			return super.getReactorDefinition()
-					.key("count", key -> key.type(Integer.class).minimum(1).maximum(100).multipleOf(5).defaultValue(25))
-					.key("ratio", key -> key.type(Double.class).exclusiveMinimum(0).exclusiveMaximum(1.5))
-					.key("code",
-							key -> key.minLength(2).maxLength(8).pattern("^[A-Z]+$").format("hostname")
-									.examples(List.of("AB", "ABC")).deprecated(true))
-					.key("tags", key -> key.list(String.class).minItems(1).maxItems(3).uniqueItems(true))
-					.key("options", key -> key.type(Map.class).minProperties(1).maxProperties(4))
-					.key("period", key -> key.type(Period.class).defaultValue(Period.WEEK))
-					.key("sort", key -> key.allowedValues(List.of("asc", "desc")))
-					.key("range", key -> key.type(Range.class));
-		}
-	}
-
-	/** Removes a limit its parent set and turns two flags off. */
-	static class LessLimitedReactor extends LimitedReactor {
-		@Override
-		public ReactorDefinition getReactorDefinition() {
-			return super.getReactorDefinition().key("count", key -> key.maximum(null))
-					.key("code", key -> key.deprecated(false)).key("tags", key -> key.uniqueItems(false));
-		}
-	}
-
-	/** Gives values JSON Schema does not allow. */
-	static class InvalidLimitsReactor extends AbstractReactor {
-		InvalidLimitsReactor() {
-			this.keysToGet = new String[] { "a" };
-		}
-
-		@Override
-		public NounMetadata execute() {
-			return null;
-		}
-
-		@Override
-		public ReactorDefinition getReactorDefinition() {
-			return super.getReactorDefinition().key("a",
-					key -> key.minLength(-1).multipleOf(0).allowedValues(List.of()).maxLength(5));
 		}
 	}
 
@@ -266,14 +203,6 @@ class ReactorDefinitionTest {
 		return reactor.asMcpTool().getJSONObject("inputSchema").getJSONObject("properties").getJSONObject(key);
 	}
 
-	/** Checks a key's schema, apart from its title and description. */
-	private static void assertSchema(IReactor reactor, String key, String expected) {
-		JSONObject schema = property(reactor, key);
-		schema.remove("title");
-		schema.remove("description");
-		assertTrue(new JSONObject(expected).similar(new JSONObject(schema.toString())), key + " is " + schema);
-	}
-
 	private static List<Object> required(IReactor reactor) {
 		return reactor.asMcpTool().getJSONObject("inputSchema").getJSONArray("required").toList();
 	}
@@ -309,62 +238,6 @@ class ReactorDefinitionTest {
 		assertEquals("string", property(reactor, "value").getString("type"), "MCP has no type for any value");
 		assertEquals("integer", property(reactor, "limit").getString("type"), "an untyped key keeps the default");
 		assertEquals(List.of("ids"), required(reactor));
-	}
-
-	@Test
-	void mcpToolSaysWhichValuesEachKeyTakes() {
-		LimitedReactor reactor = new LimitedReactor();
-
-		assertSchema(reactor, "count", """
-				{"type":"integer","minimum":1,"maximum":100,"multipleOf":5,"default":25}""");
-		assertSchema(reactor, "ratio", """
-				{"type":"number","exclusiveMinimum":0,"exclusiveMaximum":1.5}""");
-		assertSchema(reactor, "code", """
-				{"type":"string","minLength":2,"maxLength":8,"pattern":"^[A-Z]+$","format":"hostname",\
-				"examples":["AB","ABC"],"deprecated":true}""");
-		assertSchema(reactor, "tags", """
-				{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":3,"uniqueItems":true}""");
-		assertSchema(reactor, "options", """
-				{"type":"object","minProperties":1,"maxProperties":4}""");
-		assertSchema(reactor, "period", """
-				{"type":"string","enum":["DAY","WEEK"],"default":"WEEK"}""");
-		assertSchema(reactor, "sort", """
-				{"type":"string","enum":["asc","desc"]}""");
-		assertSchema(reactor, "range", """
-				{"type":"object","properties":{"from":{"type":"integer"},"to":{"type":"integer"}},\
-				"required":["from","to"]}""");
-		assertTrue(reactor.getReactorDefinition().getProblems().isEmpty());
-	}
-
-	@Test
-	void aKeyThatSetsNoLimitsHasOnlyItsTypeInItsSchema() {
-		DefinedReactor reactor = new DefinedReactor();
-
-		assertTrue(reactor.getReactorDefinition().getKey("limit").getSchemaKeywords().isEmpty());
-		assertSchema(reactor, "limit", "{\"type\":\"integer\"}");
-	}
-
-	@Test
-	void aSubclassCanRemoveALimitItsParentSet() {
-		LessLimitedReactor reactor = new LessLimitedReactor();
-
-		assertFalse(property(reactor, "count").has("maximum"));
-		assertEquals(1, property(reactor, "count").getInt("minimum"), "the parent's other limits stay");
-		assertFalse(property(reactor, "code").has("deprecated"));
-		assertFalse(property(reactor, "tags").has("uniqueItems"));
-	}
-
-	@Test
-	void leavesOutALimitJsonSchemaDoesNotAllowAndRecordsIt() {
-		InvalidLimitsReactor reactor = new InvalidLimitsReactor();
-		String start = InvalidLimitsReactor.class.getName() + " gives the key \"a\" ";
-
-		assertEquals(
-				List.of(start + "a minLength of -1, which cannot be negative",
-						start + "a multipleOf of 0, which has to be above 0",
-						start + "no allowed values, so nothing could be passed for it"),
-				reactor.getReactorDefinition().getProblems());
-		assertSchema(reactor, "a", "{\"type\":\"string\",\"maxLength\":5}");
 	}
 
 	@Test

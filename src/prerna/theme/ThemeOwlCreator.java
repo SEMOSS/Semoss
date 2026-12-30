@@ -77,14 +77,6 @@ public class ThemeOwlCreator extends AbstractOwlCreator {
 				Pair.with("IS_LATEST", BOOLEAN_DATATYPE_NAME),
 				Pair.with("CREATED_BY", VARCHAR_255),
 				Pair.with("CREATED_BY_TYPE", VARCHAR_255)));
-
-		// ADMIN_THEME.ID is how ThemeSeeder and every theme call find a theme, so no two rows share one
-		addIndex(OwlIndex.unique("ADMIN_THEME_ID_UNIQUE", "ADMIN_THEME", "ID"));
-
-		// the one row that remembers which seed set (the top-level "id" of default-themes.json) was
-		// last applied, so ThemeSeeder seeds again only when that id changes
-		addTable("THEME_SEED", Arrays.asList(
-				Pair.with("SEED_ID", VARCHAR_255)));
 		// @formatter:on
 	}
 }

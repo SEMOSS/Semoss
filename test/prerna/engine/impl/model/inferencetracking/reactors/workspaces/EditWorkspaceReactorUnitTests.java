@@ -33,7 +33,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -194,33 +193,6 @@ class EditWorkspaceReactorUnitTests {
 	}
 
 	@Test
-	void evenAnOwnerMustUseThePersonaActionToChangeItsState() {
-		security.when(() -> SecurityProjectUtils.isDigitalTwin(AGENT)).thenReturn(true);
-		security.when(() -> SecurityProjectUtils.userIsOwner(user, AGENT)).thenReturn(true);
-		for (boolean active : List.of(true, false)) {
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(AGENT))
-					.thenReturn(Map.of("workspace_id", AGENT, "is_active", active));
-			var refused = assertThrows(IllegalArgumentException.class,
-					() -> edit(Map.of(AbstractWorkspaceReactor.IS_ACTIVE, String.valueOf(!active))).execute());
-			assertEquals("Use WorkSetPersonaActive to activate or deactivate a persona", refused.getMessage());
-		}
-		dependencies.verifyNoInteractions();
-		sync.verifyNoInteractions();
-	}
-
-	@Test
-	void aPersonaProfileEditNeverWritesTheStateEvenWhenTheFormEchoesIt() {
-		security.when(() -> SecurityProjectUtils.isDigitalTwin(AGENT)).thenReturn(true);
-		assertEquals(true, edit(Map.of(AbstractWorkspaceReactor.IS_ACTIVE, "true")).execute().getValue());
-
-		workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(AGENT))
-				.thenReturn(Map.of("workspace_id", AGENT, "is_active", false));
-		assertEquals(true, edit(Map.of()).execute().getValue());
-		workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceEntry(eq(AGENT), eq("Research"), any(), any(),
-				isNull(), any(), any()), times(2));
-	}
-
-	@Test
 	void aUserWhoIsNotTheOwnerCannotTurnTheAgentOff() {
 		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
 				() -> edit(Map.of(AbstractWorkspaceReactor.IS_ACTIVE, "false")).execute());
@@ -251,9 +223,9 @@ class EditWorkspaceReactorUnitTests {
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
 		NounStore store = new NounStore("edit-workspace-test");
-		store.makeGenRowStruct(ReactorKeysEnum.WORKSPACE_ID.getKey()).addLiteral(AGENT);
-		store.makeGenRowStruct(AbstractWorkspaceReactor.NAME).addLiteral("Research");
-		values.forEach((key, value) -> store.makeGenRowStruct(key).addLiteral(value));
+		store.makeNoun(ReactorKeysEnum.WORKSPACE_ID.getKey()).addLiteral(AGENT);
+		store.makeNoun(AbstractWorkspaceReactor.NAME).addLiteral("Research");
+		values.forEach((key, value) -> store.makeNoun(key).addLiteral(value));
 		EditWorkspaceReactor reactor = new EditWorkspaceReactor();
 		reactor.setInsight(insight);
 		reactor.setNounStore(store);

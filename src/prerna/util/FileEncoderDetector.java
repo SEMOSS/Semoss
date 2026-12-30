@@ -34,12 +34,11 @@ import org.apache.commons.fileupload2.core.FileItem;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.apache.tika.detect.DefaultDetector;
+import org.apache.tika.config.TikaConfig;
 import org.apache.tika.detect.Detector;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.metadata.TikaCoreProperties;
-import org.apache.tika.parser.ParseContext;
 import org.mozilla.universalchardet.UniversalDetector;
 
 public class FileEncoderDetector {
@@ -64,12 +63,13 @@ public class FileEncoderDetector {
 			String filetype = FilenameUtils.getExtension(item.getName());
 			String mimeType = null;
 
-			Detector detector = new DefaultDetector();
+			TikaConfig config = TikaConfig.getDefaultConfig();
+			Detector detector = config.getDetector();
 			Metadata metadata = new Metadata();
 			metadata.add(TikaCoreProperties.RESOURCE_NAME_KEY, item.getName());
 
 			try (TikaInputStream stream = TikaInputStream.get(this.item.getInputStream())) {
-				mimeType = detector.detect(stream, metadata, new ParseContext()).toString();
+				mimeType = detector.detect(stream, metadata).toString();
 			} catch (IOException e) {
 				classLogger.error(Constants.ERROR_MESSAGE, e);
 			}
