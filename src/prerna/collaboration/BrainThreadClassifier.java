@@ -66,8 +66,6 @@ public final class BrainThreadClassifier {
 	private static final Logger classLogger = LogManager.getLogger(BrainThreadClassifier.class);
 
 	// threads classified at once; RDF_Map COLLAB_CLASSIFY_PARALLEL raises it for a model that keeps up
-	// first words of an ask's reason when its sender looks like someone imitating a known org
-	static final String SENDER_WARNING = "Check the sender: ";
 	private static final int PARALLEL = 8;
 	private static final int MAX_PARALLEL = 32;
 	// what one model call reads by default: the newest message and up to nine before it, 12,000 characters in
@@ -141,9 +139,6 @@ public final class BrainThreadClassifier {
 	// same as classify, as a background job polled with BrainGetJob(kind=classify);
 	// results stay out of the job row
 	public static Map<String, Object> start(User user, List<String> threadIds) {
-		if (!CollaborationUtils.brainEnabled()) {
-			throw new IllegalArgumentException("Thread classification is off in live mode.");
-		}
 		// fail here, not inside the job, when no model is set or the caller cannot use
 		// it
 		requireEngine(user);
@@ -185,9 +180,6 @@ public final class BrainThreadClassifier {
 
 	/** Topic-review provenance is retained on the filing job for exact resume/retry. */
 	static Map<String, Object> startTopics(User user, Map<String, Object> provenance) {
-		if (!CollaborationUtils.brainEnabled()) {
-			throw new IllegalArgumentException("Topics are off in live mode.");
-		}
 		requireEngine(user);
 		var owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> params = new LinkedHashMap<>(provenance);
@@ -205,6 +197,8 @@ public final class BrainThreadClassifier {
 					for (String key : new String[] { "classifier", "threads", "topics", "errors" }) {
 						job.count(key, summary.get(key));
 					}
+					// the backlog's work items, now that its threads have topics
+					WorkPipeline.firstBuild(user);
 				});
 	}
 
@@ -302,11 +296,6 @@ public final class BrainThreadClassifier {
 
 	static Map<String, Object> classify(User user, Insight insight, List<String> threadIds, boolean dryRun,
 			Progress progress) {
-		if (!CollaborationUtils.brainEnabled()) {
-			Map<String, Object> skipped = summary("live", dryRun, List.of());
-			skipped.put("skipped", "live");
-			return skipped;
-		}
 		Context ctx = context(user, insight, dryRun);
 		String ownerId = ctx.ownerId();
 		String ownerType = ctx.ownerType();
@@ -579,7 +568,7 @@ public final class BrainThreadClassifier {
 		String fromDomain = BrainMailImport.domain((String) newest.get("fromAddress"));
 		String imitated = BrainOrgDomains.lookalike(fromDomain, ctx.knownOrgs());
 		if (imitated != null) {
-			reasons.add(0, SENDER_WARNING + BrainOrgDomains.org(fromDomain) + " is not " + imitated);
+			reasons.add(0, WorkTaskUtils.SENDER_WARNING + BrainOrgDomains.org(fromDomain) + " is not " + imitated);
 			urgency = Math.min(urgency, 1);
 		}
 		long age = ageDays((String) newest.get("at"));

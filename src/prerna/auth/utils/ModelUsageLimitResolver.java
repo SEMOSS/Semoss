@@ -46,7 +46,6 @@ import org.javatuples.Pair;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.access.EngineGrantee;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
 import prerna.auth.access.ModelUsageLimitPath;
@@ -78,12 +77,11 @@ import prerna.util.ValueUtils;
  * </p>
  *
  * <p>
- * A call an app's custom reactors or another engine's own code make, when the
- * model gives that app or engine a permission, has one more source, the App
- * Limit or the Engine Limit, after the person's teams and before public use. It
- * applies to a person whose only way to the model is the app or engine, one
- * with no grant of their own and no team's grant; for anyone else the step is
- * skipped.
+ * A call an app's custom reactors make, when the model gives the app a
+ * permission, has one more source, the App Limit, after the person's teams and
+ * before public use. It applies to a person whose only way to the model is the
+ * app, one with no grant of their own and no team's grant; for anyone else the
+ * step is skipped.
  * </p>
  *
  * <ul>
@@ -164,8 +162,6 @@ public final class ModelUsageLimitResolver {
 		if (user == null) {
 			throw new IllegalArgumentException("Sign in to use models");
 		}
-		// Every login once, the primary one first. The order decides whose limit counts
-		// when several logins have one
 		Pair<String, String> primary = User.getPrimaryUserIdAndTypePair(user);
 		List<Pair<String, String>> logins = new ArrayList<>();
 		logins.add(primary);
@@ -176,7 +172,6 @@ public final class ModelUsageLimitResolver {
 		}
 		List<TeamMembership> teams = new ArrayList<>();
 		Set<String> seen = new HashSet<>();
-		// The primary login's teams come first, then the other logins' in turn
 		AuthProvider primaryLogin = user.getPrimaryLogin();
 		List<AuthProvider> ordered = new ArrayList<>();
 		ordered.add(primaryLogin);
@@ -190,8 +185,6 @@ public final class ModelUsageLimitResolver {
 			if (token == null) {
 				continue;
 			}
-			// A login's custom teams come from the security database and its login
-			// provider teams from its sign-in; a team two logins share counts once
 			for (TeamMembership membership : readCustomMemberships(token.getId(), login.getLabel())) {
 				if (seen.add(membership.teamType() + ":" + membership.teamId())) {
 					teams.add(membership);
@@ -238,30 +231,24 @@ public final class ModelUsageLimitResolver {
 
 	/**
 	 * Resolves how limits apply to a person on a model for a call the custom
-	 * reactors of an app, or the own code of another engine, make, when the model
-	 * gives that app or engine a permission. The path has one more source, the App
-	 * Limit or the Engine Limit, after the person's teams and before public use. It
-	 * applies to a person whose only way to the model is the app or engine: one
-	 * with no grant of their own and no team's grant. For anyone else the step is
-	 * skipped.
+	 * reactors of an app make, when the model gives the app a permission. The path
+	 * has one more source, the App Limit, after the person's teams and before
+	 * public use. It applies to a person whose only way to the model is the app:
+	 * one with no grant of their own and no team's grant. For anyone else the step
+	 * is skipped.
 	 *
-	 * @param person   the person the call runs for
-	 * @param engineId the model
-	 * @param grantee  the app or engine making the call, which the model gives a
-	 *                 permission, or null for a call no such app or engine makes
+	 * @param person       the person the app's reactor runs for
+	 * @param engineId     the model
+	 * @param appProjectId the app making the call, which the model gives a
+	 *                     permission, or null for a call no such app makes
 	 * @return how limits apply to the call
-	 * @throws IllegalArgumentException when the app or engine does not exist
+	 * @throws IllegalArgumentException when the app does not exist
 	 */
-	public static ModelUsageLimitPath resolve(Person person, String engineId, EngineGrantee grantee) {
-		if (grantee != null) {
-			if (grantee.isProject() && !SecurityProjectUtils.projectExists(grantee.engineId())) {
-				throw new IllegalArgumentException("App " + grantee.engineId() + " does not exist");
-			}
-			if (!grantee.isProject() && !SecurityEngineUtils.engineExists(grantee.engineId())) {
-				throw new IllegalArgumentException("Engine " + grantee.engineId() + " does not exist");
-			}
+	public static ModelUsageLimitPath resolve(Person person, String engineId, String appProjectId) {
+		if (appProjectId != null && !SecurityProjectUtils.projectExists(appProjectId)) {
+			throw new IllegalArgumentException("App " + appProjectId + " does not exist");
 		}
-		return resolve(person, EngineContext.load(engineId), grantee);
+		return resolve(person, EngineContext.load(engineId), appProjectId);
 	}
 
 	/**
@@ -282,23 +269,11 @@ public final class ModelUsageLimitResolver {
 		return paths;
 	}
 
-	/**
-	 * Works out how limits apply to a person on a model from the model's grants and
-	 * limits: the ceilings, each source a call could be billed to in the order they
-	 * apply, and the first of them with a limit defined, which is billed.
-	 *
-	 * @param person  the person, with every login and team
-	 * @param context the model's grants and limits
-	 * @param grantee the app, agent or engine making the call with the permission
-	 *                the model gives it, or null
-	 * @return how limits apply to the person on the model
-	 */
-	private static ModelUsageLimitPath resolve(Person person, EngineContext context, EngineGrantee grantee) {
+	private static ModelUsageLimitPath resolve(Person person, EngineContext context, String appProjectId) {
 		String engineId = context.engineId;
 		ModelUsageLimitPath path = new ModelUsageLimitPath(engineId, person.userId(), person.type());
 
-		// The ceilings, which hold for every call
-		// whichever source is billed: the model's total
+		// the ceilings: the model's total
 		ModelUsageLimitKey modelTotal = ModelUsageLimitKey.modelTotal(engineId);
 		Step modelTotalStep = new Step(Layer.CEILING, StepLimitType.MODEL_TOTAL, modelTotal,
 				context.engineLimits.get(modelTotal));
@@ -307,17 +282,14 @@ public final class ModelUsageLimitResolver {
 		}
 		path.addCeiling(modelTotalStep);
 
-		// Of the person's teams, the ones the model gives access to. A team without a
-		// grant on the model has no part in its limits
+		// the person's teams with a grant on the model, and the people's limits that
+		// are not on the model: all-models defaults and team totals
 		List<TeamMembership> teamsWithGrant = new ArrayList<>();
 		for (TeamMembership membership : person.teams()) {
 			if (context.teamGrants.containsKey(teamKey(membership.teamId(), membership.teamType()))) {
 				teamsWithGrant.add(membership);
 			}
 		}
-		// The limits that are not on this model, read together in one query: the User's
-		// General Limit of each login, each team's Team Total, and the General Platform
-		// Limit. The model's own limits are already in context
 		List<ModelUsageLimitKey> personal = new ArrayList<>();
 		for (Pair<String, String> login : person.logins()) {
 			personal.add(ModelUsageLimitKey.allModels(login.getValue0(), login.getValue1()));
@@ -328,30 +300,27 @@ public final class ModelUsageLimitResolver {
 		personal.add(ModelUsageLimitKey.platform());
 		Map<ModelUsageLimitKey, ModelUsageLimit> personalLimits = SecurityModelUsageLimitUtils.getLimits(personal);
 
-		// From here on, the sources a call can be billed to, in the order they apply.
-		// 1. The Direct Limit: the first login, primary first, whose grant has a limit
-		// defined, or else the first login with a grant
+		// 1. direct: the first login, primary first, whose grant has a limit defined,
+		// or else the first login with a grant
 		Step direct = null;
 		for (Pair<String, String> login : person.logins()) {
-			if (!context.directGrants.contains(login)) {
+			if (!context.directGrantUserIds.contains(login.getValue0())) {
 				continue;
 			}
 			ModelUsageLimitKey key = ModelUsageLimitKey.direct(engineId, login.getValue0(), login.getValue1());
-			Step step = new Step(Layer.SOURCE, StepLimitType.DIRECT, key, SecurityModelUsageLimitUtils
+			Step step = new Step(Layer.BILLED, StepLimitType.DIRECT, key, SecurityModelUsageLimitUtils
 					.findDirectLimit(context.engineLimits, engineId, login.getValue0(), login.getValue1()));
 			if (direct == null || (!direct.isDefined() && step.isDefined())) {
 				direct = step;
 			}
 		}
-		// No login has a grant: the step is skipped, under the primary login
 		if (direct == null) {
-			direct = new Step(Layer.SOURCE, StepLimitType.DIRECT,
+			direct = new Step(Layer.BILLED, StepLimitType.DIRECT,
 					ModelUsageLimitKey.direct(engineId, person.userId(), person.type()), null).skipped(Reason.NO_GRANT);
 		}
 		path.addStep(direct);
 
-		// 2. Team Limits: the teams with a limit
-		// defined in billing order, then the rest
+		// 2. teams: the ones with a limit defined in billing order, then the rest
 		List<Step> definedTeams = new ArrayList<>();
 		List<Step> otherTeams = new ArrayList<>();
 		Map<Step, Timestamp> accessSince = new HashMap<>();
@@ -359,7 +328,7 @@ public final class ModelUsageLimitResolver {
 			ModelUsageLimitKey key = ModelUsageLimitKey.team(engineId, membership.teamId(), membership.teamType());
 			ModelUsageLimitKey totalKey = ModelUsageLimitKey.teamTotal(membership.teamId(), membership.teamType());
 			Timestamp granted = context.teamGrants.get(teamKey(membership.teamId(), membership.teamType()));
-			Step step = new Step(Layer.SOURCE, StepLimitType.TEAM, key, context.engineLimits.get(key))
+			Step step = new Step(Layer.BILLED, StepLimitType.TEAM, key, context.engineLimits.get(key))
 					.withTeamTotal(totalKey, personalLimits.get(totalKey))
 					// the person could use the model through the team only once both had
 					// happened: they joined the team and the team got its grant
@@ -375,36 +344,31 @@ public final class ModelUsageLimitResolver {
 		definedTeams.forEach(path::addStep);
 		otherTeams.forEach(path::addStep);
 
-		// 3. The App Limit or Engine Limit, only on a call made with the permission the
-		// model gives an app, an agent or an engine. limitKeyOn names that limit
-		Step granted = null;
-		boolean grantApplies = false;
-		if (grantee != null) {
-			ModelUsageLimitKey granteeKey = grantee.limitKeyOn(engineId);
-			granted = new Step(Layer.SOURCE, StepLimitType.ofGrantee(granteeKey), granteeKey,
-					context.engineLimits.get(granteeKey));
-			// The app's or engine's limit applies only to a person whose one way to the
-			// model is that app or engine: no grant of their own and no team's grant
-			grantApplies = direct.getReason() == Reason.NO_GRANT && teamsWithGrant.isEmpty();
-			if (!grantApplies) {
-				granted.skipped(Reason.HAS_GRANT);
+		Step app = null;
+		boolean appApplies = false;
+		if (appProjectId != null) {
+			ModelUsageLimitKey appKey = ModelUsageLimitKey.app(engineId, appProjectId);
+			app = new Step(Layer.BILLED, StepLimitType.APP, appKey, context.engineLimits.get(appKey));
+			appApplies = direct.getReason() == Reason.NO_GRANT && teamsWithGrant.isEmpty();
+			if (!appApplies) {
+				app.skipped(Reason.HAS_GRANT);
 			}
-			path.addStep(granted);
+			path.addStep(app);
 		}
 
-		// 4. The Public Use Limit, only on a public model
+		// 3. public use, only on a public model
 		ModelUsageLimitKey publicUseKey = ModelUsageLimitKey.publicUse(engineId);
-		Step publicUse = new Step(Layer.SOURCE, StepLimitType.PUBLIC, publicUseKey,
+		Step publicUse = new Step(Layer.BILLED, StepLimitType.PUBLIC, publicUseKey,
 				context.engineLimits.get(publicUseKey));
 		if (!context.isPublic) {
 			publicUse.skipped(Reason.NOT_PUBLIC);
 		}
 		path.addStep(publicUse);
 
-		// 5. The User's General Limit: the first login with one defined, primary first,
+		// 4. the all-models default: the first login with one defined, primary first,
 		// or else the primary login's
 		ModelUsageLimitKey primaryAllModels = ModelUsageLimitKey.allModels(person.userId(), person.type());
-		Step allModels = new Step(Layer.SOURCE, StepLimitType.ALL_MODELS, primaryAllModels,
+		Step allModels = new Step(Layer.BILLED, StepLimitType.ALL_MODELS, primaryAllModels,
 				personalLimits.get(primaryAllModels));
 		for (Pair<String, String> login : person.logins()) {
 			if (allModels.isDefined()) {
@@ -413,19 +377,18 @@ public final class ModelUsageLimitResolver {
 			ModelUsageLimitKey key = ModelUsageLimitKey.allModels(login.getValue0(), login.getValue1());
 			ModelUsageLimit limit = personalLimits.get(key);
 			if (limit != null) {
-				allModels = new Step(Layer.SOURCE, StepLimitType.ALL_MODELS, key, limit);
+				allModels = new Step(Layer.BILLED, StepLimitType.ALL_MODELS, key, limit);
 			}
 		}
 		path.addStep(allModels);
 
-		// 6. The General Platform Limit, for everyone no limit above applies to
-		Step platform = new Step(Layer.SOURCE, StepLimitType.PLATFORM, ModelUsageLimitKey.platform(),
+		// 5. the platform default
+		Step platform = new Step(Layer.BILLED, StepLimitType.PLATFORM, ModelUsageLimitKey.platform(),
 				personalLimits.get(ModelUsageLimitKey.platform()));
 		path.addStep(platform);
 
-		// The first of the six with a limit defined is billed, and the ones after it do
-		// not apply. Only teams can have several steps in order, since a team with no
-		// usage left passes the call on to the next
+		// the first source with a limit defined is billed; the ones after it are not
+		// reached
 		StepLimitType billed = null;
 		List<Step> order = new ArrayList<>();
 		if (direct.isDefined()) {
@@ -433,12 +396,10 @@ public final class ModelUsageLimitResolver {
 			order.add(direct);
 		} else if (!definedTeams.isEmpty()) {
 			billed = StepLimitType.TEAM;
-			// Every team with a limit defined, in billing order, since the guard moves
-			// on to the next team when one has no usage left
 			order.addAll(definedTeams);
-		} else if (grantApplies && granted.isDefined()) {
-			billed = granted.getLimitType();
-			order.add(granted);
+		} else if (appApplies && app.isDefined()) {
+			billed = StepLimitType.APP;
+			order.add(app);
 		} else if (context.isPublic && publicUse.isDefined()) {
 			billed = StepLimitType.PUBLIC;
 			order.add(publicUse);
@@ -450,28 +411,17 @@ public final class ModelUsageLimitResolver {
 			order.add(platform);
 		}
 		path.setBilled(billed, order);
-		// A source after the billed ones that has a limit defined, and was not
-		// skipped, is marked as having an earlier limit that applies
 		boolean passed = false;
 		for (Step step : path.getSteps()) {
 			if (order.contains(step)) {
 				passed = true;
 			} else if (passed && step.isDefined() && step.getState() == State.DEFINED) {
-				step.setState(State.EARLIER_LIMIT_APPLIES);
+				step.setState(State.NOT_REACHED);
 			}
 		}
 		return path;
 	}
 
-	/**
-	 * The later of two times, which is when a person could first use a model
-	 * through a team.
-	 *
-	 * @param a a time, or null when it is not known
-	 * @param b another time, or null when it is not known
-	 * @return the later one, the known one when the other is null, or null for
-	 *         neither
-	 */
 	private static Timestamp later(Timestamp a, Timestamp b) {
 		if (a == null) {
 			return b;
@@ -482,56 +432,24 @@ public final class ModelUsageLimitResolver {
 		return a.after(b) ? a : b;
 	}
 
-	/**
-	 * Writes a time read from the security database, which keeps UTC, as an ISO
-	 * date and time.
-	 *
-	 * @param timestamp the time, or null
-	 * @return the time as text, or null
-	 */
 	private static String isoUtc(Timestamp timestamp) {
 		return timestamp == null ? null : timestamp.toLocalDateTime().toInstant(ZoneOffset.UTC).toString();
 	}
 
-	/**
-	 * The key a team's grant on the model is kept under, so two teams with the same
-	 * id and different types stay apart.
-	 *
-	 * @param teamId   the team's id
-	 * @param teamType the team's type
-	 * @return the key
-	 */
 	private static String teamKey(String teamId, String teamType) {
 		return teamType + ":" + teamId;
 	}
 
-	/**
-	 * Whether a grant or a team membership is over.
-	 *
-	 * @param endDate when it ends, or null when it never does
-	 * @param now     the current time in UTC
-	 * @return whether the end date has passed
-	 */
 	private static boolean hasEnded(Timestamp endDate, Timestamp now) {
 		return endDate != null && endDate.before(now);
 	}
 
-	/**
-	 * Reads the custom teams a login is a member of now, with when it joined each
-	 * one. Login provider teams are not here, since only a sign-in names them.
-	 *
-	 * @param userId the login's id
-	 * @param type   the login's type
-	 * @return the memberships that have not ended; empty when the login has no id
-	 *         or type
-	 */
 	private static List<TeamMembership> readCustomMemberships(String userId, String type) {
 		if (userId == null || type == null) {
 			return Collections.emptyList();
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		Timestamp now = Utility.getCurrentSqlTimestampUTC();
-		// A team assignment whose end date has passed does not count
 		try {
 			List<TeamMembership> memberships = QueryExecutionUtility.queryList(securityDb,
 					"SELECT GROUPID, DATEADDED, ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE USERID = ? AND TYPE = ?",
@@ -554,28 +472,14 @@ public final class ModelUsageLimitResolver {
 	private static final class EngineContext {
 		private final String engineId;
 		private boolean isPublic;
-		/** The logins with a grant in effect, each an id and a login type */
-		private final Set<Pair<String, String>> directGrants = new HashSet<>();
+		private final Set<String> directGrantUserIds = new HashSet<>();
 		private final Map<String, Timestamp> teamGrants = new HashMap<>();
 		private Map<ModelUsageLimitKey, ModelUsageLimit> engineLimits;
 
-		/**
-		 * Starts with no grants and no limits; {@link #load} fills them in.
-		 *
-		 * @param engineId the model
-		 */
 		private EngineContext(String engineId) {
 			this.engineId = engineId;
 		}
 
-		/**
-		 * Reads what limits on a model depend on, whoever the person is: whether the
-		 * model is public, the people and teams with a grant in effect, and the limits
-		 * defined on the model.
-		 *
-		 * @param engineId the model
-		 * @return the model's grants and limits
-		 */
 		private static EngineContext load(String engineId) {
 			ValueUtils.requireNonBlank(engineId, "Must define the model");
 			IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -586,14 +490,11 @@ public final class ModelUsageLimitResolver {
 						"SELECT GLOBAL FROM ENGINE WHERE ENGINEID = ?", ps -> ps.setString(1, engineId),
 						rs -> rs.getBoolean(1));
 				context.isPublic = Boolean.TRUE.equals(global);
-				// The grants in effect: a person's and a team's rows with a permission,
-				// whose end date has not passed
 				QueryExecutionUtility.queryList(securityDb,
-						"SELECT USERID, TYPE, ENDDATE FROM ENGINEPERMISSION WHERE ENGINEID = ? "
-								+ "AND PERMISSION IS NOT NULL",
+						"SELECT USERID, ENDDATE FROM ENGINEPERMISSION WHERE ENGINEID = ? AND PERMISSION IS NOT NULL",
 						ps -> ps.setString(1, engineId), rs -> {
 							if (!hasEnded(rs.getTimestamp("ENDDATE"), now)) {
-								context.directGrants.add(Pair.with(rs.getString("USERID"), rs.getString("TYPE")));
+								context.directGrantUserIds.add(rs.getString("USERID"));
 							}
 							return null;
 						});

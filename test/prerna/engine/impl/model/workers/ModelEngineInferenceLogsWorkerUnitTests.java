@@ -39,7 +39,6 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Properties;
 
-import org.javatuples.Pair;
 import org.json.JSONObject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,7 +47,6 @@ import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
 
 import prerna.auth.AccessToken;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -63,9 +61,6 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
 public class ModelEngineInferenceLogsWorkerUnitTests {
-
-	private static final Pair<String, String> USER = Pair.with("userId", "NATIVE");
-
 	private User user;
 	private IEngine engine;
 	private Insight insight;
@@ -100,7 +95,6 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 		CaseInsensitiveProperties caseInsensitiveProperties = new CaseInsensitiveProperties();
 		when(engine.getSmssProp()).thenReturn(caseInsensitiveProperties);
 		when(engine.getCatalogSubType(new Properties())).thenReturn("");
-		when(engine.getCatalogSubType()).thenReturn("");
 
 		String sessionId = "sessionId";
 		String roomId = "roomId";
@@ -118,8 +112,6 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			when(insight.getInsightId()).thenReturn(insightId);
 			when(insight.getUser()).thenReturn(user);
 			when(user.getPrimaryLoginToken()).thenReturn(token);
-			when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
-			when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
 			when(token.getId()).thenReturn("userId");
 			when(token.getName()).thenReturn(null);
 			when(token.getUsername()).thenReturn("userUsername");
@@ -131,15 +123,15 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			when(engine.getEngineId()).thenReturn(engineId);
 			when(engine.getEngineName()).thenReturn(engineName);
 			milUtils.when(() -> ModelInferenceLogsUtils.doModelIsRegistered(engineId)).thenReturn(false);
-			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", USER))
+			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", "tokenId"))
 					.thenAnswer((Answer<Void>) invocation -> null);
 
 			milUtils.when(() -> ModelInferenceLogsUtils.doCheckRoomExists(insightId)).thenReturn(false);
-			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null, USER,
-					userEmail, "tokenUsername", "", engineId, true, projectId, "porjectName"))
+			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null,
+					"userId", userEmail, "tokenUsername", "", engineId, true, projectId, "porjectName"))
 					.thenAnswer((Answer<Void>) invocation -> null);
 
-			milUtils.when(() -> ModelInferenceLogsUtils.setRoomContext(insightId, USER, "userUsername"))
+			milUtils.when(() -> ModelInferenceLogsUtils.setRoomContext(insightId, "userId", "userUsername"))
 					.thenAnswer((Answer<Void>) invocation -> null);
 
 			when(((AbstractModelEngine) engine).keepInputOutput()).thenReturn(true);
@@ -147,11 +139,11 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			milUtils.when(() -> ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"),
 					eq("INPUT"), eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 					eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-					eq(USER), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
+					eq("userId"), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
 			milUtils.when(() -> ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"),
 					eq("RESPONSE"), eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 					eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-					eq(USER), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
+					eq("userId"), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
 
 			/////////////////////
 			/// Method to Run ///
@@ -162,24 +154,24 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			milUtils.verify(() -> {
 				ModelInferenceLogsUtils.doModelIsRegistered(engineId);
 
-				ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", USER);
+				ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", "tokenId");
 
 				ModelInferenceLogsUtils.doCheckRoomExists(insightId);
 
-				ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null, USER, userEmail,
+				ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null, "userId", userEmail,
 						"tokenUsername", "", engineId, true, projectId, "porjectName");
 
-				ModelInferenceLogsUtils.setRoomContext(insightId, USER, "userUsername");
+				ModelInferenceLogsUtils.setRoomContext(insightId, "userId", "userUsername");
 
 				ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"), eq("INPUT"),
 						eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 						eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-						eq(USER), eq("userUserName"), eq(userEmail));
+						eq("userId"), eq("userUserName"), eq(userEmail));
 
 				ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"), eq("RESPONSE"),
 						eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 						eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-						eq(USER), eq("userUserName"), eq(userEmail));
+						eq("userId"), eq("userUserName"), eq(userEmail));
 			});
 		}
 	}
@@ -200,7 +192,6 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 		CaseInsensitiveProperties caseInsensitiveProperties = new CaseInsensitiveProperties();
 		when(engine.getSmssProp()).thenReturn(caseInsensitiveProperties);
 		when(engine.getCatalogSubType(new Properties())).thenReturn("");
-		when(engine.getCatalogSubType()).thenReturn("");
 
 		String sessionId = "sessionId";
 		String roomId = "roomId";
@@ -218,8 +209,6 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			when(insight.getInsightId()).thenReturn(insightId);
 			when(insight.getUser()).thenReturn(user);
 			when(user.getPrimaryLoginToken()).thenReturn(token);
-			when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
-			when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
 			when(token.getId()).thenReturn("userId");
 			when(token.getName()).thenReturn(null);
 			when(token.getUsername()).thenReturn(null);
@@ -231,15 +220,15 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			when(engine.getEngineId()).thenReturn(engineId);
 			when(engine.getEngineName()).thenReturn(engineName);
 			milUtils.when(() -> ModelInferenceLogsUtils.doModelIsRegistered(engineId)).thenReturn(false);
-			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", USER))
+			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", "tokenId"))
 					.thenAnswer((Answer<Void>) invocation -> null);
 
 			milUtils.when(() -> ModelInferenceLogsUtils.doCheckRoomExists(insightId)).thenReturn(false);
-			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null, USER,
-					userEmail, "tokenUsername", "", engineId, true, projectId, "porjectName"))
+			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null,
+					"userId", userEmail, "tokenUsername", "", engineId, true, projectId, "porjectName"))
 					.thenAnswer((Answer<Void>) invocation -> null);
 
-			milUtils.when(() -> ModelInferenceLogsUtils.setRoomContext(insightId, USER, "userUsername"))
+			milUtils.when(() -> ModelInferenceLogsUtils.setRoomContext(insightId, "userId", "userUsername"))
 					.thenAnswer((Answer<Void>) invocation -> null);
 
 			when(((AbstractVectorDatabaseEngine) engine).keepInputOutput()).thenReturn(false);
@@ -247,11 +236,11 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			milUtils.when(() -> ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"),
 					eq("INPUT"), eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 					eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-					eq(USER), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
+					eq("userId"), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
 			milUtils.when(() -> ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"),
 					eq("RESPONSE"), eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 					eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-					eq(USER), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
+					eq("userId"), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
 
 			/////////////////////
 			/// Method to Run ///
@@ -262,24 +251,24 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			milUtils.verify(() -> {
 				ModelInferenceLogsUtils.doModelIsRegistered(engineId);
 
-				ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", USER);
+				ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", "tokenId");
 
 				ModelInferenceLogsUtils.doCheckRoomExists(insightId);
 
-				ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null, USER, "tokenUsername",
-						userEmail, "", engineId, true, projectId, "porjectName");
+				ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null, "userId",
+						"tokenUsername", userEmail, "", engineId, true, projectId, "porjectName");
 
-				ModelInferenceLogsUtils.setRoomContext(insightId, USER, "userUsername");
+				ModelInferenceLogsUtils.setRoomContext(insightId, "userId", "userUsername");
 
 				ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"), eq("INPUT"),
 						eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 						eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-						eq(USER), eq("userUserName"), eq(userEmail));
+						eq("userId"), eq("userUserName"), eq(userEmail));
 
 				ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"), eq("RESPONSE"),
 						eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 						eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-						eq(USER), eq("userUserName"), eq(userEmail));
+						eq("userId"), eq("userUserName"), eq(userEmail));
 			});
 		}
 	}
@@ -294,7 +283,6 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 
 		when(engine.getSmssProp()).thenReturn(new CaseInsensitiveProperties());
 		when(engine.getCatalogSubType(new Properties())).thenReturn("");
-		when(engine.getCatalogSubType()).thenReturn("");
 
 		String sessionId = "sessionId";
 		String roomId = "roomId";
@@ -313,8 +301,6 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			when(insight.getInsightId()).thenReturn(insightId);
 			when(insight.getUser()).thenReturn(user);
 			when(user.getPrimaryLoginToken()).thenReturn(token);
-			when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
-			when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
 			when(token.getId()).thenReturn("userId");
 			when(token.getName()).thenReturn(null);
 			when(token.getUsername()).thenReturn(null);
@@ -326,15 +312,15 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			when(engine.getEngineId()).thenReturn(engineId);
 			when(engine.getEngineName()).thenReturn(engineName);
 			milUtils.when(() -> ModelInferenceLogsUtils.doModelIsRegistered(engineId)).thenReturn(false);
-			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", USER))
+			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", "tokenId"))
 					.thenAnswer((Answer<Void>) invocation -> null);
 
 			milUtils.when(() -> ModelInferenceLogsUtils.doCheckRoomExists(insightId)).thenReturn(false);
-			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null, USER,
-					userEmail, "tokenUsername", "", engineId, true, projectId, "porjectName"))
+			milUtils.when(() -> ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null,
+					"userId", userEmail, "tokenUsername", "", engineId, true, projectId, "porjectName"))
 					.thenAnswer((Answer<Void>) invocation -> null);
 
-			milUtils.when(() -> ModelInferenceLogsUtils.setRoomContext(insightId, USER, "userUsername"))
+			milUtils.when(() -> ModelInferenceLogsUtils.setRoomContext(insightId, "userId", "userUsername"))
 					.thenAnswer((Answer<Void>) invocation -> null);
 
 			when(((PGVectorDatabaseEngine) engine).keepInputOutput()).thenReturn(false);
@@ -342,11 +328,11 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			milUtils.when(() -> ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"),
 					eq("INPUT"), eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 					eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-					eq(USER), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
+					eq("userId"), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
 			milUtils.when(() -> ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"),
 					eq("RESPONSE"), eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 					eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-					eq(USER), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
+					eq("userId"), eq("userUserName"), eq(userEmail))).thenAnswer((Answer<Void>) invocation -> null);
 
 			/////////////////////
 			/// Method to Run ///
@@ -357,24 +343,24 @@ public class ModelEngineInferenceLogsWorkerUnitTests {
 			milUtils.verify(() -> {
 				ModelInferenceLogsUtils.doModelIsRegistered(engineId);
 
-				ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", USER);
+				ModelInferenceLogsUtils.doCreateNewAgent(engineId, engineName, null, "", "tokenId");
 
 				ModelInferenceLogsUtils.doCheckRoomExists(insightId);
 
-				ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null, USER, userEmail,
+				ModelInferenceLogsUtils.doCreateNewConversation(insightId, "full prompt", null, "userId", userEmail,
 						"tokenUsername", "", engineId, true, projectId, "porjectName");
 
-				ModelInferenceLogsUtils.setRoomContext(insightId, USER, "userUsername");
+				ModelInferenceLogsUtils.setRoomContext(insightId, "userId", "userUsername");
 
 				ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"), eq("INPUT"),
 						eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 						eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-						eq(USER), eq("userUserName"), eq(userEmail));
+						eq("userId"), eq("userUserName"), eq(userEmail));
 
 				ModelInferenceLogsUtils.doRecordMessage(eq("messageId"), eq("transactionId"), eq("RESPONSE"),
 						eq("full prompt"), eq("method"), eq(0), any(Double.class), any(ZonedDateTime.class),
 						eq(engineId), eq(insightId), eq(sessionId), eq(insightId), // room id
-						eq(USER), eq("userUserName"), eq(userEmail));
+						eq("userId"), eq("userUserName"), eq(userEmail));
 			});
 		}
 

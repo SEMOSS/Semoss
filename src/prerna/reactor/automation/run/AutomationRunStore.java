@@ -33,7 +33,6 @@ import static prerna.reactor.automation.AutomationConstants.CANCEL_REQUESTED;
 import static prerna.reactor.automation.AutomationConstants.COMPLETED_AT;
 import static prerna.reactor.automation.AutomationConstants.COMPLETED_NODES;
 import static prerna.reactor.automation.AutomationConstants.CREATED_BY;
-import static prerna.reactor.automation.AutomationConstants.CREATED_BY_TYPE;
 import static prerna.reactor.automation.AutomationConstants.DEFINITION_HASH;
 import static prerna.reactor.automation.AutomationConstants.DEFINITION_SNAPSHOT;
 import static prerna.reactor.automation.AutomationConstants.DEFINITION_VERSION;
@@ -95,6 +94,7 @@ import static prerna.reactor.automation.AutomationConstants.WORKSPACE_ID;
 import java.io.UnsupportedEncodingException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
@@ -104,6 +104,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -114,8 +115,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
-import prerna.auth.utils.RowsWithNoLoginTypeMigration;
-import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -134,9 +133,9 @@ import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditStatus;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
+import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
@@ -153,9 +152,7 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 public final class AutomationRunStore {
 
 	private static final Logger classLogger = LogManager.getLogger(AutomationRunStore.class);
-	/**
-	 * Keeps dynamically materialized body rows after the stable parent graph rows.
-	 */
+	/** Keeps dynamically materialized body rows after the stable parent graph rows. */
 	private static final int LOOP_EXECUTION_ORDER_OFFSET = 1_000_000;
 
 	/** Prefix identifying the automation tables inside the scheduler OWL schema. */
@@ -187,12 +184,13 @@ public final class AutomationRunStore {
 		required.put(TABLE_AUTOMATION_SAVED_RESULTS,
 				Set.of(AutomationConstants.RESULT_ID, PROJECT_ID, RUN_ID, NODE_ID, AutomationConstants.RESULT_KIND,
 						AutomationConstants.FORMAT_VERSION, AutomationConstants.BYTE_COUNT,
-						AutomationConstants.CHECKSUM, AutomationConstants.CREATED_AT, AutomationConstants.CAPTURE_STATE,
-						AutomationConstants.RESULT_ROLE));
+						AutomationConstants.CHECKSUM, AutomationConstants.CREATED_AT,
+						AutomationConstants.CAPTURE_STATE, AutomationConstants.RESULT_ROLE));
 		required.put(TABLE_AUTOMATION_RESULT_CHUNKS,
 				Set.of(AutomationConstants.RESULT_ID, AutomationConstants.CHUNK_INDEX,
 						AutomationConstants.FIRST_ROW_INDEX, AutomationConstants.CHUNK_ROW_COUNT,
-						AutomationConstants.BYTE_COUNT, AutomationConstants.CHECKSUM, AutomationConstants.CHUNK_VALUE));
+						AutomationConstants.BYTE_COUNT, AutomationConstants.CHECKSUM,
+						AutomationConstants.CHUNK_VALUE));
 		return Map.copyOf(required);
 	}
 
@@ -205,7 +203,7 @@ public final class AutomationRunStore {
 			(RUN_ID, PROJECT_ID, AUTOMATION_ID, DEFINITION_VERSION, DEFINITION_HASH, DEFINITION_SNAPSHOT, \
 			INPUT_SNAPSHOT, \
 			STATUS, TRIGGER_TYPE, \
-			STARTED_AT, LAST_HEARTBEAT, TOTAL_NODES, COMPLETED_NODES, CREATED_BY, CREATED_BY_TYPE) \
+			STARTED_AT, LAST_HEARTBEAT, TOTAL_NODES, COMPLETED_NODES, CREATED_BY, REPROCESSED_FROM_RUN_ID) \
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""";
 
 	private static final String UPDATE_RUN_STATUS = """
@@ -225,6 +223,93 @@ public final class AutomationRunStore {
 			UPDATE AUTOMATION_RUNS SET STATUS = ?, STARTED_AT = ?, LAST_HEARTBEAT = ? \
 			WHERE RUN_ID = ? AND STATUS = ?""";
 
+	// Re-running selected nodes of a finished run
+	private static final List<String> RERUNNABLE_RUN_STATUSES = List.of(AutomationConstants.STATUS_SUCCESS,
+			AutomationConstants.STATUS_FAILED, AutomationConstants.STATUS_CANCELLED, STATUS_INTERRUPTED);
+
+	private static final String REOPEN_RUN_FOR_NODE_RERUN = """
+			UPDATE AUTOMATION_RUNS SET STATUS = ?, STARTED_AT = ?, COMPLETED_AT = NULL, FAILED_NODE_ID = NULL, \
+			ERROR_MESSAGE = NULL, RESULT_SUMMARY = NULL, CANCEL_REQUESTED = ?, LAST_HEARTBEAT = ?, \
+			DEFINITION_HASH = ?, DEFINITION_SNAPSHOT = ? \
+			WHERE RUN_ID = ? AND PROJECT_ID = ? AND STATUS IN (?, ?, ?, ?)""";
+
+	private static final String DELETE_RERUN_RESULT_CHUNKS = """
+			DELETE FROM AUTOMATION_RESULT_CHUNKS WHERE RESULT_ID IN \
+			(SELECT RESULT_ID FROM AUTOMATION_SAVED_RESULTS WHERE RUN_ID = ? AND (NODE_ID = ? OR PARENT_NODE_ID = ?))""";
+
+	private static final String DELETE_RERUN_SAVED_RESULTS = """
+			DELETE FROM AUTOMATION_SAVED_RESULTS WHERE RUN_ID = ? AND (NODE_ID = ? OR PARENT_NODE_ID = ?)""";
+
+	private static final String DELETE_RERUN_LOOP_ROWS =
+			"DELETE FROM AUTOMATION_NODE_OUTPUTS WHERE RUN_ID = ? AND PARENT_NODE_ID = ?";
+
+	private static final String RESET_NODE_SET = """
+			UPDATE AUTOMATION_NODE_OUTPUTS SET NODE_LABEL = ?, STATUS = ?, ROOM_ID = ?, WORKSPACE_ID = ?, \
+			STARTED_AT = NULL, COMPLETED_AT = NULL, DURATION_MS = NULL, OUTPUT_VAR_NAME = NULL, \
+			OUTPUT_KIND = NULL, OUTPUT_VALUE = NULL, OUTPUT_PREVIEW = NULL, MODEL_MESSAGE_ID = NULL, \
+			AGENT_RUN_ID = NULL, ERROR_MESSAGE = NULL, SCOPE_SNAPSHOT = NULL, CARRIED_OVER = NULL \
+			""";
+
+	private static final String RESET_NODE_FOR_RERUN =
+			RESET_NODE_SET + "WHERE RUN_ID = ? AND NODE_ID = ? AND PARENT_NODE_ID IS NULL";
+
+	/** A loop-body execution row is keyed by its own ID and always has a parent loop node. */
+	private static final String RESET_LOOP_NODE_FOR_RERUN =
+			RESET_NODE_SET + "WHERE RUN_ID = ? AND NODE_ID = ? AND PARENT_NODE_ID IS NOT NULL";
+
+	private static final String DELETE_RERUN_NODE_SOURCE =
+			"DELETE FROM AUTOMATION_RUN_NODE_SOURCES WHERE RUN_ID = ? AND NODE_ID = ?";
+
+	// Copying a finished run so a reprocess leaves the original untouched
+	private static final String CLONE_RUN = """
+			INSERT INTO AUTOMATION_RUNS \
+			(RUN_ID, PROJECT_ID, AUTOMATION_ID, DEFINITION_VERSION, DEFINITION_HASH, DEFINITION_SNAPSHOT, \
+			INPUT_SNAPSHOT, STATUS, TRIGGER_TYPE, STARTED_AT, COMPLETED_AT, FAILED_NODE_ID, ERROR_MESSAGE, \
+			LAST_HEARTBEAT, TOTAL_NODES, COMPLETED_NODES, CREATED_BY, CANCEL_REQUESTED, RESULT_SUMMARY, \
+			REPROCESSED_FROM_RUN_ID) \
+			SELECT ?, PROJECT_ID, AUTOMATION_ID, DEFINITION_VERSION, DEFINITION_HASH, DEFINITION_SNAPSHOT, \
+			INPUT_SNAPSHOT, STATUS, TRIGGER_TYPE, STARTED_AT, COMPLETED_AT, FAILED_NODE_ID, ERROR_MESSAGE, \
+			LAST_HEARTBEAT, TOTAL_NODES, COMPLETED_NODES, ?, CANCEL_REQUESTED, RESULT_SUMMARY, RUN_ID \
+			FROM AUTOMATION_RUNS WHERE RUN_ID = ? AND PROJECT_ID = ? AND STATUS IN (?, ?, ?, ?)""";
+
+	private static final String CLONE_RUN_NODE_SOURCES = """
+			INSERT INTO AUTOMATION_RUN_NODE_SOURCES (RUN_ID, NODE_ID, SOURCE_HASH, SOURCE_CODE) \
+			SELECT ?, NODE_ID, SOURCE_HASH, SOURCE_CODE FROM AUTOMATION_RUN_NODE_SOURCES WHERE RUN_ID = ?""";
+
+	private static final String CLONE_NODE_OUTPUTS = """
+			INSERT INTO AUTOMATION_NODE_OUTPUTS \
+			(RUN_ID, NODE_ID, NODE_LABEL, EXECUTION_ORDER, STATUS, STARTED_AT, COMPLETED_AT, DURATION_MS, \
+			OUTPUT_VAR_NAME, OUTPUT_KIND, OUTPUT_VALUE, OUTPUT_PREVIEW, ROOM_ID, WORKSPACE_ID, MODEL_MESSAGE_ID, \
+			AGENT_RUN_ID, PARENT_NODE_ID, ITERATION_INDEX, SOURCE_NODE_ID, ERROR_MESSAGE, SCOPE_SNAPSHOT, \
+			CARRIED_OVER) \
+			SELECT ?, NODE_ID, NODE_LABEL, EXECUTION_ORDER, STATUS, STARTED_AT, COMPLETED_AT, DURATION_MS, \
+			OUTPUT_VAR_NAME, OUTPUT_KIND, OUTPUT_VALUE, OUTPUT_PREVIEW, ROOM_ID, WORKSPACE_ID, MODEL_MESSAGE_ID, \
+			AGENT_RUN_ID, PARENT_NODE_ID, ITERATION_INDEX, SOURCE_NODE_ID, ERROR_MESSAGE, SCOPE_SNAPSHOT, ? \
+			FROM AUTOMATION_NODE_OUTPUTS WHERE RUN_ID = ?""";
+
+	private static final String SELECT_SAVED_RESULT_IDS = "SELECT RESULT_ID FROM AUTOMATION_SAVED_RESULTS WHERE RUN_ID = ?";
+
+	private static final String CLONE_SAVED_RESULT = """
+			INSERT INTO AUTOMATION_SAVED_RESULTS \
+			(RESULT_ID, PROJECT_ID, RUN_ID, NODE_ID, PARENT_NODE_ID, ITERATION_INDEX, RESULT_KIND, FORMAT_VERSION, \
+			ROW_COUNT, BYTE_COUNT, CHECKSUM, CREATED_AT, RETAIN_UNTIL, CAPTURE_STATE, RESULT_ROLE, LOGICAL_NAME, \
+			PAYLOAD_VALUE) \
+			SELECT ?, PROJECT_ID, ?, NODE_ID, PARENT_NODE_ID, ITERATION_INDEX, RESULT_KIND, FORMAT_VERSION, \
+			ROW_COUNT, BYTE_COUNT, CHECKSUM, CREATED_AT, RETAIN_UNTIL, CAPTURE_STATE, RESULT_ROLE, LOGICAL_NAME, \
+			PAYLOAD_VALUE FROM AUTOMATION_SAVED_RESULTS WHERE RESULT_ID = ?""";
+
+	private static final String CLONE_RESULT_CHUNKS = """
+			INSERT INTO AUTOMATION_RESULT_CHUNKS \
+			(RESULT_ID, CHUNK_INDEX, FIRST_ROW_INDEX, CHUNK_ROW_COUNT, BYTE_COUNT, CHECKSUM, CHUNK_VALUE) \
+			SELECT ?, CHUNK_INDEX, FIRST_ROW_INDEX, CHUNK_ROW_COUNT, BYTE_COUNT, CHECKSUM, CHUNK_VALUE \
+			FROM AUTOMATION_RESULT_CHUNKS WHERE RESULT_ID = ?""";
+
+	private static final String RECOUNT_RUN_NODES = """
+			UPDATE AUTOMATION_RUNS SET \
+			TOTAL_NODES = (SELECT COUNT(*) FROM AUTOMATION_NODE_OUTPUTS WHERE RUN_ID = ?), \
+			COMPLETED_NODES = (SELECT COUNT(*) FROM AUTOMATION_NODE_OUTPUTS WHERE RUN_ID = ? AND STATUS IN (?, ?)) \
+			WHERE RUN_ID = ?""";
+
 	private static final String MARK_STALE_INTERRUPTED = """
 			UPDATE AUTOMATION_RUNS SET STATUS = ?, COMPLETED_AT = ?, \
 			ERROR_MESSAGE = ? WHERE RUN_ID = ? AND STATUS = ? \
@@ -234,8 +319,8 @@ public final class AutomationRunStore {
 	private static final String INSERT_RUN_WAIT = """
 			INSERT INTO AUTOMATION_RUN_WAITS \
 			(WAIT_ID, RUN_ID, NODE_ID, WAIT_TYPE, AGENT_RUN_ID, ROOM_ID, RESUME_NODE_ID, \
-			STATUS, CREATED_BY, CREATED_BY_TYPE, STARTED_AT, EXPIRES_AT) \
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""";
+			STATUS, CREATED_BY, STARTED_AT, EXPIRES_AT) \
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""";
 
 	private static final String MARK_RUN_WAITING = """
 			UPDATE AUTOMATION_RUNS SET STATUS = ?, LAST_HEARTBEAT = ? \
@@ -255,7 +340,7 @@ public final class AutomationRunStore {
 			WHERE WAIT_ID = ? AND RUN_ID = ? AND STATUS = ?""";
 
 	private static final String RESOLVE_RUN_WAIT = """
-			UPDATE AUTOMATION_RUN_WAITS SET STATUS = ?, RESOLVED_AT = ?, RESOLVED_BY = ?, RESOLVED_BY_TYPE = ? \
+			UPDATE AUTOMATION_RUN_WAITS SET STATUS = ?, RESOLVED_AT = ?, RESOLVED_BY = ? \
 			WHERE WAIT_ID = ? AND RUN_ID = ? AND STATUS = ?""";
 
 	// AUTOMATION_RUN_NODE_SOURCES
@@ -275,8 +360,7 @@ public final class AutomationRunStore {
 			PARENT_NODE_ID, ITERATION_INDEX, SOURCE_NODE_ID) \
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""";
 
-	// Child rows first, then the runs, all selected by run scope and automation,
-	// and for one run its id too.
+	// Child rows first, then the runs, all selected by run scope and automation, and for one run its id too.
 	private static final String RUNS_IN_SCOPE = "SELECT RUN_ID FROM AUTOMATION_RUNS WHERE PROJECT_ID = ? AND AUTOMATION_ID = ?";
 	private static final List<String> DELETE_RUNS = deleteStatements("");
 	private static final List<String> DELETE_RUN = deleteStatements(" AND RUN_ID = ?");
@@ -293,7 +377,8 @@ public final class AutomationRunStore {
 				"DELETE FROM AUTOMATION_RUNS WHERE PROJECT_ID = ? AND AUTOMATION_ID = ?" + andRun);
 	}
 
-	private static final String INCREMENT_RUN_TOTAL_NODES = "UPDATE AUTOMATION_RUNS SET TOTAL_NODES = TOTAL_NODES + ? WHERE RUN_ID = ?";
+	private static final String INCREMENT_RUN_TOTAL_NODES =
+			"UPDATE AUTOMATION_RUNS SET TOTAL_NODES = TOTAL_NODES + ? WHERE RUN_ID = ?";
 
 	private static final String SKIP_PENDING_NODE_OUTPUT = """
 			UPDATE AUTOMATION_NODE_OUTPUTS SET STATUS = ?, ERROR_MESSAGE = ? \
@@ -317,7 +402,7 @@ public final class AutomationRunStore {
 	private static final String UPDATE_NODE_OUTPUT_SUCCESS = """
 			UPDATE AUTOMATION_NODE_OUTPUTS SET STATUS = ?, STARTED_AT = ?, COMPLETED_AT = ?, \
 			DURATION_MS = ?, OUTPUT_VAR_NAME = ?, OUTPUT_KIND = ?, OUTPUT_VALUE = ?, OUTPUT_PREVIEW = ?, \
-			MODEL_MESSAGE_ID = ?, AGENT_RUN_ID = ? \
+			MODEL_MESSAGE_ID = ?, AGENT_RUN_ID = ?, SCOPE_SNAPSHOT = ? \
 			WHERE RUN_ID = ? AND NODE_ID = ?""";
 
 	private static final String UPDATE_NODE_OUTPUT_FAILED = """
@@ -348,12 +433,7 @@ public final class AutomationRunStore {
 	 * authoritative OWL schema is owned by
 	 * {@link prerna.reactor.scheduler.SchedulerOwlCreator}. Called at platform
 	 * startup after the scheduler DB and its OWL are initialized. Safe to call on
-	 * every startup (uses IF NOT EXISTS / metadata checks). Runs and waits kept
-	 * with no creator or resolver login type take the type of that id's oldest
-	 * login ({@link RowsWithNoLoginTypeMigration}). The tables with their keys and
-	 * indexes, then the login type fill, run as two stages through
-	 * {@link QueryExecutionUtility#writeInStages}, each logged as it starts and
-	 * committed when it finishes. A failure is logged and start up goes on.
+	 * every startup (uses IF NOT EXISTS / metadata checks).
 	 */
 	public static void initialize() {
 		IRDBMSEngine schedulerDb = getSchedulerDb();
@@ -362,7 +442,9 @@ public final class AutomationRunStore {
 			return;
 		}
 
+		Connection conn = null;
 		try {
+			conn = schedulerDb.getConnection();
 			AbstractSqlQueryUtil queryUtil = schedulerDb.getQueryUtil();
 			String database = schedulerDb.getDatabase();
 			String schema = schedulerDb.getSchema();
@@ -372,30 +454,19 @@ public final class AutomationRunStore {
 			List<Pair<String, List<Pair<String, String>>>> automationTables = owlCreator.getDBSchema().stream()
 					.filter(table -> table.getValue0().startsWith(AUTOMATION_TABLE_PREFIX)).toList();
 
-			// the tables and columns from the OWL creator schema, with the keys and indexes
-			// it does not model
-			JdbcStage.Work tables = conn -> {
-				AbstractOwlCreator.syncSchema(schedulerDb, conn, automationTables, NOT_NULL_COLUMNS);
-				applyKeysAndIndexes(conn, queryUtil, database, schema, allowIfExists);
-			};
-			// the runs and waits kept with no login type
-			// take the type of their id's oldest login
-			JdbcStage.Work loginTypes = conn -> {
-				RowsWithNoLoginTypeMigration.fillBeforeServing(schedulerDb, TABLE_AUTOMATION_RUNS, CREATED_BY,
-						CREATED_BY_TYPE);
-				RowsWithNoLoginTypeMigration.fillBeforeServing(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, CREATED_BY,
-						CREATED_BY_TYPE);
-				RowsWithNoLoginTypeMigration.fillBeforeServing(schedulerDb, TABLE_AUTOMATION_RUN_WAITS,
-						AutomationConstants.RESOLVED_BY, AutomationConstants.RESOLVED_BY_TYPE);
-			};
-			QueryExecutionUtility.writeInStages(schedulerDb,
-					new JdbcStage("tables", "Creating the automation tables, keys and indexes", tables),
-					new JdbcStage("login types",
-							"Filling the login types of automation runs and waits stored without one", loginTypes));
+			// create the tables and columns from the OWL creator schema
+			AbstractOwlCreator.syncSchema(schedulerDb, conn, automationTables, NOT_NULL_COLUMNS);
+			applyKeysAndIndexes(conn, queryUtil, database, schema, allowIfExists);
+
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
 
 			classLogger.info("Automation engine tables initialized successfully");
 		} catch (Exception e) {
 			classLogger.error("Failed to initialize automation engine tables", e);
+		} finally {
+			closeConnection(schedulerDb, conn);
 		}
 	}
 
@@ -533,16 +604,27 @@ public final class AutomationRunStore {
 	 * rows in one transaction. Runs are independent; another active run for the
 	 * same project does not block initialization.
 	 *
-	 * @param createdBy the login that starts the run, as its user id and login
-	 *                  type; the system user has no login type
-	 *
 	 * @throws IllegalStateException when the scheduler database is unavailable or
 	 *                               history cannot be initialized
 	 */
 	public static void initializeRun(String runId, String projectId, String automationId, int definitionVersion,
 			String definitionHash, String definitionSnapshot, Map<String, Object> inputs, String triggerType,
-			Pair<String, String> createdBy, List<Map<String, Object>> orderedNodes, Map<String, String> traceRoomIds,
+			String createdBy, List<Map<String, Object>> orderedNodes, Map<String, String> traceRoomIds,
 			Map<String, String> nodeSources) {
+		initializeRun(runId, projectId, automationId, definitionVersion, definitionHash, definitionSnapshot, inputs,
+				triggerType, createdBy, orderedNodes, traceRoomIds, nodeSources, null);
+	}
+
+	/**
+	 * Same as the overload without {@code reprocessedFromRunId}, recording the run
+	 * this one reprocesses so run history can link the two.
+	 *
+	 * @param reprocessedFromRunId run this run re-runs, or {@code null}
+	 */
+	public static void initializeRun(String runId, String projectId, String automationId, int definitionVersion,
+			String definitionHash, String definitionSnapshot, Map<String, Object> inputs, String triggerType,
+			String createdBy, List<Map<String, Object>> orderedNodes, Map<String, String> traceRoomIds,
+			Map<String, String> nodeSources, String reprocessedFromRunId) {
 		IRDBMSEngine schedulerDb = requireSchedulerDb("initializing automation run history");
 
 		try {
@@ -553,7 +635,7 @@ public final class AutomationRunStore {
 
 				insertRun(conn, schedulerDb.getQueryUtil(), runId, projectId, automationId, definitionVersion,
 						definitionHash, definitionSnapshot, inputSnapshot, triggerType, orderedNodes.size(), createdBy,
-						now);
+						now, reprocessedFromRunId);
 				insertAllRunNodeSources(conn, schedulerDb.getQueryUtil(), runId, nodeSources);
 				insertAllNodeOutputs(conn, schedulerDb.getQueryUtil(), runId, orderedNodes, traceRoomIds);
 				return null;
@@ -595,9 +677,296 @@ public final class AutomationRunStore {
 	}
 
 	/**
+	 * One top-level node being re-run: its identity and settings as of the current
+	 * automation, and the developer sources recorded for it.
+	 *
+	 * @param nodeId            graph node identifier, unchanged by the re-run
+	 * @param label             display label from the current automation
+	 * @param roomId            fresh conversation room for a conversational node, else {@code null}
+	 * @param workspaceId       configured agent workspace, else {@code null}
+	 * @param replacedSourceIds node IDs whose recorded source is dropped: the node and
+	 *                          the body nodes of a loop
+	 * @param sources           developer Python source to record, keyed by node ID
+	 */
+	public record NodeRerun(String nodeId, String label, String roomId, String workspaceId,
+			java.util.Set<String> replacedSourceIds, Map<String, String> sources) {
+	}
+
+	/**
+	 * Atomically reopens a finished run so the selected top-level nodes can run
+	 * again, in the same run. One transaction claims the run, replaces its recorded
+	 * graph and the selected nodes' sources, clears each selected node's result
+	 * (including a loop's iteration rows and every saved table or value they
+	 * captured), and recounts the run's nodes. Nodes that were not selected keep
+	 * their recorded results untouched.
+	 *
+	 * @param runId              finished run to reopen
+	 * @param projectId          owning Automation project
+	 * @param definitionHash     hash of the patched graph the run now records
+	 * @param definitionSnapshot patched graph snapshot the run now records
+	 * @param nodes              selected nodes, in execution order
+	 * @return {@code true} when this caller reopened the run; {@code false} when it
+	 *         was not in a finished state (already running, waiting, or reopened
+	 *         by another caller), in which case nothing changed
+	 */
+	public static boolean reopenRunForNodeRerun(String runId, String projectId, String definitionHash,
+			String definitionSnapshot, List<NodeRerun> nodes) {
+		IRDBMSEngine schedulerDb = requireSchedulerDb("reopening the automation run to re-run nodes");
+		try {
+			return QueryExecutionUtility.write(schedulerDb, conn -> {
+				AbstractSqlQueryUtil queryUtil = schedulerDb.getQueryUtil();
+				if (!claimFinishedRun(conn, queryUtil, runId, projectId, definitionHash, definitionSnapshot)) {
+					return false;
+				}
+				for (NodeRerun node : nodes) {
+					clearNodeForRerun(conn, queryUtil, runId, node);
+				}
+				recountRunNodes(conn, runId);
+				return true;
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to reopen automation run '{}' for a node re-run", runId, e);
+			throw new IllegalStateException("Unable to reopen the automation run to re-run nodes.", e);
+		}
+	}
+
+	/**
+	 * One loop-body node of one iteration being re-run.
+	 *
+	 * @param executionNodeId   ID of this iteration's history row for the node
+	 * @param nodeId            the body node's graph ID, unchanged by the re-run
+	 * @param label             display label from the current automation
+	 * @param roomId            fresh conversation room for a conversational node, else {@code null}
+	 * @param workspaceId       configured agent workspace, else {@code null}
+	 */
+	public record LoopNodeRerun(String executionNodeId, String nodeId, String label, String roomId,
+			String workspaceId) {
+	}
+
+	/**
+	 * Atomically reopens a finished run so selected body nodes of one loop iteration
+	 * can run again, in the same run. Like {@link #reopenRunForNodeRerun}, one
+	 * transaction claims the run and replaces its recorded graph, but only the
+	 * selected nodes' rows for that iteration are cleared: every other iteration,
+	 * and the iteration's other nodes, keep their results.
+	 *
+	 * @param replacedSourceIds body-node IDs whose recorded source is dropped
+	 * @param sources           developer Python source to record, keyed by node ID
+	 * @return {@code true} when this caller reopened the run; {@code false} when it
+	 *         was not in a finished state, in which case nothing changed
+	 */
+	public static boolean reopenRunForLoopNodeRerun(String runId, String projectId, String definitionHash,
+			String definitionSnapshot, List<LoopNodeRerun> nodes, java.util.Set<String> replacedSourceIds,
+			Map<String, String> sources) {
+		IRDBMSEngine schedulerDb = requireSchedulerDb("reopening the automation run to re-run loop nodes");
+		try {
+			return QueryExecutionUtility.write(schedulerDb, conn -> {
+				AbstractSqlQueryUtil queryUtil = schedulerDb.getQueryUtil();
+				if (!claimFinishedRun(conn, queryUtil, runId, projectId, definitionHash, definitionSnapshot)) {
+					return false;
+				}
+				for (LoopNodeRerun node : nodes) {
+					clearLoopNodeForRerun(conn, queryUtil, runId, node);
+				}
+				replaceNodeSources(conn, queryUtil, runId, replacedSourceIds, sources);
+				recountRunNodes(conn, runId);
+				return true;
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to reopen automation run '{}' for a loop node re-run", runId, e);
+			throw new IllegalStateException("Unable to reopen the automation run to re-run loop nodes.", e);
+		}
+	}
+
+	/**
+	 * Copies a finished run into a new run of its own, so a reprocess can work on
+	 * the copy and leave the original exactly as it ran. One transaction copies the
+	 * run row (including its recorded graph and inputs), its node rows (each marked
+	 * carried over until a reprocess runs it again), its node sources, and every
+	 * saved result with its chunks under a fresh result ID.
+	 *
+	 * @param sourceRunId finished run to copy
+	 * @param newRunId    identifier of the copy
+	 * @param projectId   owning Automation project
+	 * @param createdBy   user starting the reprocess
+	 * @return {@code true} when the copy was made; {@code false} when the source
+	 *         is not a finished run of that project, in which case nothing changed
+	 */
+	public static boolean cloneRunForReprocess(String sourceRunId, String newRunId, String projectId,
+			String createdBy) {
+		IRDBMSEngine schedulerDb = requireSchedulerDb("copying the automation run to reprocess it");
+		try {
+			return QueryExecutionUtility.write(schedulerDb, conn -> {
+				try (PreparedStatement ps = conn.prepareStatement(CLONE_RUN)) {
+					int index = 1;
+					ps.setString(index++, newRunId);
+					ps.setString(index++, createdBy);
+					ps.setString(index++, sourceRunId);
+					ps.setString(index++, projectId);
+					for (String status : RERUNNABLE_RUN_STATUSES) {
+						ps.setString(index++, status);
+					}
+					if (ps.executeUpdate() != 1) {
+						return false;
+					}
+				}
+				try (PreparedStatement ps = conn.prepareStatement(CLONE_RUN_NODE_SOURCES)) {
+					ps.setString(1, newRunId);
+					ps.setString(2, sourceRunId);
+					ps.executeUpdate();
+				}
+				try (PreparedStatement ps = conn.prepareStatement(CLONE_NODE_OUTPUTS)) {
+					ps.setString(1, newRunId);
+					ps.setBoolean(2, true);
+					ps.setString(3, sourceRunId);
+					ps.executeUpdate();
+				}
+				List<String> resultIds = new ArrayList<>();
+				try (PreparedStatement ps = conn.prepareStatement(SELECT_SAVED_RESULT_IDS)) {
+					ps.setString(1, sourceRunId);
+					try (ResultSet rs = ps.executeQuery()) {
+						while (rs.next()) {
+							resultIds.add(rs.getString(1));
+						}
+					}
+				}
+				for (String resultId : resultIds) {
+					String copyId = UUID.randomUUID().toString();
+					try (PreparedStatement ps = conn.prepareStatement(CLONE_SAVED_RESULT)) {
+						ps.setString(1, copyId);
+						ps.setString(2, newRunId);
+						ps.setString(3, resultId);
+						ps.executeUpdate();
+					}
+					try (PreparedStatement ps = conn.prepareStatement(CLONE_RESULT_CHUNKS)) {
+						ps.setString(1, copyId);
+						ps.setString(2, resultId);
+						ps.executeUpdate();
+					}
+				}
+				return true;
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to copy automation run '{}' to reprocess it", sourceRunId, e);
+			throw new IllegalStateException("Unable to copy the automation run to reprocess it.", e);
+		}
+	}
+
+	/**
+	 * Compare-and-set: moves a finished run to RUNNING with its new recorded graph.
+	 * The run's clock starts over, so its start and end describe this reprocess.
+	 */
+	private static boolean claimFinishedRun(Connection conn, AbstractSqlQueryUtil queryUtil, String runId,
+			String projectId, String definitionHash, String definitionSnapshot)
+			throws SQLException, UnsupportedEncodingException {
+		try (PreparedStatement ps = conn.prepareStatement(REOPEN_RUN_FOR_NODE_RERUN)) {
+			int index = 1;
+			Timestamp now = toTimestamp(Instant.now());
+			ps.setString(index++, STATUS_RUNNING);
+			ps.setTimestamp(index++, now);
+			ps.setBoolean(index++, false);
+			ps.setTimestamp(index++, now);
+			ps.setString(index++, definitionHash);
+			queryUtil.setNullableLargeText(ps, index++, definitionSnapshot);
+			ps.setString(index++, runId);
+			ps.setString(index++, projectId);
+			for (String status : RERUNNABLE_RUN_STATUSES) {
+				ps.setString(index++, status);
+			}
+			return ps.executeUpdate() == 1;
+		}
+	}
+
+	private static void recountRunNodes(Connection conn, String runId) throws SQLException {
+		try (PreparedStatement ps = conn.prepareStatement(RECOUNT_RUN_NODES)) {
+			ps.setString(1, runId);
+			ps.setString(2, runId);
+			ps.setString(3, NODE_STATUS_SUCCESS);
+			ps.setString(4, NODE_STATUS_SKIPPED);
+			ps.setString(5, runId);
+			requireSingleRow(ps.executeUpdate(), "recount the run nodes", runId, null);
+		}
+	}
+
+	private static void replaceNodeSources(Connection conn, AbstractSqlQueryUtil queryUtil, String runId,
+			java.util.Set<String> replacedSourceIds, Map<String, String> sources)
+			throws SQLException, UnsupportedEncodingException {
+		for (String sourceNodeId : replacedSourceIds) {
+			try (PreparedStatement ps = conn.prepareStatement(DELETE_RERUN_NODE_SOURCE)) {
+				ps.setString(1, runId);
+				ps.setString(2, sourceNodeId);
+				ps.executeUpdate();
+			}
+		}
+		for (Map.Entry<String, String> source : sources.entrySet()) {
+			try (PreparedStatement ps = conn.prepareStatement(INSERT_RUN_NODE_SOURCE)) {
+				int index = 1;
+				ps.setString(index++, runId);
+				ps.setString(index++, source.getKey());
+				ps.setString(index++, AutomationDefinitionService.calculateSourceHash(source.getValue()));
+				queryUtil.setNullableLargeText(ps, index, source.getValue());
+				ps.executeUpdate();
+			}
+		}
+	}
+
+	/** Deletes the saved results of one history row, and of the rows it owns. */
+	private static void deleteSavedResults(Connection conn, String runId, String rowId) throws SQLException {
+		try (PreparedStatement ps = conn.prepareStatement(DELETE_RERUN_RESULT_CHUNKS)) {
+			ps.setString(1, runId);
+			ps.setString(2, rowId);
+			ps.setString(3, rowId);
+			ps.executeUpdate();
+		}
+		try (PreparedStatement ps = conn.prepareStatement(DELETE_RERUN_SAVED_RESULTS)) {
+			ps.setString(1, runId);
+			ps.setString(2, rowId);
+			ps.setString(3, rowId);
+			ps.executeUpdate();
+		}
+	}
+
+	private static void clearLoopNodeForRerun(Connection conn, AbstractSqlQueryUtil queryUtil, String runId,
+			LoopNodeRerun node) throws SQLException {
+		deleteSavedResults(conn, runId, node.executionNodeId());
+		try (PreparedStatement ps = conn.prepareStatement(RESET_LOOP_NODE_FOR_RERUN)) {
+			int index = 1;
+			queryUtil.setNullableString(ps, index++, node.label());
+			ps.setString(index++, NODE_STATUS_PENDING);
+			queryUtil.setNullableString(ps, index++, node.roomId());
+			queryUtil.setNullableString(ps, index++, node.workspaceId());
+			ps.setString(index++, runId);
+			ps.setString(index++, node.executionNodeId());
+			requireSingleRow(ps.executeUpdate(), "reset the loop node for a re-run", runId, node.executionNodeId());
+		}
+	}
+
+	private static void clearNodeForRerun(Connection conn, AbstractSqlQueryUtil queryUtil, String runId,
+			NodeRerun node) throws SQLException, UnsupportedEncodingException {
+		String nodeId = node.nodeId();
+		deleteSavedResults(conn, runId, nodeId);
+		try (PreparedStatement ps = conn.prepareStatement(DELETE_RERUN_LOOP_ROWS)) {
+			ps.setString(1, runId);
+			ps.setString(2, nodeId);
+			ps.executeUpdate();
+		}
+		try (PreparedStatement ps = conn.prepareStatement(RESET_NODE_FOR_RERUN)) {
+			int index = 1;
+			queryUtil.setNullableString(ps, index++, node.label());
+			ps.setString(index++, NODE_STATUS_PENDING);
+			queryUtil.setNullableString(ps, index++, node.roomId());
+			queryUtil.setNullableString(ps, index++, node.workspaceId());
+			ps.setString(index++, runId);
+			ps.setString(index++, nodeId);
+			requireSingleRow(ps.executeUpdate(), "reset the node for a re-run", runId, nodeId);
+		}
+		replaceNodeSources(conn, queryUtil, runId, node.replacedSourceIds(), node.sources());
+	}
+
+	/**
 	 * Persists an agent input boundary and releases the Automation run from active
-	 * execution. Agent action arguments remain authoritative in the model-inference
-	 * agent tables.
+	 * execution. Agent action arguments remain authoritative in the
+	 * model-inference agent tables.
 	 *
 	 * @param runId         Automation run identifier
 	 * @param projectId     owning Automation project
@@ -609,8 +978,7 @@ public final class AutomationRunStore {
 	 * @param roomId        durable agent room identifier
 	 * @param resumeNodeId  next control node, or {@code null} when this is the
 	 *                      final graph node
-	 * @param createdBy     the login that started the Automation run, as its user
-	 *                      id and login type
+	 * @param createdBy     principal that initiated the Automation run
 	 * @param expiresAt     approval deadline retained for policy and cleanup
 	 *                      processing
 	 * @param durationMs    elapsed execution time before the input boundary
@@ -618,7 +986,7 @@ public final class AutomationRunStore {
 	 */
 	public static String persistAgentWait(String runId, String projectId, String nodeId, String outputVar,
 			String outputValue, String outputPreview, String agentRunId, String roomId, String resumeNodeId,
-			Pair<String, String> createdBy, Instant expiresAt, long durationMs) {
+			String createdBy, Instant expiresAt, long durationMs) {
 		IRDBMSEngine schedulerDb = requireSchedulerDb("persisting the automation agent wait");
 		String waitId = UUID.randomUUID().toString();
 		Timestamp now = toTimestamp(Instant.now());
@@ -655,8 +1023,7 @@ public final class AutomationRunStore {
 					ps.setString(index++, roomId);
 					schedulerDb.getQueryUtil().setNullableString(ps, index++, resumeNodeId);
 					ps.setString(index++, AutomationConstants.WAIT_STATUS_PENDING);
-					schedulerDb.getQueryUtil().setNullableString(ps, index++, createdBy.getValue0());
-					schedulerDb.getQueryUtil().setNullableString(ps, index++, createdBy.getValue1());
+					schedulerDb.getQueryUtil().setNullableString(ps, index++, createdBy);
 					ps.setTimestamp(index++, now);
 					ps.setTimestamp(index, toTimestamp(expiresAt));
 				});
@@ -682,8 +1049,8 @@ public final class AutomationRunStore {
 		}
 		SelectQueryStruct qs = new SelectQueryStruct();
 		for (String column : new String[] { AutomationConstants.WAIT_ID, RUN_ID, NODE_ID, AutomationConstants.WAIT_TYPE,
-				AGENT_RUN_ID, ROOM_ID, AutomationConstants.RESUME_NODE_ID, STATUS, CREATED_BY, CREATED_BY_TYPE,
-				STARTED_AT, AutomationConstants.EXPIRES_AT }) {
+				AGENT_RUN_ID, ROOM_ID, AutomationConstants.RESUME_NODE_ID, STATUS, CREATED_BY, STARTED_AT,
+				AutomationConstants.EXPIRES_AT }) {
 			qs.addSelector(new QueryColumnSelector(TABLE_RUN_WAITS + "__" + column, column));
 		}
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_RUN_WAITS + "__" + RUN_ID, "==", runId,
@@ -751,21 +1118,19 @@ public final class AutomationRunStore {
 	 *
 	 * @param runId      Automation run identifier
 	 * @param waitId     wait identifier
-	 * @param resolvedBy the login of the project editor who reconciled the
-	 *                   completed agent run, as its user id and login type
+	 * @param resolvedBy project editor who reconciled the completed agent run
 	 */
-	public static void resolveWait(String runId, String waitId, Pair<String, String> resolvedBy) {
+	public static void resolveWait(String runId, String waitId, String resolvedBy) {
 		IRDBMSEngine schedulerDb = requireSchedulerDb("resolving the automation wait");
 		try {
 			QueryExecutionUtility.write(schedulerDb, conn -> {
 				try (PreparedStatement ps = conn.prepareStatement(RESOLVE_RUN_WAIT)) {
 					ps.setString(1, AutomationConstants.WAIT_STATUS_RESOLVED);
 					ps.setTimestamp(2, toTimestamp(Instant.now()));
-					schedulerDb.getQueryUtil().setNullableString(ps, 3, resolvedBy.getValue0());
-					schedulerDb.getQueryUtil().setNullableString(ps, 4, resolvedBy.getValue1());
-					ps.setString(5, waitId);
-					ps.setString(6, runId);
-					ps.setString(7, AutomationConstants.WAIT_STATUS_RESUMING);
+					schedulerDb.getQueryUtil().setNullableString(ps, 3, resolvedBy);
+					ps.setString(4, waitId);
+					ps.setString(5, runId);
+					ps.setString(6, AutomationConstants.WAIT_STATUS_RESUMING);
 					requireSingleRow(ps.executeUpdate(), "resolve the automation wait", runId, null);
 				}
 				return null;
@@ -796,8 +1161,8 @@ public final class AutomationRunStore {
 
 	private static void insertRun(Connection conn, AbstractSqlQueryUtil queryUtil, String runId, String projectId,
 			String automationId, int definitionVersion, String definitionHash, String definitionSnapshot,
-			String inputSnapshot, String triggerType, int totalNodes, Pair<String, String> createdBy, Timestamp now)
-			throws SQLException, UnsupportedEncodingException {
+			String inputSnapshot, String triggerType, int totalNodes, String createdBy, Timestamp now,
+			String reprocessedFromRunId) throws SQLException, UnsupportedEncodingException {
 		try (PreparedStatement ps = conn.prepareStatement(INSERT_RUN)) {
 			int index = 1;
 			ps.setString(index++, runId);
@@ -812,8 +1177,8 @@ public final class AutomationRunStore {
 			ps.setTimestamp(index++, now);
 			ps.setTimestamp(index++, now);
 			ps.setInt(index++, totalNodes);
-			ps.setString(index++, createdBy.getValue0());
-			queryUtil.setNullableString(ps, index++, createdBy.getValue1());
+			ps.setString(index++, createdBy);
+			queryUtil.setNullableString(ps, index++, reprocessedFromRunId);
 			ps.executeUpdate();
 		}
 	}
@@ -844,11 +1209,11 @@ public final class AutomationRunStore {
 	 * identity, so repeated executions never overwrite each other and clients do
 	 * not have to parse synthetic identifiers.
 	 *
-	 * @param runId          owning run
-	 * @param loopNodeId     canonical parent loop node
+	 * @param runId         owning run
+	 * @param loopNodeId    canonical parent loop node
 	 * @param iterationIndex zero-based iteration
-	 * @param orderedNodes   body nodes in deterministic execution-history order
-	 * @param traceRoomIds   optional conversational room IDs keyed by source node
+	 * @param orderedNodes  body nodes in deterministic execution-history order
+	 * @param traceRoomIds  optional conversational room IDs keyed by source node
 	 * @return runtime node IDs keyed by canonical body node ID
 	 */
 	public static Map<String, String> insertLoopIterationNodes(String runId, String loopNodeId, int iterationIndex,
@@ -1101,8 +1466,9 @@ public final class AutomationRunStore {
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + TOTAL_NODES, TOTAL_NODES));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + COMPLETED_NODES, COMPLETED_NODES));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + CREATED_BY, CREATED_BY));
-		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + CREATED_BY_TYPE, CREATED_BY_TYPE));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + RESULT_SUMMARY_COL, RESULT_SUMMARY_COL));
+		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + AutomationConstants.REPROCESSED_FROM_RUN_ID,
+				AutomationConstants.REPROCESSED_FROM_RUN_ID));
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_RUNS + "__" + PROJECT_ID, "==", projectId,
 				PixelDataType.CONST_STRING));
@@ -1112,16 +1478,14 @@ public final class AutomationRunStore {
 		List<Map<String, Object>> results = new ArrayList<>();
 		List<Map<String, Object>> rows = QueryExecutionUtility.flushRsToMap(schedulerDb, qs);
 		if (rows != null) {
-			// A database that compares ignoring case or accents must not hand another
-			// scope's runs to a look-alike id.
+			// A database that compares ignoring case or accents must not hand another scope's runs to a look-alike id.
 			rows.stream().filter(row -> projectId.equals(row.get(PROJECT_ID))).forEach(results::add);
 		}
 		return results;
 	}
 
 	/**
-	 * The newest runs of one automation in one run scope, newest first, with
-	 * started and completed as timestamps.
+	 * The newest runs of one automation in one run scope, newest first, with started and completed as timestamps.
 	 *
 	 * @param runScope     automation project ID or inline run scope
 	 * @param automationId logical automation stored in {@code AUTOMATION_ID}
@@ -1147,8 +1511,7 @@ public final class AutomationRunStore {
 		List<Map<String, Object>> results = new ArrayList<>();
 		List<Map<String, Object>> rows = QueryExecutionUtility.flushRsToMap(schedulerDb, qs);
 		if (rows != null) {
-			// exact match again: a case- or accent-insensitive database must not return a
-			// look-alike scope's runs
+			// exact match again: a case- or accent-insensitive database must not return a look-alike scope's runs
 			for (Map<String, Object> row : rows) {
 				if (runScope.equals(row.get(PROJECT_ID)) && automationId.equals(row.get(AUTOMATION_ID))) {
 					row.put(STARTED_AT, toTimestampSafe(row.get(STARTED_AT)));
@@ -1174,15 +1537,13 @@ public final class AutomationRunStore {
 	}
 
 	/**
-	 * Deletes one run of one automation in one run scope, with its source snapshot,
-	 * node outputs, and waits, in one transaction. A run id from another scope or
-	 * automation deletes nothing.
+	 * Deletes one run of one automation in one run scope, with its source snapshot, node outputs, and waits, in one
+	 * transaction. A run id from another scope or automation deletes nothing.
 	 *
 	 * @param runScope     Automation project ID or inline run scope
 	 * @param automationId logical automation stored in {@code AUTOMATION_ID}
 	 * @param runId        the run
-	 * @return 1 when the run was deleted, else 0; 0 when the scheduler DB is
-	 *         unavailable
+	 * @return 1 when the run was deleted, else 0; 0 when the scheduler DB is unavailable
 	 * @throws IllegalStateException when the rows cannot be deleted
 	 */
 	public static int deleteRun(String runScope, String automationId, String runId) {
@@ -1240,8 +1601,9 @@ public final class AutomationRunStore {
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + TOTAL_NODES, TOTAL_NODES));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + COMPLETED_NODES, COMPLETED_NODES));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + CREATED_BY, CREATED_BY));
-		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + CREATED_BY_TYPE, CREATED_BY_TYPE));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + RESULT_SUMMARY_COL, RESULT_SUMMARY_COL));
+		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + AutomationConstants.REPROCESSED_FROM_RUN_ID,
+				AutomationConstants.REPROCESSED_FROM_RUN_ID));
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_RUNS + "__" + RUN_ID, "==", runId,
 				PixelDataType.CONST_STRING));
@@ -1327,28 +1689,28 @@ public final class AutomationRunStore {
 		SelectQueryStruct qs = savedResultMetadataQuery(false);
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_SAVED_RESULTS + "__" + RUN_ID, "==", runId,
 				PixelDataType.CONST_STRING));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter(TABLE_SAVED_RESULTS + "__" + AutomationConstants.CAPTURE_STATE,
-						"==", AutomationConstants.CAPTURE_STATE_RETAINED, PixelDataType.CONST_STRING));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
+				TABLE_SAVED_RESULTS + "__" + AutomationConstants.CAPTURE_STATE, "==",
+				AutomationConstants.CAPTURE_STATE_RETAINED, PixelDataType.CONST_STRING));
 		qs.addOrderBy(TABLE_SAVED_RESULTS + "__" + AutomationConstants.CREATED_AT,
 				QueryColumnOrderBySelector.ORDER_BY_DIRECTION.ASC.toString());
-		List<Map<String, Object>> results = QueryExecutionUtility
-				.flushRsToMap(requireSchedulerDb("loading automation saved-result references"), qs);
+		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(
+				requireSchedulerDb("loading automation saved-result references"), qs);
 		return results != null ? results : new ArrayList<>();
 	}
 
 	/** Returns one retained result, including its table schema or bounded value. */
 	public static Map<String, Object> getSavedResult(String resultId) {
 		SelectQueryStruct qs = savedResultMetadataQuery(true);
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter(TABLE_SAVED_RESULTS + "__" + AutomationConstants.RESULT_ID, "==",
-						resultId, PixelDataType.CONST_STRING));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter(TABLE_SAVED_RESULTS + "__" + AutomationConstants.CAPTURE_STATE,
-						"==", AutomationConstants.CAPTURE_STATE_RETAINED, PixelDataType.CONST_STRING));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
+				TABLE_SAVED_RESULTS + "__" + AutomationConstants.RESULT_ID, "==", resultId,
+				PixelDataType.CONST_STRING));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
+				TABLE_SAVED_RESULTS + "__" + AutomationConstants.CAPTURE_STATE, "==",
+				AutomationConstants.CAPTURE_STATE_RETAINED, PixelDataType.CONST_STRING));
 		qs.setLimit(1);
-		List<Map<String, Object>> results = QueryExecutionUtility
-				.flushRsToMap(requireSchedulerDb("loading an automation saved result"), qs);
+		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(
+				requireSchedulerDb("loading an automation saved result"), qs);
 		return results == null || results.isEmpty() ? null : results.get(0);
 	}
 
@@ -1356,13 +1718,13 @@ public final class AutomationRunStore {
 	public static List<Map<String, Object>> getSavedResultChunkMetadata(String resultId) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		addChunkSelectors(qs, false);
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter(TABLE_RESULT_CHUNKS + "__" + AutomationConstants.RESULT_ID, "==",
-						resultId, PixelDataType.CONST_STRING));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
+				TABLE_RESULT_CHUNKS + "__" + AutomationConstants.RESULT_ID, "==", resultId,
+				PixelDataType.CONST_STRING));
 		qs.addOrderBy(TABLE_RESULT_CHUNKS + "__" + AutomationConstants.CHUNK_INDEX,
 				QueryColumnOrderBySelector.ORDER_BY_DIRECTION.ASC.toString());
-		List<Map<String, Object>> results = QueryExecutionUtility
-				.flushRsToMap(requireSchedulerDb("loading saved-result chunk metadata"), qs);
+		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(
+				requireSchedulerDb("loading saved-result chunk metadata"), qs);
 		return results != null ? results : new ArrayList<>();
 	}
 
@@ -1370,15 +1732,15 @@ public final class AutomationRunStore {
 	public static Map<String, Object> getSavedResultChunk(String resultId, int chunkIndex) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		addChunkSelectors(qs, true);
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter(TABLE_RESULT_CHUNKS + "__" + AutomationConstants.RESULT_ID, "==",
-						resultId, PixelDataType.CONST_STRING));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter(TABLE_RESULT_CHUNKS + "__" + AutomationConstants.CHUNK_INDEX, "==",
-						chunkIndex, PixelDataType.CONST_INT));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
+				TABLE_RESULT_CHUNKS + "__" + AutomationConstants.RESULT_ID, "==", resultId,
+				PixelDataType.CONST_STRING));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
+				TABLE_RESULT_CHUNKS + "__" + AutomationConstants.CHUNK_INDEX, "==", chunkIndex,
+				PixelDataType.CONST_INT));
 		qs.setLimit(1);
-		List<Map<String, Object>> results = QueryExecutionUtility
-				.flushRsToMap(requireSchedulerDb("loading a saved-result chunk"), qs);
+		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(
+				requireSchedulerDb("loading a saved-result chunk"), qs);
 		return results == null || results.isEmpty() ? null : results.get(0);
 	}
 
@@ -1388,12 +1750,13 @@ public final class AutomationRunStore {
 				AutomationConstants.PARENT_NODE_ID, AutomationConstants.ITERATION_INDEX,
 				AutomationConstants.RESULT_KIND, AutomationConstants.FORMAT_VERSION, AutomationConstants.ROW_COUNT,
 				AutomationConstants.BYTE_COUNT, AutomationConstants.CHECKSUM, AutomationConstants.CREATED_AT,
-				AutomationConstants.RETAIN_UNTIL, AutomationConstants.CAPTURE_STATE, AutomationConstants.RESULT_ROLE,
-				AutomationConstants.LOGICAL_NAME }) {
+				AutomationConstants.RETAIN_UNTIL, AutomationConstants.CAPTURE_STATE,
+				AutomationConstants.RESULT_ROLE, AutomationConstants.LOGICAL_NAME }) {
 			qs.addSelector(new QueryColumnSelector(TABLE_SAVED_RESULTS + "__" + column, column));
 		}
 		if (includePayload) {
-			qs.addSelector(new QueryColumnSelector(TABLE_SAVED_RESULTS + "__" + AutomationConstants.PAYLOAD_VALUE,
+			qs.addSelector(new QueryColumnSelector(
+					TABLE_SAVED_RESULTS + "__" + AutomationConstants.PAYLOAD_VALUE,
 					AutomationConstants.PAYLOAD_VALUE));
 		}
 		return qs;
@@ -1406,7 +1769,8 @@ public final class AutomationRunStore {
 			qs.addSelector(new QueryColumnSelector(TABLE_RESULT_CHUNKS + "__" + column, column));
 		}
 		if (includePayload) {
-			qs.addSelector(new QueryColumnSelector(TABLE_RESULT_CHUNKS + "__" + AutomationConstants.CHUNK_VALUE,
+			qs.addSelector(new QueryColumnSelector(
+					TABLE_RESULT_CHUNKS + "__" + AutomationConstants.CHUNK_VALUE,
 					AutomationConstants.CHUNK_VALUE));
 		}
 	}
@@ -1463,9 +1827,9 @@ public final class AutomationRunStore {
 	/**
 	 * Marks only the unselected nodes in one materialized loop iteration skipped.
 	 *
-	 * @param runId   owning run
+	 * @param runId  owning run
 	 * @param nodeIds runtime node IDs that remain pending
-	 * @param reason  persisted skip explanation
+	 * @param reason persisted skip explanation
 	 */
 	public static void skipPendingNodes(String runId, List<String> nodeIds, String reason) {
 		if (nodeIds == null || nodeIds.isEmpty()) {
@@ -1498,24 +1862,37 @@ public final class AutomationRunStore {
 	public static void updateNodeSuccess(String runId, String nodeId, Timestamp startedAt, long durationMs,
 			String outputVar, String outputValue, String outputPreview, String modelMessageId, String agentRunId) {
 		updateNodeSuccess(runId, nodeId, startedAt, durationMs, outputVar, null, outputValue, outputPreview,
-				modelMessageId, agentRunId);
+				modelMessageId, agentRunId, (String) null);
 	}
 
-	/**
-	 * Updates a node output and its internal storage kind after successful
-	 * execution.
-	 */
+	/** Updates a node output and its internal storage kind after successful execution. */
 	public static void updateNodeSuccess(String runId, String nodeId, Timestamp startedAt, long durationMs,
 			String outputVar, String outputKind, String outputValue, String outputPreview, String modelMessageId,
 			String agentRunId) {
 		updateNodeSuccess(runId, nodeId, startedAt, durationMs, outputVar, outputKind, outputValue, outputPreview,
-				modelMessageId, agentRunId, null);
+				modelMessageId, agentRunId, (String) null);
+	}
+
+	/** Updates a node output and its internal storage kind, retaining a run-scope snapshot, after successful execution. */
+	public static void updateNodeSuccess(String runId, String nodeId, Timestamp startedAt, long durationMs,
+			String outputVar, String outputKind, String outputValue, String outputPreview, String modelMessageId,
+			String agentRunId, String scopeSnapshot) {
+		updateNodeSuccess(runId, nodeId, startedAt, durationMs, outputVar, outputKind, outputValue, outputPreview,
+				modelMessageId, agentRunId, scopeSnapshot, null);
 	}
 
 	/** Publishes a captured table and node success in one scheduler transaction. */
 	public static void updateNodeSuccess(String runId, String nodeId, Timestamp startedAt, long durationMs,
 			String outputVar, String outputKind, String outputValue, String outputPreview, String modelMessageId,
 			String agentRunId, AutomationTableCaptureService.TableCapture tableCapture) {
+		updateNodeSuccess(runId, nodeId, startedAt, durationMs, outputVar, outputKind, outputValue, outputPreview,
+				modelMessageId, agentRunId, null, tableCapture);
+	}
+
+	/** Publishes a captured table and node success, retaining a run-scope snapshot, in one scheduler transaction. */
+	public static void updateNodeSuccess(String runId, String nodeId, Timestamp startedAt, long durationMs,
+			String outputVar, String outputKind, String outputValue, String outputPreview, String modelMessageId,
+			String agentRunId, String scopeSnapshot, AutomationTableCaptureService.TableCapture tableCapture) {
 		IRDBMSEngine schedulerDb = requireSchedulerDb("persisting the successful automation node result");
 
 		try {
@@ -1538,6 +1915,7 @@ public final class AutomationRunStore {
 					ps.setString(index++, outputPreview);
 					schedulerDb.getQueryUtil().setNullableString(ps, index++, modelMessageId);
 					schedulerDb.getQueryUtil().setNullableString(ps, index++, agentRunId);
+					queryUtil.setNullableLargeText(ps, index++, scopeSnapshot);
 					ps.setString(index++, runId);
 					ps.setString(index++, nodeId);
 					requireSingleRow(ps.executeUpdate(), "persist the successful node result", runId, nodeId);
@@ -1594,8 +1972,8 @@ public final class AutomationRunStore {
 			ps.setLong(index++, byteCount);
 			ps.setString(index++, checksum);
 			ps.setTimestamp(index++, created);
-			ps.setTimestamp(index++, toTimestamp(
-					created.toInstant().plusSeconds(AutomationConstants.SAVED_RESULT_RETENTION_DAYS * 24L * 60 * 60)));
+			ps.setTimestamp(index++, toTimestamp(created.toInstant()
+					.plusSeconds(AutomationConstants.SAVED_RESULT_RETENTION_DAYS * 24L * 60 * 60)));
 			ps.setString(index++, AutomationConstants.CAPTURE_STATE_RETAINED);
 			ps.setString(index++, AutomationConstants.RESULT_ROLE_OUTPUT);
 			queryUtil.setNullableString(ps, index++, outputVar);
@@ -1605,6 +1983,7 @@ public final class AutomationRunStore {
 			requireSingleRow(ps.executeUpdate(), "persist the saved automation value", runId, nodeId);
 		}
 	}
+
 
 	/**
 	 * Persists the durable agent-run ID as soon as an asynchronous child is
@@ -1735,6 +2114,10 @@ public final class AutomationRunStore {
 		qs.addSelector(new QueryColumnSelector(TABLE_NODE_OUTPUTS + "__" + AutomationConstants.SOURCE_NODE_ID,
 				AutomationConstants.SOURCE_NODE_ID));
 		qs.addSelector(new QueryColumnSelector(TABLE_NODE_OUTPUTS + "__" + ERROR_MESSAGE, ERROR_MESSAGE));
+		qs.addSelector(new QueryColumnSelector(TABLE_NODE_OUTPUTS + "__" + AutomationConstants.SCOPE_SNAPSHOT,
+				AutomationConstants.SCOPE_SNAPSHOT));
+		qs.addSelector(new QueryColumnSelector(TABLE_NODE_OUTPUTS + "__" + AutomationConstants.CARRIED_OVER,
+				AutomationConstants.CARRIED_OVER));
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_NODE_OUTPUTS + "__" + RUN_ID, "==", runId,
 				PixelDataType.CONST_STRING));
@@ -1778,8 +2161,7 @@ public final class AutomationRunStore {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_NODE_OUTPUTS + "__" + AGENT_RUN_ID, "==",
 					agentRunId, PixelDataType.CONST_STRING));
 			qs.setLimit(1L);
-			// The SQL match may ignore case or accents; the
-			// scope must be exact, as in getRunsForProject.
+			// The SQL match may ignore case or accents; the scope must be exact, as in getRunsForProject.
 			return QueryExecutionUtility.flushRsToMap(schedulerDb, qs).stream()
 					.anyMatch(row -> projectId.equals(row.get(PROJECT_ID)));
 		} catch (Exception e) {
@@ -1797,7 +2179,8 @@ public final class AutomationRunStore {
 	 * to callers.
 	 *
 	 * <p>
-	 * Each entry contains: nodeId, nodeLabel, status, durationMs, a bounded display
+	 * Each entry contains: nodeId, nodeLabel, status, STARTED_AT and COMPLETED_AT (UTC,
+	 * null until the node runs; a re-run replaces them), durationMs, a bounded display
 	 * preview, an optional small outputValue, errorMessage, and an optional trace
 	 * map. Large values remain server-owned and are not copied into run-detail
 	 * responses.
@@ -1821,6 +2204,8 @@ public final class AutomationRunStore {
 					sourceNodeId == null ? output.get(AutomationConstants.NODE_ID) : sourceNodeId);
 			nodeResult.put(AutomationConstants.NODE_LABEL, output.get(AutomationConstants.NODE_LABEL));
 			nodeResult.put(AutomationConstants.STATUS, output.get(AutomationConstants.STATUS));
+			nodeResult.put(AutomationConstants.STARTED_AT, output.get(AutomationConstants.STARTED_AT));
+			nodeResult.put(AutomationConstants.COMPLETED_AT, output.get(AutomationConstants.COMPLETED_AT));
 			nodeResult.put(AutomationConstants.DURATION_MS, output.get(AutomationConstants.DURATION_MS));
 			String outputForDisplay = (String) output.get(AutomationConstants.OUTPUT_PREVIEW);
 			String outputValue = (String) output.get(AutomationConstants.OUTPUT_VALUE);
@@ -1833,6 +2218,9 @@ public final class AutomationRunStore {
 				nodeResult.put(AutomationConstants.OUTPUT_VALUE, outputValue);
 			}
 			nodeResult.put(AutomationConstants.ERROR_MESSAGE, output.get(AutomationConstants.ERROR_MESSAGE));
+			nodeResult.put(AutomationConstants.RESULT_SCOPE_SNAPSHOT, output.get(AutomationConstants.SCOPE_SNAPSHOT));
+			nodeResult.put(AutomationConstants.CARRIED_OVER,
+					Boolean.TRUE.equals(output.get(AutomationConstants.CARRIED_OVER)));
 			Map<String, Object> trace = new LinkedHashMap<>();
 			putIfPresent(trace, AutomationConstants.TRACE_AUTOMATION_RUN_ID, output.get(AutomationConstants.RUN_ID));
 			putIfPresent(trace, AutomationConstants.TRACE_NODE_ID, output.get(AutomationConstants.NODE_ID));
@@ -1904,6 +2292,10 @@ public final class AutomationRunStore {
 		return SystemEngineRegistry.getSchedulerDb();
 	}
 
+	private static void closeConnection(IRDBMSEngine engine, Connection conn) {
+		ConnectionUtils.closeAllConnectionsIfPooling(engine, conn);
+	}
+
 	private static void requireSingleRow(int updatedRows, String operation, String runId, String nodeId) {
 		if (updatedRows == 1) {
 			return;
@@ -1940,44 +2332,32 @@ public final class AutomationRunStore {
 		}
 	}
 
-	/**
-	 * Adds a primary key to a table that has none of that name. A failure, such as
-	 * a key under another name or rows the key refuses, is undone alone and logged,
-	 * so the stage's transaction goes on.
-	 */
 	private static void addPrimaryKeyIfNotExists(Connection conn, AbstractSqlQueryUtil queryUtil, String tableName,
 			String database, String schema, String pkName, String[] columns) {
 		try {
-			QueryExecutionUtility.runUndoingOnFailure(conn, c -> {
-				if (queryUtil.tableConstraintExists(c, pkName, tableName, database, schema)) {
-					return;
+			if (queryUtil.tableConstraintExists(conn, pkName, tableName, database, schema)) {
+				return;
+			}
+			if (queryUtil.allowIfExistsAddConstraint()) {
+				String colList = String.join(", ", columns);
+				String sql = "ALTER TABLE " + tableName + " ADD CONSTRAINT IF NOT EXISTS " + pkName + " PRIMARY KEY ("
+						+ colList + ")";
+				try (PreparedStatement ps = conn.prepareStatement(sql)) {
+					ps.execute();
 				}
-				if (queryUtil.allowIfExistsAddConstraint()) {
-					String colList = String.join(", ", columns);
-					String sql = "ALTER TABLE " + tableName + " ADD CONSTRAINT IF NOT EXISTS " + pkName
-							+ " PRIMARY KEY (" + colList + ")";
-					try (PreparedStatement ps = c.prepareStatement(sql)) {
-						ps.execute();
-					}
-				} else {
-					String colList = String.join(", ", columns);
-					String sql = "ALTER TABLE " + tableName + " ADD CONSTRAINT " + pkName + " PRIMARY KEY (" + colList
-							+ ")";
-					try (PreparedStatement ps = c.prepareStatement(sql)) {
-						ps.execute();
-					}
+			} else {
+				String colList = String.join(", ", columns);
+				String sql = "ALTER TABLE " + tableName + " ADD CONSTRAINT " + pkName + " PRIMARY KEY (" + colList
+						+ ")";
+				try (PreparedStatement ps = conn.prepareStatement(sql)) {
+					ps.execute();
 				}
-			});
+			}
 		} catch (Exception e) {
 			classLogger.debug("Primary key {} may already exist on {}: {}", pkName, tableName, e.getMessage());
 		}
 	}
 
-	/**
-	 * Creates an index, with IF NOT EXISTS where the dialect has it. A failure,
-	 * such as the index existing on a dialect without IF NOT EXISTS, is undone
-	 * alone and logged, so the stage's transaction goes on.
-	 */
 	private static void createIndexIfNotExists(Connection conn, AbstractSqlQueryUtil queryUtil, boolean allowIfExists,
 			String indexName, String tableName, String[] columns) {
 		try {
@@ -1989,11 +2369,9 @@ public final class AutomationRunStore {
 				sql = queryUtil.createIndex(indexName, tableName, colList);
 			}
 			if (sql != null && !sql.isEmpty()) {
-				QueryExecutionUtility.runUndoingOnFailure(conn, c -> {
-					try (PreparedStatement ps = c.prepareStatement(sql)) {
-						ps.execute();
-					}
-				});
+				try (PreparedStatement ps = conn.prepareStatement(sql)) {
+					ps.execute();
+				}
 			}
 		} catch (Exception e) {
 			classLogger.debug("Index {} may already exist on {}: {}", indexName, tableName, e.getMessage());

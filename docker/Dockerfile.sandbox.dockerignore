@@ -5,6 +5,3 @@
 **/*.egg-info
 .pytest_cache
 .continue
-# the folders the semosshome build also leaves out of py (semosshome.xml)
-testing
-install_config/.venv

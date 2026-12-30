@@ -294,7 +294,6 @@ public final class AutomationDefinitionValidator {
 		}
 		case FUNCTION_EXECUTE -> requireConfigObject(nodeId, config, "arguments");
 		case APP_PIXEL -> requireConfigString(nodeId, config, "pixel");
-		case EXPORT_TEMPLATE_PPTX -> validateTemplatePptxConfig(nodeId, config);
 		case AGENT_RUN -> {
 			validateOptionalConfigString(nodeId, config, AutomationConstants.CONFIG_WORKSPACE_ID);
 			requireConfigString(nodeId, config, AutomationConstants.CONFIG_COMMAND);
@@ -339,6 +338,8 @@ public final class AutomationDefinitionValidator {
 		case CONTROL_IF -> validateBranchConfig(nodeId, config);
 		case CONTROL_JEV -> validateJevBranchConfig(nodeId, config);
 		case CONTROL_LOOP -> validateLoopConfig(nodeId, config);
+		case DATA_TRANSFORM -> validateDataTransformFields(nodeId, config);
+		case DATA_DECLARE_VARIABLE -> validateDeclareVariableConfig(nodeId, config);
 		case STORAGE_LIST -> validateOptionalStringListOrPlaceholder(nodeId, config, "extensions");
 		case TRIGGER_START, DEVELOPER_PYTHON -> {
 			// These node types have no additional required configuration here.
@@ -346,84 +347,70 @@ public final class AutomationDefinitionValidator {
 		}
 	}
 
-	private static void validateTemplatePptxConfig(String nodeId, Map<String, Object> config) {
-		requireConfigString(nodeId, config, "templateFile");
-		// Blank is fine: the run then uses the default file name.
-		Object outputFileName = config.get("outputFileName");
-		if (outputFileName != null && !(outputFileName instanceof String)) {
-			throw new IllegalArgumentException("Node '" + nodeId + "' config.outputFileName must be a string.");
+	/**
+	 * Requires at least one named field so the generated node builds a non-empty
+	 * JSON object. Each field's node is validated recursively since "object" and
+	 * "array" nodes can nest to any depth; "value" nodes are optional and resolve
+	 * to {@code None} when blank.
+	 */
+	private static void validateDataTransformFields(String nodeId, Map<String, Object> config) {
+		validateDataTransformFieldList(config.get("fields"), "Transform node '" + nodeId + "' config.fields");
+	}
+
+	/**
+	 * A {@code data.declare-variable} node builds a field tree exactly like
+	 * {@code data.transform}, but each top-level field is additionally spread into
+	 * scope as its own variable, so every top-level name must be a non-private
+	 * Python identifier, unique, and not a reserved runtime key.
+	 */
+	private static void validateDeclareVariableConfig(String nodeId, Map<String, Object> config) {
+		validateDataTransformFieldList(config.get("fields"), "Declare variable node '" + nodeId + "' config.fields");
+		Set<String> names = new HashSet<>();
+		for (Object fieldObj : (List<?>) config.get("fields")) {
+			Map<String, Object> field = requireMap(fieldObj, "Declare variable node '" + nodeId + "' config.fields");
+			String name = String.valueOf(field.get("name")).trim();
+			if (!name.matches("[A-Za-z][A-Za-z0-9_]*")) {
+				throw new IllegalArgumentException("Declare variable node '" + nodeId + "' variable '" + name
+						+ "' must be a non-private Python identifier.");
+			}
+			if (AutomationConstants.RESERVED_SCOPE_KEYS.contains(name)) {
+				throw new IllegalArgumentException("Declare variable node '" + nodeId + "' variable '" + name
+						+ "' is reserved for automation runtime metadata.");
+			}
+			if (!names.add(name)) {
+				throw new IllegalArgumentException(
+						"Declare variable node '" + nodeId + "' has duplicate variable: " + name + ".");
+			}
 		}
-		Object replacements = config.get("replacements");
-		if (replacements == null) {
-			return;
-		}
-		if (!(replacements instanceof List<?> list)) {
-			throw new IllegalArgumentException("Node '" + nodeId + "' config.replacements must be a list.");
+	}
+
+	private static void validateDataTransformFieldList(Object fields, String path) {
+		if (!(fields instanceof List<?> list) || list.isEmpty()) {
+			throw new IllegalArgumentException(path + " must include at least one field.");
 		}
 		for (int index = 0; index < list.size(); index++) {
-			String field = "config.replacements[" + index + "]";
-			if (!(list.get(index) instanceof Map<?, ?> replacement)) {
-				throw new IllegalArgumentException("Node '" + nodeId + "' " + field + " must be an object.");
-			}
-			requireTemplatePptxString(nodeId, replacement, field, "shapeName", false);
-			Object type = replacement.get("type");
-			if ("text".equals(type) || "image".equals(type)) {
-				requireTemplatePptxString(nodeId, replacement, field, "value", true);
-			} else if ("chart".equals(type)) {
-				validateTemplatePptxChart(nodeId, replacement, field);
-			} else {
-				throw new IllegalArgumentException(
-						"Node '" + nodeId + "' " + field + ".type must be text, image, or chart.");
-			}
+			String fieldPath = path + "[" + index + "]";
+			Map<String, Object> field = requireMap(list.get(index), fieldPath);
+			requireNonblankString(field.get("name"), fieldPath + ".name");
+			validateDataTransformNode(field.get("node"), fieldPath + ".node");
 		}
 	}
 
-	private static void validateTemplatePptxChart(String nodeId, Map<?, ?> replacement, String field) {
-		Object categories = replacement.get("categories");
-		if (!isScopePlaceholderValue(categories)
-				&& !(categories instanceof List<?> list && list.stream().allMatch(String.class::isInstance))) {
-			throw new IllegalArgumentException("Node '" + nodeId + "' " + field
-					+ ".categories must be a list of strings or an exact ${upstream_list} reference.");
-		}
-		Object series = replacement.get("series");
-		if (isScopePlaceholderValue(series)) {
-			return;
-		}
-		if (!(series instanceof List<?> seriesList)) {
-			throw new IllegalArgumentException("Node '" + nodeId + "' " + field
-					+ ".series must be a list or an exact ${upstream_list} reference.");
-		}
-		for (int index = 0; index < seriesList.size(); index++) {
-			String seriesField = field + ".series[" + index + "]";
-			if (!(seriesList.get(index) instanceof Map<?, ?> entry)) {
-				throw new IllegalArgumentException("Node '" + nodeId + "' " + seriesField + " must be an object.");
+	private static void validateDataTransformNode(Object node, String path) {
+		Map<String, Object> map = requireMap(node, path);
+		Object kind = map.get("kind");
+		if ("object".equals(kind)) {
+			validateDataTransformFieldList(map.get("fields"), path + ".fields");
+		} else if ("array".equals(kind)) {
+			if (!(map.get("items") instanceof List<?> items)) {
+				throw new IllegalArgumentException(path + ".items must be an array.");
 			}
-			requireTemplatePptxString(nodeId, entry, seriesField, "name", false);
-			Object values = entry.get("values");
-			if (isScopePlaceholderValue(values)) {
-				continue;
+			for (int index = 0; index < items.size(); index++) {
+				validateDataTransformNode(items.get(index), path + ".items[" + index + "]");
 			}
-			if (!(values instanceof List<?> valueList) || !valueList.stream()
-					.allMatch(value -> value instanceof Number number && Double.isFinite(number.doubleValue()))) {
-				throw new IllegalArgumentException("Node '" + nodeId + "' " + seriesField
-						+ ".values must be a list of numbers or an exact ${upstream_list} reference.");
-			}
-			if (categories instanceof List<?> categoryList && valueList.size() != categoryList.size()) {
-				throw new IllegalArgumentException("Node '" + nodeId + "' " + seriesField
-						+ ".values must have one number per category.");
-			}
-		}
-	}
-
-	private static boolean isScopePlaceholderValue(Object value) {
-		return value instanceof String string && isScopePlaceholder(string.trim());
-	}
-
-	private static void requireTemplatePptxString(String nodeId, Map<?, ?> object, String field, String key,
-			boolean allowBlank) {
-		if (!(object.get(key) instanceof String string) || !allowBlank && string.isBlank()) {
-			throw new IllegalArgumentException("Node '" + nodeId + "' " + field + "." + key
-					+ (allowBlank ? " must be a string." : " must be a nonblank string."));
+		} else if (!"value".equals(kind) && !"boolean".equals(kind) && !"null".equals(kind)) {
+			throw new IllegalArgumentException(
+					path + ".kind must be one of value, boolean, null, array, or object.");
 		}
 	}
 
@@ -435,10 +422,12 @@ public final class AutomationDefinitionValidator {
 		}
 		requireConfigString(nodeId, config, AutomationConstants.CONFIG_PATH);
 		String format = config.get(AutomationConstants.CONFIG_FORMAT) instanceof String value ? value : "auto";
-		if (!("auto".equals(format) || "json".equals(format) || "xml".equals(format))) {
+		if (!("auto".equals(format) || "json".equals(format) || "xml".equals(format)
+				|| AutomationConstants.DATA_FORMAT_CSV.equals(format))) {
 			throw new IllegalArgumentException(
-					"Node '" + nodeId + "' config.format must be auto, json, or xml.");
+					"Node '" + nodeId + "' config.format must be auto, json, xml, or csv.");
 		}
+		validateOptionalConfigBoolean(nodeId, config, AutomationConstants.CONFIG_CSV_HAS_HEADER);
 	}
 
 	private static boolean isRoutingNode(AutomationNodeType nodeType) {

@@ -53,6 +53,7 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IGuardrailReactorFunctionEngine;
+import prerna.engine.impl.guardrail.PromptGuardrailEngine;
 import prerna.engine.impl.model.inferencetracking.GuardrailHitStore;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.engine.impl.pipeline.GuardrailHitLimit;
@@ -60,13 +61,13 @@ import prerna.reactor.ReactorDefinition;
 import prerna.reactor.interceptor.GenericGuardrailInputReactor;
 import prerna.reactor.interceptor.GenericGuardrailOutputReactor;
 import prerna.reactor.interceptor.PipelineReactorUtils;
-import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.GuardrailAudit;
 import prerna.util.EngineSyncUtility;
+import prerna.util.InternalUtility;
 import prerna.util.Utility;
 
 /**
@@ -78,9 +79,7 @@ import prerna.util.Utility;
  * when missing. An empty pipelines map removes all guardrails. The optional
  * hitLimits list says how many hits of which checks close the room or lock the
  * user out of the engine; it names checks by the checkId each check's params
- * hold. Requires edit access to the engine. Once the file is written, the
- * guardrail engines it names are recorded as the engine's catalog dependencies
- * before the steps that can still fail.
+ * hold. Requires edit access to the engine.
  *
  * Note pixel map literals deliver numeric values as doubles (1 arrives as 1.0);
  * directParameters values are written as provided.
@@ -165,7 +164,7 @@ public class UpdateEngineGuardrailConfigReactor extends AbstractEngineGuardrailC
 		ReentrantLock lock = EngineSyncUtility.getEngineLock(engineId);
 		lock.lock();
 		try {
-			String pipelineValue = engine.getPipelineFile();
+			String pipelineValue = engine.getSmssProp().getProperty(IEngine.PIPELINE);
 			boolean addSmssKey = pipelineValue == null || pipelineValue.trim().isEmpty();
 			String pipelineFileName = addSmssKey ? DEFAULT_PIPELINE_FILE : pipelineValue.trim();
 
@@ -183,20 +182,20 @@ public class UpdateEngineGuardrailConfigReactor extends AbstractEngineGuardrailC
 
 			if (addSmssKey) {
 				try {
-					engine.updateSetting(IEngine.PIPELINE, DEFAULT_PIPELINE_FILE);
+					InternalUtility.changePropertiesFileValue(engine.getSmssFilePath(), IEngine.PIPELINE,
+							DEFAULT_PIPELINE_FILE);
 				} catch (IOException e) {
 					throw new IllegalStateException(
 							"Wrote the guardrail configuration but was unable to add the PIPELINE key to the engine smss file: "
 									+ e.getMessage(),
 							e);
 				}
+				engine.getSmssProp().setProperty(IEngine.PIPELINE, DEFAULT_PIPELINE_FILE);
 				ClusterUtil.pushEngineSmss(engineId);
 			}
 		} finally {
 			lock.unlock();
 		}
-		CatalogDependencyDerivation.syncGuardrails(user, engine.getEngineId(), engine.getCatalogType().name(),
-				validated.pipelines());
 		releaseLocksOfRemovedLimits(user, engine, validated.hitLimits());
 
 		if (ClusterUtil.IS_CLUSTER) {
@@ -562,7 +561,8 @@ public class UpdateEngineGuardrailConfigReactor extends AbstractEngineGuardrailC
 								"User does not have access to guardrail engine " + guardrailEngineId);
 					}
 					IGuardrailReactorFunctionEngine guardrail = Utility.getGuardrailEngine(guardrailEngineId);
-					String judgeEngineId = guardrail == null ? null : guardrail.getJudgeModelEngineId();
+					String judgeEngineId = guardrail == null || guardrail.getSmssProp() == null ? null
+							: guardrail.getSmssProp().getProperty(PromptGuardrailEngine.MODEL_ENGINE_ID_KEY);
 					if (judgeEngineId != null && guardedEngineId.equals(judgeEngineId.trim())) {
 						throw new IllegalArgumentException("Guardrail engine " + guardrailEngineId
 								+ " judges with this engine, so it cannot guard it: its check would call the engine it is checking");

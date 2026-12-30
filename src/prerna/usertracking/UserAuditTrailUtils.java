@@ -58,7 +58,6 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.logging.SemossLogUtils;
 import prerna.om.Insight;
 import prerna.sablecc2.om.execptions.SemossPixelException;
-import prerna.security.SessionIds;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -176,34 +175,6 @@ public final class UserAuditTrailUtils {
 			Map.entry("CloneEngine", new AuditedAction(AuditEventType.ENGINE_CREATE, AuditTargetType.ENGINE)),
 			Map.entry("AdminCloneEngine", new AuditedAction(AuditEventType.ENGINE_CREATE, AuditTargetType.ENGINE)),
 			Map.entry("CreateModelEngine", new AuditedAction(AuditEventType.MODEL_CREATE, AuditTargetType.MODEL)),
-			Map.entry("StartServedModel",
-					new AuditedAction(AuditEventType.MODEL_SERVING_START, AuditTargetType.MODEL)),
-			Map.entry("StopServedModel", new AuditedAction(AuditEventType.MODEL_SERVING_STOP, AuditTargetType.MODEL)),
-			Map.entry("DefineServedModel",
-					new AuditedAction(AuditEventType.MODEL_SERVING_DEFINE, AuditTargetType.MODEL)),
-			Map.entry("RemoveServedModel",
-					new AuditedAction(AuditEventType.MODEL_SERVING_REMOVE, AuditTargetType.MODEL)),
-			Map.entry("CreateServedModelEngine", new AuditedAction(AuditEventType.MODEL_CREATE, AuditTargetType.MODEL)),
-			Map.entry("LinkServedModelEngine",
-					new AuditedAction(AuditEventType.MODEL_SERVING_ENGINE_LINK, AuditTargetType.ENGINE)),
-			Map.entry("UnlinkServedModelEngine",
-					new AuditedAction(AuditEventType.MODEL_SERVING_ENGINE_LINK, AuditTargetType.ENGINE)),
-			Map.entry("StartRunaiModel",
-					new AuditedAction(AuditEventType.MODEL_SERVING_START, AuditTargetType.MODEL)),
-			Map.entry("StopRunaiModel",
-					new AuditedAction(AuditEventType.MODEL_SERVING_STOP, AuditTargetType.MODEL)),
-			Map.entry("ScaleRunaiModel",
-					new AuditedAction(AuditEventType.MODEL_SERVING_SCALE, AuditTargetType.MODEL)),
-			Map.entry("CreateRunaiInferenceTemplate",
-					new AuditedAction(AuditEventType.MODEL_SERVING_DEFINE, AuditTargetType.MODEL)),
-			Map.entry("DeleteRunaiInferenceTemplate",
-					new AuditedAction(AuditEventType.MODEL_SERVING_REMOVE, AuditTargetType.MODEL)),
-			Map.entry("CreateRunaiModelEngine",
-					new AuditedAction(AuditEventType.MODEL_CREATE, AuditTargetType.MODEL)),
-			Map.entry("LinkRunaiModelEngine",
-					new AuditedAction(AuditEventType.MODEL_SERVING_ENGINE_LINK, AuditTargetType.ENGINE)),
-			Map.entry("UnlinkRunaiModelEngine",
-					new AuditedAction(AuditEventType.MODEL_SERVING_ENGINE_LINK, AuditTargetType.ENGINE)),
 			Map.entry("CreateVectorDatabaseEngine",
 					new AuditedAction(AuditEventType.VECTOR_CREATE, AuditTargetType.VECTOR)),
 			Map.entry("CreateStorageEngine", new AuditedAction(AuditEventType.STORAGE_CREATE, AuditTargetType.STORAGE)),
@@ -224,8 +195,6 @@ public final class UserAuditTrailUtils {
 					new AuditedAction(AuditEventType.ENGINE_METADATA_UPDATE, AuditTargetType.ENGINE)),
 			Map.entry("SetEngineDisplayName",
 					new AuditedAction(AuditEventType.ENGINE_DISPLAY_NAME_UPDATE, AuditTargetType.ENGINE)),
-			Map.entry("SetModelId",
-					new AuditedAction(AuditEventType.ENGINE_METADATA_UPDATE, AuditTargetType.MODEL)),
 			Map.entry("SetProjectMetadata",
 					new AuditedAction(AuditEventType.PROJECT_METADATA_UPDATE, AuditTargetType.PROJECT)),
 			Map.entry("LoadProjectMetadata",
@@ -254,6 +223,8 @@ public final class UserAuditTrailUtils {
 					new AuditedAction(AuditEventType.AUTOMATION_RUN_CANCEL, AuditTargetType.AUTOMATION)),
 			Map.entry("ResumeAutomationRun",
 					new AuditedAction(AuditEventType.AUTOMATION_RUN_RESUME, AuditTargetType.AUTOMATION)),
+			Map.entry("RerunAutomationNodes",
+					new AuditedAction(AuditEventType.AUTOMATION_RUN_RERUN, AuditTargetType.AUTOMATION)),
 			Map.entry("ResolveAutomationAgentRunAction",
 					new AuditedAction(AuditEventType.AUTOMATION_ACTION_RESOLVE, AuditTargetType.AUTOMATION)),
 			Map.entry("CreateSkill", new AuditedAction(AuditEventType.SKILL_CREATE, AuditTargetType.SKILL)),
@@ -920,18 +891,17 @@ public final class UserAuditTrailUtils {
 	}
 
 	/**
-	 * The session's hash ({@link SessionIds#hash(String)}), so events from the same
-	 * session can be correlated without storing a value that could be replayed. It
-	 * is the same value the logs and the other tables hold.
+	 * One-way hash of a session id so events from the same session can be
+	 * correlated without storing a value that could be replayed.
 	 *
 	 * @param sessionId raw session id
-	 * @return the session's hash, or null for no session or a placeholder
+	 * @return {@code sha256:<hex>} or null
 	 */
 	public static String hashSessionId(String sessionId) {
 		if (sessionId == null || sessionId.isBlank() || PLACEHOLDER_CONTEXT_VALUES.contains(sessionId)) {
 			return null;
 		}
-		return SessionIds.hash(sessionId);
+		return "sha256:" + sha256Hex(sessionId);
 	}
 
 	// ------------------------------------------------------------------------
@@ -1581,8 +1551,8 @@ public final class UserAuditTrailUtils {
 			if (this.userAgent == null) {
 				this.userAgent = contextValue(SemossLogUtils.USER_AGENT);
 			}
-			this.sessionId = this.sessionId != null ? hashSessionId(this.sessionId)
-					: contextValue(SemossLogUtils.SESSION_ID);
+			String rawSession = this.sessionId != null ? this.sessionId : contextValue(SemossLogUtils.SESSION_ID);
+			this.sessionId = hashSessionId(rawSession);
 		}
 
 		/** The name an enum value is stored by, or null */

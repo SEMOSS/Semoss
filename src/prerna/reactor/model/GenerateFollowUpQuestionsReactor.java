@@ -36,8 +36,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-import org.javatuples.Pair;
-
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -63,7 +61,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 
@@ -89,8 +86,8 @@ public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 		}
 
 		IModelEngine modelEngine = Utility.getModel(modelId);
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
-		ModelInferenceLogsUtils.validUserRoom(roomId, userIdAndType);
+		String userId = user.getPrimaryLoginToken().getId();
+		ModelInferenceLogsUtils.validUserRoom(roomId, userId);
 
 		Room sourceRoom = RoomUtils.getOrLoadRoom(roomId, insight);
 		Room room = sourceRoom.createInferenceSnapshot();
@@ -283,20 +280,16 @@ public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 		return Map.of("suggestions", suggestions);
 	}
 
+	@SuppressWarnings("unchecked")
 	private Map<String, Object> getNamedMap(String key) {
-		Map<String, Object> map = ValueUtils.toStringKeyMap(namedMapValue(key));
-		return map == null ? Map.of() : map;
-	}
-
-	private Object namedMapValue(String key) {
 		GenRowStruct row = this.store.getGenRowStruct(key);
 		if (row != null && !row.isEmpty()) {
 			List<NounMetadata> maps = row.getNounsOfType(PixelDataType.MAP);
 			if (!maps.isEmpty()) {
-				return maps.get(0).getValue();
+				return (Map<String, Object>) maps.get(0).getValue();
 			}
 		}
-		return null;
+		return Map.of();
 	}
 
 	private static int parsePositiveInt(String value, int defaultValue) {
@@ -311,19 +304,19 @@ public class GenerateFollowUpQuestionsReactor extends AbstractReactor {
 		}
 	}
 
+	@SuppressWarnings("unchecked")
 	private Map<String, Object> getParamMap() {
 		GenRowStruct mapGrs = this.store.getGenRowStruct(ReactorKeysEnum.PARAM_VALUES_MAP.getKey());
 		if (mapGrs != null && !mapGrs.isEmpty()) {
 			List<NounMetadata> mapInputs = mapGrs.getNounsOfType(PixelDataType.MAP);
 			if (mapInputs != null && !mapInputs.isEmpty()) {
-				return ValueUtils.toStringKeyMap(mapInputs.get(0).getValue());
+				return (Map<String, Object>) mapInputs.get(0).getValue();
 			}
 		}
-		// The first map on the row that is not the suggestion context
-		Object context = namedMapValue(SUGGESTION_CONTEXT);
+		Map<String, Object> context = getNamedMap(SUGGESTION_CONTEXT);
 		for (NounMetadata noun : this.curRow.getNounsOfType(PixelDataType.MAP)) {
 			if (noun.getValue() != context) {
-				return ValueUtils.toStringKeyMap(noun.getValue());
+				return (Map<String, Object>) noun.getValue();
 			}
 		}
 		return null;

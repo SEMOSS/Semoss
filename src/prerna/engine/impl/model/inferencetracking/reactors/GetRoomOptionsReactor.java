@@ -53,7 +53,7 @@ public class GetRoomOptionsReactor extends AbstractReactor {
 		User user = requireUser();
 		String roomId = this.keyValue.get(this.keysToGet[0]);
 
-		Map<String, Object> roomOptions = RoomUtils.getRoomOptions(roomId, User.getPrimaryUserIdAndTypePair(user));
+		Map<String, Object> roomOptions = RoomUtils.getRoomOptions(roomId, user.getPrimaryLoginToken().getId());
 		return new NounMetadata(roomOptions, PixelDataType.MAP);
 	}
 }

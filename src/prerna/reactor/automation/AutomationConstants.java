@@ -82,9 +82,10 @@ public final class AutomationConstants {
 	public static final String TOTAL_NODES = "TOTAL_NODES";
 	public static final String COMPLETED_NODES = "COMPLETED_NODES";
 	public static final String CREATED_BY = "CREATED_BY";
-	public static final String CREATED_BY_TYPE = "CREATED_BY_TYPE";
 	public static final String CANCEL_REQUESTED = "CANCEL_REQUESTED";
 	public static final String RESULT_SUMMARY_COL = "RESULT_SUMMARY";
+	/** Run this run reprocessed (a re-run of its message or some of its nodes), else null. */
+	public static final String REPROCESSED_FROM_RUN_ID = "REPROCESSED_FROM_RUN_ID";
 
 	// -- AUTOMATION_RUN_NODE_SOURCES columns
 	// ---------------------------------------
@@ -101,22 +102,21 @@ public final class AutomationConstants {
 	public static final String OUTPUT_VAR_NAME = "OUTPUT_VAR_NAME";
 	/** Internal durable discriminator for node output storage semantics. */
 	public static final String OUTPUT_KIND = "OUTPUT_KIND";
-	/**
-	 * Output kind for an immutable Java table value with independent durable
-	 * capture.
-	 */
+	/** Output kind for an immutable Java table value with independent durable capture. */
 	public static final String OUTPUT_KIND_TABLE = "TABLE";
 	public static final String OUTPUT_VALUE = "OUTPUT_VALUE";
 	public static final String OUTPUT_PREVIEW = "OUTPUT_PREVIEW";
+	/** Bounded JSON of every run-scope variable as of this node's completion. */
+	public static final String SCOPE_SNAPSHOT = "SCOPE_SNAPSHOT";
+	/** True while a node row still holds the result copied from the run it was reprocessed from. */
+	public static final String CARRIED_OVER = "CARRIED_OVER";
 	public static final String ROOM_ID = "ROOM_ID";
 	public static final String WORKSPACE_ID = "WORKSPACE_ID";
 	public static final String MODEL_MESSAGE_ID = "MODEL_MESSAGE_ID";
 	public static final String AGENT_RUN_ID = "AGENT_RUN_ID";
 	/** Owning loop node for a dynamically materialized loop-body execution row. */
 	public static final String PARENT_NODE_ID = "PARENT_NODE_ID";
-	/**
-	 * Zero-based loop iteration for a dynamically materialized body execution row.
-	 */
+	/** Zero-based loop iteration for a dynamically materialized body execution row. */
 	public static final String ITERATION_INDEX = "ITERATION_INDEX";
 	/** Canonical graph node represented by a dynamic execution row. */
 	public static final String SOURCE_NODE_ID = "SOURCE_NODE_ID";
@@ -129,7 +129,6 @@ public final class AutomationConstants {
 	public static final String EXPIRES_AT = "EXPIRES_AT";
 	public static final String RESOLVED_AT = "RESOLVED_AT";
 	public static final String RESOLVED_BY = "RESOLVED_BY";
-	public static final String RESOLVED_BY_TYPE = "RESOLVED_BY_TYPE";
 	public static final String WAIT_TYPE_AGENT_ACTION = "AGENT_ACTION";
 	public static final String WAIT_STATUS_PENDING = "PENDING";
 	public static final String WAIT_STATUS_RESUMING = "RESUMING";
@@ -218,8 +217,9 @@ public final class AutomationConstants {
 	public static final String NODE_VECTOR_DELETE = "vector.delete";
 	public static final String NODE_FUNCTION_EXECUTE = "function.execute";
 	public static final String NODE_APP_PIXEL = "app.pixel";
-	public static final String NODE_EXPORT_TEMPLATE_PPTX = "export.template_pptx";
 	public static final String NODE_AGENT_RUN = "agent.run";
+	public static final String NODE_DATA_TRANSFORM = "data.transform";
+	public static final String NODE_DATA_DECLARE_VARIABLE = "data.declare-variable";
 	public static final String NODE_CONTROL_WAIT = "control.wait";
 	public static final String NODE_CONTROL_IF = "control.if";
 	public static final String NODE_CONTROL_JEV = "control.jev";
@@ -255,6 +255,7 @@ public final class AutomationConstants {
 	public static final String CONFIG_GLOBALS = "globals";
 	public static final String CONFIG_DEFAULT_VALUE = "defaultValue";
 	public static final String CONFIG_SOURCE = "source";
+	public static final String CONFIG_FIELDS = "fields";
 	public static final String CONFIG_PATH = "path";
 	public static final String CONFIG_FORMAT = "format";
 	public static final String CONFIG_MISSING_VALUE = "missingValue";
@@ -290,10 +291,7 @@ public final class AutomationConstants {
 	public static final String CONFIG_HARNESS_TYPE = "harnessType";
 	public static final String CONFIG_WORKSPACE_ID = "workspaceId";
 	public static final String CONFIG_SKILLS = "skills";
-	/**
-	 * Extra MCP engines or projects for an agent node's room, as {id, name, type}
-	 * like a room's own mcp option.
-	 */
+	/** Extra MCP engines or projects for an agent node's room, as {id, name, type} like a room's own mcp option. */
 	public static final String CONFIG_MCPS = "mcps";
 	public static final String CONFIG_COLLABORATION_ROUTINE = "collaborationRoutine";
 	public static final String CONFIG_ROUTINE_ID = "routineId";
@@ -314,6 +312,8 @@ public final class AutomationConstants {
 	/** How the ERROR_MESSAGE of an agent node cut off by its waitTimeoutMs ends. */
 	public static final String AGENT_WAIT_TIMEOUT_ERROR = " did not complete before the wait timeout.";
 	public static final String CONFIG_APP_ID = "appId";
+	public static final String CONFIG_CSV_HAS_HEADER = "csvHasHeader";
+	public static final String DATA_FORMAT_CSV = "csv";
 
 	// -- Node execution defaults / bounds
 	// --------------------------------------------
@@ -368,9 +368,7 @@ public final class AutomationConstants {
 	public static final String NODE_FIELD_TYPE = "type";
 	public static final String NODE_FIELD_LABEL = "label";
 	public static final String NODE_FIELD_CONFIG = "config";
-	/**
-	 * Nested acyclic graph owned by a container node such as {@code control.loop}.
-	 */
+	/** Nested acyclic graph owned by a container node such as {@code control.loop}. */
 	public static final String NODE_FIELD_BODY = "body";
 	public static final String NODE_FIELD_OUTPUT_VAR = "outputVar";
 	public static final String EDGE_FIELD_SOURCE = "source";
@@ -405,9 +403,7 @@ public final class AutomationConstants {
 
 	public static final String RESULT_NODE_RESULTS = "nodeResults";
 	public static final String RESULT_SAVED_RESULTS = "savedResults";
-	/**
-	 * Ephemeral Insight workspace for an active or recently completed local run.
-	 */
+	/** Ephemeral Insight workspace for an active or recently completed local run. */
 	public static final String RESULT_EXECUTION_INSIGHT_ID = "executionInsightId";
 	public static final String RESULT_CANCEL_REQUESTED = "cancelRequested";
 	public static final String RESULT_SIGNALLED_LOCALLY = "signalledLocally";
@@ -460,6 +456,8 @@ public final class AutomationConstants {
 	public static final String RESULT_SUMMARY = "summary";
 	/** Per-node variable descriptors used by Automation authoring clients. */
 	public static final String RESULT_SCOPE_VARIABLES = "scopeVariables";
+	/** Point-in-time run-scope snapshot for one node's run-history "Variables" view. */
+	public static final String RESULT_SCOPE_SNAPSHOT = "scopeSnapshot";
 
 	// -- Pixel execution defaults
 	// ----------------------------------------------------

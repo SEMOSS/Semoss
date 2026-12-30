@@ -61,10 +61,11 @@ public class AddPromptReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		User user = requireUser();
+		String userId = this.insight.getUserId();
 
 		organizeKeys();
 		Map<String, Object> promptDetails = getPromptDetails();
-		String promptId = PromptUtils.addPrompt(promptDetails, user);
+		String promptId = PromptUtils.addPrompt(promptDetails, user, userId);
 		NounMetadata nm = new NounMetadata(promptId, PixelDataType.CONST_STRING);
 		return nm;
 	}

@@ -61,7 +61,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import prerna.SemossUnitTest;
 import prerna.auth.User;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
@@ -492,7 +491,7 @@ public class MilvusVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
 		
 		try(MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
@@ -530,7 +529,7 @@ public class MilvusVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
 		IllegalArgumentException e = assertThrows(
 				IllegalArgumentException.class,
@@ -546,7 +545,7 @@ public class MilvusVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties, connection
 
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
 
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
@@ -637,7 +636,7 @@ public class MilvusVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties
 		
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
 		
 		try(MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
@@ -645,8 +644,7 @@ public class MilvusVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			u.when(()-> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
 			// mocking getting embeddings
 			EmbeddingsModelEngineResponse responseMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight,
-					EmbeddingPurposeEnum.QUERY.toParameters())).thenReturn(responseMocked);
+			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight, null)).thenReturn(responseMocked);
 			when(responseMocked.getResponse()).thenReturn(mockedEmbeddingList);
 			
 			// creating the json response from http request
@@ -715,7 +713,7 @@ public class MilvusVectorDatabaseEngineUnitTests extends SemossUnitTest {
 		openEngine(tempDir, engine, extraProps); // set initial properties
 		
 		String embedderModel = "embedder_model";
-		String embedderModelType = "OPEN_AI";
+		String embedderModelType = "embedder_model_type";
 		verifyModelProps(engine, testEmbedderId, embedderModel, embedderModelType);
 		
 		try(MockedStatic<Utility> u = Mockito.mockStatic(Utility.class);
@@ -723,8 +721,7 @@ public class MilvusVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			u.when(()-> Utility.getModel(testEmbedderId)).thenReturn(modelEmbedder);
 			// mocking getting embeddings
 			EmbeddingsModelEngineResponse responseMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight,
-					EmbeddingPurposeEnum.QUERY.toParameters())).thenReturn(responseMocked);
+			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight, null)).thenReturn(responseMocked);
 			when(responseMocked.getResponse()).thenReturn(mockedEmbeddingList);
 			
 			// creating the json response from http request
@@ -973,7 +970,7 @@ public class MilvusVectorDatabaseEngineUnitTests extends SemossUnitTest {
 			Properties embedderProps = new Properties();
 			embedderProps.setProperty(Constants.MODEL, embedderModel);
 			embedderProps.setProperty(IModelEngine.MODEL_TYPE, embedderModelType);
-			EmbedderStubs.answerFrom(modelEmbedder, embedderProps);
+			when(modelEmbedder.getSmssProp()).thenReturn(embedderProps);
 			engine.verifyModelProps();
 		}
 	}

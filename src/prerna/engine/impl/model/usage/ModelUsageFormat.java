@@ -39,15 +39,13 @@ import prerna.auth.access.ModelUsageLimitPath.StepLimitType;
 import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
-import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.usage.ModelUsageEvaluation.RuleCheck;
 
 /**
  * The words a refused call is answered with. Each message says which limit
  * refused the call and when it resets, and names only the model, the caller's
- * own limits, the teams the caller is in, and the app or engine the caller is
- * using.
+ * own limits, the teams the caller is in and the app the caller is using.
  */
 final class ModelUsageFormat {
 
@@ -78,7 +76,7 @@ final class ModelUsageFormat {
 		// the soonest reset among them
 		if (step.getLimitType() == StepLimitType.TEAM) {
 			List<String> teams = new ArrayList<>();
-			for (Step team : evaluation.getTeamsUsedUp()) {
+			for (Step team : evaluation.getTeamsReached()) {
 				teams.add(team.getKey().subjectId());
 			}
 			if (teams.size() <= 1) {
@@ -91,7 +89,7 @@ final class ModelUsageFormat {
 				message += (teams.size() <= 1 ? " It resets at " : " The soonest resets at ") + resetsAt + ".";
 			}
 		} else {
-			message = step.getLimitType().isGrantee() ? granteeSentence(step, check, modelName)
+			message = step.getLimitType() == StepLimitType.APP ? appSentence(step, check, modelName)
 					: sentence(step.getLimitType(), check, modelName);
 			if (resetsAt != null) {
 				message += " It resets at " + resetsAt + ".";
@@ -125,14 +123,6 @@ final class ModelUsageFormat {
 				ModelUsageWindows.isSliding(check.window()), resetsAt);
 	}
 
-	/**
-	 * Words which limit is used up, for the start of a refusal's message.
-	 *
-	 * @param limitType the kind of limit that refused the call
-	 * @param check     the rule that refused, or null
-	 * @param modelName the model's name
-	 * @return the sentence
-	 */
 	private static String sentence(StepLimitType limitType, RuleCheck check, String modelName) {
 		String amount = check == null ? "limit" : amount(check.rule.getMetric(), check.amount);
 		String per = check == null ? "" : " " + per(check.window(), check.length());
@@ -157,56 +147,36 @@ final class ModelUsageFormat {
 	}
 
 	/**
-	 * Words the refusal of a call an app's or engine's limit on a model refused:
-	 * its shared amount is used up for everyone, or the person's own amount in the
-	 * app, or through the engine, is.
+	 * Words the refusal of a call an app's limit on a model refused: the app's
+	 * shared amount is used up for everyone in the app, or the person's own amount
+	 * in the app is.
 	 *
-	 * @param step      the app's or engine's step
+	 * @param step      the app's step
 	 * @param check     the rule that refused, or null
 	 * @param modelName the model's name
 	 * @return the sentence
 	 */
-	private static String granteeSentence(Step step, RuleCheck check, String modelName) {
+	private static String appSentence(Step step, RuleCheck check, String modelName) {
 		String during = check == null ? "for now" : during(check.window(), check.length());
-		String grantee = granteeName(step);
+		String app = appName(step);
 		if (check != null && check.rule.getCounts() == Counts.SHARED) {
-			return grantee + " has reached its " + modelName + " limit " + during + ".";
+			return app + " has reached its " + modelName + " limit " + during + ".";
 		}
-		return "You have reached your " + modelName + " limit " + granteeWay(step) + grantee + " " + during + ".";
+		return "You have reached your " + modelName + " limit in " + app + " " + during + ".";
 	}
 
 	/**
-	 * The name of the app or engine an App Limit or Engine Limit belongs to, for a
-	 * message to someone who is using it: an app's display name, or its name when
-	 * it has none, and an engine's name. It is known to exist, since a path is
-	 * never resolved for one that does not.
+	 * The name of the app an App Limit belongs to, for a message to someone who is
+	 * using the app: its display name, or its name when it has none. The app is
+	 * known to exist, since a path is never resolved for one that does not.
 	 *
-	 * @param step the app's or engine's step
-	 * @return its name
+	 * @param step the app's step
+	 * @return the app's name
 	 */
-	private static String granteeName(Step step) {
-		String granteeId = step.getKey().subjectId();
-		return step.getKey().isProjectGrantee() ? SecurityProjectUtils.getProjectDisplayNameForId(granteeId)
-				: SecurityEngineUtils.getEngineAliasForId(granteeId);
+	private static String appName(Step step) {
+		return SecurityProjectUtils.getProjectDisplayNameForId(step.getKey().subjectId());
 	}
 
-	/**
-	 * How a person's own amount is reached: in an app, or through an engine.
-	 *
-	 * @param step the app's or engine's step
-	 * @return the words before the app's or engine's name
-	 */
-	private static String granteeWay(Step step) {
-		return step.getKey().isProjectGrantee() ? "in " : "through ";
-	}
-
-	/**
-	 * Names the limit a rule belongs to, to fit inside a sentence.
-	 *
-	 * @param check     the rule
-	 * @param modelName the model's name
-	 * @return the limit's name, such as "your limit on" the model
-	 */
 	private static String source(RuleCheck check, String modelName) {
 		switch (check.step.getLimitType()) {
 		case MODEL_TOTAL:
@@ -220,9 +190,8 @@ final class ModelUsageFormat {
 			return check.rule.getCounts() == Counts.SHARED ? "the public use limit on " + modelName
 					: "your public allowance of " + modelName;
 		case APP:
-		case ENGINE:
-			return check.rule.getCounts() == Counts.SHARED ? granteeName(check.step) + "'s limit on " + modelName
-					: "your limit on " + modelName + " " + granteeWay(check.step) + granteeName(check.step);
+			return check.rule.getCounts() == Counts.SHARED ? appName(check.step) + "'s limit on " + modelName
+					: "your limit on " + modelName + " in " + appName(check.step);
 		case ALL_MODELS:
 			return "your limit across all models";
 		case PLATFORM:
@@ -272,12 +241,6 @@ final class ModelUsageFormat {
 		return "$" + format.format(shown);
 	}
 
-	/**
-	 * Writes a length of time in the largest unit it is a whole number of.
-	 *
-	 * @param millis milliseconds
-	 * @return the length, such as {@code 2 hours}
-	 */
 	private static String duration(long millis) {
 		if (millis % ModelUsageWindows.HOUR_MILLIS == 0) {
 			long hours = millis / ModelUsageWindows.HOUR_MILLIS;
@@ -294,13 +257,6 @@ final class ModelUsageFormat {
 		return millis + " milliseconds";
 	}
 
-	/**
-	 * Words how often an amount is given, to follow the amount.
-	 *
-	 * @param window the rule's window
-	 * @param length how many minutes or hours a sliding window is, 1 otherwise
-	 * @return the words, such as {@code a day} or {@code every 5 hours}
-	 */
 	private static String per(Window window, int length) {
 		switch (window) {
 		case MINUTE:
@@ -318,13 +274,6 @@ final class ModelUsageFormat {
 		}
 	}
 
-	/**
-	 * Words how long a used up limit stays used up, to end a sentence with.
-	 *
-	 * @param window the rule's window
-	 * @param length how many minutes or hours a sliding window is, 1 otherwise
-	 * @return the words, such as {@code for today} or {@code for these 5 hours}
-	 */
 	private static String during(Window window, int length) {
 		switch (window) {
 		case MINUTE:

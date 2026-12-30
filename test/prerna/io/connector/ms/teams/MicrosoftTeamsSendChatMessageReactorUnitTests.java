@@ -64,8 +64,7 @@ class MicrosoftTeamsSendChatMessageReactorUnitTests {
 					if (invocation.getMethod().getName().equals("postRequestStringBody")) {
 						posts.add(url.substring(url.indexOf("/chats")));
 						return url.endsWith("/chats") ? GSON.toJson(Map.of("id", "19:new", "chatType", "group"))
-								: GSON.toJson(
-										Map.of("id", "m1", "body", Map.of("contentType", "text", "content", "Hi")));
+								: GSON.toJson(Map.of("id", "m1", "body", Map.of("contentType", "text", "content", "Hi")));
 					}
 					if (url.contains("/me?")) {
 						return GSON.toJson(Map.of("id", "me-id"));
@@ -107,8 +106,8 @@ class MicrosoftTeamsSendChatMessageReactorUnitTests {
 		MicrosoftTeamsSendChatMessageReactor reactor = new MicrosoftTeamsSendChatMessageReactor();
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("all");
-		store.makeGenRowStruct("recipients").addLiteral(recipients);
-		store.makeGenRowStruct("message").addLiteral("Hi");
+		store.makeNoun("recipients").addLiteral(recipients);
+		store.makeNoun("message").addLiteral("Hi");
 		reactor.setNounStore(store);
 		return (Map<?, ?>) reactor.execute().getValue();
 	}

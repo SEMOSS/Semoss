@@ -32,19 +32,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
-import static prerna.auth.utils.UnitTestPermissionResults.changes;
-import static prerna.auth.utils.UnitTestPermissionResults.map;
 
-import java.sql.Timestamp;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
-import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,24 +51,17 @@ import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
-import prerna.collaboration.CollaborationBrand;
-import prerna.collaboration.CollaborationUtils;
-import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.engine.impl.model.inferencetracking.reactors.workspaces.GetWorkspaceReactor;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
-import prerna.om.Insight;
-import prerna.reactor.agent.runtime.PlatformAgentTools;
-import prerna.sablecc2.om.NounStore;
-import prerna.theme.AdminThemeUtils;
-import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 /**
  * Checks that a Digital Twin can only be shared with named people: its mark
  * cannot be set or cleared as metadata, and every way of making a project
- * public, discoverable, a template, a team's or everyone's is refused on it,
- * for its owner and in admin mode, while a plain project is left as it was.
+ * public, discoverable, a template, a team's or everyone's is refused on it, for
+ * its owner and in admin mode, while a plain project is left as it was.
  */
-class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String CUSTOM = SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE;
 	private static final String PEOPLE_ONLY = SecurityProjectUtils.DIGITAL_TWIN_PEOPLE_ONLY;
@@ -84,6 +69,8 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	private static final String PLAIN_ID = "plainproject";
 	private static final String GROUP_ID = "team";
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 	private MockedStatic<MicrosoftGraphUserLookup> directory;
 
 	private User admin;
@@ -95,6 +82,8 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	@BeforeEach
 	void setup() throws Exception {
 		directory = mockStatic(MicrosoftGraphUserLookup.class);
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
@@ -107,40 +96,15 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 			UnitTestSecurityAuthUtils.addPermissionsToUserForProject(owner, projectId, "editorid", "EDIT");
 			UnitTestSecurityAuthUtils.addPermissionsToUserForProject(owner, projectId, "readerid", "READ_ONLY");
 		}
-		SecurityProjectUtils.markDigitalTwin(owner, TWIN_ID);
+		SecurityProjectUtils.markDigitalTwin(TWIN_ID);
 		UnitTestSecurityAuthUtils.createGroup(admin, GROUP_ID, CUSTOM);
 	}
 
 	@AfterEach
 	void cleanup() throws Exception {
 		directory.close();
-	}
-
-	@Test
-	void privateTwinDefaultsFollowAppAccessWithoutGrantingIt() throws Exception {
-		UnitTestSecurityAuthUtils.createProjectOfType("trips", "Travel", "CODE", owner);
-		UnitTestSecurityAuthUtils.createProjectOfType("claims", "Claims", "BLOCKS", owner);
-		UnitTestSecurityAuthUtils.createProjectOfType("untagged", "Other", "CODE", owner);
-		UnitTestSecurityAuthUtils.createProjectOfType("agent", "Agent", "WORKSPACE", owner);
-		for (String id : List.of("trips", "claims", "agent")) {
-			SecurityProjectUtils.updateProjectMetadata(owner, id, Map.of("tag", List.of("MCP")));
-		}
-		String theme = """
-				{"version":3,"collaboration":{"digitalTwinMcpAppIds":["trips","agent","untagged","missing","claims"]}}
-				""";
-		try (var themes = mockStatic(AdminThemeUtils.class)) {
-			themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", theme));
-			CollaborationBrand.refresh();
-			assertEquals(List.of("trips", "claims"),
-					CollaborationUtils.mainTwinMcpApps(owner).stream().map(app -> app.get("id")).toList());
-			assertTrue(CollaborationUtils.mainTwinMcpApps(reader).isEmpty());
-			SecurityProjectUtils.addProjectUser(owner, "readerid", "NATIVE", "trips", "READ_ONLY", null);
-			assertEquals(List.of(Map.of("id", "trips", "type", "PROJECT", "name", "Travel")),
-					CollaborationUtils.mainTwinMcpApps(reader));
-			assertFalse(SecurityProjectUtils.userCanViewProject(reader, "claims"));
-		} finally {
-			CollaborationBrand.refresh();
-		}
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -149,51 +113,17 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 		assertFalse(SecurityProjectUtils.isDigitalTwin(PLAIN_ID));
 
 		// what an uploaded project's metadata file, or a metadata reactor, would send
-		SecurityProjectUtils.updateProjectMetadata(owner, TWIN_ID,
+		SecurityProjectUtils.updateProjectMetadata(TWIN_ID,
 				Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, List.of(), "tag", List.of("kept")));
-		SecurityProjectUtils.updateProjectMetadata(owner, TWIN_ID,
-				Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, "false"));
-		SecurityProjectUtils.updateProjectMetadata(owner, PLAIN_ID,
-				Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, "true"));
+		SecurityProjectUtils.updateProjectMetadata(TWIN_ID, Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, "false"));
+		SecurityProjectUtils.updateProjectMetadata(PLAIN_ID, Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, "true"));
 
 		assertTrue(SecurityProjectUtils.isDigitalTwin(TWIN_ID));
 		assertFalse(SecurityProjectUtils.isDigitalTwin(PLAIN_ID));
 		// the rest of the metadata is still written
 		assertEquals(List.of(TWIN_ID), SecurityProjectUtils.getProjectIdsWithMetaValue("tag", "kept"));
-		assertEquals(List.of(TWIN_ID),
-				SecurityProjectUtils.getProjectIdsWithMetaValue(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, "true"));
-	}
-
-	@Test
-	void aTwinNamesThePersonItAnswersAbout() {
-		// its creator, by id and login type, as the fixture registered them
-		assertEquals("ownername", SecurityProjectUtils.getProjectCreatorName(TWIN_ID));
-		assertNull(SecurityProjectUtils.getProjectCreatorName("no-such-project"));
-	}
-
-	@Test
-	void onlyThePersonWhoMadeATwinIsItsCreator() throws Exception {
-		assertTrue(SecurityProjectUtils.isProjectCreator(owner, TWIN_ID));
-		// someone who can change the twin did not make it, and it is not theirs to add
-		// to from a chat
-		assertTrue(SecurityProjectUtils.userCanEditProject(editor, TWIN_ID));
-		assertFalse(SecurityProjectUtils.isProjectCreator(editor, TWIN_ID));
-		assertFalse(SecurityProjectUtils.isProjectCreator(stranger, TWIN_ID));
-		assertFalse(SecurityProjectUtils.isProjectCreator(null, TWIN_ID));
-		assertFalse(SecurityProjectUtils.isProjectCreator(owner, "no-such-project"));
-		// the id and login type Collaboration keeps that person's data under, their
-		// persona included
-		assertEquals(User.getPrimaryUserIdAndTypePair(owner), SecurityProjectUtils.getProjectCreator(TWIN_ID));
-		assertNull(SecurityProjectUtils.getProjectCreator("no-such-project"));
-		assertNull(SecurityProjectUtils.getProjectCreator(null));
-
-		// a project stored without its creator's login type matches the id alone
-		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE PROJECT SET CREATEDBYTYPE = NULL WHERE PROJECTID = ?",
-				ps -> ps.setString(1, TWIN_ID));
-		assertTrue(SecurityProjectUtils.isProjectCreator(owner, TWIN_ID));
-		assertFalse(SecurityProjectUtils.isProjectCreator(editor, TWIN_ID));
-		// and says so, for a caller that must not take an id alone for a person
-		assertNull(SecurityProjectUtils.getProjectCreator(TWIN_ID).getValue1());
+		assertEquals(List.of(TWIN_ID), SecurityProjectUtils
+				.getProjectIdsWithMetaValue(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, "true"));
 	}
 
 	@Test
@@ -214,21 +144,6 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	}
 
 	@Test
-	void itsPortalIsNeverServedToSignedOutVisitors() throws Exception {
-		SecurityAdminUtils adminUtils = SecurityAdminUtils.getInstance(admin);
-
-		assertPeopleOnly(() -> SecurityProjectUtils.setProjectCustomLogin(owner, TWIN_ID, true));
-		assertPeopleOnly(() -> adminUtils.setProjectCustomLogin(TWIN_ID, true));
-		assertFalse(SecurityProjectUtils.projectHasCustomLogin(TWIN_ID));
-
-		// turning it off is always allowed, and a plain project can have one
-		SecurityProjectUtils.setProjectCustomLogin(owner, TWIN_ID, false);
-		adminUtils.setProjectCustomLogin(TWIN_ID, false);
-		SecurityProjectUtils.setProjectCustomLogin(owner, PLAIN_ID, true);
-		assertTrue(SecurityProjectUtils.projectHasCustomLogin(PLAIN_ID));
-	}
-
-	@Test
 	void someoneWhoIsNotItsOwnerIsNotToldItIsATwin() {
 		// the ordinary refusal, as on any project
 		assertThrows(IllegalAccessException.class, () -> SecurityProjectUtils.setProjectGlobal(reader, TWIN_ID, true));
@@ -237,8 +152,8 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 		assertThrows(IllegalAccessException.class,
 				() -> SecurityProjectUtils.setProjectTemplate(reader, TWIN_ID, true));
 
-		Map<String, Object> change = changes(
-				SecurityAccessPermissionBatchUtils.validateBatches(editor, List.of(teamAdd(TWIN_ID))).get(0)).get(0);
+		Map<String, Object> change = changes(SecurityAccessPermissionBatchUtils
+				.validateBatches(editor, List.of(teamAdd(TWIN_ID))).get(0)).get(0);
 		assertEquals(false, change.get("allowed"));
 		assertEquals("Only this project's owners can change which teams can use it", change.get("reason"));
 	}
@@ -260,7 +175,7 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	@Test
 	void givingSomeoneEveryProjectLeavesItOut() {
-		SecurityAdminUtils.getInstance(admin).grantAllProjects("strangerid", null, "READ_ONLY", true, admin, null);
+		SecurityAdminUtils.getInstance(admin).grantAllProjects("strangerid", "READ_ONLY", true, admin);
 
 		assertTrue(SecurityProjectUtils.userCanViewProject(stranger, PLAIN_ID));
 		assertFalse(SecurityProjectUtils.userCanViewProject(stranger, TWIN_ID));
@@ -271,9 +186,8 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 		PermissionTargetResource twin = PermissionTargetResource.project(TWIN_ID);
 
 		// Bulk Access Management, for its owner and in admin mode
-		assertBlocked(
-				changes(SecurityAccessPermissionBatchUtils.validateBatches(owner, List.of(teamAdd(TWIN_ID))).get(0))
-						.get(0));
+		assertBlocked(changes(
+				SecurityAccessPermissionBatchUtils.validateBatches(owner, List.of(teamAdd(TWIN_ID))).get(0)).get(0));
 		assertBlocked(changes(SecurityAccessPermissionBatchUtils
 				.validateBatches(SecurityAdminUtils.getInstance(admin), admin, List.of(teamAdd(TWIN_ID))).get(0))
 				.get(0));
@@ -296,7 +210,7 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	@Test
 	void namedPeopleCanStillBeGivenAccessToIt() throws Exception {
-		SecurityProjectUtils.addProjectUser(owner, "strangerid", null, TWIN_ID, "READ_ONLY", null);
+		SecurityProjectUtils.addProjectUser(owner, "strangerid", TWIN_ID, "READ_ONLY", null);
 
 		assertTrue(SecurityProjectUtils.userCanViewProject(stranger, TWIN_ID));
 	}
@@ -305,14 +219,11 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	void itIsListedForItsOwnerAndThePeopleItIsSharedWith() {
 		Map<String, Object> twins = Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, List.of("true"));
 
-		List<Map<String, Object>> shared = SecurityProjectUtils.getUserProjectList(reader, null, null, false, twins,
-				null, null, null, null);
-		assertEquals(List.of(TWIN_ID), ids(shared));
-		assertEquals("ownername", shared.getFirst().get("digital_twin_owner_name"));
+		assertEquals(List.of(TWIN_ID), ids(
+				SecurityProjectUtils.getUserProjectList(reader, null, null, false, twins, null, null, null, null)));
 		assertEquals(List.of(), ids(
 				SecurityProjectUtils.getUserProjectList(stranger, null, null, false, twins, null, null, null, null)));
-		// what the create step asks before it makes a second one: a twin the user made
-		// and owns
+		// what the create step asks before it makes a second one: a twin the user made and owns
 		assertEquals(List.of(TWIN_ID),
 				ids(SecurityProjectUtils.getUserProjectList(owner, null, null, false, twins, null, null, null, null,
 						null, false, List.of(AccessPermissionEnum.OWNER.getId()), User.getUserIdAndType(owner))));
@@ -321,118 +232,10 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 						null, false, List.of(AccessPermissionEnum.OWNER.getId()), User.getUserIdAndType(editor))));
 	}
 
-	@Test
-	void twinBylinesResolveLegacyIdsOnlyWhenUnambiguous() throws Exception {
-		Map<String, Object> twins = Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, List.of("true"));
-		Supplier<Object> byline = () -> SecurityProjectUtils
-				.getUserProjectList(reader, null, null, false, twins, null, null, null, null).getFirst()
-				.get("digital_twin_owner_name");
-		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE PROJECT SET CREATEDBYTYPE = NULL WHERE PROJECTID = ?",
-				ps -> ps.setString(1, TWIN_ID));
-		assertEquals("ownername", byline.get());
-		QueryExecutionUtility.executeUpdate(securityDb,
-				"INSERT INTO SMSS_USER (ID, TYPE, NAME) VALUES (?, 'MICROSOFT', 'Other person')",
-				ps -> ps.setString(1, "ownerid"));
-		assertNull(byline.get());
-		QueryExecutionUtility.executeUpdate(securityDb,
-				"UPDATE PROJECT SET CREATEDBYTYPE = 'NATIVE' WHERE PROJECTID = ?", ps -> ps.setString(1, TWIN_ID));
-		assertEquals("ownername", byline.get());
-	}
-
-	@Test
-	void onlySomeoneWhoCanChangeItSeesWhoItIsSharedWith() throws Exception {
-		// its owner and an editor see its people, and who could still be added
-		for (User manager : List.of(owner, editor)) {
-			assertEquals(3, SecurityProjectUtils.getProjectUsers(manager, TWIN_ID, null, null, -1, -1).size());
-			assertEquals(3L, SecurityProjectUtils.getProjectUsersCount(manager, TWIN_ID, null, null));
-			SecurityProjectUtils.getProjectUsersNoCredentials(manager, TWIN_ID, null, -1, -1);
-		}
-		// someone it is only shared with is not told who else has it, in the words a
-		// project they cannot view at all would get
-		String refusal = "The user does not have access to view this project";
-		for (User other : List.of(reader, stranger)) {
-			assertEquals(refusal,
-					assertThrows(IllegalAccessException.class,
-							() -> SecurityProjectUtils.getProjectUsers(other, TWIN_ID, null, null, -1, -1))
-							.getMessage());
-			assertEquals(refusal, assertThrows(IllegalAccessException.class,
-					() -> SecurityProjectUtils.getProjectUsersCount(other, TWIN_ID, null, null)).getMessage());
-			assertEquals(refusal,
-					assertThrows(IllegalAccessException.class,
-							() -> SecurityProjectUtils.getProjectUsersNoCredentials(other, TWIN_ID, null, -1, -1))
-							.getMessage());
-		}
-		// any other project is as it was: a reader sees who else has it
-		assertEquals(3, SecurityProjectUtils.getProjectUsers(reader, PLAIN_ID, null, null, -1, -1).size());
-		assertEquals(3L, SecurityProjectUtils.getProjectUsersCount(reader, PLAIN_ID, null, null));
-		SecurityProjectUtils.getProjectUsersNoCredentials(reader, PLAIN_ID, null, -1, -1);
-	}
-
-	@Test
-	void accessGivenUntilADayEndsThen() throws Exception {
-		// as the People tab adds someone: the last second of the day its owner picked
-		SecurityProjectUtils.addProjectUserPermissions(owner, TWIN_ID,
-				List.of(Map.of("userid", "strangerid", "permission", "READ_ONLY")), "2999-12-31T23:59:59.000Z");
-		assertTrue(SecurityProjectUtils.userCanViewProject(stranger, TWIN_ID));
-
-		// its owner's list says when, as a UTC time without a zone
-		String ends = SecurityProjectUtils.getProjectUsers(owner, TWIN_ID, null, null, -1, -1).stream()
-				.filter(person -> "strangerid".equals(person.get("id")))
-				.map(person -> String.valueOf(person.get("end_date"))).findFirst().orElse(null);
-		assertEquals("2999-12-31 23:59:59", ends);
-
-		// the day is over: the server's once-a-minute removal of ended access takes
-		// theirs
-		QueryExecutionUtility.write(securityDb, connection -> {
-			QueryExecutionUtility.executeUpdate(connection,
-					"UPDATE PROJECTPERMISSION SET ENDDATE = ? WHERE USERID = ? AND PROJECTID = ?", ps -> {
-						ps.setTimestamp(1, Timestamp.valueOf(LocalDateTime.now(ZoneOffset.UTC).minusDays(1)));
-						ps.setString(2, "strangerid");
-						ps.setString(3, TWIN_ID);
-					});
-			return null;
-		});
-		ExpiredAccessRemoval.removeAllEndedAccess();
-		assertFalse(SecurityProjectUtils.userCanViewProject(stranger, TWIN_ID));
-		assertTrue(SecurityProjectUtils.userCanViewProject(reader, TWIN_ID));
-	}
-
-	@Test
-	void chatFileAccessIsOptInAndFollowsTheCallerAndTwin() {
-		try (MockedStatic<ModelInferenceLogsUtils> workspaces = mockStatic(ModelInferenceLogsUtils.class);
-				MockedStatic<PlatformAgentTools> tools = mockStatic(PlatformAgentTools.class)) {
-			tools.when(PlatformAgentTools::getDefaultToolDefinitions).thenReturn(List.of());
-			for (String id : List.of(TWIN_ID, PLAIN_ID)) {
-				workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id))
-						.thenAnswer(call -> new HashMap<>(Map.of("workspace_id", id, "is_active", true)));
-			}
-			assertFalse(workspace(owner, TWIN_ID, false).containsKey("digital_twin_file_access"));
-			assertEquals("manage", workspace(owner, TWIN_ID, true).get("digital_twin_file_access"));
-			assertEquals("read", workspace(editor, TWIN_ID, true).get("digital_twin_file_access"));
-			assertEquals("read", workspace(reader, TWIN_ID, true).get("digital_twin_file_access"));
-			assertEquals("read", workspace(owner, PLAIN_ID, true).get("digital_twin_file_access"));
-			assertThrows(IllegalArgumentException.class, () -> workspace(stranger, TWIN_ID, true));
-		}
-	}
-
 	///
 
 	private static void assertPeopleOnly(Executable sharing) {
 		assertEquals(PEOPLE_ONLY, assertThrows(IllegalArgumentException.class, sharing).getMessage());
-	}
-
-	private static Map<String, Object> workspace(User user, String projectId, boolean includeAccess) {
-		Insight insight = mock(Insight.class);
-		when(insight.getUser()).thenReturn(user);
-		NounStore store = new NounStore("get-workspace");
-		store.makeGenRowStruct("workspaceId").addLiteral(projectId);
-		if (includeAccess) {
-			store.makeGenRowStruct("includeDigitalTwinFileAccess").addBoolean(true);
-		}
-		GetWorkspaceReactor reactor = new GetWorkspaceReactor();
-		reactor.setInsight(insight);
-		reactor.setNounStore(store);
-		return map(reactor.execute().getValue());
 	}
 
 	private static void assertBlocked(Map<String, Object> change) {
@@ -449,4 +252,13 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 		return projects.stream().map(project -> String.valueOf(project.get("project_id"))).toList();
 	}
 
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> map(Object value) {
+		return (Map<String, Object>) value;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static List<Map<String, Object>> changes(Map<String, Object> result) {
+		return (List<Map<String, Object>>) result.get("changes");
+	}
 }

@@ -27,16 +27,24 @@
  *******************************************************************************/
 package prerna.reactor.database;
 
+import java.io.IOException;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
 public class ReloadDatabaseReactor extends AbstractReactor {
 
+	private static final Logger classLogger = LogManager.getLogger(ReloadDatabaseReactor.class);
+	
 	public ReloadDatabaseReactor() {
 		this.keysToGet = new String[] {ReactorKeysEnum.DATABASE.getKey()};
 	}
@@ -52,8 +60,15 @@ public class ReloadDatabaseReactor extends AbstractReactor {
 		}
 		
 		IDatabaseEngine database = Utility.getDatabase(databaseId);
+		String smssFilePath = database.getSmssFilePath();
 		try {
-			database.reload();
+			database.close();
+		} catch (IOException e) {
+			classLogger.error(Constants.STACKTRACE, e);
+		}
+		database.setSmssProp(null);
+		try {
+			database.open(smssFilePath);
 		} catch (Exception e1) {
 			throw new IllegalArgumentException("An error occurred reloading the database. Please reach out to an administrator for assistance");
 		}
