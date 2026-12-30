@@ -35,21 +35,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.User;
 import prerna.auth.access.PermissionSubject;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.pipeline.AgentRunOperation;
 import prerna.reactor.agent.AgentUseAccess;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * Who may use an agent: a person who can view it, or, in a sub-agent's room, a
@@ -57,7 +53,7 @@ import prerna.util.SystemEngineRegistry;
  * the one below it, read only from the agents the room records; and the agent
  * run that begins only for such a person.
  */
-class AgentUseAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class AgentUseAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String TOP_AGENT = "topagent";
 	private static final String MIDDLE_AGENT = "middleagent";
@@ -65,16 +61,11 @@ class AgentUseAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	private static final String APP_ID = "notanagent";
 	private static final String APP = PermissionSubject.PROJECT_TYPE;
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
-
 	private User person;
 	private User builder;
 
 	@BeforeEach
 	void setup() throws Exception {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		person = UnitTestSecurityAuthUtils.createUser("person", false);
 		builder = UnitTestSecurityAuthUtils.createUser("builder", false);
 
@@ -84,12 +75,6 @@ class AgentUseAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		UnitTestSecurityAuthUtils.createProject(APP_ID, "an app", person);
 		SecurityProjectUtils.setProjectDelegatedPermission(builder, TOP_AGENT, APP, MIDDLE_AGENT, "READ_ONLY", null);
 		SecurityProjectUtils.setProjectDelegatedPermission(builder, MIDDLE_AGENT, APP, SUB_AGENT, "READ_ONLY", null);
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test

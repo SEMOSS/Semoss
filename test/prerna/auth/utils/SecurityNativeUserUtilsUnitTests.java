@@ -27,9 +27,9 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -39,43 +39,28 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.PasswordRequirements;
 import prerna.auth.User;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 
-public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
-
-	private IRDBMSEngine securityDb;
-
-	private List<String> tables = new ArrayList<>();
-
-	@BeforeEach
-	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		assertNotNull(this.securityDb);
-	}
+/**
+ * Accounts with a user name and password: adding them, signing in, and the
+ * rules on names, emails and passwords.
+ */
+class SecurityNativeUserUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	@AfterEach
-	void cleanup() throws SQLException {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		// clear test database inside of temp directory
-		// quicker than deleting and recreating
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
+	void cleanup() throws Exception {
 		// This is here to clean up after a specific test
 		InternalUtility.setDIHelperProperty(Constants.MAX_USER_LIMIT, "1000");
 	}
@@ -84,7 +69,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	/// AddNativeUser
 	///
 	@Test
-	void testAddNativeUser_Successful() {
+	void addNativeUser_savesTheNewAccount() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
@@ -93,8 +78,8 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddNativeUser_anIdWithANativeAccountAddsNothing() throws Exception {
-		User user = UnitTestSecurityAuthUtils.doCreateUser("test", "Test Name", "test", "test@test.com", true);
+	void addNativeUser_anIdWithANativeAccountAddsNothing() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("test", "Test Name", "test", "test@test.com", true);
 		AccessToken newAt = AccessToken.copyToken(user.getAccessToken(AuthProvider.NATIVE));
 		newAt.setEmail("newEmail@test.com");
 		newAt.setUsername("newId");
@@ -107,7 +92,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddNativeUser_OverLimitOfUsers() {
+	void addNativeUser_refusesAUserOverTheUserLimit() {
 		InternalUtility.setDIHelperProperty(Constants.MAX_USER_LIMIT, "1");
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		SecurityNativeUserUtils.addNativeUser(newUser, "Test123!");
@@ -120,7 +105,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddNativeUser_historyFailureSavesNoUser() throws Exception {
+	void addNativeUser_historyFailureSavesNoUser() throws Exception {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_HISTORY", "INSERT", "PASSWORD_HISTORY");
 		try {
@@ -135,7 +120,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddNativeUser_takesOverAnAccountAnAdminAddedWithNoPassword() throws Exception {
+	void addNativeUser_takesOverAnAccountAnAdminAddedWithNoPassword() throws Exception {
 		addAccountWithNoPasswordAndEngineAccess("jdoe@test.com", "engine1");
 
 		assertTrue(SecurityNativeUserUtils.addNativeUser(signUp("jdoe", "jdoe@test.com"), "Test123!"));
@@ -149,7 +134,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddNativeUser_leavesAnAccountAnAdminSetAPasswordFor() throws Exception {
+	void addNativeUser_leavesAnAccountAnAdminSetAPasswordFor() throws Exception {
 		assertTrue(SecurityUpdateUtils.registerUser(null, "jdoe@test.com", null, null, "Initial123!",
 				AuthProvider.NATIVE.getLabel(), null, null, null, false, false, false, null));
 		grantEngineAccess("jdoe@test.com", "engine1");
@@ -165,7 +150,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddNativeUser_takesOverTheFirstAdminsAccount() throws Exception {
+	void addNativeUser_takesOverTheFirstAdminsAccount() throws Exception {
 		assertTrue(SecurityUpdateUtils.registerInitialAdmin("jdoe@test.com"));
 
 		assertTrue(SecurityNativeUserUtils.addNativeUser(signUp("jdoe", "jdoe@test.com"), "Test123!"));
@@ -181,7 +166,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddNativeUser_adminAddedUserKeepsTheRowAndPermissionsWhenTheHistoryFails() throws Exception {
+	void addNativeUser_historyFailureKeepsTheAdminAddedAccountAndItsAccess() throws Exception {
 		addAccountWithNoPasswordAndEngineAccess("jdoe@test.com", "engine1");
 		UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_HISTORY", "INSERT", "PASSWORD_HISTORY");
 		try {
@@ -265,16 +250,19 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	/// storeUserPasswords
 	///
 	@Test
-	void testStoreUserPasswords_Successful() throws Exception {
+	void storeUserPassword_addsThePasswordToTheHistory() throws Exception {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		SecurityNativeUserUtils.addNativeUser(newUser, "Test123!");
 
-		Timestamp ts = Timestamp.valueOf(LocalDateTime.now());
+		// newer than the password the user was added with
+		Timestamp ts = Timestamp.valueOf(LocalDateTime.of(2100, 1, 1, 0, 0));
 		storePassword(newUser.getId(), newUser.getProvider().toString(), "hashed", "salt", ts);
+
+		assertEquals("hashed", storedPasswords(newUser.getId()).getLast());
 	}
 
 	@Test
-	void testStoreUserPasswords_DeleteOldPasswords() throws Exception {
+	void storeUserPassword_keepsOnlyTheNewestPasswordsTheReuseRuleCovers() throws Exception {
 		PasswordRequirements requirements = PasswordRequirements.getInstance();
 		int reuseCount = requirements.getPassReuseCount();
 		requirements.setPassReuseCount(3);
@@ -296,7 +284,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testStoreUserPasswords_pruneFailureRollsBackTheNewPassword() throws Exception {
+	void storeUserPassword_pruneFailureRollsBackTheNewPassword() throws Exception {
 		PasswordRequirements requirements = PasswordRequirements.getInstance();
 		int reuseCount = requirements.getPassReuseCount();
 		requirements.setPassReuseCount(1);
@@ -356,14 +344,15 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	/// valid information
 	///
 	@Test
-	void testValidInformation_Successful() {
+	void validInformation_acceptsAPersonWhoseDetailsFollowEveryRule() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		newUser.setPhone("5555555555");
-		SecurityNativeUserUtils.validInformation(newUser, "Test123!", true);
+
+		assertDoesNotThrow(() -> SecurityNativeUserUtils.validInformation(newUser, "Test123!", true));
 	}
 
 	@Test
-	void testValidInformation_PhoneInvalid() {
+	void validInformation_refusesAPhoneNumberWithLetters() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		newUser.setPhone("not a number");
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -372,7 +361,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testValidInformation_passwordInvalid() {
+	void validInformation_refusesAWeakPasswordAndNamesEachBrokenRule() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> SecurityNativeUserUtils.validInformation(newUser, "bad", true));
@@ -382,7 +371,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testValidInformation_emailInvalid() {
+	void validInformation_refusesAnEmailThatIsNotAnAddress() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		newUser.setEmail("not a email");
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -391,7 +380,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testValidInformation_usernameInvalid() {
+	void validInformation_refusesAnEmptyUsername() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		newUser.setUsername("");
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -404,7 +393,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testLogin_successful() {
+	void logIn_isTrueForTheRightPassword() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 
@@ -412,7 +401,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testLogin_failed() {
+	void logIn_isFalseForAWrongUsernameOrPassword() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 
@@ -429,7 +418,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetUserId_Successful() {
+	void getUserId_findsTheIdOfAUsername() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 
@@ -437,7 +426,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetUserId_Failed() {
+	void getUserId_isNullForAnUnknownUsername() {
 		assertNull(SecurityNativeUserUtils.getUserId("wrong"));
 	}
 
@@ -446,7 +435,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetUserEmail_Successful() {
+	void getUserEmail_findsTheEmailOfAUsername() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 
@@ -454,12 +443,12 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetUserEmail_Failed() {
+	void getUserEmail_isNullForAnUnknownUsername() {
 		assertNull(SecurityNativeUserUtils.getUserEmail("wrong"));
 	}
 
 	@Test
-	void testGetUserEmail_isOfTheNativeUser() {
+	void getUserEmail_isOfTheNativeUser() {
 		assertTrue(
 				SecurityNativeUserUtils.addNativeUser(UnitTestSecurityAuthUtils.createAccessToken("test"), "Test123!"));
 		addMicrosoftUser("test");
@@ -475,14 +464,14 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testUserEmailExists_exists() {
+	void userEmailExists_isTrueForTheEmailOfAnAccount() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 		assertTrue(SecurityNativeUserUtils.userEmailExists(newUser.getEmail()));
 	}
 
 	@Test
-	void testUserEmailExists_notExists() {
+	void userEmailExists_isFalseForAnUnknownEmail() {
 		assertFalse(SecurityNativeUserUtils.userEmailExists("wrong@test.com"));
 	}
 
@@ -490,14 +479,14 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	/// getNameUser
 	///
 	@Test
-	void testGetNameUser_getName() {
+	void getNameUser_findsTheNameOfAUsername() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 		assertEquals("testname", SecurityNativeUserUtils.getNameUser(newUser.getUsername()));
 	}
 
 	@Test
-	void testGetNameUser_isOfTheNativeUser() {
+	void getNameUser_isOfTheNativeUser() {
 		assertTrue(
 				SecurityNativeUserUtils.addNativeUser(UnitTestSecurityAuthUtils.createAccessToken("test"), "Test123!"));
 		addMicrosoftUser("test");
@@ -509,7 +498,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetNameUser_usernameNotFound() {
+	void getNameUser_isNullForAnUnknownUsername() {
 		assertNull(SecurityNativeUserUtils.getNameUser("wrong"));
 	}
 
@@ -518,21 +507,21 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testIsCurrentPassword_isCurrent() {
+	void isCurrentPassword_isTrueForTheCurrentPassword() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 		assertTrue(SecurityNativeUserUtils.isCurrentPassword(newUser.getId(), newUser.getProvider(), "Test123!"));
 	}
 
 	@Test
-	void testIsCurrentPassword_notCurrent() {
+	void isCurrentPassword_isFalseForAWrongPassword() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 		assertFalse(SecurityNativeUserUtils.isCurrentPassword(newUser.getId(), newUser.getProvider(), "wrong"));
 	}
 
 	@Test
-	void testIsCurrentPassword_noAccount() {
+	void isCurrentPassword_isFalseForAnIdWithNoAccount() {
 		assertFalse(SecurityNativeUserUtils.isCurrentPassword("nobody", AuthProvider.NATIVE, "Test123!"));
 	}
 
@@ -541,7 +530,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testIsPreviousPassword_isPrevious() {
+	void isPreviousPassword_isTrueForAPasswordAlreadyUsed() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 
@@ -549,14 +538,14 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testIsPreviousPassword_notPrevious() {
+	void isPreviousPassword_isFalseForAPasswordNeverUsed() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 		assertFalse(SecurityNativeUserUtils.isPreviousPassword(newUser.getId(), newUser.getProvider(), "wrong"));
 	}
 
 	@Test
-	void testIsPreviousPassword_onlyTheNewestPasswordsCount() throws Exception {
+	void isPreviousPassword_onlyTheNewestPasswordsCount() throws Exception {
 		PasswordRequirements requirements = PasswordRequirements.getInstance();
 		int reuseCount = requirements.getPassReuseCount();
 		requirements.setPassReuseCount(2);
@@ -582,7 +571,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testIsPreviousPassword_reuseAllowed() throws Exception {
+	void isPreviousPassword_isFalseForAUsedPasswordWhenReuseIsAllowed() throws Exception {
 		PasswordRequirements requirements = PasswordRequirements.getInstance();
 		int reuseCount = requirements.getPassReuseCount();
 		requirements.setPassReuseCount(0);
@@ -601,7 +590,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testPerformResetPassword_Successful() throws Exception {
+	void performResetPassword_letsThePersonLogInWithTheNewPassword() throws Exception {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 
@@ -611,7 +600,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testPerformResetPassword_leavesTheSameIdOfAnotherLoginTypeAsItIs() throws Exception {
+	void performResetPassword_leavesTheSameIdOfAnotherLoginTypeAsItIs() throws Exception {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 		addMicrosoftUser("test");
@@ -628,7 +617,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testPerformResetPassword_notValid() {
+	void performResetPassword_refusesAWeakPasswordAndKeepsTheOldOne() {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 
@@ -644,7 +633,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testPerformResetPassword_historyFailureKeepsTheOldPassword() throws Exception {
+	void performResetPassword_historyFailureKeepsTheOldPassword() throws Exception {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 		UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_HISTORY", "INSERT", "PASSWORD_HISTORY");
@@ -664,7 +653,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testPerformResetPassword_storesTheNewPasswordInTheHistory() throws Exception {
+	void performResetPassword_storesTheNewPasswordInTheHistory() throws Exception {
 		AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 		assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 

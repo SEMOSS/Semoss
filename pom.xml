@@ -328,6 +328,46 @@
 					</execution>
 				</executions>
 			</plugin>
+			<!-- Runs the tests in test/ the same way in every profile -->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<version>3.7.0</version>
+				<configuration>
+					<!-- Surefire turns Java assertions on for every class. With them on, RDF4J copies and
+					     compares the plan of each query after every optimizer. -da turns off the
+					     assertions of RDF4J alone; its three dots cover every package below it. -->
+					<argLine>${argLine} --add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED -da:org.eclipse.rdf4j...</argLine>
+					<!-- JGit finds the global Git config through user.home and XDG_CONFIG_HOME, and
+					     cannot sign commits. Keep the developer's own config out of the tests. -->
+					<systemPropertyVariables>
+						<user.home>${project.build.directory}</user.home>
+					</systemPropertyVariables>
+					<environmentVariables>
+						<XDG_CONFIG_HOME>${project.build.directory}</XDG_CONFIG_HOME>
+					</environmentVariables>
+				</configuration>
+			</plugin>
+			<!-- Measures how much code the tests cover, and writes the report during verify -->
+			<plugin>
+				<groupId>org.jacoco</groupId>
+				<artifactId>jacoco-maven-plugin</artifactId>
+				<executions>
+					<execution>
+						<id>prepare-agent</id>
+						<goals>
+							<goal>prepare-agent</goal>
+						</goals>
+					</execution>
+					<execution>
+						<id>report</id>
+						<phase>verify</phase>
+						<goals>
+							<goal>report</goal>
+						</goals>
+					</execution>
+				</executions>
+			</plugin>
 		</plugins>
 	</build>
 	<profiles>
@@ -354,48 +394,6 @@
 										<include>**/*.class</include>
 									</includes>
 								</configuration>
-							</execution>
-						</executions>
-					</plugin>
-					<plugin>
-						<groupId>org.apache.maven.plugins</groupId>
-						<artifactId>maven-surefire-plugin</artifactId>
-						<version>3.7.0</version>
-						<configuration>
-							<includes>
-								<include>**/*UnitTests.java</include>
-								<include>**/*Test.java</include>
-								<include>**/*Tests.java</include>
-							</includes>
-							<parallel>all</parallel>
-							<useUnlimitedThreads>true</useUnlimitedThreads>
-							<argLine>${argLine} --add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED</argLine>
-							<!-- JGit finds the global Git config through user.home and XDG_CONFIG_HOME, and
-							     cannot sign commits. Keep the developer's own config out of the tests. -->
-							<systemPropertyVariables>
-								<user.home>${project.build.directory}</user.home>
-							</systemPropertyVariables>
-							<environmentVariables>
-								<XDG_CONFIG_HOME>${project.build.directory}</XDG_CONFIG_HOME>
-							</environmentVariables>
-						</configuration>
-					</plugin>
-					<plugin>
-						<groupId>org.jacoco</groupId>
-						<artifactId>jacoco-maven-plugin</artifactId>
-						<executions>
-							<execution>
-								<id>prepare-agent</id>
-								<goals>
-									<goal>prepare-agent</goal>
-								</goals>
-							</execution>
-							<execution>
-								<id>report</id>
-								<phase>verify</phase>
-								<goals>
-									<goal>report</goal>
-								</goals>
 							</execution>
 						</executions>
 					</plugin>
@@ -434,48 +432,6 @@
 			</properties>
 			<build>
 				<plugins>
-					<plugin>
-						<groupId>org.apache.maven.plugins</groupId>
-						<artifactId>maven-surefire-plugin</artifactId>
-						<version>3.7.0</version>
-						<configuration>
-							<includes>
-								<include>**/*UnitTests.java</include>
-								<include>**/*Test.java</include>
-								<include>**/*Tests.java</include>
-							</includes>
-							<parallel>all</parallel>
-							<useUnlimitedThreads>true</useUnlimitedThreads>
-							<argLine>${argLine} --add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED</argLine>
-							<!-- JGit finds the global Git config through user.home and XDG_CONFIG_HOME, and
-							     cannot sign commits. Keep the developer's own config out of the tests. -->
-							<systemPropertyVariables>
-								<user.home>${project.build.directory}</user.home>
-							</systemPropertyVariables>
-							<environmentVariables>
-								<XDG_CONFIG_HOME>${project.build.directory}</XDG_CONFIG_HOME>
-							</environmentVariables>
-						</configuration>
-					</plugin>
-					<plugin>
-						<groupId>org.jacoco</groupId>
-						<artifactId>jacoco-maven-plugin</artifactId>
-						<executions>
-								<execution>
-								<id>prepare-agent</id>
-								<goals>
-									<goal>prepare-agent</goal>
-								</goals>
-							</execution>
-							<execution>
-								<id>report</id>
-								<phase>verify</phase>
-								<goals>
-									<goal>report</goal>
-								</goals>
-							</execution>
-						</executions>
-					</plugin>
 					<plugin>
 						<artifactId>maven-assembly-plugin</artifactId>
 						<version>3.8.0</version>
@@ -2446,10 +2402,6 @@
 		    	<exclusion>
 		    		<groupId>org.ow2.asm</groupId>
 		    		<artifactId>asm</artifactId>
-		    	</exclusion>
-		    	<exclusion>
-		    		<groupId>org.roaringbitmap</groupId>
-		    		<artifactId>RoaringBitmap</artifactId>
 		    	</exclusion>
 		    	<exclusion>
 		    		<groupId>org.roaringbitmap</groupId>

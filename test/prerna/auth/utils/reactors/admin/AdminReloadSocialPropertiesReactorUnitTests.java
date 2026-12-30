@@ -47,7 +47,10 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.SocialPropertiesUtil;
 
-public class AdminReloadSocialPropertiesReactorUnitTests {
+/**
+ * An admin loads the settings of the login providers again.
+ */
+class AdminReloadSocialPropertiesReactorUnitTests {
 
 	private AdminReloadSocialPropertiesReactor reactor;
 	private Insight insight;
@@ -66,7 +69,7 @@ public class AdminReloadSocialPropertiesReactorUnitTests {
 	}
 
 	@Test
-	void testNonAdminThrowsException() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -76,7 +79,7 @@ public class AdminReloadSocialPropertiesReactorUnitTests {
 	}
 
 	@Test
-	void testSuccess() {
+	void anAdminLoadsTheLoginProviderSettingsAgain() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<SocialPropertiesUtil> spu = Mockito.mockStatic(SocialPropertiesUtil.class)) {
 

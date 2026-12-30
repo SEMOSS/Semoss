@@ -30,7 +30,6 @@ package prerna.auth.utils;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -64,13 +63,17 @@ import prerna.auth.AuthProvider;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
+import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
-import prerna.engine.impl.pipeline.PlatformOperation;
 
+/**
+ * Transactions of the security methods that run several statements: a failure
+ * leaves the rows as they were, and a success is committed.
+ */
 class SecurityJdbcMigrationUnitTests {
 
 	private Connection connection;
@@ -294,9 +297,9 @@ class SecurityJdbcMigrationUnitTests {
 		var token = new AccessToken();
 		token.setId("u");
 		token.setProvider(AuthProvider.NATIVE);
-		String[] inputs = { null, "", " \t ", "  named  ", "世界" };
-		String[] returned = { null, "", "", "named", "世界" };
-		String[] stored = { null, null, null, "named", "世界" };
+		String[] inputs = { null, "", " \t ", "  named  ", "\u4e16\u754c" };
+		String[] returned = { null, "", "", "named", "\u4e16\u754c" };
+		String[] stored = { null, null, null, "named", "\u4e16\u754c" };
 		for (int i = 0; i < inputs.length; i++) {
 			var result = SecurityUserAccessKeyUtils.createUserAccessToken(token, inputs[i], inputs[i]);
 			assertEquals(returned[i], result.get("TOKENNAME"));

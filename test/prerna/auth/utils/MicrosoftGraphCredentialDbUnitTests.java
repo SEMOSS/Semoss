@@ -47,6 +47,10 @@ import org.junit.jupiter.api.Test;
 
 import prerna.util.JdbcTestDatabase;
 
+/**
+ * How the credentials for Microsoft Graph are stored: one row for each person,
+ * inserted, updated and renewed.
+ */
 class MicrosoftGraphCredentialDbUnitTests {
 
 	@Test

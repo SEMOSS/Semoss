@@ -28,14 +28,16 @@
 package prerna.auth.utils.reactors.admin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -43,35 +45,36 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.om.Insight;
 import prerna.query.querystruct.AbstractQueryStruct;
-import prerna.query.querystruct.SelectQueryStruct;
+import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
+import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.sablecc2.om.NounStore;
+import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-public class AdminDatabaseReactorUnitTests {
+/**
+ * An admin points a query at a database: who may do it, and the type the query
+ * struct is given.
+ */
+class AdminDatabaseReactorUnitTests {
 
 	private AdminDatabaseReactor reactor;
-	private Insight insight;
 	private User user;
-	private SelectQueryStruct qs;
-	private NounStore ns;
 
 	@BeforeEach
 	void setup() {
 		reactor = new AdminDatabaseReactor();
-		insight = mock(Insight.class);
+		Insight insight = mock(Insight.class);
 		user = mock(User.class);
-		qs = mock(SelectQueryStruct.class);
-		ns = mock(NounStore.class);
 
-		reactor.setNounStore(ns);
+		reactor.setNounStore(new NounStore("AdminDatabase"));
 		reactor.setInsight(insight);
 
 		when(insight.getUser()).thenReturn(user);
 	}
 
 	@Test
-	void testAdminUtilsNull() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -81,7 +84,7 @@ public class AdminDatabaseReactorUnitTests {
 	}
 
 	@Test
-	void testEngineIdEmpty() throws Exception {
+	void anEmptyEngineIdIsRefused() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -95,7 +98,7 @@ public class AdminDatabaseReactorUnitTests {
 	}
 
 	@Test
-	void testEngineIdNull() {
+	void aMissingEngineIdIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -106,37 +109,37 @@ public class AdminDatabaseReactorUnitTests {
 	}
 
 	@Test
-	void testExecute() {
+	void aQueryIsPointedAtTheEngineAsAnEngineQuery() {
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "testEngineId");
 
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
-			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+		AbstractQueryStruct qs = executeAsAdmin();
 
-			when(qs.getQsType()).thenReturn(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE);
-
-			NounMetadata result = reactor.execute();
-
-			assertNotNull(result);
-		}
+		assertEquals("testEngineId", qs.getEngineId());
+		assertEquals(QUERY_STRUCT_TYPE.ENGINE, qs.getQsType());
 	}
 
-	@Test
-	void testRawEngineQuery() {
+	@ParameterizedTest
+	@EnumSource(value = QUERY_STRUCT_TYPE.class, names = { "RAW_ENGINE_QUERY", "RAW_FRAME_QUERY" })
+	void aRawQueryBecomesARawQueryOnTheEngine(QUERY_STRUCT_TYPE type) {
+		HardSelectQueryStruct rawQuery = new HardSelectQueryStruct();
+		rawQuery.setQsType(type);
+		reactor.getNounStore().makeGenRowStruct(PixelDataType.QUERY_STRUCT.getKey())
+				.add(new NounMetadata(rawQuery, PixelDataType.QUERY_STRUCT));
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "testEngineId");
 
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
-			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+		AbstractQueryStruct qs = executeAsAdmin();
 
-			qs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY);
-			System.out.println(qs.getQsType());
+		assertSame(rawQuery, qs);
+		assertEquals("testEngineId", qs.getEngineId());
+		assertEquals(QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY, qs.getQsType());
+	}
 
-			when(qs.getQsType()).thenReturn(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY);
-
-			reactor.execute();
-
-			verify(qs).setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY);
+	/** Runs the reactor as an admin, and gets the query struct it returns. */
+	private AbstractQueryStruct executeAsAdmin() {
+		SecurityAdminUtils adminUtils = mock(SecurityAdminUtils.class);
+		try (MockedStatic<SecurityAdminUtils> admins = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			admins.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(adminUtils);
+			return assertInstanceOf(AbstractQueryStruct.class, reactor.execute().getValue());
 		}
 	}
 }
