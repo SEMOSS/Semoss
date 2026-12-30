@@ -24,12 +24,6 @@ class AbstractModelEngine(ABC):
         """This method is responsible for interacting with models that can create embeddings from strings"""
         pass
 
-    def rerank(self, *args: Any, **kwargs: Any) -> List[Dict]:
-        """This method is responsible for interacting with models that can order documents by how well they answer a query"""
-        raise NotImplementedError(
-            f"{type(self).__name__} does not have a rerank method implemented"
-        )
-
     @abstractmethod
     def keyword_extraction(self, *args: Any, **kwargs: Any) -> List[Any]:
         """This method is responsible for interacting with models that can perform keyword extraction (like keyBERT)"""
@@ -212,6 +206,35 @@ class TomcatModelEngine(AbstractModelEngine, ServerProxy):
 
         return pixelReturn
 
+    def ner(
+        self,
+        text: str,
+        entities: List[str],
+        mask_entities: List[str] = [],
+        param_dict: Optional[Dict] = None,
+        insight_id: Optional[str] = None,
+    ):
+        if insight_id is None:
+            insight_id = self.insight_id
+
+        epoc = super().get_next_epoc()
+
+        pixel = f'NER(engine="{self.engine_id}", prompt="{text}", entities={entities}, maskEntities={mask_entities});'
+
+        pixelReturn = super().callReactor(
+            epoc=epoc,
+            pixel=pixel,
+            insight_id=insight_id,
+        )
+
+        if pixelReturn is not None and len(pixelReturn) > 0:
+            output = pixelReturn[0]["pixelReturn"][0]
+            if "ERROR" in output["operationType"]:
+                raise Exception(output["output"])
+            return output["output"]
+
+        return pixelReturn
+
     def get_conversation_history(self, insight_id: Optional[str] = None) -> List[Dict]:
         """This method is responsible to get message history back from the model logs database.
 
@@ -282,59 +305,6 @@ class TomcatModelEngine(AbstractModelEngine, ServerProxy):
             output = pixelReturn[0]["pixelReturn"][0]
             # prior to reactor we were returning this in an array
             # keeping for backward compatibility
-            if "ERROR" in output["operationType"]:
-                raise Exception(output["output"])
-            return [output["output"]]
-
-        return pixelReturn
-
-    def rerank(
-        self,
-        query: str,
-        documents: List[str],
-        top_n: Optional[int] = None,
-        param_dict: Optional[Dict] = None,
-        insight_id: Optional[str] = None,
-    ) -> List[Dict]:
-        """This method is responsible for interacting with models that can rerank
-
-        Args:
-            - query (str): The query to order the documents by.
-            - documents (List[str]): The text of each document.
-            - top_n (Optional[int]): The most documents to return. All of them are returned without it.
-            - param_dict (Optional[Dict]): Additional parameters.
-            - insight_id (Optional[str]): Identifier for insights.
-
-        Returns:
-            `List[Dict]`: A list with one dictionary, which contains the following keys:
-            - response: the best documents first, each with its `index` in `documents` and its `score`
-            - numberOfTokensInPrompt
-            - numberOfTokensInResponse
-        """
-        if insight_id is None:
-            insight_id = self.insight_id
-
-        assert isinstance(documents, list)
-        encoded_documents = [f"<encode>{document}</encode>" for document in documents]
-        optional_limit = f",limit=[{int(top_n)}]" if (top_n is not None) else ""
-        optional_param_dict = (
-            f",paramValues=[{json.dumps(param_dict, ensure_ascii=False)}]"
-            if (param_dict is not None)
-            else ""
-        )
-
-        epoc = super().get_next_epoc()
-
-        pixel = f'RerankDocuments(engine="{self.engine_id}",command="<encode>{query}</encode>",values={encoded_documents}{optional_limit}{optional_param_dict});'
-
-        pixelReturn = super().callReactor(
-            epoc=epoc,
-            pixel=pixel,
-            insight_id=insight_id,
-        )
-
-        if pixelReturn is not None and len(pixelReturn) > 0:
-            output = pixelReturn[0]["pixelReturn"][0]
             if "ERROR" in output["operationType"]:
                 raise Exception(output["output"])
             return [output["output"]]
@@ -513,29 +483,8 @@ class LocalModelEngine(AbstractModelEngine):
     def ask(self, **kwargs) -> Dict:
         return [self.local_model_engine.ask(**kwargs)]
 
-    def embeddings(self, param_dict: Optional[Dict] = None, **kwargs) -> Dict:
-        # the client takes the parameters as keyword arguments
-        return [
-            self._raise_error_response(
-                self.local_model_engine.embeddings(**(param_dict or {}), **kwargs)
-            )
-        ]
-
-    def rerank(self, param_dict: Optional[Dict] = None, **kwargs) -> List[Dict]:
-        return [
-            self._raise_error_response(
-                self.local_model_engine.rerank(**(param_dict or {}), **kwargs)
-            )
-        ]
-
-    @staticmethod
-    def _raise_error_response(response: Dict) -> Dict:
-        """The client returns a failed call as an error response; a caller of a
-        local engine gets it raised, as a Tomcat engine raises it, since such a
-        caller reads ``response`` from what comes back."""
-        if isinstance(response, dict) and response.get("messageType") == "ERROR":
-            raise Exception(response.get("message"))
-        return response
+    def embeddings(self, **kwargs) -> Dict:
+        return [self.local_model_engine.embeddings(**kwargs)]
 
     def keyword_extraction(self, **kwargs):
         return [self.local_model_engine.keyword_extraction(**kwargs)]
@@ -650,10 +599,6 @@ class ModelEngine(AbstractModelEngine):
     ) -> Dict:
         return self.model_engine.embeddings(**kwargs)
 
-    def rerank(self, **kwargs) -> List[Dict]:
-        """Order documents by how well they answer a query. Takes `query`, `documents` and an optional `top_n`"""
-        return self.model_engine.rerank(**kwargs)
-
     def keyword_extraction(
         self,
         insight_id: Optional[
@@ -662,6 +607,15 @@ class ModelEngine(AbstractModelEngine):
         **kwargs,
     ):
         return self.model_engine.keyword_extraction(**kwargs)
+
+    def ner(
+        self,
+        insight_id: Optional[
+            str
+        ] = None,  # TODO remove once users stop using it. No longer needs to be set.
+        **kwargs,
+    ):
+        return self.model_engine.ner(**kwargs)
 
     def do_call(self, **kwargs: Any) -> Any:
         return self.model_engine.embeddings(**kwargs)
@@ -676,27 +630,21 @@ class ModelEngine(AbstractModelEngine):
         """Transform the model engine into a langchain `Embeddings`object so that it can be used with langchain code"""
 
         from langchain_core.embeddings import Embeddings
-        from genai_client.constants import EMBEDDING_PURPOSE, EmbeddingPurpose
 
         class SemossLangchainEmbeddingsModel(Embeddings):
             def __init__(self, modelEngine):
                 self.modelEngine = modelEngine
 
-            def _embed(
-                self, texts: List[str], purpose: EmbeddingPurpose
-            ) -> List[List[float]]:
-                return self.modelEngine.embeddings(
-                    strings_to_embed=texts,
-                    param_dict={EMBEDDING_PURPOSE: purpose.value},
-                )[0]["response"]
-
             def embed_documents(self, texts: List[str]) -> List[List[float]]:
                 """Embed search docs."""
-                return self._embed(texts, EmbeddingPurpose.DOCUMENT)
+                return self.modelEngine.embeddings(strings_to_embed=texts)[0][
+                    "response"
+                ]
 
             def embed_query(self, text: str) -> List[float]:
-                """Embed the query that searches the docs."""
-                return self._embed([text], EmbeddingPurpose.QUERY)[0]
+                return self.modelEngine.embeddings(strings_to_embed=[text])[0][
+                    "response"
+                ][0]
 
         return SemossLangchainEmbeddingsModel(modelEngine=self)
 
@@ -793,9 +741,11 @@ class ModelEngine(AbstractModelEngine):
 
                 if self.model_type in ["OPEN_AI", "VERTEX", "ANTHROPIC", "BEDROCK"]:
                     full_prompt: List[Dict[str, Any]]
-                    from langchain_core.messages import convert_to_openai_messages
+                    from langchain_community.adapters.openai import (
+                        convert_message_to_dict,
+                    )
 
-                    full_prompt = convert_to_openai_messages(messages)
+                    full_prompt = [convert_message_to_dict(m) for m in messages]
                     return full_prompt
                 else:
                     full_prompt: str

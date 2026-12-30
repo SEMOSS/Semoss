@@ -43,16 +43,15 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IDatabaseEngine;
-import prerna.engine.api.IDatabaseEngine.DATABASE_TYPE;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRDFDatabase;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.IReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.reactor.engine.fs.BrowseEngineAssetsReactor;
 import prerna.reactor.engine.fs.CopyEngineAssetReactor;
@@ -147,7 +146,11 @@ public class MakeDefaultRoomToolsForEngineReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		User user = requireUser();
+
+		User user = this.insight.getUser();
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		String engineId = this.keyValue.get(ReactorKeysEnum.ENGINE.getKey());
 		if (!SecurityEngineUtils.userCanViewEngine(user, engineId)) {
@@ -178,7 +181,7 @@ public class MakeDefaultRoomToolsForEngineReactor extends AbstractReactor {
 				true);
 		JSONObject mcpJson = wrapMcpJson(mergedTools);
 		FileSystemUtil.saveAssetFiles(roomFolder, List.of(MCPUtility.PIXEL_MCP_RELATIVE_PATH),
-				List.of(mcpJson.toString(4)), true);
+				List.of(mcpJson.toString(4)));
 
 		classLogger.info("Saved {} room MCP tool(s) for {} engine '{}'", generatedTools.length(),
 				engine.getCatalogType(), engine.getEngineId());
@@ -249,13 +252,23 @@ public class MakeDefaultRoomToolsForEngineReactor extends AbstractReactor {
 					+ "Only SELECT is supported by this tool. Build graph patterns and expressions using the actual "
 					+ "RDF classes, predicates, and literal types discovered from the data.";
 		}
-		if (engine instanceof IDatabaseEngine database && database.getDatabaseType() == DATABASE_TYPE.TINKER) {
-			return context + "Graph query backend: Gremlin. Use reactor-help runPixel with the structured "
-					+ "Pixel route Database(database=[engineId]) | Select(logicalConcept__logicalProperty) | Collect(50); "
-					+ "replace the selector with names from this schema. The backend translates the query to Gremlin. "
-					+ "There is no GremlinQuery reactor or supported raw Gremlin string execution for this engine. "
-					+ "Do not use SqlQuery, SparqlQuery, or Query(\"g.V()...\"). Load the database exploration guide "
-					+ "for supported graph operations and result handling.";
+		if (engine instanceof IDatabaseEngine database && database.getDatabaseType() != null) {
+			switch (database.getDatabaseType()) {
+			case TINKER, JANUS_GRAPH, DATASTAX_GRAPH:
+				return context + "Graph query backend: Gremlin. Use reactor-help runPixel with the structured "
+						+ "Pixel route Database(database=[engineId]) | Select(logicalConcept__logicalProperty) | Collect(50); "
+						+ "replace the selector with names from this schema. The backend translates the query to Gremlin. "
+						+ "There is no GremlinQuery reactor or supported raw Gremlin string execution for these engines. "
+						+ "Do not use SqlQuery, SparqlQuery, or Query(\"g.V()...\"). Load the database exploration guide "
+						+ "for supported graph operations and result handling.";
+			case NEO4J:
+				return context + "Graph query dialect: Cypher, not Gremlin or SQL. Use the structured Pixel "
+						+ "Database | Select | Collect route with logical schema names through reactor-help runPixel. "
+						+ "SqlQuery and SparqlQuery are not supported for this engine. Check a specific native operation "
+						+ "only when needed; do not guess a CypherQuery or GremlinQuery reactor.";
+			default:
+				break;
+			}
 		}
 		return context + "No SQL or SPARQL query tool was selected for this implementation. Inspect the schema "
 				+ "and consult the database skill for its supported route; do not assume SQL. "
@@ -287,7 +300,8 @@ public class MakeDefaultRoomToolsForEngineReactor extends AbstractReactor {
 		if (engineRoomTool == EngineRoomTool.SQL_QUERY || engineRoomTool == EngineRoomTool.SPARQL_QUERY) {
 			properties.getJSONObject("limit").put("type", "integer").put("minimum", 1);
 			String flag = engineRoomTool == EngineRoomTool.SQL_QUERY ? "commit" : "raw";
-			// the reactor applies its own default when the flag is left out
+			// Leave optional defaults to the reactor. The current MCP executor reads
+			// catalog defaults as strings, which cannot represent typed JSON defaults.
 			properties.getJSONObject(flag).put("type", "boolean");
 		}
 
@@ -317,11 +331,16 @@ public class MakeDefaultRoomToolsForEngineReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Generates mcp/pixel_mcp.json in a room using the default tools for an engine type")
-				.key(ReactorKeysEnum.ENGINE,
-						"The unique id for the engine whose tools should be added to the current room");
+	public String getReactorDescription() {
+		return "Generates mcp/pixel_mcp.json in a room using the default tools for an engine type";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
+			return "The unique id for the engine whose tools should be added to the current room";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 	@Override

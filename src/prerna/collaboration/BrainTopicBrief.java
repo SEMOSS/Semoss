@@ -43,14 +43,16 @@ import prerna.collaboration.BrainTopicRoomUtils.Chat;
 import prerna.engine.impl.model.Room;
 
 /**
- * What the owner's assistant is told about the chat's topics on every turn: each topic's description, threads
- * and files. It rides in the per-turn runtime note, not the system prompt, because it can change mid-chat and
- * the system prompt has to stay the same for caching.
+ * What the owner's assistant is told about the chat's topics on every turn: each topic's description, open goals
+ * and open action items. It rides in the per-turn runtime note, not the system prompt, because goals and items
+ * change mid-chat and the system prompt has to stay the same for caching.
  */
 public final class BrainTopicBrief {
 
 	private static final Logger classLogger = LogManager.getLogger(BrainTopicBrief.class);
 
+	static final int MAX_GOALS = 10;
+	static final int MAX_ITEMS = 10;
 	private static final int MAX_DESCRIPTION = 400;
 
 	private BrainTopicBrief() {
@@ -131,9 +133,10 @@ public final class BrainTopicBrief {
 				return null;
 			}
 			Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
-			StringBuilder out = new StringBuilder("[Chat topics]\nThis chat is about the topics below, as of this turn.");
+			StringBuilder out = new StringBuilder("[Chat topics]\nThis chat is about the topics below. Their goals "
+					+ "and open action items are as of this turn; use ListTopics with a topic for more.");
 			for (String topicId : topics) {
-				out.append("\n\n").append(topic(user, owner.getValue0(), owner.getValue1(), topicId));
+				out.append("\n\n").append(topic(owner.getValue0(), owner.getValue1(), topicId));
 			}
 			return out.append("\n[/Chat topics]").toString();
 		} catch (RuntimeException e) {
@@ -143,8 +146,7 @@ public final class BrainTopicBrief {
 		}
 	}
 
-	@SuppressWarnings("unchecked")
-	private static String topic(User user, String ownerId, String ownerType, String topicId) {
+	private static String topic(String ownerId, String ownerType, String topicId) {
 		Map<String, String> row = CollaborationDbUtils.queryOne(
 				"SELECT NAME, DESCRIPTION FROM BRAIN_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?",
 				rs -> {
@@ -160,24 +162,54 @@ public final class BrainTopicBrief {
 		if (description != null && !description.isBlank()) {
 			out.append("\nDescription: ").append(clip(description.trim(), MAX_DESCRIPTION));
 		}
-		try {
-			BrainThreadFinder.TopicThreads threads = BrainThreadFinder.topicThreads(ownerId, ownerType, topicId);
-			out.append("\nEmail threads: ").append(threads.confirmed());
-			if (threads.suggested() > 0) {
-				out.append(" (and ").append(threads.suggested()).append(" more only suggested)");
+		List<String> goals = new ArrayList<>();
+		int openGoals = 0;
+		for (Map<String, Object> goal : BrainTopicUtils.getGoals(ownerId, ownerType, topicId)) {
+			if ("open".equals(goal.get("status"))) {
+				openGoals++;
+				if (goals.size() < MAX_GOALS) {
+					goals.add(goal.get("text") + " (noteId " + goal.get("noteId") + ")");
+				}
 			}
-			if (threads.newest() != null) {
-				out.append(", the newest with mail on ").append(CollaborationDbUtils.toIso(threads.newest()), 0, 10);
-			}
-			if (threads.confirmed() + threads.suggested() > 0) {
-				out.append(". SearchMail looks inside this topic's threads by default, in their message text as well; "
-						+ "ReadThread reads one.");
-			}
-		} catch (RuntimeException e) {
-			classLogger.warn("Could not count the threads of topic {} for the brief", topicId, e);
 		}
-		out.append(BrainTopicFiles.brief(ownerId, ownerType, topicId));
+		out.append("\nOpen goals:").append(goals.isEmpty() ? " none" : "");
+		for (String goal : goals) {
+			out.append("\n- ").append(goal);
+		}
+		if (openGoals > goals.size()) {
+			out.append("\n").append(openGoals - goals.size())
+					.append(" more open goals not shown; use ListTopics with this topic to review them.");
+		}
+		List<Map<String, Object>> items = openItems(ownerId, ownerType, topicId, MAX_ITEMS);
+		out.append("\nOpen action items:").append(items.isEmpty() ? " none" : "");
+		for (Map<String, Object> item : items) {
+			out.append("\n- ").append(item.get("title"));
+			if (item.get("dueAt") != null) {
+				out.append(" (due ").append(String.valueOf(item.get("dueAt")), 0, 10).append(")");
+			}
+		}
 		return out.toString();
+	}
+
+	/**
+	 * Open Work items on the topic's confirmed threads or linked to the topic, most important first. Until the
+	 * action item model settles (SEMOSS/Semoss#3109) these are the topic's action items.
+	 */
+	static List<Map<String, Object>> openItems(String ownerId, String ownerType, String topicId, int limit) {
+		return CollaborationDbUtils.query(CollaborationDbUtils.page("SELECT w.ITEM_ID, w.TITLE, w.THREAD_ID, "
+				+ "w.DUE_AT, w.PRIORITY FROM WORK_ITEM w WHERE w.OWNER_ID = ? AND w.OWNER_TYPE = ? AND w.STATUS = ? "
+				+ "AND (w.LINK_TOPIC_ID = ? OR w.THREAD_ID IN (SELECT THREAD_ID FROM BRAIN_THREAD_TOPIC "
+				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ? AND SOURCE <> ?)) "
+				+ "ORDER BY COALESCE(w.SCORE, 0) DESC, w.DUE_AT, w.ITEM_ID", limit, 0), rs -> {
+					Map<String, Object> item = new LinkedHashMap<>();
+					item.put("itemId", rs.getString("ITEM_ID"));
+					item.put("title", CollaborationDbUtils.getString(rs, "TITLE"));
+					item.put("threadId", CollaborationDbUtils.getString(rs, "THREAD_ID"));
+					Timestamp due = rs.getTimestamp("DUE_AT");
+					item.put("dueAt", due == null ? null : CollaborationDbUtils.toIso(due));
+					item.put("priority", CollaborationDbUtils.getString(rs, "PRIORITY"));
+					return item;
+				}, ownerId, ownerType, "open", topicId, ownerId, ownerType, topicId, BrainTopicUtils.SUGGESTED);
 	}
 
 	private static String clip(String text, int max) {

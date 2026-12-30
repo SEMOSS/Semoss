@@ -30,7 +30,6 @@ package prerna.io.connector.google.gmail;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.function.Supplier;
 
 /**
  * Turns a folder named the way the mail reactors name folders into the label
@@ -72,37 +71,12 @@ final class GoogleGmailFolders {
 	}
 
 	/**
-	 * Work out which label a folder names.
-	 *
-	 * <p>
-	 * A label is matched by its id or its whole name, such as
-	 * {@code Projects/Alpha}, and then by its own name, such as {@code Alpha},
-	 * which is what a folder listing calls a nested label; when more than one label
-	 * has that name, the one nested least deeply is taken.
-	 * </p>
-	 *
 	 * @param gmail  the helper, for reading the user's own labels when the name is
 	 *               not one Gmail keeps
-	 * @param folder a well known folder name, a label's whole or own name, or a
-	 *               label id
+	 * @param folder a well known folder name, a label name, or a label id
 	 * @return where it points
 	 */
 	static Target resolve(GoogleGmailHelper gmail, String folder) {
-		return resolve(folder, gmail::listLabels);
-	}
-
-	/**
-	 * Work out which label a folder names, the way
-	 * {@link #resolve(GoogleGmailHelper, String)} does, from labels the caller
-	 * already has.
-	 *
-	 * @param folder a well known folder name, a label's whole or own name, or a
-	 *               label id
-	 * @param labels reads every label of the mailbox, called only when the name is
-	 *               not one Gmail keeps
-	 * @return where it points
-	 */
-	static Target resolve(String folder, Supplier<List<Map<String, Object>>> labels) {
 		String wanted = folder.trim();
 		switch (wanted.toLowerCase(Locale.ROOT)) {
 		case "inbox":
@@ -124,32 +98,15 @@ final class GoogleGmailFolders {
 		default:
 			break;
 		}
-		Map<String, Object> byOwnName = null;
-		for (Map<String, Object> label : labels.get()) {
-			String name = String.valueOf(label.get("name"));
-			if (wanted.equalsIgnoreCase(String.valueOf(label.get("id"))) || wanted.equalsIgnoreCase(name)) {
+		List<Map<String, Object>> labels = gmail.listLabels();
+		for (Map<String, Object> label : labels) {
+			if (wanted.equalsIgnoreCase(String.valueOf(label.get("id")))
+					|| wanted.equalsIgnoreCase(String.valueOf(label.get("name")))) {
 				return new Target(String.valueOf(label.get("id")), false);
 			}
-			if (wanted.equalsIgnoreCase(name.substring(name.lastIndexOf('/') + 1))
-					&& (byOwnName == null || depth(name) < depth(String.valueOf(byOwnName.get("name"))))) {
-				byOwnName = label;
-			}
-		}
-		if (byOwnName != null) {
-			return new Target(String.valueOf(byOwnName.get("id")), false);
 		}
 		// nothing of that name leaves the value as it was given, which is what an id
 		// looks like from here
 		return new Target(wanted, false);
-	}
-
-	/**
-	 * How deeply a label is nested, which Gmail writes into its name.
-	 *
-	 * @param name the label's whole name, such as {@code Projects/Alpha}
-	 * @return how many labels it sits under
-	 */
-	private static int depth(String name) {
-		return (int) name.chars().filter(character -> character == '/').count();
 	}
 }

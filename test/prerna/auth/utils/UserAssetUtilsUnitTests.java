@@ -29,28 +29,49 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.IRDBMSEngine;
+import prerna.util.SystemEngineRegistry;
 
-/**
- * The project that holds the files of one person, one for each of their logins.
- */
-class UserAssetUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class UserAssetUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+
+	private IRDBMSEngine securityDb;
+
+	private List<String> tables = new ArrayList<>();
+
+	@BeforeEach
+	void setup() {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		assertNotNull(this.securityDb);
+	}
+
+	@AfterEach
+	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
+	}
 
 	///
 	/// Constants
 	///
 
 	@Test
-	void theAssetProjectNameAndTheHiddenFileNameAreFixed() {
+	void testConstants() {
 		assertEquals("Asset", UserAssetUtils.ASSET_APP_NAME);
 		assertEquals(".semoss", UserAssetUtils.HIDDEN_FILE);
 	}
@@ -60,7 +81,7 @@ class UserAssetUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	///
 
 	@Test
-	void registerUserAssetProject_savesTheProjectOfALogin() throws Exception {
+	void testRegisterUserAssetProject_WithAccessToken() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		AccessToken token = user.getAccessToken(AuthProvider.NATIVE);
 		String projectId = UUID.randomUUID().toString();
@@ -73,7 +94,7 @@ class UserAssetUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	}
 
 	@Test
-	void registerUserAssetProject_savesTheProjectOfAUserAndProvider() throws Exception {
+	void testRegisterUserAssetProject_WithUserAndProvider() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		String projectId = UUID.randomUUID().toString();
 
@@ -89,11 +110,36 @@ class UserAssetUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	///
 
 	@Test
-	void getUserAssetProject_isNullWhenNoneIsRegistered() {
+	void testGetUserAssetProject_Exists() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		String projectId = UUID.randomUUID().toString();
+
+		UserAssetUtils.registerUserAssetProject(user, AuthProvider.NATIVE, projectId);
+
+		String retrievedProjectId = UserAssetUtils.getUserAssetProject(user, AuthProvider.NATIVE);
+		assertNotNull(retrievedProjectId);
+		assertEquals(projectId, retrievedProjectId);
+	}
+
+	@Test
+	void testGetUserAssetProject_NotExists() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
 		String retrievedProjectId = UserAssetUtils.getUserAssetProject(user, AuthProvider.NATIVE);
 		assertNull(retrievedProjectId);
+	}
+
+	@Test
+	void testGetUserAssetProject_WithAccessToken() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		AccessToken token = user.getAccessToken(AuthProvider.NATIVE);
+		String projectId = UUID.randomUUID().toString();
+
+		UserAssetUtils.registerUserAssetProject(token, projectId);
+
+		String retrievedProjectId = UserAssetUtils.getUserAssetProject(token);
+		assertNotNull(retrievedProjectId);
+		assertEquals(projectId, retrievedProjectId);
 	}
 
 	///
@@ -101,7 +147,7 @@ class UserAssetUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	///
 
 	@Test
-	void isAssetProject_isTrueForARegisteredAssetProject() throws Exception {
+	void testIsAssetProject_True() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		String projectId = UUID.randomUUID().toString();
 
@@ -111,7 +157,7 @@ class UserAssetUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	}
 
 	@Test
-	void isAssetProject_isFalseForAnOrdinaryProject() {
+	void testIsAssetProject_False_RegularProject() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
@@ -119,7 +165,7 @@ class UserAssetUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	}
 
 	@Test
-	void isAssetProject_isFalseForAnUnknownId() {
+	void testIsAssetProject_False_NotExists() {
 		String projectId = UUID.randomUUID().toString();
 
 		assertFalse(UserAssetUtils.isAssetProject(projectId));
@@ -130,7 +176,7 @@ class UserAssetUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	///
 
 	@Test
-	void getUserAssetProject_returnsEachPersonsOwnProject() throws Exception {
+	void testMultipleUsersHaveDifferentAssets() throws Exception {
 		User user1 = UnitTestSecurityAuthUtils.createUser("user1", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 

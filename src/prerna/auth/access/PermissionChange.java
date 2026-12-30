@@ -30,8 +30,6 @@ package prerna.auth.access;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.javatuples.Pair;
-
 /**
  * One change in a permission batch: give a subject access, change it, or take
  * it away.
@@ -53,8 +51,6 @@ public class PermissionChange {
 	}
 
 	/**
-	 * Creates a change from its action, its subject and the access after it.
-	 *
 	 * @param action  what the change does
 	 * @param subject whose access it changes
 	 * @param to      the access after an add or a change, or null for a removal
@@ -66,8 +62,6 @@ public class PermissionChange {
 	}
 
 	/**
-	 * Builds a change that gives a subject access.
-	 *
 	 * @param subject who gets access
 	 * @param to      the access they get
 	 * @return a change giving the subject access
@@ -77,8 +71,6 @@ public class PermissionChange {
 	}
 
 	/**
-	 * Builds a change that replaces a subject's access with the given grant.
-	 *
 	 * @param subject whose access changes
 	 * @param to      the whole access they have after it
 	 * @return a change to the subject's access
@@ -88,8 +80,6 @@ public class PermissionChange {
 	}
 
 	/**
-	 * Builds a change that takes a subject's access away.
-	 *
 	 * @param subject whose access is taken away
 	 * @return a change taking the subject's access away
 	 */
@@ -98,19 +88,15 @@ public class PermissionChange {
 	}
 
 	/**
-	 * Builds one change with the same action and grant for each login of a person.
-	 *
-	 * @param action what each change does
-	 * @param logins the logins, each its user id and its login type; a null type
-	 *               takes the type of the id's sole login
-	 * @param to     the access each of them has after it; unused for a removal
-	 * @return the same change for each login
+	 * @param action  what each change does
+	 * @param userIds the people, by user id
+	 * @param to      the access each of them has after it; unused for a removal
+	 * @return the same change for each person
 	 */
-	public static List<PermissionChange> forPeople(Action action, List<Pair<String, String>> logins,
-			PermissionGrant to) {
+	public static List<PermissionChange> forPeople(Action action, List<String> userIds, PermissionGrant to) {
 		List<PermissionChange> changes = new ArrayList<>();
-		for (Pair<String, String> login : logins) {
-			changes.add(new PermissionChange(action, PermissionSubject.ofUser(login.getValue0(), login.getValue1()),
+		for (String userId : userIds) {
+			changes.add(new PermissionChange(action, PermissionSubject.ofUser(userId, null),
 					action == Action.REMOVE ? null : to));
 		}
 		return changes;

@@ -67,7 +67,6 @@ public class ListWorkspacesReactor extends AbstractReactor {
 		TYPES_FOR_SUBQUERY_COLUMNS.put("description", SemossDataType.STRING);
 		TYPES_FOR_SUBQUERY_COLUMNS.put("system_prompt", SemossDataType.STRING);
 		TYPES_FOR_SUBQUERY_COLUMNS.put("owner", SemossDataType.STRING);
-		TYPES_FOR_SUBQUERY_COLUMNS.put("owner_type", SemossDataType.STRING);
 		TYPES_FOR_SUBQUERY_COLUMNS.put("date_created", SemossDataType.STRING);
 		TYPES_FOR_SUBQUERY_COLUMNS.put("date_updated", SemossDataType.STRING);
 		TYPES_FOR_SUBQUERY_COLUMNS.put("is_creator", SemossDataType.BOOLEAN);
@@ -108,7 +107,7 @@ public class ListWorkspacesReactor extends AbstractReactor {
 					workspace.put("permission", workspaceMeta.get("permission"));
 					workspace.put("number_collaborators", (long) workspaceMeta.get("number_collaborators"));
 				} else { // will remove at some point - for legacy workspaces
-					workspace.put("permission", AccessPermissionEnum.OWNER.getLevelName());
+					workspace.put("permission", AccessPermissionEnum.OWNER.getPermission());
 					workspace.put("number_collaborators", 1);
 				}
 			}
@@ -135,7 +134,7 @@ public class ListWorkspacesReactor extends AbstractReactor {
 				long userCount = SecurityProjectUtils.getProjectUsersCount(user, projectId, null, null);
 				Map<String, Object> meta = new HashMap<>();
 				meta.put("number_collaborators", userCount);
-				meta.put("permission", AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission));
+				meta.put("permission", AccessPermissionEnum.getPermissionValueById(permission));
 				sharedWorkspaceMetadata.put(projectId, meta);
 			} catch (IllegalAccessException e) {
 				e.printStackTrace();
