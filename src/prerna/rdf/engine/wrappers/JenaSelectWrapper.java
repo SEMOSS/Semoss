@@ -28,105 +28,115 @@
 package prerna.rdf.engine.wrappers;
 
 import java.io.IOException;
+import java.util.List;
 
-import org.apache.jena.datatypes.DatatypeFormatException;
 import org.apache.jena.query.QuerySolution;
 import org.apache.jena.query.ResultSet;
-import org.apache.jena.rdf.model.Literal;
 import org.apache.jena.rdf.model.RDFNode;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.ISelectStatement;
+import prerna.engine.api.ISelectWrapper;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
-/**
- * Reads a SPARQL select query that a Jena engine runs as statements with a
- * value for each variable.
- */
-public class JenaSelectWrapper extends AbstractSparqlSelectWrapper {
-
-	private static final Logger classLogger = LogManager.getLogger(JenaSelectWrapper.class);
-
-	/** The rows that are left to read. */
-	private transient ResultSet rs = null;
-
-	/**
-	 * Runs the select query and reads the names of its variables.
-	 */
-	@Override
-	public void execute() throws Exception {
-		this.rs = runQuery(ResultSet.class);
-		setVariables(this.rs.getResultVars());
-	}
-
-	/**
-	 * Checks whether the result has another row.
-	 */
+public class JenaSelectWrapper extends AbstractWrapper implements ISelectWrapper {
+	
+	private static final Logger LOGGER = LogManager.getLogger(JenaSelectWrapper.class.getName());
+	
+	transient ResultSet rs = null;
+	
 	@Override
 	public boolean hasNext() {
-		return this.rs.hasNext();
+		return rs.hasNext();
 	}
 
-	/**
-	 * Reads the next row. Each variable has a converted value, which is empty text
-	 * when the row has none. The raw value is the full text of the node, and is
-	 * left out when the row has none.
-	 */
 	@Override
-	public ISelectStatement next() {
-		QuerySolution row = this.rs.nextSolution();
-		ISelectStatement statement = new SelectStatement();
-		for (int i = 0; i < this.numColumns; i++) {
-			RDFNode node = row.get(this.rawHeaders[i]);
-			statement.setVar(this.headers[i], getRealValue(node));
-			if (node != null) {
-				statement.setRawVar(this.headers[i], node.toString());
-			}
-		}
-		return statement;
+	public ISelectStatement next() 
+	{
+		ISelectStatement thisSt = new SelectStatement();
+	    QuerySolution row = rs.nextSolution();
+		for(int colIndex = 0;colIndex < headers.length;colIndex++)
+		{
+			String value = row.get(rawHeaders[colIndex])+"";
+			RDFNode node = row.get(rawHeaders[colIndex]);
+			
+			thisSt.setVar(headers[colIndex], getRealValue(node));
+			thisSt.setRawVar(headers[colIndex], value);
+			LOGGER.debug("Binding Name " + rawHeaders[colIndex]);
+			LOGGER.debug("Binding Value " + value);
+		}	
+		return thisSt;
 	}
 
-	/**
-	 * Converts a value of the result to a number, the text of any other literal,
-	 * the last part of a URI, or a new id for a node without one.
-	 *
-	 * @param node the value, or null when the row has none
-	 * @return the converted value, or empty text when the row has none
-	 */
-	private static Object getRealValue(RDFNode node) {
-		if (node == null) {
-			return "";
+	@Override
+	public String[] getVariables() {
+		return getDisplayVariables();
+	}
+	
+	@Override
+	public String[] getDisplayVariables() {
+		headers = new String[rs.getResultVars().size()];
+		List <String> names = rs.getResultVars();
+		for (int colIndex = 0; colIndex < names.size(); colIndex++){
+			String columnLabel = names.get(colIndex);
+			String tableLabel = names.get(colIndex);
+			boolean columnIsProperty = false;
+			String tableLabelURI = Constants.CONCEPT_URI;
+			String columnLabelURI = Constants.PROPERTY_URI;
+			if(columnLabel.contains("__")){
+				columnIsProperty = true;
+				String[] splitColAndTable = columnLabel.split("__");
+				tableLabel = splitColAndTable[0];
+				columnLabel = splitColAndTable[1];
+			}
+		
+			tableLabelURI += tableLabel;
+			columnLabelURI += columnLabel;
+			//now get the display name 
+			tableLabel = Utility.getInstanceName(tableLabelURI);
+			columnLabel = Utility.getInstanceName(columnLabelURI);
+			if(columnIsProperty){
+				columnLabel = tableLabel + "__" + columnLabel;
+			} else {
+				columnLabel = tableLabel;
+			}
+			
+			headers[colIndex] = columnLabel;
 		}
-		// a blank node has no URI, so there is no name to take from it
-		if (node.isAnon()) {
+		return headers;
+	}
+	
+	@Override
+	public String[] getPhysicalVariables() {
+		// get the result set metadata to get the column names
+		rawHeaders = new String[rs.getResultVars().size()];
+		List <String> names = rs.getResultVars();
+		for(int colIndex = 0;colIndex < names.size();rawHeaders[colIndex] = names.get(colIndex), colIndex++);
+		return rawHeaders;
+	}
+
+	@Override
+	public void execute() throws Exception {
+		rs = (ResultSet) engine.execQuery(query);		
+	}
+	
+	private Object getRealValue(RDFNode node){
+		if(node.isAnon())
+		{
+			LOGGER.debug("Ok.. an anon node");
 			return Utility.getNextID();
 		}
-		// a URI is read as its last part, which is the name of the instance
-		if (!node.isLiteral()) {
-			return Utility.getInstanceName(node.toString());
+		else
+		{
+			LOGGER.debug("Raw data JENA For Column ");
+			return Utility.getInstanceName(node + "");
 		}
-
-		Literal literal = node.asLiteral();
-		// The text of a literal can be wrong for its type, such as "soon" for a date.
-		// Jena only finds that out here, and the text is then returned as it is.
-		try {
-			if (literal.getValue() instanceof Number number) {
-				return number.doubleValue();
-			}
-		} catch (DatatypeFormatException e) {
-			classLogger.debug("The value {} does not fit its type", literal, e);
-		}
-		return literal.getLexicalForm();
 	}
 
-	/**
-	 * Does nothing, because the engine keeps the data in memory and the result
-	 * holds no connection.
-	 */
 	@Override
 	public void close() throws IOException {
-		// nothing to close
+		
 	}
-
 }

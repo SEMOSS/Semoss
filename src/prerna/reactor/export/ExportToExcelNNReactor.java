@@ -27,9 +27,10 @@
  *******************************************************************************/
 package prerna.reactor.export;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -37,8 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import org.apache.commons.io.FileUtils;
 import org.apache.poi.ss.SpreadsheetVersion;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
@@ -55,6 +55,7 @@ import org.apache.poi.ss.usermodel.VerticalAlignment;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.util.AreaReference;
 import org.apache.poi.ss.util.CellReference;
+import org.apache.poi.util.IOUtils;
 import org.apache.poi.xssf.usermodel.XSSFPivotTable;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -80,12 +81,9 @@ import prerna.sablecc2.om.task.ITask;
 import prerna.sablecc2.om.task.options.TaskOptions;
 import prerna.util.ChromeDriverUtility;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 import prerna.util.insight.InsightUtility;
 
 public class ExportToExcelNNReactor extends TableToXLSXReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(ExportToExcelNNReactor.class);
 
 	private static final String EXPORT_TEMPLATE_KEY = "EXCEL_EXPORT_TEMPLATE";
 
@@ -107,15 +105,13 @@ public class ExportToExcelNNReactor extends TableToXLSXReactor {
 		String downloadKey = UUID.randomUUID().toString();
 		InsightFile insightFile = new InsightFile();
 		insightFile.setFileKey(downloadKey);
+		insightFile.setDeleteOnInsightClose(true);
 
-		// build the export file name from the requested file name
-		String prefixName = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
-		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "xlsx");
-		// a file saved in a folder the caller asked for is kept when the insight closes
-		String folder = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-		String fileLocation = getExportFile(folder, exportName).getPath();
-		insightFile.setDeleteOnInsightClose(ValueUtils.isBlank(folder));
-		insightFile.setFilePath(fileLocation);
+		String insightFolder = this.insight.getInsightFolder();
+		if (keyValue.containsKey(ReactorKeysEnum.FILE_PATH.getKey())) {
+			insightFolder = Utility.normalizePath(keyValue.get(ReactorKeysEnum.FILE_PATH.getKey()));
+			insightFile.setDeleteOnInsightClose(false);
+		}
 
 		String baseUrl = this.insight.getBaseURL();
 		String sessionId = ThreadStore.getSessionId();
@@ -159,9 +155,15 @@ public class ExportToExcelNNReactor extends TableToXLSXReactor {
 			keys = allPanels.keySet().iterator();
 		}
 
+		XSSFWorkbook wb = null;
 		Object driver = null;
 		ChromeDriverUtility util = this.insight.getChromeDriver();
-		try (XSSFWorkbook wb = template == null ? new XSSFWorkbook() : openTemplate(template)) {
+		try {
+			if (template != null) {
+				wb = new XSSFWorkbook(template);
+			} else {
+				wb = new XSSFWorkbook();
+			}
 			while (keys.hasNext()) {
 				String thisKey = keys.next();
 				String sheetAppender = "";
@@ -201,23 +203,28 @@ public class ExportToExcelNNReactor extends TableToXLSXReactor {
 
 				if (!pivotPanelsBySheet.containsKey(thisKey)) {
 					// now capture the image and fill it
-					String imageName = AbstractExportTxtReactor.getExportFileName(user, Utility.getRandomString(8),
-							"png");
-					String imageLocation = getExportFile(null, imageName).getPath();
+					String prefixName = Utility.getRandomString(8);
+					String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "png");
+					String fileLocation = insightFolder + DIR_SEPARATOR + exportName;
 
 					if (driver == null) {
 						driver = util.makeChromeDriver(baseUrl, imageUrl + sheetAppender + panelAppender, 800, 600);
 					}
 					// download this file
-					util.captureImagePersistent(driver, baseUrl, imageUrl + sheetAppender + panelAppender,
-							imageLocation, sessionId, 10_000);
+					util.captureImagePersistent(driver, baseUrl, imageUrl + sheetAppender + panelAppender, fileLocation,
+							sessionId, 10_000);
 
 					// add the captured image to the sheet
-					byte[] bytes = Files.readAllBytes(Path.of(imageLocation));
+					// FileInputStream obtains input bytes from the image file
+					InputStream inputStream = new FileInputStream(fileLocation);
+					// Get the contents of an InputStream as a byte[].
+					byte[] bytes = IOUtils.toByteArray(inputStream);
 					// Adds a picture to the workbook
 					int pictureIdx = wb.addPicture(bytes, Workbook.PICTURE_TYPE_PNG);
+					// close the input stream
+					inputStream.close();
 
-					Files.delete(Path.of(imageLocation));
+					FileUtils.forceDelete(new File(fileLocation));
 
 					// Returns an object that handles instantiating concrete classes
 					CreationHelper helper = wb.getCreationHelper();
@@ -249,13 +256,12 @@ public class ExportToExcelNNReactor extends TableToXLSXReactor {
 					// call the genXLPivot
 					InsightPanel pivotPanel = pivotPanelsBySheet.get(thisKey);
 					TaskOptions taskOptions = pivotPanel.getLastTaskOptions();
-					Map<String, Object> columnMap = null;
-					try (ITask task = InsightUtility.constructTaskFromQs(this.insight, pivotPanel.getLastQs())) {
-						task.setLogger(this.getLogger(this.getClass().getName()));
-						task.setTaskOptions(taskOptions);
+					ITask task = InsightUtility.constructTaskFromQs(this.insight, pivotPanel.getLastQs());
+					task.setLogger(this.getLogger(this.getClass().getName()));
+					task.setTaskOptions(taskOptions);
 
-						columnMap = writeData(wb, (XSSFSheet) sheet, task, pivotPanel.getPanelFormatValues());
-					}
+					Map<String, Object> columnMap = writeData(wb, (XSSFSheet) sheet, task,
+							pivotPanel.getPanelFormatValues());
 
 					// get other data now
 					Map<String, Object> pivotMakerOptions = taskOptions.getAlignmentMap(pivotPanel.getPanelId());
@@ -295,6 +301,9 @@ public class ExportToExcelNNReactor extends TableToXLSXReactor {
 			if (exportAudit) {
 				makeParamSheet(wb, this.insight, false, exportMap);
 			}
+			String prefixName = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
+			String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "xlsx");
+			String fileLocation = insightFolder + DIR_SEPARATOR + exportName;
 
 			// write / encrypt file
 			String password = this.keyValue.get(ReactorKeysEnum.PASSWORD.getKey());
@@ -304,6 +313,7 @@ public class ExportToExcelNNReactor extends TableToXLSXReactor {
 				ExcelUtility.writeToFile(wb, fileLocation);
 			}
 
+			insightFile.setFilePath(fileLocation);
 			this.insight.addExportFile(downloadKey, insightFile);
 
 			NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
@@ -311,7 +321,6 @@ public class ExportToExcelNNReactor extends TableToXLSXReactor {
 			retNoun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully generated the excel file"));
 			return retNoun;
 		} catch (IOException e) {
-			classLogger.error("Failed to generate the excel file {}", fileLocation, e);
 			throw new IllegalArgumentException("An error occurred generating the excel file", e);
 		} finally {
 			if (driver != null && driver instanceof ChromeDriver) {
@@ -390,7 +399,7 @@ public class ExportToExcelNNReactor extends TableToXLSXReactor {
 					stylingArr[i] = POIExportUtility.getCurrentStyle(workbook, additionalDataTypeArr[i],
 							panelFormatting.get(headers[i]));
 				} catch (Exception e) {
-					classLogger.warn("Column {} is exported without its own format", headers[i], e);
+					// ignore
 				}
 				if (stylingArr[i] == null) {
 					if (typesArr[i] == SemossDataType.DATE) {

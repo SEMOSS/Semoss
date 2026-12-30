@@ -59,7 +59,6 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -331,7 +330,10 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -455,8 +457,8 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 		}
 
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
-		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
-				Arrays.asList(new String[] { searchStatement }), insight, EmbeddingPurposeEnum.QUERY.toParameters());
+		EmbeddingsModelEngineResponse embeddingsResponse = engine
+				.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
 
 		// construct search query
 		JsonObject search = new JsonObject();
@@ -539,7 +541,10 @@ public class AzureAISearchRestVectorDatabaseEngine extends AbstractVectorDatabas
 		JsonObject responseJson = JsonParser.parseString(response).getAsJsonObject();
 		JsonArray sourceArr = responseJson.getAsJsonObject("@search.facets")
 				.getAsJsonArray(VectorDatabaseCSVTable.SOURCE);
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR
 				+ DOCUMENTS_FOLDER_NAME);

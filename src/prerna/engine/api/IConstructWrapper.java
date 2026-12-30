@@ -29,15 +29,8 @@ package prerna.engine.api;
 
 import java.util.Iterator;
 
-/**
- * Reads the statements that a query returns, each with a subject, predicate and
- * object.
- * <p>
- * An engine gives one for two kinds of query: a construct query, which returns
- * statements itself ({@link IDatabaseEngine#createConstructWrapper()}), and a
- * select query whose columns are read as the parts of a statement
- * ({@link IDatabaseEngine#createSelectAsConstructWrapper()}).
- */
-public interface IConstructWrapper extends IEngineWrapper, Iterator<IConstructStatement> {
+public interface IConstructWrapper extends IEngineWrapper, Iterator{
+	
+	public IConstructStatement next();
 
 }

@@ -2,7 +2,7 @@
 
 Engines of the `DATABASE` catalog type provide connectivity to various database systems, enabling data querying, manipulation, and metadata discovery. They typically extend `prerna.engine.impl.AbstractDatabaseEngine` and implement `prerna.engine.api.IDatabaseEngine`.
 
-These engines are fundamental for accessing and working with structured and semi-structured data from sources like relational databases (PostgreSQL, MySQL, Oracle, SQL Server, H2), RDF triple stores (Jena, RDF4J), graph databases (TinkerPop), and more.
+These engines are fundamental for accessing and working with structured and semi-structured data from sources like relational databases (PostgreSQL, MySQL, Oracle, SQL Server, H2), RDF triple stores (Jena, Sesame), graph databases (TinkerPop), and more.
 
 ## Core Concepts for Database Engines
 
@@ -14,45 +14,16 @@ This interface defines the specific contract for database engines in SEMOSS. Key
 *   `insertData(String query)` / `removeData(String query)`: Executes data modification language (DML) statements like INSERT, UPDATE, DELETE.
 *   `commit()`: Commits the current transaction if the underlying database supports transactional operations and is not in auto-commit mode.
 *   `getDatabaseType()`: Returns a `IDatabaseEngine.DATABASE_TYPE` enum (e.g., `RDBMS`, `JENA`, `RDF4J`, `TINKER`) which identifies the specific kind of database technology.
-*   `createRawSelectWrapper()` / `createRawSelectWrapper(SelectQueryStruct qs)`: Creates the wrapper that reads the results of the engine's own queries. See [Result wrappers](#result-wrappers).
 *   `getOWLEngineFactory()`: Provides access to the `OWLEngineFactory`. This factory manages the engine's semantic metadata, usually stored in an OWL (Web Ontology Language) file. This metadata layer allows for conceptual querying and data interpretation beyond the physical schema. This is crucial for engines that are "explorable" and have a semantic layer.
 *   `query(SelectQueryStruct qs)` (inherited from `prerna.engine.api.IExplorable`): Executes a SEMOSS `SelectQueryStruct` object. This requires the engine (or its helpers) to translate the abstract `QueryStruct` into the native query language of the database.
 *   `getTables()`: Returns a list of table/collection/concept names available in the database.
 *   `getTableMetadata(String tableName)`: Returns metadata (column names, types) for a specific table/concept.
 
-### Result wrappers
-
-`WrapperManager` runs a query and returns a wrapper to iterate over the rows. The engine creates the wrapper, because the engine knows the types its queries return. A custom engine overrides one method:
-
-```java
-public class MyDatabaseEngine extends AbstractDatabaseEngine {
-
-	@Override
-	public IRawSelectWrapper createRawSelectWrapper() {
-		return new MyRawSelectWrapper();
-	}
-}
-```
-
-Each call returns a new wrapper. `WrapperManager` sets the engine and the query on it, and then calls `execute()`. The wrapper runs its query on the engine it is given, so the engine's access checks and logging apply to every read.
-
-An engine whose wrapper needs the query structure itself overrides `createRawSelectWrapper(SelectQueryStruct qs)`, which `getRawWrapper(engine, qs)` uses. `TinkerEngine` does, because it traverses its graph from the query structure. For any other engine, the wrapper for query text is used.
-
-Three more create methods read a query as statements. They are deprecated, and so are the `WrapperManager` methods that use them. A new engine only needs `createRawSelectWrapper`.
-
-| Deprecated method | Used by | What it reads |
-| --- | --- | --- |
-| `createSelectWrapper()` | `getSWrapper` | A select query, as statements with a value for each variable. |
-| `createConstructWrapper()` | `getCWrapper` | A construct query, as subject, predicate, and object. |
-| `createSelectAsConstructWrapper()` | `getChWrapper` | A select query, as subject, predicate, and object. |
-
-A read that an engine does not support throws an `UnsupportedOperationException` that names the engine.
-
 ### `prerna.engine.impl.AbstractDatabaseEngine` Class
 
 This abstract class provides a common base for many database engine implementations, especially those that utilize an OWL file for semantic metadata.
 
-*   **OWL Metadata Management**: It handles the loading, initialization, and management of an associated OWL file. This is typically done by an embedded `RDFFileRDF4JEngine` instance (stored in `baseDataEngine`) which is managed by an `OWLEngineFactory` (`owlEnginefactory`). The OWL file stores the semantic model: concepts, properties (attributes), relationships, and their mappings to the physical database schema.
+*   **OWL Metadata Management**: It handles the loading, initialization, and management of an associated OWL file. This is typically done by an embedded `RDFFileSesameEngine` instance (stored in `baseDataEngine`) which is managed by an `OWLEngineFactory` (`owlEnginefactory`). The OWL file stores the semantic model: concepts, properties (attributes), relationships, and their mappings to the physical database schema.
 *   **SMSS Configuration**: It's responsible for loading database connection details and the OWL file location from the engine's `.smss` properties file. It also handles decryption of sensitive properties (like passwords) if they are encrypted in the SMSS file.
 *   **Connection Management**: While `AbstractDatabaseEngine` sets up the framework, concrete implementations are responsible for managing the actual database connections (e.g., JDBC connection pools, graph database sessions).
 *   **Query Interpretation Support**: It doesn't directly execute `SelectQueryStruct`s but provides the infrastructure. Concrete engines (like `RDBMSNativeEngine`) will host or use specific query interpreters (e.g., `prerna.query.interpreters.sql.SqlInterpreter`) to translate `QueryStruct` objects into native database queries.
@@ -232,14 +203,6 @@ The `SelectQueryStruct` provides a structured and flexible way to define complex
     *   Uses the Jena API for executing SPARQL queries (both `SELECT` and `CONSTRUCT`) and for manipulating the RDF graph (adding/removing triples).
     *   For these engines, the OWL file itself often *is* the primary data store, not just metadata.
 *   **SMSS Configuration**: For `RDFFileJenaEngine`, it includes the `OWL` property pointing to the RDF file path. Jena-specific settings might also be included.
-
-### `prerna.engine.impl.rdf.RDFFileRDF4JEngine`
-*   **Purpose**: Manages RDF data in memory with Eclipse RDF4J, loaded from an RDF file. It also holds the OWL metadata of every other database engine.
-*   **Implementation Highlights**:
-    *   Reads RDF/XML, Turtle, N-Triples, N3, TriG, TriX, and binary RDF files.
-    *   Adds the RDFS facts that follow from the loaded triples (`LiteralTolerantRDFSInferencer`), so a query for a concept also finds its sub concepts.
-    *   Reports the database type `RDF4J`, and creates the RDF4J wrappers to read its results.
-*   **SMSS Configuration**: `RDF_FILE_PATH`, `RDF_FILE_TYPE` (`RDF/XML`, `TURTLE`, `NTRIPLES`, `N3`, `TRIG`, `TRIX`, or `BINARY`), and `RDF_FILE_BASE_URI`.
 
 ### `prerna.engine.impl.tinker.TinkerEngine`
 *   **Purpose**: Manages property graphs stored as files, using the TinkerPop graph computing framework.

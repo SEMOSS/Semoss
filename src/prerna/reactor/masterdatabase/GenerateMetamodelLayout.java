@@ -50,7 +50,7 @@ import com.google.gson.GsonBuilder;
 import prerna.engine.impl.AbstractDatabaseEngine;
 import prerna.engine.impl.owl.OWLEngineFactory;
 import prerna.engine.impl.owl.ReadOnlyOWLEngine;
-import prerna.engine.impl.rdf.RDFFileRDF4JEngine;
+import prerna.engine.impl.rdf.RDFFileSesameEngine;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.layout.PackedGraphLayout;
@@ -64,8 +64,8 @@ import prerna.util.layout.PackedGraphLayout.Spacing;
  * of each table, by name, in page pixels. Each table is a box about the size
  * the page draws it, wider for a long name and taller for each column, and
  * {@link PackedGraphLayout} places the boxes: each group of joined tables with
- * a force layout of its own, the groups packed together, and the tables without
- * a join in columns below them, by name.
+ * a force layout of its own, the groups packed together, and the tables
+ * without a join in columns below them, by name.
  */
 public class GenerateMetamodelLayout {
 
@@ -82,25 +82,18 @@ public class GenerateMetamodelLayout {
 	private static final double TABLE_ROW_PX = 54;
 	/** About how wide one character of a table or column name is drawn */
 	private static final double NAME_CHAR_PX = 8;
-	/**
-	 * The width of a table's header besides its name: its icon, button and padding
-	 */
+	/** The width of a table's header besides its name: its icon, button and padding */
 	private static final double HEADER_EXTRA_PX = 100;
-	/**
-	 * The width of a column's row besides its name: its icons, buttons and padding
-	 */
+	/** The width of a column's row besides its name: its icons, buttons and padding */
 	private static final double ROW_EXTRA_PX = 160;
 	/** The space kept between two tables */
 	private static final double TABLE_GAP_PX = 60;
-	/**
-	 * The space kept between two groups of joined tables, and above the tables
-	 * without a join
-	 */
+	/** The space kept between two groups of joined tables, and above the tables without a join */
 	private static final double GROUP_GAP_PX = 200;
 	/**
-	 * How far apart, in tables of the median size with their gap, the force layout
-	 * places joined tables across and down. Down is the smaller, since tables that
-	 * overlap are moved down just far enough to clear each other.
+	 * How far apart, in tables of the median size with their gap, the force
+	 * layout places joined tables across and down. Down is the smaller, since
+	 * tables that overlap are moved down just far enough to clear each other.
 	 */
 	private static final double SPREAD_X = 1.2;
 	private static final double SPREAD_Y = 0.8;
@@ -112,9 +105,6 @@ public class GenerateMetamodelLayout {
 	 */
 	private static final int GRID_THRESHOLD = 2_500;
 
-	/**
-	 * Not used, because every method of this class is static.
-	 */
 	private GenerateMetamodelLayout() {
 	}
 
@@ -131,7 +121,7 @@ public class GenerateMetamodelLayout {
 	static void generateLayout(String engineId, String engineName, File owlF) {
 		Map<String, Map<String, Double>> positionMap = null;
 		// the owl is stored as an RDF/XML file
-		try (RDFFileRDF4JEngine rfse = new RDFFileRDF4JEngine()) {
+		try (RDFFileSesameEngine rfse = new RDFFileSesameEngine()) {
 			rfse.setBasic(true);
 			Properties owlSmss = new Properties();
 			owlSmss.put(Constants.RDF_FILE_PATH, owlF.getAbsolutePath());
@@ -265,7 +255,6 @@ public class GenerateMetamodelLayout {
 		Set<String> tableNames = new HashSet<>();
 		for (Map<String, Object> table : databaseTables) {
 			Box box = externalTableBox(table);
-			// Keep only the first table with a name, since a name has one position
 			if (!tableNames.add(box.id())) {
 				classLogger.warn("Table {} is listed more than once, so the metamodel layout places it once",
 						Utility.cleanLogString(box.id()));
@@ -278,8 +267,6 @@ public class GenerateMetamodelLayout {
 		for (Map<String, String> join : databaseJoins) {
 			String start = join.get("fromTable");
 			String end = join.get("toTable");
-			// The id names both columns and both tables, so a foreign key that is listed
-			// twice gets the same id
 			String joinId = join.get("fromCol") + "_" + join.get("toCol") + "-" + start + "-" + end;
 			if (!joinIds.add(joinId)) {
 				classLogger.warn("Foreign key {} is listed more than once, so the metamodel layout draws it once",
@@ -460,9 +447,9 @@ public class GenerateMetamodelLayout {
 	}
 
 	/**
-	 * How far apart to place a metamodel's tables. One force layout unit is about a
-	 * table of the median size and its gap, so joined tables are placed near each
-	 * other and few have to be moved apart.
+	 * How far apart to place a metamodel's tables. One force layout unit is about
+	 * a table of the median size and its gap, so joined tables are placed near
+	 * each other and few have to be moved apart.
 	 *
 	 * @param tables each table's box; at least one
 	 * @return the spacing
@@ -503,19 +490,13 @@ public class GenerateMetamodelLayout {
 		return new Box(name, width, TABLE_HEADER_PX + TABLE_ROW_PX * rows.size(), null, name);
 	}
 
-	/**
-	 * Counts the characters of a name.
-	 *
-	 * @param name the name, or null
-	 * @return the number of characters, or 0 for null
-	 */
 	private static int lengthOf(String name) {
 		return name == null ? 0 : name.length();
 	}
 
 	/**
-	 * The rows of a table the page draws with a row for the table itself before its
-	 * properties.
+	 * The rows of a table the page draws with a row for the table itself before
+	 * its properties.
 	 *
 	 * @param name       the table's name
 	 * @param properties its properties

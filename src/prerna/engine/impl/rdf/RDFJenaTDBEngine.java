@@ -65,47 +65,24 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDFDatabase;
-import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.AbstractDatabaseEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
-import prerna.rdf.engine.wrappers.RawJenaTDBSelectWrapper;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 
 /**
- * Runs SPARQL, the query language of RDF, on a database that Jena TDB2 keeps on
- * disk in the {@code data} folder of the engine.
- * <p>
- * The database is a Jena dataset. It holds statements, also called triples: a
- * subject, a predicate and an object. Queries also read inferred statements.
- * Nobody added those, but they follow from the RDF Schema rules: when Movie is
- * a subclass of Title, everything of type Movie is also of type Title.
- * <p>
- * Every read and write happens inside a transaction of the dataset, which
- * belongs to the thread that begins it. A thread has one at a time. A write is
- * saved by commit, and a transaction that ends without a commit saves nothing.
+ * References the RDF source and uses the Jena API to query a database stored in
+ * an RDF file
  */
 public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFDatabase {
 
 	private static final Logger classLogger = LogManager.getLogger(RDFJenaTDBEngine.class);
 
-	/**
-	 * The key in the result of a query for the dataset whose transaction the query
-	 * started. The reader of the rows ends that transaction.
-	 */
 	public static final String DATASET_OBJECT = "DATASET_OBJECT";
-	/**
-	 * The key in the result of a query for the rows, the model or the Boolean.
-	 */
 	public static final String QUERY_RETURN = "QUERY_RETURN";
 
 	private Dataset dataset = null;
-	/**
-	 * A view of the statements on disk with the inferred ones. The first query
-	 * makes it. A SPARQL update, a change of many statements and a delete of all
-	 * statements drop it, so that the next query makes a new one.
-	 */
 	private Model inferredModel = null;
 	private boolean connected = false;
 
@@ -113,8 +90,15 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	private String baseURI = null;
 
 	/**
-	 * Connects to the dataset in the data folder of the engine. Jena creates an
-	 * empty one when there is none.
+	 * Opens a database as defined by its properties file. What is included in the
+	 * properties file is dependent on the type of engine that is being initiated.
+	 * This is the function that first initializes an engine with the property file
+	 * at the very least defining the data store.
+	 * 
+	 * @param smssProp contains all information regarding the data store and how the
+	 *                 engine should be instantiated. Dependent on what type of
+	 *                 engine is being instantiated.
+	 * @throws Exception
 	 */
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
@@ -127,28 +111,24 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 		this.connected = true;
 	}
 
-	/**
-	 * Gives the view that queries read, which shows the statements on disk and the
-	 * inferred ones. It is made on the first call and kept, because working out the
-	 * inferred statements takes time.
-	 *
-	 * @return the view of the statements
-	 */
 	private Model getInferredModel() {
 		if (this.inferredModel == null) {
+			// Get the default model from the dataset
 			Model tdbModel = dataset.getDefaultModel();
-			// the reasoner is the part of Jena that knows the RDF Schema rules
+			// Create an RDFS reasoner
 			Reasoner reasoner = ReasonerRegistry.getRDFSReasoner();
-			// the view works out the inferred statements when it is read, and they are not
-			// saved in the dataset
+			// Create an inferred model by binding the reasoner to the TDB2 model
 			this.inferredModel = ModelFactory.createInfModel(reasoner, tdbModel);
 		}
 		return this.inferredModel;
 	}
 
 	/**
-	 * Closes the OWL database of the engine and the inferred model, and calls close
-	 * on the dataset.
+	 * Closes the data base associated with the engine. This will prevent further
+	 * changes from being made in the data store and safely ends the active
+	 * transactions and closes the engine.
+	 * 
+	 * @throws IOException
 	 */
 	@Override
 	public void close() throws IOException {
@@ -161,36 +141,24 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	}
 
 	/**
-	 * Runs a SPARQL query on the added and the inferred statements. The result is a
-	 * map that holds a {@link ResultSet} for SELECT, a {@link Model} for CONSTRUCT
-	 * or a Boolean for ASK as {@link #QUERY_RETURN}.
-	 * <p>
-	 * The rows are read inside a transaction, which belongs to the thread. A query
-	 * that starts the transaction returns the dataset as {@link #DATASET_OBJECT},
-	 * and its caller ends the transaction once the rows are read. A query inside an
-	 * open transaction joins it and returns no dataset.
-	 * <p>
-	 * A query that fails ends the transaction that it started, and throws the
-	 * exception of Jena.
-	 *
-	 * @param query the SPARQL query
-	 * @return the map, or null for any other kind of query, such as DESCRIBE
+	 * Runs the passed string query against the engine as a SELECT query. The query
+	 * passed must be in the structure of a SELECT SPARQL query and the result
+	 * format will depend on the engine type.
+	 * 
+	 * @param query the string version of the SELECT query to be run against the
+	 *              engine
+	 * 
+	 * @return triple query results that can be displayed as a grid
 	 */
 	@Override
 	public Object execQuery(String query) {
 		Map<String, Object> map = new HashMap<>();
-		// a thread has one transaction at a time, so an open one is joined and is left
-		// for its owner to end
-		boolean startsTransaction = !this.dataset.isInTransaction();
-		if (startsTransaction) {
-			this.dataset.begin(ReadWrite.READ);
-			map.put(DATASET_OBJECT, this.dataset);
-		}
+		map.put(DATASET_OBJECT, this.dataset);
+		this.dataset.begin(ReadWrite.READ);
 		try {
 			Model inferredModel = getInferredModel();
 			Query q2 = QueryFactory.create(query);
 			QueryExecution qexec = QueryExecutionFactory.create(q2, inferredModel);
-			// each kind of query has its own method to run it
 			if (q2.isSelectType()) {
 				ResultSet rs = qexec.execSelect();
 				map.put(QUERY_RETURN, rs);
@@ -201,19 +169,13 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 				Boolean bool = qexec.execAsk();
 				map.put(QUERY_RETURN, bool);
 			} else {
-				// nothing is returned that the caller could end the transaction with
-				if (startsTransaction) {
-					this.dataset.end();
-				}
+				this.dataset.end();
 				return null;
 			}
 		} catch (Exception e) {
 			classLogger.error("Failed to run SPARQL query {} on engine {}", Utility.cleanLogString(query),
 					this.engineId, e);
-			// the caller gets no dataset when the query fails, so the transaction ends here
-			if (startsTransaction) {
-				this.dataset.end();
-			}
+			this.dataset.end();
 			throw e;
 		}
 
@@ -221,30 +183,24 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	}
 
 	/**
-	 * Runs a SPARQL update, such as INSERT DATA or DELETE DATA, in a transaction of
-	 * its own. The thread must not have a transaction open, such as that of rows
-	 * that are still being read. An update that fails throws an exception and saves
-	 * nothing.
+	 * Runs the passed string query against the engine as an INSERT query. The query
+	 * passed must be in the structure of an INSERT SPARQL query or an INSERT DATA
+	 * SPARQL query and there are no returned results. The query will result in the
+	 * specified triples getting added to the data store.
+	 * 
+	 * @param query the INSERT or INSERT DATA SPARQL query to be run against the
+	 *              engine
 	 */
 	@Override
 	public void insertData(String query) {
 		handleData(query);
 	}
 
-	/**
-	 * Runs a SPARQL update that removes statements. An update can both add and
-	 * remove, so this does the same as {@link #insertData(String)}.
-	 */
 	@Override
 	public void removeData(String query) {
 		handleData(query);
 	}
 
-	/**
-	 * Runs a SPARQL update in a transaction of its own.
-	 *
-	 * @param query the SPARQL update
-	 */
 	private void handleData(String query) {
 		this.dataset.begin(ReadWrite.WRITE);
 		try {
@@ -253,78 +209,57 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 			request.add(query);
 			UpdateAction.execute(request, jenaModel);
 			this.dataset.commit();
-			// the next query makes a new view with what follows from this update
 			this.inferredModel = null;
 		} finally {
 			this.dataset.end();
 		}
 	}
 
-	/**
-	 * Returns {@code JENA_TDB}, the type of a database that Jena keeps on disk.
-	 */
 	@Override
 	public DATABASE_TYPE getDatabaseType() {
 		return IDatabaseEngine.DATABASE_TYPE.JENA_TDB;
 	}
 
-	/**
-	 * Creates the wrapper that reads the rows of a SELECT query from this engine
-	 * and ends its transaction.
-	 */
-	@Override
-	public IRawSelectWrapper createRawSelectWrapper() {
-		return new RawJenaTDBSelectWrapper();
-	}
-
-	/**
-	 * Returns true, because the dataset keeps files open on disk. Callers close the
-	 * engine before they copy or export its files.
-	 */
 	@Override
 	public boolean holdsFileLocks() {
 		return true;
 	}
 
 	/**
-	 * Runs a SELECT query and collects the values of its first variable as text. A
-	 * URI is returned in full, so that the value can be put into another query as
-	 * it is. The text of a number or a date also holds its datatype, such as
-	 * {@code "3.5"^^xsd:double}.
-	 *
-	 * @param sparqlQuery the SELECT query
-	 * @return the text of the first variable in each row
+	 * Processes a SELECT query just like {@link #execSelectQuery(String)} but gets
+	 * the results in the exact format that the database stores them. This is
+	 * important for things like param values so that we can take the returned value
+	 * and fill the main query without needing modification
+	 * 
+	 * @param sparqlQuery the SELECT SPARQL query to be run against the engine
+	 * @return the Vector of Strings representing the full uris of all of the query
+	 *         results
 	 */
 	public Vector<Object> getCleanSelect(String sparqlQuery) {
+		// run the query
+		// convert to string
 		Vector<Object> retString = new Vector<>();
-		Map<?, ?> map = (Map<?, ?>) execQuery(sparqlQuery);
-		// this is null when the query joined a transaction that was already open
-		Dataset startedTransaction = (Dataset) map.get(DATASET_OBJECT);
-		try {
-			ResultSet rs = (ResultSet) map.get(QUERY_RETURN);
+		Map<String, Object> map = (Map<String, Object>) execQuery(sparqlQuery);
+		ResultSet rs = (ResultSet) map.get(QUERY_RETURN);
 
-			// gets only the first variable
-			Iterator<String> varIterator = rs.getResultVars().iterator();
-			String varName = varIterator.next();
-			while (rs.hasNext()) {
-				QuerySolution row = rs.next();
-				retString.addElement(row.get(varName) + "");
-			}
-			return retString;
-		} finally {
-			if (startedTransaction != null) {
-				startedTransaction.end();
-			}
+		// gets only the first variable
+		Iterator<String> varIterator = rs.getResultVars().iterator();
+		String varName = varIterator.next();
+		while (rs.hasNext()) {
+			QuerySolution row = rs.next();
+			retString.addElement(row.get(varName) + "");
 		}
+		return retString;
 	}
 
 	/**
-	 * Finds everything of one type, such as every movie for the URI of Movie. The
-	 * query is the {@code TYPE_QUERY} setting of the engine, or the one in
-	 * RDF_Map.prop when the engine has none.
-	 *
-	 * @param type the full URI of the type
-	 * @return the full URI of each instance
+	 * Uses a type URI to get the URIs of all instances of that type. These instance
+	 * URIs are returned as the Vector of Strings.
+	 * 
+	 * @param type The full URI of the node type that we want to get the instances
+	 *             of
+	 * @return the Vector of Strings representing the full uris of all of the
+	 *         instances of the passed in type
 	 */
 	public Vector<Object> getEntityOfType(String type) {
 		// Get query from smss
@@ -335,8 +270,6 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 		if (query == null) {
 			query = Utility.getDIHelperProperty(Constants.TYPE_QUERY);
 		}
-		// the query holds @entity@ where the type goes, and fillParam replaces it with
-		// the first value of the list
 		Map<String, List<Object>> paramHash = new Hashtable<String, List<Object>>();
 		List<Object> retList = new ArrayList<Object>();
 		retList.add(type);
@@ -347,49 +280,42 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	}
 
 	/**
-	 * Tells whether the engine was opened. It stays true after {@link #close()}.
+	 * Returns whether or not an engine is currently connected to the data store.
+	 * The connection becomes true when {@link #open(String)} is called and the
+	 * connection becomes false when {@link #close()} is called.
+	 * 
+	 * @return true if the engine is connected to its data store and false if it is
+	 *         not
 	 */
 	@Override
 	public boolean isConnected() {
 		return connected;
 	}
 
-	/**
-	 * Commits the transaction that the thread has open on the dataset, and fails
-	 * when the thread has none. The methods of this engine that change statements
-	 * already commit their own.
-	 */
 	@Override
 	public void commit() {
 		this.dataset.commit();
 	}
 
-	/**
-	 * Adds one statement and commits it, given as
-	 * {@code {subject, predicate, object, isUri}}. The thread must not have a
-	 * transaction open.
-	 */
 	@Override
 	public void addStatement(Object[] args) {
 		processStatement(args, true);
 	}
 
-	/**
-	 * Removes one statement and commits it, given as
-	 * {@code {subject, predicate, object, isUri}}. The thread must not have a
-	 * transaction open.
-	 */
 	@Override
 	public void removeStatement(Object[] args) {
 		processStatement(args, false);
 	}
 
 	/**
-	 * Adds or removes one statement in a transaction of its own.
-	 *
-	 * @param args the statement as {@code {subject, predicate, object, isUri}}, see
-	 *             {@link #processTriple(Object[], boolean)}
-	 * @param add  true to add the statement, false to remove it
+	 * Handles the transaction for a single triple to be added/removed from the
+	 * dataset
+	 * 
+	 * @param args array contains the following subject String - RDF Subject
+	 *             predicate String - RDF Predicate object Object - RDF Object
+	 *             concept boolean - True if the statement is a concept (URI), False
+	 *             if it is a property (Literal)
+	 * @param add  if we are adding or removing the triple
 	 */
 	private void processStatement(Object[] args, boolean add) {
 		this.dataset.begin(ReadWrite.WRITE);
@@ -401,12 +327,6 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 		}
 	}
 
-	/**
-	 * Adds many statements in one transaction, each given as
-	 * {@code {subject, predicate, object, isUri}}. When one of them fails, an
-	 * exception is thrown and none of them is saved. The thread must not have a
-	 * transaction open.
-	 */
 	@Override
 	public void bulkInsert(List<Object[]> args) {
 		this.dataset.begin(ReadWrite.WRITE);
@@ -415,19 +335,12 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 				processTriple(obj, true);
 			}
 			this.dataset.commit();
-			// the next query makes a new view with what follows from these statements
 			this.inferredModel = null;
 		} finally {
 			this.dataset.end();
 		}
 	}
 
-	/**
-	 * Removes many statements in one transaction, each given as
-	 * {@code {subject, predicate, object, isUri}}. When one of them fails, an
-	 * exception is thrown and all of them stay. The thread must not have a
-	 * transaction open.
-	 */
 	@Override
 	public void bulkRemoval(List<Object[]> args) {
 		this.dataset.begin(ReadWrite.WRITE);
@@ -436,7 +349,6 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 				processTriple(obj, false);
 			}
 			this.dataset.commit();
-			// the next query makes a new view without what followed from these statements
 			this.inferredModel = null;
 		} finally {
 			this.dataset.end();
@@ -444,29 +356,13 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	}
 
 	/**
-	 * Removes every statement in one transaction. The thread must not have a
-	 * transaction open.
-	 */
-	@Override
-	public void deleteAllStatements() {
-		this.dataset.begin(ReadWrite.WRITE);
-		try {
-			this.dataset.getDefaultModel().removeAll();
-			this.dataset.commit();
-			this.inferredModel = null;
-		} finally {
-			this.dataset.end();
-		}
-	}
-
-	/**
-	 * Adds or removes one statement inside the transaction that the caller opened.
-	 *
-	 * @param args the statement as {@code {subject, predicate, object, isUri}}. The
-	 *             subject and the predicate are URIs. The last value is a Boolean:
-	 *             true when the object is also a URI (a concept), false when it is
-	 *             a plain value (a literal)
-	 * @param add  true to add the statement, false to remove it
+	 * Adds or removes a single triple - no transaction management
+	 * 
+	 * @param args array contains the following subject String - RDF Subject
+	 *             predicate String - RDF Predicate object Object - RDF Object
+	 *             concept boolean - True if the statement is a concept (URI), False
+	 *             if it is a property (Literal)
+	 * @param add  if we are adding or removing the triple
 	 */
 	private void processTriple(Object[] args, boolean add) {
 		Model jenaModel = this.dataset.getDefaultModel();
@@ -483,8 +379,6 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 		String sub = subject.trim();
 		String pred = predicate.trim();
 
-		// cleanString replaces what a URI cannot hold, such as spaces and angle
-		// brackets. The false keeps the forward slashes, which are part of a URI.
 		subString = Utility.cleanString(sub, false);
 		newSub = jenaModel.createResource(subString);
 
@@ -497,23 +391,19 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 			String objString = Utility.cleanString((object + "").trim(), false);
 			newObject = jenaModel.createResource(objString);
 		} else {
-			// A literal is a text with a datatype. Every number is saved as a double, a
-			// date and a boolean keep a datatype of their own, and any other value is saved
-			// as its text.
 			if (object instanceof Number) {
-				classLogger.debug("Found Double {}", object);
+				classLogger.debug("Found Double " + object);
 				newObject = ResourceFactory.createTypedLiteral(((Number) object).doubleValue());
 			} else if (object instanceof Date) {
-				classLogger.debug("Found Date {}", object);
-				// no zone is written, so this is the local time of the server
+				classLogger.debug("Found Date " + object);
 				DateFormat df = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss");
 				String date = df.format(object);
 				newObject = ResourceFactory.createTypedLiteral(date, XSDDatatype.XSDdateTime);
 			} else if (object instanceof Boolean) {
-				classLogger.debug("Found Boolean {}", object);
+				classLogger.debug("Found Boolean " + object);
 				newObject = ResourceFactory.createTypedLiteral((Boolean) object);
 			} else {
-				classLogger.debug("Found String {}", object);
+				classLogger.debug("Found String " + object);
 				newObject = ResourceFactory.createTypedLiteral(object + "");
 			}
 		}
@@ -525,20 +415,10 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 		}
 	}
 
-	/**
-	 * Gets the dataset that holds the statements. A caller reads and changes it
-	 * inside a transaction.
-	 *
-	 * @return the dataset, or null before the engine is opened
-	 */
 	public Dataset getDataset() {
 		return this.dataset;
 	}
 
-	/**
-	 * Does nothing, because queries read a view that already shows the inferred
-	 * statements.
-	 */
 	@Override
 	public void infer() {
 //		// Get the default model from the dataset
@@ -558,11 +438,10 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 //        }
 	}
 
-	/**
-	 * Does nothing, because the statements are already saved on disk.
-	 */
 	@Override
 	public void exportDB() throws Exception {
+		// do nothing
+
 	}
 
 }

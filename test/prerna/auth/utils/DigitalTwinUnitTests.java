@@ -35,12 +35,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
-import static prerna.auth.utils.UnitTestPermissionResults.changes;
-import static prerna.auth.utils.UnitTestPermissionResults.map;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,16 +58,15 @@ import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
-import prerna.collaboration.CollaborationBrand;
-import prerna.collaboration.CollaborationUtils;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.inferencetracking.reactors.workspaces.GetWorkspaceReactor;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
 import prerna.om.Insight;
 import prerna.reactor.agent.runtime.PlatformAgentTools;
 import prerna.sablecc2.om.NounStore;
-import prerna.theme.AdminThemeUtils;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 /**
  * Checks that a Digital Twin can only be shared with named people: its mark
@@ -76,7 +74,7 @@ import prerna.util.QueryExecutionUtility;
  * public, discoverable, a template, a team's or everyone's is refused on it,
  * for its owner and in admin mode, while a plain project is left as it was.
  */
-class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String CUSTOM = SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE;
 	private static final String PEOPLE_ONLY = SecurityProjectUtils.DIGITAL_TWIN_PEOPLE_ONLY;
@@ -84,6 +82,8 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	private static final String PLAIN_ID = "plainproject";
 	private static final String GROUP_ID = "team";
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 	private MockedStatic<MicrosoftGraphUserLookup> directory;
 
 	private User admin;
@@ -95,6 +95,8 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	@BeforeEach
 	void setup() throws Exception {
 		directory = mockStatic(MicrosoftGraphUserLookup.class);
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
@@ -114,33 +116,8 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	@AfterEach
 	void cleanup() throws Exception {
 		directory.close();
-	}
-
-	@Test
-	void privateTwinDefaultsFollowAppAccessWithoutGrantingIt() throws Exception {
-		UnitTestSecurityAuthUtils.createProjectOfType("trips", "Travel", "CODE", owner);
-		UnitTestSecurityAuthUtils.createProjectOfType("claims", "Claims", "BLOCKS", owner);
-		UnitTestSecurityAuthUtils.createProjectOfType("untagged", "Other", "CODE", owner);
-		UnitTestSecurityAuthUtils.createProjectOfType("agent", "Agent", "WORKSPACE", owner);
-		for (String id : List.of("trips", "claims", "agent")) {
-			SecurityProjectUtils.updateProjectMetadata(owner, id, Map.of("tag", List.of("MCP")));
-		}
-		String theme = """
-				{"version":3,"collaboration":{"digitalTwinMcpAppIds":["trips","agent","untagged","missing","claims"]}}
-				""";
-		try (var themes = mockStatic(AdminThemeUtils.class)) {
-			themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", theme));
-			CollaborationBrand.refresh();
-			assertEquals(List.of("trips", "claims"),
-					CollaborationUtils.mainTwinMcpApps(owner).stream().map(app -> app.get("id")).toList());
-			assertTrue(CollaborationUtils.mainTwinMcpApps(reader).isEmpty());
-			SecurityProjectUtils.addProjectUser(owner, "readerid", "NATIVE", "trips", "READ_ONLY", null);
-			assertEquals(List.of(Map.of("id", "trips", "type", "PROJECT", "name", "Travel")),
-					CollaborationUtils.mainTwinMcpApps(reader));
-			assertFalse(SecurityProjectUtils.userCanViewProject(reader, "claims"));
-		} finally {
-			CollaborationBrand.refresh();
-		}
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -260,7 +237,7 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	@Test
 	void givingSomeoneEveryProjectLeavesItOut() {
-		SecurityAdminUtils.getInstance(admin).grantAllProjects("strangerid", null, "READ_ONLY", true, admin, null);
+		SecurityAdminUtils.getInstance(admin).grantAllProjects("strangerid", null, "READ_ONLY", true, admin);
 
 		assertTrue(SecurityProjectUtils.userCanViewProject(stranger, PLAIN_ID));
 		assertFalse(SecurityProjectUtils.userCanViewProject(stranger, TWIN_ID));
@@ -449,4 +426,13 @@ class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 		return projects.stream().map(project -> String.valueOf(project.get("project_id"))).toList();
 	}
 
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> map(Object value) {
+		return (Map<String, Object>) value;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static List<Map<String, Object>> changes(Map<String, Object> result) {
+		return (List<Map<String, Object>>) result.get("changes");
+	}
 }

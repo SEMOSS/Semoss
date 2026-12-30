@@ -69,7 +69,6 @@ import com.jayway.jsonpath.spi.json.GsonJsonProvider;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -497,7 +496,10 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			throw new NotImplementedException("Document management features are disabled for this instance");
 		}
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -590,9 +592,8 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 				throw new IllegalArgumentException("Insight must be provided to run Model Engine Encoder");
 			}
 			IModelEngine engine = Utility.getModel(this.embedderEngineId);
-			EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
-					Arrays.asList(new String[] { searchStatement }), insight,
-					EmbeddingPurposeEnum.QUERY.toParameters());
+			EmbeddingsModelEngineResponse embeddingsResponse = engine
+					.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
 			vectorString = GSON.toJson(convertListNumToJsonArray(embeddingsResponse.getResponse().get(0)));
 		}
 
@@ -765,7 +766,10 @@ public class OpenSearchRestVectorDatabaseEngine extends AbstractVectorDatabaseEn
 			searchAfter = null;
 		}
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<IQueryFilter> filters = (List<IQueryFilter>) parameters.remove("filters");
 		if (filters == null) {

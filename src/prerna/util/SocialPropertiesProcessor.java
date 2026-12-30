@@ -53,7 +53,6 @@ import prerna.auth.AuthProvider;
 import prerna.engine.impl.function.mail.engine.IMAPFunctionEngine;
 import prerna.engine.impl.function.mail.engine.POP3FunctionEngine;
 import prerna.engine.impl.function.mail.engine.SMTPFunctionEngine;
-import prerna.security.SecretRedactor;
 
 public final class SocialPropertiesProcessor {
 
@@ -129,12 +128,10 @@ public final class SocialPropertiesProcessor {
 	}
 
 	/**
-	 * Loads the social properties from disk, records their secrets, so error text
-	 * and the logs never show them, and refreshes derived cached values.
+	 * Loads the social properties from disk and refreshes derived cached values.
 	 */
 	public void loadSocialProperties() {
 		this.socialData = Utility.loadProperties(this.socialPropFile);
-		SecretRedactor.recordSecrets(this.socialPropFile, this.socialData);
 		setLoginsAllowed();
 		setAvailableProviders();
 	}

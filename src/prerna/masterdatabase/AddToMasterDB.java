@@ -35,8 +35,10 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -53,7 +55,7 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.owl.OWLEngineFactory;
 import prerna.engine.impl.owl.ReadOnlyOWLEngine;
-import prerna.engine.impl.rdf.RDFFileRDF4JEngine;
+import prerna.engine.impl.rdf.RDFFileSesameEngine;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.masterdatabase.utility.MetadataUtility;
 import prerna.reactor.masterdatabase.GenerateMetamodelUtility;
@@ -64,48 +66,41 @@ import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
-/**
- * Copies the metadata of a database into the local master database: its tables
- * (concepts), its columns (properties) and the relationships between them. The
- * metadata is read from the OWL file of the database.
- * <p>
- * The CONCEPT and RELATION tables hold names that all databases share. The
- * ENGINECONCEPT and ENGINERELATION tables hold what belongs to one database.
- */
 public class AddToMasterDB {
 
 	private static final Logger classLogger = LogManager.getLogger(AddToMasterDB.class);
 
-	/**
-	 * The ids that are already given out, kept in memory by key. The end of the key
-	 * tells what the id is for. {@code name_ENGINE} is a database,
-	 * {@code name_CONCEPTUAL} is a shared concept, {@code database_table_PHYSICAL}
-	 * is a table of one database and {@code start_end_RELATION} is a shared
-	 * relationship. The key of a shared property is only its name.
-	 */
 	private LocalMasterConceptIdHash conceptIdHash = null;
 
-	/*-
-	 * Ideas for what the local master could also support:
-	 * - More than one primary key for a concept.
-	 * - More than one foreign key.
-	 * - Relationships that form a loop.
-	 * - Links on several keys, so a database can be queried through two keys and not
-	 *   only one. The same across tables when they are created.
-	 * - Tags on instance level data, so the data can be compared and new
-	 *   recommendations can be made. It needs a scheme, such as a PKI, that never
-	 *   sends the actual data.
+	/**
+	 * Logical names (lower case) already known for a conceptual name, for the
+	 * duration of one engine sync. Each conceptual name is read from the local
+	 * master at most once instead of once for every concept/property that uses it,
+	 * and names added during the sync are tracked here so they are not inserted
+	 * twice.
+	 */
+	private final Map<String, Set<String>> knownLogicalNames = new HashMap<>();
+
+	/*
+	 *
+	 * 
+	 * a. Need multiple primary keys b. Need a way to specify property with same
+	 * name across the multiple concepts c. Need for multiple foreign keys d. Being
+	 * able to handle loop elegantly e. Being able to link based on multiple keys
+	 * i.e. I should be able to query the database through 2 keys instead of one f.
+	 * Same as e. but also being able to do it across tables on create g. Need a way
+	 * to tag instance level data so it can be compared and new recommendations can
+	 * be made i.e. being able to send the data. Need some way of doing a PKI so the
+	 * actual data is never sent
+	 *
+	 *
 	 */
 
 	/**
-	 * Copies the metadata of a database into the local master, with the engine id
-	 * from its properties. A random id is used when the properties have none.
-	 *
-	 * @param smssFile the path of the smss file, which is the properties file of
-	 *                 the database
-	 * @param prop     the properties from the smss file
-	 * @return true when the metadata was added, false when the OWL file does not
-	 *         exist
+	 * 
+	 * @param smssFile
+	 * @param prop
+	 * @return
 	 */
 	public boolean registerEngineLocal(String smssFile, Properties prop) {
 		String engineId = prop.getProperty(Constants.ENGINE);
@@ -116,18 +111,11 @@ public class AddToMasterDB {
 	}
 
 	/**
-	 * Copies the metadata of a database into the local master. This method only
-	 * adds rows, so a database that is already in the local master has to be
-	 * deleted from it first.
-	 *
-	 * @param smssFile the path of the smss file, which is the properties file of
-	 *                 the database
-	 * @param prop     the properties from the smss file
-	 * @param engineId the id of the database
-	 * @return true when the metadata was added, false when the OWL file does not
-	 *         exist
-	 * @throws IllegalArgumentException when reading the OWL or writing to the local
-	 *                                  master fails
+	 * 
+	 * @param smssFile
+	 * @param prop
+	 * @param engineId
+	 * @return
 	 */
 	public boolean registerEngineLocal(String smssFile, Properties prop, String engineId) {
 		// we want to load in the OWL for the engine we want to synchronize into the
@@ -135,8 +123,8 @@ public class AddToMasterDB {
 		// get the owl relative path from the base folder to get the full path
 		String owlFile = SmssUtilities.getOwlFile(smssFile, prop).getAbsolutePath();
 		if (!new File(owlFile).exists()) {
-			classLogger.warn("Unable to load engine {} into the local master because its OWL file does not exist",
-					Utility.cleanLogString(engineId));
+			classLogger.warn(
+					"Attempting to load engine " + engineId + " into the local master but the OWL File does not exist");
 			return false;
 		}
 
@@ -149,17 +137,18 @@ public class AddToMasterDB {
 		PreparedStatement conceptMetaDataPs = null;
 		PreparedStatement relationPs = null;
 		PreparedStatement engineRelationPs = null;
-		RDFFileRDF4JEngine rfse = null;
+		RDFFileSesameEngine rfse = null;
 		try {
 			conn = localMaster.getConnection();
 			conceptIdHash = LocalMasterConceptIdHash.getInstance();
+			knownLogicalNames.clear();
 
 			String engineName = prop.getProperty(Constants.ENGINE_ALIAS);
 			if (engineName == null) {
 				engineName = engineId;
 			}
 			// owl is stored as RDF/XML file
-			rfse = new RDFFileRDF4JEngine();
+			rfse = new RDFFileSesameEngine();
 			rfse.setBasic(true);
 			Properties owlSmss = new Properties();
 			owlSmss.put(Constants.RDF_FILE_PATH, owlFile);
@@ -172,15 +161,16 @@ public class AddToMasterDB {
 			// into the local master
 			File file = new File(owlFile);
 			Date modDate = new Date(file.lastModified());
-			classLogger.info("Starting to synchronize engine {}", Utility.cleanLogString(engineName));
+			// insert the engine first
+			// engine is a type of engine
+			// keep the engine URI
+			classLogger.info("Starting to synchronize engine ::: " + Utility.cleanLogString(engineName));
 
 			// grab the engine type
 			// if it is RDBMS vs RDF
 			IDatabaseEngine.DATABASE_TYPE dbType = null;
 			String engineTypeString = null;
 			String propEngType = prop.getProperty("ENGINE_TYPE");
-			// ENGINE_TYPE is the name of the engine class, so look for a part of that name.
-			// Every class that does not match is handled as an RDF database.
 			if (propEngType.contains("RDBMS") || propEngType.contains("H2EmbeddedServerEngine")
 					|| propEngType.contains("Impala")) {
 				dbType = IDatabaseEngine.DATABASE_TYPE.RDBMS;
@@ -192,12 +182,11 @@ public class AddToMasterDB {
 				dbType = IDatabaseEngine.DATABASE_TYPE.R; // process it as a flat file I bet
 				engineTypeString = "TYPE:R";
 			} else {
-				dbType = IDatabaseEngine.DATABASE_TYPE.RDF4J;
+				dbType = IDatabaseEngine.DATABASE_TYPE.SESAME;
 				engineTypeString = "TYPE:RDF";
 			}
 
 			this.conceptIdHash.put(engineName + "_ENGINE", engineId);
-			// Add the row of the database itself.
 			String enginePsQuery = "INSERT INTO ENGINE (ID, ENGINENAME, MODIFIEDDATE, TYPE) VALUES (?,?,?,?)";
 			try (PreparedStatement ps = conn.prepareStatement(enginePsQuery)) {
 				int parameterIndex = 1;
@@ -212,13 +201,14 @@ public class AddToMasterDB {
 				ps.execute();
 			}
 
-			// Read the tables and the relationships with their physical names, which are
-			// the names in the database.
+			// get the list of all the physical names
+			// false denotes getting the physical names
 			List<String> concepts = owlReader.getPhysicalConcepts();
 			List<String[]> relationships = owlReader.getPhysicalRelationships();
-			classLogger.info("Found {} concepts in engine {}", concepts.size(), Utility.cleanLogString(engineName));
-			classLogger.info("Found {} relationships in engine {}", relationships.size(),
-					Utility.cleanLogString(engineName));
+			classLogger.info("For engine " + Utility.cleanLogString(engineName) + " : Total Concepts Found = "
+					+ concepts.size());
+			classLogger.info("For engine " + Utility.cleanLogString(engineName) + " : Total Relationships Found = "
+					+ relationships.size());
 
 			String conceptPsQuery = "INSERT INTO CONCEPT (LOCALCONCEPTID, CONCEPTUALNAME, LOGICALNAME, DOMAINNAME, GLOBALID) VALUES (?,?,?,?,?)";
 			String engineConceptPsQuery = "INSERT INTO ENGINECONCEPT (ENGINE, PARENTSEMOSSNAME, SEMOSSNAME, PARENTPHYSICALNAME, "
@@ -227,8 +217,6 @@ public class AddToMasterDB {
 			String conceptMetadataPsQuery = "INSERT INTO CONCEPTMETADATA (" + Constants.LM_PHYSICAL_NAME_ID + ", "
 					+ Constants.LM_META_KEY + ", " + Constants.LM_META_VALUE + ") VALUES (?,?,?)";
 
-			// The methods below add their rows to these statements as a batch. All batches
-			// are sent together further down.
 			conceptPs = conn.prepareStatement(conceptPsQuery);
 			engineConceptPs = conn.prepareStatement(engineConceptPsQuery);
 			conceptMetaDataPs = conn.prepareStatement(conceptMetadataPsQuery);
@@ -236,7 +224,7 @@ public class AddToMasterDB {
 			// iterate through all the concepts to insert into the local master
 			for (int conceptIndex = 0; conceptIndex < concepts.size(); conceptIndex++) {
 				String conceptPhysicalUri = concepts.get(conceptIndex);
-				classLogger.debug("Processing concept {}", conceptPhysicalUri);
+				classLogger.debug("Processing concept ::: " + conceptPhysicalUri);
 				masterConcept(conceptPs, engineConceptPs, conceptMetaDataPs, engineName, conceptPhysicalUri, owlReader,
 						dbType);
 			}
@@ -250,12 +238,11 @@ public class AddToMasterDB {
 
 			for (int relIndex = 0; relIndex < relationships.size(); relIndex++) {
 				String[] relationshipToInsert = relationships.get(relIndex);
-				classLogger.debug("Processing relationship {}", Arrays.toString(relationshipToInsert));
+				classLogger.debug("Processing relationship ::: " + Arrays.toString(relationshipToInsert));
 				masterRelationship(relationPs, engineRelationPs, engineName, relationshipToInsert, owlReader);
 			}
 
-			// Save where each table is drawn in the metamodel view. The positions are in a
-			// file next to the OWL.
+			// sync metamodel position
 			Map<String, Object> positions = GenerateMetamodelUtility.getOwlMetamodelPositions(engineId, engineName,
 					smssFile);
 			if (positions.size() > 0) {
@@ -273,7 +260,7 @@ public class AddToMasterDB {
 			}
 			return true;
 		} catch (Exception e) {
-			classLogger.error("Failed to add engine {} to the local master", Utility.cleanLogString(engineId), e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException(
 					"An error occurred adding the database to local master. Detailed message = " + e.getMessage(), e);
 		} finally {
@@ -287,37 +274,123 @@ public class AddToMasterDB {
 				try {
 					rfse.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close the OWL of engine {}", Utility.cleanLogString(engineId), e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
 	}
 
 	/**
-	 * Adds a concept and all of its properties to the insert batches. The concept
-	 * gets a row in CONCEPT when its conceptual name has no id yet, and always gets
-	 * a row in ENGINECONCEPT. Its logical names and its description go to
-	 * CONCEPTMETADATA.
-	 * <p>
-	 * The database is new in the local master, so there is no check for existing
-	 * ENGINECONCEPT rows.
+	 * Logical names already stored for a conceptual name. Read from the local
+	 * master the first time a name is seen in this sync and cached after that.
+	 */
+	private Set<String> getKnownLogicalNames(String conceptualName) {
+		Set<String> known = this.knownLogicalNames.get(conceptualName);
+		if (known == null) {
+			known = new HashSet<>();
+			for (String logical : MasterDatabaseUtility.getAllLogicalNamesFromConceptualRDBMS(conceptualName)) {
+				if (logical != null) {
+					known.add(logical.toLowerCase());
+				}
+			}
+			this.knownLogicalNames.put(conceptualName, known);
+		}
+		return known;
+	}
+
+	/**
+	 * Gets the id to use for a concept or property in the CONCEPT table and queues
+	 * the CONCEPT rows that are missing for it.
 	 *
-	 * @param conceptPs          the insert into CONCEPT
-	 * @param engineConceptPs    the insert into ENGINECONCEPT
-	 * @param conceptMetaDataPs  the insert into CONCEPTMETADATA
-	 * @param engineName         the name of the database
-	 * @param conceptPhysicalUri the physical URI of the concept in the OWL
-	 * @param owlReader          reads the OWL of the database
-	 * @param dbType             the type of the database
-	 * @throws SQLException when a row cannot be added to a batch
+	 * Logical names are stored lower case, so they are compared lower case. The
+	 * previous comparison used the raw name, which never matched a name with an
+	 * upper case character and added another copy of that row on every sync.
+	 *
+	 * @param conceptPs      batch for the CONCEPT table
+	 * @param hashKey        key of the id in the concept id hash
+	 * @param conceptualName the conceptual name
+	 * @param logicals       the logical names the OWL has for the conceptual name
+	 * @return the id of the concept
+	 * @throws SQLException
+	 */
+	private String resolveConceptGuid(PreparedStatement conceptPs, String hashKey, String conceptualName,
+			Set<String> logicals) throws SQLException {
+		Set<String> known = getKnownLogicalNames(conceptualName);
+
+		if (this.conceptIdHash.containsKey(hashKey)) {
+			// this concept already exists
+			// so we will just grab the ID
+			String guid = this.conceptIdHash.get(hashKey);
+			// and add the logical names it does not have yet
+			for (String logical : logicals) {
+				String lowerLogical = logical.toLowerCase();
+				if (known.add(lowerLogical)) {
+					addConceptRow(conceptPs, guid, conceptualName, lowerLogical);
+				}
+			}
+			return guid;
+		}
+
+		// we need to create a new one
+		String guid = UUID.randomUUID().toString();
+		// store it in the hash
+		this.conceptIdHash.put(hashKey, guid);
+		// now insert it into the table
+		// TODO: we need to also store multiple logical names at some point
+		// right now, default is to add the conceptual name as a logical name
+		// and then all the logical names
+		Set<String> toInsert = new LinkedHashSet<>();
+		toInsert.add(conceptualName.toLowerCase());
+		for (String logical : logicals) {
+			toInsert.add(logical.toLowerCase());
+		}
+		for (String lowerLogical : toInsert) {
+			addConceptRow(conceptPs, guid, conceptualName, lowerLogical);
+		}
+		known.addAll(toInsert);
+		return guid;
+	}
+
+	private void addConceptRow(PreparedStatement conceptPs, String guid, String conceptualName, String logicalName)
+			throws SQLException {
+		int parameterIndex = 1;
+		conceptPs.setString(parameterIndex++, guid);
+		conceptPs.setString(parameterIndex++, conceptualName);
+		conceptPs.setString(parameterIndex++, logicalName);
+		conceptPs.setString(parameterIndex++, "NewDomain");
+		conceptPs.setString(parameterIndex++, "");
+		conceptPs.addBatch();
+	}
+
+	/**
+	 * Will add a concept and all of its properties into the local master This will
+	 * add the following information: The concept into the CONCEPT TABLE if it does
+	 * not already exist The properties of the concept into the CONCEPT TABLE if it
+	 * does not already exist The concept into the ENGINECONCEPT TABLE The
+	 * properties of the concept into the ENGINECONCEPT TABLE Since we are adding a
+	 * new engine, we do not need to check if the concept/properties exist in the
+	 * ENGINECONEPT TABLE
+	 *
+	 * @param conceptPs
+	 * @param engineConceptPs
+	 * @param conceptMetaDataPs
+	 * @param engineName
+	 * @param conceptPhysicalUri
+	 * @param owlReader
+	 * @param dbType
+	 * @throws SQLException
 	 */
 	private void masterConcept(PreparedStatement conceptPs, PreparedStatement engineConceptPs,
 			PreparedStatement conceptMetaDataPs, String engineName, String conceptPhysicalUri,
 			ReadOnlyOWLEngine owlReader, IDatabaseEngine.DATABASE_TYPE dbType) throws SQLException {
 		int parameterIndex = 1;
 
-		// The last part of the pixel URI is the name that is used in queries. It is
-		// stored as SEMOSSNAME.
+		// I need to add the concept into the CONCEPT table
+		// The CONCEPT table is engine agnostic
+		// So if I have Movie_RDBMS and Movie_RDF, and both have Title
+		// it will only be added once into this table
+
+		// so grab the conceptual name
 		String conceptPixelUri = owlReader.getConceptPixelUriFromPhysicalUri(conceptPhysicalUri);
 		String semossName = Utility.getInstanceName(conceptPixelUri);
 
@@ -326,58 +399,12 @@ public class AddToMasterDB {
 		String conceptualName = owlReader.getConceptualName(conceptPhysicalUri);
 		Set<String> logicals = owlReader.getLogicalNames(conceptPhysicalUri);
 		// and check if it is already there or not
-		String conceptGuid = null;
-		// CONCEPT is shared by all databases, so a conceptual name that already has an
-		// id is not added again.
-		if (this.conceptIdHash.containsKey(conceptualName + "_CONCEPTUAL")) {
-			// this concept already exists
-			// so we will just grab the ID
-			conceptGuid = this.conceptIdHash.get(conceptualName + "_CONCEPTUAL");
+		String conceptGuid = resolveConceptGuid(conceptPs, conceptualName + "_CONCEPTUAL", conceptualName, logicals);
 
-			Collection<String> curLogicals = MasterDatabaseUtility
-					.getAllLogicalNamesFromConceptualRDBMS(conceptualName);
-			// CONCEPT has one row per logical name, so add a row for each name that is not
-			// there yet.
-			if (!logicals.isEmpty()) {
-				for (String logical : logicals) {
-					if (!curLogicals.contains(logical)) {
-						parameterIndex = 1;
-						conceptPs.setString(parameterIndex++, conceptGuid);
-						conceptPs.setString(parameterIndex++, conceptualName);
-						conceptPs.setString(parameterIndex++, logical.toLowerCase());
-						conceptPs.setString(parameterIndex++, "NewDomain");
-						conceptPs.setString(parameterIndex++, "");
-						conceptPs.addBatch();
-					}
-				}
-			}
-		} else {
-			// we need to create a new one
-			conceptGuid = UUID.randomUUID().toString();
-			// store it in the hash
-			this.conceptIdHash.put(conceptualName + "_CONCEPTUAL", conceptGuid);
-			// The conceptual name itself, in lower case, is the first logical name.
-			parameterIndex = 1;
-			conceptPs.setString(parameterIndex++, conceptGuid);
-			conceptPs.setString(parameterIndex++, conceptualName);
-			conceptPs.setString(parameterIndex++, conceptualName.toLowerCase());
-			conceptPs.setString(parameterIndex++, "NewDomain");
-			conceptPs.setString(parameterIndex++, "");
-			conceptPs.addBatch();
+		// now that we have either retrieved an existing concept id or made a new one
+		// we can add this to the ENGINECONCEPT table
+		// but we need to grab some additional information
 
-			// also add all the logical names
-			for (String logical : logicals) {
-				parameterIndex = 1;
-				conceptPs.setString(parameterIndex++, conceptGuid);
-				conceptPs.setString(parameterIndex++, conceptualName);
-				conceptPs.setString(parameterIndex++, logical.toLowerCase());
-				conceptPs.setString(parameterIndex++, "NewDomain");
-				conceptPs.setString(parameterIndex++, "");
-				conceptPs.addBatch();
-			}
-		}
-
-		// Collect the other values of the ENGINECONCEPT row.
 		// a concept (or table) in RDBMS/R has no meaning - the data is in the
 		// properties (columns)
 		boolean ignoreData = MetadataUtility.ignoreConceptData(dbType);
@@ -386,8 +413,7 @@ public class AddToMasterDB {
 		String engineConceptGuid = UUID.randomUUID().toString();
 		// grab the data type of the concept
 		String[] dataTypes = getDataType(conceptPhysicalUri, owlReader);
-		// The additional type gives more detail about the type. It is null when the OWL
-		// has none.
+		// grab the data type of the concept
 		String adtlDataType = getAdtlDataType(conceptPhysicalUri, owlReader);
 		// get the physical name
 		String conceptPhysicalInstance = Utility.getInstanceName(conceptPhysicalUri);
@@ -396,8 +422,6 @@ public class AddToMasterDB {
 
 		// this is a concept
 		// and it has no parent
-		// The values have the order of the columns in the insert. The null values are
-		// the four parent columns. The two booleans are IGNORE_DATA and PK.
 		parameterIndex = 1;
 		engineConceptPs.setString(parameterIndex++, engineId);
 		engineConceptPs.setNull(parameterIndex++, java.sql.Types.VARCHAR);
@@ -439,8 +463,6 @@ public class AddToMasterDB {
 			String desc = owlReader.getDescription(conceptPhysicalUri);
 			if (desc != null && !desc.trim().isEmpty()) {
 				desc = desc.trim();
-				// A description can have 20,000 characters. A longer one is cut and ends in
-				// dots.
 				if (desc.length() > 20_000) {
 					desc = desc.substring(0, 19_996) + "...";
 				}
@@ -452,11 +474,11 @@ public class AddToMasterDB {
 			}
 		}
 
-		// Add the properties of this concept.
+		// now we need to add the properties for this concept + engine
 		List<String> properties = owlReader.getPropertyUris4PhysicalUri(conceptPhysicalUri);
 		for (int propIndex = 0; propIndex < properties.size(); propIndex++) {
 			String propertyPhysicalUri = properties.get(propIndex);
-			classLogger.debug("Adding property {} to concept {}", propertyPhysicalUri, conceptPhysicalUri);
+			classLogger.debug("For concept = " + conceptPhysicalUri + ", adding property ::: " + propertyPhysicalUri);
 			masterProperty(conceptPs, engineConceptPs, conceptMetaDataPs, engineName, conceptPhysicalUri,
 					propertyPhysicalUri, engineConceptGuid, conceptPhysicalInstance, conceptGuid, semossName, owlReader,
 					dbType);
@@ -464,28 +486,25 @@ public class AddToMasterDB {
 	}
 
 	/**
-	 * Adds a property of a concept to the insert batches. The property gets a row
-	 * in CONCEPT when its conceptual name has no id yet, and always gets a row in
-	 * ENGINECONCEPT that names the concept as its parent. Its logical names and its
-	 * description go to CONCEPTMETADATA.
-	 * <p>
-	 * The database is new in the local master, so there is no check for existing
-	 * ENGINECONCEPT rows.
+	 * Will add a property for a given concept into the local master This will add
+	 * the following information: The property into the CONCEPT TABLE if it does not
+	 * already exist The property into the ENGINECONCEPT TABLE Since we are adding a
+	 * new engine, we do not need to check if the properties exist in the
+	 * ENGINECONEPT TABLE
 	 *
-	 * @param conceptPs               the insert into CONCEPT
-	 * @param engineConceptPs         the insert into ENGINECONCEPT
-	 * @param conceptMetaDataPs       the insert into CONCEPTMETADATA
-	 * @param engineName              the name of the database
-	 * @param conceptPhysicalUri      the physical URI of the concept in the OWL
-	 * @param propertyPhysicalUri     the physical URI of the property in the OWL
-	 * @param parentEngineConceptGuid the id of the ENGINECONCEPT row of the concept
-	 * @param parentPhysicalName      the physical name of the concept
-	 * @param parentConceptGuid       the id of the concept in CONCEPT
-	 * @param parentSemossName        the name of the concept that is used in
-	 *                                queries
-	 * @param owlReader               reads the OWL of the database
-	 * @param dbType                  the type of the database
-	 * @throws SQLException when a row cannot be added to a batch
+	 * @param conceptPs
+	 * @param engineConceptPs
+	 * @param conceptMetaDataPs
+	 * @param engineName
+	 * @param conceptPhysicalUri
+	 * @param propertyPhysicalUri
+	 * @param parentEngineConceptGuid
+	 * @param parentPhysicalName
+	 * @param parentConceptGuid
+	 * @param parentSemossName
+	 * @param owlReader
+	 * @param dbType
+	 * @throws SQLException
 	 */
 	private void masterProperty(PreparedStatement conceptPs, PreparedStatement engineConceptPs,
 			PreparedStatement conceptMetaDataPs, String engineName, String conceptPhysicalUri,
@@ -493,8 +512,13 @@ public class AddToMasterDB {
 			String parentConceptGuid, String parentSemossName, ReadOnlyOWLEngine owlReader,
 			IDatabaseEngine.DATABASE_TYPE dbType) throws SQLException {
 		int parameterIndex = 1;
-		// The pixel URI has the name that is used in queries. It is stored as
-		// SEMOSSNAME.
+		// I need to add the property into the CONCEPT table
+		// The CONCEPT table is engine agnostic
+		// So if I have Movie_RDBMS and Movie_RDF, and both have Title with property
+		// Movie_Budget
+		// the property it will only be added once into this table
+
+		// so grab the conceptual name
 		String propertyPixelUri = owlReader.getPropertyPixelUriFromPhysicalUri(conceptPhysicalUri, propertyPhysicalUri);
 		// pixel URI is always column/table
 		String propertySemossName = Utility.getClassName(propertyPixelUri);
@@ -505,68 +529,21 @@ public class AddToMasterDB {
 		Set<String> logicals = owlReader.getLogicalNames(propertyPhysicalUri);
 
 		// and check if it is already there or not
-		String propertyGuid = null;
-		// CONCEPT is shared by all databases, so a conceptual name that already has an
-		// id is not added again.
-		if (this.conceptIdHash.containsKey(propertyConceptualName)) {
-			// The property is already there, so use its id.
-			propertyGuid = this.conceptIdHash.get(propertyConceptualName);
+		String propertyGuid = resolveConceptGuid(conceptPs, propertyConceptualName, propertyConceptualName, logicals);
 
-			Collection<String> curLogicals = MasterDatabaseUtility
-					.getAllLogicalNamesFromConceptualRDBMS(propertyConceptualName);
-			// CONCEPT has one row per logical name, so add a row for each name that is not
-			// there yet.
-			if (!logicals.isEmpty()) {
-				for (String logical : logicals) {
-					if (!curLogicals.contains(logical)) {
-						parameterIndex = 1;
-						conceptPs.setString(parameterIndex++, propertyGuid);
-						conceptPs.setString(parameterIndex++, propertyConceptualName);
-						conceptPs.setString(parameterIndex++, logical.toLowerCase());
-						conceptPs.setString(parameterIndex++, "NewDomain");
-						conceptPs.setString(parameterIndex++, "");
-						conceptPs.addBatch();
-					}
-				}
-			}
-		} else {
-			// we need to create a new one
-			propertyGuid = UUID.randomUUID().toString();
-			// store it in the hash
-			this.conceptIdHash.put(propertyConceptualName, propertyGuid);
+		// now that we have either retrieved an existing property id or made a new one
+		// we can add this to the ENGINECONCEPT table
+		// but we need to grab some additional information
 
-			// The conceptual name itself, in lower case, is the first logical name.
-			parameterIndex = 1;
-			conceptPs.setString(parameterIndex++, propertyGuid);
-			conceptPs.setString(parameterIndex++, propertyConceptualName);
-			conceptPs.setString(parameterIndex++, propertyConceptualName.toLowerCase());
-			conceptPs.setString(parameterIndex++, "NewDomain");
-			conceptPs.setString(parameterIndex++, "");
-			conceptPs.addBatch();
-
-			// also add all the logical names
-			for (String logical : logicals) {
-				parameterIndex = 1;
-				conceptPs.setString(parameterIndex++, propertyGuid);
-				conceptPs.setString(parameterIndex++, propertyConceptualName);
-				conceptPs.setString(parameterIndex++, logical.toLowerCase());
-				conceptPs.setString(parameterIndex++, "NewDomain");
-				conceptPs.setString(parameterIndex++, "");
-				conceptPs.addBatch();
-			}
-		}
-
-		// Give the property of this database its own id.
+		// generate a new id for the concept
 		String enginePropertyGuid = UUID.randomUUID().toString();
-		// Read the data type of the property.
+		// grab the data type of the concept
 		String[] dataTypes = getDataType(propertyPhysicalUri, owlReader);
-		// The additional type gives more detail about the type. It is null when the OWL
-		// has none.
+		// grab the data type of the concept
 		String adtlDataType = getAdtlDataType(propertyPhysicalUri, owlReader);
-		// The physical name is the column. In an RDBMS or R database the URI ends in
-		// column/table, so the column is the part before the last one. When that part
-		// is Contains, the URI ends in Contains/column, so the column is the last part.
-		// This is also the part that is used for every other database type.
+		// get the physical name
+		// need to account for differences in how this is stored between
+		// rdbms vs. graph databases
 		String propertyPhysicalInstance = null;
 		if (dbType == IDatabaseEngine.DATABASE_TYPE.RDBMS || dbType == IDatabaseEngine.DATABASE_TYPE.R) {
 			propertyPhysicalInstance = Utility.getClassName(propertyPhysicalUri);
@@ -577,8 +554,6 @@ public class AddToMasterDB {
 		// get the engine id
 		String engineId = this.conceptIdHash.get(engineName + "_ENGINE");
 
-		// The values have the order of the columns in the insert. The two booleans are
-		// IGNORE_DATA and PK.
 		parameterIndex = 1;
 		engineConceptPs.setString(parameterIndex++, engineId);
 		engineConceptPs.setString(parameterIndex++, parentSemossName);
@@ -618,8 +593,6 @@ public class AddToMasterDB {
 			String desc = owlReader.getDescription(propertyPhysicalUri);
 			if (desc != null && !desc.trim().isEmpty()) {
 				desc = desc.trim();
-				// A description can have 20,000 characters. A longer one is cut and ends in
-				// dots.
 				if (desc.length() > 20_000) {
 					desc = desc.substring(0, 19_996) + "...";
 				}
@@ -633,13 +606,11 @@ public class AddToMasterDB {
 	}
 
 	/**
-	 * Reads the data type of a concept or property and finds the basic type that it
-	 * belongs to: BOOLEAN, INT, DOUBLE, DATE, TIMESTAMP or STRING.
+	 * Get the original and high-level datatype for a concept or property
 	 *
-	 * @param physicalUri the physical URI of the concept or property
-	 * @param owlReader   reads the OWL of the database
-	 * @return an array with the type as the OWL has it and the basic type. Both are
-	 *         null when the OWL has no type
+	 * @param physicalUri
+	 * @param owlReader
+	 * @return
 	 */
 	private String[] getDataType(String physicalUri, ReadOnlyOWLEngine owlReader) {
 		String dataType = "";
@@ -651,14 +622,11 @@ public class AddToMasterDB {
 				// or the fake root name in JSON
 				return new String[] { null, null };
 			} else {
-				// The OWL writes a type with TYPE: in front of it. The original type keeps it.
 				originalType = dataType;
 				dataType = dataType.replace("TYPE:", "");
 			}
 		}
 
-		// Many databases have their own type names, so bring them down to a few basic
-		// types. STRING is used for everything that is not known.
 		if (Utility.isBoolean(dataType)) {
 			dataType = "BOOLEAN";
 		} else if (Utility.isIntegerType(dataType)) {
@@ -677,12 +645,10 @@ public class AddToMasterDB {
 	}
 
 	/**
-	 * Reads the additional data type of a concept or property.
-	 *
-	 * @param physicalUri the physical URI of the concept or property
-	 * @param owlReader   reads the OWL of the database
-	 * @return the additional type, or null when there is none or when there is no
-	 *         reader
+	 * 
+	 * @param physicalUri
+	 * @param owlReader
+	 * @return
 	 */
 	private String getAdtlDataType(String physicalUri, ReadOnlyOWLEngine owlReader) {
 		if (owlReader != null) {
@@ -692,19 +658,15 @@ public class AddToMasterDB {
 	}
 
 	/**
-	 * Adds a relationship between two concepts to the insert batches. It gets a row
-	 * in RELATION when the pair of names has no id yet, and always gets a row in
-	 * ENGINERELATION. The concepts have to be added first, because their ids are
-	 * read from {@link #conceptIdHash}.
+	 * Master a relationship into the local master Relationship array is
+	 * [startNodePhysicalUri, endNodePhysicalUri, relationshipUri]
 	 *
-	 * @param relationPs       the insert into RELATION
-	 * @param engineRelationPs the insert into ENGINERELATION
-	 * @param engineName       the name of the database
-	 * @param relationship     the physical URI of the start concept, the physical
-	 *                         URI of the end concept and the URI of the
-	 *                         relationship, in this order
-	 * @param owlReader        reads the OWL of the database
-	 * @throws SQLException when a row cannot be added to a batch
+	 * @param relationPs
+	 * @param engineRelationPs
+	 * @param engineName
+	 * @param relationship
+	 * @param owlReader
+	 * @throws SQLException
 	 */
 	private void masterRelationship(PreparedStatement relationPs, PreparedStatement engineRelationPs, String engineName,
 			String[] relationship, ReadOnlyOWLEngine owlReader) throws SQLException {
@@ -719,7 +681,7 @@ public class AddToMasterDB {
 		// so there is nothing to check with regards to seeing if a concept id is not
 		// already there
 
-		// Get the physical name and the pixel name of both concepts.
+		// grab the conceptual names
 		// start node
 		String startNodePhysicalInstance = Utility.getInstanceName(startNodePhysicalUri);
 		String pixelStartNodeUri = owlReader.getConceptPixelUriFromPhysicalUri(startNodePhysicalUri);
@@ -752,8 +714,9 @@ public class AddToMasterDB {
 			relationPs.addBatch();
 		}
 
-		// Every relationship of the database gets its own ENGINERELATION row. It points
-		// to the ENGINECONCEPT rows of the two tables.
+		// since we are adding a new engine
+		// there is no check needed
+		// just add the engine
 		String startConceptGuid = this.conceptIdHash.get(engineName + "_" + startNodePhysicalInstance + "_PHYSICAL");
 		String endConceptGuid = this.conceptIdHash.get(engineName + "_" + endNodePhysicalInstance + "_PHYSICAL");
 		String engineId = this.conceptIdHash.get(engineName + "_ENGINE");
@@ -778,21 +741,21 @@ public class AddToMasterDB {
 	///////////////////////////////////////////////////////////////////////////
 
 	/**
-	 * Saves an X-ray config under a file name. When a config with this file name
-	 * exists it is updated, otherwise a row is inserted. An error is logged and not
-	 * passed on.
-	 *
-	 * @param config   the text of the config
-	 * @param fileName the name of the config
+	 * Creates a new table xrayconfigs inserts filesName and config file string
+	 * 
+	 * @param config
+	 * @param fileName
 	 */
 	public void addXrayConfig(String config, String fileName) {
+		// make statements
+		// create table to local master
+		// check if fileName exists
 		IRDBMSEngine localMaster = SystemEngineRegistry.getLocalMasterDb();
 		Connection conn = null;
 		PreparedStatement ps = null;
 		try {
 			conn = localMaster.getConnection();
 			String configFile = MasterDatabaseUtility.getXrayConfigFile(fileName);
-			// The text is empty when there is no config with this file name.
 			if (configFile.length() > 0) {
 				// create update statement
 				ps = conn.prepareStatement("UPDATE xrayconfigs SET config=? WHERE filename=?");
@@ -810,25 +773,20 @@ public class AddToMasterDB {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to save the xray config {}", Utility.cleanLogString(fileName), e);
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(localMaster, conn, ps, null);
 		}
 	}
 
 	/**
-	 * Saves one metadata value of a concept, such as its description. When the
-	 * concept already has a value for the key it is updated, otherwise a row is
-	 * inserted. An {@link SQLException} is logged and gives false. This method does
-	 * not commit.
-	 *
-	 * @param engineId the id of the database
-	 * @param concept  the conceptual name of the concept
-	 * @param key      the kind of metadata
-	 * @param value    the metadata value
-	 * @return for an update, whether a row was changed. For an insert, the result
-	 *         of {@link PreparedStatement#execute()}, which is only true for a
-	 *         statement that gives back rows
+	 * Adds row to metadata table ex localConceptID, key, value
+	 * 
+	 * @param engineId
+	 * @param concept
+	 * @param key
+	 * @param value
+	 * @return
 	 */
 	public boolean addMetadata(String engineId, String concept, String key, String value) {
 		boolean valid = false;
@@ -849,8 +807,6 @@ public class AddToMasterDB {
 				stmt = conn.prepareStatement(queryUtil.createInsertPreparedStatementString(tableName, colNames));
 				stmt.setString(1, localConceptID);
 				stmt.setString(2, key);
-				// METAVALUE is a CLOB column (long text). Databases write a CLOB in different
-				// ways, so the query util of the database sets it.
 				queryUtil.handleInsertionOfClob(conn, stmt, value, 3, new Gson());
 				valid = stmt.execute();
 			}
@@ -868,9 +824,10 @@ public class AddToMasterDB {
 					valid = true;
 				}
 			}
-		} catch (SQLException | UnsupportedEncodingException e) {
-			classLogger.error("Failed to save the metadata {} of concept {} in engine {}", Utility.cleanLogString(key),
-					Utility.cleanLogString(concept), Utility.cleanLogString(engineId), e);
+		} catch (SQLException e) {
+			classLogger.error(Constants.STACKTRACE, e);
+		} catch (UnsupportedEncodingException e) {
+			classLogger.error(Constants.STACKTRACE, e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(localMaster, conn, stmt, null);
 		}
@@ -929,12 +886,11 @@ public class AddToMasterDB {
 //    }
 
 	/**
-	 * Loads the properties of a database from its smss file.
-	 *
-	 * @param DB_DIRECTORY the folder with the smss files
-	 * @param engineName   the name of the database
-	 * @return the properties from the file
-	 * @throws IOException when the file does not exist or cannot be read
+	 * 
+	 * @param DB_DIRECTORY
+	 * @param engineName
+	 * @return
+	 * @throws IOException
 	 */
 	private static Properties loadEngineProp(final String DB_DIRECTORY, String engineName) throws IOException {
 		try (FileInputStream fis = new FileInputStream(new File(determineSmssPath(DB_DIRECTORY, engineName)))) {
@@ -945,12 +901,10 @@ public class AddToMasterDB {
 	}
 
 	/**
-	 * Builds the path of the smss file of a database.
-	 *
-	 * @param DB_DIRECTORY the folder with the smss files
-	 * @param engineName   the name of the database, which is also the name of the
-	 *                     file
-	 * @return the path of the file
+	 * 
+	 * @param DB_DIRECTORY
+	 * @param engineName
+	 * @return
 	 */
 	private static String determineSmssPath(final String DB_DIRECTORY, String engineName) {
 		return DB_DIRECTORY + "/" + engineName + ".smss";

@@ -33,7 +33,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
-import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -44,7 +43,6 @@ import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.runai.RunaiModelGuard;
 import prerna.reactor.model.runai.RunaiModelEngineLinks.Link;
 import prerna.reactor.model.runai.RunaiModelEngineLinks.ModelEngine;
-import prerna.util.EngineSyncUtility;
 import prerna.util.InternalUtility;
 
 /**
@@ -80,27 +78,22 @@ final class RunaiModelEngineStore {
 				.orElseThrow(() -> new IllegalArgumentException("There is no model engine with the id " + engineId));
 	}
 
-	static boolean link(ModelEngine engine, Link link) {
-		// Every save of this smss holds this lock, so two at once keep both changes
-		ReentrantLock lock = EngineSyncUtility.getEngineLock(engine.engineId());
-		lock.lock();
+	static synchronized boolean link(ModelEngine engine, Link link) {
 		try {
 			if (!RunaiModelEngineLinks.writeLink(engine.smss(), link)) {
 				return false;
 			}
-			IEngine loaded = InternalUtility.getLoadedEngine(engine.engineId());
-			if (loaded != null) {
-				applyToProperties(loaded.getSmssProp(), link);
-				applyToProperties(loaded.getOrigSmssProp(), link);
-			}
-			ClusterUtil.pushEngineSmss(engine.engineId());
-			return true;
 		} catch (IOException e) {
 			throw new IllegalArgumentException(
 					"The smss file of " + engine.engineName() + " could not be changed: " + e.getMessage(), e);
-		} finally {
-			lock.unlock();
 		}
+		IEngine loaded = InternalUtility.getLoadedEngine(engine.engineId());
+		if (loaded != null) {
+			applyToProperties(loaded.getSmssProp(), link);
+			applyToProperties(loaded.getOrigSmssProp(), link);
+		}
+		ClusterUtil.pushEngineSmss(engine.engineId());
+		return true;
 	}
 
 	private static void applyToProperties(Properties props, Link link) {
