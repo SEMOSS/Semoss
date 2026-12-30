@@ -31,15 +31,12 @@ import java.io.File;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,7 +46,6 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.apache.hc.core5.http.ContentType;
-import org.apache.hc.core5.util.Timeout;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -58,7 +54,6 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.ToNumberPolicy;
 import com.google.gson.reflect.TypeToken;
 
-import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftMessageDisplay;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
@@ -135,13 +130,10 @@ public class MicrosoftTeamsMessageHelper {
 	private static final String NEXT_LINK = "@odata.nextLink";
 	private static final String SOFT_DELETE = "/softDelete";
 	private static final String HOSTED_CONTENTS = "/hostedContents";
-	// what one message may show inline
-	static final int MAX_INLINE_IMAGES = 10;
-	private static final long MAX_INLINE_IMAGE_BYTES = 4L * 1024 * 1024;
 
 	private static final String ONE_ON_ONE = "oneOnOne";
 	private static final String GROUP = "group";
-	static final List<String> CHAT_TYPES = Arrays.asList(ONE_ON_ONE, GROUP);
+	private static final List<String> CHAT_TYPES = Arrays.asList(ONE_ON_ONE, GROUP);
 
 	private static final String MEMBERS = "members";
 	// members kept per chat in a list of chats; GetChat returns them all
@@ -157,10 +149,6 @@ public class MicrosoftTeamsMessageHelper {
 	// older chats in a row that end a walk with a cutoff
 	private static final int OLDER_RUN_TO_STOP = 25;
 	private static final int MAX_CHATS_SCANNED = 500;
-	private static final int CHAT_SEARCH_MAX_SCANNED = 250;
-	private static final long CHAT_SEARCH_DEADLINE_MS = 8_000L;
-	private static final Timeout CHAT_SEARCH_PAGE_TIMEOUT = Timeout.ofSeconds(8);
-	private static final int CHAT_PREVIEW_CHARS = 200;
 
 	/**
 	 * How many messages one page of a listing asks Graph for. Graph rejects a
@@ -249,23 +237,7 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	public static List<Map<String, Object>> listChats(String accessToken, String userEmail, boolean includeLastMessage,
 			boolean unreadOnly, int limit, Instant since) throws Exception {
-		return listChats(accessToken, userEmail, includeLastMessage, unreadOnly, limit, since, null, null);
-	}
-
-	/**
-	 * Lists or searches the chats the signed in user is in, optionally filtering by
-	 * {@code query} (chat topic/name or participant names/emails) and/or
-	 * {@code person} (participant names/emails).
-	 */
-	public static List<Map<String, Object>> listChats(String accessToken, String userEmail, boolean includeLastMessage,
-			boolean unreadOnly, int limit, Instant since, String query, String person) throws Exception {
 		try {
-			List<String> queryWords = chatSearchTokens(query);
-			List<String> personWords = chatSearchTokens(person);
-			if (!queryWords.isEmpty() || !personWords.isEmpty()) {
-				return searchChats(accessToken, userEmail, includeLastMessage, unreadOnly, limit, since, queryWords,
-						personWords);
-			}
 			boolean withPreview = includeLastMessage || unreadOnly || since != null;
 			// the last message names most 1:1 chats, so only a plain listing pays for the
 			// members
@@ -279,8 +251,7 @@ public class MicrosoftTeamsMessageHelper {
 			int olderRun = 0;
 			walk: while (nextUrl != null) {
 				Map<String, Object> json = readMap(
-						HttpHelperUtility.getRequest(ConnectorGuards.requireUnder(nextUrl, MicrosoftTokenFiller.MS_GRAPH_BASE_API),
-								headers(accessToken), null, null, null));
+						HttpHelperUtility.getRequest(nextUrl, headers(accessToken), null, null, null));
 				if (json == null) {
 					break;
 				}
@@ -326,158 +297,6 @@ public class MicrosoftTeamsMessageHelper {
 			classLogger.error("Failed to list the Microsoft Teams chats of the signed in user.", e);
 			throw e;
 		}
-	}
-
-	private static List<Map<String, Object>> searchChats(String accessToken, String userEmail,
-			boolean includeLastMessage, boolean unreadOnly, int limit, Instant since, List<String> queryWords,
-			List<String> personWords) throws Exception {
-		String nextUrl = chatsUrl(MEMBERS, CHAT_PAGE_SIZE, false);
-		List<Map<String, Object>> matches = new ArrayList<>();
-		long deadline = System.currentTimeMillis() + CHAT_SEARCH_DEADLINE_MS;
-		int scanned = 0;
-		int pages = 0;
-		while (nextUrl != null && scanned < CHAT_SEARCH_MAX_SCANNED) {
-			if (pages > 0 && System.currentTimeMillis() >= deadline) {
-				break;
-			}
-			Map<String, Object> json = readMap(HttpHelperUtility.getRequest(
-					ConnectorGuards.requireUnder(nextUrl, MicrosoftTokenFiller.MS_GRAPH_BASE_API), headers(accessToken),
-					null, null, null, CHAT_SEARCH_PAGE_TIMEOUT));
-			if (json == null) {
-				break;
-			}
-			pages++;
-			for (Map<String, Object> chat : mapList(json.get(VALUE))) {
-				scanned++;
-				Map<String, Object> described = MicrosoftTeamsMessageMapper.toChat(chat, userEmail,
-						LIST_CHAT_MEMBERS);
-				if (since != null) {
-					Instant at = chatActivityAt(described);
-					if (at == null || at.isBefore(since)) {
-						continue;
-					}
-				}
-				if (!matchesChat(chat, described, queryWords, personWords)) {
-					continue;
-				}
-				matches.add(described);
-				if (scanned >= CHAT_SEARCH_MAX_SCANNED) {
-					break;
-				}
-			}
-			Object next = json.get(NEXT_LINK);
-			nextUrl = next == null ? null : next.toString();
-		}
-
-		matches.sort(Comparator.comparing(MicrosoftTeamsMessageHelper::chatActivityAt,
-				Comparator.nullsLast(Comparator.reverseOrder())));
-
-		if (!includeLastMessage && !unreadOnly) {
-			return limit > 0 && matches.size() > limit ? new ArrayList<>(matches.subList(0, limit)) : matches;
-		}
-
-		int enrichMax = unreadOnly ? Math.min(matches.size(), Math.max(limit > 0 ? limit * 2 : 20, 20))
-				: Math.min(matches.size(), limit > 0 ? limit : matches.size());
-		List<Map<String, Object>> out = new ArrayList<>();
-		for (int i = 0; i < enrichMax; i++) {
-			Map<String, Object> chat = matches.get(i);
-			String chatId = ValueUtils.toNonBlankString(chat.get(ID));
-			if (chatId != null) {
-				try {
-					List<Map<String, Object>> latest = listChatMessages(accessToken, chatId, CHAT_PREVIEW_CHARS, 1,
-							false, Timeout.ofSeconds(5));
-					if (!latest.isEmpty()) {
-						Map<String, Object> last = latest.get(0);
-						chat.put("lastMessage", last);
-						String lastAt = ValueUtils.toNonBlankString(last.get("createdDateTime"));
-						String readAt = ValueUtils.toNonBlankString(chat.get("lastMessageReadDateTime"));
-						chat.put(HAS_UNREAD, MicrosoftTeamsMessageMapper.isUnread(lastAt, readAt));
-					}
-				} catch (Exception e) {
-					classLogger.debug("Could not read latest message for chat '{}': {}", chatId, e.getMessage());
-				}
-			}
-			if (unreadOnly && (!Boolean.TRUE.equals(chat.get(HAS_UNREAD))
-					|| Boolean.TRUE.equals(chat.get("isHidden")))) {
-				continue;
-			}
-			out.add(chat);
-			if (limit > 0 && out.size() >= limit) {
-				break;
-			}
-		}
-		return out;
-	}
-
-	private static List<String> chatSearchTokens(String text) {
-		if (text == null || text.isBlank()) {
-			return List.of();
-		}
-		List<String> tokens = new ArrayList<>();
-		for (String part : text.trim().toLowerCase(Locale.ROOT).split("[\\s,;]+")) {
-			String cleaned = part.replaceAll("^[^\\p{L}\\p{N}@._+-]+|[^\\p{L}\\p{N}@._+-]+$", "");
-			if (cleaned.length() >= 2) {
-				tokens.add(cleaned);
-			}
-		}
-		if (tokens.isEmpty()) {
-			String single = text.trim().toLowerCase(Locale.ROOT);
-			if (!single.isEmpty()) {
-				tokens.add(single);
-			}
-		}
-		return tokens;
-	}
-
-	private static boolean matchesChat(Map<String, Object> rawChat, Map<String, Object> described,
-			List<String> queryWords, List<String> personWords) {
-		StringBuilder memberText = new StringBuilder();
-		for (Map<String, Object> member : mapList(rawChat.get(MEMBERS))) {
-			Object name = member.get(DISPLAY_NAME);
-			Object email = member.get("email");
-			if (name != null) {
-				memberText.append(' ').append(name);
-			}
-			if (email != null) {
-				memberText.append(' ').append(email);
-			}
-		}
-		String display = ValueUtils.toNonBlankString(described.get(DISPLAY_NAME));
-		String topic = ValueUtils.toNonBlankString(described.get(TOPIC));
-		String personHaystack = (memberText.toString() + " " + (display == null ? "" : display))
-				.toLowerCase(Locale.ROOT);
-		if (!personWords.isEmpty() && !personWords.stream().allMatch(personHaystack::contains)) {
-			return false;
-		}
-		if (!queryWords.isEmpty()) {
-			String queryHaystack = ((topic == null ? "" : topic) + " " + personHaystack).toLowerCase(Locale.ROOT);
-			if (!queryWords.stream().allMatch(queryHaystack::contains)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	private static Instant chatActivityAt(Map<String, Object> chat) {
-		Instant last = lastMessageAt(chat);
-		if (last != null) {
-			return last;
-		}
-		for (String key : List.of("lastUpdatedDateTime", "createdDateTime")) {
-			String text = ValueUtils.toNonBlankString(chat.get(key));
-			if (text == null) {
-				continue;
-			}
-			try {
-				Instant at = Instant.parse(text);
-				if (!at.isBefore(Instant.EPOCH)) {
-					return at;
-				}
-			} catch (DateTimeParseException ignored) {
-				// try next timestamp
-			}
-		}
-		return null;
 	}
 
 	// A 1:1 chat has no topic and was listed without members: name it after the
@@ -729,37 +548,12 @@ public class MicrosoftTeamsMessageHelper {
 	/** Opt-in original bodies are for UI display only. */
 	public static List<Map<String, Object>> listChatMessages(String accessToken, String chatId, int maxBodyChars,
 			int limit, boolean includeDisplayBody) throws Exception {
-		return listChatMessages(accessToken, chatId, maxBodyChars, limit, includeDisplayBody, null);
-	}
-
-	/**
-	 * As above, for a read nobody is waiting at: each request to Graph is given up
-	 * after {@code timeout}, so one that is never answered ends in an exception
-	 * and does not hold its thread for good. A null timeout waits for as long as
-	 * Graph takes, as the other listings do.
-	 */
-	public static List<Map<String, Object>> listChatMessages(String accessToken, String chatId, int maxBodyChars,
-			int limit, boolean includeDisplayBody, Timeout timeout) throws Exception {
-		return listChatMessages(accessToken, chatId, maxBodyChars, limit, includeDisplayBody, timeout, null);
-	}
-
-	/**
-	 * As above, reading only the messages sent before {@code before} (an ISO-8601
-	 * instant), so a caller can page back past the newest {@code limit}. A null or
-	 * blank {@code before} starts at the newest message.
-	 */
-	public static List<Map<String, Object>> listChatMessages(String accessToken, String chatId, int maxBodyChars,
-			int limit, boolean includeDisplayBody, Timeout timeout, String before) throws Exception {
 		try {
 			requireValue(chatId, "Chat ID is required to read Microsoft Teams chat messages.");
 
 			String url = chatPath(chatId) + "/messages?$top=" + pageSize(limit) + "&$orderby=createdDateTime%20desc";
-			if (before != null && !before.isBlank()) {
-				// Graph needs the filter on the same property as the orderby
-				url += "&$filter=createdDateTime%20lt%20" + parseBefore(before);
-			}
 			List<Map<String, Object>> result = new ArrayList<>();
-			for (Map<String, Object> message : getPagedValues(accessToken, url, limit, timeout)) {
+			for (Map<String, Object> message : getPagedValues(accessToken, url, limit)) {
 				Map<String, Object> described = MicrosoftTeamsMessageMapper.toMessage(message, maxBodyChars, false);
 				if (includeDisplayBody) {
 					described.put("displayBody",
@@ -771,16 +565,6 @@ public class MicrosoftTeamsMessageHelper {
 		} catch (Exception e) {
 			classLogger.error("Failed to read the messages of Microsoft Teams chat '{}'.", chatId, e);
 			throw e;
-		}
-	}
-
-	/** Normalizes a before value to an instant Graph accepts in a filter. */
-	private static String parseBefore(String before) {
-		try {
-			return Instant.parse(before.trim()).toString();
-		} catch (DateTimeParseException e) {
-			throw new IllegalArgumentException(
-					"before must be an ISO-8601 UTC time such as 2026-12-07T14:03:22Z, copied from a message's createdDateTime.");
 		}
 	}
 
@@ -893,7 +677,7 @@ public class MicrosoftTeamsMessageHelper {
 			requireValue(chatId, "Chat ID is required to read a Microsoft Teams chat message.");
 			requireValue(messageId, "Message ID is required to read a Microsoft Teams chat message.");
 
-			String url = chatPath(chatId) + MESSAGES + ConnectorGuards.segment(messageId);
+			String url = chatPath(chatId) + MESSAGES + messageId.trim();
 			return readMessage(accessToken, url, maxBodyChars, false);
 		} catch (Exception e) {
 			classLogger.error("Failed to read message '{}' of Microsoft Teams chat '{}'.", messageId, chatId, e);
@@ -920,24 +704,11 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	public static Map<String, Object> sendChatMessage(String accessToken, String chatId, String content, boolean html,
 			String[] mentions, String[] attachmentUrls, String[] attachmentNames, int maxBodyChars) throws Exception {
-		return sendChatMessage(accessToken, chatId, content, html, mentions, attachmentUrls, attachmentNames,
-				List.of(), maxBodyChars);
-	}
-
-	/**
-	 * The same, with images shown inside the message body, as when a picture is
-	 * pasted into a message in Teams.
-	 *
-	 * @param images image files to show in the body, after the text
-	 */
-	public static Map<String, Object> sendChatMessage(String accessToken, String chatId, String content, boolean html,
-			String[] mentions, String[] attachmentUrls, String[] attachmentNames, List<File> images, int maxBodyChars)
-			throws Exception {
 		try {
 			requireValue(chatId, "Chat ID is required to send a Microsoft Teams chat message.");
 
 			Map<String, Object> request = buildMessage(accessToken, null, content, html, mentions, attachmentUrls,
-					attachmentNames, images);
+					attachmentNames);
 			String url = chatPath(chatId) + "/messages";
 			return postMessage(accessToken, url, request, maxBodyChars);
 		} catch (Exception e) {
@@ -968,8 +739,8 @@ public class MicrosoftTeamsMessageHelper {
 
 			// Graph documents this one only under a named user rather than under /me,
 			// so the signed in user's id is read rather than assumed to be aliasable
-			String url = GRAPH_BASE + "/users/" + ConnectorGuards.segment(signedInUserId(accessToken)) + CHATS
-					+ ConnectorGuards.segment(chatId) + MESSAGES + ConnectorGuards.segment(messageId) + SOFT_DELETE;
+			String url = GRAPH_BASE + "/users/" + signedInUserId(accessToken) + CHATS + chatId.trim() + MESSAGES
+					+ messageId.trim() + SOFT_DELETE;
 			// answers 204 with no body
 			HttpHelperUtility.postRequestStringBody(url, headers(accessToken), "", ContentType.APPLICATION_JSON, null,
 					null, null);
@@ -1080,7 +851,7 @@ public class MicrosoftTeamsMessageHelper {
 			Map<String, Object> request = buildMessage(accessToken, subject, content, html, mentions, attachmentUrls,
 					attachmentNames);
 			String url = ValueUtils.isBlank(replyToId) ? channelPath(teamId, channelId) + "/messages"
-					: channelPath(teamId, channelId) + MESSAGES + ConnectorGuards.segment(replyToId) + "/replies";
+					: channelPath(teamId, channelId) + MESSAGES + replyToId.trim() + "/replies";
 			return postMessage(accessToken, url, request, maxBodyChars);
 		} catch (Exception e) {
 			classLogger.error("Failed to send a message to channel '{}' in Microsoft Team '{}'.", channelId, teamId, e);
@@ -1160,7 +931,7 @@ public class MicrosoftTeamsMessageHelper {
 			requireValue(destination, "A destination path is required to download a Microsoft Teams attachment.");
 
 			String messageUrl = ValueUtils.isBlank(chatId) ? messagePath(teamId, channelId, messageId, replyId)
-					: chatPath(chatId) + MESSAGES + ConnectorGuards.segment(messageId);
+					: chatPath(chatId) + MESSAGES + messageId.trim();
 			Map<String, Object> message = readMap(
 					HttpHelperUtility.getRequest(messageUrl, headers(accessToken), null, null, null));
 			if (message == null) {
@@ -1223,7 +994,7 @@ public class MicrosoftTeamsMessageHelper {
 					"The message holds no attachment of that name or id. Read the message to see what it has on it.");
 		}
 
-		String url = messageUrl + HOSTED_CONTENTS + "/" + ConnectorGuards.segment(hostedContentId) + "/$value";
+		String url = messageUrl + HOSTED_CONTENTS + "/" + hostedContentId.trim() + "/$value";
 
 		// hosted content is unnamed, so it is written under the name the caller
 		// asked for and under the id it has otherwise
@@ -1292,23 +1063,13 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	private static Map<String, Object> buildMessage(String accessToken, String subject, String content, boolean html,
 			String[] mentions, String[] attachmentUrls, String[] attachmentNames) throws Exception {
-		return buildMessage(accessToken, subject, content, html, mentions, attachmentUrls, attachmentNames, List.of());
-	}
-
-	private static Map<String, Object> buildMessage(String accessToken, String subject, String content, boolean html,
-			String[] mentions, String[] attachmentUrls, String[] attachmentNames, List<File> images)
-			throws Exception {
 		boolean hasMentions = mentions != null && mentions.length > 0;
 		boolean hasAttachments = attachmentUrls != null && attachmentUrls.length > 0;
-		boolean hasImages = images != null && !images.isEmpty();
-		if (ValueUtils.isBlank(content) && !hasAttachments && !hasImages) {
+		if (ValueUtils.isBlank(content) && !hasAttachments) {
 			throw new IllegalArgumentException("A message needs something to say or something attached to it.");
 		}
-		if (hasImages && images.size() > MAX_INLINE_IMAGES) {
-			throw new IllegalArgumentException("A message can show at most " + MAX_INLINE_IMAGES + " images.");
-		}
 
-		boolean asHtml = html || hasMentions || hasAttachments || hasImages;
+		boolean asHtml = html || hasMentions || hasAttachments;
 		StringBuilder body = new StringBuilder();
 		Map<String, Object> request = new LinkedHashMap<>();
 
@@ -1335,29 +1096,6 @@ public class MicrosoftTeamsMessageHelper {
 		if (content != null) {
 			// a text body is shown as written, so only text going into html is escaped
 			body.append(html || !asHtml ? content : escapeHtml(content));
-		}
-
-		if (hasImages) {
-			// Graph ties each picture in the body to its bytes by the temporary id
-			List<Map<String, Object>> hosted = new ArrayList<>();
-			for (int i = 0; i < images.size(); i++) {
-				File image = images.get(i);
-				String mimeType = imageMimeType(image);
-				if (image.length() > MAX_INLINE_IMAGE_BYTES) {
-					throw new IllegalArgumentException("The image '" + image.getName() + "' is larger than "
-							+ (MAX_INLINE_IMAGE_BYTES / (1024 * 1024)) + " MB.");
-				}
-				String temporaryId = String.valueOf(i + 1);
-				body.append("<div><img src=\"../hostedContents/").append(temporaryId).append("/$value\" alt=\"")
-						.append(escapeHtml(image.getName())).append("\"></div>");
-
-				Map<String, Object> part = new LinkedHashMap<>();
-				part.put("@microsoft.graph.temporaryId", temporaryId);
-				part.put("contentBytes", Base64.getEncoder().encodeToString(Files.readAllBytes(image.toPath())));
-				part.put(CONTENT_TYPE, mimeType);
-				hosted.add(part);
-			}
-			request.put("hostedContents", hosted);
 		}
 
 		if (hasAttachments) {
@@ -1395,21 +1133,6 @@ public class MicrosoftTeamsMessageHelper {
 		messageBody.put(CONTENT, body.toString());
 		request.put(BODY, messageBody);
 		return request;
-	}
-
-	/** The media type of an image Teams can show in a message, from its extension. */
-	private static String imageMimeType(File image) {
-		String name = image.getName().toLowerCase(Locale.ROOT);
-		if (name.endsWith(".png")) {
-			return "image/png";
-		}
-		if (name.endsWith(".jpg") || name.endsWith(".jpeg")) {
-			return "image/jpeg";
-		}
-		if (name.endsWith(".gif")) {
-			return "image/gif";
-		}
-		throw new IllegalArgumentException("The file '" + image.getName() + "' is not a png, jpeg or gif image.");
 	}
 
 	/**
@@ -1548,8 +1271,7 @@ public class MicrosoftTeamsMessageHelper {
 	 * The file a download is written to in a directory.
 	 */
 	private static File target(String destination, String fileName) {
-		// only the base name is honored, so a name carrying separators cannot leave the destination
-		File file = new File(Paths.get(destination, MicrosoftOneDriveHelper.baseName(fileName)).toString());
+		File file = new File(Paths.get(destination, fileName).toString());
 		File parent = file.getParentFile();
 		if (parent != null && !parent.exists() && !parent.mkdirs()) {
 			throw new IllegalStateException("Unable to create destination directory at: " + parent.getAbsolutePath());
@@ -1561,14 +1283,14 @@ public class MicrosoftTeamsMessageHelper {
 	 * The part of a Graph url that says which chat this is.
 	 */
 	private static String chatPath(String chatId) {
-		return GRAPH_BASE + CHATS + ConnectorGuards.segment(chatId);
+		return GRAPH_BASE + CHATS + chatId.trim();
 	}
 
 	/**
 	 * The part of a Graph url that says which channel this is.
 	 */
 	private static String channelPath(String teamId, String channelId) {
-		return GRAPH_BASE + "/teams/" + ConnectorGuards.segment(teamId) + "/channels/" + ConnectorGuards.segment(channelId);
+		return GRAPH_BASE + "/teams/" + teamId.trim() + "/channels/" + channelId.trim();
 	}
 
 	/**
@@ -1577,8 +1299,8 @@ public class MicrosoftTeamsMessageHelper {
 	private static String messagePath(String teamId, String channelId, String messageId, String replyId) {
 		requireValue(teamId, "Team ID is required to address a Microsoft Teams channel message.");
 		requireValue(channelId, "Channel ID is required to address a Microsoft Teams channel message.");
-		String message = channelPath(teamId, channelId) + MESSAGES + ConnectorGuards.segment(messageId);
-		return ValueUtils.isBlank(replyId) ? message : message + REPLIES + ConnectorGuards.segment(replyId);
+		String message = channelPath(teamId, channelId) + MESSAGES + messageId.trim();
+		return ValueUtils.isBlank(replyId) ? message : message + REPLIES + replyId.trim();
 	}
 
 	/**
@@ -1593,20 +1315,11 @@ public class MicrosoftTeamsMessageHelper {
 	 * limit is met or the collection runs out.
 	 */
 	static List<Map<String, Object>> getPagedValues(String accessToken, String url, int limit) throws Exception {
-		return getPagedValues(accessToken, url, limit, null);
-	}
-
-	/** As above, giving each request up after {@code timeout}; null waits for as long as Graph takes. */
-	private static List<Map<String, Object>> getPagedValues(String accessToken, String url, int limit,
-			Timeout timeout) throws Exception {
 		List<Map<String, Object>> collected = new ArrayList<>();
 		String nextUrl = url;
 		while (nextUrl != null) {
-			// a nextLink comes back in the response, and the request carries the token
-			String guarded = ConnectorGuards.requireUnder(nextUrl, MicrosoftTokenFiller.MS_GRAPH_BASE_API);
-			Map<String, Object> json = readMap(timeout == null
-					? HttpHelperUtility.getRequest(guarded, headers(accessToken), null, null, null)
-					: HttpHelperUtility.getRequest(guarded, headers(accessToken), null, null, null, timeout));
+			Map<String, Object> json = readMap(
+					HttpHelperUtility.getRequest(nextUrl, headers(accessToken), null, null, null));
 			if (json == null) {
 				break;
 			}

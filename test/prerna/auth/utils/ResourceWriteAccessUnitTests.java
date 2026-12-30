@@ -28,13 +28,14 @@
 package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -42,17 +43,22 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.pipeline.PlatformOperation;
+import prerna.util.SystemEngineRegistry;
 
 /**
  * The check the security utilities make before they add, change or delete an
  * engine, a project or an insight.
  */
-class ResourceWriteAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class ResourceWriteAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String ENGINE_ID = "ordersdb";
 	private static final String PROJECT_ID = "ordersapp";
 	private static final String INSIGHT_ID = "insight-1";
+
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 
 	private User admin;
 	private User owner;
@@ -62,6 +68,8 @@ class ResourceWriteAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSet
 
 	@BeforeEach
 	void setup() throws Exception {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		editor = UnitTestSecurityAuthUtils.createUser("editor", false);
@@ -74,6 +82,12 @@ class ResourceWriteAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSet
 		UnitTestSecurityAuthUtils.createProject(PROJECT_ID, "orders app", owner);
 		UnitTestSecurityAuthUtils.createInsight(PROJECT_ID, INSIGHT_ID, "orders", "grid");
 		SecurityInsightUtils.addUserInsightCreator(owner, PROJECT_ID, INSIGHT_ID);
+	}
+
+	@AfterEach
+	void cleanup() throws Exception {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -108,37 +122,6 @@ class ResourceWriteAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSet
 
 		assertThrows(IllegalArgumentException.class, () -> ResourceWriteAccess.requireNewOwner(stranger, newEngine));
 		assertTrue(SecurityEngineUtils.userIsOwner(stranger, "newdb"));
-	}
-
-	@Test
-	void noOneCreatesAnEngineWithTheIdOfAProjectOrAProjectWithTheIdOfAnEngine() {
-		for (User creator : List.of(stranger, admin)) {
-			IllegalArgumentException engineRefused = assertThrows(IllegalArgumentException.class,
-					() -> SecurityEngineUtils.addEngine(PROJECT_ID, "orders", IEngine.CATALOG_TYPE.DATABASE, null, null,
-							false, creator));
-			assertEquals(
-					"A project already has the id " + PROJECT_ID + ". An engine cannot have the same id as a project.",
-					engineRefused.getMessage());
-
-			IllegalArgumentException projectRefused = assertThrows(IllegalArgumentException.class,
-					() -> SecurityProjectUtils.addProject(ENGINE_ID, "orders", "APP", null, false, creator));
-			assertEquals(
-					"An engine already has the id " + ENGINE_ID + ". A project cannot have the same id as an engine.",
-					projectRefused.getMessage());
-		}
-		assertFalse(SecurityEngineUtils.engineExists(PROJECT_ID));
-		assertFalse(SecurityProjectUtils.projectExists(ENGINE_ID));
-	}
-
-	@Test
-	void thePlatformStillRegistersAnEngineAndAProjectThatShareAnIdFromBefore() {
-		try (PlatformOperation operation = PlatformOperation.begin("test")) {
-			SecurityEngineUtils.addEngine(PROJECT_ID, "orders", IEngine.CATALOG_TYPE.DATABASE, null, null, false, null);
-			SecurityProjectUtils.addProject(ENGINE_ID, "orders", "APP", null, false, null);
-		}
-
-		assertTrue(SecurityEngineUtils.engineExists(PROJECT_ID));
-		assertTrue(SecurityProjectUtils.projectExists(ENGINE_ID));
 	}
 
 	@Test

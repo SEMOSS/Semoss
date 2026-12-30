@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.util.gson;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
@@ -38,12 +39,16 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParser;
 import com.google.gson.Strictness;
 import com.google.gson.stream.JsonReader;
 
+import prerna.date.SemossDate;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.om.ColorByValueRule;
 import prerna.om.HeadersDataRow;
@@ -87,8 +92,11 @@ import prerna.sablecc2.om.VarStore;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.sablecc2.om.task.options.TaskOptions;
+import prerna.util.Constants;
 
 public class GsonUtility {
+
+	private static final Logger classLogger = LogManager.getLogger(GsonUtility.class);
 
 	private static boolean testing = false;
 
@@ -100,6 +108,7 @@ public class GsonUtility {
 		GsonBuilder gsonBuilder = new GsonBuilder().disableHtmlEscaping()
 				.excludeFieldsWithModifiers(Modifier.STATIC, Modifier.TRANSIENT)
 				.registerTypeAdapter(Double.class, new NumberAdapter())
+				.registerTypeAdapter(SemossDate.class, new SemossDateAdapter())
 
 				// qs
 				.registerTypeAdapter(TemporalEngineHardQueryStruct.class,
@@ -192,34 +201,57 @@ public class GsonUtility {
 	}
 
 	/**
-	 * Reads a JSON file into an object. Any text after the first JSON value is
-	 * ignored.
-	 *
-	 * @param file the JSON file
-	 * @param type the object's type
-	 * @return the object, or null when the file is empty
-	 * @throws IOException when the file cannot be read
+	 * 
+	 * @param file
+	 * @param typeToken
+	 * @throws IOException
 	 */
 	public static Object readJsonFileToObject(File file, java.lang.reflect.Type type) throws IOException {
-		Gson gson = new GsonBuilder().registerTypeAdapter(ZonedDateTime.class, new ZonedDateTimeAdapter()).create();
-		// Read through a JsonReader, which stops after the first JSON value. Gson fails
-		// on a plain Reader that has any text after it
-		try (JsonReader reader = new JsonReader(Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8))) {
-			return gson.fromJson(reader, type);
+		JsonReader jReader = null;
+		BufferedReader fReader = null;
+		try {
+			Gson gson = new GsonBuilder().registerTypeAdapter(ZonedDateTime.class, new ZonedDateTimeAdapter()).create();
+			fReader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8);
+			jReader = new JsonReader(fReader);
+			return gson.fromJson(jReader, type);
+		} finally {
+			if (fReader != null) {
+				try {
+					fReader.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
+			if (jReader != null) {
+				try {
+					jReader.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
 	}
 
 	/**
-	 * Writes an object to a file as JSON.
-	 *
-	 * @param file       the file to write, replacing any there
-	 * @param gson       the Gson to write it with
-	 * @param objToWrite the object
-	 * @throws IOException when the file cannot be written or closed
+	 * 
+	 * @param file
+	 * @param gson
+	 * @param objToWrite
+	 * @throws IOException
 	 */
 	public static void writeObjectToJsonFile(File file, Gson gson, Object objToWrite) throws IOException {
-		try (FileWriter writer = new FileWriter(file)) {
+		FileWriter writer = null;
+		try {
+			writer = new FileWriter(file);
 			gson.toJson(objToWrite, writer);
+		} finally {
+			if (writer != null) {
+				try {
+					writer.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
 	}
 
@@ -233,7 +265,8 @@ public class GsonUtility {
 		if (jsonString == null || jsonString.trim().isEmpty()) {
 			throw new IllegalArgumentException("JSON string cannot be null or empty");
 		}
-		try (JsonReader reader = new JsonReader(new StringReader(jsonString))) {
+		try {
+			JsonReader reader = new JsonReader(new StringReader(jsonString));
 			reader.setStrictness(Strictness.STRICT);
 			JsonParser.parseReader(reader);
 			// Ensure there's no extra content after the JSON
@@ -253,7 +286,8 @@ public class GsonUtility {
 		if (jsonString == null || jsonString.trim().isEmpty()) {
 			return false;
 		}
-		try (JsonReader reader = new JsonReader(new StringReader(jsonString))) {
+		try {
+			JsonReader reader = new JsonReader(new StringReader(jsonString));
 			reader.setStrictness(Strictness.STRICT);
 			JsonParser.parseReader(reader);
 			reader.peek();

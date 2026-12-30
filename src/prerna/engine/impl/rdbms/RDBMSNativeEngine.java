@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -55,23 +56,17 @@ import org.h2.tools.DeleteDbFiles;
 import com.zaxxer.hikari.HikariDataSource;
 
 import prerna.ds.util.RdbmsQueryBuilder;
-import prerna.engine.api.IConstructWrapper;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.api.IRawSelectWrapper;
-import prerna.engine.api.ISelectWrapper;
 import prerna.engine.api.SqlTransactionException;
 import prerna.engine.api.SqlTransactionResult;
 import prerna.engine.impl.AbstractDatabaseEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.parsers.SqlScriptSplitter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.IQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
-import prerna.rdf.engine.wrappers.RDBMSSelectCheater;
-import prerna.rdf.engine.wrappers.RDBMSSelectWrapper;
 import prerna.rdf.engine.wrappers.RawRDBMSSelectWrapper;
 import prerna.rdf.util.AbstractQueryParser;
 import prerna.rdf.util.SQLQueryParser;
@@ -86,14 +81,6 @@ import prerna.util.sql.H2QueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
-/**
- * A relational database that is read and changed with SQL through JDBC.
- * <p>
- * An engine with connection pooling lends each caller a connection from its
- * pool, and the caller gives it back by closing it. An engine without a pool
- * has one connection that all callers share, and it stays open until the engine
- * closes.
- */
 public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(RDBMSNativeEngine.class);
@@ -111,9 +98,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	private static final Pattern CREATE_DATABASE_STATEMENT = Pattern.compile("\\s*CREATE\\s+DATABASE\\b",
 			Pattern.CASE_INSENSITIVE);
 
-	/** True once the engine has connected. */
 	private boolean engineConnected = false;
-	/** True while the connection pool is open. */
 	private boolean datasourceConnected = false;
 	protected RdbmsTypeEnum dbType;
 	protected HikariDataSource dataSource = null;
@@ -123,81 +108,36 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	private String userName = null;
 	private String password = null;
 	private String driver = null;
-	/**
-	 * The connection URL from the settings, which {@link #init(String)} starts
-	 * from.
-	 */
 	private String originalConnectionURL = null;
-	/** The connection URL that is in use. */
 	private String connectionURL = null;
 	private String database = null;
 	private String schema = null;
-	/**
-	 * The number of rows to fetch at a time, or -1 for the default of the driver.
-	 */
+	// parameterized in SMSS
+	// fetch size -1 which will
 	private int fetchSize = -1;
-	/** The number of idle connections that the pool keeps ready. */
 	private int poolMinSize = 1;
-	/** The most connections that the pool opens. */
 	private int poolMaxSize = 16;
-	/** The time limit of a query in seconds, or -1 for none. */
 	private int queryTimeout = -1;
-	/**
-	 * Whether a connection commits each statement on its own, or null for the
-	 * default of the driver.
-	 */
 	private Boolean autoCommit = null;
-	/** The query that checks a connection, or null to let the driver check it. */
 	private String connectionTestQuery = null;
-	/**
-	 * The isolation level of transactions as a {@link Connection} constant, or -1
-	 * for the default of the driver.
-	 */
 	private int transactionIsolationType = -1;
 
-	/**
-	 * How long a caller can keep a pooled connection before the pool logs it as a
-	 * leak.
-	 */
 	private long leakDetectionThresholdMilliseconds = 30_000;
-	/**
-	 * How long a pooled connection can be idle before the pool closes it, in
-	 * milliseconds.
-	 */
 	private long idelTimeout = 60_000;
 
 	private AbstractSqlQueryUtil queryUtil = null;
 
-	/** The data file of a database that is made from a file. */
 	private String fileDB = null;
-	/**
-	 * The data type of each column in the data file, by the URI of the column.
-	 */
 	private Map<String, String> fileConceptAndType = null;
-	/** The SQL that makes the table and fills it from the data file. */
 	private String fileCreateString = null;
 
-	/**
-	 * The rows kept from one statement.
-	 *
-	 * @param headers     the names of the columns
-	 * @param rows        the values of each row, in the order of the headers
-	 * @param hasMoreRows whether the statement returned more rows than were kept
-	 */
+	/** The rows kept from one statement */
 	private record RowsRead(List<String> headers, List<Object[]> rows, boolean hasMoreRows) {
 	}
 
-	/**
-	 * Reads the connection settings and connects to the database, with a pool or
-	 * with one shared connection. The connection URL comes from the settings, or is
-	 * built from its parts when the settings have none.
-	 * <p>
-	 * A failure to connect is logged and not thrown, so the engine then opens
-	 * without a connection.
-	 */
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 		// grab the values from the prop file
 		String dbTypeString = this.smssProp.getProperty(Constants.RDBMS_TYPE);
 		if (dbTypeString == null) {
@@ -233,30 +173,28 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		// grab the connection url
 		this.connectionURL = this.smssProp.getProperty(Constants.CONNECTION_URL);
 		try {
-			// the helper reads the parts of the connection, such as the host and port, and
-			// builds a URL from them. That URL is used only when the settings have none. A
-			// failure is not thrown here, because connecting with an incomplete URL reports
-			// the problem
+			// update the query util values
+			// also
+			// if the connection url is not defined
+			// use the query util to construct the connection url from the parts
+			// if this fails ignore, it will through an error when trying to establish the
+			// connection
 			String queryUtilConnectionURL = this.queryUtil.setConnectionDetailsFromSMSS(this.smssProp);
 			if (this.connectionURL == null || (this.connectionURL = this.connectionURL.trim()).isEmpty()) {
 				this.connectionURL = queryUtilConnectionURL;
 			}
-		} catch (Exception e) {
-			classLogger.debug("Could not build the connection url of engine {} from its settings",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+		} catch (Exception ignore) {
+
 		}
 		if (this.dbType == RdbmsTypeEnum.H2_DB) {
 			// smss files written before 6.0 can carry H2 1.x settings
 			this.connectionURL = H2QueryUtil.removeUnsupportedUrlSettings(this.connectionURL);
 		}
-		// the URL of a database in a file can hold placeholders for the folder of this
-		// engine
 		if (this.dbType == RdbmsTypeEnum.H2_DB || this.dbType == RdbmsTypeEnum.SQLITE) {
 			this.connectionURL = this.queryUtil.fillFileParameterizedConnectionUrl(this.connectionURL, this.engineId,
 					this.engineName);
 			this.smssProp.put(Constants.CONNECTION_URL, this.connectionURL);
 		}
-		// init starts from this URL again when the engine has to reconnect
 		this.originalConnectionURL = this.connectionURL;
 
 		// make a check to see if it is asking to use file
@@ -275,6 +213,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.fetchSize = Integer.parseInt(fetchSizeStr);
 				} catch (Exception e) {
+					classLogger.warn("Error occurred trying to parse and get the fetch size");
 					classLogger.error("Failed to parse fetch size value '{}': {}", fetchSizeStr, e.getMessage(), e);
 				}
 			}
@@ -286,6 +225,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.queryTimeout = Integer.parseInt(queryTimeoutStr);
 				} catch (Exception e) {
+					classLogger.warn("Error occurred trying to parse and get the query timeout");
 					classLogger.error("Failed to parse query timeout value '{}': {}", queryTimeoutStr, e.getMessage(),
 							e);
 				}
@@ -318,6 +258,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.leakDetectionThresholdMilliseconds = Long.parseLong(leakDetectionStr);
 				} catch (Exception e) {
+					classLogger.warn("Error occurred trying to parse and get the leak detection threshold");
 					classLogger.error("Failed to parse leak detection threshold value '{}': {}", leakDetectionStr,
 							e.getMessage(), e);
 				}
@@ -330,6 +271,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.idelTimeout = Long.parseLong(idleTimeoutStr);
 				} catch (Exception e) {
+					classLogger.warn("Error occurred trying to parse and get the idle timeout");
 					classLogger.error("Failed to parse idle timeout value '{}': {}", idleTimeoutStr, e.getMessage(), e);
 				}
 			}
@@ -341,6 +283,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.poolMinSize = Integer.parseInt(minPoolSizeStr);
 				} catch (Exception e) {
+					classLogger.warn("Error occurred trying to parse and get the min pool size");
 					classLogger.error("Failed to parse min pool size value '{}': {}", minPoolSizeStr, e.getMessage(),
 							e);
 				}
@@ -353,6 +296,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.poolMaxSize = Integer.parseInt(maxPoolSizeStr);
 				} catch (Exception e) {
+					classLogger.warn("Error occurred trying to parse and get the max pool size");
 					classLogger.error("Failed to parse max pool size value '{}': {}", maxPoolSizeStr, e.getMessage(),
 							e);
 				}
@@ -371,7 +315,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				// set the types
 				Vector<String> concepts = this.getConcepts();
 				this.fileConceptAndType = new HashMap<>();
-				// collect the type of every column of every table in one map
 				for (int conceptIndex = 0; conceptIndex < concepts.size(); conceptIndex++) {
 					List<String> propList = getPropertyUris4PhysicalUri(concepts.get(conceptIndex));
 					String[] propArray = propList.toArray(new String[propList.size()]);
@@ -424,38 +367,32 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	}
 
 	/**
-	 * Prepares the database before the engine connects to it. Nothing is done here.
-	 * A subclass overrides {@link #init(String, boolean)} when its database needs
-	 * such a step, for example to start a server.
-	 *
-	 * @param connectionUrl the connection URL from the settings
-	 * @return the URL to connect to, or null to keep the URL that is in use
+	 * This is for when there are other engines that extend the base
+	 * RDBMSNativeEngine that need to do additional processing before a connection
+	 * can be made
+	 * 
+	 * @param connectionUrl
+	 * @return
 	 */
 	protected String init(String connectionUrl) {
+		// default does nothing
 		return init(connectionUrl, false);
 	}
 
 	/**
-	 * Prepares the database before the engine connects to it. Nothing is done here.
-	 * A subclass overrides this when its database needs such a step, for example to
-	 * start a server.
-	 *
-	 * @param connectionUrl the connection URL from the settings
-	 * @param force         true to start over when the database was already
-	 *                      prepared, for example to start its server again
-	 * @return the URL to connect to, or null to keep the URL that is in use
+	 * This is for when there are other engines that extend the base
+	 * RDBMSNativeEngine that need to do additional processing before a connection
+	 * can be made
+	 * 
+	 * @param connectionUrl
+	 * @param force         force the init againrce
+	 * @return
 	 */
 	protected String init(String connectionUrl, boolean force) {
 		// default does nothing
 		return null;
 	}
 
-	/**
-	 * Applies the settings of this engine to a connection pool, such as its size
-	 * and timeouts.
-	 *
-	 * @param dataSource the connection pool
-	 */
 	protected void setDataSourceProperties(HikariDataSource dataSource) {
 		if (this.autoCommit != null) {
 			dataSource.setAutoCommit(this.autoCommit);
@@ -467,30 +404,18 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		if (this.connectionTestQuery != null && !this.connectionTestQuery.isEmpty()) {
 			dataSource.setConnectionTestQuery(this.connectionTestQuery);
 		}
-		this.queryUtil.enhanceDataSource(dataSource);
 	}
 
-	/**
-	 * Gets the SQL helper of this engine, which knows the functions, keywords and
-	 * types of its kind of database.
-	 */
 	@Override
 	public AbstractSqlQueryUtil getQueryUtil() {
 		return this.queryUtil;
 	}
 
-	/**
-	 * Gets the database name from the settings. Returns null when they have none.
-	 */
 	@Override
 	public String getDatabase() {
 		return this.database;
 	}
 
-	/**
-	 * Gets the schema from the settings. Without one, the schema is read from the
-	 * connection and then kept. Returns null when it is not known.
-	 */
 	@Override
 	public String getSchema() {
 		// if not set in the prop file
@@ -504,7 +429,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			} catch (SQLException e) {
 				classLogger.error("Failed to retrieve database schema from connection metadata: {}", e.getMessage(), e);
 			} finally {
-				// a pooled connection goes back to its pool, and the shared one stays open
 				if (this.datasourceConnected && conn != null) {
 					try {
 						conn.close();
@@ -517,47 +441,35 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return this.schema;
 	}
 
-	/**
-	 * Connects to a database that is made from a data file, and runs the SQL that
-	 * makes its table. The shared connection, the user name, the password and the
-	 * SQL helper of this engine are replaced. A failure is logged and not thrown.
-	 *
-	 * @param driver        the class name of the JDBC driver
-	 * @param userName      the user name for the connection
-	 * @param password      the password for the connection
-	 * @param connectionUrl the URL to connect to
-	 * @param createString  the SQL that makes and fills the table, or null to run
-	 *                      none
-	 */
 	private void makeConnectionFromFile(String driver, String userName, String password, String connectionUrl,
 			String createString) {
 		Statement stmt = null;
 		try {
+			Class.forName(driver);
 			this.connectionURL = connectionUrl;
 			this.userName = userName;
 			this.password = password;
-			RdbmsTypeEnum type = RdbmsTypeEnum.getEnumFromDriver(driver);
-			this.engineConn = AbstractSqlQueryUtil.makeConnection(type, connectionUrl, userName, password);
+			this.engineConn = DriverManager.getConnection(connectionUrl, userName, password);
 			if (createString != null) {
 				stmt = this.engineConn.createStatement();
 				stmt.execute(createString);
 			}
 			this.engineConnected = true;
-			// these settings apply only when the SMSS file has them
 			if (this.autoCommit != null) {
 				this.engineConn.setAutoCommit(this.autoCommit);
 			}
 			if (this.transactionIsolationType > -1) {
 				this.engineConn.setTransactionIsolation(this.transactionIsolationType);
 			}
-			// the helper holds the details of its connection, so this connection gets a new
-			// one
-			this.queryUtil = SqlQueryUtilFactory.initialize(type, this.connectionURL, this.userName, this.password);
+			this.queryUtil = SqlQueryUtilFactory.initialize(RdbmsTypeEnum.getEnumFromDriver(driver), this.connectionURL,
+					this.userName, this.password);
 			this.queryUtil.setConnectionUrl(this.connectionURL);
 			this.queryUtil.setUsername(this.userName);
 			this.queryUtil.setPassword(this.password);
 			this.queryUtil.setDatabase(this.database);
 			this.queryUtil.setSchema(this.schema);
+		} catch (ClassNotFoundException e) {
+			classLogger.error("Failed to load JDBC driver class '{}': {}", driver, e.getMessage(), e);
 		} catch (SQLException e) {
 			classLogger.error("Failed to establish connection from file or execute create statement: {}",
 					e.getMessage(), e);
@@ -573,10 +485,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Closes the shared connection, connects again and makes the table again from
-	 * the data file. The OWL is not read again, so the file needs the same columns.
-	 */
+	// you cant change owl right now
 	public void reloadFile() {
 		try {
 			this.engineConn.close();
@@ -588,28 +497,16 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Gets the connection pool. Returns null when this engine has one shared
-	 * connection.
-	 */
 	@Override
 	public HikariDataSource getDataSource() {
 		return this.dataSource;
 	}
 
-	/**
-	 * Gets a connection that is ready to use. The engine first connects again when
-	 * its pool is closed or its shared connection does not work.
-	 * <p>
-	 * The caller closes a connection from a pool, which gives it back. Without a
-	 * pool every caller gets the same connection and leaves it open.
-	 */
 	@Override
 	public Connection getConnection() throws SQLException {
 		if (this.dataSource != null) {
 			// re-establish bad connections
 			if (this.dataSource.isClosed()) {
-				// true makes init start over, because the database may have to be started again
 				String initUrl = init(this.originalConnectionURL, true);
 				if (initUrl != null) {
 					this.connectionURL = initUrl;
@@ -669,10 +566,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return this.engineConn;
 	}
 
-	/**
-	 * Runs a write and commits it. A write that fails is rolled back, and its
-	 * failure is thrown.
-	 */
 	@Override
 	public void insertData(String query) throws SQLException {
 		// a CREATE runs as a plain statement: its body (a trigger, procedure or
@@ -783,11 +676,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Runs the statements in one transaction on a connection that no other caller
-	 * uses. The transaction always ends here, and the connection is given back or
-	 * closed in every case.
-	 */
 	@Override
 	public SqlTransactionResult executeInTransaction(List<String> statements, int timeoutSeconds, int maxRows)
 			throws SQLException {
@@ -806,8 +694,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			ConnectionUtils.closeConnection(connection);
 			throw e;
 		}
-		// stays null until the commit mode was read, so only a mode that is known is
-		// restored
 		Boolean originalAutoCommit = null;
 		boolean inTransaction = false;
 		boolean transactionEnded = false;
@@ -884,13 +770,9 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	 * statements before it whatever happened after, so the script could not run in
 	 * one transaction. The driver reports whether the database does this.
 	 *
-	 * @param connection the connection that the script runs on
-	 * @param statements the statements of the script, in order
 	 * @throws SQLFeatureNotSupportedException when the database commits data
 	 *                                         definition on its own and a statement
 	 *                                         does not only read or change rows
-	 * @throws SQLException                    when the driver cannot report what
-	 *                                         the database does
 	 * @throws IllegalArgumentException        when the database commits data
 	 *                                         definition on its own and a statement
 	 *                                         cannot be read to tell
@@ -936,9 +818,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	 * Runs each statement in order on the transaction's connection, stopping at the
 	 * first failure or when the time limit is reached.
 	 *
-	 * @param connection     the connection of the transaction
-	 * @param statements     the statements to run, in order
-	 * @param result         the result to record what happened to each statement in
 	 * @param deadline       the {@link System#nanoTime()} the statements must end
 	 *                       by, read only when there is a timeout
 	 * @param timeoutSeconds the time limit, or 0 for none
@@ -1013,12 +892,8 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	}
 
 	/**
-	 * Removes the final semicolon of a statement, which some drivers, such as
+	 * A statement without its final semicolon, which some drivers, such as
 	 * Oracle's, reject.
-	 *
-	 * @param sql the statement
-	 * @return the statement without its final semicolon, or as it is when it has
-	 *         none
 	 */
 	private static String withoutTerminator(String sql) {
 		String trimmed = sql.stripTrailing();
@@ -1031,13 +906,8 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	 * PostgreSQL's does with auto-commit off, never loads a whole result to keep a
 	 * few rows. A driver that does not take the hint runs the statement as it
 	 * would.
-	 *
-	 * @param statement the statement that is about to run
-	 * @param maxRows   the most rows to keep, or a negative number for all of them
 	 */
 	private static void fetchRowsInBatches(Statement statement, int maxRows) {
-		// the extra row is added after the limit is applied, so a batch is never bigger
-		// than MAX_FETCH_SIZE
 		int fetchSize = maxRows < 0 ? MAX_FETCH_SIZE : Math.min(maxRows, MAX_FETCH_SIZE - 1) + 1;
 		try {
 			statement.setFetchSize(fetchSize);
@@ -1053,11 +923,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	 * the same. Only the result set is closed, once its last row is read; the
 	 * statement stays open for the results after it.
 	 *
-	 * @param resultSet the result of the statement
-	 * @param maxRows   the most rows to keep, or a negative number for all of them
-	 * @return the rows that were kept, with the names of their columns
-	 * @throws SQLException when the driver cannot describe the columns of the
-	 *                      result
+	 * @param maxRows the most rows to keep, or a negative number for all of them
 	 */
 	private RowsRead readRows(ResultSet resultSet, int maxRows) throws SQLException {
 		RawRDBMSSelectWrapper wrapper = RawRDBMSSelectWrapper.wrapResultSet(resultSet, getDatabaseZoneId());
@@ -1077,9 +943,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	 * Opens a connection only the transaction uses. A pooled engine lends one from
 	 * its pool; otherwise a new connection is opened with the engine's settings, so
 	 * the shared engine connection is never part of the transaction.
-	 *
-	 * @return the connection, which {@link #releaseTransactionConnection} releases
-	 * @throws SQLException when the connection cannot be opened or set up
 	 */
 	private Connection openTransactionConnection() throws SQLException {
 		if (this.dataSource != null) {
@@ -1092,7 +955,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			}
 			this.queryUtil.enhanceConnection(connection);
 		} catch (SQLException | RuntimeException e) {
-			// the caller never gets this connection, so it has to be closed here
 			ConnectionUtils.closeConnection(connection);
 			throw e;
 		}
@@ -1103,12 +965,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	 * Restores and releases the transaction's connection. A pooled connection whose
 	 * transaction did not end cleanly is evicted instead of returned, so no one is
 	 * handed a connection with an open transaction.
-	 *
-	 * @param connection         the connection of the transaction
-	 * @param transactionEnded   whether the transaction was committed or rolled
-	 *                           back
-	 * @param originalAutoCommit the commit mode to restore, or null when it was not
-	 *                           read
 	 */
 	private void releaseTransactionConnection(Connection connection, boolean transactionEnded,
 			Boolean originalAutoCommit) {
@@ -1123,7 +979,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			}
 		}
 		if (!clean && this.dataSource != null) {
-			// evicting closes the connection for good and takes it out of the pool
 			this.dataSource.evictConnection(connection);
 			return;
 		}
@@ -1131,12 +986,10 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	}
 
 	/**
-	 * Closes a statement, which also closes its result set. The connection is
-	 * closed only when the engine is not connected.
-	 *
-	 * @param conn the connection that the statement ran on
-	 * @param rs   the result set, which closes with its statement
-	 * @param stmt the statement to close
+	 * 
+	 * @param conn
+	 * @param rs
+	 * @param stmt
 	 */
 	private void closeConnections(Connection conn, ResultSet rs, Statement stmt) {
 		if (isConnected()) {
@@ -1146,17 +999,13 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	}
 
 	/**
-	 * Checks whether a connection still works, with the test query from the
-	 * settings or with the driver when there is none. A test query that fails is
-	 * logged.
-	 *
-	 * @param conn the connection to check
-	 * @return true when the connection works
-	 * @throws SQLException if the driver cannot check the connection
+	 * 
+	 * @param conn
+	 * @return
+	 * @throws SQLException
 	 */
 	private boolean testIsConnectionValid(Connection conn) throws SQLException {
 		if (this.connectionTestQuery == null || this.connectionTestQuery.isEmpty()) {
-			// the driver gets one second to answer
 			return conn.isValid(1);
 		}
 
@@ -1172,53 +1021,11 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return false;
 	}
 
-	/**
-	 * Returns the type of a relational database.
-	 */
 	@Override
 	public DATABASE_TYPE getDatabaseType() {
 		return IDatabaseEngine.DATABASE_TYPE.RDBMS;
 	}
 
-	/**
-	 * Creates a wrapper that reads the rows of a SQL query.
-	 */
-	@Override
-	public IRawSelectWrapper createRawSelectWrapper() {
-		return new RawRDBMSSelectWrapper();
-	}
-
-	/**
-	 * Creates a wrapper that reads a SQL query as statements with a value for each
-	 * column.
-	 *
-	 * @deprecated use {@link #createRawSelectWrapper()}
-	 */
-	@Deprecated
-	@Override
-	public ISelectWrapper createSelectWrapper() {
-		return new RDBMSSelectWrapper();
-	}
-
-	/**
-	 * Creates a wrapper that reads the first three columns of a SQL query as a
-	 * subject, predicate and object.
-	 *
-	 * @deprecated use {@link #createRawSelectWrapper()}
-	 */
-	@Deprecated
-	@Override
-	public IConstructWrapper createSelectAsConstructWrapper() {
-		return new RDBMSSelectCheater();
-	}
-
-	/**
-	 * Runs a select query and returns its open result in a map. The keys are the
-	 * constants of {@link IRDBMSEngine} for the result set, the statement, the
-	 * connection and the pool. The caller closes them once the rows are read.
-	 * <p>
-	 * A query that fails closes what it opened before its failure is thrown.
-	 */
 	@Override
 	public Map<String, Object> execQuery(String query) throws SQLException {
 		Map<String, Object> map = new HashMap<>();
@@ -1256,7 +1063,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 					statementTimeout = stmt.getQueryTimeout();
 				}
 			} catch (Exception e2) {
-				classLogger.debug("Could not read the query timeout of the statement that timed out", e2);
+				// ignore
 			}
 			if (statementTimeout > 0) {
 				throw new SQLTimeoutException(
@@ -1265,13 +1072,11 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			}
 			throw e;
 		} catch (SQLException e) {
-			classLogger.error("Failed to execute query {}: {}", query, e.getMessage(), e);
+			classLogger.warn("Error with query {}", query);
+			classLogger.error("Failed to execute query: {}", e.getMessage(), e);
 			hasError = true;
 			throw e;
 		} finally {
-			// a failed query has no result to read, so it is closed here. The shared
-			// connection stays open for the other callers, and only a pooled one is given
-			// back
 			if (hasError) {
 				if (this.dataSource != null) {
 					ConnectionUtils.closeAllConnections(conn, stmt, rs);
@@ -1284,7 +1089,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		// references from the object we can't guarantee that they will not be null
 		// this makes it cleaner and less error prone.
 		map.put(IRDBMSEngine.RESULTSET_OBJECT, rs);
-		// the key tells the reader whether the connection belongs to the engine
 		if (isConnected()) {
 			map.put(IRDBMSEngine.CONNECTION_OBJECT, null);
 			map.put(IRDBMSEngine.ENGINE_CONNECTION_OBJECT, conn);
@@ -1299,10 +1103,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return map;
 	}
 
-	/**
-	 * Checks whether the engine has connected, through its pool or with its shared
-	 * connection. The connection itself is not tested.
-	 */
 	@Override
 	public boolean isConnected() {
 		if (this.useConnectionPooling) {
@@ -1311,18 +1111,11 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return engineConn != null && this.engineConnected;
 	}
 
-	/**
-	 * Says whether the settings ask for a connection pool.
-	 */
 	@Override
 	public boolean isConnectionPooling() {
 		return this.useConnectionPooling;
 	}
 
-	/**
-	 * Closes the OWL, then the pool or the shared connection. The open work of the
-	 * shared connection is committed first.
-	 */
 	@Override
 	public void close() throws IOException {
 		super.close();
@@ -1333,7 +1126,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				closeDataSource();
 			} else {
 				if (this.engineConn != null && !this.engineConn.isClosed()) {
-					// commit what is still open, so closing the connection does not lose it
 					if (!this.engineConn.getAutoCommit()) {
 						this.engineConn.commit();
 					}
@@ -1348,10 +1140,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Closes the connection pool. Without a pool nothing is done, and a failure is
-	 * logged and not thrown.
-	 */
 	@Override
 	public void closeDataSource() {
 		if (this.dataSource != null) {
@@ -1364,29 +1152,20 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Creates a parser that finds the tables, columns and joins of a SQL query.
-	 *
-	 * @return a new parser
-	 */
 	public AbstractQueryParser getQueryParser() {
 		return new SQLQueryParser();
 	}
 
-	/**
-	 * Shuts down an H2 database, which writes its data and closes its file. Nothing
-	 * is done for another kind of database, and a failure is logged and not thrown.
-	 */
 	protected void shutdown() {
+		// shift to grabing from query util
 		if (this.dbType == RdbmsTypeEnum.H2_DB) {
 			Connection conn = null;
 			Statement stmt = null;
 			try {
 				conn = getConnection();
 				stmt = conn.createStatement();
-				// this command makes H2 close every connection to the database and then its
-				// file
 				stmt.execute("SHUTDOWN");
+				// return to pool
 			} catch (Exception e) {
 				classLogger.error("Unable to shutdown.", e);
 			} finally {
@@ -1401,20 +1180,11 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Runs a delete and commits it. A delete that fails is rolled back, and its
-	 * failure is thrown.
-	 */
 	@Override
 	public void removeData(String query) throws SQLException {
 		executeWrite(query, false);
 	}
 
-	/**
-	 * Commits the shared connection. With a pool this only logs a warning, because
-	 * the code that uses a pooled connection has to commit it. A failure is logged
-	 * and not thrown.
-	 */
 	@Override
 	public void commit() {
 		try {
@@ -1432,10 +1202,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Closes the engine and deletes its folder and SMSS file, with the files of an
-	 * H2 database among them. A database on a server is not dropped.
-	 */
 	@Override
 	public void delete() {
 		classLogger.debug("Deleting RDBMS Engine: {}", this.engineName);
@@ -1453,19 +1219,11 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		super.delete();
 	}
 
-	/**
-	 * Gets the kind of database, such as H2 or MySQL.
-	 */
 	@Override
 	public RdbmsTypeEnum getDbType() {
 		return this.dbType;
 	}
 
-	/**
-	 * Sets whether a connection commits each statement on its own. This changes the
-	 * shared connection at once, and applies to every connection that the engine
-	 * opens or lends after this.
-	 */
 	@Override
 	public void setAutoCommit(boolean autoCommit) {
 		this.autoCommit = autoCommit;
@@ -1478,14 +1236,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Sets the isolation level of transactions. This changes the shared connection
-	 * at once, and applies to every connection that the engine opens or lends after
-	 * this.
-	 *
-	 * @param transactionIsolationType the level as a {@link Connection} constant,
-	 *                                 or -1 to set none
-	 */
 	public void setTransactionIsolationType(int transactionIsolationType) {
 		this.transactionIsolationType = transactionIsolationType;
 		if (this.engineConn != null) {
@@ -1500,14 +1250,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Creates the statement that inserts one row into a table, with a ? for each
-	 * column. The first argument is the table and the others are its columns.
-	 * Returns null when no column is given.
-	 * <p>
-	 * The caller closes the statement. With a pool, the caller closes its
-	 * connection too.
-	 */
 	@Override
 	public java.sql.PreparedStatement bulkInsertPreparedStatement(Object[] args) throws SQLException {
 		if (this.datasourceConnected && this.dataSource != null) {
@@ -1548,10 +1290,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return getPreparedStatement(sql.toString());
 	}
 
-	/**
-	 * Prepares a SQL statement. The caller closes the statement. With a pool, the
-	 * caller closes its connection too.
-	 */
 	@Override
 	public java.sql.PreparedStatement getPreparedStatement(String sql) throws SQLException {
 		if (this.datasourceConnected && this.dataSource != null) {
@@ -1569,7 +1307,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			throw e;
 		} finally {
 			if (error) {
-				// the caller gets no statement to close, so a pooled connection goes back here
 				if (this.datasourceConnected && this.dataSource != null && conn != null) {
 					conn.close();
 				}
@@ -1577,11 +1314,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Gets what the driver knows about the database, such as its version and
-	 * tables. Returns null when it cannot be read. With a pool, the caller closes
-	 * the connection of the metadata.
-	 */
 	@Override
 	public DatabaseMetaData getConnectionMetadata() {
 		if (this.datasourceConnected && this.dataSource != null) {
@@ -1598,7 +1330,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			classLogger.error("Failed to retrieve connection metadata: {}", e.getMessage(), e);
 		} finally {
 			if (error) {
-				// the caller gets no metadata to close, so a pooled connection goes back here
 				if (this.datasourceConnected && this.dataSource != null && conn != null) {
 					try {
 						conn.close();
@@ -1612,20 +1343,11 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return null;
 	}
 
-	/**
-	 * Creates an interpreter that turns a query structure into the SQL of this kind
-	 * of database.
-	 */
 	@Override
 	public IQueryInterpreter getQueryInterpreter() {
 		return this.queryUtil.getInterpreter(this);
 	}
 
-	/**
-	 * Sets the shared connection, and reads from it whether it is open and whether
-	 * it commits each statement on its own. The connection that it replaces is not
-	 * closed.
-	 */
 	@Override
 	public void setConnection(Connection engineConn) {
 		this.engineConn = engineConn;
@@ -1637,34 +1359,21 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		}
 	}
 
-	/**
-	 * Creates an empty CLOB with the given connection.
-	 */
 	@Override
 	public Clob createClob(Connection connection) throws SQLException {
 		return connection.createClob();
 	}
 
-	/**
-	 * Sets the SQL helper of this engine.
-	 */
 	@Override
 	public void setQueryUtil(AbstractSqlQueryUtil queryUtil) {
 		this.queryUtil = queryUtil;
 	}
 
-	/**
-	 * Gets the connection URL that is in use.
-	 */
 	@Override
 	public String getConnectionUrl() {
 		return this.connectionURL;
 	}
 
-	/**
-	 * Gets the name of the kind of database. An engine that has not opened yet
-	 * finds its kind in the given settings.
-	 */
 	@Override
 	public String getCatalogSubType(Properties smssProp) {
 		if (this.dbType == null) {
@@ -1680,11 +1389,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return this.dbType.getLabel();
 	}
 
-	/**
-	 * Returns true for H2 and SQLite, which keep their data in a file and lock it
-	 * while it is in use. An engine that has not opened yet finds its kind in its
-	 * settings.
-	 */
 	@Override
 	public boolean holdsFileLocks() {
 		if (this.dbType == null) {
@@ -1698,8 +1402,9 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 					: RdbmsTypeEnum.getEnumFromDriver(driver);
 		}
 
-		// every H2 database is treated as a file, although some run on a server. SQLite
-		// always is a file
+		// will assume all h2 are file locks (might not be the case but 99% of the
+		// time...)
+		// and then sqlite is always file based
 		if (this.dbType == RdbmsTypeEnum.H2_DB || this.dbType == RdbmsTypeEnum.SQLITE) {
 			return true;
 		}
@@ -1713,47 +1418,34 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	 * 
 	 */
 
-	/**
-	 * Lists the different values of a column. Returns null when the query fails.
-	 * The type names the column in one of these forms:
-	 * <ul>
-	 * <li>a SEMOSS URI that ends in the column and then the table</li>
-	 * <li>a property URI that ends in the column only, for which the OWL tells the
-	 * table</li>
-	 * <li>the text TABLE:COLUMN</li>
-	 * <li>one name that is both the table and the column</li>
-	 * </ul>
-	 */
 	@Override
 	public Vector<Object> getEntityOfType(String type) {
 		String table; // table in RDBMS
 		String column; // column of table in RDBMS
 		String query;
 
-		// in a property URI without a table, the second to last part is Contains. In
-		// any other SEMOSS URI, the last two parts are the column and the table
+		// ugh... for legacy stuff, we do not have the table name on the property
+		// so we need to do the check that the type is not "contains"
 		if (type.contains("http://semoss.org/ontologies") && !Utility.getClassName(type).equals("Contains")) {
 			// we are dealing with the physical uri which is in the form
 			// ...Concept/Column/Table
 			query = "SELECT DISTINCT " + Utility.getClassName(type) + " FROM " + Utility.getInstanceName(type);
 		} else if (type.contains("http://semoss.org/ontologies/Relation/Contains")) {// this is such a mess...
-			// ask the OWL which table has this property
 			String xmlQuery = "SELECT ?concept WHERE { ?concept rdfs:subClassOf <http://semoss.org/ontologies/Concept>. ?concept <http://www.w3.org/2002/07/owl#DatatypeProperty> <"
 					+ type + ">}";
-			org.eclipse.rdf4j.query.TupleQueryResult ret = (org.eclipse.rdf4j.query.TupleQueryResult) this
+			org.openrdf.query.TupleQueryResult ret = (org.openrdf.query.TupleQueryResult) this
 					.execOntoSelectQuery(xmlQuery);
 			String conceptURI = null;
 			try {
 				if (ret.hasNext()) {
-					org.eclipse.rdf4j.query.BindingSet row = ret.next();
+					org.openrdf.query.BindingSet row = ret.next();
 					conceptURI = row.getBinding("concept").getValue().toString();
 				}
-			} catch (org.eclipse.rdf4j.query.QueryEvaluationException e) {
+			} catch (org.openrdf.query.QueryEvaluationException e) {
 				classLogger.error("Failed to evaluate ontology query for type '{}': {}", type, e.getMessage(), e);
 			}
 			query = "SELECT DISTINCT " + Utility.getInstanceName(type) + " FROM " + Utility.getInstanceName(conceptURI);
 		} else if (type.contains(":")) {
-			// the table is between the first dash, if there is one, and the colon
 			int tableStartIndex = type.indexOf("-") + 1;
 			int columnStartIndex = type.indexOf(":") + 1;
 			table = type.substring(tableStartIndex, columnStartIndex - 1);
@@ -1779,18 +1471,9 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return null;
 	}
 
-	/**
-	 * Reads the first columns of each row into a list. With one column, an entry of
-	 * the list is the value itself. With more columns, it is a list of the values
-	 * in the row. A failure is logged, and the rows that were read before it are
-	 * returned. The result set is not closed.
-	 *
-	 * @param columns the number of columns to read, from the first one on
-	 * @param rs      the result set to read
-	 * @return the values of each row
-	 */
 	public Vector getColumnsFromResultSet(int columns, ResultSet rs) {
 		Vector retVector = new Vector();
+		// each value is an array in itself as well
 		try {
 			while (rs.next()) {
 				ArrayList list = new ArrayList();
@@ -1814,17 +1497,13 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return retVector;
 	}
 
-	/**
-	 * Describes a query that joins two related tables for some rows of the first
-	 * one, and asks the interpreter of this engine for its text.
-	 *
-	 * @param fromType      the physical URI of the concept to start from
-	 * @param toType        the physical URI of the concept that is related to it
-	 * @param fromInstances the URIs of the instances to start from, or null for all
-	 *                      of them
-	 * @return the text that the interpreter gives
-	 */
+	// traverse from a type to a type
 	public String traverseOutputQuery(String fromType, String toType, List<String> fromInstances) {
+		/*
+		 * 1. Get the relation for the type 2. For every relation create a join 3. If
+		 * Properties are included get the properties 4. Add the properties 5. For
+		 * every, type
+		 */
 		IQueryInterpreter builder = getQueryInterpreter();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.setEngine(this);
@@ -1840,8 +1519,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				+ "> <http://semoss.org/ontologies/Relation>}" + "}";
 
 		String relationName = getRelation(relationQuery);
-		// a relation from the first concept to the second one puts the first table
-		// first in the join. Otherwise the second table goes first
 		if (relationName != null && relationName.length() != 0) {
 			qs.addRelation(fromTableName, toTableName, "inner.join");
 		} else {
@@ -1854,7 +1531,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			for (int fromIndex = 0; fromIndex < fromInstances.size(); fromIndex++) {
 				simpleFromInstances.add(Utility.getInstanceName(fromInstances.get(fromIndex)));
 			}
-			// keep only the rows of the first table that are one of these instances
 			NounMetadata lComparison = new NounMetadata(fromTableName, PixelDataType.COLUMN);
 			NounMetadata rComparison = new NounMetadata(simpleFromInstances, PixelDataType.CONST_STRING);
 			IQueryFilter simple = new SimpleQueryFilter(lComparison, "==", rComparison);
@@ -1865,28 +1541,18 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		return retQuery;
 	}
 
-	/**
-	 * Runs a query on the OWL and gives the first relation that is not the base
-	 * relation. The base relation is given when the OWL has no other.
-	 *
-	 * @param query the query, with the variable {@code relation}
-	 * @return the URI of the relation, or null when the OWL has none
-	 */
 	private String getRelation(String query) {
 		String relation = null;
 		try {
-			org.eclipse.rdf4j.query.TupleQueryResult tqr = (org.eclipse.rdf4j.query.TupleQueryResult) execOntoSelectQuery(
-					query);
+			org.openrdf.query.TupleQueryResult tqr = (org.openrdf.query.TupleQueryResult) execOntoSelectQuery(query);
 			while (tqr.hasNext()) {
-				org.eclipse.rdf4j.query.BindingSet bs = tqr.next();
+				org.openrdf.query.BindingSet bs = tqr.next();
 				relation = bs.getBinding("relation").getValue() + "";
-				// the base relation says nothing about the two concepts, so look for another
-				// one
 				if (!relation.equalsIgnoreCase("http://semoss.org/ontologies/Relation")) {
 					break;
 				}
 			}
-		} catch (org.eclipse.rdf4j.query.QueryEvaluationException e) {
+		} catch (org.openrdf.query.QueryEvaluationException e) {
 			classLogger.error("Failed to evaluate ontology relation query: {}", e.getMessage(), e);
 		}
 

@@ -206,40 +206,18 @@ public class AddNumbersReactor extends AbstractReactor {
 | `.key(name, key -> key.type(Integer.class).description(text))` | A key's type and description together. |
 | `.key(name, key -> key.list(String.class).description(text))` | A key that takes a list, with the type of its items. |
 | `.key(name, key -> key.required(true))` | Whether the key must be passed, for the MCP tool and the OpenAPI contract. |
-| `.key(name, key -> key.type(Integer.class).minimum(1).maximum(100))` | Which values the key takes. See [Saying Which Values a Key Takes](#saying-which-values-a-key-takes). |
 | `.output(String.class, text)` | What the reactor returns. `.outputList(String.class, text)` declares a list. |
 | `.noKeys()` | The reactor takes no keys on purpose. |
 
--   **Types**: A key or output takes `String`, `Integer`, `Long`, `Double`, `Boolean`, an enum, `Map`, `List`, a record, or `Object` for any value. In the MCP tool, `String` and enums become `string`, `Integer` and `Long` become `integer`, `Double` becomes `number`, `Boolean` becomes `boolean`, lists become `array`, and `Map` and records become `object`. An enum lists its values and a record its fields. A typed key lets an agent pass `25` rather than `"25"`.
+-   **Types**: A key or output takes `String`, `Integer`, `Long`, `Double`, `Boolean`, an enum, `Map`, `List`, a record, or `Object` for any value. In the MCP tool, `String` and enums become `string`, `Integer` and `Long` become `integer`, `Double` becomes `number`, `Boolean` becomes `boolean`, lists become `array`, and `Map` and records become `object`. A typed key lets an agent pass `25` rather than `"25"`.
 -   **Metadata only**: `keysToGet` and `keyRequired` decide how `organizeKeys()` reads a call's inputs; the definition describes them. Every key the definition names is one in `keysToGet`.
 -   **Placement**: `getReactorDefinition()` is the last method in the reactor class.
 
-### Saying Which Values a Key Takes
-
-A key says which values it takes with the keywords of [JSON Schema 2020-12](https://json-schema.org/draft/2020-12/json-schema-validation), the schema language of MCP tools and OpenAPI 3.1. Each method writes the keyword of the same name, except where the table names another.
-
-| Key | Methods |
-| --- | --- |
-| Any | `allowedValues` (`enum`), `defaultValue` (`default`), `examples`, `deprecated` |
-| Number | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` |
-| Text | `minLength`, `maxLength`, `pattern`, `format` |
-| List | `minItems`, `maxItems`, `uniqueItems` |
-| Map | `minProperties`, `maxProperties` |
-
-```java
-.key("limit", key -> key.type(Integer.class).description("How many rows to return").minimum(1).defaultValue(25))
-.key("period", key -> key.description("The period to report on").allowedValues(List.of("day", "week", "month")))
-.key("tags", key -> key.list(String.class).description("The tags to apply").minItems(1).uniqueItems(true))
-```
-
--   **Refused values**: Set a limit when the reactor refuses the values outside it, and keep the check in `execute()`. When the reactor adjusts a value instead, such as lowering a limit to the most it returns, say so in the key's description.
--   **Defaults**: A tool call that leaves out a key with a `defaultValue` passes that value to the reactor, in its own type.
-
 ### Where the Definition Is Read
 
--   **MCP tools**: `MakePixelMCP` scans the app's compiled reactors and writes each one as a tool in the app's `assets/mcp/pixel_mcp.json`. The description becomes the tool's `description`, each key becomes an `inputSchema` property with its type, its description and the values it takes, the required keys are listed in `required`, and the output becomes the tool's `outputSchema`. Agents and rooms that use the app read these tools to decide when to call the reactor and what to pass it. [MCP Tools and `_meta` Options](../agents/mcp_tools.md) covers the execution and display settings a reactor sets through `getMcpToolMetadata()`.
+-   **MCP tools**: `MakePixelMCP` scans the app's compiled reactors and writes each one as a tool in the app's `assets/mcp/pixel_mcp.json`. The description becomes the tool's `description`, each key becomes an `inputSchema` property with its type and description, the required keys are listed in `required`, and the output becomes the tool's `outputSchema`. Agents and rooms that use the app read these tools to decide when to call the reactor and what to pass it. [MCP Tools and `_meta` Options](../agents/mcp_tools.md) covers the execution and display settings a reactor sets through `getMcpToolMetadata()`.
 -   **Pixel help**: `AddNumbers --help;` returns the reactor's description, each input with its description, its MCP tool schema, and its response schema.
--   **OpenAPI (swagger)**: Every reactor in the SEMOSS `prerna` packages that declares a definition is published under `x-semoss-reactor` in the OpenAPI 3.1 document Monolith generates, and the TypeScript SDK in `semoss-ui/libs/sdk` is generated from that document. The description, key types, the values keys take and the output become the reactor's input and output schemas there. `docs/openapi.md` in the Monolith repository covers generating the document and the SDK.
+-   **OpenAPI (swagger)**: Every reactor in the SEMOSS `prerna` packages that declares a definition is published under `x-semoss-reactor` in the OpenAPI 3.1 document Monolith generates, and the TypeScript SDK in `semoss-ui/libs/sdk` is generated from that document. The description, key types and output become the reactor's input and output schemas there. `docs/openapi.md` in the Monolith repository covers generating the document and the SDK.
 
 ## Deploying and Using Custom Reactors
 
@@ -260,7 +238,7 @@ As per the `SEMOSS/backend-training` repository's `README.md`:
         LoadApp(project = "<your-project-id>");
         CompileAppReactors(project = "<your-project-id>");
         ```
-        Replace `<your-project-id>` with the actual ID of your project. `LoadApp` sets the insight's context to your project, so the insight finds the project's custom reactors, Python files, and MCP tools. It returns a message and the project's named dependencies, each dependency name mapped to its engine or project id. `CompileAppReactors` clears the project's cached classes, compiles the reactors in its `assets/java` directory, and returns the compiler output. Add `release = true` to save the compiled reactors to cloud storage so every container picks them up; a release takes edit access to the project.
+        Replace `<your-project-id>` with the actual ID of your project. `LoadApp` sets the insight's context to your project, so the insight finds the project's custom reactors, Python files, and MCP tools. `CompileAppReactors` clears the project's cached classes, compiles the reactors in its `assets/java` directory, and returns the compiler output. Add `release = true` to save the compiled reactors to cloud storage so every container picks them up; a release takes edit access to the project.
 
 3.  **Publishing as MCP Tools**:
     *   To let agents call your reactors, generate the app's Pixel MCP tools after compiling:
@@ -322,7 +300,7 @@ try (Connection connection = database.getConnection();
 }
 ```
 
--   **An app that works for people with no access to the engine**: An app often inserts into a database or adds a file to a storage engine for people who cannot open that engine themselves. An owner of the engine gives the app a permission on it, on the engine's Access Control tab, in Apps, and the app's reactors then use the engine with that permission, whoever runs them. A project's owner gives an app a permission on the project the same way. `READ_ONLY` covers the read methods, and `EDIT` adds the writes and the connection. The same section lists the apps an engine gives a permission to and takes one away; see [engine access](../platform_services/engine_access.md#giving-an-app-an-agent-or-an-engine-a-permission) for the endpoints behind it.
+-   **An app that works for people with no access to the engine**: An app often inserts into a database or adds a file to a storage engine for people who cannot open that engine themselves. An owner of the engine gives the app a permission on it, on the engine's Access Control tab, in Apps, and the app's reactors then use the engine with that permission, whoever runs them. `READ_ONLY` covers the read methods, and `EDIT` adds the writes and the connection. The same section lists the apps an engine gives a permission to and takes one away; see [engine access](../platform_services/engine_access.md#giving-an-app-or-an-engine-a-permission-on-an-engine) for the endpoints behind it.
 -   **A call the reactor has no permission for**: It throws with the engine id, the level the call needs and the method, such as `Engine <id> does not exist or neither the user nor the app has EDIT permission on it, which a custom reactor needs to call getConnection`.
 -   **SQL for the engine's dialect**: `database.getQueryUtil()` builds SQL for the engine's type. The engine's user name, password and connection URL stay with the engine.
 -   **The app's own project**: A reactor has `EDIT` on its own project, so it reads the project's insights database (`getInsightDatabase()`) and uses the project's Python process (`getProjectPyTranslator()`) for any user who can run it.
@@ -357,55 +335,6 @@ String created = HttpHelperUtility.postRequestStringBody("https://api.example.co
 -   **No response**: A server that cannot be reached, or that stays silent past the timeout, throws an `IllegalArgumentException` whose cause is the `IOException`.
 -   **Where a request can go**: Every request follows the admin's `BLACK_LIST_DOMAINS` and `WHITE_LIST_DOMAINS`, on the URL, on each redirect and on the addresses the host resolves to. A request a project's reactor sends to the cloud metadata service is refused. Localhost is open unless the admin blacklists it. A refused request throws an `IllegalArgumentException` that names the host. See the [project reactor sandbox](../platform_services/project_reactor_sandbox.md#http-requests).
 -   **Error messages**: Both exceptions name the full URL in their message. When a key travels as a query parameter, build the message a reactor returns from the status code and the address without its query string.
-
-## Running Work in Parallel
-
-A reactor runs work on other threads, such as one model call per document, with [SignedInTasks](../../src/prerna/util/SignedInTasks.java). `SignedInTasks.newVirtualThreadExecutor()` returns an `ExecutorService` whose tasks run on virtual threads, and each task runs as the user signed in on the reactor's thread, so its engine calls go through with that user's permission or the app's, exactly as the reactor's own calls do:
-
-```java
-try (ExecutorService llmExecutor = SignedInTasks.newVirtualThreadExecutor()) {
-    List<Future<ResponseMessage>> docCalls = new ArrayList<>();
-    for (JsonObject doc : documents) {
-        Room docRoom = RoomUtils.createRoomForStatelessAsk(docRoomKey, this.insight, modelEngine, "");
-        InputMessage msg = InputMessage.builder(docRoom) /* prompt + the document */ .build();
-        docCalls.add(llmExecutor.submit(() -> docRoom.ask(msg, modelEngine, null, false)));
-    }
-    for (Future<ResponseMessage> call : docCalls) {
-        ResponseMessage response = call.get(timeout, TimeUnit.SECONDS);
-        // merge the answers
-    }
-}
-```
-
--   **Who a task runs as**: The user signed in on the thread that submits it, with the request's insight and job, its log context and, with `CHROOT_ENABLE` on, the user's folder for the files it opens. A thread from `Executors`, a parallel stream or `CompletableFuture` has no signed in user, so the engine refuses its calls.
--   **Closing**: Closing the executor, as the `try` does, waits for every task. A `get` that times out leaves its task running; to stop the rest when one answer fails, call `llmExecutor.shutdownNow()` before leaving the `try`. It interrupts the running tasks and cancels the waiting ones.
--   **Virtual or platform threads**: A virtual thread executor suits many tasks that spend their time waiting, such as model calls and web requests: it runs up to `SignedInTasks.VIRTUAL_PARALLEL` (256) of its tasks at once, and the server runs up to `SignedInTasks.VIRTUAL_THREADS` (4096) across every reactor. `SignedInTasks.newExecutor()` runs tasks on platform threads the server shares, for work that keeps a processor busy: up to `SignedInTasks.PLATFORM_PARALLEL` (16) at once, and up to `SignedInTasks.PLATFORM_THREADS` (64) across the server.
--   **How many wait**: Either executor holds the tasks past the ones it runs, up to `SignedInTasks.MOST_WAITING` (1024), and starts them in the order they were submitted. A task past these limits makes `submit` throw `RejectedExecutionException`.
--   **Failures**: A task's exception comes back from `get` as the cause of an `ExecutionException`.
-
-## Caching Values
-
-A reactor keeps values between calls, such as a lookup it would otherwise repeat, in a [Caffeine](https://github.com/ben-manes/caffeine) cache. The platform shares its own Caffeine with every project, so the project's `pom.xml` needs no dependency for it:
-
-```java
-private static final Cache<String, Map<String, Object>> RATES = Caffeine.newBuilder()
-        .maximumSize(100)
-        .expireAfterWrite(Duration.ofMinutes(15))
-        .executor(Runnable::run)
-        .build();
-
-@Override
-public NounMetadata execute() {
-    organizeKeys();
-    String currency = this.keyValue.get(this.keysToGet[0]);
-    Map<String, Object> rates = RATES.get(currency, this::fetchRates);
-    return new NounMetadata(rates, PixelDataType.MAP);
-}
-```
-
--   **Who shares the values**: A cache in a static field holds its values for every user of the app, for as long as the app's classes are loaded; compiling its reactors again starts with an empty cache. A value that depends on what the user may see goes under a key that holds the user's id and login type, or in a cache the reactor makes for one call.
--   **Where the cache runs code**: The function given to `get` runs on the thread that calls the cache. `.executor(Runnable::run)` runs the cache's refreshes, removal listeners and other background work on that thread too, as its signed in user, so their engine calls and files follow that user's rules. Caffeine's default executor, `ForkJoinPool.commonPool()`, has no signed in user, so the engine refuses calls made there.
--   **Size and time**: A cache's values stay in the server's memory, so give every cache a `maximumSize` or `maximumWeight` and an expiry.
 
 ## Best Practices
 

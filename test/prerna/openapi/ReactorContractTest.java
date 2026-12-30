@@ -34,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
-import java.util.Map;
 
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
@@ -94,9 +93,7 @@ class ReactorContractTest {
 		@Override
 		public ReactorDefinition getReactorDefinition() {
 			return super.getReactorDefinition()
-					.key("a",
-							key -> key.list(String.class).description("Some names").required(true).minItems(1)
-									.maxItems(5))
+					.key("a", key -> key.list(String.class).description("Some names").required(true))
 					.key("b", key -> key.required(false)).outputList(Integer.class, "Some counts");
 		}
 	}
@@ -285,12 +282,10 @@ class ReactorContractTest {
 		assertEquals("Some names", a.description());
 		assertTrue(a.required(), "the definition can require a key keyRequired leaves out");
 		assertFalse(a.typeInferred());
-		assertEquals(Map.of("minItems", 1, "maxItems", 5), a.schemaKeywords());
 
 		ReactorContract.Input b = input(contract, "b");
 		assertFalse(b.required());
 		assertTrue(b.typeInferred(), "a key without a declared type keeps the default");
-		assertTrue(b.schemaKeywords().isEmpty());
 
 		assertEquals(List.class, contract.output().type());
 		assertEquals(Integer.class, contract.output().items());

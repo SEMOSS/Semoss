@@ -115,10 +115,10 @@ public class MicrosoftTeamsCreateChatReactor extends AbstractMicrosoftTeamsMessa
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Start a Microsoft Teams chat with one or more people, or find the existing one on one chat with somebody.")
-				.key(MEMBERS, key -> key.list(String.class).minItems(1).description(
-						"Email addresses or user ids of the other people in the chat, as a list. The signed in user is always included."))
-				.key(CHAT_TYPE, key -> key.allowedValues(MicrosoftTeamsMessageHelper.CHAT_TYPES).description(
-						"Optional kind of chat, either oneOnOne, which takes one other person, or group. Defaults to oneOnOne for one other person and group for several."))
+				.key(MEMBERS,
+						"Email addresses or user ids of the other people in the chat, passed as several values or as one comma separated value. The signed in user is always included.")
+				.key(CHAT_TYPE,
+						"Optional kind of chat, either oneOnOne or group. Defaults to oneOnOne for one other person and group for several.")
 				.key(TOPIC,
 						"Optional title for a group chat. Microsoft Teams does not let a one on one chat have one.");
 	}

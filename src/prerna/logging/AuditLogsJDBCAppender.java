@@ -57,9 +57,9 @@ import prerna.util.Utility;
 /**
  * Stores engine calls in the {@code AUDIT_LOGS} table: who called which engine
  * method, when, whether it succeeded, and its request and response when the
- * engine keeps them, with the secrets masked. Rows are queued and written in
- * the background by {@link AbstractBatchingJdbcAppender}, so a slow or
- * unreachable database never makes an engine call wait.
+ * engine keeps them. Rows are queued and written in the background by
+ * {@link AbstractBatchingJdbcAppender}, so a slow or unreachable database never
+ * makes an engine call wait.
  */
 @Plugin(name = "AuditLogsJDBCAppender", category = Core.CATEGORY_NAME, elementType = Appender.ELEMENT_TYPE)
 public class AuditLogsJDBCAppender extends AbstractBatchingJdbcAppender {
@@ -85,7 +85,6 @@ public class AuditLogsJDBCAppender extends AbstractBatchingJdbcAppender {
 			Column.text("INPUT_REACTOR_NAME", TEXT_LENGTH), Column.text("OUTPUT_REACTOR_NAME", TEXT_LENGTH),
 			Column.text("GUARDRAIL_ACTION", TEXT_LENGTH), Column.text("BILLED_SOURCE_TYPE", TEXT_LENGTH),
 			Column.text("BILLED_SUBJECT_ID", TEXT_LENGTH), Column.text("BILLED_SUBJECT_TYPE", TEXT_LENGTH),
-			Column.text("ACCESS_REASON", TEXT_LENGTH), Column.of("ACCESS_DETAILS", ColumnType.CLOB),
 			Column.of("MESSAGE", ColumnType.CLOB), Column.of("REQUEST", ColumnType.CLOB),
 			Column.of("RESPONSE", ColumnType.CLOB), Column.of("NUMBER_OF_TOKENS_IN_PROMPT", ColumnType.INTEGER),
 			Column.of("NUMBER_OF_TOKENS_IN_RESPONSE", ColumnType.INTEGER),
@@ -113,8 +112,7 @@ public class AuditLogsJDBCAppender extends AbstractBatchingJdbcAppender {
 			Map.entry("GUARDRAIL_ACTION", SemossLogUtils.GUARDRAIL_ACTION),
 			Map.entry("BILLED_SOURCE_TYPE", SemossLogUtils.BILLED_SOURCE_TYPE),
 			Map.entry("BILLED_SUBJECT_ID", SemossLogUtils.BILLED_SUBJECT_ID),
-			Map.entry("BILLED_SUBJECT_TYPE", SemossLogUtils.BILLED_SUBJECT_TYPE),
-			Map.entry("ACCESS_REASON", SemossLogUtils.ACCESS_REASON));
+			Map.entry("BILLED_SUBJECT_TYPE", SemossLogUtils.BILLED_SUBJECT_TYPE));
 
 	private final String engineId;
 	private volatile boolean customDatabaseReady = false;
@@ -149,12 +147,9 @@ public class AuditLogsJDBCAppender extends AbstractBatchingJdbcAppender {
 			put(values, column.getKey(), text(column.getValue(), contextData, message));
 		}
 		put(values, "IS_SUCCESS", success(contextData, message));
-		// the row is built from the event, so the layout's %maskMsg never runs on it.
-		// The message of an engine call has its request and response in it too
-		put(values, "MESSAGE", MaskingPatternConverter.mask(event.getMessage().getFormattedMessage()));
-		put(values, "REQUEST", JsonBodyMasker.mask(text(SemossLogUtils.REQUEST, contextData, message)));
-		put(values, "RESPONSE", JsonBodyMasker.mask(text(SemossLogUtils.RESPONSE, contextData, message)));
-		put(values, "ACCESS_DETAILS", text(SemossLogUtils.ACCESS_DETAILS, contextData, message));
+		put(values, "MESSAGE", event.getMessage().getFormattedMessage());
+		put(values, "REQUEST", text(SemossLogUtils.REQUEST, contextData, message));
+		put(values, "RESPONSE", text(SemossLogUtils.RESPONSE, contextData, message));
 		put(values, "NUMBER_OF_TOKENS_IN_PROMPT",
 				integer(SemossLogUtils.NUMBER_OF_TOKENS_IN_PROMPT, contextData, message));
 		put(values, "NUMBER_OF_TOKENS_IN_RESPONSE",

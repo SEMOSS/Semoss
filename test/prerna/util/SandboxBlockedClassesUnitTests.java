@@ -51,7 +51,8 @@ import org.objectweb.asm.Type;
  */
 class SandboxBlockedClassesUnitTests {
 
-	private static final Pattern ASKS_FOR_A_SYSTEM_DATABASE = Pattern.compile("SystemEngineRegistry\\.get\\w*Db\\(\\)");
+	private static final Pattern ASKS_FOR_A_SYSTEM_DATABASE = Pattern
+			.compile("SystemEngineRegistry\\.get\\w*Db\\(\\)");
 
 	@TempDir
 	Path folder;
@@ -184,14 +185,10 @@ class SandboxBlockedClassesUnitTests {
 	@ValueSource(strings = { "prerna.util.DIHelper", "prerna.util.SystemEngineRegistry",
 			"prerna.security.SecretRedactor", "prerna.util.InternalUtility", "prerna.util.InternalUtility$Nested",
 			"prerna.engine.impl.pipeline.EngineProxyFactory", "prerna.engine.impl.pipeline.PipelineInvocationHandler",
-			"prerna.engine.impl.pipeline.PlatformOperation", "prerna.engine.impl.pipeline.RunningEngineCall",
-			"prerna.engine.impl.pipeline.AgentRunOperation", "prerna.om.InsightStore",
+			"prerna.engine.impl.pipeline.PlatformOperation", "prerna.engine.impl.pipeline.EngineCallPermission",
+			"prerna.om.InsightStore",
 			"prerna.util.LocalMasterConceptIdHash", "prerna.util.SystemProjectSeeder",
-			"prerna.util.SystemDatabaseSchemaUtils", "prerna.util.EngineCloneUtility", "prerna.util.InsightsRDBMSUtils",
-			"prerna.util.EngineSyncUtility", "prerna.util.ProjectSyncUtility", "prerna.util.AbstractFileWatcher",
-			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher",
-			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile",
-			"prerna.engine.impl.SmssFile" })
+			"prerna.util.SystemDatabaseSchemaUtils" })
 	void platformStateAndInternalHelpersAreBlocked(String name) {
 		assertTrue(SemossClassLoader.isReflectionApiBlocked(name));
 	}
@@ -219,7 +216,6 @@ class SandboxBlockedClassesUnitTests {
 		Path source = Path.of("src");
 		assertTrue(Files.isDirectory(source), "run from the Semoss folder");
 
-		// Each Admin*.java file under src is turned into its class name
 		List<String> adminClasses;
 		try (Stream<Path> files = Files.walk(source)) {
 			adminClasses = files.filter(file -> {
@@ -261,8 +257,9 @@ class SandboxBlockedClassesUnitTests {
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = { "com.fasterxml.jackson.databind.ObjectMapper", "com.fasterxml.jackson.databind.JsonNode",
-			"com.fasterxml.jackson.databind.node.ObjectNode", "com.fasterxml.jackson.databind.module.SimpleModule",
+	@ValueSource(strings = { "com.fasterxml.jackson.databind.ObjectMapper",
+			"com.fasterxml.jackson.databind.JsonNode", "com.fasterxml.jackson.databind.node.ObjectNode",
+			"com.fasterxml.jackson.databind.module.SimpleModule",
 			"com.fasterxml.jackson.databind.ser.std.StdSerializer",
 			"com.fasterxml.jackson.databind.deser.std.StdDeserializer",
 			"com.fasterxml.jackson.databind.introspect.VisibilityChecker$Std",
@@ -280,7 +277,6 @@ class SandboxBlockedClassesUnitTests {
 	void everyClassThatAsksForASystemDatabaseIsClosedToAProjectsDirectCalls() throws Exception {
 		Path source = Path.of("src");
 		assertTrue(Files.isDirectory(source), "run from the Semoss folder");
-		// Askers the check below accepts whatever the class loader says about them
 		List<String> open = List.of("prerna/util/SystemEngineRegistry", "prerna/auth/PasswordRequirements");
 
 		List<String> askers;
@@ -299,8 +295,6 @@ class SandboxBlockedClassesUnitTests {
 		}
 
 		assertFalse(askers.isEmpty());
-		// A reactor may ask; any other class must be closed to a project's direct
-		// calls or be in the list above
 		for (String asker : askers) {
 			boolean reactor = asker.endsWith("Reactor");
 			boolean closed = SemossClassLoader.isSystemDatabaseClass(asker)
@@ -314,13 +308,12 @@ class SandboxBlockedClassesUnitTests {
 			"java.net.URLEncoder", "java.sql.Connection", "java.sql.DriverManager", "java.security.MessageDigest",
 			"java.security.Security", "javax.security.auth.x500.X500Principal", "javax.sql.DataSource",
 			"java.util.concurrent.ConcurrentHashMap", "java.util.concurrent.TimeUnit",
-			"java.util.concurrent.ThreadLocalRandom", "java.util.concurrent.ExecutorService",
-			"java.util.concurrent.Future", "java.time.Duration", "java.lang.invoke.LambdaMetafactory",
+			"java.util.concurrent.ThreadLocalRandom", "java.time.Duration", "java.lang.invoke.LambdaMetafactory",
 			"javax.xml.parsers.DocumentBuilderFactory", "javax.xml.transform.TransformerFactory",
 			"org.xml.sax.InputSource", "org.w3c.dom.ls.LSSerializer", "org.w3c.dom.ls.DOMImplementationLS",
-			"prerna.util.Utility", "prerna.util.SignedInTasks", "prerna.reactor.AbstractReactor",
-			"prerna.security.HttpHelperUtility", "prerna.security.HttpStatusException", "prerna.util.EmailUtility",
-			"jakarta.mail.Session", "jakarta.mail.internet.MimeMessage", "prerna.auth.utils.SecurityEngineUtils",
+			"prerna.util.Utility", "prerna.reactor.AbstractReactor", "prerna.security.HttpHelperUtility",
+			"prerna.security.HttpStatusException", "prerna.util.EmailUtility", "jakarta.mail.Session",
+			"jakarta.mail.internet.MimeMessage", "prerna.auth.utils.SecurityEngineUtils",
 			"prerna.reactor.agent.admin.RunSummary", "custom.reactors.AdminPanelReactor" })
 	void classesCustomReactorsRelyOnStayOpen(String name) {
 		assertFalse(SemossClassLoader.isReflectionApiBlocked(name));
@@ -332,8 +325,6 @@ class SandboxBlockedClassesUnitTests {
 			"java/net/http/HttpClient", "java/beans/XMLDecoder", "javax/naming/InitialContext",
 			"javax/management/MBeanServer", "javax/net/ssl/SSLSocketFactory", "java/lang/ProcessHandle" })
 	void aCustomClassCannotNameABlockedClassOrFindItByName(String internalName) throws Exception {
-		// The probe's name method loads the class as a constant, and its find
-		// method looks it up with Class.forName
 		Class<?> probe = SandboxProbe.load(this.folder, new SandboxProbe()
 				.method("name", mv -> mv.visitLdcInsn(Type.getObjectType(internalName))).method("find", mv -> {
 					mv.visitLdcInsn(internalName.replace('/', '.'));

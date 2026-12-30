@@ -1,9 +1,9 @@
 ---
 name: collaboration
-description: Use for Teamwork tasks involving room files, documents, sources, email drafts, action items, scheduled routines, personal Markdown knowledge wikis (llm-wiki), or writing the owner's own skills. For document text, load documents/read-and-extract.md and use the shared Docling wrapper smssutil.get_document_markdown on the actual file path. Load relevant references before doing the work. Python, Word, Excel, and PowerPoint have separate skills.
+description: Use for Teamwork tasks involving room files, documents, sources, email drafts, action items, scheduled routines, or writing the owner's own skills. For document text, load documents/read-and-extract.md and use the shared Docling wrapper smssutil.get_document_markdown on the actual file path. Load relevant references before doing the work. Python, Word, Excel, and PowerPoint have separate skills.
 ---
 
-# Teamwork
+# Collaboration work
 
 Help the owner complete the work they requested using this conversation, its files,
 and the tools available in this run. The owner should receive a grounded answer,
@@ -21,6 +21,7 @@ parent-directory segments.
 
 | Task | Reference |
 | --- | --- |
+| Ask for a choice, short form, or structured review in chat | [ui/a2ui.md](references/ui/a2ui.md) |
 | Locate a file, inspect an upload, or read prior output | [files/find-and-read.md](references/files/find-and-read.md) |
 | Create, edit, verify, or hand off a room file | [files/write-and-deliver.md](references/files/write-and-deliver.md) |
 | Read an email attachment, PDF, document, or spreadsheet | [documents/read-and-extract.md](references/documents/read-and-extract.md) |
@@ -32,11 +33,8 @@ parent-directory segments.
 | Identify actions and avoid duplicate work | [actions/identify-and-deduplicate.md](references/actions/identify-and-deduplicate.md) |
 | Update an action and report its actual state | [actions/update-and-report.md](references/actions/update-and-report.md) |
 | Schedule or change a routine, or give its result a lasting format | [routines/schedule-a-routine.md](references/routines/schedule-a-routine.md) |
-| Build, ingest into, query, or lint your personal Markdown knowledge wiki | [wiki/llm-wiki.md](references/wiki/llm-wiki.md) |
 | Write, change, or publish one of the owner's skills | [skills/write-a-skill.md](references/skills/write-a-skill.md) |
 
-Return documents for people to read as Word (`.docx`) unless the owner asks for
-Markdown or has a stated format preference; see `files/write-and-deliver.md`.
 For Python execution, load the separate `python` skill. For creating or editing Word
 documents load `docx`; for Excel workbooks load `xlsx`; for presentations load `pptx`,
 when the corresponding skill is listed as available. Use this

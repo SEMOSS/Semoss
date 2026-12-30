@@ -30,10 +30,8 @@ package prerna.auth.utils;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mockStatic;
-import static prerna.auth.utils.UnitTestUsageLimits.costADay;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -45,6 +43,10 @@ import com.google.gson.JsonObject;
 
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
+import prerna.auth.access.ModelUsageLimitRule;
+import prerna.auth.access.ModelUsageLimitRule.Counts;
+import prerna.auth.access.ModelUsageLimitRule.Metric;
+import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Utility;
 
@@ -54,13 +56,16 @@ import prerna.util.Utility;
  */
 class ModelUsageLimitAuditUnitTests {
 
+	private static ModelUsageLimit costADay(long micros) {
+		return ModelUsageLimit.of(List.of(new ModelUsageLimitRule(Metric.COST, micros, Window.DAY, Counts.EACH_PERSON)));
+	}
+
 	private static List<JsonObject> record(ModelUsageLimitKey key, ModelUsageLimit before, ModelUsageLimit after) {
 		List<JsonObject> events = new ArrayList<>();
 		try (var utility = mockStatic(Utility.class); var audit = mockStatic(UserAuditTrailUtils.class)) {
 			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
 			audit.when(() -> UserAuditTrailUtils.recordEvent(any())).thenAnswer(call -> {
-				events.add(
-						ProjectPermissionAuditUnitTests.AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject());
+				events.add(ProjectPermissionAuditUnitTests.AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject());
 				return null;
 			});
 			ModelUsageLimitAudit.recordAdminChange(null, key, before, after);
@@ -115,8 +120,8 @@ class ModelUsageLimitAuditUnitTests {
 		try (var utility = mockStatic(Utility.class); var audit = mockStatic(UserAuditTrailUtils.class)) {
 			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
 			audit.when(() -> UserAuditTrailUtils.recordEvent(any())).thenThrow(new IllegalStateException("down"));
-			assertDoesNotThrow(() -> ModelUsageLimitAudit.recordAdminChange(null, ModelUsageLimitKey.platform(), null,
-					costADay(1)));
+			assertDoesNotThrow(
+					() -> ModelUsageLimitAudit.recordAdminChange(null, ModelUsageLimitKey.platform(), null, costADay(1)));
 		}
 	}
 
@@ -126,12 +131,11 @@ class ModelUsageLimitAuditUnitTests {
 		try (var utility = mockStatic(Utility.class); var audit = mockStatic(UserAuditTrailUtils.class)) {
 			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
 			audit.when(() -> UserAuditTrailUtils.recordEvent(any())).thenAnswer(call -> {
-				events.add(
-						ProjectPermissionAuditUnitTests.AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject());
+				events.add(ProjectPermissionAuditUnitTests.AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject());
 				return null;
 			});
-			ModelUsageLimitAudit.recordRemovedBySemoss("m",
-					Map.of(ModelUsageLimitKey.direct("m", "jdoe", "NATIVE"), costADay(1_000_000)), "EXPIRED", true);
+			ModelUsageLimitAudit.recordRemovedWithExpiredGrant("m",
+					Map.of(ModelUsageLimitKey.direct("m", "jdoe", "NATIVE"), costADay(1_000_000)));
 		}
 
 		assertEquals(1, events.size());
@@ -141,27 +145,6 @@ class ModelUsageLimitAuditUnitTests {
 		assertEquals("m", event.get("engineId").getAsString());
 		JsonObject details = event.getAsJsonObject("detailsRaw");
 		assertEquals("EXPIRED", details.get("reason").getAsString());
-		assertTrue(details.get("removedWithGrant").getAsBoolean());
 		assertEquals("DIRECT", details.get("limitType").getAsString());
-	}
-
-	@Test
-	void aLimitRemovedOnItsOwnIsRecordedWithItsReasonAndNoGrant() {
-		List<JsonObject> events = new ArrayList<>();
-		try (var utility = mockStatic(Utility.class); var audit = mockStatic(UserAuditTrailUtils.class)) {
-			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
-			audit.when(() -> UserAuditTrailUtils.recordEvent(any())).thenAnswer(call -> {
-				events.add(
-						ProjectPermissionAuditUnitTests.AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject());
-				return null;
-			});
-			ModelUsageLimitAudit.recordRemovedBySemoss("m",
-					Map.of(ModelUsageLimitKey.direct("m", "jdoe", null), costADay(1_000_000)), "NO_ACCOUNT", false);
-		}
-
-		assertEquals(1, events.size());
-		JsonObject details = events.get(0).getAsJsonObject("detailsRaw");
-		assertEquals("NO_ACCOUNT", details.get("reason").getAsString());
-		assertFalse(details.has("removedWithGrant"));
 	}
 }

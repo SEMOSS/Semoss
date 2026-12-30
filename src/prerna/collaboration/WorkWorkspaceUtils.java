@@ -87,9 +87,6 @@ public final class WorkWorkspaceUtils {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
-		if (!CollaborationUtils.brainEnabled() && threadId != null && !threadId.isBlank()) {
-			threadId = BrainAdmit.ensureThread(user, threadId);
-		}
 		BrainThreadUtils.requireThread(ownerId, ownerType, threadId);
 		String stepId = CollaborationDbUtils.asString(step.get("id"));
 		String text = CollaborationDbUtils.asString(step.get("text"));
@@ -206,6 +203,8 @@ public final class WorkWorkspaceUtils {
 		return workspaces.computeIfAbsent(threadId, id -> {
 			Map<String, Object> w = new LinkedHashMap<>();
 			w.put("threadId", id);
+			// always empty: a thread's goals are its topics' goals, and the client still reads the field
+			w.put("goal", null);
 			w.put("steps", new ArrayList<>());
 			return w;
 		});

@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.project.api;
 
+import java.io.File;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TreeSet;
@@ -65,19 +67,10 @@ public interface IProject extends IEngine, IMCP {
 	String MCP_ENDPOINT = "MCP_ENDPOINT";
 	String MCP_AUTH_SCHEME = "MCP_AUTH_SCHEME";
 	String MCP_AUTH_TOKEN = "MCP_AUTH_TOKEN";
-	String MCP_TOKEN_ENDPOINT = "MCP_TOKEN_ENDPOINT";
-	String MCP_CLIENT_ID = "MCP_CLIENT_ID";
-	String MCP_ASSERTION_AUDIENCE = "MCP_ASSERTION_AUDIENCE";
-	String MCP_TOKEN_AUDIENCE = "MCP_TOKEN_AUDIENCE";
-	String MCP_PRIVATE_KEY_FILE = "MCP_PRIVATE_KEY_FILE";
-	String MCP_KEY_ID = "MCP_KEY_ID";
 
-	String MCP_CLIENT_REQUEST_TIMEOUT_SECONDS = "MCP_CLIENT_REQUEST_TIMEOUT_SECONDS";
-	String MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS = "MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS";
-	String MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS = "MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS";
-	String MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB = "MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB";
-
+	String DEPENDENCIES_FILE_SUFFIX = "_dependencies.json";
 	String BLOCK_FILE_NAME = "blocks.json";
+	String NOTEBOOK_FOLDER = ".notebooks";
 
 	/**
 	 * Project capabilities used to select the correct creation and lifecycle path.
@@ -284,42 +277,39 @@ public interface IProject extends IEngine, IMCP {
 	SemossDate getLastPublishDate();
 
 	/**
-	 * Returns the helper for the notebooks of this project's blocks app.
-	 *
-	 * @return the notebook helper, or null when the project has no blocks file
-	 * @deprecated blocks app notebooks are being phased out
+	 * 
+	 * @return
 	 */
 	@IgnoreEngineLogging
-	@Deprecated
-	@EngineAccess(AccessPermissionEnum.READ_ONLY)
-	INotebookHelper getBlocksNotebookHelper();
+	@EngineAccess(AccessPermissionEnum.EDIT)
+	List<File> writeNotebooks();
 
 	/**
-	 * Runs the notebooks of this project's blocks app in the given insight.
-	 *
-	 * @param insight           the insight the notebooks run in
-	 * @param inputReplacements the values for the app's inputs, by input name
-	 * @return the execution, or null when the project has no blocks file
-	 * @deprecated blocks app notebooks are being phased out
+	 * 
+	 * @return
 	 */
 	@IgnoreEngineLogging
-	@Deprecated
 	@EngineAccess(AccessPermissionEnum.READ_ONLY)
-	NotebookExecution executeBlocksNotebooks(Insight insight, Map<String, String> inputReplacements);
+	INotebookHelper getNotebookHelper();
 
 	/**
-	 * Returns the engines this project's blocks app uses, read from its blocks
-	 * file.
-	 *
-	 * @return the engine id for each variable name, or null when the project has no
-	 *         blocks file or it cannot be read
-	 * @deprecated blocks app notebooks are being phased out, and a project's
-	 *             dependencies are kept as its catalog dependencies
+	 * 
+	 * @param insight
+	 * @param inputReplacements
+	 * @return
 	 */
 	@IgnoreEngineLogging
-	@Deprecated
 	@EngineAccess(AccessPermissionEnum.READ_ONLY)
-	Map<String, String> getBlocksEngineDependencies();
+	NotebookExecution executeNotebooks(Insight insight, Map<String, String> inputReplacements);
+
+	/**
+	 * Gets only engine deps listed in the project
+	 * 
+	 * @return Map of the variable name to the engine id
+	 */
+	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
+	Map<String, String> getEngineDependencies();
 
 	/**
 	 * Return if an asset
@@ -486,10 +476,8 @@ public interface IProject extends IEngine, IMCP {
 	 * The project's sandbox secrets: its {@link OpenShellSecrets#SECRETS_PROP}
 	 * declaration and each {@link OpenShellSecrets#VALUE_PROP_PREFIX} value, and no
 	 * other setting. The platform hands them to the project's sandbox for everyone
-	 * who can open the project, as placeholders on OpenShell and as values in the
-	 * fakechroot and namespace jails ({@link prerna.util.sandbox.JailSecrets}); a
-	 * project's custom code reads them only for its owners, as it does the rest of
-	 * its settings.
+	 * who can open the project; a project's custom code reads them only for its
+	 * owners, as it does the rest of its settings.
 	 *
 	 * @return a copy holding only the sandbox secret settings, empty when there are
 	 *         none

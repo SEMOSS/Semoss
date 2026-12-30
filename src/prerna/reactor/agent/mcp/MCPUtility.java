@@ -34,6 +34,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -81,12 +82,10 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.MessageInputMedia;
 import prerna.engine.impl.model.message.ResponseMessage;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
-import prerna.engine.impl.pipeline.AgentRunOperation;
 import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
-import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossMCPException;
@@ -94,14 +93,11 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.AbstractTask;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.sablecc2.om.task.ITask;
-import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.MimeTypeUtility;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 import prerna.util.gson.GsonUtility;
-import prerna.util.sandbox.SandboxPaths;
 
 public final class MCPUtility {
 
@@ -149,9 +145,9 @@ public final class MCPUtility {
 	/** Names for {@link #UI_COMPONENT}; one name per kind of content. */
 	public static final String COMPONENT_EMAIL_COMPOSE = "email-compose";
 	public static final String COMPONENT_EMAIL_DRAFT = "email-draft";
+	public static final String COMPONENT_EMAIL_SEND = "email-send";
 	public static final String COMPONENT_CALENDAR_EVENT = "calendar-event";
 	public static final String COMPONENT_MEMORY = "memory";
-	public static final String COMPONENT_ORG_CHART = "org-chart";
 
 	/**
 	 * @deprecated Use {@link #SMSS_ENGINE_ID}, which is set for every engine type
@@ -274,6 +270,46 @@ public final class MCPUtility {
 	}
 
 	/**
+	 * Resolves a tool-produced relative file reference beneath its execution root.
+	 * Both paths are canonicalized so a symlink inside the root cannot escape it.
+	 *
+	 * @param rootFolderPath execution root supplied to the MCP tool
+	 * @param relativePath   tool-produced path relative to the execution root
+	 * @return canonical path to an existing regular file beneath the root
+	 * @throws IOException              when either path cannot be resolved
+	 * @throws IllegalArgumentException when the input is blank, absolute, outside
+	 *                                  the root, or not a regular file
+	 */
+	public static Path resolveContainedMcpFile(String rootFolderPath, String relativePath) throws IOException {
+		if (rootFolderPath == null || rootFolderPath.isBlank()) {
+			throw new IllegalArgumentException("MCP execution root must not be blank");
+		}
+		if (relativePath == null || relativePath.isBlank()) {
+			throw new IllegalArgumentException("MCP file reference must not be blank");
+		}
+
+		Path reference = Path.of(relativePath);
+		if (reference.isAbsolute()) {
+			throw new IllegalArgumentException("MCP file reference must be relative");
+		}
+
+		Path canonicalRoot = Path.of(rootFolderPath).toAbsolutePath().normalize().toRealPath();
+		Path candidate = canonicalRoot.resolve(reference).normalize();
+		if (!candidate.startsWith(canonicalRoot)) {
+			throw new IllegalArgumentException("MCP file reference is outside its execution root");
+		}
+
+		Path canonicalFile = candidate.toRealPath();
+		if (!canonicalFile.startsWith(canonicalRoot)) {
+			throw new IllegalArgumentException("MCP file reference resolves outside its execution root");
+		}
+		if (!Files.isRegularFile(canonicalFile, LinkOption.NOFOLLOW_LINKS)) {
+			throw new IllegalArgumentException("MCP file reference is not a regular file");
+		}
+		return canonicalFile;
+	}
+
+	/**
 	 * Executes a Python MCP tool function from the engine's {@code assets/py}
 	 * directory.
 	 * <p>
@@ -345,16 +381,13 @@ public final class MCPUtility {
 			Object propValue = null;
 			if (paramMap != null && paramMap.containsKey(propName)) {
 				propValue = paramMap.get(propName);
-			} else {
-				// the default is any JSON value, and null when there is none. toMap gives a
-				// list or a map in its Java form, which determineStringType writes as Python
-				propValue = thisProp.toMap().get("default");
+			} else if (thisProp.has("default")) {
+				propValue = thisProp.getString("default");
 			}
 			paramString.append(propName).append("=").append(PyUtils.determineStringType(propValue));
 		}
 
 		PyTranslator pyt = null;
-		boolean useUserSandbox = false;
 		if (engine instanceof IProject) {
 			String pyEngine = "user";
 			if (engine.getSmssProp().containsKey(Constants.USE_PYTHON)) {
@@ -369,16 +402,10 @@ public final class MCPUtility {
 			User user = insight.getUser();
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 				user.getSandbox().grantProject(user, engine.getEngineId());
-				useUserSandbox = (pyt == null);
 			}
 		}
 		if (pyt == null) {
 			pyt = insight.getPyTranslator();
-		}
-		// Resolve after the worker is started so
-		// cold-start deposits have been replayed.
-		if (useUserSandbox) {
-			pyFolderLoc = insight.getUser().getSandbox().resolvePath(pyFolderLoc).replace("\\", "/");
 		}
 
 		// Use a scope-namespaced alias so concurrent calls for different scopes
@@ -501,10 +528,9 @@ public final class MCPUtility {
 			// get the value
 			if (paramMap != null && paramMap.containsKey(propName)) {
 				propValue = paramMap.get(propName);
-			} else if (!thisProp.isNull("default")) {
-				// the default is any JSON value, such as a number or a list, and toPixelJson
-				// writes it as that type
-				propValue = thisProp.get("default");
+			} else if (thisProp.has("default")) {
+				// get the default value
+				propValue = thisProp.getString("default");
 			}
 			// if we have a value, add it
 			if (propValue != null) {
@@ -514,9 +540,15 @@ public final class MCPUtility {
 					paramString.append(", ");
 				}
 
-				// the model can send any text, so the value is written for the reactor
-				// to read back unchanged
-				paramString.append(propName).append("=").append(PixelUtility.toPixelJson(propValue));
+				paramString.append(propName).append("=");
+
+				// handle json by simple tostring
+				if (propValue instanceof JSONObject || propValue instanceof JSONArray) {
+					paramString.append(propValue.toString());
+				} else {
+					// use GSON
+					paramString.append(GSON.toJson(propValue));
+				}
 			}
 		}
 
@@ -875,6 +907,7 @@ public final class MCPUtility {
 	 * for direct lookup (short-prefix names) when provided, falling back to
 	 * UUID-regex parsing for legacy full-UUID-prefix names.
 	 */
+	@SuppressWarnings("unchecked")
 	public static void updateToolResponseWithProjectMeta(ResponseMessage response,
 			Map<String, JSONObject> mcpToolsJsonCache, Map<String, Map<String, Object>> llmNameToToolJson) {
 		if (mcpToolsJsonCache == null) {
@@ -895,10 +928,8 @@ public final class MCPUtility {
 			if (llmNameToToolJson != null && listedName != null && llmNameToToolJson.containsKey(listedName)) {
 				Map<String, Object> toolEntry = llmNameToToolJson.get(listedName);
 				Object rawMeta = toolEntry.get("_meta");
-				Map<String, Object> enrichedMeta = ValueUtils.toStringKeyMap(rawMeta);
-				if (enrichedMeta == null) {
-					enrichedMeta = new HashMap<>();
-				}
+				Map<String, Object> enrichedMeta = (rawMeta instanceof Map) ? (Map<String, Object>) rawMeta
+						: new HashMap<>();
 
 				String origFunctionName = (String) enrichedMeta.get(SMSS_FUNCTION_NAME);
 				if (origFunctionName == null) {
@@ -985,11 +1016,11 @@ public final class MCPUtility {
 					responseToolMap.put("_meta", mcpToolsJson.getJSONObject("_meta").toMap());
 				}
 
-				Map<String, Object> currentMeta = ValueUtils.toStringKeyMap(responseToolMap.get("_meta"));
+				Map<String, Object> currentMeta = (Map<String, Object>) responseToolMap.get("_meta");
 				if (currentMeta == null) {
 					currentMeta = new HashMap<>();
+					responseToolMap.put("_meta", currentMeta);
 				}
-				responseToolMap.put("_meta", currentMeta);
 
 				if (mcpTool != null && mcpTool.has("_meta")) {
 					Map<String, Object> toolMetaMap = mcpTool.getJSONObject("_meta").toMap();
@@ -1019,26 +1050,30 @@ public final class MCPUtility {
 	 * pinned routing inputs such as recording_file and project_id. Applying only
 	 * missing top-level values preserves every value the model/user supplied.
 	 */
+	@SuppressWarnings("unchecked")
 	private static void applyMissingArgumentDefaults(Map<String, Object> responseToolMap,
 			Map<String, Object> toolEntry) {
-		if (!(toolEntry.get("inputSchema") instanceof Map<?, ?> schema)
-				|| !(schema.get("properties") instanceof Map<?, ?> properties)) {
+		Object rawSchema = toolEntry.get("inputSchema");
+		if (!(rawSchema instanceof Map)) {
+			return;
+		}
+		Object rawProperties = ((Map<String, Object>) rawSchema).get("properties");
+		if (!(rawProperties instanceof Map)) {
 			return;
 		}
 
-		Map<String, Object> arguments = ValueUtils.toStringKeyMap(responseToolMap.get("arguments"));
-		if (arguments == null) {
-			arguments = new HashMap<>();
-		}
-		for (Map.Entry<?, ?> propertyEntry : properties.entrySet()) {
-			String name = String.valueOf(propertyEntry.getKey());
-			if (arguments.containsKey(name) || !(propertyEntry.getValue() instanceof Map<?, ?> property)) {
+		Object rawArguments = responseToolMap.get("arguments");
+		Map<String, Object> arguments = rawArguments instanceof Map ? (Map<String, Object>) rawArguments
+				: new HashMap<>();
+		for (Map.Entry<String, Object> propertyEntry : ((Map<String, Object>) rawProperties).entrySet()) {
+			if (arguments.containsKey(propertyEntry.getKey()) || !(propertyEntry.getValue() instanceof Map)) {
 				continue;
 			}
+			Map<String, Object> property = (Map<String, Object>) propertyEntry.getValue();
 			if (property.containsKey("default")) {
-				arguments.put(name, property.get("default"));
+				arguments.put(propertyEntry.getKey(), property.get("default"));
 			} else if (property.containsKey("const")) {
-				arguments.put(name, property.get("const"));
+				arguments.put(propertyEntry.getKey(), property.get("const"));
 			}
 		}
 		responseToolMap.put("arguments", arguments);
@@ -1267,7 +1302,7 @@ public final class MCPUtility {
 				import smssutil
 				filePath = '''%s'''
 				smssutil.get_all_function_names_from_file(filePath)
-				""".formatted(SandboxPaths.toWorkerPath(insight.getUser(), filePath, true).replace("'", "\\'"));
+				""".formatted(filePath.replace("'", "\\'"));
 		List<String> functionNames = (List<String>) insight.getPyTranslator().runDirectPy(script);
 		return functionNames;
 	}
@@ -1286,8 +1321,7 @@ public final class MCPUtility {
 				filePath = '''%s'''
 				function_name = '%s'
 				smssutil.remove_function_from_file(filePath, function_name)
-				""".formatted(SandboxPaths.toWorkerPath(insight.getUser(), filePath.replace("\\", "/"), true),
-				functionName);
+				""".formatted(filePath.replace("\\", "/"), functionName);
 		return (boolean) insight.getPyTranslator().runDirectPy(script);
 	}
 
@@ -1565,10 +1599,7 @@ public final class MCPUtility {
 		try {
 			return ToolExecutionResult.success(executeTool(engineId, toolName, paramMap, insight));
 		} catch (RuntimeException e) {
-			// the error is the model's tool result and is kept in the room's history, so
-			// a token a failed connector call quoted is taken out first
-			String message = e.getMessage() != null ? SecretRedactor.redactError(e.getMessage())
-					: e.getClass().getSimpleName();
+			String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
 			return ToolExecutionResult.error(message, message);
 		}
 	}
@@ -1584,12 +1615,11 @@ public final class MCPUtility {
 	 * <p>
 	 * Each MEDIA part holding base64 data is written to the room folder, and the
 	 * result is replaced by a {@code SEMOSSMultimodalToolResponse} envelope that
-	 * names those files relative to the room. Image and PDF references are turned
-	 * into the files' checked absolute paths only in the payload sent to the model,
-	 * where the model's Python client reads them (see
+	 * names those files relative to the room. Image and PDF references are expanded
+	 * back into inline data only in the payload sent to the model (see
 	 * {@code MessageUtils#toJsonArrayWithImageData}); other media is named in the
-	 * text only. Pixel response wrappers retain their other outputs and metadata in
-	 * a text block, with the inline media replaced by room file references. Raw
+	 * text only. Pixel response wrappers retain their other outputs and metadata
+	 * in a text block, with the inline media replaced by room file references. Raw
 	 * base64 returned by Pixel file readers follows the same media path.
 	 *
 	 * @param toolOutput the tool result, as returned by
@@ -1678,8 +1708,8 @@ public final class MCPUtility {
 		// the model's own words come first, then what became of the media
 		Object response = result instanceof JSONObject object ? object.opt(AskModelEngineResponse.RESPONSE) : null;
 		String responseText = response instanceof String ? ((String) response).trim() : "";
-		StringBuilder text = new StringBuilder(
-				wrapped ? "" : responseText.isEmpty() ? String.join("\n\n", textChunks) : responseText);
+		StringBuilder text = new StringBuilder(wrapped ? ""
+				: responseText.isEmpty() ? String.join("\n\n", textChunks) : responseText);
 		if (text.length() > 0) {
 			text.append("\n\n");
 		}
@@ -1748,8 +1778,8 @@ public final class MCPUtility {
 				mimeType = MimeTypeUtility.DEFAULT_MIME_TYPE;
 			}
 			String extension = MimeTypes.getDefaultMimeTypes().forName(mimeType).getExtension();
-			JSONObject media = new JSONObject().put("base64Data", output).put("mimeType", mimeType).put("fileFormat",
-					extension.startsWith(".") ? extension.substring(1) : extension);
+			JSONObject media = new JSONObject().put("base64Data", output).put("mimeType", mimeType)
+					.put("fileFormat", extension.startsWith(".") ? extension.substring(1) : extension);
 			JSONObject part = new JSONObject().put("type", "MEDIA").put("mediaInfo", media);
 			pixel.put("output", new JSONObject().put(AskModelEngineResponse.PARTS, new JSONArray().put(part)));
 		} catch (IllegalArgumentException | MimeTypeException e) {
@@ -1805,14 +1835,12 @@ public final class MCPUtility {
 			throw new NullPointerException("Engine/Project is null");
 		}
 		if (engine instanceof IProject) {
-			if (!SecurityProjectUtils.userCanViewProject(user, engine.getEngineId())
-					&& !AgentRunOperation.runningAgentCanUse(engine.getEngineId(), true)) {
+			if (!SecurityProjectUtils.userCanViewProject(user, engine.getEngineId())) {
 				throw new IllegalArgumentException(
 						"Project " + engine.getEngineId() + " does not exist or user does not have access");
 			}
 		} else {
-			if (!SecurityEngineUtils.userCanViewEngine(user, engine.getEngineId())
-					&& !AgentRunOperation.runningAgentCanUse(engine.getEngineId(), false)) {
+			if (!SecurityEngineUtils.userCanViewEngine(user, engine.getEngineId())) {
 				throw new IllegalArgumentException(
 						"Engine " + engine.getEngineId() + " does not exist or user does not have access");
 			}
