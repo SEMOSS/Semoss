@@ -31,8 +31,8 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.ds.r.RDataTable;
 import prerna.ds.r.RSyntaxHelper;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.imports.ImportUtility;
+import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -51,7 +51,7 @@ public class GenerateFrameFromRVariableReactor extends AbstractRFrameReactor {
 		Logger logger = getLogger(CLASS_NAME);
 		init();
 		organizeKeys();
-		String varName = getStringFromKeyOrCurRow(ReactorKeysEnum.VARIABLE.getKey(), 0);
+		String varName = getVarName();
 		this.rJavaTranslator.executeEmptyR(RSyntaxHelper.asDataTable(varName, varName));
 		// recreate a new frame and set the frame name
 		String[] colNames = this.rJavaTranslator.getColumns(varName);
@@ -68,8 +68,8 @@ public class GenerateFrameFromRVariableReactor extends AbstractRFrameReactor {
 		ImportUtility.parseTableColumnsAndTypesToFlatTable(newTable.getMetaData(), colNames, colTypes, varName);
 		NounMetadata noun = new NounMetadata(newTable, PixelDataType.FRAME, PixelOperationType.FRAME_DATA_CHANGE,
 				PixelOperationType.FRAME_HEADERS_CHANGE);
-		if (getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), true)) {
-			this.insight.setCurrentFrame(newTable);
+		if (overrideFrame()) {
+			this.insight.setDataMaker(newTable);
 		}
 		// add the alias as a noun by default
 		if (varName != null && !varName.isEmpty()) {
@@ -79,14 +79,39 @@ public class GenerateFrameFromRVariableReactor extends AbstractRFrameReactor {
 		return noun;
 	}
 
+	private boolean overrideFrame() {
+		GenRowStruct overrideGrs = this.store.getGenRowStruct(ReactorKeysEnum.OVERRIDE.getKey());
+		if (overrideGrs != null && !overrideGrs.isEmpty()) {
+			return (boolean) overrideGrs.get(0);
+		}
+		// default is to override
+		return true;
+	}
+
+	/**
+	 * Get the input being the r variable name
+	 * 
+	 * @return
+	 */
+	private String getVarName() {
+		// key based
+		GenRowStruct overrideGrs = this.store.getGenRowStruct(ReactorKeysEnum.VARIABLE.getKey());
+		if (overrideGrs != null && !overrideGrs.isEmpty()) {
+			return (String) overrideGrs.get(0);
+		}
+		// first input
+		return this.curRow.get(0).toString();
+	}
+
+	///////////////////////// KEYS /////////////////////////////////////
+
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Turns an R variable into a frame of the insight: it converts the variable to a data.table, cleans its column names and stores the frame under the variable's name. By default it also becomes the insight's current frame.")
-				.key(ReactorKeysEnum.OVERRIDE,
-						key -> key.type(Boolean.class).description(
-								"Whether the new frame becomes the insight's current frame (default true)."))
-				.key(ReactorKeysEnum.VARIABLE, "Name of the r variable");
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.VARIABLE.getKey())) {
+			return "Name of the r variable";
+		} else {
+			return super.getDescriptionForKey(key);
+		}
 	}
 
 }

@@ -33,43 +33,38 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.Hashtable;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
+import prerna.auth.User;
 import prerna.poi.main.helper.CSVFileHelper;
 import prerna.poi.main.helper.FileHelperUtil;
 import prerna.query.querystruct.CsvQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.reactor.qs.AbstractQueryStructReactor;
 import prerna.security.HttpHelperUtility;
-import prerna.util.FileSystemUtil;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
-/**
- * Reads a Google Sheet or a csv file from the user's Google Drive. The file is
- * downloaded to the insight folder, and the import deletes it.
- */
 public class GoogleFileRetrieverReactor extends AbstractQueryStructReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(GoogleFileRetrieverReactor.class);
+	private static final String CLASS_NAME = GoogleFileRetrieverReactor.class.getName();
 
 	public GoogleFileRetrieverReactor() {
 		this.keysToGet = new String[] { "id", "type" };
 	}
 
 	@Override
-	protected void init() {
-		requireLogin(AuthProvider.GOOGLE);
-		super.init();
-	}
-
-	@Override
 	protected SelectQueryStruct createQueryStruct() {
-		String accessToken = requireLogin(AuthProvider.GOOGLE).getAccess_token();
+
 		// get keys
+		Logger logger = getLogger(CLASS_NAME);
 		organizeKeys();
 		String fileID = this.keyValue.get(this.keysToGet[0]);
 		if (fileID == null || fileID.length() <= 0) {
@@ -80,29 +75,58 @@ public class GoogleFileRetrieverReactor extends AbstractQueryStructReactor {
 			throw new IllegalArgumentException("Need to specify file type");
 		}
 
+		// get access token
+		String accessToken = null;
+		User user = this.insight.getUser();
+		try {
+			if (user == null) {
+				Map<String, Object> retMap = new HashMap<String, Object>();
+				retMap.put("type", "google");
+				retMap.put("message", "Please login to your Google account");
+				throwLoginError(retMap);
+			} else if (user != null) {
+				AccessToken msToken = user.getAccessToken(AuthProvider.GOOGLE);
+				accessToken = msToken.getAccess_token();
+			}
+		} catch (Exception e) {
+			Map<String, Object> retMap = new HashMap<String, Object>();
+			retMap.put("type", "google");
+			retMap.put("message", "Please login to your Google account");
+			throwLoginError(retMap);
+		}
+
+		// Initialize variables
+		Hashtable params = new Hashtable();
 		CsvQueryStruct qs = new CsvQueryStruct();
 
-		// the download goes into the insight folder
-		String filePath = Utility.normalizePath(this.insight.getInsightFolder()) + DIR_SEPARATOR
-				+ Utility.getRandomString(10) + ".csv";
-		// a Google Sheet is exported as csv, and a csv file is downloaded as it is
+		// filepath for the download/export
+		String filePath = Utility.getDIHelperProperty(Constants.INSIGHT_CACHE_DIR) + "\\"
+				+ Utility.getDIHelperProperty(Constants.CSV_INSIGHT_CACHE_FOLDER);
+		filePath += "\\" + Utility.getRandomString(10) + ".csv";
+		filePath = filePath.replace("\\", "/");
 		String url_str = null;
-		Map<String, Object> params = new HashMap<>();
 		if (type.contains("google-apps.spreadsheet")) {
 			url_str = "https://www.googleapis.com/drive/v3/files/" + fileID + "/export";
+			params = new Hashtable();
 			params.put("mimeType", "text/csv");
 		} else if (type.contains("text/csv")) {
 			url_str = "https://www.googleapis.com/drive/v3/files/" + fileID;
+			params = new Hashtable();
 			params.put("alt", "media");
 		} else {
 			throw new IllegalArgumentException("Illegal file type");
 		}
-		File outputFile = new File(filePath);
-		try (BufferedReader br = HttpHelperUtility.getRequestReader(HttpHelperUtility.getSystemClient(),
-				HttpHelperUtility.withQueryParameters(url_str, params),
-				Map.of("Authorization", "Bearer " + accessToken));
-				BufferedWriter target = new BufferedWriter(new FileWriter(outputFile));) {
+		BufferedWriter target = null;
+		try {
+			BufferedReader br = HttpHelperUtility.getHttpStream(url_str, accessToken, params, true);
+
+			// create a file
+
+			File outputFile = new File(filePath);
+
+			target = new BufferedWriter(new FileWriter(outputFile));
 			String data = null;
+
 			while ((data = br.readLine()) != null) {
 				target.write(data);
 				target.write("\n");
@@ -122,18 +146,23 @@ public class GoogleFileRetrieverReactor extends AbstractQueryStructReactor {
 			helper.clear();
 			qs.merge(this.qs);
 			qs.setFilePath(filePath);
-			// a download is fetched again on every run, so the import deletes the file once
-			// its rows are in the frame
-			qs.setSource(CsvQueryStruct.ORIG_SOURCE.API_CALL);
 			qs.setDelimiter(',');
 			qs.setColumnTypes(dataTypes);
 			qs.setAdditionalTypes(additionalDataTypes);
 			return qs;
 		} catch (IOException e) {
-			classLogger.error("Failed to download the Google file {}", Utility.cleanLogString(fileID), e);
-			// nothing imports a failed download, so remove what was written of it
-			FileSystemUtil.deleteFileIfExists(outputFile);
-			throw new IllegalArgumentException("Could not download the Google file", e);
+			classLogger.error(Constants.STACKTRACE, e);
+		} finally {
+			if (target != null) {
+				try {
+					target.flush();
+					target.close();
+				} catch (IOException e) {
+					logger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
+
+		return qs;
 	}
 }

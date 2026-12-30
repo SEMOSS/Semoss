@@ -30,15 +30,13 @@ package prerna.tcp.client;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.IReactor;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.tcp.PayloadStruct;
 
 public class CustomReactorWrapper extends AbstractReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(CustomReactorWrapper.class);
 
 	// this takes the custom reactor
 	// sets up to go across socket
@@ -46,34 +44,34 @@ public class CustomReactorWrapper extends AbstractReactor {
 	public IReactor realReactor = null;
 	public String reactorCallName = null;
 	SocketClient sc = null;
+	private static final Logger logger = LogManager.getLogger(WrapperManager.class);
 
+	
+	
 	@Override
 	public NounMetadata execute() {
-		sc = this.insight.getUser().getJavaSocketClient(true);
-
+		sc = (SocketClient)this.insight.getUser().getPythonSocketClient(true);
+		
 		InsightSerializer is = new InsightSerializer(this.insight);
 		is.serializeInsight(false);
-
+		
 		PayloadStruct ps = new PayloadStruct();
-		ps.operation = PayloadStruct.OPERATION.REACTOR;
-
+		ps.operation = ps.operation.REACTOR;
+		
 		// set everything from the noun store
 		// hopefully this serializes well
-		ps.payload = new Object[] { this.store };
-		ps.payloadClasses = new Class[] { this.store.getClass() };
+		ps.payload = new Object [] {this.store};
+		ps.payloadClasses = new Class[] {this.store.getClass()};
 		ps.objId = reactorCallName;
 		ps.insightId = this.insight.getInsightId();
-
-		PayloadStruct retStruct = (PayloadStruct) sc.executeCommand(ps);
-		if (retStruct == null) {
-			throw new SemossPixelException("The Java worker did not return a result for reactor " + reactorCallName);
-		}
-		classLogger.info("Got the response for reactor {}", reactorCallName);
-
-		if (retStruct.ex != null) {
-			classLogger.error("Reactor {} failed in the Java worker: {}", reactorCallName, retStruct.ex);
+		
+		PayloadStruct retStruct = (PayloadStruct)sc.executeCommand(ps);
+		logger.info("Got the response for reactor " + ps.payload[0]);
+		
+		// did we have an error?
+		if(retStruct.ex != null) {
 			return NounMetadata.getErrorNounMessage(retStruct.ex);
 		}
-		return (NounMetadata) retStruct.payload[0];
+		return (NounMetadata)retStruct.payload[0];
 	}
 }

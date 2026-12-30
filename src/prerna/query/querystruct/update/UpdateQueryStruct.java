@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import prerna.query.querystruct.AbstractQueryStruct;
+import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.IQuerySelector;
 
 @Deprecated
@@ -41,7 +42,6 @@ public class UpdateQueryStruct extends AbstractQueryStruct {
 	/**
 	 * Default constructor
 	 */
-	@Deprecated
 	public UpdateQueryStruct() {
 
 	}
@@ -49,7 +49,6 @@ public class UpdateQueryStruct extends AbstractQueryStruct {
 	//////////////////////////////////////////// SELECTORS
 	//////////////////////////////////////////// /////////////////////////////////////////////////
 
-	@Deprecated
 	@Override
 	public void addSelector(IQuerySelector selector) {
 		if (selector.getSelectorType() != IQuerySelector.SELECTOR_TYPE.COLUMN) {
@@ -61,12 +60,10 @@ public class UpdateQueryStruct extends AbstractQueryStruct {
 	//////////////////////////////////////////// VALUES
 	//////////////////////////////////////////// ////////////////////////////////////////////////////
 
-	@Deprecated
 	public List<Object> getValues() {
 		return this.values;
 	}
 
-	@Deprecated
 	public void setValues(List<Object> values) {
 		this.values = values;
 	}
@@ -76,7 +73,6 @@ public class UpdateQueryStruct extends AbstractQueryStruct {
 	 * @param incomingQS This method is responsible for merging "incomingQS's" data
 	 *                   with THIS querystruct
 	 */
-	@Deprecated
 	@Override
 	public void merge(AbstractQueryStruct incomingQS) {
 		super.merge(incomingQS);
@@ -101,14 +97,13 @@ public class UpdateQueryStruct extends AbstractQueryStruct {
 	 * 
 	 * @return
 	 */
-	@Deprecated
 	public UpdateQueryStruct getNewBaseQueryStruct() {
 		UpdateQueryStruct newQs = new UpdateQueryStruct();
 		newQs.setQsType(this.qsType);
-		if (this.qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE) {
+		if (this.qsType == SelectQueryStruct.QUERY_STRUCT_TYPE.ENGINE) {
 			newQs.setEngineId(this.engineId);
 			newQs.setEngine(this.engine);
-		} else if (this.qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.FRAME) {
+		} else if (this.qsType == SelectQueryStruct.QUERY_STRUCT_TYPE.FRAME) {
 			newQs.setFrame(this.frame);
 		}
 		newQs.setValues(this.values);

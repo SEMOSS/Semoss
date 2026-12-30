@@ -32,8 +32,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Map;
 import java.util.Properties;
-import java.util.stream.Stream;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
@@ -41,17 +41,15 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IGuardrailReactorFunctionEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.function.AbstractReactorFunctionEngine;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
-import prerna.io.connector.secrets.SecretsUtility;
-import prerna.security.SecretRedactor;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.UploadUtilities;
+import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
 public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractReactorFunctionEngine
@@ -69,13 +67,26 @@ public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractRea
 	protected boolean isMCPEnabled = false;
 
 	/**
-	 * Reads the settings every guardrail shares and prepares its folders.
-	 *
-	 * @param smssProp the guardrail's settings
-	 * @throws Exception if the guardrail cannot be opened
+	 * Init the general smss values
+	 * 
+	 * @param builder
+	 * @throws Exception
 	 */
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+	public void open(String smssFilePath) throws Exception {
+		setSmssFilePath(smssFilePath);
+		this.open(Utility.loadProperties(smssFilePath));
+	}
+
+	/**
+	 * Init the general smss values
+	 * 
+	 * @param builder
+	 * @throws Exception
+	 */
+	@Override
+	public void open(Properties smssProp) throws Exception {
+		setSmssProp(smssProp);
 		// this is because of some silly stuff on databases
 		if (this.smssProp.isEmpty()) {
 			return;
@@ -87,8 +98,17 @@ public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractRea
 
 		String engineIdAndName = SmssUtilities.getUniqueName(engineName, engineId);
 
-		this.smssProp.putAll(SecretsUtility.getEngineSettings(getCatalogType(), this.engineId, this.engineName));
-		SecretRedactor.recordSecrets(this.engineId, this.smssProp);
+		ISecrets secretStore = SecretsFactory.getSecretConnector();
+		if (secretStore != null) {
+			Map<String, Object> engineSecrets = secretStore.getEngineSecrets(getCatalogType(), this.engineId,
+					this.engineName);
+			if (engineSecrets == null || engineSecrets.isEmpty()) {
+				classLogger.info("No secrets found for {}", engineIdAndName);
+			} else {
+				classLogger.info("Successfully pulled secrets for {}", engineIdAndName);
+				this.smssProp.putAll(engineSecrets);
+			}
+		}
 
 		IEngine.CATALOG_TYPE eType = getCatalogType();
 		this.engineBaseFolder = EngineUtility.getSpecificEngineBaseFolder(eType, engineIdAndName);
@@ -106,32 +126,27 @@ public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractRea
 				// i will move everything you have into the assets folder
 				// with exception of .mv.db files
 				Path assetsPath = Path.of(this.engineAssetsFolder);
-				try (Stream<Path> stream = Files.list(Path.of(this.engineBaseFolder))) {
-					stream.forEach(item -> {
-						// skip if the item is already within app_root or app_root/versions
-						// this would really only be for the engine image
-						String fileName = item.getFileName().toString();
-						if (item.toString().replace("\\", "/").contains("/" + Constants.APP_ROOT_FOLDER + "/")
-								|| fileName.equals(Constants.APP_ROOT_FOLDER)) {
-							return; // skip
-						}
+				Files.list(Path.of(this.engineBaseFolder)).forEach(item -> {
+					// skip if the item is already within app_root or app_root/versions
+					// this would really only be for the engine image
+					String fileName = item.getFileName().toString();
+					if (item.toString().replace("\\", "/").contains("/" + Constants.APP_ROOT_FOLDER + "/")
+							|| fileName.equals(Constants.APP_ROOT_FOLDER)) {
+						return; // skip
+					}
 
-						if (!fileName.endsWith(".mv.db") && !fileName.endsWith(".jnl")
-								&& !fileName.endsWith(".sqlite")) {
-							try {
-								Path targetPath = assetsPath.resolve(item.getFileName());
-								classLogger.info("Performing asset restructure for {} -> {}", item, targetPath);
-								Files.move(item, targetPath, StandardCopyOption.REPLACE_EXISTING);
-							} catch (IOException e) {
-								classLogger.error(
-										"Failed to move legacy guardrail asset '{}' to '{}' while restructuring assets for {}",
-										item, assetsPath.resolve(item.getFileName()), engineIdAndName, e);
-							}
-						} else {
-							classLogger.info("Ignoring asset restructure for {}", item);
+					if (!fileName.endsWith(".mv.db") && !fileName.endsWith(".jnl") && !fileName.endsWith(".sqlite")) {
+						try {
+							Path targetPath = assetsPath.resolve(item.getFileName());
+							classLogger.info("Performing asset restructure for " + item + " > " + targetPath);
+							Files.move(item, targetPath, StandardCopyOption.REPLACE_EXISTING);
+						} catch (IOException e) {
+							classLogger.error(Constants.STACKTRACE, e);
 						}
-					});
-				}
+					} else {
+						classLogger.info("Ignoring asset restructure for " + item);
+					}
+				});
 			}
 			if (!AssetUtility.isGit(this.engineVersionFolder)) {
 				GitRepoUtils.init(this.engineVersionFolder);
@@ -144,12 +159,11 @@ public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractRea
 	@Override
 	public void delete() {
 		IEngine.CATALOG_TYPE eType = getCatalogType();
-		String engineIdAndName = SmssUtilities.getUniqueName(this.engineName, this.engineId);
-		classLogger.debug("Delete {} engine {}", eType, engineIdAndName);
+		classLogger.debug("Delete {} engine {}", eType, SmssUtilities.getUniqueName(this.engineName, this.engineId));
 		try {
 			this.close();
 		} catch (IOException e) {
-			classLogger.error("Failed to close {} engine {} during delete", eType, engineIdAndName, e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		File engineFolder = new File(this.engineBaseFolder);
@@ -158,7 +172,7 @@ public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractRea
 			try {
 				FileUtils.deleteDirectory(engineFolder);
 			} catch (IOException e) {
-				classLogger.error("Failed to delete {} engine folder {}", eType, engineFolder, e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		} else {
 			classLogger.info("{} engine folder {} does not exist", eType, engineFolder);
@@ -169,7 +183,7 @@ public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractRea
 		try {
 			FileUtils.forceDelete(smssFile);
 		} catch (IOException e) {
-			classLogger.error("Failed to delete {} engine smss {}", eType, this.smssFilePath, e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		// remove from DIHelper

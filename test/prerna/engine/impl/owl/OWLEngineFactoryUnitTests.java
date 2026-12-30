@@ -27,80 +27,61 @@
  *******************************************************************************/
 package prerna.engine.impl.owl;
 
+import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
+import prerna.engine.api.IDatabaseEngine;
+import prerna.engine.impl.rdf.RDFFileSesameEngine;
+import prerna.util.Utility;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Vector;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 
-import java.util.Vector;
-
-import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
-
-import prerna.engine.api.IDatabaseEngine;
-import prerna.engine.impl.rdf.RDFFileRDF4JEngine;
-import prerna.util.Utility;
-
-/**
- * Tests that {@link OWLEngineFactory} creates the reader and the writer of an
- * OWL file for the right engine.
- */
 public class OWLEngineFactoryUnitTests {
 
-	private OWLEngineFactory factory;
+    private OWLEngineFactory factory;
 
-	/**
-	 * The reader carries the id and name of the engine that the factory was created
-	 * for.
-	 */
-	@Test
-	void testGetReadOWL() {
+    @Test
+    void testGetReadOWL() {
 
-		try (MockedStatic<Utility> utilityMockedStatic = Mockito.mockStatic(Utility.class)) {
-			RDFFileRDF4JEngine rfse = mock(RDFFileRDF4JEngine.class);
+        try (MockedStatic<Utility> utilityMockedStatic = Mockito.mockStatic(Utility.class)) {
+            RDFFileSesameEngine rfse = mock(RDFFileSesameEngine.class);
 
-			// creating the factory loads the concepts, properties and relationships of the
-			// OWL, and the empty lists stand for an OWL that has none
-			Vector<String> empty = new Vector<>();
-			utilityMockedStatic.when(() -> Utility.getVectorOfReturn(anyString(), eq(rfse), eq(true)))
-					.thenReturn(empty);
-			Vector<String[]> emptyArray = new Vector<>();
-			utilityMockedStatic.when(() -> Utility.getVectorArrayOfReturn(anyString(), eq(rfse), eq(true)))
-					.thenReturn(emptyArray);
+            Vector<String> empty = new Vector<>();
+            utilityMockedStatic.when(() -> Utility.getVectorOfReturn(anyString(), eq(rfse), eq(true))).thenReturn(empty);
+            Vector<String[]> emptyArray = new Vector<>();
+            utilityMockedStatic.when(() -> Utility.getVectorArrayOfReturn(anyString(), eq(rfse), eq(true))).thenReturn(emptyArray);
 
-			factory = new OWLEngineFactory(rfse, IDatabaseEngine.DATABASE_TYPE.RDF4J, "engineId", "engineName");
+            factory = new OWLEngineFactory(rfse, IDatabaseEngine.DATABASE_TYPE.SESAME, "engineId", "engineName");
 
-			ReadOnlyOWLEngine engine = factory.getReadOWL();
-			assertEquals("engineId", engine.engineId);
-			assertEquals("engineName", engine.engineName);
-		}
+            ReadOnlyOWLEngine engine = factory.getReadOWL();
+            assertEquals("engineId", engine.engineId);
+            assertEquals("engineName", engine.engineName);
+        }
 
-	}
+    }
 
-	/**
-	 * The writer carries the id and name of the engine that the factory was created
-	 * for.
-	 */
-	@Test
-	void testGetWriteOWL() throws InterruptedException {
-		try (MockedStatic<Utility> utilityMockedStatic = Mockito.mockStatic(Utility.class)) {
-			RDFFileRDF4JEngine rfse = mock(RDFFileRDF4JEngine.class);
+    @Test
+    void testGetWriteOWL() throws InterruptedException {
+        try (MockedStatic<Utility> utilityMockedStatic = Mockito.mockStatic(Utility.class)) {
+            RDFFileSesameEngine rfse = mock(RDFFileSesameEngine.class);
 
-			// creating the factory loads the concepts, properties and relationships of the
-			// OWL, and the empty lists stand for an OWL that has none
-			Vector<String> empty = new Vector<>();
-			utilityMockedStatic.when(() -> Utility.getVectorOfReturn(anyString(), eq(rfse), eq(true)))
-					.thenReturn(empty);
-			Vector<String[]> emptyArray = new Vector<>();
-			utilityMockedStatic.when(() -> Utility.getVectorArrayOfReturn(anyString(), eq(rfse), eq(true)))
-					.thenReturn(emptyArray);
+            Vector<String> empty = new Vector<>();
+            utilityMockedStatic.when(() -> Utility.getVectorOfReturn(anyString(), eq(rfse), eq(true))).thenReturn(empty);
+            Vector<String[]> emptyArray = new Vector<>();
+            utilityMockedStatic.when(() -> Utility.getVectorArrayOfReturn(anyString(), eq(rfse), eq(true))).thenReturn(emptyArray);
 
-			factory = new OWLEngineFactory(rfse, IDatabaseEngine.DATABASE_TYPE.RDF4J, "engineId", "engineName");
+            factory = new OWLEngineFactory(rfse, IDatabaseEngine.DATABASE_TYPE.SESAME, "engineId", "engineName");
 
-			WriteOWLEngine engine = factory.getWriteOWL();
-			assertEquals("engineId", engine.engineId);
-			assertEquals("engineName", engine.engineName);
-		}
-	}
+            WriteOWLEngine engine = factory.getWriteOWL();
+            assertEquals("engineId", engine.engineId);
+            assertEquals("engineName", engine.engineName);
+        }
+    }
 }

@@ -38,6 +38,7 @@ import org.quartz.impl.StdSchedulerFactory;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEmbeddedRDBMSServerEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
@@ -127,19 +128,11 @@ public class SchedulerFactorySingleton {
 		try {
 			scheduler = factory.getScheduler();
 		} catch (SchedulerException se) {
-			classLogger.error("Failed to retrieve Quartz scheduler from factory: {}", se.getMessage(), se);
+			classLogger.error(Constants.STACKTRACE, se);
 		}
 
 		if (scheduler == null) {
 			throw new NullPointerException("Scheduler is null as factory failed to retrieve scheduler");
-		}
-
-		// the listener is there before the scheduler starts, so it also hears of the
-		// run times that passed while the scheduler was stopped
-		try {
-			scheduler.getListenerManager().addTriggerListener(new SkippedJobRunListener());
-		} catch (SchedulerException se) {
-			classLogger.error("Failed to add the listener that records skipped job runs: {}", se.getMessage(), se);
 		}
 
 		return scheduler;
@@ -152,7 +145,7 @@ public class SchedulerFactorySingleton {
 					scheduler.shutdown(waitForJobsToComplete);
 				}
 			} catch (SchedulerException se) {
-				classLogger.error("Failed to shut down Quartz scheduler: {}", se.getMessage(), se);
+				classLogger.error(Constants.STACKTRACE, se);
 			}
 		}
 	}
