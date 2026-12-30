@@ -182,7 +182,7 @@ mvn -Dtest=YearReactorUnitTests test
 mvn verify
 ```
 
-The default Maven profile runs every `*UnitTests`, `*Test` and `*Tests` class in [test/](test/). Surefire results are written to `target/surefire-reports/`, and JaCoCo reports to `target/site/jacoco/` when generated.
+Maven runs every class in [test/](test/) named `Test*`, `*Test`, `*Tests` (such as `*UnitTests`) or `*TestCase`, whichever profile is active. Surefire results are written to `target/surefire-reports/`, and JaCoCo reports to `target/site/jacoco/` when generated.
 
 ## Configuration
 

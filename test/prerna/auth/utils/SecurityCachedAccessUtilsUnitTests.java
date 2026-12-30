@@ -33,11 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.ZonedDateTime;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -47,8 +44,6 @@ import prerna.auth.User;
 import prerna.auth.access.EngineGrantee;
 import prerna.auth.access.UserAccess;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * The cached answers the engine proxy's check asks for: a user's level on an
@@ -56,15 +51,12 @@ import prerna.util.SystemEngineRegistry;
  * who is an admin, and which engines and projects exist. Each test is one rule
  * of docs/platform_services/engine_access.md.
  */
-class SecurityCachedAccessUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class SecurityCachedAccessUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String ENGINE_ID = "ordersdb";
 	private static final String PUBLIC_ENGINE_ID = "publicdb";
 	private static final String PROJECT_ID = "ordersapp";
 	private static final String INSIGHT_ID = "insight-1";
-
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
 
 	private User admin;
 	private User owner;
@@ -74,8 +66,6 @@ class SecurityCachedAccessUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 
 	@BeforeEach
 	void setup() throws Exception {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		editor = UnitTestSecurityAuthUtils.createUser("editor", false);
@@ -87,12 +77,6 @@ class SecurityCachedAccessUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		UnitTestSecurityAuthUtils.createEngine(ENGINE_ID, "orders", owner);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(owner, "editorid", ENGINE_ID, "EDIT");
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(owner, "readerid", ENGINE_ID, "READ_ONLY");
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test

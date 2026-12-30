@@ -33,8 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static prerna.auth.utils.UnitTestUsageLimits.saveLimit;
 
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
@@ -44,7 +44,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -56,34 +55,20 @@ import prerna.auth.access.ModelUsageLimitRule;
 import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
-import prerna.engine.api.IRDBMSEngine;
-import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 
-public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
-
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
+/**
+ * What an admin does with teams: making, changing and deleting them, their
+ * members, and the access they have to projects, engines and insights.
+ */
+class AdminSecurityGroupUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private User adminUser;
 	private AdminSecurityGroupUtils instance;
 
 	@BeforeEach
 	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		assertNotNull(this.securityDb);
-
 		adminUser = UnitTestSecurityAuthUtils.createUser("admin", true);
 		instance = AdminSecurityGroupUtils.getInstance(adminUser);
-	}
-
-	@AfterEach
-	void cleanup() throws SQLException {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		// clear test database inside of temp directory
-		// quicker than deleting and recreating
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	///
@@ -91,18 +76,18 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetInstance_userNull() {
+	void getInstance_isNullWithoutAUser() {
 		assertNull(AdminSecurityGroupUtils.getInstance(null));
 	}
 
 	@Test
-	void testGetInstance_userNotAdmin() {
+	void getInstance_isNullForSomeoneWhoIsNotAnAdmin() {
 		User nonAdmin = UnitTestSecurityAuthUtils.createUser("nonAdmin", false);
 		assertNull(AdminSecurityGroupUtils.getInstance(nonAdmin));
 	}
 
 	@Test
-	void testGetInstance_userAdmin() {
+	void getInstance_isGivenToAnAdmin() {
 		assertNotNull(AdminSecurityGroupUtils.getInstance(adminUser));
 	}
 
@@ -110,7 +95,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	/// getMatchingGroupsByType
 	///
 	@Test
-	void testGetMatchingGroupsByType_groupTypeWrong() throws Exception {
+	void getMatchingGroupsByType_leavesOutATeamOfAnotherType() throws Exception {
 		instance.addGroup(adminUser, "gid", "gtype", "desc");
 
 		Collection<String> groupIds = new ArrayList<>();
@@ -120,7 +105,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetMatchingGroupsByType_groupIdWrong() throws Exception {
+	void getMatchingGroupsByType_leavesOutAnIdThatIsNotATeam() throws Exception {
 		instance.addGroup(adminUser, "gid", "gtype", "desc");
 
 		Collection<String> groupIds = new ArrayList<>();
@@ -133,7 +118,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	/// addGroup
 	///
 	@Test
-	void testAddGroup_successful() throws Exception {
+	void addGroup_savesTheTeamUnderItsIdAndType() throws Exception {
 		instance.addGroup(adminUser, "gid", "gtype", "desc");
 
 		Collection<String> groupIds = new ArrayList<>();
@@ -145,7 +130,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddGroup_alreadyExists() throws Exception {
+	void addGroup_refusesATeamThatAlreadyExists() throws Exception {
 		instance.addGroup(adminUser, "gid", "gtype", "desc");
 
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> {
@@ -159,7 +144,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	/// deleteGroupAndPropogate
 	///
 	@Test
-	void testDeleteGroupAndPropgoate_groupDoesNotExist() {
+	void deleteGroupAndPropagate_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> {
 			instance.deleteGroupAndPropagate("wrong", "wrong");
 		});
@@ -167,7 +152,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testDeleteGroupAndPropogate_CustomGroup() throws Exception {
+	void deleteGroupAndPropagate_removesACustomTeamWithItsAccessAndMembers() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		UnitTestSecurityAuthUtils.addUserToGroup(adminUser, "gid", "adminid", AuthProvider.NATIVE.getLabel());
@@ -193,7 +178,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testDeleteGroupAndPropogate_nonCustomGroup() throws Exception {
+	void deleteGroupAndPropagate_removesANonCustomTeamWithItsAccess() throws Exception {
 		instance.addGroup(adminUser, "gid", "reg", "desc");
 
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
@@ -213,7 +198,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testDeleteGroupAndPropagate_removesModelUsageLimits() throws Exception {
+	void deleteGroupAndPropagate_removesOnlyThatTeamsModelUsageLimits() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "other", "CUSTOM", "desc");
 		saveLimit(ModelUsageLimitKey.team("eid1", "gid", "CUSTOM"), ModelUsageLimit.unlimited());
@@ -232,7 +217,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testEditGroupDetailsAndPropagate_groupDoesNotExist() {
+	void editGroupDetailsAndPropagate_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> {
 			instance.editGroupDetailsAndPropagate(adminUser, "cur", "type", "new", "newDesc");
 		});
@@ -241,16 +226,18 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testEditGroupDetailsAndPropagate_curGroupEqualsNewGroup() throws Exception {
+	void editGroupDetailsAndPropagate_refusesAnIdAnotherTeamHas() throws Exception {
+		instance.addGroup(adminUser, "cur", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "new", "CUSTOM", "desc");
+
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
 				() -> instance.editGroupDetailsAndPropagate(adminUser, "cur", "CUSTOM", "new", "newDesc"));
 
-		assertEquals("Group cur does not exist", ex.getMessage());
+		assertEquals("Group new of type CUSTOM already exist", ex.getMessage());
 	}
 
 	@Test
-	void testEditGroupDetailsAndPropagate_successful() throws Exception {
+	void editGroupDetailsAndPropagate_movesMembersAndAccessToTheNewId() throws Exception {
 		instance.addGroup(adminUser, "oldGroupId", "CUSTOM", "desc");
 
 		UnitTestSecurityAuthUtils.addUserToGroup(adminUser, "oldGroupId", "adminid", AuthProvider.NATIVE.getLabel());
@@ -283,7 +270,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testEditGroupDetailsAndPropagate_movesModelUsageLimits() throws Exception {
+	void editGroupDetailsAndPropagate_movesModelUsageLimitsToTheNewId() throws Exception {
 		instance.addGroup(adminUser, "oldGroupId", "CUSTOM", "desc");
 		saveLimit(ModelUsageLimitKey.team("eid1", "oldGroupId", "CUSTOM"), ModelUsageLimit.unlimited());
 		saveLimit(ModelUsageLimitKey.teamTotal("oldGroupId", "CUSTOM"), sharedTokensADay(1000));
@@ -297,13 +284,6 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		assertNotNull(SecurityModelUsageLimitUtils.getTeamTotal("newGroupId", "CUSTOM"));
 	}
 
-	private static void saveLimit(ModelUsageLimitKey key, ModelUsageLimit limit) throws Exception {
-		QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), connection -> {
-			SecurityModelUsageLimitUtils.setLimit(connection, key, limit, null);
-			return null;
-		});
-	}
-
 	private static ModelUsageLimit sharedTokensADay(long amount) {
 		return ModelUsageLimit.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.SHARED)));
 	}
@@ -313,7 +293,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testAddUserToGroup_groupDoesNotExist() {
+	void addUserToGroup_refusesATeamThatDoesNotExist() {
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
 				() -> instance.addUserToGroup(adminUser, "gid", "adminid", "NATIVE", endDate));
@@ -321,7 +301,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddUserToGroup_UserAlreadyInCustomGroup() throws Exception {
+	void addUserToGroup_refusesSomeoneAlreadyInTheTeam() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
@@ -333,7 +313,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddUserToGroup_UserDoesNotExist() throws Exception {
+	void addUserToGroup_refusesSomeoneWhoDoesNotExist() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
@@ -344,7 +324,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddUserToGroup_Successful() throws Exception {
+	void addUserToGroup_savesTheMemberWithTheirEndDate() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
@@ -355,9 +335,8 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		Map<String, Object> groupMember = groupMembers.get(0);
 		assertEquals("adminname", groupMember.get("name"));
 
-		// the member list does not return the end date, so it is read from the table
-		Object ed = UnitTestGroupTables.queryValue(securityDb,
-				"SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=?", "gid", "adminid");
+		Object ed = queryValue("SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=?", "gid",
+				"adminid");
 		LocalDateTime eldt = ed instanceof Timestamp ? ((Timestamp) ed).toLocalDateTime() : (LocalDateTime) ed;
 
 		// assert end date is 2 days later as specified
@@ -366,7 +345,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddUserToGroup_EndDateNull_Successful() throws Exception {
+	void addUserToGroup_savesTheMemberWithNoEndDateWhenNoneIsGiven() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		instance.addUserToGroup(adminUser, "gid", "adminid", "NATIVE", null);
@@ -384,14 +363,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testRemoveUserToGroup_groupDoesNotExist() {
+	void removeUserFromGroup_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
 				() -> instance.removeUserFromGroup("gid", "adminid", "NATIVE"));
 		assertEquals("Group gid does not exist", ex.getMessage());
 	}
 
 	@Test
-	void testRemoveUserToGroup_UserNotInCustomGroup() throws Exception {
+	void removeUserFromGroup_refusesSomeoneWhoIsNotInTheTeam() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
@@ -400,7 +379,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testRemoveUserFromGroup_Successful() throws Exception {
+	void removeUserFromGroup_removesTheMember() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
@@ -420,7 +399,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetGroups_successful() throws Exception {
+	void getGroups_searchesAndPagesTheTeams() throws Exception {
 		instance.addGroup(adminUser, "foo1", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "foo2", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "bar1", "CUSTOM", "desc");
@@ -436,14 +415,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetGroupMembers_groupDoesNotExist() {
+	void getGroupMembers_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
 				() -> instance.getGroupMembers("gid", null, 0, 0));
 		assertEquals("Group gid with type custom does not exist", ex.getMessage());
 	}
 
 	@Test
-	void testGetGroupMembers_Successful() throws Exception {
+	void getGroupMembers_appliesTheLimitAndTheOffset() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
@@ -465,7 +444,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetGroupMembers_searchByEmail_Successful() throws Exception {
+	void getGroupMembers_searchesByEmail() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
@@ -491,14 +470,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetNumMembersInGroup_groupDoesNotExist() {
+	void getNumMembersInGroup_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
 				() -> instance.getNumMembersInGroup("gid", null));
 		assertEquals("Group gid with type custom does not exist", ex.getMessage());
 	}
 
 	@Test
-	void testGetNumMembersInGroup_NoSearchTerm() throws Exception {
+	void getNumMembersInGroup_countsEveryMemberWithNoSearch() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
@@ -517,7 +496,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetNumMembersInGroup_SearchForUser() throws Exception {
+	void getNumMembersInGroup_countsOnlyTheMembersTheSearchFinds() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
@@ -540,14 +519,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetNonGroupMembers_groupDoesNotExist() {
+	void getNonGroupMembers_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
 				() -> instance.getNonGroupMembers("gid", null, 0, 0));
 		assertEquals("Group gid with type custom does not exist", ex.getMessage());
 	}
 
 	@Test
-	void testGetNonGroupMembers_NoSearchTerm() throws Exception {
+	void getNonGroupMembers_listsThePeopleWhoAreNotInTheTeam() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
@@ -565,7 +544,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetNonGroupMembers_search() throws Exception {
+	void getNonGroupMembers_listsOnlyThePeopleTheSearchFinds() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		String endDate = ZonedDateTime.now().plusDays(2).toString();
@@ -586,14 +565,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testAddGroupProjectPermission_groupDoesNotExist() {
+	void addGroupProjectPermission_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.addGroupProjectPermission(adminUser, "nope", "CUSTOM", "pid1", 1, null));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
 	@Test
-	void testAddGroupProjectPermission_GroupAlreadyHasPermission() throws Exception {
+	void addGroupProjectPermission_refusesATeamThatAlreadyHasAccess() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid1", 1, null);
@@ -604,7 +583,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddGroupProjectPermission_Successful() throws Exception {
+	void addGroupProjectPermission_givesTheTeamTheLevel() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid1", 1, null);
@@ -617,14 +596,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testEditGroupProjectPermission_groupDoesNotExist() {
+	void editGroupProjectPermission_refusesATeamWithNoAccessToTheProject() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.editGroupProjectPermission(adminUser, "nope", "CUSTOM", "pid1", 1, null));
 		assertEquals("Group nope does not currently have access to project pid1 to edit", e.getMessage());
 	}
 
 	@Test
-	void testEditGroupProjectPermission_samePermissionAsBefore() throws Exception {
+	void editGroupProjectPermission_refusesTheLevelTheTeamAlreadyHas() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid1", 1, null);
@@ -635,7 +614,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testEditGroupProjectPermission_Successful() throws Exception {
+	void editGroupProjectPermission_changesTheTeamsLevel() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid1", 2, null);
@@ -650,14 +629,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testRemoveGroupProjectPermission_groupDoesNotExist() {
+	void removeGroupProjectPermission_refusesATeamWithNoAccessToTheProject() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.removeGroupProjectPermission(adminUser, "nope", "CUSTOM", "pid1"));
 		assertEquals("Group nope does not currently have access to project pid1 to remove", e.getMessage());
 	}
 
 	@Test
-	void testRemoveGroupProjectPermission_Successful() throws Exception {
+	void removeGroupProjectPermission_removesTheTeamsAccess() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid1", 1, null);
@@ -671,14 +650,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetProjectsForGroup_groupDoesNotExist() {
+	void getProjectsForGroup_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.getProjectsForGroup("nope", "CUSTOM", null, 0, 0, null));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
 	@Test
-	void testGetProjectsForGroup_searchLimitAndOffset() throws Exception {
+	void getProjectsForGroup_searchesAndPagesTheTeamsProjects() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "gid2", "CUSTOM", "desc");
 
@@ -705,7 +684,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetProjectsForGroup_projectTypes() throws Exception {
+	void getProjectsForGroup_listsOnlyTheGivenProjectTypes() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		UnitTestSecurityAuthUtils.createProjectOfType("pid1", "pname1", "CODE", adminUser);
@@ -726,14 +705,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetNumProjectsForGroup_groupDoesNotExist() {
+	void getNumProjectsForGroup_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.getNumProjectsForGroup("nope", "CUSTOM", null, null));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
 	@Test
-	void testGetNumProjectsForGroup_searchLimitAndOffset() throws Exception {
+	void getNumProjectsForGroup_countsOnlyTheTeamsProjectsTheSearchFinds() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "gid2", "CUSTOM", "desc");
 
@@ -756,7 +735,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetNumProjectsForGroup_projectTypes() throws Exception {
+	void getNumProjectsForGroup_countsOnlyTheGivenProjectTypes() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		UnitTestSecurityAuthUtils.createProjectOfType("pid1", "pname1", "CODE", adminUser);
@@ -773,14 +752,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	/// getAvailableProjectsForGroup
 	///
 	@Test
-	void testGetAvailableProjectsFroGroup_groupDoesNotExist() {
+	void getAvailableProjectsForGroup_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.getAvailableProjectsForGroup("nope", "CUSTOM", null, 0, 0, null));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
 	@Test
-	void testGetAvailableProjectsForGroup_searchLimitAndOffset() throws Exception {
+	void getAvailableProjectsForGroup_searchesAndPagesProjectsWithoutTheTeam() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "gid2", "CUSTOM", "desc");
 
@@ -795,7 +774,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 
 		List<Map<String, Object>> values = instance.getAvailableProjectsForGroup("gid", "CUSTOM", "pid", 0, 0, null);
 
-		// filter out pid1 and projectid1, limit to one and offset to 1 to pid3.
+		// the team has pid1, and the search does not match projectid1
 		assertEquals(3, values.size());
 		Map<String, Object> map = values.getFirst();
 		assertEquals("pid", map.get("project_id"));
@@ -812,7 +791,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetAvailableProjectsForGroup_projectTypes() throws Exception {
+	void getAvailableProjectsForGroup_listsOnlyTheGivenProjectTypes() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		UnitTestSecurityAuthUtils.createProjectOfType("pid1", "pname1", "CODE", adminUser);
@@ -833,14 +812,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testAddGroupEnginePermission_groupDoesNotExist() {
+	void addGroupEnginePermission_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.addGroupEnginePermission(adminUser, "nope", "CUSTOM", "pid1", 1, null));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
 	@Test
-	void testAddGroupEnginePermission_GroupAlreadyHasPermission() throws Exception {
+	void addGroupEnginePermission_refusesATeamThatAlreadyHasAccess() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", adminUser);
 		instance.addGroupEnginePermission(adminUser, "gid", "CUSTOM", "eid1", 1, null);
@@ -851,7 +830,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddGroupEnginePermission_Successful() throws Exception {
+	void addGroupEnginePermission_givesTheTeamTheLevel() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", adminUser);
 		instance.addGroupEnginePermission(adminUser, "gid", "CUSTOM", "eid1", 1, null);
@@ -864,14 +843,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testEditGroupEnginePermission_groupDoesNotExist() {
+	void editGroupEnginePermission_refusesATeamWithNoAccessToTheEngine() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.editGroupEnginePermission(adminUser, "nope", "CUSTOM", "eid1", 1, null));
 		assertEquals("Group nope does not currently have access to engine eid1 to edit", e.getMessage());
 	}
 
 	@Test
-	void testEditGroupEnginePermission_samePermissionAsBefore() throws Exception {
+	void editGroupEnginePermission_refusesTheLevelTheTeamAlreadyHas() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", adminUser);
 		instance.addGroupEnginePermission(adminUser, "gid", "CUSTOM", "eid1", 1, null);
@@ -882,7 +861,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testEditGroupEnginePermission_Successful() throws Exception {
+	void editGroupEnginePermission_changesTheTeamsLevel() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", adminUser);
 		instance.addGroupEnginePermission(adminUser, "gid", "CUSTOM", "eid1", 2, null);
@@ -897,14 +876,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testRemoveGroupEnginePermission_groupDoesNotExist() {
+	void removeGroupEnginePermission_refusesATeamWithNoAccessToTheEngine() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.removeGroupEnginePermission(adminUser, "nope", "CUSTOM", "eid1"));
 		assertEquals("Group nope does not currently have access to engine eid1 to remove", e.getMessage());
 	}
 
 	@Test
-	void testRemoveGroupEnginePermission_Successful() throws Exception {
+	void removeGroupEnginePermission_removesTheTeamsAccess() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", adminUser);
 		instance.addGroupEnginePermission(adminUser, "gid", "CUSTOM", "eid1", 1, null);
@@ -918,14 +897,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetEnginesForGroup_groupDoesNotExist() {
+	void getEnginesForGroup_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.getEnginesForGroup("nope", "CUSTOM", null, 0, 0));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
 	@Test
-	void testGetEnginesForGroup_searchLimitAndOffset() throws Exception {
+	void getEnginesForGroup_searchesAndPagesTheTeamsEngines() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "gid2", "CUSTOM", "desc");
 
@@ -943,9 +922,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 
 		List<Map<String, Object>> values = instance.getEnginesForGroup("gid", "CUSTOM", "eid", 0, 0);
 
-		// make sure that the only value we get back is the one for the group id, that
-		// starts with pid,
-		// that is offset by 1
+		// only the engines of this team that the search matches
 		assertEquals(3, values.size());
 		Map<String, Object> map = values.getFirst();
 		assertEquals("eid1", map.get("engine_id"));
@@ -966,14 +943,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetNumEnginesForGroup_groupDoesNotExist() {
+	void getNumEnginesForGroup_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.getNumEnginesForGroup("nope", "CUSTOM", null));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
 	@Test
-	void testGetNumEnginesForGroup_searchLimitAndOffset() throws Exception {
+	void getNumEnginesForGroup_countsOnlyTheTeamsEnginesTheSearchFinds() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "gid2", "CUSTOM", "desc");
 
@@ -999,14 +976,14 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	/// getAvailableEnginesForGroup
 	///
 	@Test
-	void testGetAvailableEnginesForGroup_groupDoesNotExist() {
+	void getAvailableEnginesForGroup_refusesATeamThatDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> instance.getAvailableEnginesForGroup("nope", "CUSTOM", null, 0, 0));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
 	@Test
-	void testGetAvailableEnginesForGroup_searchLimitAndOffset() throws Exception {
+	void getAvailableEnginesForGroup_searchesAndPagesEnginesWithoutTheTeam() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "gid2", "CUSTOM", "desc");
 
@@ -1021,7 +998,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 
 		List<Map<String, Object>> values = instance.getAvailableEnginesForGroup("gid", "CUSTOM", "eid", 0, 0);
 
-		// filter out pid1 and projectid1, limit to one and offset to 1 to pid3.
+		// the team has eid1, and the search does not match foobar
 		assertEquals(3, values.size());
 		Map<String, Object> map = values.getFirst();
 		assertEquals("eid", map.get("engine_id"));
@@ -1042,7 +1019,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetUserCustomGroups_multiple() throws Exception {
+	void getUserCustomGroups_listsOnlyTheTeamsThePersonIsIn() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "gid2", "CUSTOM", "desc");
 		instance.addGroup(adminUser, "gid3", "CUSTOM", "desc");
@@ -1062,12 +1039,12 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGroupExists_doesNotExist() {
+	void groupExists_isFalseForATeamThatDoesNotExist() {
 		assertFalse(instance.groupExists("gid", "CUSTOM"));
 	}
 
 	@Test
-	void testGroupExists_exists() throws Exception {
+	void groupExists_isTrueForATeamThatExists() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		assertTrue(instance.groupExists("gid", "CUSTOM"));
 	}
@@ -1077,13 +1054,13 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testIsCustom_no() throws Exception {
+	void isCustomGroup_isFalseForATeamOfAnotherType() throws Exception {
 		instance.addGroup(adminUser, "gid", "not", "desc");
 		assertFalse(instance.isCustomGroup("gid"));
 	}
 
 	@Test
-	void testIsCustom_yes() throws Exception {
+	void isCustomGroup_isTrueForACustomTeam() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 		assertTrue(instance.isCustomGroup("gid"));
 	}
@@ -1093,12 +1070,12 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testUserExists_no() {
+	void userExists_isFalseForSomeoneWithNoAccount() {
 		assertFalse(instance.userExists("foo", "bar"));
 	}
 
 	@Test
-	void testUserExists_yes() {
+	void userExists_isTrueForSomeoneWithAnAccount() {
 		assertTrue(
 				instance.userExists(adminUser.getPrimaryLoginToken().getId(), adminUser.getPrimaryLogin().getLabel()));
 	}
@@ -1108,7 +1085,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetGroupProjectPermission_readonly() throws Exception {
+	void groupProjectPermission_givesTheReadOnlyLevelOfATeam() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		UnitTestSecurityAuthUtils.createProject("foobar", "foobarname1", adminUser);
@@ -1119,7 +1096,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetGroupProjectPermission_none() throws Exception {
+	void groupProjectPermission_isMinusOneForATeamWithNoAccess() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		UnitTestSecurityAuthUtils.createProject("foobar", "foobarname1", adminUser);
@@ -1132,7 +1109,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void testGetGroupEnginePermission_editor() throws Exception {
+	void groupEnginePermission_givesTheReadOnlyLevelOfATeam() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		UnitTestSecurityAuthUtils.createEngine("foobar", "foobarname1", adminUser);
@@ -1143,7 +1120,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetGroupEnginePermission_none() throws Exception {
+	void groupEnginePermission_isMinusOneForATeamWithNoAccess() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
 		UnitTestSecurityAuthUtils.createEngine("foobar", "foobarname1", adminUser);

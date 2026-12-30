@@ -29,10 +29,9 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.nio.file.FileSystems;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -44,68 +43,65 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 import prerna.SemossUnitTest;
-import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.SystemEngineRegistryTestExtension;
 
+/**
+ * Gives a test class a security database of its own: a new H2 database in the
+ * temporary folder of the class, with the tables the platform makes on start
+ * up.
+ *
+ * <p>
+ * What a test writes stays there for the next test of the class. A class whose
+ * tests write extends {@link AbstractClearedSecurityDbUnitTestsSetup}, which
+ * empties the tables after each test.
+ * </p>
+ */
 @ExtendWith(SystemEngineRegistryTestExtension.class)
 public class AbstractSecurityUtilsUnitTestsSetup extends SemossUnitTest {
 
-	static Path securityOwlFile = null;
-	static String databaseFolder = null;
-	static Path dbDir = null;
+	/** The folder that holds the databases, one folder and one smss file each */
+	static Path dbDir;
 
-	private static final String fileSeparator = FileSystems.getDefault().getSeparator();
-
+	/**
+	 * Makes the base folder and the settings file the platform reads, then creates
+	 * and loads the security database.
+	 *
+	 * @throws Exception when the database cannot be created
+	 */
 	@BeforeAll
 	public static void createTempDbFolder() throws Exception {
-		// set up base folders
-		File baseFolder = new File(tempDir.toFile(), "semoss");
-		baseFolder.mkdir();
-		File dbFolder = new File(baseFolder, "db");
-		dbFolder.mkdir();
-		databaseFolder = dbFolder.getAbsolutePath();
-		dbDir = dbFolder.toPath();
+		Path baseFolder = tempDir.resolve("semoss");
+		dbDir = baseFolder.resolve("db");
+		Files.createDirectories(dbDir.resolve("security"));
 
-		// creating temp rdf file for DI Helper
-		String rdfMap = tempDir + fileSeparator + "rdfMap.prop";
-		File rdfMapFile = new File(tempDir + fileSeparator + "rdfMap.prop");
 		Properties rdfMapProps = new Properties();
-		rdfMapProps.setProperty(Constants.BASE_FOLDER, baseFolder.getAbsolutePath().toString());
-
-		// save rdf map file
-		try (FileOutputStream out = new FileOutputStream(rdfMapFile)) {
+		rdfMapProps.setProperty(Constants.BASE_FOLDER, baseFolder.toAbsolutePath().toString());
+		Path rdfMapFile = tempDir.resolve("rdfMap.prop");
+		try (OutputStream out = Files.newOutputStream(rdfMapFile)) {
 			rdfMapProps.store(out, "Properties");
-		} catch (IOException e) {
-			e.printStackTrace();
 		}
-		InternalUtility.loadCoreProp(rdfMap);
+		InternalUtility.loadCoreProp(rdfMapFile.toString());
 
-		// adding security db to temp DI Helper
-		File securityFolder = new File(dbFolder, "security");
-		securityFolder.mkdir();
-
-		// copy smss file to temp db folder
 		Properties securityProps = UnitTestSecurityAuthUtils.getDefaultDBProperties("security");
-
-		Path secSmss = UnitTestSecurityAuthUtils.createSmssFileFromProps(securityProps, dbFolder.getAbsolutePath(),
-				"security.smss");
-
+		Path secSmss = UnitTestSecurityAuthUtils.createSmssFileFromProps(securityProps, dbDir, "security.smss");
 		SystemEngineRegistryTestExtension.loadForTesting(secSmss.toString());
-
-		securityOwlFile = securityFolder.toPath().resolve("app_root").resolve("version").resolve("assets")
-				.resolve("security_OWL.OWL");
-
 		AbstractSecurityUtils.loadSecurityDatabase();
 	}
 
+	/**
+	 * Shuts the database down, so its files can be deleted with the temporary
+	 * folder.
+	 *
+	 * @throws IOException  when the engine cannot be closed
+	 * @throws SQLException when the database cannot be shut down
+	 */
 	@AfterAll
 	public static void tearDown() throws IOException, SQLException {
-		IRDBMSEngine securityDb = (IRDBMSEngine) SystemEngineRegistry.getSecurityDb();
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		try (Connection c = securityDb.getConnection(); Statement s = c.createStatement()) {
 			assertTrue(c.getMetaData().getURL().contains("junit"));
@@ -113,7 +109,5 @@ public class AbstractSecurityUtilsUnitTestsSetup extends SemossUnitTest {
 		}
 		securityDb.closeDataSource();
 		securityDb.close();
-//		securityDb.delete();
 	}
-
 }

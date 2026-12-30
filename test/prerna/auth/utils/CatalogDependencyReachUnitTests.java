@@ -28,17 +28,14 @@
 package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mockStatic;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -48,9 +45,7 @@ import prerna.auth.utils.CatalogDependencyReach.ReachedLink;
 import prerna.auth.utils.CatalogDependencyReach.Start;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * Which links a person gets through, walked from where they start, against a
@@ -58,7 +53,7 @@ import prerna.util.SystemEngineRegistry;
  * guardrail, and the guardrail asks a judge model. The member can read the app,
  * and each test gives them, the app or the engines the access it is about.
  */
-public class CatalogDependencyReachUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class CatalogDependencyReachUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String MEMBER_ID = "memberid";
 	private static final String APP = "app1";
@@ -74,14 +69,10 @@ public class CatalogDependencyReachUnitTests extends AbstractSecurityUtilsUnitTe
 	private static final String MODEL_TO_GUARDRAIL = "model1|guardrail1|GUARDRAIL";
 	private static final String GUARDRAIL_TO_JUDGE = "guardrail1|judge1|JUDGE_MODEL";
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
 	private User admin;
 
 	@BeforeEach
 	void setup() throws Exception {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("member", false);
 		UnitTestSecurityAuthUtils.createEngine(MODEL, "Model", IEngine.CATALOG_TYPE.MODEL, admin);
@@ -93,12 +84,6 @@ public class CatalogDependencyReachUnitTests extends AbstractSecurityUtilsUnitTe
 		uses(MODEL, MODEL_TYPE, GUARDRAIL, GUARDRAIL_TYPE, CatalogDependencyRole.GUARDRAIL);
 		uses(GUARDRAIL, GUARDRAIL_TYPE, JUDGE, MODEL_TYPE, CatalogDependencyRole.JUDGE_MODEL);
 		AccessChangeVersion.markChanged();
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
