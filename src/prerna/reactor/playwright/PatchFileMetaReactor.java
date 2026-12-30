@@ -34,7 +34,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import prerna.auth.utils.SecurityProjectUtils;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
@@ -42,6 +44,8 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class PatchFileMetaReactor extends AbstractReactor {
+
+	private ObjectMapper json = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
 	public PatchFileMetaReactor() {
 		this.keysToGet = new String[] { "name", ReactorKeysEnum.PARAM_VALUES_MAP.getKey(),
@@ -55,15 +59,8 @@ public class PatchFileMetaReactor extends AbstractReactor {
 		String nameOrPath = this.keyValue.get(this.keysToGet[0]);
 		Map<String, String> paramValues = getMap();
 		String projectId = this.keyValue.get(this.keysToGet[2]);
-		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
-			throw new IllegalArgumentException("Must input a project id");
-		}
-		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
-			throw new IllegalArgumentException(
-					"Project does not exist or user does not have access to edit the project");
-		}
 
-		MetaPatch patch = MetaPatch.fromMap(paramValues);
+		MetaPatch patch = json.convertValue(paramValues, MetaPatch.class);
 
 		StepsEnvelope env = PlaywrightUtility.loadStepsFromFile(projectId, nameOrPath);
 		RecordingMeta old = env.meta();
@@ -85,7 +82,7 @@ public class PatchFileMetaReactor extends AbstractReactor {
 
 		RecordingMeta meta = null;
 		try {
-			PlaywrightUtility.writeStepsEnvelope(file.toFile(), updatedEnv);
+			json.writeValue(file.toFile(), updatedEnv);
 			meta = updatedEnv.meta();
 		} catch (Exception e) {
 			throw new RuntimeException("Failed to write: " + file, e);

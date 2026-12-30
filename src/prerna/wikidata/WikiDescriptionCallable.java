@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.wikidata;
 
-import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.Callable;
 
@@ -38,19 +37,15 @@ import org.wikidata.wdtk.datamodel.interfaces.ItemDocument;
 import org.wikidata.wdtk.datamodel.interfaces.MonolingualTextValue;
 import org.wikidata.wdtk.wikibaseapi.WbSearchEntitiesResult;
 import org.wikidata.wdtk.wikibaseapi.WikibaseDataFetcher;
-import org.wikidata.wdtk.wikibaseapi.apierrors.MediaWikiApiErrorException;
 
-import prerna.util.Utility;
-import tools.jackson.core.JacksonException;
-
-public class WikiDescriptionCallable implements Callable<String> {
+public class WikiDescriptionCallable implements Callable<String>  {
 
 	public static final Logger LOGGER = LogManager.getLogger(WikiDescriptionCallable.class.getName());
 	private Logger logger;
-
+	
 	WbSearchEntitiesResult res;
 	WikibaseDataFetcher wbdf;
-
+	
 	public WikiDescriptionCallable(WikibaseDataFetcher wbdf, WbSearchEntitiesResult res) {
 		this.wbdf = wbdf;
 		this.res = res;
@@ -60,67 +55,49 @@ public class WikiDescriptionCallable implements Callable<String> {
 	public String call() throws Exception {
 		return getDescription();
 	}
-
+	
 	private String getDescription() throws Exception {
 		Logger logger = getLogger();
 		String description = null;
-
+		
 		String entityId = res.getEntityId();
-		EntityDocument entity = fetchEntity(entityId);
-		if (entity instanceof ItemDocument) {
+		EntityDocument entity = wbdf.getEntityDocument(entityId);
+		if(entity instanceof ItemDocument) {
 			ItemDocument document = (ItemDocument) entity;
-
+			
 			String label = null;
 			// for logging
 			{
 				Map<String, MonolingualTextValue> labels = document.getLabels();
-				if (labels.get("en") != null) {
+				if(labels.get("en") != null) {
 					label = labels.get("en").getText();
-					logger.info("Processing wikidata document {}", Utility.cleanLogString(label));
+					logger.info("Processing document = " + label);
 				}
 			}
-
+			
 			Map<String, MonolingualTextValue> descMap = document.getDescriptions();
-			if (descMap.get("en") != null) {
+			if(descMap.get("en") != null) {
 //				if(label != null) {
 //					description = label + " = " + descMap.get("en").getText();
 //				} else {
-				description = descMap.get("en").getText();
+					description = descMap.get("en").getText();
 //				}
 			}
 		}
-
+		
 		return description;
-	}
-
-	/**
-	 * Fetches an entity, or returns null when the request fails or its response
-	 * cannot be read, so one failed fetch skips that search result.
-	 *
-	 * @param entityId the wikidata entity id
-	 * @return the entity, or null when it could not be fetched
-	 * @throws MediaWikiApiErrorException if the wikidata API returns an error
-	 */
-	private EntityDocument fetchEntity(String entityId) throws MediaWikiApiErrorException {
-		try {
-			return wbdf.getEntityDocument(entityId);
-		} catch (IOException | JacksonException e) {
-			getLogger().warn("Could not fetch wikidata entity {}", Utility.cleanLogString(entityId), e);
-			return null;
-		}
 	}
 
 	public void setLogger(Logger logger) {
 		this.logger = logger;
 	}
-
+	
 	/**
 	 * Get the correct logger
-	 * 
 	 * @return
 	 */
 	private Logger getLogger() {
-		if (this.logger == null) {
+		if(this.logger == null) {
 			return LOGGER;
 		}
 		return this.logger;

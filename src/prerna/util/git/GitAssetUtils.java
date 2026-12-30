@@ -126,18 +126,18 @@ public class GitAssetUtils {
 			relative = prefix + relative;
 			fileMap.put("path", relative);
 			if (f.isFile()) {
-				String path = f.getAbsolutePath().replace("\\", "/");
+				String path = f.getAbsolutePath().replaceAll("\\\\", "/");
 				if (replacer != null) {
-					path = path.replace(replacer, repString);
+					path = path.replaceAll(replacer, repString);
 				}
 				path = path.replaceFirst("/", "");
 				fileMap.put("type", FilenameUtils.getExtension(path));
 			} else if (f.isDirectory()) {
-				String path = f.getName().replace("\\", "/");
+				String path = f.getName().replaceAll("\\\\", "/");
 				// no hidden files
 				if (!path.startsWith(".")) {
 					if (replacer != null) {
-						path = path.replace(replacer, repString);
+						path = path.replaceAll(replacer, repString);
 					}
 				}
 				fileMap.put("type", "directory");
@@ -202,10 +202,10 @@ public class GitAssetUtils {
 			fileMap.put("lastModified", getDate(f.lastModified()));
 			if (f.isFile()) {
 				String path = f.getAbsolutePath();
-				path = path.replace("\\", "/");
+				path = path.replaceAll("\\\\", "/");
 				if (isMatch(Utility.getInstanceName(path), extn)) {
 					if (replacer != null) {
-						path = path.replace(replacer, "");
+						path = path.replaceAll(replacer, "");
 					}
 
 					path.replaceFirst("/", "");
@@ -313,11 +313,11 @@ public class GitAssetUtils {
 				String time = getDate(listOfFiles[i].lastModified());
 				fileDates.add(time);
 			} else if (listOfFiles[i].isDirectory()) {
-				String path = listOfFiles[i].getName().replace("\\", "/");
+				String path = listOfFiles[i].getName().replaceAll("\\\\", "/");
 				// no hidden files
 				if (!path.startsWith(".")) {
 					if (replacer != null) {
-						path = path.replace(replacer, repString);
+						path = path.replaceAll(replacer, repString);
 					}
 					directories.add(path);
 				}

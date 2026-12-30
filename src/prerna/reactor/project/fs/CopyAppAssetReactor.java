@@ -27,121 +27,109 @@
  *******************************************************************************/
 package prerna.reactor.project.fs;
 
-import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.apache.commons.io.FileUtils;
-import org.json.JSONObject;
-
 import prerna.auth.AccessToken;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.collaboration.WorkTwinFiles;
-import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.AssetUtility;
 import prerna.util.Constants;
-import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
-import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
 public class CopyAppAssetReactor extends AbstractReactor {
 
-	public CopyAppAssetReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
-				ReactorKeysEnum.NEW_VALUE.getKey(), ReactorKeysEnum.COMMENT_KEY.getKey(),
-				ReactorKeysEnum.OVERRIDE.getKey() };
-		this.keyRequired = new int[] { 1, 1, 1, 0, 0 };
-	}
+    public CopyAppAssetReactor() {
+        this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
+                ReactorKeysEnum.NEW_VALUE.getKey(), ReactorKeysEnum.COMMENT_KEY.getKey() };
+        this.keyRequired = new int[] { 1, 1, 1, 0 };
+    }
 
-	@Override
-	public NounMetadata execute() {
-		organizeKeys();
-		User user = this.insight.getUser();
+    @Override
+    public NounMetadata execute() {
+        organizeKeys();
 
-		String projectId = this.keyValue.get(this.keysToGet[0]);
-		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
-			throw new IllegalArgumentException(
-					"Project " + projectId + " does not exist or user does not have access to edit assets.");
-		}
-		IProject project = Utility.getProject(projectId);
+        User user = this.insight.getUser();
+        // check if user is logged in
+        if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+            throwAnonymousUserError();
+        }
 
-		String sourceFileName = Utility.normalizePath(this.keyValue.get(this.keysToGet[1]));
-		String destFileName = Utility.normalizePath(this.keyValue.get(this.keysToGet[2]));
-		while (sourceFileName != null && sourceFileName.startsWith("/")) {
-			sourceFileName = sourceFileName.substring(1);
-		}
-		while (destFileName != null && destFileName.startsWith("/")) {
-			destFileName = destFileName.substring(1);
-		}
+        String projectId = this.keyValue.get(this.keysToGet[0]);
+        if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
+            throw new IllegalArgumentException(
+                    "Project " + projectId + " does not exist or user does not have access to edit assets.");
+        }
+        IProject project = Utility.getProject(projectId);
 
-		if (sourceFileName == null || sourceFileName.trim().isEmpty() || destFileName == null
-				|| destFileName.trim().isEmpty()) {
-			throw new IllegalArgumentException("Must pass both source path and destination path");
-		}
+        String sourceFileName = Utility.normalizePath(this.keyValue.get(this.keysToGet[1]));
+        String destFileName = Utility.normalizePath(this.keyValue.get(this.keysToGet[2]));
+        while (sourceFileName != null && sourceFileName.startsWith("/")) {
+            sourceFileName = sourceFileName.substring(1);
+        }
+        while (destFileName != null && destFileName.startsWith("/")) {
+            destFileName = destFileName.substring(1);
+        }
 
-		String versionGitFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
-		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
+        if (sourceFileName == null || sourceFileName.trim().isEmpty() || destFileName == null
+                || destFileName.trim().isEmpty()) {
+            throw new IllegalArgumentException("Must pass both source path and destination path");
+        }
 
-		boolean override = getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false);
-		// a Digital Twin's files are capped, and a copy is counted whole, whatever it replaces
-		File source = new File(assetFolder, sourceFileName);
-		WorkTwinFiles.requireRoom(project, source.exists() ? FileUtils.sizeOf(source) : 0);
-		SavedAsset savedAsset = FileSystemUtil.copyAsset(assetFolder, sourceFileName, destFileName, override);
+        String versionGitFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(),
+                project.getProjectId());
+        String assetFolder = AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId());
+        String comment = this.keyValue.get(this.keysToGet[3]);
+        if (comment == null) {
+            comment = "copy: Copying " + sourceFileName + " to " + destFileName;
+        }
 
-		String comment = this.keyValue.get(this.keysToGet[3]);
-		if (comment == null) {
-			comment = "copy: Copying " + sourceFileName + " to " + savedAsset.savedPath();
-		}
+        FileSystemUtil.copyAsset(assetFolder, sourceFileName, destFileName);
 
-		// handle pushing to git and the cloud
-		List<String> toAdd = new ArrayList<>();
-		toAdd.add(Constants.ASSETS_FOLDER + DIR_SEPARATOR + savedAsset.savedPath());
+        // handle pushing to git and the cloud
+        List<String> toAdd = new ArrayList<>();
+        toAdd.add(Constants.ASSETS_FOLDER + DIR_SEPARATOR + destFileName);
 
-		// Get the user's email
-		AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
-		String email = accessToken.getEmail();
-		String author = accessToken.getResolvedUsername();
+        // Get the user's email
+        AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
+        String email = accessToken.getEmail();
+        String author = accessToken.getResolvedUsername();
 
-		GitRepoUtils.addSpecificFiles(versionGitFolder, toAdd);
-		// commit it
-		GitRepoUtils.commitAddedFiles(versionGitFolder, comment, author, email);
-		// handle synchronization to the cloud
-		ClusterUtil.pushProjectFolder(project, assetFolder);
+        GitRepoUtils.addSpecificFiles(versionGitFolder, toAdd);
+        // commit it
+        GitRepoUtils.commitAddedFiles(versionGitFolder, comment, author, email);
+        // handle synchronization to the cloud
+        ClusterUtil.pushProjectFolder(project, assetFolder);
 
-		return FileSystemUtil.savedAssetsAsNounMetadata(List.of(savedAsset));
-	}
+        NounMetadata retNoun = NounMetadata.getSuccessNounMessage("Success!");
+        return retNoun;
+    }
 
-	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Copy (clone) a file or directory in the project/app assets folder to a new path")
-				.key(ReactorKeysEnum.PROJECT, "The unique id for the project/app")
-				.key(ReactorKeysEnum.FILE_PATH,
-						"The source file or directory to copy. This relative path should assume the prefix of '/version/assets/' and not include the prefix in the string value.")
-				.key(ReactorKeysEnum.NEW_VALUE,
-						"The destination path for the copy, with the same character restrictions you would expect on a typical file system. When something already exists there, override decides whether it is replaced or the copy is written beside it under the next copy number.")
-				.key(ReactorKeysEnum.COMMENT_KEY,
-						"Comment to add while saving the files within the git repository for the project")
-				.key(ReactorKeysEnum.OVERRIDE,
-						key -> key.type(Boolean.class).description(FileSystemUtil.OVERRIDE_KEEP_DESCRIPTION))
-				.outputList(SavedAsset.class, FileSystemUtil.SAVED_ASSETS_OUTPUT_DESCRIPTION);
-	}
+    @Override
+    public String getReactorDescription() {
+        return "Copy (clone) a file or directory in the project/app assets folder to a new path";
+    }
 
-	@Override
-	public JSONObject getMcpProperties() {
-		JSONObject properties = super.getMcpProperties();
-		properties.getJSONObject(ReactorKeysEnum.OVERRIDE.getKey()).put("default", false);
-		return properties;
-	}
+    @Override
+    protected String getDescriptionForKey(String key) {
+        if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
+            return "The unique id for the project/app";
+        } else if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+            return "The source file or directory to copy. This relative path should assume the prefix of '/version/assets/' and not include the prefix in the string value.";
+        } else if (key.equals(ReactorKeysEnum.NEW_VALUE.getKey())) {
+            return "The destination path for the copy. This cannot be an existing file or directory and has the same character restrictions you would expect on a typical file system.";
+        } else if (key.equals(ReactorKeysEnum.COMMENT_KEY.getKey())) {
+            return "Comment to add while saving the files within the git repository for the project";
+        }
+        return super.getDescriptionForKey(key);
+    }
 
 }

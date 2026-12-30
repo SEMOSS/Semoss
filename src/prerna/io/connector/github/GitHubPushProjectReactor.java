@@ -42,8 +42,6 @@ import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import prerna.auth.utils.SecurityExternalConnectorsUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -80,21 +78,11 @@ public class GitHubPushProjectReactor extends AbstractReactor {
 			throw new SemossPixelException("Project is required.");
 		}
 		projectId = projectId.trim();
-		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
-			throw new SemossPixelException("Project does not exist or user does not have access to edit the project.");
-		}
 		String message = this.keyValue.get(ReactorKeysEnum.COMMENT_KEY.getKey());
 
 		Map<String, Object> link = SecurityExternalConnectorsUtils.getGitHubProjectLink(projectId);
 		if (link == null) {
 			throw new SemossPixelException("Project " + projectId + " is not linked to a GitHub repository.");
-		}
-		// subdir-linked projects are read-only from the monorepo; push is not supported
-		String subdir = (String) link.get("subdir");
-		if (subdir != null && !subdir.trim().isEmpty()) {
-			throw new SemossPixelException("Project " + projectId + " is linked to a subdirectory ('" + subdir.trim()
-					+ "') of a monorepo. Push is not supported for subdirectory-linked projects - "
-					+ "commit changes directly to the monorepo.");
 		}
 		Object installObj = link.get("installationId");
 		String repoFullName = (String) link.get("repoFullName");
@@ -144,21 +132,18 @@ public class GitHubPushProjectReactor extends AbstractReactor {
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// writes to GitHub, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	public String getReactorDescription() {
+		return "Commit a project's pending changes and push them to its linked GitHub repository, authenticating as the configured GitHub App installation.";
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Commit a project's pending changes and push them to its linked GitHub repository, authenticating as the configured GitHub App installation.")
-				.key(ReactorKeysEnum.PROJECT,
-						"The id of the project whose changes should be committed and pushed to its linked GitHub repository")
-				.key(ReactorKeysEnum.COMMENT_KEY,
-						"Optional commit message for the pending changes (defaults to a timestamped message)");
+	protected String getDescriptionForKey(String key) {
+		if (ReactorKeysEnum.PROJECT.getKey().equals(key)) {
+			return "The id of the project whose changes should be committed and pushed to its linked GitHub repository";
+		} else if (ReactorKeysEnum.COMMENT_KEY.getKey().equals(key)) {
+			return "Optional commit message for the pending changes (defaults to a timestamped message)";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

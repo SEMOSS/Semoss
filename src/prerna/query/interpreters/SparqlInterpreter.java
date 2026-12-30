@@ -39,9 +39,9 @@ import java.util.Vector;
 import org.apache.jena.vocabulary.XSD;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.eclipse.rdf4j.model.vocabulary.RDF;
-import org.eclipse.rdf4j.query.QueryEvaluationException;
-import org.eclipse.rdf4j.query.TupleQueryResult;
+import org.openrdf.model.vocabulary.RDF;
+import org.openrdf.query.QueryEvaluationException;
+import org.openrdf.query.TupleQueryResult;
 
 import prerna.engine.api.IDatabaseEngine;
 import prerna.query.querystruct.HardSelectQueryStruct;
@@ -70,21 +70,9 @@ import prerna.reactor.qs.SubQueryExpression;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ITask;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
-/**
- * Turns a {@link SelectQueryStruct} into a SPARQL SELECT query for an RDF
- * database.
- * <p>
- * In the query, a concept such as {@code Title} is the variable {@code ?Title},
- * and a property of it such as {@code Budget} is the variable
- * {@code ?Title__Budget}. The WHERE clause ties each variable to its physical
- * URI, which the engine looks up in its metadata (the OWL).
- * <p>
- * Each clause is built in a field of its own, and {@link #composeQuery()} puts
- * them together in the order SPARQL needs. The fields hold one query at a time,
- * so an instance must not build two queries at once.
- */
 public class SparqlInterpreter extends AbstractQueryInterpreter {
 
 	private static final Logger classLogger = LogManager.getLogger(SparqlInterpreter.class);
@@ -111,44 +99,28 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 	// string containing the sort by clause
 	private StringBuilder sortByClause;
 
-	// true once a filter has taken the BINDINGS clause, which a query has only once
+	// some things around optimizing the filters
 	private boolean bindingsAdded = false;
 
-	// map to store the variable name of a column to its alias
+	// map to store the selector name to the alisa
 	private Map<String, String> selectorAlias;
 
-	// the columns that have a filter, and those that have a filter with a null
-	// value
+	// filtered columns
 	private Set<String> qsFilteredColumns;
 	private Set<String> qsFilteredColumnsToNull;
 	// store the engine
 	private IDatabaseEngine engine;
 
-	/**
-	 * Creates an interpreter without an engine. It can only compose a
-	 * {@link HardSelectQueryStruct}, which already holds its query, since the URI
-	 * of every concept comes from an engine.
-	 */
 	public SparqlInterpreter() {
 
 	}
 
-	/**
-	 * Creates an interpreter for a database.
-	 *
-	 * @param engine the engine that gives the URIs of the concepts and properties
-	 */
 	public SparqlInterpreter(IDatabaseEngine engine) {
 		this.engine = engine;
 	}
 
-	/**
-	 * Composes the SPARQL query of the query struct. A
-	 * {@link HardSelectQueryStruct} returns the query text it holds.
-	 */
 	@Override
 	public String composeQuery() {
-		// a hard query struct already holds the full text of its query
 		if (this.qs instanceof HardSelectQueryStruct) {
 			return ((HardSelectQueryStruct) this.qs).getQuery();
 		}
@@ -158,18 +130,14 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 			baseUri = this.engine.getNodeBaseUri();
 		}
 
-		// start with empty state, which the steps below fill
+		// get the return statement
 		this.selectorAlias = new HashMap<String, String>();
 		this.selectorWhereClause = new StringBuilder();
 		this.addedSelectors = new HashMap<String, String>();
 		GenRowFilters combinedFilters = this.qs.getCombinedFilters();
-		// a property with a filter must be there in each row, unless the filter looks
-		// for null. Both sets are read when the pattern of a property is added
 		qsFilteredColumns = combinedFilters.getAllQsFilteredColumns();
 		qsFilteredColumnsToNull = getFilteredColumnsToNull(combinedFilters.getFilters());
-		// the joins go before the selectors. An outer join registers the concept that
-		// may be missing, and a selector on that concept then does not add a pattern
-		// that requires it
+		// add the join where clause
 		addJoins(this.qs.getRelations());
 
 		addSelectors(this.qs.getSelectors());
@@ -194,7 +162,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		}
 		query.append("SELECT ").append(distinct).append(this.selectors.toString());
 		query.append(" WHERE { ");
-		// a BIND must stand before the patterns that use its variable
 		query.append(this.bindWhereClause.toString());
 		query.append(this.selectorWhereClause.toString());
 		query.append(this.filtersWhereClause.toString());
@@ -217,7 +184,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 			query.append(" OFFSET ").append(offset);
 		}
 		query.append(" ");
-		// the BINDINGS clause, when a filter made one, closes the query
 		query.append(this.bindingsWhereClause.toString());
 
 		if (logger.isDebugEnabled()) {
@@ -231,11 +197,9 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Builds the list of variables that the query returns. A selector whose text is
-	 * already {@code ?alias} is added as it is. Any other selector is renamed, such
-	 * as {@code (COUNT(?Title) AS ?Count_of_Title)}.
-	 *
-	 * @param selectors the selectors to return, in order
+	 * Add the selector variables
+	 * 
+	 * @param selectors
 	 */
 	private void addSelectors(List<IQuerySelector> selectors) {
 		this.selectors = new StringBuilder();
@@ -254,13 +218,12 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Builds the SPARQL text of a selector, without its alias. It hands the
-	 * selector to the method for its type: constant, column, function or
-	 * arithmetic. The function and arithmetic methods call this one again for the
-	 * selectors inside them, so expressions can be nested.
-	 *
-	 * @param selector the selector
-	 * @return its text, or null when the type of the selector is not supported
+	 * Method is used to generate the appropriate syntax for each type of selector
+	 * Note, this returns everything without the alias since this is called again
+	 * from the base methods it calls to allow for complex math expressions
+	 * 
+	 * @param selector
+	 * @return
 	 */
 	private String processSelector(IQuerySelector selector) {
 		IQuerySelector.SELECTOR_TYPE selectorType = selector.getSelectorType();
@@ -276,24 +239,11 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		return null;
 	}
 
-	/**
-	 * Builds the text of a constant selector. A number is written as it is, such as
-	 * {@code 5}, and any other constant in double quotes, such as {@code "abc"}.
-	 * <p>
-	 * A {@link SubQueryExpression} is run here. When the first value of its first
-	 * row is a number, that number is the text. When it is another value, the
-	 * constant itself is written in double quotes. When the subquery fails or has
-	 * no rows, the text is {@code "NULL"}.
-	 *
-	 * @param selector the constant selector
-	 * @return the text of the constant
-	 */
 	private String processConstantSelector(QueryConstantSelector selector) {
 		Object constant = selector.getConstant();
 		if (constant instanceof SubQueryExpression) {
 			ITask innerTask = null;
 			try {
-				// run the subquery and read only the first value of its first row
 				innerTask = ((SubQueryExpression) constant).generateQsTask();
 				innerTask.setLogger(logger);
 				if (innerTask.hasNext()) {
@@ -305,18 +255,18 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 					}
 				}
 			} catch (Exception e) {
-				classLogger.error("Failed to run the subquery of a constant selector", e);
+				classLogger.error(Constants.STACKTRACE, e);
 			} finally {
 				if (innerTask != null) {
 					try {
 						innerTask.close();
 					} catch (IOException e) {
-						classLogger.error("Failed to close the subquery of a constant selector", e);
+						classLogger.error(Constants.STACKTRACE, e);
 					}
 				}
 			}
 
-			// the subquery failed or has no rows
+			// if this doesn't return anything...
 			return "\"NULL\"";
 		} else if (constant instanceof Number) {
 			return constant.toString();
@@ -325,15 +275,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
-	/**
-	 * Builds the text of a column selector, which is a variable such as
-	 * {@code ?Title} for a concept or {@code ?Title__Budget} for a property. It
-	 * also adds the pattern that defines the variable to the WHERE clause, and
-	 * stores the alias of the selector for the ORDER BY clause.
-	 *
-	 * @param selector the column selector
-	 * @return the variable, with its question mark
-	 */
 	private String processColumnSelector(QueryColumnSelector selector) {
 		String concept = selector.getTable();
 		String property = selector.getColumn();
@@ -357,15 +298,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		return "?" + cleanVarName;
 	}
 
-	/**
-	 * Builds the text of a function selector, such as
-	 * {@code COUNT(DISTINCT ?Title)}. Several inner selectors are separated by
-	 * commas. When the selector has a cast, each inner selector is put inside it,
-	 * so {@code SUM(?Title__Budget)} becomes {@code SUM(cast(?Title__Budget))}.
-	 *
-	 * @param selector the function selector
-	 * @return the text of the function call
-	 */
 	private String processFunctionSelector(QueryFunctionSelector selector) {
 		List<IQuerySelector> innerSelectors = selector.getInnerSelector();
 		String function = selector.getFunction();
@@ -381,7 +313,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 			if (i > 0) {
 				expression.append(",");
 			}
-			// a cast is itself a function in SPARQL, so it goes around the argument
 			if (!colCast.isEmpty()) {
 				expression.append(colCast).append("(").append(processSelector(innerSelectors.get(i))).append(")");
 			} else {
@@ -392,14 +323,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		return expression.toString();
 	}
 
-	/**
-	 * Builds the text of an arithmetic selector, which is its two sides with the
-	 * operator between them, such as {@code (?Title__Revenue - ?Title__Budget)}.
-	 * The parentheses keep the order of a nested calculation.
-	 *
-	 * @param selector the arithmetic selector
-	 * @return the text of the calculation
-	 */
 	private String processArithmeticSelector(QueryArithmeticSelector selector) {
 		IQuerySelector leftSelector = selector.getLeftSelector();
 		IQuerySelector rightSelector = selector.getRightSelector();
@@ -408,13 +331,10 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Adds the pattern that gives the variable of a concept its type,
-	 * {@code {?Title <type URI> <concept URI>}}. Nothing is added when the variable
-	 * is already registered.
-	 *
-	 * @param nodeVarName the variable of the concept, without the question mark
-	 * @param concept     the name of the concept in the query struct
-	 * @return the physical URI of the concept
+	 * Adds the node triple
+	 * 
+	 * @param nodeVarName
+	 * @param concept
 	 */
 	private String addNodeSelectorTriple(String nodeVarName, String concept) {
 		if (!this.addedSelectors.containsKey(nodeVarName)) {
@@ -428,24 +348,19 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Adds the pattern that reads a property of a concept,
-	 * {@code {?Title <property URI> ?Title__Budget}}. The pattern is
-	 * {@code OPTIONAL} unless the property has a filter that does not look for
-	 * null. Nothing is added when the variable is already registered.
-	 *
-	 * @param propVarName    the variable of the property, without the question mark
-	 * @param property       the name of the property in the query struct
-	 * @param concept        the name of the concept that has the property
-	 * @param conceptVarName the variable of the concept, without the question mark
-	 * @return the physical URI of the property
+	 * Add a node property triple
+	 * 
+	 * @param propVarName
+	 * @param property
+	 * @param nodeVarName
 	 */
 	private String addNodePropertySelectorTriple(String propVarName, String property, String concept,
 			String conceptVarName) {
 		if (!this.addedSelectors.containsKey(propVarName)) {
 			String propUri = engine.getPhysicalUriFromPixelSelector(concept + "__" + property);
-			// a filter on a value can only match a row that has the property, so the
-			// pattern is required. In any other case it is OPTIONAL, so that a row without
-			// the property is still returned
+			// add the pattern around the property
+			// if filtered and not to a null
+			// no need for optional
 			if (this.qsFilteredColumns.contains(propVarName) && !this.qsFilteredColumnsToNull.contains(propVarName)) {
 				this.selectorWhereClause.append("{?").append(conceptVarName).append(" <").append(propUri).append("> ?")
 						.append(propVarName).append("}");
@@ -458,12 +373,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		return this.addedSelectors.get(propVarName);
 	}
 
-	/**
-	 * Adds every relationship of the query struct to the WHERE clause. A
-	 * relationship that is not a {@link BasicRelationship} is logged and skipped.
-	 *
-	 * @param relations the relationships to add
-	 */
 	private void addJoins(Set<IRelation> relations) {
 		this.relationshipWhereClause = new StringBuilder();
 		for (IRelation relationship : relations) {
@@ -479,31 +388,15 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
-	/**
-	 * Adds the pattern that connects two concepts,
-	 * {@code {?Title <predicate> ?Studio}}. The predicate is the one that the OWL
-	 * has from the first concept to the second.
-	 * <p>
-	 * An inner join requires both concepts and the connection. For the three outer
-	 * joins the connection is {@code OPTIONAL}. A left or right outer join also
-	 * puts the concept that may be missing inside the {@code OPTIONAL}. Any other
-	 * join type adds no pattern.
-	 *
-	 * @param fromNode the name of the concept on the left of the join
-	 * @param joinType {@code inner.join}, {@code left.outer.join},
-	 *                 {@code right.outer.join} or {@code outer.join}
-	 * @param toNode   the name of the concept on the right of the join
-	 * @throws IllegalArgumentException when the OWL has no predicate from the first
-	 *                                  concept to the second
-	 */
 	private void addJoin(String fromNode, String joinType, String toNode) {
 		String fromNodeVarName = Utility.cleanVariableString(fromNode);
 		String fromURI = this.engine.getPhysicalUriFromPixelSelector(fromNode);
 		String toNodeVarName = Utility.cleanVariableString(toNode);
 		String toURI = this.engine.getPhysicalUriFromPixelSelector(toNode);
 
-		// look up the predicate in the OWL. The general Relation predicate is filtered
-		// out, since it does not say how the two concepts are connected
+		// need to figure out what the predicate is from the owl
+		// also need to determine the direction of the relationship -- if it is forward
+		// or backward
 		String query = "SELECT ?relationship WHERE { {<" + fromURI + "> ?relationship <" + toURI
 				+ "> } filter(?relationship != <http://semoss.org/ontologies/Relation>) } ORDER BY DESC(?relationship)";
 		TupleQueryResult res = (TupleQueryResult) this.engine.execOntoSelectQuery(query);
@@ -520,10 +413,17 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 					"Unable to add join because we are unable to find the predicate on the owl");
 		}
 
+		// TODO: how do i do these types of joins? i need to use this information to
+		// update the selectors to have coalesce with them
+		// TODO: how do i do these types of joins? i need to use this information to
+		// update the selectors to have coalesce with them
+		// TODO: how do i do these types of joins? i need to use this information to
+		// update the selectors to have coalesce with them
+		// ignoring for now... old logic doesn't account for it so i will get to this
+		// later
+
 		// create a random variable name that is unique
 //		String randomRelVarName = Utility.getRandomString(6);
-		// the join types differ only in which patterns are OPTIONAL. The selectors use
-		// the variable of each concept as it is, without a COALESCE of the two sides
 		if (joinType.equals("inner.join")) {
 			addNodeSelectorTriple(fromNodeVarName, fromNode);
 			addNodeSelectorTriple(toNodeVarName, toNode);
@@ -532,8 +432,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 					.append(toNodeVarName).append("}");
 
 		} else if (joinType.equals("left.outer.join")) {
-			// the left concept is required. The type of the right concept and the
-			// connection are optional together
 			addNodeSelectorTriple(fromNodeVarName, fromNode);
 			this.relationshipWhereClause.append("OPTIONAL {")
 //				.append("{?").append(randomRelVarName).append(" <").append(RDFS.SUBPROPERTYOF).append("> <").append(predURI).append(">}")
@@ -541,13 +439,9 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 					.append(">} ").append("{?").append(fromNodeVarName).append(" <").append(predURI).append("> ?")
 					.append(toNodeVarName).append("}").append("}");
 
-			// register the right concept, so that a selector on it does not add a pattern
-			// that requires it
 			this.addedSelectors.put(toNodeVarName, toURI);
 
 		} else if (joinType.equals("right.outer.join")) {
-			// the right concept is required. The type of the left concept and the
-			// connection are optional together
 			addNodeSelectorTriple(toNodeVarName, toNode);
 			this.relationshipWhereClause.append("OPTIONAL {")
 //			.append("{?").append(randomRelVarName).append(" <").append(RDFS.SUBPROPERTYOF).append("> <").append(predURI).append(">}")
@@ -555,12 +449,9 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 					.append(">} ").append("{?").append(fromNodeVarName).append(" <").append(predURI).append("> ?")
 					.append(toNodeVarName).append("}").append("}");
 
-			// register the left concept, so that a selector on it does not add a pattern
-			// that requires it
 			this.addedSelectors.put(fromNodeVarName, fromURI);
 
 		} else if (joinType.equals("outer.join")) {
-			// both concepts are required, and only the connection between them is optional
 			addNodeSelectorTriple(fromNodeVarName, fromNode);
 			addNodeSelectorTriple(toNodeVarName, toNode);
 			this.relationshipWhereClause.append("OPTIONAL {")
@@ -576,16 +467,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 	/////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////
 
-	/**
-	 * Adds the filters to the WHERE clause. Each filter becomes a
-	 * {@code FILTER( ... )} of its own, so a row must pass all of them. A filter
-	 * that is a single equals comparison can become a {@code BIND} or
-	 * {@code BINDINGS} instead, see
-	 * {@link #addColToValuesFilter(String, String, List, PixelDataType, boolean, String, boolean)}.
-	 *
-	 * @param grf     the filters to add
-	 * @param baseUri the start of the URI of every instance
-	 */
 	private void addFilters(GenRowFilters grf, String baseUri) {
 		this.filtersWhereClause = new StringBuilder();
 		this.bindWhereClause = new StringBuilder();
@@ -593,8 +474,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 
 		List<IQueryFilter> filters = grf.getFilters();
 		for (IQueryFilter filter : filters) {
-			// only a filter that stands alone can become a BIND or BINDINGS, since those
-			// apply to the whole query. A filter inside an AND or OR must stay a condition
 			boolean startSimple = filter.getQueryFilterType() == IQueryFilter.QUERY_FILTER_TYPE.SIMPLE;
 			StringBuilder filterSyntax = processFilter(filter, baseUri, startSimple);
 			if (filterSyntax != null) {
@@ -605,13 +484,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
-	/**
-	 * Builds the condition of the HAVING clause. Each filter is put in parentheses,
-	 * and they are joined with {@code &&}.
-	 *
-	 * @param grf     the filters on aggregated values
-	 * @param baseUri the start of the URI of every instance
-	 */
 	private void addHavings(GenRowFilters grf, String baseUri) {
 		this.havingsClause = new StringBuilder();
 
@@ -632,17 +504,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
-	/**
-	 * Builds the text of a filter. It hands the filter to the method for its type:
-	 * simple, AND or OR.
-	 *
-	 * @param filter      the filter
-	 * @param baseUri     the start of the URI of every instance
-	 * @param startSimple whether a simple filter may become a {@code BIND} or
-	 *                    {@code BINDINGS}
-	 * @return the condition, or null when the filter became a {@code BIND} or
-	 *         {@code BINDINGS}, or when its type is not supported
-	 */
 	private StringBuilder processFilter(IQueryFilter filter, String baseUri, boolean startSimple) {
 		IQueryFilter.QUERY_FILTER_TYPE filterType = filter.getQueryFilterType();
 		if (filterType == IQueryFilter.QUERY_FILTER_TYPE.SIMPLE) {
@@ -655,14 +516,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		return null;
 	}
 
-	/**
-	 * Builds the text of an OR filter, which joins the filters inside it with
-	 * {@code ||}, such as {@code (?Title__Budget > "5" || ?Title__Budget < "1")}.
-	 *
-	 * @param filter  the OR filter
-	 * @param baseUri the start of the URI of every instance
-	 * @return the condition in parentheses
-	 */
 	private StringBuilder processOrQueryFilter(OrQueryFilter filter, String baseUri) {
 		StringBuilder filterBuilder = new StringBuilder("(");
 		List<IQueryFilter> filterList = filter.getFilterList();
@@ -677,14 +530,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		return filterBuilder;
 	}
 
-	/**
-	 * Builds the text of an AND filter, which joins the filters inside it with
-	 * {@code &&}, such as {@code (?Title__Budget > "1" && ?Title__Budget < "5")}.
-	 *
-	 * @param filter  the AND filter
-	 * @param baseUri the start of the URI of every instance
-	 * @return the condition in parentheses
-	 */
 	private StringBuilder processAndQueryFilter(AndQueryFilter filter, String baseUri) {
 		StringBuilder filterBuilder = new StringBuilder("(");
 		List<IQueryFilter> filterList = filter.getFilterList();
@@ -699,20 +544,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		return filterBuilder;
 	}
 
-	/**
-	 * Builds the text of a filter with a single comparison. What stands on each
-	 * side of the comparison decides the method that builds it. A filter with its
-	 * column on the right is turned around first, so {@code 5 < ?Title__Budget} is
-	 * built as {@code ?Title__Budget > 5}.
-	 *
-	 * @param filter      the comparison
-	 * @param baseUri     the start of the URI of every instance
-	 * @param startSimple whether the filter may become a {@code BIND} or
-	 *                    {@code BINDINGS}
-	 * @return the condition, or null when the filter became a {@code BIND} or
-	 *         {@code BINDINGS}, or when its two sides are not supported, such as a
-	 *         value against a value
-	 */
 	private StringBuilder processSimpleQueryFilter(SimpleQueryFilter filter, String baseUri, boolean startSimple) {
 		NounMetadata leftComp = filter.getLComparison();
 		NounMetadata rightComp = filter.getRComparison();
@@ -736,25 +567,18 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 			return addSelectorToLambda(rightComp, leftComp, IQueryFilter.getReverseNumericalComparator(thisComparator),
 					baseUri, startSimple);
 		} else if (fType == FILTER_TYPE.VALUE_TO_VALUE) {
-			// two constants do not filter a column, so nothing is added
+			// WHY WOULD YOU DO THIS!!!
 		}
 
 		return null;
 	}
 
 	/**
-	 * Builds the filter that compares a selector with the result of a reactor. The
-	 * reactor is run here, and its result is the value of the filter.
-	 *
-	 * @param leftComp       the noun that holds the selector
-	 * @param rightComp      the noun that holds the reactor
-	 * @param thisComparator the comparator between the two
-	 * @param baseUri        the start of the URI of every instance
-	 * @param startSimple    whether the filter may become a {@code BIND} or
-	 *                       {@code BINDINGS}
-	 * @return the condition, or null when the filter became a {@code BIND} or
-	 *         {@code BINDINGS}
-	 * @throws IllegalArgumentException when the reactor does not give a scalar
+	 * 
+	 * @param leftComp
+	 * @param rightComp
+	 * @param thisComparator
+	 * @return
 	 */
 	private StringBuilder addSelectorToLambda(NounMetadata leftComp, NounMetadata rightComp, String thisComparator,
 			String baseUri, boolean startSimple) {
@@ -762,8 +586,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		IReactor reactor = (IReactor) rightComp.getValue();
 		NounMetadata nounEvaluated = reactor.execute();
 
-		// the reactor says how its result can be merged into a query. Only a scalar can
-		// be the value of a filter
 		Map<String, Object> mergeMetadata = reactor.mergeIntoQsMetadata();
 		if (mergeMetadata.get(IReactor.MERGE_INTO_QS_FORMAT).equals(IReactor.MERGE_INTO_QS_FORMAT_SCALAR)) {
 			return addSelectorToValuesFilter(leftComp, nounEvaluated, thisComparator, baseUri, startSimple);
@@ -772,16 +594,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		throw new IllegalArgumentException("Unknown qs format to merge");
 	}
 
-	/**
-	 * Builds the filter that compares two selectors, such as
-	 * {@code ?Title__Revenue > ?Title__Budget}. The comparator is written as it is
-	 * given.
-	 *
-	 * @param leftComp       the noun that holds the selector on the left
-	 * @param rightComp      the noun that holds the selector on the right
-	 * @param thisComparator the comparator between the two
-	 * @return the condition
-	 */
 	private StringBuilder addSelectorToSelectorFilter(NounMetadata leftComp, NounMetadata rightComp,
 			String thisComparator) {
 		// get the left side
@@ -799,21 +611,11 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Builds the filter that compares a selector with one or more values. A column
-	 * selector goes to
-	 * {@link #addColToValuesFilter(String, String, List, PixelDataType, boolean, String, boolean)},
-	 * and any other selector, such as a function, to
-	 * {@link #addComplexExpressionToValuesFilter(String, String, List, PixelDataType)}.
-	 *
-	 * @param leftComp       the noun that holds the selector
-	 * @param rightComp      the noun that holds the value or the collection of
-	 *                       values
-	 * @param thisComparator the comparator between the two
-	 * @param baseUri        the start of the URI of every instance
-	 * @param isSimple       whether the filter may become a {@code BIND} or
-	 *                       {@code BINDINGS}
-	 * @return the condition, or null when the filter became a {@code BIND} or
-	 *         {@code BINDINGS}
+	 * Add a filter of one column to a set of values
+	 * 
+	 * @param leftComp
+	 * @param rightComp
+	 * @param thisComparator
 	 */
 	private StringBuilder addSelectorToValuesFilter(NounMetadata leftComp, NounMetadata rightComp,
 			String thisComparator, String baseUri, boolean isSimple) {
@@ -821,7 +623,7 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		String columnExpression = processSelector(leftSelector);
 
 		List<Object> rightObjects = new Vector<Object>();
-		// the noun holds a single value or a collection of values
+		// ugh... this is gross
 		if (rightComp.getValue() instanceof Collection) {
 			rightObjects.addAll((Collection) rightComp.getValue());
 		} else {
@@ -832,12 +634,10 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		// bindings, etc.
 		// if it is complex, we must do Filter
 		if (leftSelector instanceof QueryColumnSelector) {
-			// the variable starts with a question mark, which the filter methods add
-			// themselves
+			// column expression already starts with ?
+			// want to remove it for now
 			columnExpression = columnExpression.substring(1);
 			boolean isProp = false;
-			// the variable of a property is Concept__Property. The names themselves are
-			// cleaned and hold no double underscore, so one is only there for a property
 			if (columnExpression.contains("__")) {
 				isProp = true;
 			}
@@ -849,20 +649,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 		}
 	}
 
-	/**
-	 * Builds the filter that compares an expression with values, such as
-	 * {@code (COUNT(?Title)) > "5"^^<double URI>}. A number is written as a typed
-	 * double, and any other value as text in double quotes. Several text values are
-	 * joined with {@code ||}. For several numbers that separator is added to the
-	 * FILTER clause of the query.
-	 *
-	 * @param leftExpression the SPARQL text of the expression
-	 * @param thisComparator the comparator between the expression and each value
-	 * @param rightObjects   the values
-	 * @param nounType       the type of the values, which decides whether they are
-	 *                       written as numbers
-	 * @return the condition
-	 */
 	private StringBuilder addComplexExpressionToValuesFilter(String leftExpression, String thisComparator,
 			List<Object> rightObjects, PixelDataType nounType) {
 		int numObjects = rightObjects.size();
@@ -892,56 +678,31 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Builds the filter that compares one variable with values, in the shortest
-	 * form that fits:
-	 * <p>
-	 * An equals filter that stands alone, without a null, needs no condition. One
-	 * value becomes {@code BIND("Drama" AS ?Title__Genre)} at the start of the
-	 * WHERE clause. Several values become
-	 * {@code BINDINGS ?Title__Genre{("Drama")("Action")}} at the end of the query.
-	 * Only the first such filter can use {@code BINDINGS}, since a query has one.
-	 * <p>
-	 * Every other filter is returned as a condition. A search comparator uses
-	 * {@code REGEX} without case, a null uses {@code BOUND}, and any other
-	 * comparator compares the variable with each value. The conditions of several
-	 * values are joined with {@code ||}.
-	 * <p>
-	 * The value of a property is a literal. The value of a concept is an instance,
-	 * so it is written as a URI: the base URI, the type of the concept, a slash and
-	 * the value.
-	 *
-	 * @param leftCleanVarName the variable to filter, without the question mark
-	 * @param thisComparator   the comparator between the variable and each value
-	 * @param rightObjects     the values to compare with; a null is removed from
-	 *                         this list
-	 * @param nounType         the type of the values, which decides whether they
-	 *                         are written as numbers
-	 * @param isProp           true when the variable is a property, false when it
-	 *                         is a concept
-	 * @param baseUri          the start of the URI of every instance
-	 * @param isSimple         whether the filter may become a {@code BIND} or
-	 *                         {@code BINDINGS}
-	 * @return the condition, or null when the filter became a {@code BIND} or
-	 *         {@code BINDINGS}
+	 * Add a filter of variable name to set of values Will figure out the most
+	 * optimal way to add the filter
+	 * 
+	 * @param leftCleanVarName
+	 * @param thisComparator
+	 * @param rightObjects
+	 * @param nounType
+	 * @param isProp
 	 */
 	private StringBuilder addColToValuesFilter(String leftCleanVarName, String thisComparator,
 			List<Object> rightObjects, PixelDataType nounType, boolean isProp, String baseUri, boolean isSimple) {
 
-		// a null cannot be compared like a value, so it is taken out of the list and
-		// tested with BOUND
+		// need to account for null inputs
+		// need to account for null inputs
 		boolean addNullCheck = rightObjects.remove(null);
 		boolean nullCheckWithEquals = true;
 		if (!addNullCheck) {
-			// a search for the word null, or for the letters it starts with, also looks for
-			// rows without a value
+			// are we searching for null?
 			addNullCheck = IQueryInterpreter.getAllSearchComparators().contains(thisComparator)
 					&& (rightObjects.contains("n") || rightObjects.contains("nu") || rightObjects.contains("nul")
 							|| rightObjects.contains("null"));
 		}
 		boolean hasMoreValuesThanNull = !rightObjects.isEmpty();
 		if (addNullCheck) {
-			// with not equals, the null check and the values must both hold, so they are
-			// joined with && further down
+			// can only work if comparator is == or !=
 			if (thisComparator.equals("!=") || thisComparator.equals("<>")) {
 				nullCheckWithEquals = false;
 			}
@@ -949,7 +710,7 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 
 		int numObjects = rightObjects.size();
 		if (!addNullCheck && numObjects == 1 && isSimple && thisComparator.equals("==")) {
-			// one value: give the variable that value at the start of the WHERE clause
+			// can add a bind
 			if (isProp) {
 				if (nounType == PixelDataType.CONST_DECIMAL || nounType == PixelDataType.CONST_INT) {
 					this.bindWhereClause.append("BIND(\"").append(rightObjects.get(0)).append("\"^^<")
@@ -959,16 +720,15 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 							.append(leftCleanVarName).append(")");
 				}
 			} else {
-				// the instance name of the concept URI is its type, such as Title
 				String concpetType = Utility.getInstanceName(this.addedSelectors.get(leftCleanVarName));
 				this.bindWhereClause.append("BIND(<").append(baseUri).append(concpetType).append("/")
 						.append(rightObjects.get(0)).append("> AS ?").append(leftCleanVarName).append(")");
 			}
-			// there is no condition to return, since the BIND does the filtering
+			// do not return anything
+			// since it is simple and we will append this at the start
 			return null;
 		} else if (!addNullCheck && !bindingsAdded && isSimple && numObjects > 1 && thisComparator.equals("==")) {
-			// several values: list them in the BINDINGS clause. bindingsAdded keeps a
-			// second filter from replacing the clause of the first
+			// add bindings at end
 			this.bindingsWhereClause = new StringBuilder();
 			this.bindingsWhereClause.append("BINDINGS ?").append(leftCleanVarName).append("{");
 			if (isProp) {
@@ -991,11 +751,12 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 			}
 			this.bindingsWhereClause.append("}");
 			this.bindingsAdded = true;
-			// there is no condition to return, since the BINDINGS at the end of the query
-			// does the filtering
+			// do not return anything
+			// since it is simple and we will append this at the start
 			return null;
 		} else {
-			// every other filter is written as a condition
+			// add filter
+			// start the syntax
 			StringBuilder filterBuilder = new StringBuilder();
 			// modify the == comparator to work on sparql
 			if (thisComparator.equals("==")) {
@@ -1003,8 +764,7 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 			}
 
 			if (addNullCheck) {
-				// BOUND tells whether a variable has a value. A search accepts a row without
-				// one, and a not equals or a negative search requires one
+				// can only work if comparator is == or !=
 				if (thisComparator.equals("==")
 						|| IQueryInterpreter.getPosSearchComparators().contains(thisComparator)) {
 					filterBuilder.append("!BOUND(?").append(leftCleanVarName).append(")");
@@ -1016,7 +776,8 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 
 			if (hasMoreValuesThanNull) {
 
-				// join the null check to the conditions of the values, which go in parentheses
+				// if we added a null check
+				// we need to add and or to the rest of everything
 				if (addNullCheck) {
 					if (nullCheckWithEquals) {
 						filterBuilder.append(" || (");
@@ -1029,7 +790,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 				// if it is a like, we will use a regex filter
 				// otherwise, normal filter
 				if (thisComparator.equals(SEARCH_COMPARATOR) || thisComparator.equals(NOT_SEARCH_COMPARATOR)) {
-					// a negative search puts ! in front of each REGEX
 					String notFilter = thisComparator.equals(NOT_SEARCH_COMPARATOR) ? "!" : "";
 					if (isProp) {
 						for (int i = 0; i < numObjects; i++) {
@@ -1040,10 +800,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 									.append("), \"").append(rightObjects.get(i)).append("\", 'i')");
 						}
 					} else {
-						// the text of an instance is its URI, so the pattern starts with the URI of its
-						// type, and .* allows any text before the value. A percent sign gets two
-						// backslashes: the string literal uses up one, and the regular expression reads
-						// the other
 						String concpetType = Utility.getInstanceName(this.addedSelectors.get(leftCleanVarName));
 						for (int i = 0; i < numObjects; i++) {
 							if (i != 0) {
@@ -1055,7 +811,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 						}
 					}
 				} else if (thisComparator.equals(BEGINS_COMPARATOR) || thisComparator.equals(NOT_BEGINS_COMPARATOR)) {
-					// a pattern that starts with ^ only matches at the start of the text
 					String notFilter = thisComparator.equals(NOT_BEGINS_COMPARATOR) ? "!" : "";
 					if (isProp) {
 						for (int i = 0; i < numObjects; i++) {
@@ -1066,8 +821,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 									.append("), \"^").append(rightObjects.get(i)).append("\", 'i')");
 						}
 					} else {
-						// the value comes right after the URI of its type, so the name of the instance
-						// must start with it
 						String concpetType = Utility.getInstanceName(this.addedSelectors.get(leftCleanVarName));
 						for (int i = 0; i < numObjects; i++) {
 							if (i != 0) {
@@ -1079,7 +832,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 						}
 					}
 				} else if (thisComparator.equals(ENDS_COMPARATOR) || thisComparator.equals(NOT_ENDS_COMPARATOR)) {
-					// a pattern that ends with $ only matches at the end of the text
 					String notFilter = thisComparator.equals(NOT_ENDS_COMPARATOR) ? "!" : "";
 					if (isProp) {
 						for (int i = 0; i < numObjects; i++) {
@@ -1101,8 +853,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 						}
 					}
 				} else {
-					// compare the variable with each value: a typed double for a number, quoted
-					// text for another literal, and a URI for an instance
 					if (isProp) {
 						if (nounType == PixelDataType.CONST_DECIMAL || nounType == PixelDataType.CONST_INT) {
 							for (int i = 0; i < numObjects; i++) {
@@ -1152,11 +902,9 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 	/////////////////////////////////////////////////////////////////////
 
 	/**
-	 * Builds the GROUP BY clause, such as {@code GROUP BY ?Title ?Title__Genre}.
-	 * The clause is empty when there is nothing to group by.
-	 *
-	 * @param groupBy the selectors to group by
-	 * @throws IllegalArgumentException when one of them is not a column selector
+	 * Generate the group by clause
+	 * 
+	 * @param groupBy
 	 */
 	private void addGroupClause(List<IQuerySelector> groupBy) {
 		this.groupByClause = new StringBuilder();
@@ -1174,7 +922,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 				String tableName = gSelect.getTable();
 				String columnName = gSelect.getColumn();
 
-				// build the variable name the same way as processColumnSelector does
 				String varName = Utility.cleanVariableString(tableName);
 				if (!columnName.equals(SelectQueryStruct.PRIM_KEY_PLACEHOLDER)) {
 					varName += "__" + Utility.cleanVariableString(columnName);
@@ -1182,19 +929,16 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 				this.groupByClause.append(" ?").append(varName);
 			} else {
 				String errorMessage = "Error: Cannot group by non QueryColumnSelector type yet...";
-				logger.error("Cannot group by a selector of type {}", groupBySelector.getSelectorType());
+				logger.error(errorMessage);
 				throw new IllegalArgumentException(errorMessage);
 			}
 		}
 	}
 
 	/**
-	 * Builds the ORDER BY clause, such as
-	 * {@code ORDER BY ASC(?Title) DESC(?Title__Budget)}. A column that has an alias
-	 * in the query is sorted by that alias. A sort that is not on a column is
-	 * skipped. The clause is empty when there is nothing to sort by.
-	 *
-	 * @param orderByList the sorts, the most important one first
+	 * Generate the order by clause
+	 * 
+	 * @param orderBy
 	 */
 	private void addOrderByClause(List<IQuerySort> orderByList) {
 		this.sortByClause = new StringBuilder();
@@ -1212,7 +956,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 				String columnName = gSelect.getColumn();
 				ORDER_BY_DIRECTION sortDirection = gSelect.getSortDir();
 
-				// build the variable name the same way as processColumnSelector does
 				String varName = Utility.cleanVariableString(tableName);
 				if (!columnName.equals(SelectQueryStruct.PRIM_KEY_PLACEHOLDER)) {
 					varName += "__" + Utility.cleanVariableString(columnName);
@@ -1224,7 +967,6 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 					this.sortByClause.append(" DESC(");
 				}
 
-				// use the alias when the column is one that a selector uses
 				if (this.selectorAlias.containsKey(varName)) {
 					this.sortByClause.append("?").append(this.selectorAlias.get(varName));
 				} else {
@@ -1237,13 +979,11 @@ public class SparqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Finds the columns that have a filter with a null among its values. The
-	 * pattern of such a property must stay {@code OPTIONAL}, since a required
-	 * pattern leaves out the rows without a value. The filters inside an AND or OR
-	 * filter are looked through as well.
-	 *
-	 * @param filters the filters to look through
-	 * @return the names of the columns, such as {@code Title__Budget}
+	 * Need to determine if a filter is set to equal null Need to make sure this
+	 * property definition is an optional
+	 * 
+	 * @param combinedFilters
+	 * @return
 	 */
 	private Set<String> getFilteredColumnsToNull(List<IQueryFilter> filters) {
 		Set<String> qsColumnsEqualNull = new HashSet<String>();

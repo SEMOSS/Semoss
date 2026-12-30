@@ -27,23 +27,22 @@
  *******************************************************************************/
 package prerna.reactor.agent.skill;
 
-/**
- * Stateless helpers for skill content.
- *
- * <p>
- * A skill is a Project of type {@code SKILL} (tagged {@code SKILL} in
- * {@code PROJECTMETA}). The Project owns the {@code SKILL.md} (stored under
- * {@code version/assets/public/}, or the legacy {@code version/assets/skill/}
- * for skills created before that change), git-based versioning, and
- * permissions; the SKILL.md frontmatter is the source of truth for the skill's
- * name and description (see {@link SkillProjects}). This class holds the
- * frontmatter parse/build/strip helpers, {@link #slugify}, and the folder/file
- * constants used by the reactors and the run-time stager.
- */
-public final class Skill {
+import java.util.Map;
 
-	private Skill() {
-	}
+import org.json.JSONObject;
+
+/**
+ * POJO mirror of a {@code SKILL__} row.
+ *
+ * <p>A skill is a Project of type {@code SKILL} (tagged {@code Skill_Project} in
+ * {@code PROJECTMETA}). The underlying Project owns the {@code SKILL.md} (stored
+ * under {@code version/assets/skill/}), git-based versioning, and permissions.
+ * This class is just a thin DTO over the slim metadata row in
+ * {@code modellogs.SKILL__}: row-mapping in {@link #fromRow(Map)} plus a couple of
+ * stateless helpers (frontmatter parse, slugify) used by the reactors and the
+ * run-time stager.
+ */
+public class Skill {
 
 	/**
 	 * Filename inside a skill folder. Every Anthropic-style skill folder contains
@@ -54,27 +53,55 @@ public final class Skill {
 
 	/**
 	 * Subfolder under {@code <project>/version/assets/} that holds the skill
-	 * content for newly-created skills, matching where the shipped platform skill
-	 * projects already keep theirs (see
-	 * {@link prerna.util.Constants#PUBLIC_ASSETS_FOLDER}) - so custom skills are
-	 * readable by users with only view (not edit) access to the skill project, same
-	 * as built-in ones. Mirrored by {@code SkillStager} when copying to a working
-	 * dir.
+	 * content. Mirrored by {@code SkillStager} when copying to a working dir.
 	 */
-	public static final String SKILL_ASSET_SUBFOLDER = "public";
+	public static final String SKILL_ASSET_SUBFOLDER = "skill";
 
-	/**
-	 * Legacy subfolder under {@code <project>/version/assets/} used for skill
-	 * content written before it moved to {@link #SKILL_ASSET_SUBFOLDER}. Still
-	 * probed as a fallback (by {@link SkillProjects#resolveSkillDir}) so skills
-	 * created before that change keep resolving; no longer written to.
-	 */
-	public static final String LEGACY_SKILL_ASSET_SUBFOLDER = "skill";
+	// SKILL.ORIGIN values
+	public static final String ORIGIN_USER      = "USER";
+	public static final String ORIGIN_PLATFORM  = "PLATFORM";
+	public static final String ORIGIN_IMPORTED  = "IMPORTED";
+	public static final String ORIGIN_GENERATED = "GENERATED";
 
 	// frontmatter keys
 	public static final String FRONTMATTER_DELIM = "---";
 	public static final String FM_KEY_NAME = "name";
 	public static final String FM_KEY_DESCRIPTION = "description";
+
+	// SKILL__ fields (SKILL_ID == underlying Project ID)
+	private String skillId;
+	private String slug;
+	private String name;
+	private String description;
+	private String createdBy;
+	private String origin;
+	private JSONObject configJson;
+	private String dateCreated;
+	private String dateUpdated;
+
+	public Skill() {}
+
+	/**
+	 * Builds a {@code Skill} from a row map returned by
+	 * {@code ModelInferenceLogsUtils.getSkillEntry / getSkillBySlug}. Unknown
+	 * columns are ignored; missing columns default to null.
+	 */
+	public static Skill fromRow(Map<String, Object> row) {
+		if (row == null) {
+			return null;
+		}
+		Skill s = new Skill();
+		s.skillId      = asString(row.get("skill_id"));
+		s.slug         = asString(row.get("slug"));
+		s.name         = asString(row.get("name"));
+		s.description  = asString(row.get("description"));
+		s.createdBy    = asString(row.get("created_by"));
+		s.origin       = asString(row.get("origin"));
+		s.configJson   = asJson(row.get("config_json"));
+		s.dateCreated  = asString(row.get("date_created"));
+		s.dateUpdated  = asString(row.get("date_updated"));
+		return s;
+	}
 
 	/**
 	 * Extracts {@code name} and {@code description} from the YAML frontmatter of a
@@ -88,8 +115,7 @@ public final class Skill {
 	 * # body
 	 * </pre>
 	 *
-	 * <p>
-	 * Both quoted ({@code 'value'} or {@code "value"}) and unquoted values are
+	 * <p>Both quoted ({@code 'value'} or {@code "value"}) and unquoted values are
 	 * accepted. Multi-line values, block scalars ({@code |}, {@code >}), and nested
 	 * keys are not supported - those uploads should be rejected by the caller.
 	 */
@@ -152,9 +178,9 @@ public final class Skill {
 
 	/**
 	 * True when {@code content} begins (after any leading blank lines) with a
-	 * {@code ---} frontmatter opening delimiter. Does not validate the body of the
-	 * block - a malformed/partial frontmatter still counts as "present" so the
-	 * caller leaves it alone instead of stacking a synthesized block on top.
+	 * {@code ---} frontmatter opening delimiter. Does not validate the body of
+	 * the block - a malformed/partial frontmatter still counts as "present" so
+	 * the caller leaves it alone instead of stacking a synthesized block on top.
 	 */
 	public static boolean hasFrontmatterBlock(String content) {
 		if (content == null || content.isEmpty()) {
@@ -169,22 +195,23 @@ public final class Skill {
 	}
 
 	/**
-	 * Returns a YAML frontmatter block carrying {@code name} and
-	 * {@code description}, followed by a blank line so it sits cleanly above the
-	 * body. Both values are normalized to a single line.
+	 * Returns a YAML frontmatter block carrying {@code name} and {@code description},
+	 * followed by a blank line so it sits cleanly above the body. Both values are
+	 * normalized to a single line.
 	 */
 	public static String buildFrontmatter(String name, String description) {
-		return FRONTMATTER_DELIM + "\n" + FM_KEY_NAME + ": " + singleLine(name) + "\n" + FM_KEY_DESCRIPTION + ": "
-				+ singleLine(description) + "\n" + FRONTMATTER_DELIM + "\n\n";
+		return FRONTMATTER_DELIM + "\n"
+				+ FM_KEY_NAME + ": " + singleLine(name) + "\n"
+				+ FM_KEY_DESCRIPTION + ": " + singleLine(description) + "\n"
+				+ FRONTMATTER_DELIM + "\n\n";
 	}
 
 	/**
 	 * Returns the body of {@code content} with any leading YAML frontmatter block
 	 * removed. If the content has no frontmatter (or has a malformed/unclosed one)
 	 * the original string is returned unchanged. A single blank line immediately
-	 * after the closing {@code ---} is also dropped, since
-	 * {@link #buildFrontmatter} always emits one and we don't want to stack them on
-	 * a re-write.
+	 * after the closing {@code ---} is also dropped, since {@link #buildFrontmatter}
+	 * always emits one and we don't want to stack them on a re-write.
 	 */
 	public static String stripFrontmatter(String content) {
 		if (content == null || content.isEmpty()) {
@@ -231,18 +258,66 @@ public final class Skill {
 	/**
 	 * Returns a stable, filesystem-safe slug for the given display name.
 	 *
-	 * <p>
-	 * Lowercases, replaces whitespace with {@code -}, strips anything that isn't
-	 * {@code [a-z0-9-]}, collapses repeated dashes, trims leading/trailing dashes.
-	 * Falls back to {@code "skill"} when the input would slugify to an empty
-	 * string.
+	 * <p>Lowercases, replaces whitespace with {@code -}, strips anything that
+	 * isn't {@code [a-z0-9-]}, collapses repeated dashes, trims leading/trailing
+	 * dashes. Falls back to {@code "skill"} when the input would slugify to an
+	 * empty string.
 	 */
 	public static String slugify(String name) {
 		if (name == null) {
 			return "skill";
 		}
-		String slug = name.toLowerCase().replaceAll("\\s+", "-").replaceAll("[^a-z0-9-]", "").replaceAll("-+", "-")
+		String slug = name.toLowerCase()
+				.replaceAll("\\s+", "-")
+				.replaceAll("[^a-z0-9-]", "")
+				.replaceAll("-+", "-")
 				.replaceAll("^-|-$", "");
 		return slug.isEmpty() ? "skill" : slug;
 	}
+
+	private static String asString(Object o) {
+		return o == null ? null : o.toString();
+	}
+
+	private static JSONObject asJson(Object o) {
+		if (o == null) {
+			return null;
+		}
+		String text = o.toString().trim();
+		if (text.isEmpty()) {
+			return null;
+		}
+		try {
+			return new JSONObject(text);
+		} catch (Exception ignored) {
+			return null;
+		}
+	}
+
+	public String getSkillId()              { return skillId; }
+	public void   setSkillId(String v)      { this.skillId = v; }
+
+	public String getSlug()                 { return slug; }
+	public void   setSlug(String v)         { this.slug = v; }
+
+	public String getName()                 { return name; }
+	public void   setName(String v)         { this.name = v; }
+
+	public String getDescription()          { return description; }
+	public void   setDescription(String v)  { this.description = v; }
+
+	public String getCreatedBy()            { return createdBy; }
+	public void   setCreatedBy(String v)    { this.createdBy = v; }
+
+	public String getOrigin()               { return origin; }
+	public void   setOrigin(String v)       { this.origin = v; }
+
+	public JSONObject getConfigJson()       { return configJson; }
+	public void       setConfigJson(JSONObject v) { this.configJson = v; }
+
+	public String getDateCreated()          { return dateCreated; }
+	public void   setDateCreated(String v)  { this.dateCreated = v; }
+
+	public String getDateUpdated()          { return dateUpdated; }
+	public void   setDateUpdated(String v)  { this.dateUpdated = v; }
 }

@@ -36,7 +36,6 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.engine.impl.owl.AbstractOwlCreator.OwlColumn;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -61,7 +60,7 @@ public class AdminGetSystemDatabaseSchemaReactor extends AbstractReactor {
 		String databaseId = getDatabaseId();
 
 		// pulls the table/column/datatype from the system database's OWL creator;
-		// throws if the id is not one of the SystemDefaultEngines
+		// throws if the id is not one of the SystemDefaultDatabases
 		List<OwlColumn> columns = SystemDatabaseSchemaUtils.getSystemDatabaseSchema(databaseId);
 
 		List<Map<String, Object>> schema = new ArrayList<>(columns.size());
@@ -88,9 +87,8 @@ public class AdminGetSystemDatabaseSchemaReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Admin Only: Returns the table, column, and datatype of the OWL schema for a system default database");
+	public String getReactorDescription() {
+		return "Admin reactor that returns the table, column, and datatype of the OWL schema for a system default database";
 	}
 
 }
