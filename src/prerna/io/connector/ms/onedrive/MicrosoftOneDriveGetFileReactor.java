@@ -34,11 +34,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Reads what OneDrive knows about one file or folder.
@@ -69,12 +67,12 @@ public class MicrosoftOneDriveGetFileReactor extends AbstractMicrosoftOneDriveRe
 	}
 
 	@Override
-	protected NounMetadata executeAuthenticated() {
+	public NounMetadata execute() {
 		this.organizeKeys();
-		String driveId = ValueUtils.trimToNull(this.keyValue.get(DRIVE_ID));
-		String itemId = ValueUtils.trimToNull(this.keyValue.get(ITEM_ID));
-		String path = ValueUtils.trimToNull(this.keyValue.get(PATH));
-		String shareUrl = ValueUtils.trimToNull(this.keyValue.get(SHARE_URL));
+		String driveId = trimToNull(this.keyValue.get(DRIVE_ID));
+		String itemId = trimToNull(this.keyValue.get(ITEM_ID));
+		String path = trimToNull(this.keyValue.get(PATH));
+		String shareUrl = trimToNull(this.keyValue.get(SHARE_URL));
 
 		if (itemId == null && path == null && shareUrl == null) {
 			throw new SemossPixelException("An item id, a path or a sharing link is required to read a OneDrive item.");
@@ -82,7 +80,7 @@ public class MicrosoftOneDriveGetFileReactor extends AbstractMicrosoftOneDriveRe
 
 		try {
 			User user = this.insight.getUser();
-			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
+			String accessToken = MicrosoftLoginUtils.getMicrosoftAccessToken(user);
 
 			Map<String, Object> item;
 			if (shareUrl != null) {
@@ -104,13 +102,17 @@ public class MicrosoftOneDriveGetFileReactor extends AbstractMicrosoftOneDriveRe
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Read the details of one OneDrive file or folder, by drive and item, by path, or by the sharing link somebody sent.")
-				.key(DRIVE_ID, DRIVE_ID_DESCRIPTION).key(SHARE_URL, SHARE_URL_DESCRIPTION)
-				.key(ITEM_ID,
-						"Id of the item to read, as returned by the OneDrive listings. Not needed when a path or a sharing link is given.")
-				.key(PATH,
-						"Path of the item to read, relative to the drive root. Not needed when an item id or a sharing link is given.");
+	public String getReactorDescription() {
+		return "Read the details of one OneDrive file or folder, by drive and item, by path, or by the sharing link somebody sent.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ITEM_ID)) {
+			return "Id of the item to read, as returned by the OneDrive listings. Not needed when a path or a sharing link is given.";
+		} else if (key.equals(PATH)) {
+			return "Path of the item to read, relative to the drive root. Not needed when an item id or a sharing link is given.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

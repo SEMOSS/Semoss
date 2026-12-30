@@ -43,7 +43,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -115,216 +114,6 @@ class RoomRuntimeContextTest {
 		return input;
 	}
 
-	private static final String STATUS = "[SEMOSS runtime status]\n39 remaining\n[/SEMOSS runtime status]";
-
-	/**
-	 * What a person sent while the tools ran. It records what the room does with
-	 * it, in order, in a list a test also adds its saves and model calls to.
-	 */
-	private static final class Sent implements Room.MessagesAfterTools {
-		final List<Room.MessageAfterTools> waiting = new ArrayList<>();
-		final List<String> events;
-
-		Sent(List<String> events, String... texts) {
-			this.events = events;
-			for (String text : texts) {
-				// the model reads the words with the context their sender's screen added
-				waiting.add(new Room.MessageAfterTools("[sent from the workbench]\n" + text, text,
-						Map.of("runId", "run-" + waiting.size(), "text", text)));
-			}
-		}
-
-		@Override
-		public List<Room.MessageAfterTools> take() {
-			events.add("take");
-			var taken = List.copyOf(waiting);
-			waiting.clear();
-			return taken;
-		}
-
-		@Override
-		public void saved(String messageId) {
-			events.add("saved " + messageId);
-		}
-
-		@Override
-		public void notSaved() {
-			events.add("notSaved");
-		}
-	}
-
-	private static List<MessagePartType> types(InputMessage message) {
-		return message.getParts().stream().map(MessagePart::getType).toList();
-	}
-
-	@Test
-	void aSteerFollowsTheLastToolResultAsItsOwnTextAndIsSavedBeforeTheModelIsAsked() throws Exception {
-		var room = room();
-		var insight = insight();
-		var engine = mock(IModelEngine.class);
-		List<String> events = new ArrayList<>();
-		List<JSONArray> requests = new ArrayList<>();
-		when(engine.askRoom(any(), eq(room), anyMap())).thenAnswer(call -> {
-			events.add("ask");
-			requests.add(new JSONArray((String) ((Map<?, ?>) call.getArgument(2)).get("message_json")));
-			return new AskStringModelEngineResponse("Next step", 1, 1);
-		});
-		var initial = InputMessage.builder(room).withSystemPrompt(SYSTEM).withText("Create slides.").build();
-		room.getMessages().add(initial);
-		var firstCall = calls(room, "a", "b");
-		var first = results(room, firstCall, "a", "b");
-		try (var store = mockStatic(RoomMessageStore.class); var media = mockStatic(RoomUtils.class)) {
-			store.when(() -> RoomMessageStore.currentMessageHistory(room)).thenCallRealMethod();
-			store.when(() -> RoomMessageStore.providerContext(org.mockito.ArgumentMatchers.anyList()))
-					.thenCallRealMethod();
-			store.when(() -> RoomMessageStore.persist(eq(room), any())).thenAnswer(call -> {
-				events.add("save");
-				return true;
-			});
-			room.continueAfterToolExecutionResultsWithUserMessages(new HashMap<>(), firstCall.getMessageId(), engine,
-					insight, SYSTEM, new Sent(events, "Use the 2026 numbers", "And keep it short"));
-
-			// in the room before the model is asked, so the run read it whatever becomes
-			// of the request
-			assertEquals(List.of("take", "save", "saved " + first.getMessageId(), "ask"), events.subList(0, 4));
-			// one text of its own straight after the last result, oldest message first,
-			// and no status beside it
-			assertEquals(List.of(MessagePartType.SYSTEM, MessagePartType.TOOL_RESULT, MessagePartType.TOOL_RESULT,
-					MessagePartType.TEXT), types(first));
-			var steer = (TextMessagePart) first.getParts().getLast();
-			assertEquals("[sent from the workbench]\nUse the 2026 numbers\n\n[sent from the workbench]\nAnd keep it short",
-					steer.getText());
-			assertEquals("Use the 2026 numbers\n\nAnd keep it short", steer.getUiText());
-			// what people are shown: each message under the run it was sent as
-			assertEquals(
-					List.of(Map.of("runId", "run-0", "text", "Use the 2026 numbers"),
-							Map.of("runId", "run-1", "text", "And keep it short")),
-					first.getOrnament(InputMessage.AGENT_STEERS));
-			// the model reads the results and then the person's words, as the last thing
-			// in its request
-			var asked = requests.getFirst().getJSONObject(requests.getFirst().length() - 1).getJSONArray("parts");
-			assertEquals("TOOL_RESULT", asked.getJSONObject(asked.length() - 2).getString("type"));
-			assertEquals(steer.getText(), asked.getJSONObject(asked.length() - 1).getString("text"));
-			assertFalse(requests.getFirst().toString().contains("[SEMOSS runtime status]"));
-
-			// the next results get their status again, and the steer is sent as it was
-			var secondCall = calls(room, "c");
-			var second = results(room, secondCall, "c");
-			room.continueAfterToolExecutionResultsWithRuntimeContext(new HashMap<>(), secondCall.getMessageId(), engine,
-					insight, SYSTEM, STATUS);
-			assertEquals(STATUS, ((TextMessagePart) second.getParts().getLast()).getText());
-			assertNull(second.getOrnament(InputMessage.AGENT_STEERS));
-			assertEquals(asked.toString(), requests.get(1).getJSONObject(requests.getFirst().length() - 1)
-					.getJSONArray("parts").toString());
-		}
-		// Optional bridge fixture: the Python test of each provider's builder reads the
-		// actual Java serialization of a steered request.
-		String output = System.getProperty("semoss.steerFixture");
-		if (output != null) {
-			Files.writeString(Path.of(output), new JSONObject().put("requests", new JSONArray(requests)).toString(2));
-		}
-	}
-
-	@Test
-	void aResultsMessageThatHoldsASteerTakesNoMoreMessagesAndNoStatus() {
-		var room = room();
-		var engine = mock(IModelEngine.class);
-		var call = calls(room, "a");
-		var input = results(room, call, "a");
-		when(engine.askRoom(any(), any(), anyMap())).thenThrow(new IllegalStateException("offline provider failure"));
-		List<String> events = new ArrayList<>();
-		try (var store = mockStatic(RoomMessageStore.class)) {
-			store.when(() -> RoomMessageStore.currentMessageHistory(room)).thenCallRealMethod();
-			store.when(() -> RoomMessageStore.persist(eq(room), any())).thenReturn(true);
-			assertThrows(IllegalStateException.class,
-					() -> room.continueAfterToolExecutionResultsWithUserMessages(new HashMap<>(), call.getMessageId(),
-							engine, insight(), SYSTEM, new Sent(events, "Use the 2026 numbers")));
-			// the request failed; the person's words were read and stay in the room
-			assertEquals(List.of("take", "saved " + input.getMessageId()), events);
-
-			// a retry with another message waiting, and one that carries a status, send
-			// the same message again
-			var later = new Sent(events, "And keep it short");
-			assertThrows(IllegalStateException.class,
-					() -> room.continueAfterToolExecutionResultsWithUserMessages(new HashMap<>(), call.getMessageId(),
-							engine, insight(), SYSTEM, later));
-			assertThrows(IllegalStateException.class,
-					() -> room.continueAfterToolExecutionResultsWithRuntimeContext(new HashMap<>(),
-							call.getMessageId(), engine, insight(), SYSTEM, STATUS));
-			assertEquals(2, events.size());
-			assertEquals(1, later.waiting.size());
-			assertEquals(List.of(MessagePartType.SYSTEM, MessagePartType.TOOL_RESULT, MessagePartType.TEXT),
-					types(input));
-			assertEquals("Use the 2026 numbers", ((TextMessagePart) input.getParts().getLast()).getUiText());
-		}
-	}
-
-	@Test
-	void aSteerThatIsNotSavedIsTakenBackOutAndStaysWaiting() {
-		var room = room();
-		var engine = mock(IModelEngine.class);
-		when(engine.askRoom(any(), any(), anyMap())).thenReturn(new AskStringModelEngineResponse("Next step", 1, 1));
-		var call = calls(room, "a");
-		var input = results(room, call, "a");
-		List<String> events = new ArrayList<>();
-		try (var store = mockStatic(RoomMessageStore.class); var media = mockStatic(RoomUtils.class)) {
-			store.when(() -> RoomMessageStore.currentMessageHistory(room)).thenCallRealMethod();
-			store.when(() -> RoomMessageStore.providerContext(org.mockito.ArgumentMatchers.anyList()))
-					.thenCallRealMethod();
-			// the room's row was not written: the run goes on as it would with no message
-			room.continueAfterToolExecutionResultsWithUserMessages(new HashMap<>(), call.getMessageId(), engine,
-					insight(), SYSTEM, new Sent(events, "Use the 2026 numbers"));
-			assertEquals(List.of("take", "notSaved"), events);
-			assertEquals(List.of(MessagePartType.SYSTEM, MessagePartType.TOOL_RESULT), types(input));
-			assertNull(input.getOrnament(InputMessage.AGENT_STEERS));
-			verify(engine, times(1)).askRoom(any(), any(), anyMap());
-
-			// the run was stopped, so the save is refused: the model is not asked
-			var nextCall = calls(room, "c");
-			var next = results(room, nextCall, "c");
-			store.when(() -> RoomMessageStore.persist(eq(room), any()))
-					.thenThrow(new IllegalStateException("The run was stopped"));
-			events.clear();
-			assertThrows(IllegalStateException.class,
-					() -> room.continueAfterToolExecutionResultsWithUserMessages(new HashMap<>(),
-							nextCall.getMessageId(), engine, insight(), SYSTEM, new Sent(events, "And keep it short")));
-			assertEquals(List.of("take", "notSaved"), events);
-			assertFalse(next.hasTextPart());
-			assertNull(next.getOrnament(InputMessage.AGENT_STEERS));
-			verify(engine, times(1)).askRoom(any(), any(), anyMap());
-		}
-	}
-
-	@Test
-	void aSteerWaitsWhileAProviderToolOfTheBatchHasNoResult() {
-		var room = room();
-		var engine = mock(IModelEngine.class);
-		when(engine.askRoom(any(), any(), anyMap())).thenReturn(new AskStringModelEngineResponse("Next step", 1, 1));
-		var initial = InputMessage.builder(room).withSystemPrompt(SYSTEM).withText("Which certifications?").build();
-		room.getMessages().add(initial);
-		// the provider runs its own search only when our results are all the message
-		// holds, so the person's words are read with the next results
-		var mixed = ResponseMessage.toolResponses(
-				List.of(Map.of("id", "a", "name", "ReadFile", "arguments", Map.of("path", "a.txt")), Map.of("id",
-						"srvtoolu_1", "name", "web_search", "arguments", Map.of("query", "q"), "server_tool", true)));
-		mixed.setRoom(room);
-		mixed.setParentMessageId(initial.getMessageId());
-		room.getMessages().add(mixed);
-		var ours = results(room, mixed, "a");
-		List<String> events = new ArrayList<>();
-		try (var store = mockStatic(RoomMessageStore.class); var media = mockStatic(RoomUtils.class)) {
-			store.when(() -> RoomMessageStore.currentMessageHistory(room)).thenCallRealMethod();
-			store.when(() -> RoomMessageStore.providerContext(org.mockito.ArgumentMatchers.anyList()))
-					.thenCallRealMethod();
-			store.when(() -> RoomMessageStore.persist(eq(room), any())).thenReturn(true);
-			room.continueAfterToolExecutionResultsWithUserMessages(new HashMap<>(), mixed.getMessageId(), engine,
-					insight(), SYSTEM, new Sent(events, "Use the 2026 numbers"));
-			assertEquals(List.of(), events);
-			assertEquals(List.of(MessagePartType.SYSTEM, MessagePartType.TOOL_RESULT), types(ours));
-			verify(engine, times(1)).askRoom(any(), any(), anyMap());
-		}
-	}
-
 	@Test
 	void successiveRequestsKeepPriorPartsAndAppendStatusAfterAllToolResults() throws Exception {
 		var room = room();
@@ -344,8 +133,6 @@ class RoomRuntimeContextTest {
 		var first = results(room, firstCall, "a", "b");
 		try (var store = mockStatic(RoomMessageStore.class); var media = mockStatic(RoomUtils.class)) {
 			store.when(() -> RoomMessageStore.currentMessageHistory(room)).thenCallRealMethod();
-			store.when(() -> RoomMessageStore.providerContext(org.mockito.ArgumentMatchers.anyList()))
-					.thenCallRealMethod();
 			room.continueAfterToolExecutionResultsWithRuntimeContext(new HashMap<>(), firstCall.getMessageId(), engine,
 					insight, SYSTEM, "[SEMOSS runtime status]\n39 remaining\n[/SEMOSS runtime status]");
 			String priorParts = new JSONArray(requests.getFirst().getJSONObject(requests.getFirst().length() - 1)
@@ -378,40 +165,6 @@ class RoomRuntimeContextTest {
 	}
 
 	@Test
-	void focusedEditOmitsHistoricalCodeButKeepsStoredChatAndCompleteToolPairs() {
-		var room = room();
-		var old = InputMessage.builder(room).withText("Original brief").build();
-		room.getMessages().add(old);
-		var oldReply = ResponseMessage.text("OLD_GENERATOR_CODE");
-		oldReply.setRoom(room);
-		oldReply.setParentMessageId(old.getMessageId());
-		room.getMessages().add(oldReply);
-		var edit = InputMessage.builder(room).withText("Edit slide 3. Original/recent user requests included here.")
-				.build();
-		edit.setParentMessageId(oldReply.getMessageId());
-		edit.setOrnament(RoomMessageStore.PPTX_EDIT_CONTEXT_START, true);
-		String first = RoomMessageStore.messageHistoryWithNewMessage(room, edit);
-		assertFalse(first.contains("OLD_GENERATOR_CODE"));
-		assertTrue(first.contains("Edit slide 3"));
-		assertEquals(2, room.getMessages().size()); // Provider inspection did not delete any history.
-		room.getMessages().add(edit);
-		var call = calls(room, "inspect-slide");
-		results(room, call, "inspect-slide");
-		String continuation = RoomMessageStore.currentMessageHistory(room);
-		assertFalse(continuation.contains("OLD_GENERATOR_CODE"));
-		assertTrue(continuation.contains("TOOL_CALL") && continuation.contains("TOOL_RESULT"));
-		assertEquals(5, room.getMessages().size());
-		assertEquals(oldReply.getMessageId(), edit.getParentMessageId());
-		String persisted = prerna.engine.impl.model.message.MessageUtils.toJsonArray(room.getMessages());
-		room.setMessages(
-				prerna.engine.impl.model.message.MessageUtils.fromJsonArrayPreservingToolState(persisted, room));
-		assertFalse(RoomMessageStore.currentMessageHistory(room).contains("OLD_GENERATOR_CODE"));
-		var ordinary = InputMessage.builder(room).withText("A subsequent ordinary request").build();
-		ordinary.setParentMessageId(room.getMessages().getLast().getMessageId());
-		assertTrue(RoomMessageStore.messageHistoryWithNewMessage(room, ordinary).contains("OLD_GENERATOR_CODE"));
-	}
-
-	@Test
 	void pendingParallelBatchDoesNotSendStatusOrCallModel() {
 		var room = room();
 		var engine = mock(IModelEngine.class);
@@ -422,58 +175,6 @@ class RoomRuntimeContextTest {
 					engine, insight(), SYSTEM, "[SEMOSS runtime status]\n39 remaining\n[/SEMOSS runtime status]"));
 			assertFalse(input.hasTextPart());
 			verify(engine, never()).askRoom(any(), any(), any());
-		}
-	}
-
-	@Test
-	void providerToolCalledBesideOursWaitsForOurResultsAlone() throws Exception {
-		var room = room();
-		var insight = insight();
-		var engine = mock(IModelEngine.class);
-		List<JSONArray> requests = new ArrayList<>();
-		when(engine.askRoom(any(), eq(room), anyMap())).thenAnswer(call -> {
-			requests.add(new JSONArray((String) ((Map<?, ?>) call.getArgument(2)).get("message_json")));
-			return new AskStringModelEngineResponse("Next step", 1, 1);
-		});
-		var initial = InputMessage.builder(room).withSystemPrompt(SYSTEM).withText("Which certifications?").build();
-		room.getMessages().add(initial);
-		// one batch holds our tool and the provider's own web search, which the
-		// provider has not run yet: it comes back with no result
-		var mixed = ResponseMessage.toolResponses(
-				List.of(Map.of("id", "a", "name", "ReadFile", "arguments", Map.of("path", "a.txt")), Map.of("id",
-						"srvtoolu_1", "name", "web_search", "arguments", Map.of("query", "q"), "server_tool", true)));
-		mixed.setRoom(room);
-		mixed.setParentMessageId(initial.getMessageId());
-		room.getMessages().add(mixed);
-		// a call of ours with no result is still refused, and only that one is named
-		var refused = assertThrows(IllegalStateException.class, () -> RoomMessageStore.currentMessageHistory(room));
-		assertTrue(refused.getMessage().endsWith("unresolved tool calls: [a]"), refused.getMessage());
-		var ours = results(room, mixed, "a");
-		assertTrue(RoomMessageStore.currentMessageHistory(room).contains("srvtoolu_1"));
-
-		String note = "[SEMOSS runtime status]\n39 remaining\n[/SEMOSS runtime status]";
-		try (var store = mockStatic(RoomMessageStore.class); var media = mockStatic(RoomUtils.class)) {
-			store.when(() -> RoomMessageStore.currentMessageHistory(room)).thenCallRealMethod();
-			store.when(() -> RoomMessageStore.providerContext(org.mockito.ArgumentMatchers.anyList()))
-					.thenCallRealMethod();
-			room.continueAfterToolExecutionResultsWithRuntimeContext(new HashMap<>(), mixed.getMessageId(), engine,
-					insight, SYSTEM, note);
-			// the provider runs its search only when our results are all the message holds
-			assertEquals(List.of(MessagePartType.SYSTEM, MessagePartType.TOOL_RESULT),
-					ours.getParts().stream().map(MessagePart::getType).toList());
-			assertTrue(requests.getFirst().toString().contains("srvtoolu_1"));
-
-			// its next response carries the search result; a later batch gets its status again
-			var searched = (ResponseMessage) room.getMessages().getLast();
-			searched.addPart(new prerna.engine.impl.model.message.ToolResultMessagePart(
-					new prerna.engine.impl.model.message.ToolResultPart("srvtoolu_1", "web_search", "[]", null,
-							"success", true)));
-			var next = calls(room, "c");
-			var nextResults = results(room, next, "c");
-			room.continueAfterToolExecutionResultsWithRuntimeContext(new HashMap<>(), next.getMessageId(), engine,
-					insight, SYSTEM, note);
-			assertEquals(note, ((TextMessagePart) nextResults.getParts().getLast()).getText());
-			assertFalse(ours.hasTextPart());
 		}
 	}
 

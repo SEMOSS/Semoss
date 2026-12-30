@@ -34,14 +34,12 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.io.connector.ms.AbstractMicrosoftReactor;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
+import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Lists the files stored in a channel.
@@ -56,7 +54,7 @@ import prerna.util.ValueUtils;
  * also satisfies both.</li>
  * </ul>
  */
-public class MicrosoftTeamsListFilesReactor extends AbstractMicrosoftReactor {
+public class MicrosoftTeamsListFilesReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(MicrosoftTeamsListFilesReactor.class);
 
@@ -70,7 +68,7 @@ public class MicrosoftTeamsListFilesReactor extends AbstractMicrosoftReactor {
 	}
 
 	@Override
-	protected NounMetadata executeAuthenticated() {
+	public NounMetadata execute() {
 		this.organizeKeys();
 		String teamId = this.keyValue.get(this.keysToGet[0]);
 		String channelId = this.keyValue.get(this.keysToGet[1]);
@@ -86,7 +84,7 @@ public class MicrosoftTeamsListFilesReactor extends AbstractMicrosoftReactor {
 		int limit = 0;
 		if (limitStr != null && !limitStr.trim().isEmpty()) {
 			try {
-				limit = ValueUtils.parseWholeNumber(limitStr);
+				limit = Integer.parseInt(limitStr);
 			} catch (NumberFormatException e) {
 				classLogger.error("Invalid Microsoft Teams file list limit '{}'", limitStr, e);
 				throw new SemossPixelException("Limit must be a positive integer.");
@@ -98,7 +96,7 @@ public class MicrosoftTeamsListFilesReactor extends AbstractMicrosoftReactor {
 
 		try {
 			User user = this.insight.getUser();
-			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
+			String accessToken = MicrosoftLoginUtils.getMicrosoftAccessToken(user);
 			List<Map<String, Object>> result = MicrosoftTeamsHelper.listChannelFiles(accessToken, teamId, channelId,
 					folderPath, limit);
 			return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE);
@@ -113,13 +111,21 @@ public class MicrosoftTeamsListFilesReactor extends AbstractMicrosoftReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("List the files stored in a Microsoft Teams channel.")
-				.key(TEAM_ID, "Microsoft Teams team ID that owns the channel.")
-				.key(CHANNEL_ID, "Microsoft Teams channel ID whose files should be listed.")
-				.key(FOLDER_PATH,
-						"Optional folder path relative to the channel root folder. The channel root folder is listed when omitted.")
-				.key(ReactorKeysEnum.LIMIT, key -> key.minimum(1).description(
-						"Optional maximum number of files to return. All files are returned when omitted."));
+	public String getReactorDescription() {
+		return "List the files stored in a Microsoft Teams channel.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(TEAM_ID)) {
+			return "Microsoft Teams team ID that owns the channel.";
+		} else if (key.equals(CHANNEL_ID)) {
+			return "Microsoft Teams channel ID whose files should be listed.";
+		} else if (key.equals(FOLDER_PATH)) {
+			return "Optional folder path relative to the channel root folder. The channel root folder is listed when omitted.";
+		} else if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "Optional maximum number of files to return. All files are returned when omitted.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

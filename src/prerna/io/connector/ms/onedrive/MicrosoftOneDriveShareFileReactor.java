@@ -34,12 +34,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Creates a sharing link to a OneDrive file or folder.
@@ -83,15 +80,15 @@ public class MicrosoftOneDriveShareFileReactor extends AbstractMicrosoftOneDrive
 	}
 
 	@Override
-	protected NounMetadata executeAuthenticated() {
+	public NounMetadata execute() {
 		this.organizeKeys();
-		String driveId = ValueUtils.trimToNull(this.keyValue.get(DRIVE_ID));
-		String itemId = ValueUtils.trimToNull(this.keyValue.get(ITEM_ID));
-		String path = ValueUtils.trimToNull(this.keyValue.get(PATH));
-		String linkType = ValueUtils.trimToNull(this.keyValue.get(LINK_TYPE));
-		String scope = ValueUtils.trimToNull(this.keyValue.get(SCOPE));
-		String password = ValueUtils.trimToNull(this.keyValue.get(PASSWORD));
-		String expirationDateTime = ValueUtils.trimToNull(this.keyValue.get(EXPIRATION_DATE_TIME));
+		String driveId = trimToNull(this.keyValue.get(DRIVE_ID));
+		String itemId = trimToNull(this.keyValue.get(ITEM_ID));
+		String path = trimToNull(this.keyValue.get(PATH));
+		String linkType = trimToNull(this.keyValue.get(LINK_TYPE));
+		String scope = trimToNull(this.keyValue.get(SCOPE));
+		String password = trimToNull(this.keyValue.get(PASSWORD));
+		String expirationDateTime = trimToNull(this.keyValue.get(EXPIRATION_DATE_TIME));
 		String[] recipients = values(RECIPIENTS);
 
 		if (itemId == null && path == null) {
@@ -100,7 +97,7 @@ public class MicrosoftOneDriveShareFileReactor extends AbstractMicrosoftOneDrive
 
 		try {
 			User user = this.insight.getUser();
-			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
+			String accessToken = MicrosoftLoginUtils.getMicrosoftAccessToken(user);
 			Map<String, Object> link = MicrosoftOneDriveHelper.createSharingLink(accessToken, driveId, itemId, path,
 					linkType, scope, recipients, password, expirationDateTime);
 			return new NounMetadata(link, PixelDataType.CUSTOM_DATA_STRUCTURE);
@@ -117,32 +114,27 @@ public class MicrosoftOneDriveShareFileReactor extends AbstractMicrosoftOneDrive
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Create a sharing link to a OneDrive file or folder so somebody else can reach it.")
-				.key(DRIVE_ID, DRIVE_ID_DESCRIPTION)
-				.key(ITEM_ID,
-						"Id of the item to share, as returned by the OneDrive listings. Not needed when a path is given.")
-				.key(PATH,
-						"Path of the item to share, relative to the drive root. Not needed when an item id is given.")
-				.key(LINK_TYPE,
-						key -> key.allowedValues(MicrosoftOneDriveHelper.LINK_TYPES)
-								.description("Optional kind of link, one of view, edit or embed. Defaults to view."))
-				.key(SCOPE, key -> key.allowedValues(MicrosoftOneDriveHelper.LINK_SCOPES).description(
-						"Optional reach of the link, one of anonymous, organization or users. Defaults to organization, which keeps the link inside the tenant."))
-				.key(RECIPIENTS,
-						key -> key.list(String.class).description(
-								"Email addresses the link is for, as a list. Required when the scope is users."))
-				.key(PASSWORD, "Optional password the link asks for before it opens the item.")
-				.key(EXPIRATION_DATE_TIME,
-						"Optional moment the link stops working, as an ISO 8601 date and time such as 2026-12-31T23:59:59Z.");
+	public String getReactorDescription() {
+		return "Create a sharing link to a OneDrive file or folder so somebody else can reach it.";
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// shares the user's file with others, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ITEM_ID)) {
+			return "Id of the item to share, as returned by the OneDrive listings. Not needed when a path is given.";
+		} else if (key.equals(PATH)) {
+			return "Path of the item to share, relative to the drive root. Not needed when an item id is given.";
+		} else if (key.equals(LINK_TYPE)) {
+			return "Optional kind of link, one of view, edit or embed. Defaults to view.";
+		} else if (key.equals(SCOPE)) {
+			return "Optional reach of the link, one of anonymous, organization or users. Defaults to organization, which keeps the link inside the tenant.";
+		} else if (key.equals(RECIPIENTS)) {
+			return "Email addresses the link is for, required when the scope is users, passed as several values or as one comma separated value.";
+		} else if (key.equals(PASSWORD)) {
+			return "Optional password the link asks for before it opens the item.";
+		} else if (key.equals(EXPIRATION_DATE_TIME)) {
+			return "Optional moment the link stops working, as an ISO 8601 date and time such as 2026-12-31T23:59:59Z.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

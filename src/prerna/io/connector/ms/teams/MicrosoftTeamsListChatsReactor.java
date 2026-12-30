@@ -27,8 +27,6 @@
  *******************************************************************************/
 package prerna.io.connector.ms.teams;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,7 +36,6 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -60,7 +57,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  * The id of a chat here is what the other chat reactors take as their
  * {@code chatId}. A one on one chat has no topic of its own, so the
  * {@code displayName} that comes back is the name of whoever else is in it,
- * which is how it is labeled in the Teams client too.
+ * which is how it is labelled in the Teams client too.
  * </p>
  *
  * <p>
@@ -78,65 +75,41 @@ public class MicrosoftTeamsListChatsReactor extends AbstractMicrosoftTeamsMessag
 
 	private static final String INCLUDE_LAST_MESSAGE = "includeLastMessage";
 	private static final String UNREAD_ONLY = "unreadOnly";
-	private static final String DAYS = "days";
-	private static final String QUERY = "query";
-	private static final String PERSON = "person";
 
 	/** How many chats come back when a caller does not say. */
-	private static final int DEFAULT_LIMIT = 20;
-
-	// unread chats older than this are ones never opened (meeting and bot chats),
-	// not ones waited on
-	private static final int DEFAULT_UNREAD_DAYS = 14;
-	private static final int MAX_DAYS = 365;
+	private static final int DEFAULT_LIMIT = 50;
 
 	/** The most a caller can ask for. */
 	private static final int MAX_LIMIT = 200;
 
 	public MicrosoftTeamsListChatsReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.LIMIT.getKey(), INCLUDE_LAST_MESSAGE, UNREAD_ONLY, DAYS, QUERY,
-				PERSON };
-		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { ReactorKeysEnum.LIMIT.getKey(), INCLUDE_LAST_MESSAGE, UNREAD_ONLY };
+		this.keyRequired = new int[] { 0, 0, 0 };
 	}
 
 	@Override
-	protected NounMetadata executeAuthenticated() {
+	public NounMetadata execute() {
 		this.organizeKeys();
 		int limit = positiveInt(ReactorKeysEnum.LIMIT.getKey(), DEFAULT_LIMIT, MAX_LIMIT);
 		boolean unreadOnly = Boolean.parseBoolean(this.keyValue.get(UNREAD_ONLY));
 		// asking which chats are unread is asking for the last message of each, so
 		// the narrower key is the one that decides
 		boolean includeLastMessage = unreadOnly || Boolean.parseBoolean(this.keyValue.get(INCLUDE_LAST_MESSAGE));
-		// unread looks back two weeks unless told otherwise; a plain listing only when
-		// asked
-		boolean daysGiven = this.keyValue.get(DAYS) != null && !this.keyValue.get(DAYS).isBlank();
-		int days = positiveInt(DAYS, unreadOnly ? DEFAULT_UNREAD_DAYS : 0, MAX_DAYS);
-		Instant since = (unreadOnly || daysGiven) && days > 0 ? Instant.now().minus(Duration.ofDays(days)) : null;
-		String query = this.keyValue.get(QUERY);
-		String person = this.keyValue.get(PERSON);
-		boolean searching = (query != null && !query.isBlank()) || (person != null && !person.isBlank());
 
 		try {
 			User user = this.insight.getUser();
-			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
+			String accessToken = MicrosoftLoginUtils.getMicrosoftAccessToken(user);
 			// the signed in user's own address is what keeps them out of the name a
 			// chat is given
 			String userEmail = MicrosoftLoginUtils.getMicrosoftEmail(user);
 			List<Map<String, Object>> chats = MicrosoftTeamsMessageHelper.listChats(accessToken, userEmail,
-					includeLastMessage, unreadOnly, limit, since, query, person);
+					includeLastMessage, unreadOnly, limit);
 
 			Map<String, Object> output = new LinkedHashMap<>();
 			output.put("count", chats.size());
-			if (since != null) {
-				output.put("days", days);
-			}
 			if (includeLastMessage) {
 				output.put("unreadCount",
 						chats.stream().filter(chat -> Boolean.TRUE.equals(chat.get("hasUnread"))).count());
-			}
-			if (searching && chats.isEmpty()) {
-				output.put("note",
-						"No chats matched query/person in chat titles or members. For unnamed 1:1 chats, filter by person without query and read messages with ListChatMessages.");
 			}
 			output.put("chats", chats);
 			return new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE);
@@ -151,24 +124,20 @@ public class MicrosoftTeamsListChatsReactor extends AbstractMicrosoftTeamsMessag
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"List or search the Microsoft Teams chats the signed in user is part of (by topic/name, participant, or unread state).")
-				.key(ReactorKeysEnum.LIMIT,
-						key -> key.minimum(1).description("Optional maximum number of chats to return. Defaults to "
-								+ DEFAULT_LIMIT + " and is capped at " + MAX_LIMIT + "."))
-				.key(INCLUDE_LAST_MESSAGE, key -> key.type(Boolean.class).description(
-						"Optional boolean for whether the last message of each chat comes back, which is also what decides whether the chat is reported as unread. Defaults to false (leave false when searching or listing unless you need unread status)."))
-				.key(UNREAD_ONLY, key -> key.type(Boolean.class).description(
-						"Optional boolean for returning only the chats holding messages the signed in user has not read, newest first. Looks back "
-								+ DEFAULT_UNREAD_DAYS + " days unless days is given. Defaults to false."))
-				.key(DAYS, key -> key.type(Integer.class).minimum(1).description(
-						"Optional number of days back to look, by when each chat's last message arrived. Defaults to "
-								+ DEFAULT_UNREAD_DAYS + " with unreadOnly and to no limit otherwise; capped at "
-								+ MAX_DAYS + "."))
-				.key(QUERY,
-						"Optional keyword(s) to match against chat topic/name and participant names or emails across up to 250 recent chats (for unnamed 1:1 chats, filter with person without query).")
-				.key(PERSON,
-						"Optional person name or email to return only chats that person participates in.");
+	public String getReactorDescription() {
+		return "List the Microsoft Teams chats the signed in user is part of, and say which of them hold unread messages.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "Optional maximum number of chats to return. Defaults to " + DEFAULT_LIMIT + " and is capped at "
+					+ MAX_LIMIT + ".";
+		} else if (key.equals(INCLUDE_LAST_MESSAGE)) {
+			return "Optional boolean for whether the last message of each chat comes back, which is also what decides whether the chat is reported as unread. Defaults to false.";
+		} else if (key.equals(UNREAD_ONLY)) {
+			return "Optional boolean for returning only the chats holding messages the signed in user has not read. Defaults to false.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

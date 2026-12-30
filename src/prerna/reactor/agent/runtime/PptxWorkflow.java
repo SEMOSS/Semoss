@@ -44,10 +44,8 @@ import java.util.zip.ZipFile;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import prerna.collaboration.CollaborationUtils;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.exceptions.AgentCancelledException;
-import prerna.reactor.agent.skill.SkillStager;
 
 /**
  * Run-owned PPTX state machine. Model text cannot advance or complete these
@@ -58,16 +56,14 @@ final class PptxWorkflow {
 	static final String TOOL = "BuildPptx";
 	static final String PROMPT = """
 			SEMOSS manages this PPTX workflow. Save your complete generator as build-deck.js, then call
-			BuildPptx alone with generator, filePath, expectedSlides and instructions. BuildPptx runs the
-			generator, independently validates the saved file, and invokes the configured PPTX reviewer only
-			when visual review is enabled for this agent. ExecuteNodeCode and manual reviewer delegation are unavailable in this workflow.
+			BuildPptx alone with generator, filePath, expectedSlides and review instructions. BuildPptx runs
+			the generator, independently validates the saved file, and automatically invokes the configured
+			PPTX reviewer. ExecuteNodeCode and manual reviewer delegation are unavailable in this workflow.
 			For an existing presentation, FIRST call PreparePptxEdit with its exact filename and only the
 			requested slide numbers (editType=text for wording changes). It returns the original snapshot,
-			slide order, object IDs, local styles and existing text. For text, text-color and background
-			changes optionally call ApplyPptxEdits alone with the COMPLETE operation list. For other
-			edits read pptx/references/editing.md and use JSZip in build-deck.js. Never reconstruct an existing deck with PptxGenJS.
-			BuildPptx discovers linked assets automatically and assesses requested and affected slides.
-			Unexpected or uncertain changes are saved as separate proposals; broken output restores the prior file.
+			slide order and existing text. Load pptx/references/editing.md and use the packaged edit.js
+			helper with JSZip in build-deck.js. Never reconstruct an existing deck with PptxGenJS.
+			BuildPptx rejects changes outside the prepared scope and restores the previous file on failure.
 			Creation examples and PptxGenJS are for new presentations only. The program must save filePath.
 			If BuildPptx returns repair_required, apply the listed fixes in one batch and call BuildPptx again
 			within the stated repair budget. Prioritize saving over additional edits. SEMOSS delivers the
@@ -80,14 +76,6 @@ final class PptxWorkflow {
 		JSONObject build(Map<String, Object> arguments) throws Exception;
 
 		JSONObject review(String file, List<Integer> slides, String instructions, String engine) throws Exception;
-
-		/**
-		 * Why this run cannot visually review without an explicit engine, e.g. no
-		 * vision model; null when it can.
-		 */
-		default String reviewUnavailable() {
-			return null;
-		}
 	}
 
 	private final Path root;
@@ -95,8 +83,6 @@ final class PptxWorkflow {
 	private final Operations operations;
 	private final PptxEditSession edit;
 	private final int repairTurns;
-	private final boolean reviewEnabled;
-	private final String reviewUnavailable;
 	private String phase = "authoring";
 	private String file;
 	private String generator;
@@ -118,9 +104,6 @@ final class PptxWorkflow {
 	private String completionWarning;
 	private boolean artifactAvailable;
 	private boolean reviewVerified;
-	private boolean proposalDeliverySupported = true;
-	/** Collaboration chats open saved files from room:// links. */
-	boolean roomLinks;
 	private String finalText;
 	private JSONObject validation;
 	private JSONObject savedValidation;
@@ -135,48 +118,24 @@ final class PptxWorkflow {
 		progress = consumer;
 	}
 
-	PptxWorkflow(Path root, Path stateDirectory, int repairTurns, Operations operations, boolean reviewEnabled) {
+	PptxWorkflow(Path root, Path stateDirectory, int repairTurns, Operations operations) {
 		this.root = root.toAbsolutePath().normalize();
 		this.stateDirectory = stateDirectory;
 		this.repairTurns = Math.max(2, Math.min(12, repairTurns));
 		this.operations = operations;
 		this.edit = new PptxEditSession(this.root, stateDirectory);
-		this.reviewEnabled = reviewEnabled;
-		this.reviewUnavailable = reviewEnabled ? operations.reviewUnavailable() : null;
 	}
 
-	/**
-	 * A collaboration run whose agent has no managed workflow starts one on its
-	 * first PPTX tool call; until then it runs as an ordinary chat.
-	 */
-	static boolean onDemand(AgentRunContext ctx) {
-		return !ctx.getAgentConfig().hasPptxWorkflow() && ctx.getAgentConfig().getWorkingDir() != null
-				&& ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH
-				&& CollaborationUtils.isCollaborationRoom(ctx.getRoom());
-	}
-
-	/**
-	 * Whether this run already saved workflow state, i.e. started before a pause.
-	 */
-	static boolean started(AgentRunContext ctx) {
-		return ctx.getRunId() != null && Files.exists(Path.of(ctx.getAgentConfig().getWorkingDir())
-				.resolve(".semoss/pptx-workflow/" + ctx.getRunId() + "/state.json"));
-	}
-
-	static PptxWorkflow create(AgentRunContext ctx, boolean restore) {
+	static PptxWorkflow create(AgentRunContext ctx) {
 		var config = ctx.getAgentConfig().getPptxWorkflow();
 		Path root = Path.of(ctx.getAgentConfig().getWorkingDir());
 		String runId = ctx.getRunId();
 		if (runId == null || !runId.matches("[A-Za-z0-9_-]+")) {
 			throw new IllegalArgumentException("Managed PPTX workflow requires a run ID");
 		}
-		// visual review is opt-in: pptx_workflow.review_enabled must be true
 		PptxWorkflow workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/" + runId),
-				((Number) config.getOrDefault("repair_turns", 6)).intValue(), new PptxWorkflowOperations(ctx),
-				Boolean.TRUE.equals(config.get("review_enabled")));
-		workflow.configureDelivery(ctx.getParamMap());
-		workflow.roomLinks = onDemand(ctx);
-		if (restore) {
+				((Number) config.getOrDefault("repair_turns", 6)).intValue(), new PptxWorkflowOperations(ctx));
+		if (ctx.isResumeMode()) {
 			workflow.restore();
 		} else {
 			workflow.captureInputs();
@@ -184,27 +143,11 @@ final class PptxWorkflow {
 		return workflow;
 	}
 
-	/**
-	 * Older Office pages import every COMPLETED run over its current library entry.
-	 */
-	void configureDelivery(Map<String, Object> params) {
-		proposalDeliverySupported = params == null || !params.containsKey(PptxEditContext.PARAM)
-				|| Boolean.TRUE.equals(params.get(PptxEditContext.PROPOSALS_PARAM));
-	}
-
 	void captureInputs() {
 		try {
 			edit.capture();
 		} catch (Exception e) {
 			throw new IllegalStateException("Cannot preserve original PowerPoint inputs", e);
-		}
-	}
-
-	boolean hasInput(String file) {
-		try {
-			return edit.isInput(root.relativize(resolve(file, ".pptx")).toString());
-		} catch (Exception e) {
-			return false;
 		}
 	}
 
@@ -219,14 +162,14 @@ final class PptxWorkflow {
 						.put("minItems", 1).put("maxItems", 100).put("uniqueItems", true).put("description",
 								"Only slides the user requested to change. Do not broaden scope to fix unrelated warnings."))
 				.put("editType", property("string",
-						"text describes wording changes; slides describes layout, object, chart, image or color changes.")
+						"text preserves all formatting and objects; slides permits requested layout/object changes on selected slides.")
 						.put("enum", List.of("text", "slides")).put("default", "text"))
 				.put("additionalParts", new JSONObject().put("type", "array")
 						.put("items", property("string", "Existing package part")).put("description",
-								"Optional legacy inspection hints. Linked chart, workbook, image and other parts are discovered automatically; usually omit."));
+								"For slides mode only: exact existing chart, workbook, media, notes or relationship parts required by the request. Shared parts require all affected slides in scope. Usually omit."));
 		return new JSONObject().put("name", PptxEditSession.TOOL).put("title", "Prepare an existing PowerPoint edit")
 				.put("description",
-						"Inspect requested slide objects, styles, geometry and linked package parts before editing. Returns a protected input snapshot. Preparation can be corrected before the first build. Call alone. ApplyPptxEdits is optional for supported text or color changes.")
+						"Call before editing an existing PPTX. Inspect the original slide text/order and lock the preservation scope. Returns a protected input snapshot and an editing recipe. Call alone; then save build-deck.js and call BuildPptx.")
 				.put("inputSchema",
 						new JSONObject().put("type", "object").put("properties", props)
 								.put("required", List.of("filePath", "slides")).put("additionalProperties", false))
@@ -266,11 +209,11 @@ final class PptxWorkflow {
 						property("integer", "Requested number of slides. Preserve this count on repairs.")
 								.put("minimum", 1).put("maximum", 100))
 				.put("instructions", property("string",
-						"Design requirements and, when visual review is enabled, review criteria. The original user brief is included automatically."))
+						"Visual review criteria and design requirements. The original user brief is included automatically."))
 				.put("engine", property("string",
-						"Optional exact vision engine ID supplied by the caller. Omit to use the regular reviewer's configured default. Ignored when visual review is disabled."));
-		return new JSONObject().put("name", TOOL).put("title", "Build and validate PowerPoint").put("description",
-				"Run a saved generator, validate the PPTX, and visually review it when review is enabled for this agent. Call alone. Returns only bounded repair instructions when needed; otherwise SEMOSS delivers the saved file and actual check results.")
+						"Optional exact vision engine ID supplied by the caller. Omit to use the regular reviewer's configured default."));
+		return new JSONObject().put("name", TOOL).put("title", "Build and review PowerPoint").put("description",
+				"Run a saved generator, validate the PPTX, and automatically review it. Call alone. Returns only bounded repair instructions when needed; otherwise SEMOSS delivers the saved file and actual check results.")
 				.put("inputSchema",
 						new JSONObject().put("type", "object").put("properties", props)
 								.put("required", new JSONArray(List.of("generator", "filePath", "expectedSlides")))
@@ -278,33 +221,6 @@ final class PptxWorkflow {
 				.put("_meta", new JSONObject().put("SMSS_TOOL_KIND", "semoss_pptx_workflow").put("SMSS_MCP_EXECUTION",
 						"auto"))
 				.toMap();
-	}
-
-	JSONObject applyEdits(Map<String, Object> args, int round) {
-		if (isTerminal())
-			return toolResult();
-		JSONArray plan = PptxStructuredEdits.validate(args.get("operations"), edit.contract());
-		try {
-			String script = "pptx-edit-" + stateDirectory.getFileName() + ".js";
-			String output = edit.contract().getString("filePath");
-			if (generator != null && !generator.equals(script))
-				throw new IllegalArgumentException(
-						"Continue the existing BuildPptx generator during this repair cycle");
-			if (file != null && args.get("engine") != null && !String.valueOf(args.get("engine")).equals(engine))
-				throw new IllegalArgumentException("Keep the original vision engine during a repair cycle");
-			Files.createDirectories(stateDirectory);
-			Files.writeString(resolve(script, ".js"), PptxStructuredEdits.generator(editSnapshot(), output, plan));
-			Map<String, Object> buildArgs = new LinkedHashMap<>(Map.of("generator", script, "filePath", output,
-					"expectedSlides", edit.contract().getInt("slideCount")));
-			for (String key : List.of("instructions", "engine"))
-				if (args.containsKey(key))
-					buildArgs.put(key, args.get(key));
-			return build(buildArgs, round);
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			throw new IllegalArgumentException("Cannot apply slide edits: " + e.getMessage(), e);
-		}
 	}
 
 	private void restore() {
@@ -337,7 +253,6 @@ final class PptxWorkflow {
 			completionError = value.optString("error", null);
 			finalText = value.optString("finalText", null);
 			completionWarning = value.optString("warning", null);
-			proposalDeliverySupported = value.optBoolean("proposalDeliverySupported", proposalDeliverySupported);
 			artifactAvailable = value.optJSONObject("artifact") != null
 					&& "available".equals(value.getJSONObject("artifact").optString("status"));
 			reviewVerified = value.optJSONObject("reviewOutcome") != null
@@ -393,22 +308,13 @@ final class PptxWorkflow {
 	}
 
 	String guidance(int rounds) {
-		String review = !reviewEnabled
-				? " Visual review is disabled for this agent: BuildPptx validates structure only, so keep text within"
-						+ " the documented component limits and do not wait for review findings."
-				: reviewUnavailable == null ? ""
-						: " Visual review is unavailable in this run (" + reviewUnavailable
-								+ "). BuildPptx still checks structure, but no reviewer will look at the slides: keep text within"
-								+ " the documented component limits and do not wait for review findings.";
 		if (repairStarted < 0) {
 			return "PPTX phase: " + phase
-					+ ". For an existing deck call PreparePptxEdit first, use ApplyPptxEdits for supported operations or its snapshot with BuildPptx for other edits. For a new deck save your generator, then BuildPptx."
-					+ review;
+					+ ". For an existing deck call PreparePptxEdit first, use its snapshot with the editing helper, then BuildPptx. For a new deck save your generator, then BuildPptx.";
 		}
 		return "PPTX phase: " + phase + ". Repair rounds remaining: "
 				+ Math.max(0, repairTurns - (rounds - repairStarted))
-				+ ". Apply only the requested repairs using the complete ApplyPptxEdits plan, or the existing generator with BuildPptx. At the limit SEMOSS will attempt one final build of changed generator code and deliver the latest validated deck."
-				+ review;
+				+ ". Apply only the requested repairs and call BuildPptx. At the limit SEMOSS will attempt one final build of changed generator code and deliver the latest validated deck.";
 	}
 
 	/** Must be called on the harness thread; BuildPptx is never a parallel tool. */
@@ -430,11 +336,8 @@ final class PptxWorkflow {
 			}
 			validation = operations.build(buildArgs);
 			phase = "validating";
-			JSONArray introduced = introducedErrors(validation);
-			if (!introduced.isEmpty() || validation.optInt("slides") != slides) {
-				return structuralFailure("Structural validation failed: " + (introduced.isEmpty()
-						? "expected " + slides + " slides but found " + validation.optInt("slides")
-						: introduced), round);
+			if (!validation.optBoolean("ok") || validation.optInt("slides") != slides) {
+				return structuralFailure("Structural validation failed: " + validation.optJSONArray("errors"), round);
 			}
 			Path source = resolve(file, ".pptx");
 			String actualHash = hash(source);
@@ -451,8 +354,7 @@ final class PptxWorkflow {
 			if (preservation != null) {
 				validation.put("preservation", preservation);
 			}
-			List<Integer> scope = preservation != null
-					? new ArrayList<>(slideSet(preservation.getJSONArray("reviewSlides")))
+			List<Integer> scope = edit.active() ? new ArrayList<>(slideSet(edit.contract().getJSONArray("slides")))
 					: reviews == 0 ? allSlides() : changedSlides(packageHashes, nextHashes);
 			sourceHash = actualHash;
 			generatorHash = actualGeneratorHash;
@@ -463,33 +365,20 @@ final class PptxWorkflow {
 			reviewVerified = false;
 			Files.createDirectories(stateDirectory);
 			Files.copy(source, stateDirectory.resolve("saved.pptx"), StandardCopyOption.REPLACE_EXISTING);
-			if (!reviewEnabled) {
-				finish(null);
-				return toolResult();
-			}
 			if (reviews >= 2) {
 				finishReview("Review budget exhausted; this saved version has not been reviewed.");
-				return toolResult();
-			}
-			// an explicit engine gets its own preflight in review()
-			if (reviewUnavailable != null && (engine == null || engine.isBlank())) {
-				finishReview("Visual review was skipped: " + reviewUnavailable + ".");
 				return toolResult();
 			}
 			phase = "visual_review";
 			reviews++;
 			persist();
-			String brief = instructions + "\nReview original slide numbers " + scope + ".";
+			String brief = instructions + "\n\nStructural advisory findings (use visual judgment):\n"
+					+ validation.optJSONArray("warnings") + "\nReview original slide numbers " + scope + ".";
 			if (edit.active()) {
-				brief += "\nThis is an edit of an existing presentation. Package change assessment (not proof of request completion): "
+				brief += "\nThis is a scoped edit of an existing presentation. Preservation checks passed: "
 						+ preservation
-						+ ". Check the requested result and affected slides for unintended changes. Do not request unrelated redesign.";
-			}
-			// Advisory lists go last: the reviewer brief is bounded, and a long deck's
-			// warnings must not cut off the instructions above.
-			brief += "\n\nStructural advisory findings (use visual judgment):\n" + validation.optJSONArray("warnings");
-			if (edit.active()) {
-				brief += "\nOriginal input advisory warnings (pre-existing, not caused by this edit): "
+						+ ". Inspect only the requested edits. Do not request redesign or changes to unrelated slides/objects."
+						+ "\nOriginal input advisory warnings (pre-existing, not caused by this edit): "
 						+ validation.optJSONArray("baselineWarnings");
 			}
 			report = operations.review(file, scope, brief, engine);
@@ -565,38 +454,15 @@ final class PptxWorkflow {
 		} catch (Exception e) {
 			error += "; recovery failed: " + e.getMessage();
 		}
-		if (finalizing || reviews > 0) {
+		if (finalizing || structuralFailures > 1 || reviews > 0) {
 			finish("Build/validation failed: " + error);
 		} else {
-			// Nothing validated yet: keep repairing until the budget, counted from the
-			// first failure, runs out in afterRound.
 			phase = "structural_repair";
-			if (repairStarted < 0) {
-				repairStarted = round;
-			}
+			repairStarted = round;
 		}
 		JSONObject result = toolResult().put("buildError", String.valueOf(error));
 		persist();
 		return result;
-	}
-
-	/**
-	 * Errors this build introduced. An edit's report also lists its input's errors;
-	 * problems the original already had are not the edit's to fix.
-	 */
-	private static JSONArray introducedErrors(JSONObject validation) {
-		JSONArray errors = validation.optJSONArray("errors");
-		List<Object> introduced = new ArrayList<>(errors == null ? List.of() : errors.toList());
-		JSONArray baseline = validation.optJSONArray("baselineErrors");
-		if (baseline != null) {
-			for (Object known : baseline) {
-				introduced.remove(known);
-			}
-		}
-		if (errors == null && !validation.optBoolean("ok")) {
-			introduced.add("the validation report lists no errors but did not pass");
-		}
-		return new JSONArray(introduced);
 	}
 
 	void afterRound(int rounds, int maxTurns) {
@@ -611,11 +477,9 @@ final class PptxWorkflow {
 
 	void modelStopped(String text) {
 		if (!isTerminal()) {
-			finalizeDelivery(lastBuildError != null ? "The edited presentation could not be saved: " + lastBuildError
-					: text != null && text.contains("<tool_call>")
-							? "The model returned literal tool-call text before the workflow completed."
-							: "No completed build was submitted by the author.",
-					0);
+			finalizeDelivery(text != null && text.contains("<tool_call>")
+					? "The model returned literal tool-call text before the workflow completed."
+					: "The author stopped before completing the required build and review workflow.", 0);
 		}
 	}
 
@@ -781,13 +645,6 @@ final class PptxWorkflow {
 			}
 		}
 		artifactAvailable = available;
-		JSONObject assessment = savedValidation == null ? null : savedValidation.optJSONObject("preservation");
-		if (available && proposal()) {
-			reason = "Saved a separate proposed revision for inspection. The accepted presentation should remain unchanged. "
-					+ String.join(" ",
-							assessment.getJSONArray("warnings").toList().stream().map(String::valueOf).toList())
-					+ (reason == null ? "" : " " + reason);
-		}
 		if (reason == null && !available) {
 			reason = "No validated saved presentation is available.";
 		}
@@ -799,24 +656,14 @@ final class PptxWorkflow {
 					+ (lastBuildError.length() > 700 ? lastBuildError.substring(0, 700) + "…" : lastBuildError);
 		}
 		completionError = available ? null : reason;
-		if (available && proposal() && !proposalDeliverySupported) {
-			completionError = "A proposed revision was saved, but this Office page cannot import it separately. "
-					+ "Refresh the Microsoft Office app before retrying. Your accepted presentation has not been replaced.";
-		}
-		completionWarning = available && completionError == null ? reason : null;
+		completionWarning = available ? reason : null;
 		phase = completionError != null ? "incomplete"
 				: completionWarning != null ? "delivered_with_warnings" : "delivered";
-		StringBuilder text = new StringBuilder(available
-				? "Saved " + (roomLinks
-						? "[" + file + "](room://"
-								+ file.replace("%", "%25").replace(" ", "%20").replace("#", "%23").replace("?", "%3F")
-										.replace("(", "%28").replace(")", "%29")
-								+ ")"
-						: "`" + file + "`") + " (" + slides + " slides). Structural checks passed."
-				: "Unable to deliver a validated PowerPoint" + (file == null ? "." : ": `" + file + "`."));
+		StringBuilder text = new StringBuilder(
+				available ? "Saved `" + file + "` (" + slides + " slides). Structural checks passed."
+						: "Unable to deliver a validated PowerPoint" + (file == null ? "." : ": `" + file + "`."));
 		if (available && edit.active()) {
-			text.append(
-					" The original input is retained. A package change assessment is included in the workflow report.");
+			text.append(" Requested edit scope preserved; unrelated package content is unchanged.");
 		}
 		if (completionError != null) {
 			text.append("\n\nIncomplete: ").append(completionError);
@@ -834,7 +681,7 @@ final class PptxWorkflow {
 				text.append(significantSlides(report).isEmpty() ? " Advisory visual findings remain."
 						: " Significant visual findings remain; this file has not passed visual review.");
 			}
-		} else if (available && reviewEnabled) {
+		} else if (available) {
 			text.append("\n\nThis file is available, but it has not passed visual review.");
 		}
 		if (report != null && report.optJSONArray("issues") != null && !report.getJSONArray("issues").isEmpty()) {
@@ -933,17 +780,9 @@ final class PptxWorkflow {
 	}
 
 	private JSONObject artifact() {
-		JSONObject assessment = savedValidation == null ? null : savedValidation.optJSONObject("preservation");
 		return new JSONObject().put("status", artifactAvailable ? "available" : "unavailable").put("filePath", file)
 				.put("sourceHash", artifactAvailable ? sourceHash : null).put("slideCount", slides)
-				.put("disposition", proposal() ? "proposal" : "revision").put("editAssessment", assessment)
 				.put("structuralValidation", artifactAvailable ? "passed" : "not_verified");
-	}
-
-	private boolean proposal() {
-		JSONObject assessment = savedValidation == null ? null : savedValidation.optJSONObject("preservation");
-		return assessment != null && ("proposal".equals(assessment.optString("disposition"))
-				|| (reviewVerified && !significantSlides(report).isEmpty()));
 	}
 
 	private JSONObject reviewOutcome() {
@@ -972,8 +811,7 @@ final class PptxWorkflow {
 				.put("repairSlides", repairSlides).put("error", completionError).put("warning", completionWarning)
 				.put("finalText", finalText).put("artifact", artifact()).put("reviewOutcome", reviewOutcome())
 				.put("engine", engine).put("instructions", instructions).put("packageHashes", packageHashes)
-				.put("savedValidation", savedValidation).put("edit", edit.contract())
-				.put("proposalDeliverySupported", proposalDeliverySupported);
+				.put("savedValidation", savedValidation).put("edit", edit.contract());
 		return result;
 	}
 
@@ -1000,7 +838,7 @@ final class PptxWorkflow {
 		}
 		Path result = root.resolve(relative).normalize();
 		if (!result.startsWith(root) || result.startsWith(root.resolve(".semoss"))
-				|| result.startsWith(root.resolve(SkillStager.STAGING_DIR))) {
+				|| result.startsWith(root.resolve(".claude"))) {
 			throw new IllegalArgumentException(
 					"Output and generator must be ordinary files within the working directory");
 		}

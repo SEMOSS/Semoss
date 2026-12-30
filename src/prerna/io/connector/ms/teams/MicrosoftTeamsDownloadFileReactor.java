@@ -34,14 +34,12 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.io.connector.ms.AbstractMicrosoftReactor;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.reactor.ReactorDefinition;
+import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Utility;
 
 /**
  * Downloads a file from a channel into the insight folder.
@@ -56,7 +54,7 @@ import prerna.util.Utility;
  * these.</li>
  * </ul>
  */
-public class MicrosoftTeamsDownloadFileReactor extends AbstractMicrosoftReactor {
+public class MicrosoftTeamsDownloadFileReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(MicrosoftTeamsDownloadFileReactor.class);
 
@@ -71,7 +69,7 @@ public class MicrosoftTeamsDownloadFileReactor extends AbstractMicrosoftReactor 
 	}
 
 	@Override
-	protected NounMetadata executeAuthenticated() {
+	public NounMetadata execute() {
 		this.organizeKeys();
 		String teamId = this.keyValue.get(this.keysToGet[0]);
 		String channelId = this.keyValue.get(this.keysToGet[1]);
@@ -92,11 +90,11 @@ public class MicrosoftTeamsDownloadFileReactor extends AbstractMicrosoftReactor 
 		}
 		// the file lands in the insight folder, so only the base name is honored. A
 		// name carrying separators would otherwise write outside that folder
-		fileName = Utility.baseName(fileName);
+		fileName = toBaseName(fileName);
 
 		try {
 			User user = this.insight.getUser();
-			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
+			String accessToken = MicrosoftLoginUtils.getMicrosoftAccessToken(user);
 
 			// create it up front: for an unsaved insight the folder may not exist yet, and
 			// the download treats an existing directory as the destination rather than as
@@ -120,18 +118,43 @@ public class MicrosoftTeamsDownloadFileReactor extends AbstractMicrosoftReactor 
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Download a file from a Microsoft Teams channel into the insight folder.")
-				.key(TEAM_ID,
-						"Microsoft Teams team ID that owns the channel. Not needed when the drive ID is supplied.")
-				.key(CHANNEL_ID,
-						"Microsoft Teams channel ID that holds the file. Not needed when the drive ID is supplied.")
-				.key(ReactorKeysEnum.ID,
-						"Drive item ID of the file to download, as returned by MicrosoftTeamsListFiles.")
-				.key(FILE_NAME,
-						"Optional name to save the file as in the insight folder. The name it carries in the channel is used when omitted.")
-				.key(DRIVE_ID,
-						"Optional SharePoint drive ID returned by MicrosoftTeamsListFiles, which skips the channel lookup.");
+	public String getReactorDescription() {
+		return "Download a file from a Microsoft Teams channel into the insight folder.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(TEAM_ID)) {
+			return "Microsoft Teams team ID that owns the channel. Not needed when the drive ID is supplied.";
+		} else if (key.equals(CHANNEL_ID)) {
+			return "Microsoft Teams channel ID that holds the file. Not needed when the drive ID is supplied.";
+		} else if (key.equals(ReactorKeysEnum.ID.getKey())) {
+			return "Drive item ID of the file to download, as returned by MicrosoftTeamsListFiles.";
+		} else if (key.equals(FILE_NAME)) {
+			return "Optional name to save the file as in the insight folder. The name it carries in the channel is used when omitted.";
+		} else if (key.equals(DRIVE_ID)) {
+			return "Optional SharePoint drive ID returned by MicrosoftTeamsListFiles, which skips the channel lookup.";
+		}
+		return super.getDescriptionForKey(key);
+	}
+
+	/**
+	 * Reduces a requested file name to its base name, so the download cannot be
+	 * steered outside the insight folder.
+	 *
+	 * @param fileName the requested name, may be null or blank
+	 * @return the base name, or null when nothing usable was supplied
+	 */
+	private static String toBaseName(String fileName) {
+		if (fileName == null) {
+			return null;
+		}
+		String trimmed = fileName.trim().replace('\\', '/');
+		int lastSlash = trimmed.lastIndexOf('/');
+		if (lastSlash >= 0) {
+			trimmed = trimmed.substring(lastSlash + 1);
+		}
+		trimmed = trimmed.trim();
+		return trimmed.isEmpty() || trimmed.equals(".") || trimmed.equals("..") ? null : trimmed;
 	}
 }
