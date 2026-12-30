@@ -39,6 +39,7 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 import prerna.date.SemossDate;
+import prerna.io.connector.AbstractOAuthTokenFiller;
 
 public class AccessToken implements Serializable {
 
@@ -55,7 +56,6 @@ public class AccessToken implements Serializable {
 	private String id = null;
 	private String username = null;
 	private String access_token = null;
-	private String refresh_token = null;
 	private String instance_url = null;
 	private int expires_in = 0; // this is in seconds
 	private String token_type = "Bearer";
@@ -69,6 +69,11 @@ public class AccessToken implements Serializable {
 	private String phone = null;
 	private String phoneExtension = null;
 	private String countryCode = null;
+
+	private int modelMaxTokens = 0;
+	private double modelMaxResponseTime = 0.0;
+	private String modelUsageFrequency = null;
+	private String modelUsageRestriction = null;
 
 	private Map<String, String> sans = null;
 
@@ -110,25 +115,6 @@ public class AccessToken implements Serializable {
 	 */
 	public String getAccess_token() {
 		return this.access_token;
-	}
-
-	/**
-	 * Sets the OAuth refresh token the provider issued with this access token. It
-	 * lives only on the token and is never saved as user metadata.
-	 *
-	 * @param refreshToken the refresh token value to set
-	 */
-	public void setRefresh_token(String refreshToken) {
-		this.refresh_token = refreshToken;
-	}
-
-	/**
-	 * Gets the OAuth refresh token the provider issued with this access token.
-	 *
-	 * @return the refresh token value, or null when the provider issued none
-	 */
-	public String getRefresh_token() {
-		return this.refresh_token;
 	}
 
 	public void setInstance_url(String instanceUrl) {
@@ -638,6 +624,78 @@ public class AccessToken implements Serializable {
 	}
 
 	/**
+	 * Gets the maximum number of tokens the user can use for model requests.
+	 * 
+	 * @return maximum token count
+	 */
+	public int getModelMaxTokens() {
+		return modelMaxTokens;
+	}
+
+	/**
+	 * Sets the maximum number of tokens for model requests.
+	 * 
+	 * @param modelMaxTokens maximum token count
+	 */
+	public void setModelMaxTokens(int modelMaxTokens) {
+		this.modelMaxTokens = modelMaxTokens;
+	}
+
+	/**
+	 * Gets the maximum response time allowed for model requests in seconds.
+	 * 
+	 * @return maximum response time in seconds
+	 */
+	public double getModelMaxResponseTime() {
+		return modelMaxResponseTime;
+	}
+
+	/**
+	 * Sets the maximum response time allowed for model requests.
+	 * 
+	 * @param modelMaxResponseTime maximum response time in seconds
+	 */
+	public void setModelMaxResponseTime(double modelMaxResponseTime) {
+		this.modelMaxResponseTime = modelMaxResponseTime;
+	}
+
+	/**
+	 * Gets the model usage frequency restriction (e.g., rate limiting).
+	 * 
+	 * @return the usage frequency restriction
+	 */
+	public String getModelUsageFrequency() {
+		return modelUsageFrequency;
+	}
+
+	/**
+	 * Sets the model usage frequency restriction.
+	 * 
+	 * @param modelUsageFrequency the usage frequency restriction
+	 */
+	public void setModelUsageFrequency(String modelUsageFrequency) {
+		this.modelUsageFrequency = modelUsageFrequency;
+	}
+
+	/**
+	 * Gets the model usage restriction policy.
+	 * 
+	 * @return the usage restriction policy
+	 */
+	public String getModelUsageRestriction() {
+		return modelUsageRestriction;
+	}
+
+	/**
+	 * Sets the model usage restriction policy.
+	 * 
+	 * @param modelUsageRestriction the usage restriction policy
+	 */
+	public void setModelUsageRestriction(String modelUsageRestriction) {
+		this.modelUsageRestriction = modelUsageRestriction;
+	}
+
+	/**
 	 * Resolves a usable username for the access token, preferring the username and
 	 * falling back to the display name and then the email. Useful when a single
 	 * identifying label is required (e.g. as a git commit author) but logins vary
@@ -670,10 +728,13 @@ public class AccessToken implements Serializable {
 	 * the login populated. Also includes the token's meta, SAN, and group
 	 * information, plus the supplied user epoch.
 	 * <p>
-	 * When {@code includeToken} is {@code true} the raw access and refresh tokens
-	 * are included under the {@code accessToken} and {@code refreshToken} keys.
+	 * When {@code includeToken} is {@code true} the raw access token is included
+	 * under the {@code accessToken} key; when it is {@code false} the refresh-token
+	 * entry ({@link AbstractOAuthTokenFiller#REFRESH_TOKEN_KEY}) is stripped from
+	 * the meta map before it is added.
 	 *
-	 * @param includeToken whether to include the raw access and refresh tokens
+	 * @param includeToken whether to include the raw access token and retain the
+	 *                     refresh token in the meta map
 	 * @param userEpoch    the user epoch to record under the {@code userEpoch} key
 	 * @param includeDates if the output should include teh lastPwdReset and
 	 *                     lastLogin dates which only come from the semoss dbs and
@@ -685,7 +746,6 @@ public class AccessToken implements Serializable {
 		Map<String, Object> providerMap = new TreeMap<>();
 		if (includeToken) {
 			providerMap.put("accessToken", getAccess_token());
-			providerMap.put("refreshToken", getRefresh_token());
 		}
 		providerMap.put("id", getId() == null ? "null" : getId());
 		providerMap.put("name", getName() == null ? "null" : getName());
@@ -698,7 +758,13 @@ public class AccessToken implements Serializable {
 		// get extended user properties
 		Map<String, Collection<String>> meta = getMeta();
 		if (meta != null) {
-			providerMap.put("meta", meta);
+			if (!includeToken && meta.containsKey(AbstractOAuthTokenFiller.REFRESH_TOKEN_KEY)) {
+				Map<String, Collection<String>> newMap = new HashMap<>(meta);
+				newMap.remove(AbstractOAuthTokenFiller.REFRESH_TOKEN_KEY);
+				providerMap.put("meta", newMap);
+			} else {
+				providerMap.put("meta", meta);
+			}
 		}
 
 		// add san info
@@ -739,7 +805,6 @@ public class AccessToken implements Serializable {
 		this.id = source.id;
 		this.username = source.username;
 		this.access_token = source.access_token;
-		this.refresh_token = source.refresh_token;
 		this.instance_url = source.instance_url;
 		this.expires_in = source.expires_in;
 		this.token_type = source.token_type;
@@ -752,6 +817,10 @@ public class AccessToken implements Serializable {
 		this.phone = source.phone;
 		this.phoneExtension = source.phoneExtension;
 		this.countryCode = source.countryCode;
+		this.modelMaxTokens = source.modelMaxTokens;
+		this.modelMaxResponseTime = source.modelMaxResponseTime;
+		this.modelUsageFrequency = source.modelUsageFrequency;
+		this.modelUsageRestriction = source.modelUsageRestriction;
 		this.locked = source.locked;
 		this.lastLogin = source.lastLogin;
 		this.lastPasswordReset = source.lastPasswordReset;
@@ -805,7 +874,6 @@ public class AccessToken implements Serializable {
 		newToken.id = token.id;
 		newToken.username = token.username;
 		newToken.access_token = token.access_token;
-		newToken.refresh_token = token.refresh_token;
 		newToken.expires_in = token.expires_in;
 		newToken.token_type = token.token_type;
 		newToken.startTime = token.startTime;
@@ -818,6 +886,12 @@ public class AccessToken implements Serializable {
 		newToken.phoneExtension = token.phoneExtension;
 		newToken.countryCode = token.countryCode;
 		newToken.instance_url = token.instance_url;
+
+		// model-related fields
+		newToken.modelMaxTokens = token.modelMaxTokens;
+		newToken.modelMaxResponseTime = token.modelMaxResponseTime;
+		newToken.modelUsageFrequency = token.modelUsageFrequency;
+		newToken.modelUsageRestriction = token.modelUsageRestriction;
 
 		if (token.userGroups != null) {
 			newToken.userGroups = new ArrayList<>(token.userGroups);

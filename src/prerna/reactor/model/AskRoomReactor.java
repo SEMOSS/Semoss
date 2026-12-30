@@ -46,13 +46,10 @@ import prerna.engine.impl.model.message.MessageType;
 import prerna.engine.impl.model.message.MessageUtils;
 import prerna.engine.impl.model.message.ResponseMessage;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.runtime.PreChatContext;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 /**
  * Executes one persistent, room-aware model turn without applying Playground
@@ -66,8 +63,8 @@ public class AskRoomReactor extends AbstractReactor {
 	public AskRoomReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.ROOM_ID.getKey(),
 				ReactorKeysEnum.PARENT_MESSAGE_ID.getKey(), ReactorKeysEnum.COMMAND.getKey(),
-				ReactorKeysEnum.MEDIA.getKey(), ReactorKeysEnum.URL.getKey(), ReactorKeysEnum.PARAM_VALUES_MAP.getKey(),
-				RESPONSE_PARTS_KEY, HIDDEN_MESSAGE_KEY };
+				ReactorKeysEnum.IMAGE.getKey(), ReactorKeysEnum.URL.getKey(),
+				ReactorKeysEnum.PARAM_VALUES_MAP.getKey(), RESPONSE_PARTS_KEY, HIDDEN_MESSAGE_KEY };
 		this.keyRequired = new int[] { 1, 0, 0, 1, 0, 0, 0, 0, 0 };
 	}
 
@@ -77,7 +74,10 @@ public class AskRoomReactor extends AbstractReactor {
 		String engineId = this.keyValue.get(ReactorKeysEnum.ENGINE.getKey());
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 		String parentMessageId = this.keyValue.get(ReactorKeysEnum.PARENT_MESSAGE_ID.getKey());
-		User user = requireUser();
+		User user = this.insight.getUser();
+		if (user == null) {
+			throw new IllegalArgumentException("You are not properly logged in");
+		}
 
 		if (!SecurityEngineUtils.userCanViewEngine(user, engineId)) {
 			throw new IllegalArgumentException(
@@ -90,10 +90,11 @@ public class AskRoomReactor extends AbstractReactor {
 			paramMap = new HashMap<>();
 		}
 
-		List<String> inputMedia = getListString(ReactorKeysEnum.MEDIA.getKey());
-		List<String> inputMediaURLs = getListString(ReactorKeysEnum.URL.getKey());
+		List<String> inputImages = getListString(ReactorKeysEnum.IMAGE.getKey());
+		List<String> inputImageURLs = getListString(ReactorKeysEnum.URL.getKey());
 
-		List<Map<String, Object>> responseParts = ValueUtils.toStringKeyMaps(getList(RESPONSE_PARTS_KEY));
+		@SuppressWarnings("unchecked")
+		List<Map<String, Object>> responseParts = getList(RESPONSE_PARTS_KEY);
 		String hiddenMessage = this.keyValue.get(HIDDEN_MESSAGE_KEY);
 
 		IModelEngine modelEngine = Utility.getModel(engineId);
@@ -104,21 +105,11 @@ public class AskRoomReactor extends AbstractReactor {
 			room.setProjectId(projectIdOverride);
 		}
 		String givenSystemPrompt = room.getSystemPromptForModel();
-		List<String> copiedMedia = RoomUtils.copyFilesToRoomFolder(inputMedia, room, insight);
-		// pre-chat note goes in front of the first user message; the UI keeps showing the question
-		String preChatNote = responseParts == null
-				? PreChatContext.noteForFirstMessage(room, this.insight, getPreChatTool())
-				: null;
+		List<String> copiedImages = RoomUtils.copyFilesToRoomFolder(inputImages, room, insight);
 
-		InputMessage.Builder msgBuilder = InputMessage.builder(room).withSystemPrompt(givenSystemPrompt)
-				.withMediaInputs(copiedMedia, room).withMediaUrls(inputMediaURLs)
-				.withModelType(modelEngine.getModelType()).withParamMap(paramMap);
-		if (preChatNote != null) {
-			msgBuilder.withText(preChatNote + "\n\n" + question, question);
-		} else {
-			msgBuilder.withText(question);
-		}
-		InputMessage inputMessage = msgBuilder.build();
+		InputMessage inputMessage = InputMessage.builder(room).withSystemPrompt(givenSystemPrompt)
+				.withMediaInputs(copiedImages, room).withMediaUrls(inputImageURLs).withText(question)
+				.withModelType(modelEngine.getModelType()).withParamMap(paramMap).build();
 
 		List<AbstractMessage> extraMessages = new ArrayList<>();
 		ResponseMessage responseMessage;
@@ -128,7 +119,7 @@ public class AskRoomReactor extends AbstractReactor {
 		} else {
 			responseMessage = room.ask(inputMessage, modelEngine, parentMessageId);
 			if (responseMessage.getMessageType() == MessageType.RESPONSE_TEXT) {
-				RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(user));
+				RoomMessageStore.persist(room, user.getPrimaryLoginToken().getId());
 			} else if (responseMessage.getMessageType() == MessageType.RESPONSE_TOOL) {
 				room.updateToolResponseMeta(responseMessage);
 			}
@@ -162,11 +153,6 @@ public class AskRoomReactor extends AbstractReactor {
 		return null;
 	}
 
-	/** Tool to run before a new room's first message, or null for none. Playground only. */
-	protected PreChatContext.Spec getPreChatTool() {
-		return null;
-	}
-
 	/**
 	 * Returns whether system content should be removed from the client response.
 	 */
@@ -175,33 +161,48 @@ public class AskRoomReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Runs a room-aware LLM turn and returns both input and response message objects.")
-				.key(ReactorKeysEnum.ROOM_ID,
-						"This is the room ID that will be used for storing messages. If no room id is passed in, then insight id will be used for the room")
-				.key(ReactorKeysEnum.COMMAND, "This is the prompt to execute against the LLM")
-				.key(ReactorKeysEnum.MEDIA, key -> key.type(List.class).description(
-						"This is an array of media file names that have already been uploaded to the insight folder, or base64 data URIs (e.g. data:image/jpeg;base64,.... or data:application/pdf;base64,....). "
-								+ "Any file type is accepted - image, pdf, document, spreadsheet, audio, video - and what actually gets used depends on what the model supports."))
-				.key(ReactorKeysEnum.URL, key -> key.type(List.class))
-				.key(ReactorKeysEnum.PARAM_VALUES_MAP, key -> key.type(Map.class).description(
-						"""
-								Map containing the key-value pairs for model parameters like 'temperature', 'top_p', etc.
-								In addition, you can pass in 'full_prompt' to represent a full prompt and history via ChatML format which will ignore inputs for
-								<replacement>
-								"""
-								.replace("<replacement>",
-										Arrays.asList(ReactorKeysEnum.COMMAND.getKey(),
-												ReactorKeysEnum.CONTEXT.getKey(), ReactorKeysEnum.USE_HISTORY.getKey())
-												.toString())))
-				.key(RESPONSE_PARTS_KEY, key -> key.type(List.class)
-						.description("Optional. When provided, the LLM call is skipped and this array of response parts"
-								+ " (each a map with type=THINKING|TEXT and matching payload) is persisted as the assistant"
-								+ " response. Used by a cancel flow to commit whatever streamed before the user stopped it."))
-				.key(HIDDEN_MESSAGE_KEY, "Optional. Cancel-flow only (paired with " + RESPONSE_PARTS_KEY
-						+ "). A hidden user-side note"
-						+ " appended after the visible turn, plus an auto-generated assistant ack, so the model sees on"
-						+ " the next turn that its previous response was cut short. Ignored on live LLM calls.");
+	protected MCP_KEY_TYPE getKeyTypeForMCP(String key) {
+		if (key.equals(ReactorKeysEnum.IMAGE.getKey()) || key.equals(ReactorKeysEnum.URL.getKey())
+				|| RESPONSE_PARTS_KEY.equals(key)) {
+			return MCP_KEY_TYPE.ARRAY;
+		} else if (key.equals(ReactorKeysEnum.PARAM_VALUES_MAP.getKey())) {
+			return MCP_KEY_TYPE.OBJECT;
+		}
+		return super.getKeyTypeForMCP(key);
+	}
+
+	@Override
+	public String getReactorDescription() {
+		return "Runs a room-aware LLM turn and returns both input and response message objects.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.COMMAND.getKey())) {
+			return "This is the prompt to execute against the LLM";
+		} else if (key.equals(ReactorKeysEnum.CONTEXT.getKey())) {
+			return "The system prompt to use for the LLM call";
+		} else if (key.equals(ReactorKeysEnum.ROOM_ID.getKey())) {
+			return "This is the room ID that will be used for storing messages. If no room id is passed in, then insight id will be used for the room";
+		} else if (key.equals(ReactorKeysEnum.IMAGE.getKey())) {
+			return "This is an array of image file names that have already been uploaded to the insight folder, or base64 data URIs for images/PDFs (e.g. data:image/jpeg;base64,.... or data:application/pdf;base64,....).";
+		} else if (key.equals(ReactorKeysEnum.PARAM_VALUES_MAP.getKey())) {
+			return """
+					Map containing the key-value pairs for model parameters like 'temperature', 'top_p', etc.
+					In addition, you can pass in 'full_prompt' to represent a full prompt and history via ChatML format which will ignore inputs for
+					<replacement>
+					"""
+					.replace("<replacement>", Arrays.asList(ReactorKeysEnum.COMMAND.getKey(),
+							ReactorKeysEnum.CONTEXT.getKey(), ReactorKeysEnum.USE_HISTORY.getKey()).toString());
+		} else if (RESPONSE_PARTS_KEY.equals(key)) {
+			return "Optional. When provided, the LLM call is skipped and this array of response parts"
+					+ " (each a map with type=THINKING|TEXT and matching payload) is persisted as the assistant"
+					+ " response. Used by a cancel flow to commit whatever streamed before the user stopped it.";
+		} else if (HIDDEN_MESSAGE_KEY.equals(key)) {
+			return "Optional. Cancel-flow only (paired with " + RESPONSE_PARTS_KEY + "). A hidden user-side note"
+					+ " appended after the visible turn, plus an auto-generated assistant ack, so the model sees on"
+					+ " the next turn that its previous response was cut short. Ignored on live LLM calls.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

@@ -33,7 +33,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.List;
 import java.util.Map;
 
 import org.apache.commons.io.FileUtils;
@@ -54,19 +53,6 @@ import prerna.util.EngineUtility;
 public class InternalMCP implements IMCP {
 
 	private static final Logger classLogger = LogManager.getLogger(InternalMCP.class);
-
-	/**
-	 * The newest MCP protocol version this server speaks, offered to a client that
-	 * asks for one it does not.
-	 */
-	static final String LATEST_PROTOCOL_VERSION = "2025-11-25";
-
-	/**
-	 * The MCP protocol versions this server speaks, all of which start with an
-	 * initialize handshake.
-	 */
-	static final List<String> SUPPORTED_PROTOCOL_VERSIONS = List.of(LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-03-26",
-			"2024-11-05");
 
 	/**
 	 * Resolved once at construction. Every tool/resource/prompt read and every
@@ -165,7 +151,7 @@ public class InternalMCP implements IMCP {
 	 * state is namespaced off the folder instead. See {@link #scopeId}.
 	 *
 	 * @param assetsFolder absolute path to the folder containing {@code mcp/}
-	 * @param id           id published as SMSS_ENGINE_ID
+	 * @param id           id published as SMSS_ENGINE_ID / SMSS_PROJECT_ID
 	 * @param name         display name published as SMSS_ENGINE_NAME
 	 * @param type         value published as SMSS_ENGINE_TYPE
 	 * @return an MCP backed by the given folder
@@ -207,12 +193,18 @@ public class InternalMCP implements IMCP {
 		return genFromFolder(normalized, MCPUtility.ROOM_MCP_ID, MCPUtility.ROOM_MCP_NAME, MCPUtility.ROOM_MCP_TYPE);
 	}
 
+	/** Python tool definitions, relative to an assets folder. */
+	private static final String PY_MCP_REL = "/mcp/py_mcp.json";
+
+	/** Pixel tool definitions, relative to an assets folder. */
+	private static final String PIXEL_MCP_REL = "/mcp/pixel_mcp.json";
+
 	private String pyMcpPath() {
-		return this.assetsFolder + MCPUtility.PY_MCP_RELATIVE_PATH;
+		return this.assetsFolder + PY_MCP_REL;
 	}
 
 	private String pixelMcpPath() {
-		return this.assetsFolder + MCPUtility.PIXEL_MCP_RELATIVE_PATH;
+		return this.assetsFolder + PIXEL_MCP_REL;
 	}
 
 	/**
@@ -226,8 +218,7 @@ public class InternalMCP implements IMCP {
 		if (assetsFolder == null || assetsFolder.isBlank()) {
 			return false;
 		}
-		return new File(assetsFolder + MCPUtility.PIXEL_MCP_RELATIVE_PATH).isFile()
-				|| new File(assetsFolder + MCPUtility.PY_MCP_RELATIVE_PATH).isFile();
+		return new File(assetsFolder + PIXEL_MCP_REL).isFile() || new File(assetsFolder + PY_MCP_REL).isFile();
 	}
 
 	/**
@@ -245,8 +236,10 @@ public class InternalMCP implements IMCP {
 
 	@Override
 	public JSONObject initMCP(String protocolVersion) {
+		// need to return the protocol version of the client request
+		// as part of initialization
 		JSONObject resultJson = new JSONObject();
-		resultJson.put("protocolVersion", negotiateProtocolVersion(protocolVersion));
+		resultJson.put("protocolVersion", protocolVersion);
 
 		JSONObject serverJson = new JSONObject();
 		serverJson.put("name", this.engineName);
@@ -258,31 +251,21 @@ public class InternalMCP implements IMCP {
 
 		JSONObject promptJson = new JSONObject();
 		promptJson.put("listChanged", false);
+		promptJson.put("subscribe", true);
 		capabilitiesJson.put("prompts", promptJson);
 
 		JSONObject resourcesJson = new JSONObject();
 		resourcesJson.put("listChanged", false);
-		resourcesJson.put("subscribe", false);
+		resourcesJson.put("subscribe", true);
 		capabilitiesJson.put("resources", resourcesJson);
 
 		JSONObject toolsJson = new JSONObject();
 		toolsJson.put("listChanged", false);
+		toolsJson.put("subscribe", true);
 		capabilitiesJson.put("tools", toolsJson);
 
 		resultJson.put("capabilities", capabilitiesJson);
 		return resultJson;
-	}
-
-	/**
-	 * The protocol version to answer an initialize request with: the client's when
-	 * this server speaks it, otherwise the newest one it does.
-	 *
-	 * @param requested the version the client asked for, or null
-	 * @return a version in {@link #SUPPORTED_PROTOCOL_VERSIONS}
-	 */
-	static String negotiateProtocolVersion(String requested) {
-		return requested != null && SUPPORTED_PROTOCOL_VERSIONS.contains(requested) ? requested
-				: LATEST_PROTOCOL_VERSION;
 	}
 
 	@Override

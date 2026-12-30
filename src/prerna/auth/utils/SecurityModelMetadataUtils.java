@@ -43,7 +43,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -52,70 +51,50 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import com.google.gson.ToNumberPolicy;
 
-import prerna.auth.User;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.api.ModelCapabilityEnum;
-import prerna.engine.api.ModelModalityEnum;
-import prerna.engine.impl.model.usage.ModelUsageCost;
+import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
-import prerna.util.InternalUtility;
-import prerna.util.QueryExecutionUtility;
-import prerna.util.StaticBuiltinToolsCatalog;
+import prerna.util.DIHelper;
 import prerna.util.StaticModelMetadataCatalog;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 /**
  * Persistence and validation for the one-row-per-engine MODELMETADATA table.
  * Multi-valued and structured fields are stored as JSON in CLOB columns so the
  * security database schema remains portable across supported relational
  * databases.
- * <p>
- * A model's prices ({@link Constants#PRICING}) decide how far its cost limits
- * go, so only its owners change them, and they can be changed but
- * never removed. A catalog sync, or a new catalog match, replaces them only
- * with prices of its own.
  */
 public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(SecurityModelMetadataUtils.class);
-
 	private static final Gson GSON = new Gson();
-	private static final Gson LONG_OR_DOUBLE_GSON = new GsonBuilder()
-			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
 
+	private static final Set<String> CAPABILITIES = Set.of("TEXT_GENERATION", "IMAGE_GENERATION", "VIDEO_GENERATION",
+			"EMBEDDING", "TRANSCRIPTION", "SPEECH_SYNTHESIS", "RERANKING", "MODERATION");
+	private static final Set<String> MODALITIES = Set.of("TEXT", "IMAGE", "AUDIO", "VIDEO", "VECTOR", "FILE",
+			"PDF");
 	private static final Set<String> EDITABLE_METADATA_KEYS = Set.of(Constants.MODEL_PROVIDER,
 			Constants.SERVING_PROVIDER, Constants.MODEL_CAPABILITY, Constants.INPUT_MODALITIES,
 			Constants.OUTPUT_MODALITIES, Constants.CONTEXT_WINDOW, Constants.MAX_TOKENS, Constants.BUILTIN_TOOLS,
-			Constants.REASONING, Constants.REASONING_CONFIG, Constants.CATALOG_MODEL_KEY, Constants.PRICING);
-	private static final Set<String> CATALOG_ONLY_KEYS = Set.of(Constants.CATALOG_MODEL_KEY, Constants.MODEL_PROVIDER,
-			Constants.SERVING_PROVIDER, Constants.MODEL_CAPABILITY, Constants.INPUT_MODALITIES,
-			Constants.OUTPUT_MODALITIES, Constants.CONTEXT_WINDOW, Constants.MAX_TOKENS, Constants.BUILTIN_TOOLS,
-			Constants.MODEL_FAMILY, Constants.ATTACHMENT, Constants.REASONING, Constants.TOOL_CALL,
-			Constants.STRUCTURED_OUTPUT, Constants.TEMPERATURE, Constants.KNOWLEDGE_CUTOFF, Constants.RELEASE_DATE,
-			Constants.SUPPORTED_PARAMETERS, Constants.REASONING_CONFIG, Constants.BENCHMARKS, Constants.PRICING,
-			Constants.DESCR);
-
+			Constants.REASONING, Constants.REASONING_CONFIG, Constants.CATALOG_MODEL_KEY);
+	private static final Set<String> CATALOG_ONLY_KEYS = Set.of(Constants.CATALOG_MODEL_KEY,
+			Constants.MODEL_PROVIDER, Constants.SERVING_PROVIDER,
+			Constants.MODEL_CAPABILITY, Constants.INPUT_MODALITIES, Constants.OUTPUT_MODALITIES,
+			Constants.BUILTIN_TOOLS, Constants.MODEL_FAMILY, Constants.ATTACHMENT,
+			Constants.REASONING, Constants.TOOL_CALL, Constants.STRUCTURED_OUTPUT, Constants.TEMPERATURE,
+			Constants.KNOWLEDGE_CUTOFF, Constants.RELEASE_DATE, Constants.SUPPORTED_PARAMETERS,
+			Constants.REASONING_CONFIG, Constants.BENCHMARKS, Constants.DESCR);
 	private static final Set<String> REMOVED_METADATA_KEYS = Set.of("LICENSE", "LINKS", "WEIGHTS", "OPEN_WEIGHTS",
 			"LAST_UPDATED", Constants.MAX_INPUT_TOKENS);
-
 	private static final Pattern IDENTIFIER_PATTERN = Pattern.compile("^[A-Z][A-Z0-9_]*$");
 	private static final Pattern LOWER_SNAKE_CASE_PATTERN = Pattern.compile("^[a-z][a-z0-9_]*$");
 	private static final int MODEL_METADATA_QUERY_BATCH_SIZE = 500;
-
-	private static final String PRICES_OWNERS_ONLY = "Only the model's owners can change its prices";
-	private static final String PRICES_CANNOT_BE_REMOVED = "A model's prices cannot be removed, only changed";
-	private static final String COST_PRICE_CANNOT_BE_REMOVED = "The price cost limits count this model's calls at "
-			+ "cannot be removed, only changed";
 
 	private SecurityModelMetadataUtils() {
 	}
@@ -139,7 +118,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		normalizeCapabilityProperty(normalized);
 		normalizeListProperty(normalized, Constants.INPUT_MODALITIES, true);
 		normalizeListProperty(normalized, Constants.OUTPUT_MODALITIES, true);
-		normalizeBuiltinToolsProperty(normalized);
+		normalizeListProperty(normalized, Constants.BUILTIN_TOOLS, false);
 		normalizeBooleanProperty(normalized, Constants.ATTACHMENT);
 		normalizeBooleanProperty(normalized, Constants.REASONING);
 		normalizeBooleanProperty(normalized, Constants.TOOL_CALL);
@@ -150,20 +129,22 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		normalizeListProperty(normalized, Constants.SUPPORTED_PARAMETERS, false);
 		normalizeJsonObjectProperty(normalized, Constants.REASONING_CONFIG);
 		normalizeJsonArrayProperty(normalized, Constants.BENCHMARKS);
-		normalizePricingProperty(normalized);
 		normalizePositiveLongProperty(normalized, Constants.CONTEXT_WINDOW);
 		normalizePositiveLongProperty(normalized, Constants.MAX_TOKENS);
 		return normalized;
 	}
 
 	/**
-	 * Return the properties to persist in the model SMSS. Token limits and other
-	 * catalog metadata live in the security database; model engines resolve them
-	 * from that table when opening.
+	 * Return the properties needed to open the model engine. Catalog-only metadata
+	 * is deliberately excluded so the security database remains its source of
+	 * truth. MODEL, CONTEXT_WINDOW, and MAX_TOKENS remain because model engines use
+	 * them at runtime.
 	 */
 	public static Map<String, Object> getModelEngineProperties(Map<String, Object> normalizedModelDetails) {
 		Map<String, Object> engineProperties = new LinkedHashMap<>(normalizedModelDetails);
-		engineProperties.keySet().removeIf(key -> CATALOG_ONLY_KEYS.contains(key.toUpperCase(Locale.ROOT)));
+		for (String key : CATALOG_ONLY_KEYS) {
+			engineProperties.remove(key);
+		}
 		return engineProperties;
 	}
 
@@ -172,10 +153,10 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	 * metadata-related properties are present, no row is created.
 	 * <p>
 	 * The SMSS only carries the handful of properties the model engine needs at
-	 * runtime. Legacy SMSS limits seed models without a metadata row. Once a row
-	 * exists, its token limits (including NULL) are authoritative and cannot be
-	 * replaced by SMSS values or automatic catalog defaults during engine load.
-	 * Other properties retain their existing SMSS/catalog merge behavior.
+	 * runtime, so this runs as a merge: whatever the SMSS defines wins, anything
+	 * already saved for the engine is preserved, and the remaining gaps are filled
+	 * from the static catalog. Replacing the row outright would blank the catalog
+	 * columns every time the engine is loaded.
 	 */
 	public static void upsertModelMetadata(String engineId, Properties properties) {
 		if (properties == null) {
@@ -204,20 +185,10 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		copyIfPresent(properties, details, Constants.SUPPORTED_PARAMETERS);
 		copyIfPresent(properties, details, Constants.REASONING_CONFIG);
 		copyIfPresent(properties, details, Constants.BENCHMARKS);
-		copyIfPresent(properties, details, Constants.PRICING);
 
-		// The smss values go over what is stored, and the catalog entry fills only
-		// what neither gives
-		Map<String, Object> existing = getModelMetadata(engineId);
-		Map<String, Object> merged = toDetails(existing);
+		Map<String, Object> merged = toDetails(getModelMetadata(engineId));
 		merged.putAll(details);
 		StaticModelMetadataCatalog.applyStaticDefaults(merged);
-		// A model with a row keeps its stored token limits, NULL included, over the
-		// smss and the catalog
-		if (existing != null) {
-			merged.put(Constants.CONTEXT_WINDOW, existing.get("contextWindow"));
-			merged.put(Constants.MAX_TOKENS, existing.get("maxOutputTokens"));
-		}
 		upsertModelMetadata(engineId, merged);
 	}
 
@@ -237,76 +208,48 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		boolean exists = modelMetadataExists(securityDb, metadata.engineId());
 		String sql = exists
-				? "UPDATE MODELMETADATA SET MODELID=?, CATALOGMODELKEY=?, MODELPROVIDER=?, SERVINGPROVIDER=?, CAPABILITY=?, FAMILY=?, INPUTMODALITIES=?, OUTPUTMODALITIES=?, CONTEXTWINDOW=?, MAXOUTPUTTOKENS=?, BUILTINTOOLS=?, ATTACHMENT=?, REASONING=?, TOOLCALL=?, STRUCTUREDOUTPUT=?, TEMPERATURE=?, KNOWLEDGECUTOFF=?, RELEASEDATE=?, SUPPORTEDPARAMETERS=?, REASONINGCONFIG=?, BENCHMARKS=?, PRICING=? WHERE ENGINEID=?"
-				: "INSERT INTO MODELMETADATA (MODELID, CATALOGMODELKEY, MODELPROVIDER, SERVINGPROVIDER, CAPABILITY, FAMILY, INPUTMODALITIES, OUTPUTMODALITIES, CONTEXTWINDOW, MAXOUTPUTTOKENS, BUILTINTOOLS, ATTACHMENT, REASONING, TOOLCALL, STRUCTUREDOUTPUT, TEMPERATURE, KNOWLEDGECUTOFF, RELEASEDATE, SUPPORTEDPARAMETERS, REASONINGCONFIG, BENCHMARKS, PRICING, ENGINEID) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+				? "UPDATE MODELMETADATA SET MODELID=?, CATALOGMODELKEY=?, MODELPROVIDER=?, SERVINGPROVIDER=?, CAPABILITY=?, FAMILY=?, INPUTMODALITIES=?, OUTPUTMODALITIES=?, CONTEXTWINDOW=?, MAXOUTPUTTOKENS=?, BUILTINTOOLS=?, ATTACHMENT=?, REASONING=?, TOOLCALL=?, STRUCTUREDOUTPUT=?, TEMPERATURE=?, KNOWLEDGECUTOFF=?, RELEASEDATE=?, SUPPORTEDPARAMETERS=?, REASONINGCONFIG=?, BENCHMARKS=? WHERE ENGINEID=?"
+				: "INSERT INTO MODELMETADATA (MODELID, CATALOGMODELKEY, MODELPROVIDER, SERVINGPROVIDER, CAPABILITY, FAMILY, INPUTMODALITIES, OUTPUTMODALITIES, CONTEXTWINDOW, MAXOUTPUTTOKENS, BUILTINTOOLS, ATTACHMENT, REASONING, TOOLCALL, STRUCTUREDOUTPUT, TEMPERATURE, KNOWLEDGECUTOFF, RELEASEDATE, SUPPORTEDPARAMETERS, REASONINGCONFIG, BENCHMARKS, ENGINEID) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
+		PreparedStatement ps = null;
 		try {
-			QueryExecutionUtility.executeUpdate(securityDb, sql, ps -> {
-				int index = 1;
-				securityDb.getQueryUtil().setNullableString(ps, index++, metadata.modelId());
-				securityDb.getQueryUtil().setNullableString(ps, index++, metadata.catalogModelKey());
-				securityDb.getQueryUtil().setNullableString(ps, index++, metadata.modelProvider());
-				securityDb.getQueryUtil().setNullableString(ps, index++, metadata.servingProvider());
-				securityDb.getQueryUtil().setNullableString(ps, index++, metadata.capability());
-				securityDb.getQueryUtil().setNullableString(ps, index++, metadata.family());
-				securityDb.getQueryUtil().setNullableLargeText(ps, index++, metadata.inputModalitiesJson());
-				securityDb.getQueryUtil().setNullableLargeText(ps, index++, metadata.outputModalitiesJson());
-				setNullableLong(ps, index++, metadata.contextWindow());
-				setNullableLong(ps, index++, metadata.maxOutputTokens());
-				securityDb.getQueryUtil().setNullableLargeText(ps, index++, metadata.builtinToolsJson());
-				setNullableBoolean(ps, index++, metadata.attachment());
-				setNullableBoolean(ps, index++, metadata.reasoning());
-				setNullableBoolean(ps, index++, metadata.toolCall());
-				setNullableBoolean(ps, index++, metadata.structuredOutput());
-				setNullableBoolean(ps, index++, metadata.temperature());
-				securityDb.getQueryUtil().setNullableString(ps, index++, metadata.knowledgeCutoff());
-				securityDb.getQueryUtil().setNullableString(ps, index++, metadata.releaseDate());
-				securityDb.getQueryUtil().setNullableLargeText(ps, index++, metadata.supportedParametersJson());
-				securityDb.getQueryUtil().setNullableLargeText(ps, index++, metadata.reasoningConfigJson());
-				securityDb.getQueryUtil().setNullableLargeText(ps, index++, metadata.benchmarksJson());
-				securityDb.getQueryUtil().setNullableLargeText(ps, index++, metadata.pricingJson());
-				ps.setString(index, metadata.engineId());
-			});
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
+			ps = securityDb.getPreparedStatement(sql);
+			int index = 1;
+			setNullableString(ps, index++, metadata.modelId());
+			setNullableString(ps, index++, metadata.catalogModelKey());
+			setNullableString(ps, index++, metadata.modelProvider());
+			setNullableString(ps, index++, metadata.servingProvider());
+			setNullableString(ps, index++, metadata.capability());
+			setNullableString(ps, index++, metadata.family());
+			setNullableString(ps, index++, metadata.inputModalitiesJson());
+			setNullableString(ps, index++, metadata.outputModalitiesJson());
+			setNullableLong(ps, index++, metadata.contextWindow());
+			setNullableLong(ps, index++, metadata.maxOutputTokens());
+			setNullableString(ps, index++, metadata.builtinToolsJson());
+			setNullableBoolean(ps, index++, metadata.attachment());
+			setNullableBoolean(ps, index++, metadata.reasoning());
+			setNullableBoolean(ps, index++, metadata.toolCall());
+			setNullableBoolean(ps, index++, metadata.structuredOutput());
+			setNullableBoolean(ps, index++, metadata.temperature());
+			setNullableString(ps, index++, metadata.knowledgeCutoff());
+			setNullableString(ps, index++, metadata.releaseDate());
+			setNullableString(ps, index++, metadata.supportedParametersJson());
+			setNullableString(ps, index++, metadata.reasoningConfigJson());
+			setNullableString(ps, index++, metadata.benchmarksJson());
+			ps.setString(index, metadata.engineId());
+			ps.executeUpdate();
+			ConnectionUtils.commitConnection(ps.getConnection());
+		} catch (SQLException e) {
 			classLogger.error("Failed to upsert model metadata for engine {}", engineId, e);
 			throw new IllegalArgumentException("Failed to save model metadata", e);
 		} finally {
-			// the price entry the model's cost is worked out with may have changed
-			ModelUsageCost.clearCache(metadata.engineId());
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 		}
-	}
-
-	/**
-	 * Update the user-editable metadata for a user who edits the model, which the
-	 * caller checks: {@link Constants#PRICING} needs an owner of the model,
-	 * directly or through a team, since the prices decide how far the model's cost
-	 * limits go. Editors change every other key.
-	 *
-	 * @param user     the user, an editor of the model
-	 * @param engineId the model
-	 * @param updates  the metadata to change, by {@link Constants} key
-	 * @throws IllegalArgumentException when the user may not change the prices, the
-	 *                                  prices would be removed, or a value is not
-	 *                                  valid
-	 */
-	public static void updateModelMetadata(User user, String engineId, Map<String, Object> updates) {
-		if (updates != null && updates.containsKey(Constants.PRICING)
-				&& !SecurityEngineUtils.userIsOwner(user, engineId)) {
-			throw new IllegalArgumentException(PRICES_OWNERS_ONLY);
-		}
-		updateModelMetadata(engineId, updates);
 	}
 
 	/**
 	 * Update the user-editable metadata while preserving the provider model id,
-	 * which is part of the engine's runtime configuration. Prices can be changed
-	 * but not removed. This checks no permissions; a user's change goes through
-	 * {@link #updateModelMetadata(User, String, Map)}.
-	 *
-	 * @throws IllegalArgumentException when a key cannot be edited, the prices
-	 *                                  would be removed, or a value is not valid
+	 * which is part of the engine's runtime configuration.
 	 */
 	public static void updateModelMetadata(String engineId, Map<String, Object> updates) {
 		if (updates == null) {
@@ -317,39 +260,10 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 				throw new IllegalArgumentException("Unallowed model metadata field " + key);
 			}
 		}
-		if (updates.containsKey(Constants.PRICING) && removesPrices(updates.get(Constants.PRICING))) {
-			throw new IllegalArgumentException(PRICES_CANNOT_BE_REMOVED);
-		}
-		// any other provider's price can be removed, but not the one cost limits use,
-		// so they always keep a price to count at; its rates can change
-		if (updates.containsKey(Constants.PRICING) && removesCostPrice(engineId, updates.get(Constants.PRICING))) {
-			throw new IllegalArgumentException(COST_PRICE_CANNOT_BE_REMOVED);
-		}
 
 		Map<String, Object> merged = toDetails(getModelMetadata(engineId));
 		merged.putAll(updates);
 		upsertModelMetadata(engineId, merged);
-	}
-
-	/**
-	 * Record the provider model id a model engine now calls, the {@code MODEL}
-	 * value of its smss, as its stored model id. The catalog entry picked by hand
-	 * is cleared, since it was picked for the previous id, so the catalog is looked
-	 * up with the new id from then on. Every other stored value is kept. This
-	 * checks no permissions and does not change the smss: the caller has already
-	 * saved the new id there.
-	 *
-	 * @param engineId the model engine
-	 * @param modelId  the provider model id now in its smss
-	 * @throws IllegalArgumentException when the engine id or the model id is blank
-	 */
-	public static void setModelId(String engineId, String modelId) {
-		String id = ValueUtils.requireNonBlank(engineId, "Engine id cannot be empty");
-		String newModelId = ValueUtils.requireNonBlank(modelId, "Model id cannot be empty");
-		Map<String, Object> details = toDetails(getModelMetadata(id));
-		details.put(Constants.MODEL, newModelId);
-		details.remove(Constants.CATALOG_MODEL_KEY);
-		upsertModelMetadata(id, details);
 	}
 
 	/**
@@ -358,11 +272,11 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	 * returned, so the values are mapped back to their {@link Constants} keys and
 	 * revalidated before being saved.
 	 * <p>
-	 * This runs as a merge on top of whatever cataloguing the upload already saved
-	 * from the smss file and the static catalog. Every value the export carried
-	 * wins, and a value the export did not carry is left alone rather than blanked,
-	 * so an export made before a column existed cannot erase what the catalog just
-	 * filled in.
+	 * This runs as a merge on top of whatever cataloguing the upload already
+	 * saved from the smss file and the static catalog. Every value the export
+	 * carried wins, and a value the export did not carry is left alone rather than
+	 * blanked, so an export made before a column existed cannot erase what the
+	 * catalog just filled in.
 	 *
 	 * @param engineId         the engine as it now exists in this instance
 	 * @param exportedMetadata the parsed contents of the exported metadata file
@@ -389,29 +303,24 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	 * engines, or for every model engine in the security database when no engine
 	 * ids are given. This is the bulk version of what
 	 * {@link #upsertModelMetadata(String, Properties)} already does for a single
-	 * engine as it is cataloged on startup - it exists so a catalog refresh can be
+	 * engine as it is catalogued on startup - it exists so a catalog refresh can be
 	 * applied to models that were created before the catalog knew about them,
 	 * without bouncing the server.
 	 * <p>
-	 * The default is a gap fill: only columns that are currently empty are written.
-	 * Pass force to let the catalog win over values that are already stored.
-	 * Engines the catalog cannot speak to are reported rather than touched, and an
-	 * engine whose values would not change is never written, so running this over
-	 * the full catalog is cheap and repeatable.
-	 * <p>
-	 * Only an admin syncs it, in an admin operation: an admin reactor or endpoint.
+	 * The default is a gap fill: only columns that are currently empty are
+	 * written. Pass force to let the catalog win over values that are already
+	 * stored. Engines the catalog cannot speak to are reported rather than
+	 * touched, and an engine whose values would not change is never written, so
+	 * running this over the full catalog is cheap and repeatable.
 	 *
-	 * @param user      the signed in admin
 	 * @param engineIds engines to sync, or null/empty for all model engines
 	 * @param force     overwrite stored values instead of only filling gaps
 	 * @param dryRun    report what would change without writing
 	 * @return one result map per engine holding engineId, modelId, catalogModelKey,
 	 *         status, and the list of fields that changed
-	 * @throws IllegalArgumentException when the call is not an admin's
 	 */
-	public static List<Map<String, Object>> syncModelMetadataFromCatalog(User user, Collection<String> engineIds,
-			boolean force, boolean dryRun) {
-		ResourceWriteAccess.requireAdmin(user, "sync model metadata from the catalog");
+	public static List<Map<String, Object>> syncModelMetadataFromCatalog(Collection<String> engineIds, boolean force,
+			boolean dryRun) {
 		List<String> targets = new ArrayList<>();
 		if (engineIds == null || engineIds.isEmpty()) {
 			targets.addAll(SecurityEngineUtils.getAllEngineIds(List.of(IEngine.CATALOG_TYPE.MODEL.toString())));
@@ -426,42 +335,16 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		Map<String, Map<String, Object>> existingByEngine = getModelMetadata(targets);
 		List<Map<String, Object>> results = new ArrayList<>();
 		for (String engineId : targets) {
-			results.add(syncModelMetadataFromCatalog(engineId, existingByEngine.get(engineId), null, force, dryRun));
+			results.add(syncModelMetadataFromCatalog(engineId, existingByEngine.get(engineId), force, dryRun));
 		}
 		return results;
 	}
 
-	/**
-	 * Force-apply the static catalog onto a single engine's metadata, optionally
-	 * associating it with a different catalog entry first. This backs the "reset to
-	 * defaults" and "match to a catalog entry" actions on the model settings
-	 * screen: every property the catalog defines for the entry replaces what is
-	 * stored, while properties the catalog cannot speak to - the serving provider,
-	 * built-in tools, and description - are left as they are.
-	 *
-	 * @param engineId   the model engine to apply the catalog to
-	 * @param catalogKey the exact catalog key to associate (persisted as
-	 *                   CATALOGMODELKEY) and apply; null applies the entry already
-	 *                   associated with the engine, falling back to its model id
-	 * @param dryRun     report what would change without writing
-	 * @return one result map holding engineId, modelId, catalogModelKey, status,
-	 *         and the list of fields that changed
-	 */
-	public static Map<String, Object> applyCatalogMetadata(String engineId, String catalogKey, boolean dryRun) {
-		if (engineId == null || engineId.trim().isEmpty()) {
-			throw new IllegalArgumentException("Engine id cannot be empty");
-		}
-		engineId = engineId.trim();
-		return syncModelMetadataFromCatalog(engineId, getModelMetadata(engineId), nullableString(catalogKey), true,
-				dryRun);
-	}
-
 	private static Map<String, Object> syncModelMetadataFromCatalog(String engineId, Map<String, Object> existingRow,
-			String catalogKeyOverride, boolean force, boolean dryRun) {
+			boolean force, boolean dryRun) {
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("engineId", engineId);
-		List<String> changedFields = new ArrayList<>();
-		result.put("changedFields", changedFields);
+		result.put("changedFields", new ArrayList<String>());
 
 		Map<String, Object> merged = toDetails(existingRow);
 		// an engine with no row yet, or one saved before MODELID was populated, still
@@ -476,13 +359,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		result.put("modelId", modelId);
 
 		String catalogModelKey = nullableString(merged.get(Constants.CATALOG_MODEL_KEY));
-		if (catalogKeyOverride != null && !catalogKeyOverride.equals(catalogModelKey)) {
-			merged.put(Constants.CATALOG_MODEL_KEY, catalogKeyOverride);
-			catalogModelKey = catalogKeyOverride;
-			changedFields.add(Constants.CATALOG_MODEL_KEY);
-		}
 		result.put("catalogModelKey", catalogModelKey);
-		// The catalog entry picked by hand names the entry to read, else the model id
 		String lookupId = catalogModelKey != null ? catalogModelKey : modelId;
 		if (lookupId == null) {
 			result.put("status", "NO_MODEL_ID");
@@ -497,23 +374,16 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			result.put("status", "ERROR");
 			return result;
 		}
-		// MODELMETADATA keeps no description, so the catalog's is left out
 		defaults.remove(Constants.DESCR);
-
-		if (defaults.isEmpty() && changedFields.isEmpty()) {
+		if (defaults.isEmpty()) {
 			result.put("status", "NO_CATALOG_ENTRY");
 			return result;
 		}
 
+		List<String> changedFields = new ArrayList<>();
 		for (Map.Entry<String, Object> entry : defaults.entrySet()) {
 			String key = entry.getKey();
-			// prices are replaced only by prices of the catalog's own, never removed
-			if (Constants.PRICING.equals(key) && nullableString(entry.getValue()) == null) {
-				continue;
-			}
 			Object current = merged.get(key);
-			// With force, a stored value that differs from the catalog's is replaced;
-			// otherwise only an empty one is filled
 			boolean changed = force ? !sameNormalizedValue(key, current, entry.getValue())
 					: nullableString(current) == null;
 			if (changed) {
@@ -522,6 +392,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		result.put("changedFields", changedFields);
 		if (changedFields.isEmpty()) {
 			result.put("status", "NO_CHANGE");
 			return result;
@@ -546,11 +417,11 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 
 	/**
 	 * The provider model id as defined in the engine's smss file. Returns null when
-	 * the engine is not cataloged or its smss cannot be read - the sync reports
+	 * the engine is not catalogued or its smss cannot be read - the sync reports
 	 * that rather than failing, since one unreadable smss should not stop the rest.
 	 */
 	private static String getModelIdFromSmss(String engineId) {
-		Object smssFile = InternalUtility.getEngineSmssPath(engineId);
+		Object smssFile = DIHelper.getInstance().getEngineProperty(engineId + "_" + Constants.STORE);
 		if (smssFile == null) {
 			return null;
 		}
@@ -624,7 +495,6 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		putIfNotNull(details, Constants.SUPPORTED_PARAMETERS, existing.get("supportedParameters"));
 		putIfNotNull(details, Constants.REASONING_CONFIG, existing.get("reasoningConfig"));
 		putIfNotNull(details, Constants.BENCHMARKS, existing.get("benchmarks"));
-		putIfNotNull(details, Constants.PRICING, existing.get("pricing"));
 		return details;
 	}
 
@@ -639,15 +509,23 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	 */
 	public static Map<String, Object> getModelMetadata(String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String sql = "SELECT ENGINEID, MODELID, CATALOGMODELKEY, MODELPROVIDER, SERVINGPROVIDER, CAPABILITY, FAMILY, INPUTMODALITIES, OUTPUTMODALITIES, CONTEXTWINDOW, MAXOUTPUTTOKENS, BUILTINTOOLS, ATTACHMENT, REASONING, TOOLCALL, STRUCTUREDOUTPUT, TEMPERATURE, KNOWLEDGECUTOFF, RELEASEDATE, SUPPORTEDPARAMETERS, REASONINGCONFIG, BENCHMARKS, PRICING FROM MODELMETADATA WHERE ENGINEID=?";
+		String sql = "SELECT ENGINEID, MODELID, CATALOGMODELKEY, MODELPROVIDER, SERVINGPROVIDER, CAPABILITY, FAMILY, INPUTMODALITIES, OUTPUTMODALITIES, CONTEXTWINDOW, MAXOUTPUTTOKENS, BUILTINTOOLS, ATTACHMENT, REASONING, TOOLCALL, STRUCTUREDOUTPUT, TEMPERATURE, KNOWLEDGECUTOFF, RELEASEDATE, SUPPORTEDPARAMETERS, REASONINGCONFIG, BENCHMARKS FROM MODELMETADATA WHERE ENGINEID=?";
+		PreparedStatement ps = null;
+		ResultSet rs = null;
 		try {
-			return QueryExecutionUtility.queryOne(securityDb, sql, ps -> ps.setString(1, engineId),
-					SecurityModelMetadataUtils::readModelMetadata);
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
+			ps = securityDb.getPreparedStatement(sql);
+			ps.setString(1, engineId);
+			rs = ps.executeQuery();
+			if (!rs.next()) {
+				return null;
+			}
+
+			return readModelMetadata(rs);
+		} catch (SQLException e) {
 			classLogger.error("Failed to retrieve model metadata for engine {}", engineId, e);
 			throw new IllegalArgumentException("Failed to retrieve model metadata", e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps, rs);
 		}
 	}
 
@@ -673,29 +551,26 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			int end = Math.min(start + MODEL_METADATA_QUERY_BATCH_SIZE, normalizedEngineIds.size());
 			List<String> batch = normalizedEngineIds.subList(start, end);
 			String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
-			String sql = "SELECT ENGINEID, MODELID, CATALOGMODELKEY, MODELPROVIDER, SERVINGPROVIDER, CAPABILITY, FAMILY, INPUTMODALITIES, OUTPUTMODALITIES, CONTEXTWINDOW, MAXOUTPUTTOKENS, BUILTINTOOLS, ATTACHMENT, REASONING, TOOLCALL, STRUCTUREDOUTPUT, TEMPERATURE, KNOWLEDGECUTOFF, RELEASEDATE, SUPPORTEDPARAMETERS, REASONINGCONFIG, BENCHMARKS, PRICING FROM MODELMETADATA WHERE ENGINEID IN ("
+			String sql = "SELECT ENGINEID, MODELID, CATALOGMODELKEY, MODELPROVIDER, SERVINGPROVIDER, CAPABILITY, FAMILY, INPUTMODALITIES, OUTPUTMODALITIES, CONTEXTWINDOW, MAXOUTPUTTOKENS, BUILTINTOOLS, ATTACHMENT, REASONING, TOOLCALL, STRUCTUREDOUTPUT, TEMPERATURE, KNOWLEDGECUTOFF, RELEASEDATE, SUPPORTEDPARAMETERS, REASONINGCONFIG, BENCHMARKS FROM MODELMETADATA WHERE ENGINEID IN ("
 					+ placeholders + ")";
 
+			PreparedStatement ps = null;
+			ResultSet rs = null;
 			try {
-				QueryExecutionUtility.read(securityDb, connection -> {
-					try (PreparedStatement ps = connection.prepareStatement(sql)) {
-						for (int i = 0; i < batch.size(); i++) {
-							ps.setString(i + 1, batch.get(i));
-						}
-						try (ResultSet rs = ps.executeQuery()) {
-							while (rs.next()) {
-								Map<String, Object> metadata = readModelMetadata(rs);
-								metadataByEngine.put((String) metadata.get("engineId"), metadata);
-							}
-						}
-					}
-					return null;
-				});
-			} catch (RuntimeException e) {
-				throw e;
-			} catch (Exception e) {
+				ps = securityDb.getPreparedStatement(sql);
+				for (int i = 0; i < batch.size(); i++) {
+					ps.setString(i + 1, batch.get(i));
+				}
+				rs = ps.executeQuery();
+				while (rs.next()) {
+					Map<String, Object> metadata = readModelMetadata(rs);
+					metadataByEngine.put((String) metadata.get("engineId"), metadata);
+				}
+			} catch (SQLException e) {
 				classLogger.error("Failed to retrieve model metadata for engines", e);
 				throw new IllegalArgumentException("Failed to retrieve model metadata", e);
+			} finally {
+				ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps, rs);
 			}
 		}
 		return metadataByEngine;
@@ -720,7 +595,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		capabilities.put("outputModalities", emptyListIfNull(modelMetadata.get("outputModalities")));
 		capabilities.put("contextWindow", emptyStringIfNull(modelMetadata.get("contextWindow")));
 		capabilities.put("maxOutputTokens", emptyStringIfNull(modelMetadata.get("maxOutputTokens")));
-		capabilities.put("builtinTools", emptyMapIfNull(modelMetadata.get("builtinTools")));
+		capabilities.put("builtinTools", emptyListIfNull(modelMetadata.get("builtinTools")));
 		capabilities.put("attachment", modelMetadata.get("attachment"));
 		capabilities.put("reasoning", modelMetadata.get("reasoning"));
 		capabilities.put("toolCall", modelMetadata.get("toolCall"));
@@ -731,79 +606,38 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		capabilities.put("supportedParameters", emptyListIfNull(modelMetadata.get("supportedParameters")));
 		capabilities.put("reasoningConfig", emptyMapIfNull(modelMetadata.get("reasoningConfig")));
 		capabilities.put("benchmarks", emptyListIfNull(modelMetadata.get("benchmarks")));
-		capabilities.put("pricing", emptyListIfNull(modelMetadata.get("pricing")));
 		return capabilities;
 	}
 
-	/**
-	 * Whether a pricing update would leave the model with no prices, which
-	 * {@link #updateModelMetadata(String, Map)} refuses, since prices can be
-	 * changed but not removed.
-	 *
-	 * @param pricing a {@link Constants#PRICING} value as a caller sends it
-	 * @return whether it leaves no prices: empty, or with no entry that names its
-	 *         serving provider and model id
-	 */
-	private static boolean removesPrices(Object pricing) {
-		Map<String, Object> single = new LinkedHashMap<>();
-		single.put(Constants.PRICING, pricing);
-		normalizePricingProperty(single);
-		return single.get(Constants.PRICING) == null;
-	}
-
-	/**
-	 * Whether a pricing update drops the price entry the model's cost limits count
-	 * at, which {@link #updateModelMetadata(String, Map)} refuses so cost limits
-	 * always keep a price.
-	 *
-	 * @param engineId the model
-	 * @param pricing  a {@link Constants#PRICING} value as a caller sends it
-	 * @return whether it leaves out the entry cost limits count the model's calls
-	 *         at now ({@link ModelUsageCost#priceEntry(String)}), matched on its
-	 *         serving provider and model id; false when the model has no such entry
-	 */
-	private static boolean removesCostPrice(String engineId, Object pricing) {
-		Map<String, Object> used = ModelUsageCost.priceEntry(engineId);
-		if (used == null) {
-			return false;
+	public static void deleteModelMetadata(String engineId) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		PreparedStatement ps = null;
+		try {
+			ps = securityDb.getPreparedStatement("DELETE FROM MODELMETADATA WHERE ENGINEID=?");
+			ps.setString(1, engineId);
+			ps.executeUpdate();
+			ConnectionUtils.commitConnection(ps.getConnection());
+		} catch (SQLException e) {
+			classLogger.error("Failed to delete model metadata for engine {}", engineId, e);
+			throw new IllegalArgumentException("Failed to delete model metadata", e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 		}
-		Map<String, Object> single = new LinkedHashMap<>();
-		single.put(Constants.PRICING, pricing);
-		normalizePricingProperty(single);
-		Object json = single.get(Constants.PRICING);
-		List<?> entries = json == null ? null : parseStoredPricing(json.toString());
-		// An update that leaves no prices at all drops the entry cost limits use too
-		if (entries == null) {
-			return true;
-		}
-		String usedProvider = StaticBuiltinToolsCatalog
-				.normalizeProviderKey(nullableString(used.get("servingProvider")));
-		String usedModelId = nullableString(used.get("modelId"));
-		for (Object element : entries) {
-			if (element instanceof Map<?, ?> entry
-					&& Objects.equals(usedProvider,
-							StaticBuiltinToolsCatalog
-									.normalizeProviderKey(nullableString(entry.get("servingProvider"))))
-					&& Objects.equals(usedModelId, nullableString(entry.get("modelId")))) {
-				return false;
-			}
-		}
-		return true;
 	}
 
 	private static boolean containsMetadata(Map<String, Object> details) {
 		return details.containsKey(Constants.MODEL) || details.containsKey(Constants.CATALOG_MODEL_KEY)
-				|| details.containsKey(Constants.MODEL_PROVIDER) || details.containsKey(Constants.SERVING_PROVIDER)
-				|| details.containsKey(Constants.MODEL_CAPABILITY) || details.containsKey(Constants.MODEL_FAMILY)
+				|| details.containsKey(Constants.MODEL_PROVIDER)
+				|| details.containsKey(Constants.SERVING_PROVIDER) || details.containsKey(Constants.MODEL_CAPABILITY)
+				|| details.containsKey(Constants.MODEL_FAMILY)
 				|| details.containsKey(Constants.INPUT_MODALITIES) || details.containsKey(Constants.OUTPUT_MODALITIES)
-				|| details.containsKey(Constants.CONTEXT_WINDOW) || details.containsKey(Constants.MAX_TOKENS)
-				|| details.containsKey(Constants.BUILTIN_TOOLS) || details.containsKey(Constants.ATTACHMENT)
-				|| details.containsKey(Constants.REASONING) || details.containsKey(Constants.TOOL_CALL)
-				|| details.containsKey(Constants.STRUCTURED_OUTPUT) || details.containsKey(Constants.TEMPERATURE)
-				|| details.containsKey(Constants.KNOWLEDGE_CUTOFF) || details.containsKey(Constants.RELEASE_DATE)
-				|| details.containsKey(Constants.SUPPORTED_PARAMETERS)
-				|| details.containsKey(Constants.REASONING_CONFIG) || details.containsKey(Constants.BENCHMARKS)
-				|| details.containsKey(Constants.PRICING);
+				|| details.containsKey(Constants.CONTEXT_WINDOW)
+				|| details.containsKey(Constants.MAX_TOKENS) || details.containsKey(Constants.BUILTIN_TOOLS)
+				|| details.containsKey(Constants.ATTACHMENT) || details.containsKey(Constants.REASONING)
+				|| details.containsKey(Constants.TOOL_CALL) || details.containsKey(Constants.STRUCTURED_OUTPUT)
+				|| details.containsKey(Constants.TEMPERATURE) || details.containsKey(Constants.KNOWLEDGE_CUTOFF)
+				|| details.containsKey(Constants.RELEASE_DATE) || details.containsKey(Constants.SUPPORTED_PARAMETERS)
+				|| details.containsKey(Constants.REASONING_CONFIG) || details.containsKey(Constants.BENCHMARKS);
 	}
 
 	/**
@@ -823,24 +657,22 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	private static ModelMetadata toMetadata(String engineId, Map<String, Object> details) {
 		return new ModelMetadata(engineId, nullableString(details.get(Constants.MODEL)),
 				nullableString(details.get(Constants.CATALOG_MODEL_KEY)),
-				nullableString(details.get(Constants.MODEL_PROVIDER)),
-				nullableString(details.get(Constants.SERVING_PROVIDER)),
+				nullableString(details.get(Constants.MODEL_PROVIDER)), nullableString(details.get(Constants.SERVING_PROVIDER)),
 				nullableString(details.get(Constants.MODEL_CAPABILITY)),
 				nullableString(details.get(Constants.MODEL_FAMILY)),
 				nullableString(details.get(Constants.INPUT_MODALITIES)),
 				nullableString(details.get(Constants.OUTPUT_MODALITIES)),
 				toNullableLong(details.get(Constants.CONTEXT_WINDOW)),
-				toNullableLong(details.get(Constants.MAX_TOKENS)), nullableString(details.get(Constants.BUILTIN_TOOLS)),
-				toNullableBoolean(details.get(Constants.ATTACHMENT)),
-				toNullableBoolean(details.get(Constants.REASONING)),
+				toNullableLong(details.get(Constants.MAX_TOKENS)),
+				nullableString(details.get(Constants.BUILTIN_TOOLS)),
+				toNullableBoolean(details.get(Constants.ATTACHMENT)), toNullableBoolean(details.get(Constants.REASONING)),
 				toNullableBoolean(details.get(Constants.TOOL_CALL)),
 				toNullableBoolean(details.get(Constants.STRUCTURED_OUTPUT)),
 				toNullableBoolean(details.get(Constants.TEMPERATURE)),
 				nullableString(details.get(Constants.KNOWLEDGE_CUTOFF)),
 				nullableString(details.get(Constants.RELEASE_DATE)),
 				nullableString(details.get(Constants.SUPPORTED_PARAMETERS)),
-				nullableString(details.get(Constants.REASONING_CONFIG)),
-				nullableString(details.get(Constants.BENCHMARKS)), nullableString(details.get(Constants.PRICING)));
+				nullableString(details.get(Constants.REASONING_CONFIG)), nullableString(details.get(Constants.BENCHMARKS)));
 	}
 
 	private static void normalizeStringProperty(Map<String, Object> details, String key, boolean identifier) {
@@ -852,7 +684,6 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			details.put(key, null);
 			return;
 		}
-		// An identifier is upper case, each run of spaces and hyphens one underscore
 		if (identifier) {
 			value = value.trim().toUpperCase(Locale.ROOT).replaceAll("[\\s-]+", "_");
 			if (!IDENTIFIER_PATTERN.matcher(value).matches()) {
@@ -871,8 +702,18 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			details.put(Constants.MODEL_CAPABILITY, null);
 			return;
 		}
-		// fromName owns the normalization and the CHAT/LLM/TTS/STT aliases
-		details.put(Constants.MODEL_CAPABILITY, ModelCapabilityEnum.fromName(capability).name());
+		capability = capability.trim().toUpperCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
+		capability = switch (capability) {
+		case "CHAT", "LLM" -> "TEXT_GENERATION";
+		case "EMBEDDINGS" -> "EMBEDDING";
+		case "TTS", "TEXT_TO_SPEECH" -> "SPEECH_SYNTHESIS";
+		case "STT", "SPEECH_TO_TEXT" -> "TRANSCRIPTION";
+		default -> capability;
+		};
+		if (!CAPABILITIES.contains(capability)) {
+			throw new IllegalArgumentException("Unsupported model capability " + capability);
+		}
+		details.put(Constants.MODEL_CAPABILITY, capability);
 	}
 
 	private static void normalizeListProperty(Map<String, Object> details, String key, boolean modality) {
@@ -887,7 +728,10 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 				continue;
 			}
 			if (modality) {
-				value = ModelModalityEnum.fromName(value).name();
+				value = value.toUpperCase(Locale.ROOT);
+				if (!MODALITIES.contains(value)) {
+					throw new IllegalArgumentException("Unsupported modality " + value);
+				}
 			} else {
 				value = value.toLowerCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
 				if (!LOWER_SNAKE_CASE_PATTERN.matcher(value).matches()) {
@@ -901,7 +745,6 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	}
 
 	private static List<String> parseList(Object value) {
-		// A list comes as a collection, a JSON array, or text separated by commas
 		if (value == null) {
 			return List.of();
 		}
@@ -928,8 +771,6 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 				}
 				return values;
 			} catch (RuntimeException e) {
-				// Not valid JSON: the brackets are dropped and the rest read as text
-				// separated by commas
 				stringValue = stringValue.substring(1, stringValue.length() - 1);
 			}
 		}
@@ -941,58 +782,6 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 
 	private static List<String> parseStoredList(String json) {
 		return json == null ? null : parseList(json);
-	}
-
-	/**
-	 * Built-in tools are stored as a JSON object keyed by tool name holding the
-	 * selected catalog definition for each tool. An empty selection is stored as
-	 * SQL NULL; anything that is not a JSON object is rejected.
-	 */
-	private static void normalizeBuiltinToolsProperty(Map<String, Object> details) {
-		String key = Constants.BUILTIN_TOOLS;
-		if (!details.containsKey(key)) {
-			return;
-		}
-		Object value = details.get(key);
-		if (value == null || value.toString().trim().isEmpty()) {
-			details.put(key, null);
-			return;
-		}
-
-		JsonElement json;
-		try {
-			json = value instanceof String ? JsonParser.parseString(value.toString()) : GSON.toJsonTree(value);
-		} catch (RuntimeException e) {
-			throw new IllegalArgumentException(key + " must be a JSON object keyed by tool name", e);
-		}
-		if (!json.isJsonObject()) {
-			throw new IllegalArgumentException(key + " must be a JSON object keyed by tool name");
-		}
-
-		JsonObject selection = json.getAsJsonObject();
-		JsonObject normalized = new JsonObject();
-		for (Map.Entry<String, JsonElement> entry : selection.entrySet()) {
-			String toolName = entry.getKey().trim().toLowerCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
-			if (!LOWER_SNAKE_CASE_PATTERN.matcher(toolName).matches()) {
-				throw new IllegalArgumentException("Invalid " + key + " tool name " + entry.getKey());
-			}
-			normalized.add(toolName, entry.getValue());
-		}
-		// store an unset selection as SQL NULL rather than an empty JSON object
-		details.put(key, normalized.size() == 0 ? null : GSON.toJson(normalized));
-	}
-
-	/**
-	 * Stored built-in tools are a JSON object keyed by tool name; anything else in
-	 * the column reads as unset. Whole numbers parse as longs rather than gson's
-	 * default doubles, since the selection is forwarded to the python clients where
-	 * a max_uses of 5.0 is not the same request as 5.
-	 */
-	private static Map<?, ?> parseStoredBuiltinTools(String json) {
-		if (json == null || !json.trim().startsWith("{")) {
-			return null;
-		}
-		return LONG_OR_DOUBLE_GSON.fromJson(json, Map.class);
 	}
 
 	private static void normalizeBooleanProperty(Map<String, Object> details, String key) {
@@ -1012,7 +801,6 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			details.put(key, null);
 			return;
 		}
-		// A full date first, else a year and month
 		try {
 			details.put(key, LocalDate.parse(value).toString());
 		} catch (DateTimeParseException e) {
@@ -1067,77 +855,12 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		details.put(key, GSON.toJson(json));
 	}
 
-	/**
-	 * Pricing is stored as a JSON array of per-serving-provider rate entries.
-	 * Entries missing the identifying servingProvider/modelId strings are dropped
-	 * individually so one bad entry does not discard the rest. Values round-trip
-	 * through the long-or-double gson so integer rates re-serialize identically and
-	 * catalog sync comparisons stay stable.
-	 */
-	private static void normalizePricingProperty(Map<String, Object> details) {
-		String key = Constants.PRICING;
-		if (!details.containsKey(key)) {
-			return;
-		}
-		Object value = details.get(key);
-		if (value == null || value.toString().trim().isEmpty()) {
-			details.put(key, null);
-			return;
-		}
-
-		List<?> parsed;
-		try {
-			String json = value instanceof String ? value.toString() : GSON.toJson(value);
-			parsed = LONG_OR_DOUBLE_GSON.fromJson(json, List.class);
-		} catch (RuntimeException e) {
-			throw new IllegalArgumentException(key + " must be a JSON array of pricing entries", e);
-		}
-		if (parsed == null) {
-			details.put(key, null);
-			return;
-		}
-
-		List<Map<?, ?>> entries = new ArrayList<>();
-		for (Object element : parsed) {
-			if (element instanceof Map<?, ?> entry && entry.get("servingProvider") instanceof String servingProvider
-					&& !servingProvider.trim().isEmpty() && entry.get("modelId") instanceof String modelId
-					&& !modelId.trim().isEmpty()) {
-				entries.add(entry);
-			} else {
-				classLogger.warn("Ignoring {} entry without a servingProvider and modelId", key);
-			}
-		}
-		details.put(key, entries.isEmpty() ? null : GSON.toJson(entries));
-	}
-
-	/**
-	 * Stored pricing is a JSON array of rate entries; anything else in the column
-	 * reads as unset. Whole numbers parse as longs rather than gson's default
-	 * doubles so re-serialized rates match the catalog exactly.
-	 */
-	private static List<?> parseStoredPricing(String json) {
-		if (json == null || !json.trim().startsWith("[")) {
-			return null;
-		}
-		return LONG_OR_DOUBLE_GSON.fromJson(json, List.class);
-	}
-
-	/**
-	 * Whole numbers parse as longs rather than gson's default doubles, matching how
-	 * the catalog serializes them. With the default policy a stored benchmark score
-	 * of 85 read back as 85.0, so every catalog comparison flagged BENCHMARKS as
-	 * changed and every settings save rewrote the column with the drifted value.
-	 */
 	private static List<?> parseStoredJsonArray(String json) {
-		return json == null ? null : LONG_OR_DOUBLE_GSON.fromJson(json, List.class);
+		return json == null ? null : GSON.fromJson(json, List.class);
 	}
 
-	/**
-	 * Same long-or-double policy as {@link #parseStoredJsonArray(String)}, for the
-	 * integer limits a reasoning config can carry.
-	 */
 	private static Map<?, ?> parseStoredJsonObject(String json) {
-		return json == null ? null : LONG_OR_DOUBLE_GSON.fromJson(json, Map.class);
+		return json == null ? null : GSON.fromJson(json, Map.class);
 	}
 
 	private static Map<String, Object> readModelMetadata(ResultSet rs) throws SQLException {
@@ -1153,7 +876,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		metadata.put("outputModalities", parseStoredList(rs.getString("OUTPUTMODALITIES")));
 		metadata.put("contextWindow", getNullableLong(rs, "CONTEXTWINDOW"));
 		metadata.put("maxOutputTokens", getNullableLong(rs, "MAXOUTPUTTOKENS"));
-		metadata.put("builtinTools", parseStoredBuiltinTools(rs.getString("BUILTINTOOLS")));
+		metadata.put("builtinTools", parseStoredList(rs.getString("BUILTINTOOLS")));
 		metadata.put("attachment", getNullableBoolean(rs, "ATTACHMENT"));
 		metadata.put("reasoning", getNullableBoolean(rs, "REASONING"));
 		metadata.put("toolCall", getNullableBoolean(rs, "TOOLCALL"));
@@ -1164,7 +887,6 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		metadata.put("supportedParameters", parseStoredList(rs.getString("SUPPORTEDPARAMETERS")));
 		metadata.put("reasoningConfig", parseStoredJsonObject(rs.getString("REASONINGCONFIG")));
 		metadata.put("benchmarks", parseStoredJsonArray(rs.getString("BENCHMARKS")));
-		metadata.put("pricing", parseStoredPricing(rs.getString("PRICING")));
 		return metadata;
 	}
 
@@ -1185,7 +907,6 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		if (value == null || value.toString().trim().isEmpty()) {
 			return null;
 		}
-		// A number with a fraction, such as 5.5, is refused, while 5.0 reads as 5
 		if (value instanceof Number number) {
 			try {
 				return new BigDecimal(number.toString()).longValueExact();
@@ -1238,14 +959,25 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	}
 
 	private static boolean modelMetadataExists(IRDBMSEngine securityDb, String engineId) {
+		PreparedStatement ps = null;
+		ResultSet rs = null;
 		try {
-			return Boolean.TRUE.equals(
-					QueryExecutionUtility.queryOne(securityDb, "SELECT ENGINEID FROM MODELMETADATA WHERE ENGINEID=?",
-							ps -> ps.setString(1, engineId), rs -> true));
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
+			ps = securityDb.getPreparedStatement("SELECT ENGINEID FROM MODELMETADATA WHERE ENGINEID=?");
+			ps.setString(1, engineId);
+			rs = ps.executeQuery();
+			return rs.next();
+		} catch (SQLException e) {
 			throw new IllegalArgumentException("Failed to inspect model metadata", e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps, rs);
+		}
+	}
+
+	private static void setNullableString(PreparedStatement ps, int index, String value) throws SQLException {
+		if (value == null) {
+			ps.setNull(index, Types.VARCHAR);
+		} else {
+			ps.setString(index, value);
 		}
 	}
 
@@ -1276,10 +1008,10 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	}
 
 	private record ModelMetadata(String engineId, String modelId, String catalogModelKey, String modelProvider,
-			String servingProvider, String capability, String family, String inputModalitiesJson,
-			String outputModalitiesJson, Long contextWindow, Long maxOutputTokens, String builtinToolsJson,
-			Boolean attachment, Boolean reasoning, Boolean toolCall, Boolean structuredOutput, Boolean temperature,
-			String knowledgeCutoff, String releaseDate, String supportedParametersJson, String reasoningConfigJson,
-			String benchmarksJson, String pricingJson) {
+			String servingProvider,
+			String capability, String family, String inputModalitiesJson, String outputModalitiesJson, Long contextWindow,
+			Long maxOutputTokens, String builtinToolsJson, Boolean attachment, Boolean reasoning,
+			Boolean toolCall, Boolean structuredOutput, Boolean temperature, String knowledgeCutoff, String releaseDate,
+			String supportedParametersJson, String reasoningConfigJson, String benchmarksJson) {
 	}
 }

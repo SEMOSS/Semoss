@@ -151,7 +151,7 @@ public class GetFrameFilterStateReactor extends AbstractFilterReactor {
 		ITableDataFrame queryFrame = dataframe;
 		if (optionsCache) {
 			String uKey = dataframe.getName() + tableCol;
-			ITableDataFrame cache = insight.getCachedFilterModelFrame(uKey);
+			ITableDataFrame cache = insight.getCachedFitlerModelFrame(uKey);
 			if (cache == null) {
 				SelectQueryStruct qs = new SelectQueryStruct();
 				qs.addSelector(new QueryColumnSelector(tableCol));
@@ -182,7 +182,7 @@ public class GetFrameFilterStateReactor extends AbstractFilterReactor {
 					throw new SemossPixelException(e.getMessage());
 				}
 				// now store this
-				insight.addCachedFilterModelFrame(uKey, cache);
+				insight.addCachedFitlerModelFrame(uKey, cache);
 			}
 			// set the new dataframe reference to the cache
 			queryFrame = cache;

@@ -1,30 +1,3 @@
-/*******************************************************************************
- * Copyright 2015 Defense Health Agency (DHA)
- *
- * If your use of this software does not include any GPLv2 components:
- * 	Licensed under the Apache License, Version 2.0 (the "License");
- * 	you may not use this file except in compliance with the License.
- * 	You may obtain a copy of the License at
- *
- * 	  http://www.apache.org/licenses/LICENSE-2.0
- *
- * 	Unless required by applicable law or agreed to in writing, software
- * 	distributed under the License is distributed on an "AS IS" BASIS,
- * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * 	See the License for the specific language governing permissions and
- * 	limitations under the License.
- * ----------------------------------------------------------------------------
- * If your use of this software includes any GPLv2 components:
- * 	This program is free software; you can redistribute it and/or
- * 	modify it under the terms of the GNU General Public License
- * 	as published by the Free Software Foundation; either version 2
- * 	of the License, or (at your option) any later version.
- *
- * 	This program is distributed in the hope that it will be useful,
- * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
- * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * 	GNU General Public License for more details.
- *******************************************************************************/
 package prerna.engine.impl.servicenow;
 
 import java.io.IOException;
@@ -41,24 +14,20 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
-import org.apache.commons.lang3.StringUtils;
 import org.apache.hc.core5.http.HttpHeaders;
-import org.apache.hc.core5.http.HttpStatus;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.json.JSONObject;
 
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.FunctionTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.AbstractFunctionEngine;
 import prerna.engine.impl.function.FunctionParameter;
-import prerna.io.connector.OAuthTokenProvider;
 import prerna.om.Insight;
 import prerna.security.HttpHelperUtility;
-import prerna.security.HttpStatusException;
-import prerna.security.UrlAccessRules;
 import prerna.util.Constants;
+import prerna.util.Utility;
 
 public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 
@@ -112,6 +81,17 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 	// grant types we know how to build a token request for
 	private static String CLIENT_CREDENTIALS_GRANT = "client_credentials";
 	private static String PASSWORD_GRANT = "password";
+	private static String REFRESH_TOKEN_GRANT = "refresh_token";
+
+	// keys on the oauth token response
+	private static String ACCESS_TOKEN_RESPONSE_KEY = "access_token";
+	private static String REFRESH_TOKEN_RESPONSE_KEY = "refresh_token";
+	private static String EXPIRES_IN_RESPONSE_KEY = "expires_in";
+	private static String TOKEN_TYPE_RESPONSE_KEY = "token_type";
+
+	// treat the token as expired this many seconds before it actually is so we
+	// never send a token that dies in flight
+	private static long TOKEN_EXPIRATION_BUFFER_SECONDS = 30;
 
 	private String endpoint = null;
 	private String authType = null;
@@ -127,13 +107,22 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 	private String basicAuthUsername = null;
 	private String basicAuthPassword = null;
 
-	// requests the access tokens and renews them, set only when the auth type is
-	// oauth
-	private OAuthTokenProvider tokenProvider = null;
+	private String oauthEndpoint = null;
+	private String grant_type = "client_credentials";
+	private String oauthClientKey = null;
+	private String oauthSecretKey = null;
+	private long expiresIn = -1;
+
+	// current oauth state
+	private String accessToken = null;
+	private String tokenType = "Bearer";
+	private String refreshToken = null;
+	// epoch millis when the current access token should be considered dead
+	private long accessTokenExpirationTime = -1;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.endpoint = smssProp.getProperty(ENDPOINT_KEY);
 		if (this.endpoint == null || this.endpoint.isEmpty()) {
@@ -143,6 +132,7 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 		while (this.endpoint.endsWith("/")) {
 			this.endpoint = this.endpoint.substring(0, this.endpoint.length() - 1);
 		}
+		Utility.checkIfValidDomain(this.endpoint);
 
 		this.authType = smssProp.getProperty(AUTH_TYPE_KEY);
 		if (this.authType == null || (this.authType = this.authType.toLowerCase()).isEmpty()) {
@@ -174,15 +164,48 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 						"Must have key " + BASIC_PASSWORD_KEY + " in SMSS when " + AUTH_TYPE_KEY + " is " + BASIC_TYPE);
 			}
 		} else {
-			this.tokenProvider = createTokenProvider(smssProp);
+			this.oauthClientKey = smssProp.getProperty(OAUTH_CLIENT_KEY);
+			if (this.oauthClientKey == null || this.oauthClientKey.isEmpty()) {
+				throw new IllegalArgumentException(
+						"Must have key " + OAUTH_CLIENT_KEY + " in SMSS when " + AUTH_TYPE_KEY + " is " + OAUTH_TYPE);
+			}
+			this.oauthSecretKey = smssProp.getProperty(OAUTH_SECRET_KEY);
+			if (this.oauthSecretKey == null || this.oauthSecretKey.isEmpty()) {
+				throw new IllegalArgumentException(
+						"Must have key " + OAUTH_SECRET_KEY + " in SMSS when " + AUTH_TYPE_KEY + " is " + OAUTH_TYPE);
+			}
+
+			String smssGrantType = smssProp.getProperty(OAUTH_GRANT_TYPE_KEY);
+			if (smssGrantType != null && !(smssGrantType = smssGrantType.toLowerCase()).isEmpty()) {
+				this.grant_type = smssGrantType;
+			}
+			if (!this.grant_type.equals(CLIENT_CREDENTIALS_GRANT) && !this.grant_type.equals(PASSWORD_GRANT)) {
+				throw new IllegalArgumentException("ServiceNowFunctionEngine only supports " + CLIENT_CREDENTIALS_GRANT
+						+ " or " + PASSWORD_GRANT + " for the " + OAUTH_GRANT_TYPE_KEY + " key");
+			}
+			if (this.grant_type.equals(PASSWORD_GRANT)) {
+				if (this.basicAuthUsername == null) {
+					throw new IllegalArgumentException("Must have key " + BASIC_USERNAME_KEY + " in SMSS when "
+							+ OAUTH_GRANT_TYPE_KEY + " is " + PASSWORD_GRANT);
+				}
+				if (this.basicAuthPassword == null) {
+					throw new IllegalArgumentException("Must have key " + BASIC_PASSWORD_KEY + " in SMSS when "
+							+ OAUTH_GRANT_TYPE_KEY + " is " + PASSWORD_GRANT);
+				}
+			}
+
+			this.oauthEndpoint = smssProp.getProperty(OAUTH_ENDPOINT_KEY);
+			if (this.oauthEndpoint == null || this.oauthEndpoint.isEmpty()) {
+				// default to the standard token endpoint on the instance
+				this.oauthEndpoint = this.endpoint + DEFAULT_OAUTH_PATH;
+			}
+			Utility.checkIfValidDomain(this.oauthEndpoint);
 		}
 
 		// all of the table query settings are optional defaults that the caller can
-		// override on a per execute basis. the UI writes a blank line for every
-		// field left empty, so an unset key arrives as "" rather than absent
-		// - defaultIfEmpty covers both
-		this.defaultTable = StringUtils.defaultIfEmpty(smssProp.getProperty(DEFAULT_TABLE_KEY), this.defaultTable);
-		this.tableApiPath = StringUtils.defaultIfEmpty(smssProp.getProperty(TABLE_API_PATH_KEY), this.tableApiPath);
+		// override on a per execute basis
+		this.defaultTable = getProperty(smssProp, DEFAULT_TABLE_KEY, this.defaultTable);
+		this.tableApiPath = getProperty(smssProp, TABLE_API_PATH_KEY, this.tableApiPath);
 		// the path is concatenated between the endpoint and the table name, so
 		// normalize both ends to exactly one slash
 		if (!this.tableApiPath.startsWith("/")) {
@@ -191,11 +214,10 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 		if (!this.tableApiPath.endsWith("/")) {
 			this.tableApiPath = this.tableApiPath + "/";
 		}
-		this.limit = StringUtils.defaultIfEmpty(smssProp.getProperty(LIMIT_KEY), this.limit);
-		this.fields = StringUtils.defaultIfEmpty(smssProp.getProperty(FIELDS_KEY), this.fields);
-		this.displayValue = StringUtils.defaultIfEmpty(smssProp.getProperty(DISPLAY_VALUE_KEY), this.displayValue);
-		this.excludeReferenceLink = StringUtils.defaultIfEmpty(smssProp.getProperty(EXCLUDE_REFERENCE_LINK_KEY),
-				this.excludeReferenceLink);
+		this.limit = getProperty(smssProp, LIMIT_KEY, this.limit);
+		this.fields = getProperty(smssProp, FIELDS_KEY, this.fields);
+		this.displayValue = getProperty(smssProp, DISPLAY_VALUE_KEY, this.displayValue);
+		this.excludeReferenceLink = getProperty(smssProp, EXCLUDE_REFERENCE_LINK_KEY, this.excludeReferenceLink);
 
 		// the SMSS does not have to spell out the function metadata since we know
 		// what execute supports. anything defined in the SMSS wins
@@ -258,54 +280,34 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 	}
 
 	/**
-	 * Build the provider of the access tokens from the oauth settings. The provider
-	 * reuses a token until shortly before it expires, and renews it with the
-	 * refresh token when service now returns one.
+	 * Build the trailing sentence that tells a caller what value is used when they
+	 * leave a parameter out.
 	 *
-	 * @param smssProp the engine's settings
-	 * @return the provider of the access tokens
+	 * @param defaultValue the default this engine was opened with
+	 * @return the sentence to append, or an empty string when there is no default
 	 */
-	private OAuthTokenProvider createTokenProvider(CaseInsensitiveProperties smssProp) {
-		String clientId = smssProp.getProperty(OAUTH_CLIENT_KEY);
-		if (clientId == null || clientId.isEmpty()) {
-			throw new IllegalArgumentException(
-					"Must have key " + OAUTH_CLIENT_KEY + " in SMSS when " + AUTH_TYPE_KEY + " is " + OAUTH_TYPE);
+	private static String defaultText(String defaultValue) {
+		if (defaultValue == null || defaultValue.isEmpty()) {
+			return "";
 		}
-		String clientSecret = smssProp.getProperty(OAUTH_SECRET_KEY);
-		if (clientSecret == null || clientSecret.isEmpty()) {
-			throw new IllegalArgumentException(
-					"Must have key " + OAUTH_SECRET_KEY + " in SMSS when " + AUTH_TYPE_KEY + " is " + OAUTH_TYPE);
-		}
+		return " Defaults to " + defaultValue + ".";
+	}
 
-		String grantType = StringUtils
-				.defaultIfEmpty(smssProp.getProperty(OAUTH_GRANT_TYPE_KEY), CLIENT_CREDENTIALS_GRANT).toLowerCase();
-		if (!grantType.equals(CLIENT_CREDENTIALS_GRANT) && !grantType.equals(PASSWORD_GRANT)) {
-			throw new IllegalArgumentException("ServiceNowFunctionEngine only supports " + CLIENT_CREDENTIALS_GRANT
-					+ " or " + PASSWORD_GRANT + " for the " + OAUTH_GRANT_TYPE_KEY + " key");
+	/**
+	 * Pull a property off the SMSS, falling back to a default when the key is
+	 * missing or empty.
+	 *
+	 * @param smssProp     the engine SMSS properties
+	 * @param key          the SMSS key to read
+	 * @param defaultValue value to use when the key is not set
+	 * @return the property value or the default
+	 */
+	private static String getProperty(Properties smssProp, String key, String defaultValue) {
+		String value = smssProp.getProperty(key);
+		if (value == null || value.isEmpty()) {
+			return defaultValue;
 		}
-
-		Map<String, String> form = new HashMap<>();
-		form.put("grant_type", grantType);
-		form.put("client_id", clientId);
-		form.put("client_secret", clientSecret);
-		if (grantType.equals(PASSWORD_GRANT)) {
-			if (this.basicAuthUsername == null) {
-				throw new IllegalArgumentException("Must have key " + BASIC_USERNAME_KEY + " in SMSS when "
-						+ OAUTH_GRANT_TYPE_KEY + " is " + PASSWORD_GRANT);
-			}
-			if (this.basicAuthPassword == null) {
-				throw new IllegalArgumentException("Must have key " + BASIC_PASSWORD_KEY + " in SMSS when "
-						+ OAUTH_GRANT_TYPE_KEY + " is " + PASSWORD_GRANT);
-			}
-			form.put("username", this.basicAuthUsername);
-			form.put("password", this.basicAuthPassword);
-		}
-
-		// default to the standard token endpoint on the instance
-		String oauthEndpoint = StringUtils.defaultIfEmpty(smssProp.getProperty(OAUTH_ENDPOINT_KEY),
-				this.endpoint + DEFAULT_OAUTH_PATH);
-		UrlAccessRules.checkUrl(oauthEndpoint);
-		return new OAuthTokenProvider(oauthEndpoint, Map.of(HttpHeaders.ACCEPT, "application/json"), form);
+		return value;
 	}
 
 	/**
@@ -317,35 +319,163 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 	 */
 	public String getAuthorizationHeader() {
 		if (this.authType.equals(OAUTH_TYPE)) {
-			return bearerHeader(getAccessToken());
+			return this.tokenType + " " + getAccessToken();
 		}
 		return "Basic " + Base64.getEncoder().encodeToString(
 				(this.basicAuthUsername + ":" + this.basicAuthPassword).getBytes(StandardCharsets.UTF_8));
 	}
 
 	/**
-	 * Get a valid oauth access token. The current token is reused until shortly
-	 * before it expires, at which point a new one is pulled from the oauth
-	 * endpoint.
+	 * Get a valid oauth access token. The cached token is reused until it is within
+	 * {@link #TOKEN_EXPIRATION_BUFFER_SECONDS} of expiring, at which point a new
+	 * one is pulled from the oauth endpoint.
 	 *
 	 * @return a non expired access token
 	 */
-	public String getAccessToken() {
+	public synchronized String getAccessToken() {
 		if (!this.authType.equals(OAUTH_TYPE)) {
 			throw new IllegalStateException(
 					"Cannot pull an access token when " + AUTH_TYPE_KEY + " is not " + OAUTH_TYPE);
 		}
-		return this.tokenProvider.getAccessToken();
+		if (this.accessToken == null || isAccessTokenExpired()) {
+			generateAccessToken();
+		}
+		return this.accessToken;
 	}
 
 	/**
-	 * The authorization header value that carries an access token.
+	 * Is the current access token expired (or close enough to expiring that we
+	 * should not use it)? A token we have never pulled counts as expired.
 	 *
-	 * @param accessToken the access token
-	 * @return the header value
+	 * @return true when a new access token is needed
 	 */
-	private static String bearerHeader(String accessToken) {
-		return "Bearer " + accessToken;
+	public synchronized boolean isAccessTokenExpired() {
+		if (this.accessToken == null || this.accessTokenExpirationTime < 0) {
+			return true;
+		}
+		return System.currentTimeMillis() >= this.accessTokenExpirationTime;
+	}
+
+	/**
+	 * Number of seconds left on the current access token. Returns 0 when there is
+	 * no usable token.
+	 *
+	 * @return seconds until the current token expires
+	 */
+	public synchronized long getSecondsUntilAccessTokenExpires() {
+		if (this.accessToken == null || this.accessTokenExpirationTime < 0) {
+			return 0;
+		}
+		long remaining = this.accessTokenExpirationTime - System.currentTimeMillis();
+		if (remaining < 0) {
+			return 0;
+		}
+		return remaining / 1000;
+	}
+
+	/**
+	 * Pull a brand new access token from the oauth endpoint and store the token,
+	 * the token type, the refresh token, and when the token expires. If we are
+	 * holding a refresh token we use that instead of sending the full credentials
+	 * again.
+	 */
+	private synchronized void generateAccessToken() {
+		Map<String, String> headers = new HashMap<>();
+		headers.put(HttpHeaders.ACCEPT, "application/json");
+
+		Map<String, String> body = new HashMap<>();
+		body.put("client_id", this.oauthClientKey);
+		body.put("client_secret", this.oauthSecretKey);
+		if (this.refreshToken != null) {
+			body.put("grant_type", REFRESH_TOKEN_GRANT);
+			body.put("refresh_token", this.refreshToken);
+		} else {
+			body.put("grant_type", this.grant_type);
+			if (this.grant_type.equals(PASSWORD_GRANT)) {
+				body.put("username", this.basicAuthUsername);
+				body.put("password", this.basicAuthPassword);
+			}
+		}
+
+		String response = null;
+		try {
+			response = HttpHelperUtility.postRequestUrlEncodedBody(this.oauthEndpoint, headers, body, null, null, null);
+		} catch (Exception e) {
+			classLogger.error("Failed to pull an access token from {}", this.oauthEndpoint, e);
+			// the refresh token may be what is bad, so clear it and let the next
+			// call go back through the full grant
+			clearAccessToken();
+			throw new IllegalArgumentException("Failed to pull an access token from " + this.oauthEndpoint
+					+ ". Detailed message = " + e.getMessage());
+		}
+
+		if (response == null || response.trim().isEmpty()) {
+			clearAccessToken();
+			throw new IllegalArgumentException("Empty response returned from " + this.oauthEndpoint);
+		}
+
+		JSONObject responseJson = null;
+		try {
+			responseJson = new JSONObject(response);
+		} catch (Exception e) {
+			classLogger.error("Invalid json returned from {}", this.oauthEndpoint, e);
+			clearAccessToken();
+			throw new IllegalArgumentException("Invalid json returned from " + this.oauthEndpoint);
+		}
+
+		if (!responseJson.has(ACCESS_TOKEN_RESPONSE_KEY)) {
+			clearAccessToken();
+			throw new IllegalArgumentException(
+					"No " + ACCESS_TOKEN_RESPONSE_KEY + " returned from " + this.oauthEndpoint);
+		}
+
+		this.accessToken = responseJson.getString(ACCESS_TOKEN_RESPONSE_KEY);
+		if (this.accessToken == null || (this.accessToken = this.accessToken.trim()).isEmpty()) {
+			clearAccessToken();
+			throw new IllegalArgumentException(
+					"Empty " + ACCESS_TOKEN_RESPONSE_KEY + " returned from " + this.oauthEndpoint);
+		}
+
+		if (responseJson.has(TOKEN_TYPE_RESPONSE_KEY)) {
+			String responseTokenType = responseJson.optString(TOKEN_TYPE_RESPONSE_KEY);
+			if (responseTokenType != null && !(responseTokenType = responseTokenType.trim()).isEmpty()) {
+				this.tokenType = responseTokenType;
+			}
+		}
+
+		if (responseJson.has(REFRESH_TOKEN_RESPONSE_KEY)) {
+			String responseRefreshToken = responseJson.optString(REFRESH_TOKEN_RESPONSE_KEY);
+			if (responseRefreshToken != null && !(responseRefreshToken = responseRefreshToken.trim()).isEmpty()) {
+				this.refreshToken = responseRefreshToken;
+			}
+		}
+
+		// expires_in comes back in seconds from now
+		this.expiresIn = responseJson.optLong(EXPIRES_IN_RESPONSE_KEY, -1);
+		if (this.expiresIn > 0) {
+			long usableSeconds = this.expiresIn - TOKEN_EXPIRATION_BUFFER_SECONDS;
+			if (usableSeconds < 0) {
+				usableSeconds = 0;
+			}
+			this.accessTokenExpirationTime = System.currentTimeMillis() + (usableSeconds * 1000);
+		} else {
+			// no expiration returned, force a new token on the next call
+			this.accessTokenExpirationTime = -1;
+		}
+
+		classLogger.info("Pulled a new service now access token from {} that expires in {} seconds", this.oauthEndpoint,
+				this.expiresIn);
+	}
+
+	/**
+	 * Throw away the token we are holding so the next call pulls a new one through
+	 * the full grant.
+	 */
+	public synchronized void clearAccessToken() {
+		this.accessToken = null;
+		this.refreshToken = null;
+		this.expiresIn = -1;
+		this.accessTokenExpirationTime = -1;
 	}
 
 	/**
@@ -367,7 +497,18 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 		}
 		Insight executingInsight = (Insight) parameterValues.remove(Constants.INSIGHT);
 
-		validateRequiredParameters(parameterValues);
+		// validate all the required keys are set
+		if (this.requiredParameters != null && !this.requiredParameters.isEmpty()) {
+			Set<String> missingPs = new HashSet<>();
+			for (String requiredP : this.requiredParameters) {
+				if (!parameterValues.containsKey(requiredP)) {
+					missingPs.add(requiredP);
+				}
+			}
+			if (!missingPs.isEmpty()) {
+				throw new IllegalArgumentException("Must define required keys = " + missingPs);
+			}
+		}
 
 		String runTimeTable = getParameterValue(parameterValues, TABLE_PARAM, this.defaultTable);
 		if (runTimeTable == null) {
@@ -378,8 +519,22 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 		String url = buildTableQueryUrl(runTimeTable, parameterValues);
 		classLogger.info("Querying service now table {} via url {}", runTimeTable, url);
 
-		String response = this.authType.equals(OAUTH_TYPE) ? executeGetRequestWithAccessToken(url)
-				: executeGetRequest(url, getAuthorizationHeader());
+		String response = null;
+		try {
+			response = executeGetRequest(url);
+		} catch (IllegalArgumentException e) {
+			// the token may have been revoked on the service now side before it was
+			// set to expire, so throw it away and give the request one more shot
+			if (this.authType.equals(OAUTH_TYPE) && isUnauthorized(e)) {
+				classLogger.warn("Service now returned unauthorized for {}, pulling a new access token and retrying",
+						url);
+				clearAccessToken();
+				response = executeGetRequest(url);
+			} else {
+				throw e;
+			}
+		}
+
 		if (response == null || response.trim().isEmpty()) {
 			return new ArrayList<>();
 		}
@@ -509,41 +664,49 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 	}
 
 	/**
-	 * Execute the GET with an access token. The token may have been revoked on the
-	 * service now side before it was set to expire, so a request that comes back as
-	 * a 401 is sent once more with a new one.
+	 * Execute the GET against service now with the auth and accept headers set.
 	 *
 	 * @param url the fully constructed request url
 	 * @return the raw response body
 	 */
-	private String executeGetRequestWithAccessToken(String url) {
-		String accessToken = getAccessToken();
-		try {
-			return executeGetRequest(url, bearerHeader(accessToken));
-		} catch (HttpStatusException e) {
-			if (e.getStatusCode() != HttpStatus.SC_UNAUTHORIZED) {
-				throw e;
-			}
-			classLogger.warn("Service now returned unauthorized for {}, pulling a new access token and retrying", url);
-			this.tokenProvider.discard(accessToken);
-		}
-		return executeGetRequest(url, bearerHeader(getAccessToken()));
+	private String executeGetRequest(String url) {
+		Map<String, String> headers = new HashMap<>();
+		headers.put(HttpHeaders.AUTHORIZATION, getAuthorizationHeader());
+		headers.put(HttpHeaders.ACCEPT, "application/json");
+		return HttpHelperUtility.getRequest(url, headers, null, null, null);
 	}
 
 	/**
-	 * Execute the GET against service now with the auth and accept headers set.
+	 * Did service now reject the request because of the credentials we sent?
+	 * HttpHelperUtility surfaces the status code in the exception message.
 	 *
-	 * @param url           the fully constructed request url
-	 * @param authorization the authorization header value
-	 * @return the raw response body
-	 * @throws HttpStatusException when service now answers with a status outside
-	 *                             200 to 299
+	 * @param e the exception thrown by the request
+	 * @return true when the request came back as a 401
 	 */
-	private String executeGetRequest(String url, String authorization) {
-		Map<String, String> headers = new HashMap<>();
-		headers.put(HttpHeaders.AUTHORIZATION, authorization);
-		headers.put(HttpHeaders.ACCEPT, "application/json");
-		return HttpHelperUtility.getRequest(url, headers, null, null, null);
+	private static boolean isUnauthorized(Exception e) {
+		String message = e.getMessage();
+		return message != null && message.contains("returned HTTP 401");
+	}
+
+	/**
+	 * Pull a parameter as a trimmed string, falling back to a default when it is
+	 * missing or blank.
+	 *
+	 * @param parameterValues the runtime parameters for this call
+	 * @param key             the parameter to read
+	 * @param defaultValue    value to use when the parameter is not set
+	 * @return the parameter value as a string or the default
+	 */
+	private static String getParameterValue(Map<String, Object> parameterValues, String key, String defaultValue) {
+		Object value = parameterValues.get(key);
+		if (value == null) {
+			return defaultValue;
+		}
+		String stringValue = value.toString().trim();
+		if (stringValue.isEmpty()) {
+			return defaultValue;
+		}
+		return stringValue;
 	}
 
 	@Override
@@ -553,9 +716,7 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 
 	@Override
 	public void close() throws IOException {
-		if (this.tokenProvider != null) {
-			this.tokenProvider.discard();
-		}
+		clearAccessToken();
 	}
 
 }
