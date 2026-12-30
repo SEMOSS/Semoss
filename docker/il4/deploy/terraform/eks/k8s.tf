@@ -305,7 +305,7 @@ locals {
       name      = "semoss"
       namespace = local.ns
       annotations = {
-        "service.beta.kubernetes.io/aws-load-balancer-scheme"                  = "internal"
+        "service.beta.kubernetes.io/aws-load-balancer-scheme"                  = var.lb_scheme
         "service.beta.kubernetes.io/aws-load-balancer-nlb-target-type"         = "ip"
         "service.beta.kubernetes.io/aws-load-balancer-subnets"                 = join(",", var.lb_subnet_ids)
         "service.beta.kubernetes.io/aws-load-balancer-target-group-attributes" = "stickiness.enabled=true,stickiness.type=source_ip"
