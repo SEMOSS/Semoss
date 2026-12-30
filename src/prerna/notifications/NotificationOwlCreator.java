@@ -29,79 +29,143 @@ package prerna.notifications;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import org.javatuples.Pair;
 
-import prerna.engine.impl.owl.AbstractOwlCreator;
+import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.owl.WriteOWLEngine;
+import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
-public class NotificationOwlCreator extends AbstractOwlCreator {
+public class NotificationOwlCreator {
 
-	public NotificationOwlCreator(AbstractSqlQueryUtil queryUtil) {
-		super(queryUtil);
+	// each column name paired to its type in a var
+	private List<Pair<String, String>> notificationColumns = null;
+
+	// Pairs table name with its respective columns
+	private List<Pair<String, List<Pair<String, String>>>> allSchemas = null;
+
+	// concepts are tables within db
+	// props are cols w/i concepts
+	private static List<String> conceptsRequired = new ArrayList<>();
+	static {
+		// notification
+		conceptsRequired.add("NOTIFICATION");
 	}
 
-	@Override
-	public void createColumnsAndTypes(AbstractSqlQueryUtil queryUtil) {
+	private IRDBMSEngine notificationDb;
+
+	public NotificationOwlCreator(IRDBMSEngine notificationEngine) {
+		this.notificationDb = notificationEngine;
+		createColumnsAndTypes(this.notificationDb.getQueryUtil());
+	}
+
+	private void createColumnsAndTypes(AbstractSqlQueryUtil queryUtil) {
 		final String CLOB_DATATYPE_NAME = queryUtil.getClobDataTypeName();
 		final String BOOLEAN_DATATYPE_NAME = queryUtil.getBooleanDataTypeName();
 		final String TIMESTAMP_DATATYPE_NAME = queryUtil.getDateWithTimeDataType();
-		final String VARCHAR_255 = "VARCHAR(255)";
 
-		this.allSchemas = new ArrayList<>();
+		this.notificationColumns = Arrays.asList(Pair.with("NOTIFICATIONID", "VARCHAR(255)"),
+				Pair.with("RECIPIENTID", "VARCHAR(255)"), Pair.with("RECIPIENTTYPE", "VARCHAR(255)"),
+				Pair.with("NOTIFICATIONTITLE", "VARCHAR(255)"), Pair.with("MESSAGE", CLOB_DATATYPE_NAME),
+				Pair.with("ACTIONTYPE", "VARCHAR(50)"), Pair.with("ACTIONTARGET", "VARCHAR(255)"),
+				Pair.with("ISREAD", BOOLEAN_DATATYPE_NAME), Pair.with("PRIORITY", "VARCHAR(20)"),
+				Pair.with("NOTIFICATIONTYPE", "VARCHAR(255)"), Pair.with("CATALOGID", "VARCHAR(255)"),
+				Pair.with("CREATEDBY", "VARCHAR(255)"), Pair.with("CREATEDDATE", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("READDATE", TIMESTAMP_DATATYPE_NAME), Pair.with("NOTIFICATIONSOURCE", "VARCHAR(255)"),
+				Pair.with("USERID", "VARCHAR(255)"), Pair.with("USERTYPE", "VARCHAR(255)"),
+				Pair.with("USEREXISTINGROLE", "VARCHAR(255)"), Pair.with("USERNEWROLE", "VARCHAR(255)"));
 
-		// @formatter:off
-		// one notification: its TYPE (such as ACCESS_REQUEST, ANNOUNCEMENT or DELEGATION_REQUEST),
-		// its scope (SCOPE_TYPE SYSTEM, or APP with the project id in SCOPE_ID), its audience
-		// (AUDIENCE_TYPE such as USER, with the user's id and login type, APP_MEMBERS of the scoped
-		// app, or GLOBAL), the TITLE, MESSAGE and PRIORITY shown, the DISPLAY_SURFACE (BELL, MODAL,
-		// TOAST or BANNER), who or what sent it (SOURCE_TYPE, SOURCE_ID), what it opens
-		// (TARGET_TYPE, such as ROUTE, APP or ROOM, with TARGET_ID), METADATA_JSON, the login that
-		// made it (CREATED_BY and CREATED_BY_TYPE, its user id and login type) and when. A user sees
-		// the notifications whose audience includes them, newest first. A caller can choose the id
-		// to find its notification again, and NOTIFICATION_EVENT_NOTIFICATION_ID_UNIQUE keeps one
-		// notification per id when two sends of it are saved at once
-		addTable("NOTIFICATION_EVENT", Arrays.asList(
-				Pair.with("NOTIFICATION_ID", "VARCHAR(50)"),
-				Pair.with("TYPE", "VARCHAR(50)"),
-				Pair.with("SCOPE_TYPE", "VARCHAR(20)"),
-				Pair.with("SCOPE_ID", "VARCHAR(50)"),
-				Pair.with("AUDIENCE_TYPE", "VARCHAR(20)"),
-				Pair.with("AUDIENCE_ID", VARCHAR_255),
-				Pair.with("AUDIENCE_USER_TYPE", "VARCHAR(50)"),
-				Pair.with("TITLE", VARCHAR_255),
-				Pair.with("MESSAGE", CLOB_DATATYPE_NAME),
-				Pair.with("PRIORITY", "VARCHAR(20)"),
-				Pair.with("DISPLAY_SURFACE", "VARCHAR(20)"),
-				Pair.with("SOURCE_TYPE", "VARCHAR(20)"),
-				Pair.with("SOURCE_ID", "VARCHAR(50)"),
-				Pair.with("TARGET_TYPE", "VARCHAR(30)"),
-				Pair.with("TARGET_ID", "VARCHAR(50)"),
-				Pair.with("METADATA_JSON", CLOB_DATATYPE_NAME),
-				Pair.with("CREATED_BY", VARCHAR_255),
-				Pair.with("CREATED_BY_TYPE", "VARCHAR(50)"),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		addIndex(OwlIndex.unique("NOTIFICATION_EVENT_NOTIFICATION_ID_UNIQUE", "NOTIFICATION_EVENT", "NOTIFICATION_ID"));
-		addIndex(OwlIndex.of("NOTIFICATION_EVENT_SCOPE_INDEX", "NOTIFICATION_EVENT", "SCOPE_TYPE", "SCOPE_ID"));
-		addIndex(OwlIndex.of("NOTIFICATION_EVENT_AUDIENCE_INDEX", "NOTIFICATION_EVENT", "AUDIENCE_TYPE", "AUDIENCE_ID"));
-		addIndex(OwlIndex.of("NOTIFICATION_EVENT_TARGET_INDEX", "NOTIFICATION_EVENT", "TARGET_TYPE", "TARGET_ID"));
+		this.allSchemas = Arrays.asList(Pair.with("NOTIFICATION", this.notificationColumns));
+	}
 
-		// one user's state of a notification: one row per NOTIFICATION_ID, USER_ID and USER_TYPE,
-		// which NOTIFICATION_USER_STATE_NOTIFICATION_USER_UNIQUE keeps when a read and a dismiss of
-		// one notification are saved at once. The row is added the first time the user reads or
-		// dismisses it, with when. A notification with no row here is unread, and a dismissed one
-		// leaves the user's inbox
-		addTable("NOTIFICATION_USER_STATE", Arrays.asList(
-				Pair.with("NOTIFICATION_ID", "VARCHAR(50)"),
-				Pair.with("USER_ID", VARCHAR_255),
-				Pair.with("USER_TYPE", "VARCHAR(50)"),
-				Pair.with("IS_READ", BOOLEAN_DATATYPE_NAME),
-				Pair.with("READ_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("IS_DISMISSED", BOOLEAN_DATATYPE_NAME),
-				Pair.with("DISMISSED_AT", TIMESTAMP_DATATYPE_NAME)));
-		addIndex(OwlIndex.unique("NOTIFICATION_USER_STATE_NOTIFICATION_USER_UNIQUE", "NOTIFICATION_USER_STATE",
-				"NOTIFICATION_ID", "USER_ID", "USER_TYPE"));
-		addIndex(OwlIndex.of("NOTIFICATION_USER_STATE_USER_INDEX", "NOTIFICATION_USER_STATE", "USER_ID", "USER_TYPE"));
-		// @formatter:on
+	/**
+	 * Determine if we need to remake the OWL
+	 * 
+	 * @return
+	 */
+	public boolean needsRemake() {
+		/*
+		 * This is a very simple check Just looking at the tables Not doing anything
+		 * with columns but should eventually do that
+		 */
+
+		List<String> cleanConcepts = new ArrayList<>();
+		List<String> concepts = notificationDb.getPhysicalConcepts();
+		for (String concept : concepts) {
+			if (concept.equals("http://semoss.org/ontologies/Concept")) {
+				continue;
+			}
+			String cTable = Utility.getInstanceName(concept);
+			cleanConcepts.add(cTable);
+		}
+
+		if (!cleanConcepts.containsAll(conceptsRequired)) {
+			return true;
+		}
+
+		// check all columns
+		for (Pair<String, List<Pair<String, String>>> tableWithColumns : allSchemas) {
+			String tableName = tableWithColumns.getValue0();
+			String[] columnNames = tableWithColumns.getValue1().stream().map(Pair::getValue0).toArray(String[]::new);
+
+			for (String columnName : columnNames) {
+				if (columnChecks(tableName, columnName)) {
+					return true;
+				}
+			}
+		}
+
+		// does not need to be remade
+		return false;
+	}
+
+	private boolean columnChecks(String tableName, String columnName) {
+		String propsURI = "http://semoss.org/ontologies/Concept/" + tableName;
+		String relationURI = "http://semoss.org/ontologies/Relation/Contains/" + columnName + "/" + tableName;
+
+		List<String> props = notificationDb.getPropertyUris4PhysicalUri(propsURI);
+		if (!props.contains(relationURI)) {
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
+	 * Remake the OWL
+	 * 
+	 * @throws Exception
+	 */
+	public void remakeOwl() throws Exception {
+		try (WriteOWLEngine owlEngine = notificationDb.getOWLEngineFactory().getWriteOWL()) {
+			owlEngine.createEmptyOWLFile();
+			// write the new OWL
+			writeNewOwl(owlEngine);
+		}
+	}
+
+	/**
+	 * Method that uses the OWLER to generate a new OWL structure
+	 * 
+	 * @param owlLocation
+	 * @throws Exception
+	 */
+	private void writeNewOwl(WriteOWLEngine owler) throws Exception {
+		for (Pair<String, List<Pair<String, String>>> columns : allSchemas) {
+			String tableName = columns.getValue0();
+			owler.addConcept(tableName, null, null);
+			for (Pair<String, String> x : columns.getValue1()) {
+				owler.addProp(tableName, x.getValue0(), x.getValue1());
+			}
+		}
+
+		owler.commit();
+		owler.export();
+	}
+
+	public List<Pair<String, List<Pair<String, String>>>> getDBSchema() {
+		return this.allSchemas;
 	}
 }

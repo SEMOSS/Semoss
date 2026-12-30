@@ -28,131 +28,21 @@
 package prerna.util;
 
 import java.io.File;
-import java.util.ArrayList;
-import java.util.HashSet;
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.util.List;
 import java.util.Properties;
-import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.project.impl.ProjectHelper;
 
 public class ProjectWatcher extends AbstractFileWatcher {
-
+	
 	private static final Logger classLogger = LogManager.getLogger(ProjectWatcher.class);
-
-	private static List<String> INIT_LIST = new ArrayList<>();
-
-	@Override
-	public void process(String fileName) {
-		// init() owns platform projects, including a web search folder RDF_Map left off
-		if (INIT_LIST.contains(fileName)) {
-			return;
-		}
-		InternalUtility.catalogProject(fileName, folderToWatch);
-	}
-
-	@Override
-	public void init() {
-		// loading generic platform apps
-		List<String> defaultApps = SystemDefaultEngines.getSystemApps();
-		for (String engineId : defaultApps) {
-			String fileName = engineId + this.extension;
-			if (new File(folderToWatch + "/platform__" + fileName).exists()) {
-				try {
-					InternalUtility.catalogProject("platform__" + fileName, folderToWatch, true);
-					INIT_LIST.add("platform__" + fileName);
-					SystemProjectSeeder.seed(engineId, folderToWatch + "/platform__" + fileName, "APP", "SYSTEM");
-					Utility.getProject(engineId, false);
-				} catch (Exception e) {
-					classLogger.error("Failed to load and initialize the {}", engineId, e);
-					continue;
-				}
-			} else {
-				classLogger.warn(
-						"Platform app '{}' is registered but {}/platform__{} is missing; it will not be available",
-						engineId, folderToWatch, fileName);
-			}
-		}
-
-		// we will load the platform skills
-		List<String> defaultPlatforms = SystemDefaultEngines.getSystemSkills();
-		for (String engineId : defaultPlatforms) {
-			// find the local master
-			String fileName = engineId + this.extension;
-			if (new File(folderToWatch + "/platform__" + fileName).exists()) {
-				try {
-					// set all as global
-					InternalUtility.catalogProject("platform__" + fileName, folderToWatch, true);
-					INIT_LIST.add("platform__" + fileName);
-					SystemProjectSeeder.seed(engineId, folderToWatch + "/platform__" + fileName,
-							ProjectHelper.SKILL_PROJECT_TAG, "SYSTEM");
-					// load the project object and don't pull from cloud
-					Utility.getProject(engineId, false);
-				} catch (Exception e) {
-					classLogger.error("Failed to load and initialize the {}", engineId, e);
-					continue;
-				}
-			}
-		}
-
-		// loading platform mcps (system apps - most are headless, some expose a UI
-		// served from the web app rather than from a published portal)
-		List<String> defaultMCPs = SystemDefaultEngines.getSystemMCPs();
-		for (String engineId : defaultMCPs) {
-			String fileName = engineId + this.extension;
-			if (new File(folderToWatch + "/platform__" + fileName).exists()) {
-				try {
-					InternalUtility.catalogProject("platform__" + fileName, folderToWatch, true);
-					INIT_LIST.add("platform__" + fileName);
-					SystemProjectSeeder.seed(engineId, folderToWatch + "/platform__" + fileName, "MCP", "SYSTEM");
-					// load the project object and don't pull from cloud
-					Utility.getProject(engineId, false);
-				} catch (Exception e) {
-					classLogger.error("Failed to load and initialize the {}", engineId, e);
-					continue;
-				}
-			} else {
-				// surface a bad deploy at boot instead of at the first tool call
-				classLogger.warn("Platform MCP '{}' is registered but {}/platform__{} is missing; its tools will "
-						+ "not be available", engineId, folderToWatch, fileName);
-			}
-		}
-		// the web search folder ships in every build; when RDF_Map leaves it off, mark
-		// it handled so loadFirst() does not catalog it as an ordinary project
-		if (!Utility.isWebSearchEnabled()) {
-			INIT_LIST.add("platform__" + Constants.MCP_WEB_SEARCH + this.extension);
-		}
-
-		// loading platform agents (immutable, global system workspaces)
-		List<String> defaultAgents = SystemDefaultEngines.getSystemAgents();
-		List<String> seededAgents = new ArrayList<>();
-		for (String engineId : defaultAgents) {
-			String fileName = engineId + this.extension;
-			if (new File(folderToWatch + "/platform__" + fileName).exists()) {
-				try {
-					InternalUtility.catalogProject("platform__" + fileName, folderToWatch, true);
-					INIT_LIST.add("platform__" + fileName);
-					SystemProjectSeeder.seed(engineId, folderToWatch + "/platform__" + fileName,
-							ModelInferenceLogsUtils.WORKSPACE_PROJECT_TAG, "SYSTEM");
-					SystemAgentSeeder.seed(engineId);
-					seededAgents.add(engineId);
-					// load the project object and don't pull from cloud
-					Utility.getProject(engineId, false);
-				} catch (Exception e) {
-					classLogger.error("Failed to load and initialize the {}", engineId, e);
-					continue;
-				}
-			}
-		}
-		seededAgents.forEach(SystemAgentSeeder::recordDependencies);
-	}
-
+	
 	/**
 	 * Used in the starter class for processing SMSS files.
 	 */
@@ -160,45 +50,82 @@ public class ProjectWatcher extends AbstractFileWatcher {
 	public void loadFirst() {
 		File dir = new File(folderToWatch);
 		String[] fileNames = dir.list(this);
-		if (fileNames == null || fileNames.length == 0) {
-			return;
-		}
-
-		Set<String> projectIds = new HashSet<>(fileNames.length);
+		String[] projectIds = new String[fileNames.length];
+		
 		// loop through and load all the projects
 		for (int fileIdx = 0; fileIdx < fileNames.length; fileIdx++) {
 			try {
 				String fileName = fileNames[fileIdx];
-				if (INIT_LIST.contains(fileName)) {
-					// ignore - we have already loaded these
-					continue;
-				}
-
-				// we need to add projects to security db
-				String loadedProject = InternalUtility.catalogProject(fileName, folderToWatch);
-				projectIds.add(loadedProject);
+//				//we need to add projects to security db
+				String loadedProject = catalogProject(fileName, folderToWatch);
+				projectIds[fileIdx] = loadedProject;
 			} catch (RuntimeException ex) {
-				classLogger.error("Project failed to load: {}/{}", folderToWatch, fileNames[fileIdx], ex);
+				classLogger.error(Constants.STACKTRACE, ex);
+				classLogger.fatal("Project Failed " + folderToWatch + "/" + fileNames[fileIdx]);
 			}
 		}
-
+		
 		if (!ClusterUtil.IS_CLUSTER) {
-			// reserved system projects (platform apps + skills + mcps + agents) reload
-			// from disk every boot and must never be pruned during file-system
-			// reconciliation
-			Set<String> reservedProjects = new HashSet<>(SystemDefaultEngines.getSystemSkills());
-			reservedProjects.addAll(SystemDefaultEngines.getSystemApps());
-			reservedProjects.addAll(SystemDefaultEngines.getSystemMCPs());
-			reservedProjects.addAll(SystemDefaultEngines.getSystemAgents());
 			// if projects are removed from the file system
 			// remove them
 			List<String> projects = SecurityProjectUtils.getAllProjectIds();
-			for (String project : projects) {
-				if (!projectIds.contains(project) && !reservedProjects.contains(project)) {
-					SecurityProjectUtils.deleteProject(null, project);
+			for(String project : projects) {
+				if(!ArrayUtilityMethods.arrayContainsValue(projectIds, project)) {
+					SecurityProjectUtils.deleteProject(project);
 				}
 			}
 		}
 	}
+	
+	// this is an alternate method.. which will not load the database but would merely keep the name of the engine
+	// and the SMSS file
+	/**
+	 * Loads a new database by setting a specific engine with associated properties.
+	 * @param 	Specifies properties to load 
+	 */	
+	public static String catalogProject(String newFile, String folderToWatch) {
+		String projects = DIHelper.getInstance().getProjectProperty(Constants.PROJECTS) + "";
+		FileInputStream fileIn = null;
+		String projectId = null;
+		try{
+			Properties prop = new Properties();
+			fileIn = new FileInputStream(Utility.normalizePath(folderToWatch) + "/"  +  Utility.normalizePath(newFile));
+			prop.load(fileIn);
+			
+			projectId = prop.getProperty(Constants.PROJECT);
+			
+			if(projects.startsWith(projectId) || projects.contains(";"+projectId+";") || projects.endsWith(";"+projectId)) {
+				classLogger.debug("Project " + folderToWatch + "<>" + newFile + " is already loaded...");
+			} else {
+				String fileName = folderToWatch + "/" + newFile;
+				DIHelper.getInstance().setProjectProperty(projectId + "_" + Constants.STORE, fileName);
+				
+				String projectNames = (String)DIHelper.getInstance().getProjectProperty(Constants.PROJECTS);
+				if(!(projects.startsWith(projectId) || projects.contains(";"+projectId+";") || projects.endsWith(";"+projectId))) {
+					projectNames = projectNames + ";" + projectId;
+					DIHelper.getInstance().setProjectProperty(Constants.PROJECTS, projectNames);
+				}
+				
+				SecurityProjectUtils.addProject(projectId, null);
+			}
+		} catch(Exception e){
+			classLogger.error(Constants.STACKTRACE, e);
+		} finally {
+			try{
+				if(fileIn != null) {
+					fileIn.close();
+				}
+			} catch(IOException e) {
+				classLogger.error(Constants.STACKTRACE, e);
+			}
+		}
+		
+		return projectId;
+	}
 
+	@Override
+	public void process(String fileName) {
+		catalogProject(fileName, folderToWatch);
+	}
+	
 }

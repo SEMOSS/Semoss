@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.io.connector.couch;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
@@ -39,8 +41,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import javax.imageio.ImageIO;
+import javax.ws.rs.core.Response;
+import javax.ws.rs.core.Response.ResponseBuilder;
+
 import org.apache.commons.codec.binary.Base64;
-import org.apache.commons.fileupload2.core.FileItem;
+import org.apache.commons.fileupload.FileItem;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.IOUtils;
@@ -69,19 +75,16 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
-import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.core.Response.ResponseBuilder;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
-import prerna.security.HttpHelperUtility;
 import prerna.util.AssetUtility;
-import prerna.util.DefaultImageGeneratorUtil;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
+import prerna.util.insight.TextToGraphic;
 
 /**
  * Utility class to handle image operations in a partitioned CouchDB database.
@@ -134,8 +137,9 @@ public class CouchUtil {
 	 * partition with matching field data. The entries of the map are used to form a
 	 * document selector used to query CouchDB for matching documents in the
 	 * partition. If a document is found, the attachment data is retrieved.
-	 * Otherwise, a local image or shared stock fallback is returned. Stock catalog
-	 * images are served without creating a CouchDB attachment for each resource.
+	 * Otherwise, a new document with a default image attachment is created. The
+	 * retrieved or created image data is used to build a JAX-RS Response object to
+	 * download it.
 	 * 
 	 * @param partitionId   The partition of the database to query for document
 	 *                      attachments
@@ -151,15 +155,6 @@ public class CouchUtil {
 	 * @throws CouchException           If another exception is encountered
 	 */
 	public static Response download(String partitionId, Map<String, String> referenceData) throws CouchException {
-		return download(partitionId, referenceData, null);
-	}
-
-	/**
-	 * The requested theme applies only to stock fallbacks, never stored
-	 * attachments.
-	 */
-	public static Response download(String partitionId, Map<String, String> referenceData, String theme)
-			throws CouchException {
 		if (referenceData == null || referenceData.isEmpty()) {
 			throw new IllegalArgumentException("Selector list is empty");
 		}
@@ -204,7 +199,7 @@ public class CouchUtil {
 					docJson.put(key, referenceData.get(key));
 				}
 			}
-			attachmentBytes = createDefault(partitionId, docJson, theme);
+			attachmentBytes = createDefault(partitionId, docJson);
 		}
 
 		String eTag = null;
@@ -214,12 +209,8 @@ public class CouchUtil {
 			classLogger.error("Error building byte digest", e);
 		}
 
-		// the default image has no stored attachment name; strip header delimiters
-		// instead of throwing
-		String safeAttachmentId = (attachmentId == null ? "image" : attachmentId).replace("\r", "").replace("\n", "")
-				.replace("\0", "").replace("\\", "\\\\").replace("\"", "\\\"");
 		ResponseBuilder builder = Response.ok(attachmentBytes).header("Content-Disposition",
-				"attachment; filename=\"" + safeAttachmentId + "\"");
+				"attachment; filename=\"" + attachmentId + "\"");
 		if (eTag != null) {
 			builder = builder.tag(eTag);
 		}
@@ -461,9 +452,9 @@ public class CouchUtil {
 	 * revision tag is sought for the eventual CouchDB update of the image
 	 * attachment. The default image is created by first searching for a local image
 	 * in the associated DB, project, and insight image locations. If found, the
-	 * byte array contents are returned. Otherwise, a stock image is selected as the
-	 * default. Local images are uploaded to CouchDB for later use; stock catalog
-	 * fallbacks are returned directly without persisting a per-resource copy.
+	 * byte array contents are returned. Otherwise, an image is formed based on the
+	 * database/project name or the insight layout type as appropriate. Before
+	 * returning, the image is also uploaded to CouchDB for later use.
 	 * 
 	 * @param partitionId  The partition of the database that will contain the image
 	 * @param documentData A <a href="#{@link}">{@link ObjectNode}</a> with contents
@@ -472,12 +463,11 @@ public class CouchUtil {
 	 * @see CouchUtil#retrieveDocumentInfo
 	 * @see CouchUtil#updateDocument
 	 * @see InsightUtility#findImageFile
-	 * @see DefaultImageGeneratorUtil#pickRandomImageBytes
+	 * @see TextToGraphic#buildBufferedImage
 	 * @see AbstractSecurityUtils#getStockImage
 	 * @throws CouchException If an exception is encountered
 	 */
-	private static byte[] createDefault(String partitionId, ObjectNode documentData, String theme)
-			throws CouchException {
+	private static byte[] createDefault(String partitionId, ObjectNode documentData) throws CouchException {
 		String documentId = null;
 		String revisionId = null;
 		if (documentData.has("_id")) {
@@ -513,7 +503,7 @@ public class CouchUtil {
 
 				File[] images;
 				if (ClusterUtil.IS_CLUSTER) {
-					String imagePath = ClusterUtil.getImagesFolderPath() + DIR_SEPARATOR + "databases";
+					String imagePath = ClusterUtil.IMAGES_FOLDER_PATH + DIR_SEPARATOR + "databases";
 					images = InsightUtility.findImageFile(imagePath, databaseId);
 				} else {
 					String imagePath = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.DATABASE,
@@ -528,19 +518,22 @@ public class CouchUtil {
 					contentType = "image/" + extension;
 					fileContent = FileUtils.readFileToByteArray(insightImageFile);
 				} else {
-					return DefaultImageGeneratorUtil
-							.pickRandomImageBytes(buildStockSeed(partitionId, databaseId, databaseName), theme);
+					attachmentName = "image.png";
+					contentType = "image/png";
+					BufferedImage img = TextToGraphic.buildBufferedImage(databaseName);
+					ByteArrayOutputStream baos = new ByteArrayOutputStream();
+					ImageIO.write(img, "png", baos);
+					fileContent = baos.toByteArray();
 				}
 			} else if (PROJECT.equals(partitionId)) {
 				String projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
 
 				File[] images;
 				if (ClusterUtil.IS_CLUSTER) {
-					String imagePath = ClusterUtil.getImagesFolderPath() + DIR_SEPARATOR + "projects";
+					String imagePath = ClusterUtil.IMAGES_FOLDER_PATH + DIR_SEPARATOR + "projects";
 					images = InsightUtility.findImageFile(imagePath, projectId);
 				} else {
-					String imagePath = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT,
-							projectId, projectName);
+					String imagePath = AssetUtility.getProjectVersionFolder(projectName, projectId);
 					images = InsightUtility.findImageFile(imagePath);
 				}
 
@@ -551,8 +544,12 @@ public class CouchUtil {
 					contentType = "image/" + extension;
 					fileContent = FileUtils.readFileToByteArray(insightImageFile);
 				} else {
-					return DefaultImageGeneratorUtil
-							.pickRandomImageBytes(buildStockSeed(partitionId, projectId, projectName), theme);
+					attachmentName = "image.png";
+					contentType = "image/png";
+					BufferedImage img = TextToGraphic.buildBufferedImage(projectName);
+					ByteArrayOutputStream baos = new ByteArrayOutputStream();
+					ImageIO.write(img, "png", baos);
+					fileContent = baos.toByteArray();
 				}
 			} else {
 				String projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
@@ -579,20 +576,6 @@ public class CouchUtil {
 			classLogger.error("Failed to create default image for Couch partition '{}'.", partitionId, e);
 			throw new CouchException("Error processing image creation");
 		}
-	}
-
-	/**
-	 * Uses the resource ID to match local and cluster stock-image selection. A
-	 * missing ID falls back to the full alias, then the partition as a last resort.
-	 */
-	private static String buildStockSeed(String partitionId, String entityId, String entityName) {
-		if (entityId != null && !entityId.isBlank()) {
-			return entityId;
-		}
-		if (entityName != null && !entityName.isBlank()) {
-			return entityName;
-		}
-		return partitionId == null ? "" : partitionId;
 	}
 
 	/**
@@ -799,7 +782,7 @@ public class CouchUtil {
 	 */
 	private static CouchResponse executeRequest(HttpUriRequest request) throws CouchException {
 		try (CloseableHttpClient client = HttpClientBuilder.create().build()) {
-			request.setHeader(HttpHeaders.AUTHORIZATION, HttpHelperUtility.requireSafeHeaderValue(COUCH_AUTH));
+			request.setHeader(HttpHeaders.AUTHORIZATION, COUCH_AUTH);
 
 			HttpResponse response = client.execute(request);
 

@@ -39,13 +39,14 @@ import java.nio.file.Paths;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
@@ -57,7 +58,6 @@ import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
 import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.BetweenQueryFilter;
@@ -79,11 +79,15 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(FaissDatabaseEngine.class);
 
+	public static final String ENABLE_HYBRID_SEARCH = "ENABLE_HYBRID_SEARCH";
+
 	private String vectorDatabaseSearcher = null;
+	private boolean enableHybridSearch = true;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
+		this.enableHybridSearch = Boolean.parseBoolean(this.smssProp.getProperty(ENABLE_HYBRID_SEARCH, "true"));
 
 		// if we've already opened don't automatically drop the searcher variable
 		if (this.vectorDatabaseSearcher == null
@@ -103,14 +107,17 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		String faissInitScript = this.vectorDatabaseSearcher + "=vector_database.FAISSDatabase("
 				+ "embedder_engine_id = '${EMBEDDER_ENGINE_ID}', tokenizer = cfg_tokenizer"
 				+ ", keyword_engine_id = '${KEYWORD_ENGINE_ID}', distance_method = '${DISTANCE_METHOD}'"
-				+ ", enable_hybrid_search=" + PyUtils.determineStringType(this.useHybridSearch) + ")";
+				+ ", enable_hybrid_search=" + PyUtils.determineStringType(this.enableHybridSearch) + ")";
 		String[] commands = (TOKENIZER_INIT_SCRIPT + faissInitScript).split(PyUtils.PY_COMMAND_SEPARATOR);
 
 		// need to iterate through and potential spin up tables themselves
 		if (this.indexClasses.size() > 0) {
 			ArrayList<String> modifiedCommands = new ArrayList<>(Arrays.asList(commands));
 			for (String indexClass : this.indexClasses) {
-				modifiedCommands.add(createSearcherCommand(indexClass));
+				File basePath = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass);
+				modifiedCommands.add(this.vectorDatabaseSearcher + ".create_searcher(searcher_name = '" + indexClass
+						+ "', base_path = '" + basePath.getAbsolutePath().replace("\\", FILE_SEPARATOR) + FILE_SEPARATOR
+						+ "')");
 			}
 			commands = modifiedCommands.stream().toArray(String[]::new);
 		}
@@ -132,41 +139,11 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		checkSocketStatus();
 
 		this.indexClasses.add(indexClass);
-		this.pyTranslator.runScript(createSearcherCommand(indexClass));
-	}
-
-	/**
-	 * Writes the python command that makes the searcher of an index class.
-	 *
-	 * @param indexClass the index class
-	 * @return the command
-	 */
-	private String createSearcherCommand(String indexClass) {
+		// TODO: do we really need base path for this?
 		String basePath = this.schemaFolder.getAbsolutePath().replace("\\", FILE_SEPARATOR) + FILE_SEPARATOR
 				+ indexClass + FILE_SEPARATOR;
-		return this.vectorDatabaseSearcher + ".create_searcher(searcher_name = " + PyUtils.pyQuote(indexClass)
-				+ ", base_path = " + PyUtils.pyQuote(basePath) + ")";
-	}
-
-	/**
-	 * Writes the python expression for the searcher of an index class, which a
-	 * command calls its methods on.
-	 *
-	 * @param indexClass the index class
-	 * @return the expression
-	 */
-	private String searcherOf(String indexClass) {
-		return this.vectorDatabaseSearcher + ".searchers[" + PyUtils.pyQuote(indexClass) + "]";
-	}
-
-	/**
-	 * Writes a python list of strings.
-	 *
-	 * @param values the strings
-	 * @return the list
-	 */
-	private static String pyList(List<String> values) {
-		return values.stream().map(PyUtils::pyQuote).collect(Collectors.joining(", ", "[", "]"));
+		this.pyTranslator.runScript(this.vectorDatabaseSearcher + ".create_searcher(searcher_name = '" + indexClass
+				+ "', base_path = '" + basePath + "')");
 	}
 
 	@Override
@@ -188,7 +165,10 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 		checkSocketStatus();
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 		if (!this.indexClasses.contains(indexClass)) {
 			addIndexClass(indexClass);
 		}
@@ -244,8 +224,8 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 						filesToCopyToCloud.add(documentDestinationFile.getAbsolutePath());
 					}
 				} catch (IOException e) {
-					classLogger.error("Failed to copy CSV file '{}' to vector documents directory '{}'",
-							vectorF.getAbsolutePath(), documentDir.getAbsolutePath(), e);
+					classLogger.error("Failed to copy CSV file '" + vectorF.getAbsolutePath()
+							+ "' to vector documents directory '" + documentDir.getAbsolutePath() + "'", e);
 					throw new IllegalArgumentException("Unable to remove previously created file for "
 							+ documentDestinationFile.getName() + " or move it to the document directory");
 				}
@@ -263,8 +243,8 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 					// store to move to cloud
 					filesToCopyToCloud.add(indexDestinationFile.getAbsolutePath());
 				} catch (IOException e) {
-					classLogger.error("Failed to copy CSV file '{}' to indexed-files directory '{}'",
-							vectorF.getAbsolutePath(), indexFilesDir.getAbsolutePath(), e);
+					classLogger.error("Failed to copy CSV file '" + vectorF.getAbsolutePath()
+							+ "' to indexed-files directory '" + indexFilesDir.getAbsolutePath() + "'", e);
 					throw new IllegalArgumentException("Unable to remove previously created file for "
 							+ indexDestinationFile.getName() + " or move it to the document directory");
 				}
@@ -292,10 +272,10 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		StringBuilder addDocumentPyCommand = new StringBuilder();
 
 		// get the relevant FAISS searcher object in python
-		addDocumentPyCommand.append(searcherOf(indexClass));
+		addDocumentPyCommand.append(vectorDatabaseSearcher).append(".searchers['").append(indexClass).append("']");
 
-		addDocumentPyCommand.append(".addDocument(documentFileLocation = ").append(pyList(vectorCsvFiles))
-				.append(", insight_id = '").append(insight.getInsightId()).append("', columns_to_index = ")
+		addDocumentPyCommand.append(".addDocument(documentFileLocation = ['").append(String.join("','", vectorCsvFiles))
+				.append("'], insight_id = '").append(insight.getInsightId()).append("', columns_to_index = ")
 				.append(columnsToIndex);
 
 		if (parameters.containsKey(VectorDatabaseParamOptionsEnum.COLUMNS_TO_REMOVE.getKey())) {
@@ -314,7 +294,7 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 		String script = addDocumentPyCommand.toString();
 
-		classLogger.info("Running >>> {}", script);
+		classLogger.info("Running >>> " + script);
 		Map<String, Object> pythonResponseAfterCreatingFiles = (Map<String, Object>) this.pyTranslator
 				.runDirectPy(insight, script);
 
@@ -323,13 +303,15 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 			filesToCopyToCloud.addAll(vectorCsvFiles);
 			// and the return files (dataset/vector)
 			filesToCopyToCloud.addAll((List<String>) pythonResponseAfterCreatingFiles.get("createdDocuments"));
-			Thread.ofVirtual().start(new CopyFilesToEngineRunner(engineId, this.getCatalogType(),
+			Thread copyFilesToCloudThread = new Thread(new CopyFilesToEngineRunner(engineId, this.getCatalogType(),
 					filesToCopyToCloud.stream().toArray(String[]::new)));
+			copyFilesToCloudThread.start();
 		}
 
 		// verify the index class loaded the dataset
 		StringBuilder checkForEmptyDatabase = new StringBuilder();
-		checkForEmptyDatabase.append(searcherOf(indexClass)).append(".datasetsLoaded()");
+		checkForEmptyDatabase.append(this.vectorDatabaseSearcher).append(".searchers['").append(indexClass).append("']")
+				.append(".datasetsLoaded()");
 		boolean datasetsLoaded = (boolean) pyTranslator.runDirectPy(insight, checkForEmptyDatabase.toString());
 		List<FileEmbeddingStatus> fileStatusList = new ArrayList<>();
 		for (Map.Entry<String, Integer> entry : fileRecordCountMap.entrySet()) {
@@ -376,7 +358,7 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 				}
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to count records in file '{}'", file.getName(), e);
+			classLogger.error("Error reading file for line count: {}", file.getName(), e);
 		}
 		return lines;
 	}
@@ -418,7 +400,10 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey(INDEX_CLASS)) {
+			indexClass = (String) parameters.get(INDEX_CLASS);
+		}
 
 		if (!this.indexClasses.contains(indexClass)) {
 			throw new IllegalArgumentException("Unable to remove documents from a directory that does not exist");
@@ -430,65 +415,73 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		String indexedFilesPath = this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR
 				+ "indexed_files";
 		Path indexDirectory = Paths.get(indexedFilesPath);
-		List<String> sourceNames = new ArrayList<>();
-		for (String document : fileNames) {
-			String documentName = FilenameUtils.getName(document);
-			File f = new File(document);
-			if (f.exists() && f.getName().endsWith(".csv")) {
-				sourceNames.addAll(VectorDatabaseCSVTable.pullSourceColumn(f));
-			} else {
-				sourceNames.add(documentName);
-			}
-		}
-
-		for (String document : sourceNames) {
-			String documentName = FilenameUtils.getName(document);
-			// Include both new safe extensions and the legacy .pkl pair so this method
-			// works against partially-migrated engines as well as freshly-written ones.
-			String[] fileNamesToDelete = { documentName + "_dataset.parquet", documentName + "_vectors.npy",
-					documentName + "_dataset.pkl", documentName + "_vectors.pkl", documentName + ".csv" };
-
-			// Create a filter for the file names
-			DirectoryStream.Filter<Path> fileNameFilters = entry -> {
-				String fileName = entry.getFileName().toString();
-				for (String fileNameToDelete : fileNamesToDelete) {
-					if (fileName.equals(fileNameToDelete)) {
-						return true;
-					}
+		DirectoryStream<Path> stream = null;
+		try {
+			List<String> sourceNames = new ArrayList<>();
+			for (String document : fileNames) {
+				String documentName = FilenameUtils.getName(document);
+				File f = new File(document);
+				if (f.exists() && f.getName().endsWith(".csv")) {
+					sourceNames.addAll(VectorDatabaseCSVTable.pullSourceColumn(f));
+				} else {
+					sourceNames.add(documentName);
 				}
-				return false;
-			};
+			}
 
-			try (DirectoryStream<Path> stream = Files.newDirectoryStream(indexDirectory, fileNameFilters)) {
+			for (String document : sourceNames) {
+				String documentName = FilenameUtils.getName(document);
+				String[] fileNamesToDelete = { documentName + "_dataset.pkl", documentName + "_vectors.pkl",
+						documentName + ".csv" };
+
+				// Create a filter for the file names
+				DirectoryStream.Filter<Path> fileNameFilters = entry -> {
+					String fileName = entry.getFileName().toString();
+					for (String fileNameToDelete : fileNamesToDelete) {
+						if (fileName.equals(fileNameToDelete)) {
+							return true;
+						}
+					}
+					return false;
+				};
+
+				try {
+					stream = Files.newDirectoryStream(indexDirectory, fileNameFilters);
+				} catch (IOException e) {
+					classLogger.error("Failed to list indexed files in directory: " + indexDirectory, e);
+					throw new IllegalArgumentException("Unable determine files in " + indexDirectory.getFileName());
+				}
 				for (Path entry : stream) {
 					// Delete each file that matches the specified file name
 					try {
 						Files.delete(entry);
 						filesToRemoveFromCloud.add(entry.toString());
 					} catch (IOException e) {
-						classLogger.error("Failed to delete indexed file '{}'", entry, e);
+						classLogger.error("Failed to delete indexed file: " + entry, e);
 						throw new IllegalArgumentException("Unable to remove file: " + entry.getFileName());
 					}
-					classLogger.info("Deleted: {}", entry);
+					classLogger.info("Deleted: " + entry.toString());
 				}
-			} catch (IllegalArgumentException e) {
-				throw e;
-			} catch (IOException e) {
-				classLogger.error("Failed to list indexed files in directory '{}'", indexDirectory, e);
-				throw new IllegalArgumentException("Unable determine files in " + indexDirectory.getFileName());
+				try {
+					File documentFile = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass
+							+ FILE_SEPARATOR + "documents", document);
+					if (documentFile.exists() && documentFile.isFile()) {
+						FileUtils.forceDelete(documentFile);
+						filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
+					}
+				} catch (IOException e) {
+					classLogger.error("Failed to delete document '" + document
+							+ "' from documents directory for index class: " + indexClass, e);
+					throw new IllegalArgumentException("Unable to delete " + document + "from documents directory");
+				}
 			}
-
-			try {
-				File documentFile = storedDocumentToRemove(new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR
-						+ indexClass + FILE_SEPARATOR + "documents"), documentName);
-				if (documentFile != null) {
-					FileUtils.forceDelete(documentFile);
-					filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
+		} finally {
+			if (stream != null) {
+				try {
+					stream.close();
+				} catch (IOException e) {
+					classLogger.error("Failed to close indexed-files directory stream for index class: " + indexClass,
+							e);
 				}
-			} catch (IOException e) {
-				classLogger.error("Failed to delete document '{}' from documents directory for index class '{}'",
-						document, indexClass, e);
-				throw new IllegalArgumentException("Unable to delete " + document + "from documents directory");
 			}
 		}
 
@@ -497,54 +490,52 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		if (indexedFolder.list(new FilenameFilter() {
 			@Override
 			public boolean accept(File dir, String name) {
-				return name.endsWith(".parquet") || name.endsWith(".npy") || name.endsWith(".pkl");
+				return name.endsWith(".pkl");
 			}
 		}).length == 0) {
 			try {
 				File indexClassDirectory = new File(indexedFolder.getParent());
 
-				// remove the master dataset and vector files (include legacy .pkl entries for
-				// engines whose cloud copies have not yet been migrated)
-				filesToRemoveFromCloud.add(new File(indexClassDirectory, "dataset.parquet").getAbsolutePath());
-				filesToRemoveFromCloud.add(new File(indexClassDirectory, "vectors.npy").getAbsolutePath());
+				// remove the master dataset and vector files
 				filesToRemoveFromCloud.add(new File(indexClassDirectory, "dataset.pkl").getAbsolutePath());
 				filesToRemoveFromCloud.add(new File(indexClassDirectory, "vectors.pkl").getAbsolutePath());
 
 				// delete the entire folder
 				FileUtils.forceDelete(indexClassDirectory);
 			} catch (IOException e) {
-				classLogger.error("Failed to delete index class folder for index class '{}'", indexClass, e);
+				classLogger.error("Failed to delete index class folder for index class: " + indexClass, e);
 				throw new IllegalArgumentException("Unable to delete remove the index class folder");
 			}
-			this.pyTranslator.runScript(this.vectorDatabaseSearcher + ".delete_searcher(searcher_name = "
-					+ PyUtils.pyQuote(indexClass) + ")");
+			this.pyTranslator
+					.runScript(this.vectorDatabaseSearcher + ".delete_searcher(searcher_name = '" + indexClass + "')");
 			this.indexClasses.remove(indexClass);
 		} else {
-			// Regenerate the master dataset/vector files
+			// Regenerate the master "dataset.pkl" and "vectors.pkl" files
 			StringBuilder updateMasterFilesCommandBuilder = new StringBuilder();
-			updateMasterFilesCommandBuilder.append(searcherOf(indexClass)).append(".createMasterFiles(path_to_files = ")
-					.append(PyUtils.pyQuote(indexDirectory.getParent().toString().replace("\\", FILE_SEPARATOR)))
-					.append(")");
+			updateMasterFilesCommandBuilder.append(this.vectorDatabaseSearcher).append(".searchers['")
+					.append(indexClass).append("']").append(".createMasterFiles(path_to_files = '")
+					.append(indexDirectory.getParent().toString().replace("\\", FILE_SEPARATOR)).append("')");
 
 			String updateFaissMaster = updateMasterFilesCommandBuilder.toString();
-			classLogger.info("Running >>> {}", updateFaissMaster);
+			classLogger.info("Running >>> " + updateFaissMaster);
 
 			// also handle bm25 files
 			String updateBM25 = null;
-			if (this.useHybridSearch) {
+			if (this.enableHybridSearch) {
 				StringBuilder updateBM25Builder = new StringBuilder();
-				updateBM25Builder.append(this.vectorDatabaseSearcher).append(".rebuild_bm25_indexes(indexClasses=")
-						.append(pyList(List.of(indexClass))).append(")");
+				updateBM25Builder.append(this.vectorDatabaseSearcher).append(".rebuild_bm25_indexes(indexClasses=['")
+						.append(indexClass).append("'])");
 
 				updateBM25 = updateBM25Builder.toString();
-				classLogger.info("Running >>> {}", updateBM25);
+				classLogger.info("Running >>> " + updateBM25);
 			}
 			this.pyTranslator.runScript(updateFaissMaster, updateBM25);
 		}
 
 		if (ClusterUtil.IS_CLUSTER) {
-			Thread.ofVirtual().start(new DeleteFilesFromEngineRunner(engineId, this.getCatalogType(),
-					filesToRemoveFromCloud.stream().toArray(String[]::new)));
+			Thread deleteFilesFromCloudThread = new Thread(new DeleteFilesFromEngineRunner(engineId,
+					this.getCatalogType(), filesToRemoveFromCloud.stream().toArray(String[]::new)));
+			deleteFilesFromCloudThread.start();
 		}
 	}
 
@@ -557,23 +548,61 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		}
 		checkSocketStatus();
 
-		List<String> searchedClasses = VectorDatabaseUtils.getIndexClasses(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey(INDEX_CLASS)) {
+			indexClass = (String) parameters.get(INDEX_CLASS);
+		}
 
 		insight.getVarStore().put(LATEST_VECTOR_SEARCH_STATEMENT,
 				new NounMetadata(question, PixelDataType.CONST_STRING));
 
+		final String TRIPLE_QUOTE = "\"\"\"";
+
 		StringBuilder callMaker = new StringBuilder();
-		// make the python method
-		callMaker.append(this.vectorDatabaseSearcher).append(".nearestNeighbor(").append("indexClasses=")
-				.append(pyList(searchedClasses)).append(", ");
-		callMaker.append("question=").append(PyUtils.pyQuote(question));
+		if (parameters.containsKey(INDEX_CLASS)) {
+			Object indexClassObj = parameters.get(INDEX_CLASS);
+			if (indexClassObj instanceof String) {
+				indexClass = (String) indexClassObj;
+				// make the python method
+				callMaker.append(this.vectorDatabaseSearcher).append(".nearestNeighbor(").append("indexClasses=['")
+						.append(indexClass).append("'], ");
+			} else if (indexClassObj instanceof Collection) {
+				indexClass = PyUtils.determineStringType(indexClassObj);
+				// make the python method
+				callMaker.append(this.vectorDatabaseSearcher).append(".nearestNeighbor(").append("indexClasses=")
+						.append(indexClass).append(", ");
+			}
+		} else {
+			// make the python method
+			callMaker.append(this.vectorDatabaseSearcher).append(".nearestNeighbor(").append("indexClasses=['")
+					.append(indexClass).append("'], ");
+		}
+
+		if (question.startsWith("\"")) {
+			question = " " + question;
+		}
+		if (question.endsWith("\"")) {
+			question = question + " ";
+		}
+		question = question.replace(TRIPLE_QUOTE, "\\\"\\\"\\\"");
+		callMaker.append("question=").append(TRIPLE_QUOTE).append(question).append(TRIPLE_QUOTE);
 
 		callMaker.append(", insight_id='").append(insight.getInsightId()).append("'");
 
+		String searchFilters = "None";
 		if (parameters.containsKey("filters")) {
 			// TODO modify so query can come from py world
 			List<IQueryFilter> filters = (List<IQueryFilter>) parameters.remove("filters");
-			callMaker.append(", filter=").append(PyUtils.pyQuote(addFilters(filters)));
+			searchFilters = addFilters(filters);
+
+			if (searchFilters.startsWith("\"")) {
+				searchFilters = " " + searchFilters;
+			}
+			if (searchFilters.endsWith("\"")) {
+				searchFilters = searchFilters + " ";
+			}
+			searchFilters = searchFilters.replace(TRIPLE_QUOTE, "\\\"\\\"\\\"");
+			callMaker.append(", filter=").append(TRIPLE_QUOTE).append(searchFilters).append(TRIPLE_QUOTE);
 		}
 
 		// make the limit, i.e. the number of responses we want
@@ -610,7 +639,7 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 		// close the method
 		callMaker.append(")");
-		classLogger.info("Running >>> {}", callMaker);
+		classLogger.info("Running >>> " + callMaker.toString());
 		List<Map<String, Object>> output = (List<Map<String, Object>>) pyTranslator.runDirectPy(insight,
 				callMaker.toString());
 		return output;
@@ -627,7 +656,6 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		if (indexClass == null || indexClass.isEmpty()) {
 			indexClass = this.defaultIndexClass;
 		}
-		Utility.requireSafePathSegment(indexClass, "index class");
 
 		File indexClassDirectory = new File(this.schemaFolder, indexClass);
 
@@ -636,17 +664,19 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		}
 
 		StringBuilder executionScript = new StringBuilder();
-		executionScript.append(searcherOf(indexClass)).append(".removeCorruptedFiles(path_to_files = ")
-				.append(PyUtils.pyQuote(indexClassDirectory.getAbsolutePath().replace("\\", FILE_SEPARATOR)))
-				.append(")");
+		executionScript.append(vectorDatabaseSearcher).append(".searchers['").append(indexClass).append("']");
+
+		executionScript.append(".removeCorruptedFiles(").append("path_to_files = '")
+				.append(indexClassDirectory.getAbsolutePath().replace("\\", FILE_SEPARATOR)).append("')");
 
 		@SuppressWarnings("unchecked")
 		Map<String, String> corruptedFilesToReason = (Map<String, String>) this.pyTranslator
 				.runDirectPy(executionScript.toString());
 
 		if (ClusterUtil.IS_CLUSTER) {
-			Thread.ofVirtual().start(new DeleteFilesFromEngineRunner(engineId, this.getCatalogType(),
-					corruptedFilesToReason.keySet().stream().toArray(String[]::new)));
+			Thread deleteFilesFromCloudThread = new Thread(new DeleteFilesFromEngineRunner(engineId,
+					this.getCatalogType(), corruptedFilesToReason.keySet().stream().toArray(String[]::new)));
+			deleteFilesFromCloudThread.start();
 		}
 
 		return corruptedFilesToReason;
@@ -654,14 +684,17 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public List<Map<String, Object>> listDocuments(Map<String, Object> parameters) {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey(INDEX_CLASS)) {
+			indexClass = (String) parameters.get(INDEX_CLASS);
+		}
 
 		checkSocketStatus();
 
 		StringBuilder listDocumentsCommand = new StringBuilder();
-		listDocumentsCommand.append(searcherOf(indexClass)).append(".list_documents()  if ")
-				.append(this.vectorDatabaseSearcher).append(".searcher_exists(").append(PyUtils.pyQuote(indexClass))
-				.append(") else []");
+		listDocumentsCommand.append(this.vectorDatabaseSearcher).append(".searchers['").append(indexClass).append("']")
+				.append(".list_documents()  if ").append(this.vectorDatabaseSearcher).append(".searcher_exists('")
+				.append(indexClass).append("') else []");
 
 		List<String> sources = (List<String>) pyTranslator.runDirectPy(listDocumentsCommand.toString());
 
@@ -672,8 +705,8 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 			for (String fileName : sources) {
 				Map<String, Object> fileInfo = new HashMap<>();
 				fileInfo.put("fileName", fileName);
-				File thisF = AbstractVectorDatabaseEngine.storedDocument(documentsDir, fileName);
-				if (thisF != null && thisF.isFile()) {
+				File thisF = new File(documentsDir, fileName);
+				if (thisF.exists() && thisF.isFile()) {
 					long fileSizeInBytes = thisF.length();
 					double fileSizeInMB = (double) fileSizeInBytes / (1024);
 					SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
@@ -707,163 +740,11 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		return VectorDatabaseTypeEnum.FAISS;
 	}
 
-	/**
-	 * Starts the FAISS python server, ensuring any legacy {@code .pkl} index files
-	 * on disk are migrated to the safe {@code .parquet}/{@code .npy} formats as
-	 * part of startup. Legacy files are detected before Python boots so the
-	 * resulting mapping can be used afterwards to reconcile the cloud copy of the
-	 * engine in cluster mode.
-	 *
-	 * @param port the port the python server should bind to
-	 */
-	@Override
-	protected void startServer(int port) {
-		// Detect any legacy .pkl files BEFORE Python starts;
-		// FAISSSearcher.__init__ will
-		// auto-migrate them to .parquet/.npy (and delete the .pkl) as part of the init
-		// script.
-		Map<String, String> pendingPickleMigrations = detectLegacyPickleFiles();
-
-		super.startServer(port);
-
-		// In cluster mode the engine folder was just hydrated from cloud and likely
-		// still contains the legacy .pkl entries we just converted locally. Push the
-		// migrated counterparts up and remove the obsolete .pkl from cloud so peers
-		// don't re-pull them.
-		if (!pendingPickleMigrations.isEmpty()) {
-			syncMigratedFilesToCloud(pendingPickleMigrations);
-		}
-	}
-
-	/**
-	 * Walks the schema folder looking for legacy pickle-format FAISS index files
-	 * ({@code *_dataset.pkl}, {@code *_vectors.pkl}, and the master
-	 * {@code dataset.pkl}/ {@code vectors.pkl} pair) under each index class and its
-	 * {@code indexed_files} subdirectory.
-	 *
-	 * @return a map from the absolute path of each legacy {@code .pkl} file to the
-	 *         absolute path of its predicted migrated counterpart
-	 *         ({@code .parquet}/{@code .npy}); empty when no legacy files are
-	 *         present or the schema folder is unavailable
-	 */
-	private Map<String, String> detectLegacyPickleFiles() {
-		Map<String, String> migrations = new HashMap<>();
-		if (this.schemaFolder == null || !this.schemaFolder.isDirectory()) {
-			return migrations;
-		}
-		File[] indexClassDirs = this.schemaFolder.listFiles(File::isDirectory);
-		if (indexClassDirs == null) {
-			return migrations;
-		}
-		for (File indexClassDir : indexClassDirs) {
-			collectLegacyPickleFiles(indexClassDir, migrations);
-			File indexedFiles = new File(indexClassDir, AbstractVectorDatabaseEngine.INDEXED_FOLDER_NAME);
-			if (indexedFiles.isDirectory()) {
-				collectLegacyPickleFiles(indexedFiles, migrations);
-			}
-		}
-		return migrations;
-	}
-
-	/**
-	 * Scans a single directory (non-recursive) for {@code .pkl} files and adds an
-	 * entry to {@code migrations} for each one whose name matches a known legacy
-	 * pattern recognised by {@link #predictMigratedPath(File)}.
-	 *
-	 * @param dir        the directory to scan; may not exist or may not contain any
-	 *                   pickle files, in which case the method returns without
-	 *                   modifying {@code migrations}
-	 * @param migrations accumulator mapping legacy pickle paths to their predicted
-	 *                   safe-format counterparts
-	 */
-	private static void collectLegacyPickleFiles(File dir, Map<String, String> migrations) {
-		File[] pklFiles = dir.listFiles((d, name) -> name.endsWith(".pkl"));
-		if (pklFiles == null) {
-			return;
-		}
-		for (File pkl : pklFiles) {
-			String safePath = predictMigratedPath(pkl);
-			if (safePath != null) {
-				migrations.put(pkl.getAbsolutePath(), safePath);
-			}
-		}
-	}
-
-	/**
-	 * Predicts the on-disk path that a legacy FAISS pickle file will have after the
-	 * Python-side migration completes. Vector pickles ({@code *vectors.pkl}) become
-	 * {@code .npy} and dataset pickles ({@code *dataset.pkl}) become
-	 * {@code .parquet}, matching the conversion logic in {@code FAISSSearcher}.
-	 *
-	 * @param pklFile the legacy pickle file
-	 * @return the absolute path of the migrated counterpart, or {@code null} if the
-	 *         file name does not match a recognised legacy pattern
-	 */
-	private static String predictMigratedPath(File pklFile) {
-		String name = pklFile.getName();
-		String safeName;
-		// Vector pickles -> .npy ; dataset pickles -> .parquet (matches FAISSSearcher
-		// migration)
-		if (name.endsWith("vectors.pkl")) {
-			safeName = name.substring(0, name.length() - ".pkl".length()) + ".npy";
-		} else if (name.endsWith("dataset.pkl")) {
-			safeName = name.substring(0, name.length() - ".pkl".length()) + ".parquet";
-		} else {
-			return null;
-		}
-		return new File(pklFile.getParent(), safeName).getAbsolutePath();
-	}
-
-	/**
-	 * Reconciles the cloud copy of the engine after a local pickle-to-safe-format
-	 * migration: uploads the newly produced {@code .parquet}/{@code .npy} files and
-	 * deletes the obsolete {@code .pkl} entries from cloud storage so peers don't
-	 * re-hydrate them on their next startup. A no-op when not running in cluster
-	 * mode.
-	 *
-	 * <p>
-	 * If Python failed to produce a migrated file the cloud copy is left untouched
-	 * for that entry so a subsequent startup can retry the migration.
-	 *
-	 * @param migrations map from legacy pickle paths to their migrated
-	 *                   counterparts, as produced by
-	 *                   {@link #detectLegacyPickleFiles()}
-	 */
-	private void syncMigratedFilesToCloud(Map<String, String> migrations) {
-		if (!ClusterUtil.IS_CLUSTER || migrations.isEmpty()) {
-			return;
-		}
-		List<String> safePaths = new ArrayList<>();
-		List<String> legacyPathsToDelete = new ArrayList<>();
-		for (Map.Entry<String, String> entry : migrations.entrySet()) {
-			// Only push the migrated counterpart if Python actually produced it, and only
-			// remove the matching .pkl from cloud in that same case. If something went
-			// wrong with the conversion we leave the cloud copy alone so a future startup
-			// can retry the migration.
-			if (new File(entry.getValue()).exists()) {
-				safePaths.add(entry.getValue());
-				legacyPathsToDelete.add(entry.getKey());
-			} else {
-				classLogger.warn(
-						"Expected migrated FAISS index file '{}' missing after Python init; leaving legacy '{}' in cloud so a future startup can retry the migration",
-						entry.getValue(), entry.getKey());
-			}
-		}
-		String[] toUpload = safePaths.toArray(new String[0]);
-		String[] toDelete = legacyPathsToDelete.toArray(new String[0]);
-
-		classLogger.info(
-				"FAISS pickle migration: pushing {} safe-format file(s) to cloud and removing {} legacy .pkl entry/entries for engine '{}'",
-				toUpload.length, toDelete.length, this.engineId);
-
-		if (toUpload.length > 0) {
-			Thread.ofVirtual().start(new CopyFilesToEngineRunner(engineId, this.getCatalogType(), toUpload));
-		}
-		if (toDelete.length > 0) {
-			Thread.ofVirtual().start(new DeleteFilesFromEngineRunner(engineId, this.getCatalogType(), toDelete));
-		}
-	}
-
+	////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////
+	////////////////////////////////////////////////////////////////////////
 	////////////////////////////////////////////////////////////////////////
 
 	/**
@@ -1148,4 +1029,17 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		return colName;
 	}
 
+//	public static void main(String[] args) throws Exception {
+//		Properties tempSmss = new Properties();
+//		tempSmss.put("CONNECTION_URL", "Semoss_Dev/vector/");
+//		tempSmss.put("VECTOR_TYPE", "FAISS");
+//		tempSmss.put("INDEX_CLASSES", "default");
+//		tempSmss.put("ENCODER_TYPE", "huggingface");
+//		tempSmss.put("ENCODER_NAME", "sentence-transformers/paraphrase-mpnet-base-v2");
+//		
+//		FaissDatabaseEngine engine = new FaissDatabaseEngine();
+//		engine.open(tempSmss);
+//		
+//		engine.close();
+//	}
 }

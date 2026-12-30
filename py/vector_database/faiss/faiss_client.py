@@ -1,50 +1,19 @@
-from typing import List, Dict, Union, Optional, Tuple
-import atexit
+from typing import List, Dict, Union, Optional, Any, Tuple
+from datasets import Dataset, concatenate_datasets, disable_caching, Value
 import logging
-import threading
-from concurrent.futures import Future, ThreadPoolExecutor
 
 import pandas as pd
 import faiss
 import numpy as np
+import pickle
 import os
 import glob
 import re
 
 # CFG/SEMOSS packages
 from gaas_gpt_model import ModelEngine
-from genai_client.constants import EMBEDDING_PURPOSE, EmbeddingPurpose
 from ..constants import ENCODING_OPTIONS
 from ..utils.bm25_client import BM25Searcher
-from ._legacy_pickle_migration import migrate_pickle_to_safe
-
-# ---------------------------------------------------------------------------
-# Shared warmup pool
-# ---------------------------------------------------------------------------
-# Lazily-created process-wide thread pool used to load cold-start state
-# (today: BM25 index + JSON corpus) in the background while __init__ returns.
-# The on-disk loads are I/O bound, so two workers is enough to overlap the
-# common case of one or two engines opening at once without saturating disk.
-# Callers retrieve the value through a Future (`bm25_searcher` property), so
-# the second-through-Nth caller naturally awaits the in-flight load rather
-# than starting a duplicate.
-_WARMUP_EXECUTOR: Optional[ThreadPoolExecutor] = None
-_WARMUP_EXECUTOR_LOCK = threading.Lock()
-
-
-def _warmup_executor() -> ThreadPoolExecutor:
-    global _WARMUP_EXECUTOR
-    if _WARMUP_EXECUTOR is None:
-        with _WARMUP_EXECUTOR_LOCK:
-            if _WARMUP_EXECUTOR is None:
-                _WARMUP_EXECUTOR = ThreadPoolExecutor(
-                    max_workers=2, thread_name_prefix="faiss-warmup"
-                )
-                atexit.register(
-                    _WARMUP_EXECUTOR.shutdown, wait=False, cancel_futures=True
-                )
-    return _WARMUP_EXECUTOR
-
 
 class FAISSSearcher:
     """
@@ -63,7 +32,7 @@ class FAISSSearcher:
         enable_hybrid_search: bool = True,
     ):
         self.class_logger = logging.getLogger(__name__)
-
+        
         self._device_loaded = False
         self._device = None
 
@@ -77,12 +46,11 @@ class FAISSSearcher:
         self.default_sort_direction = default_sort_direction
         self.base_path = base_path
 
-        # One-shot conversion of any legacy .pkl files to safe formats (.parquet/.npy).
-        migrate_pickle_to_safe(base_path)
+        disable_caching()
 
         # Load existing files
-        master_dataset_path = os.path.join(base_path, "dataset.parquet")
-        master_vector_path = os.path.join(base_path, "vectors.npy")
+        master_dataset_path = os.path.join(base_path, "dataset.pkl")
+        master_vector_path = os.path.join(base_path, "vectors.pkl")
 
         if not os.path.exists(master_dataset_path) or not os.path.exists(
             master_vector_path
@@ -92,19 +60,12 @@ class FAISSSearcher:
             self.load_dataset(master_dataset_path)
             self.load_encoded_vectors(master_vector_path)
 
-        # BM25 components are kicked off in a background warmup thread when hybrid
-        # search is enabled: the JSON corpus + bm25s file load is I/O-heavy and
-        # would otherwise dominate cold-start. Callers retrieve the searcher via
-        # the `bm25_searcher` property, which awaits the same Future - so a
-        # request that lands before the warmup finishes just blocks on it
-        # instead of starting a duplicate load. If hybrid is disabled or the
-        # background load fails we fall back to building inline on first access.
+        # BM25 components
+        self.bm25_searcher = None
         self.enable_hybrid_search = enable_hybrid_search
-        self._bm25_searcher = None
-        self._bm25_lock = threading.Lock()
-        self._bm25_future: Optional[Future] = None
         if self.enable_hybrid_search:
-            self._bm25_future = _warmup_executor().submit(self._build_bm25_searcher)
+            self.bm25_searcher = BM25Searcher(base_path=base_path)
+            self.bm25_searcher.generate_and_load_bm25_index(self.ds)
 
         self.rerank = False
         self.reranker_model = None
@@ -118,8 +79,8 @@ class FAISSSearcher:
 
     @ds.setter
     def ds(self, value):
-        if value is not None and not isinstance(value, pd.DataFrame):
-            raise TypeError("ds must be a pandas.DataFrame")
+        if value is not None and not isinstance(value, (pd.DataFrame, Dataset)):
+            raise TypeError("ds must be a pd.DataFrame or Dataset")
         self._ds = value
 
     @property
@@ -152,50 +113,7 @@ class FAISSSearcher:
             raise TypeError("base_path must be a string")
         self._base_path = value
 
-    @property
-    def bm25_searcher(self):
-        """Return the BM25 searcher, awaiting the background warmup if needed.
-
-        Returns None when hybrid search is disabled. Otherwise:
-          - If `__init__` submitted a warmup Future and it's still running,
-            this blocks until the Future completes; concurrent callers all
-            await the same Future (no duplicate loads).
-          - If the warmup Future failed, falls back to an inline build under a
-            lock so subsequent reads don't keep re-raising the original error.
-          - If `__init__` never submitted a warmup (e.g. the field was reset),
-            builds inline under the lock.
-        After the first successful load the cached searcher is returned with
-        no synchronization overhead.
-        """
-        if not self.enable_hybrid_search:
-            return None
-        if self._bm25_searcher is not None:
-            return self._bm25_searcher
-        with self._bm25_lock:
-            if self._bm25_searcher is not None:
-                return self._bm25_searcher
-            future = self._bm25_future
-            if future is not None:
-                try:
-                    self._bm25_searcher = future.result()
-                except Exception:
-                    self.class_logger.exception(
-                        "Background BM25 warmup failed; building inline"
-                    )
-                finally:
-                    self._bm25_future = None
-            if self._bm25_searcher is None:
-                self._bm25_searcher = self._build_bm25_searcher()
-            return self._bm25_searcher
-
-    def _build_bm25_searcher(self) -> BM25Searcher:
-        """Construct and load the BM25 searcher. Called either by the background
-        warmup or inline from the `bm25_searcher` property as a fallback."""
-        searcher = BM25Searcher(base_path=self.base_path)
-        searcher.generate_and_load_bm25_index(self.ds)
-        return searcher
-
-    # ensure that device is lazy loaded to avoid heavy torch import as long as possible
+	# ensure that device is lazy loaded to avoid heavy torch import as long as possible
     def __getattr__(self, name):
         """
         Called only if 'name' is not found in the normal attribute dictionary.
@@ -206,9 +124,7 @@ class FAISSSearcher:
                 self._init_device()
             return self._device
         # If it's not the special attribute, raise AttributeError
-        raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute '{name}'"
-        )
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def _init_device(self):
         """
@@ -216,12 +132,37 @@ class FAISSSearcher:
         """
         self.class_logger.info(f"Loading torch in faiss client")
         import torch
-
         self._device = (
             torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
         )
         self._device_loaded = True
         self.class_logger.info(f"Done loading torch in faiss client")
+
+    def _concatenate_columns(
+        self,
+        row: Dict[str, Any],
+        target_column: str,
+        columns_to_index: List[str] = None,
+        separator: str = "\n",
+    ) -> Dict[str, str]:
+        """
+        Given a set of Index Classes, find the closest match(es) using FAISSearcher.nearestNeighbor across all index classes.
+
+        Args:
+            row (`Dict[str, Any]`): A row dictionary in a dataset
+            results (`Optional[Union[int, None]]`): The column name or key for the concatenated column values
+            columns_to_index (`List[str]`): A list containing the column names to be concatenated
+            separator (`str`): The value to separate the concatenated values by
+
+        Return:
+            `Dict[str, str]` A dictionary containing the new column name as the key and the concatenated columns as a the value.
+        """
+        text = ""
+        for col in columns_to_index:
+            text += str(row[col])
+            text += separator
+
+        return {target_column: text}
 
     def nearestNeighbor(
         self,
@@ -283,9 +224,9 @@ class FAISSSearcher:
     ):
         """Perform hybrid BM25 + vector search"""
         if columns_to_return is None:
-            columns_to_return = list(self.ds.columns)
+            columns_to_return = list(self.ds.features)
 
-        fusion_limit = max(total_limit * 2, limit * 2, 20)
+        fusion_limit = max(total_limit * 2, limit * 2,  20)
 
         # 1. Do vector search
         vector_results = self._vector_only_search(
@@ -312,7 +253,8 @@ class FAISSSearcher:
             filter_ids = self._filter_dataset(filter)
             filter_ids_set = set(filter_ids)
             bm25_results = [
-                result for result in bm25_results if result["idx"] in filter_ids_set
+                result for result in bm25_results
+                if result["idx"] in filter_ids_set
             ]
 
         # 3. Combine using reciprocal rank fusion
@@ -350,12 +292,10 @@ class FAISSSearcher:
     ) -> List[Dict]:
         """Original vector-only search logic"""
         if columns_to_return is None:
-            columns_to_return = list(self.ds.columns)
+            columns_to_return = list(self.ds.features)
 
         search_vector = self.embeddings_engine.embeddings(
-            strings_to_embed=[question],
-            param_dict={EMBEDDING_PURPOSE: EmbeddingPurpose.QUERY.value},
-            insight_id=insight_id,
+            strings_to_embed=[question], insight_id=insight_id
         )
 
         if isinstance(search_vector, List):
@@ -413,7 +353,7 @@ class FAISSSearcher:
         final_output = []
         for _, row in samples_df.iterrows():
             output = {"Score": row["distances"], "idx": int(row["ann"])}
-            data_row = self.ds.iloc[int(row["ann"])]
+            data_row = self.ds[int(row["ann"])]
             output.update({col: data_row[col] for col in columns_to_return})
             final_output.append(output)
 
@@ -608,7 +548,7 @@ class FAISSSearcher:
         Get the unique list of documents
         """
         if self.ds is not None:
-            return self.ds["Source"].unique().tolist()
+            return self.ds.unique("Source")
 
         return []
 
@@ -617,14 +557,14 @@ class FAISSSearcher:
         Get the list of all the records
         """
         if self.ds is not None:
-            return self.ds.sort_values(by=["Source", "Divider", "Part"]).to_dict(
-                "records"
-            )
+            return self.ds.sort(column_names=["Source", "Divider", "Part"]).to_list()
 
         return []
 
     def _filter_dataset(self, filter: str) -> List[int]:
-        return self.ds.query(filter).index.to_list()
+        filterDf = self.ds.to_pandas()
+
+        return filterDf.query(filter).index.to_list()
 
     def load_dataset(self, dataset_location: str) -> None:
         """
@@ -632,88 +572,116 @@ class FAISSSearcher:
 
         Args:
         dataset_location(`str`):
-            The file path to the stored dataset. Supported file types are csv and parquet.
-            Legacy `.pkl` paths are transparently rewritten to `.parquet` for callers that
-            still reference the old extension.
+            The file path to the stored dataset. Currently only csv and pkl file types are supported
 
         Returns:
         `None`
         """
-        if dataset_location.endswith(".pkl"):
-            self.class_logger.warning(
-                "load_dataset called with legacy .pkl path; reading the migrated .parquet file instead: %s",
-                dataset_location,
-            )
-            dataset_location = dataset_location[: -len(".pkl")] + ".parquet"
         self.ds = self._load_dataset(dataset_location=dataset_location)
 
-    def _load_dataset(self, dataset_location: str) -> pd.DataFrame:
+    def _load_dataset(self, dataset_location: str) -> Union[Dataset, pd.DataFrame]:
         """
         Internal method to load the dataset based on its file type.
 
         Args:
         dataset_location(`str`):
-            The file path to the stored dataset. Supported file types are csv and parquet.
+            The file path to the stored dataset. Currently only csv and pkl file types are supported
 
         Returns:
-        `pd.DataFrame`
+        `None`
         """
-        loaded_dataset = None
         if dataset_location.endswith(".csv"):
-            for encoding in tuple(ENCODING_OPTIONS):
-                try:
-                    loaded_dataset = pd.read_csv(dataset_location, encoding=encoding)
-                    break
-                except Exception:
-                    continue
-            if loaded_dataset is None:
-                raise Exception(
-                    "Unable to read the file with any of the specified encodings"
+            try:
+                loaded_dataset = Dataset.from_csv(
+                    path_or_paths=dataset_location,
+                    encoding="utf-8",
+                    keep_in_memory=True,
                 )
-        elif dataset_location.endswith(".parquet"):
-            loaded_dataset = pd.read_parquet(dataset_location)
+            except:
+                for encoding in ENCODING_OPTIONS:
+                    try:
+                        temp_df = pd.read_csv(dataset_location, encoding=encoding)
+                        loaded_dataset = Dataset.from_pandas(temp_df)
+                        break
+                    except:
+                        continue
+                else:
+                    # The else clause is executed if the loop completes without encountering a break
+                    raise Exception(
+                        "Unable to read the file with any of the specified encodings"
+                    )
+
+        elif dataset_location.endswith(".pkl"):
+            with open(dataset_location, "rb") as file:
+                loaded_dataset = pickle.load(file)
         else:
             raise ValueError(
                 "Dataset creation for provided file type has not been defined"
             )
 
+        assert isinstance(loaded_dataset, Dataset)
+
+        dataset_columns = list(loaded_dataset.features)
+
+        extracted_with_cfg = all(
+            col in dataset_columns
+            for col in ["Source", "Divider", "Part", "Tokens", "Content"]
+        )
+        if isinstance(loaded_dataset, Dataset) and extracted_with_cfg:
+
+            if "Modality" not in dataset_columns:
+                loaded_dataset = loaded_dataset.add_column(
+                    "Modality", ["text" for i in range(loaded_dataset.num_rows)]
+                )
+
+            # to be safe, force all columns
+            new_features = loaded_dataset.features.copy()
+            new_features["Source"] = Value(dtype="string", id=None)
+            new_features["Divider"] = Value(dtype="string", id=None)
+            new_features["Part"] = Value(dtype="string", id=None)
+            new_features["Tokens"] = Value(dtype="int64", id=None)
+            new_features["Content"] = Value(dtype="string", id=None)
+
+            try:
+                loaded_dataset = loaded_dataset.cast(new_features, keep_in_memory=True)
+            except AttributeError:
+                # This catch is required due to a version change in the datasets package
+                # Previously, there was no attribute called _batches which is required with the new `cast` method. This is missing from the pickle file
+                # The solution is to reconstruct the dataset from a pandas frame
+                try:
+                    loaded_dataset = Dataset.from_pandas(loaded_dataset.to_pandas())
+                except AttributeError:
+                    loaded_dataset = Dataset.from_pandas(
+                        loaded_dataset.data.to_pandas()
+                    )
+                loaded_dataset = loaded_dataset.cast(new_features, keep_in_memory=True)
+
+        elif isinstance(loaded_dataset, pd.DataFrame) and extracted_with_cfg:
+            if "Modality" not in dataset_columns:
+                loaded_dataset["Modality"] = "text"
+
+            # to be safe, force all columns
+            loaded_dataset["Source"] = loaded_dataset["Source"].astype(str)
+            loaded_dataset["Divider"] = loaded_dataset["Divider"].astype(str)
+            loaded_dataset["Part"] = loaded_dataset["Part"].astype(str)
+            loaded_dataset["Tokens"] = loaded_dataset["Tokens"].astype(int)
+            loaded_dataset["Content"] = loaded_dataset["Content"].astype(str)
+
         return loaded_dataset
 
     def save_dataset(self, dataset_location: str) -> None:
         """
-        Utility method to save datasets from object onto the disk as Parquet.
+        Utility method to save datasets from object onto the disk.
 
         Args:
         dataset_location(`str`):
-            The file path to the write the dataset. Must end in `.parquet`.
+            The file path to the write the dataset.
 
         Returns:
         `None`
         """
-        if not isinstance(self.ds, pd.DataFrame):
-            raise TypeError(
-                f"save_dataset requires pandas.DataFrame, got {type(self.ds).__name__}"
-            )
-        # Normalize columns to canonical dtypes before writing. Per-source
-        # parquet files can disagree on Divider/Part dtype (legacy HF-Dataset
-        # writes used string; pandas inference from CSV can yield int), and the
-        # concatenation produces an object column with mixed Python types that
-        # pyarrow refuses to serialize.
-        self._enforce_canonical_schema(self.ds)
-        self.ds.to_parquet(dataset_location, index=False)
-
-    @staticmethod
-    def _enforce_canonical_schema(df: pd.DataFrame) -> None:
-        """Cast the standard CFG columns to their canonical dtypes in place.
-
-        Cheap when columns already have the expected dtype, so it can be called
-        at every write site without paying a noticeable cost in the common case.
-        """
-        for col in ("Source", "Divider", "Part", "Content"):
-            if col in df.columns:
-                df[col] = df[col].astype(str)
-        if "Tokens" in df.columns:
-            df["Tokens"] = df["Tokens"].astype("int64")
+        with open(dataset_location, "wb") as file:
+            pickle.dump(self.ds, file)
 
     def load_encoded_vectors(self, encoded_vectors_location: str) -> None:
         """
@@ -721,19 +689,11 @@ class FAISSSearcher:
 
         Args:
         encoded_vectors_location(`str`):
-            The file path to the stored embeddings file. Supported file type is `.npy`.
-            Legacy `.pkl` paths are transparently rewritten to `.npy` for callers that
-            still reference the old extension.
+            The file path to the stored embeddings file. Currently only npy and pkl file types are supported
 
         Returns:
         `None`
         """
-        if encoded_vectors_location.endswith(".pkl"):
-            self.class_logger.warning(
-                "load_encoded_vectors called with legacy .pkl path; reading the migrated .npy file instead: %s",
-                encoded_vectors_location,
-            )
-            encoded_vectors_location = encoded_vectors_location[: -len(".pkl")] + ".npy"
         self.encoded_vectors = self._load_encoded_vectors(
             encoded_vectors_location=encoded_vectors_location
         )
@@ -754,19 +714,16 @@ class FAISSSearcher:
 
         Args:
         encoded_vectors_location(`str`):
-            The file path to the stored embeddings file. Only `.npy` files are supported.
+            The file path to the stored embeddings file. Currently only npy and pkl file types are supported
 
         Returns:
         `None`
         """
-        if not encoded_vectors_location.endswith(".npy"):
-            raise ValueError(
-                f"Encoded vectors must be loaded from a .npy file, got: {encoded_vectors_location}"
-            )
-        # allow_pickle=False ensures np.load cannot deserialize arbitrary Python objects.
-        encoded_vectors = np.load(
-            encoded_vectors_location, allow_pickle=False, mmap_mode="r"
-        )
+        if encoded_vectors_location.endswith(".npy"):
+            encoded_vectors = np.load(encoded_vectors_location)
+        else:
+            with open(encoded_vectors_location, "rb") as file:
+                encoded_vectors = pickle.load(file)
 
         assert isinstance(encoded_vectors, np.ndarray)
 
@@ -774,32 +731,33 @@ class FAISSSearcher:
 
     def save_encoded_vectors(self, encoded_vectors_location: str) -> None:
         """
-        Utility method to save embeddings from object onto the disk as a `.npy` file.
+        Utility method to save embeddings from object onto the disk.
 
         Args:
         encoded_vectors_location(`str`):
-            The file path to the write the dataset. Must end in `.npy`.
+            The file path to the write the dataset.
 
         Returns:
         `None`
         """
-        np.save(encoded_vectors_location, self.encoded_vectors, allow_pickle=False)
+        with open(encoded_vectors_location, "wb") as file:
+            pickle.dump(self.encoded_vectors, file)
 
     def _concatenate_datasets(
         self,
-        datasets: List[pd.DataFrame],
-    ) -> pd.DataFrame:
+        datasets: Union[List[Dataset], List[pd.DataFrame]],
+    ) -> Union[Dataset, pd.DataFrame]:
         """
-        Internal utility method to concatenate a list of pandas DataFrames.
+        Interal utility method to concatenate datasets depending on the class type. Either pandas.DataFrame or datasets.Dataset
 
         Args:
-        datasets(`List[pd.DataFrame]`):
-            A list of DataFrames to concatenate.
+        datasets(`Union[List[Dataset], List[pd.DataFrame]]`):
+            A list of datasets where all the datasets of only of one type. Either pandas.DataFrame or datasets.Dataset
 
         Returns:
-        `pd.DataFrame`
+        `Union[Dataset, pd.DataFrame]`
         """
-        return pd.concat(datasets, ignore_index=True)
+        return concatenate_datasets(datasets)
 
     def addDocument(
         self,
@@ -828,18 +786,20 @@ class FAISSSearcher:
         if self.enable_hybrid_search and self.ds is not None:
             try:
                 # Extract all text content for BM25 indexing
-                if "Content" in self.ds.columns:
-                    all_texts = list(self.ds["Content"])
+                if "Content" in self.ds.features:
+                    all_texts = self.ds["Content"]
                 else:
                     # Fallback: concatenate all text fields
                     all_texts = []
                     for i in range(len(self.ds)):
-                        row = self.ds.iloc[i]
-                        text_parts = [
-                            value for value in row.values if isinstance(value, str)
-                        ]
+                        row = self.ds[i]
+                        text_parts = []
+                        for key, value in row.items():
+                            if isinstance(value, str):
+                                text_parts.append(value)
                         all_texts.append(" ".join(text_parts))
 
+                # TODO - would be good to grab ds of new records only to build
                 if self.bm25_searcher is not None:
                     self.bm25_searcher.build_bm25_index(all_texts)
 
@@ -896,40 +856,39 @@ class FAISSSearcher:
 
         # loop through and embed new docs
         for document in documentFileLocation:
-            # Create the DataFrame for every file
+            # Create the Dataset for every file
             dataset = self._load_dataset(dataset_location=document)
 
             # Change the unit of work
             # From being the document
             # To the individual source inside the document
-            sources = dataset["Source"].unique().tolist()
+            sources = dataset.unique("Source")
             for source_name in sources:
-                source_dataset = dataset[dataset["Source"] == source_name].reset_index(
-                    drop=True
+                source_dataset = dataset.filter(
+                    lambda dataset: dataset["Source"] == source_name
                 )
 
                 # Get the directory path and the base filename without extension
                 directory, base_filename = os.path.split(document)
-                dataset_extension = ".parquet"
-                vector_extension = ".npy"
+                new_file_extension = ".pkl"
 
                 if columns_to_index == None or len(columns_to_index) == 0:
-                    columns_to_index = list(source_dataset.columns)
+                    columns_to_index = list(source_dataset.features)
 
                 # save the dataset, this is for efficiency after removing docs
                 new_file_path = os.path.join(
-                    directory, source_name + "_dataset" + dataset_extension
+                    directory, source_name + "_dataset" + new_file_extension
                 )
 
                 # if applicable, create the concatenated columns
-                if len(source_dataset) > 0:
-                    # vectorized equivalent of mapping `_concatenate_columns`: build a
-                    # target_column whose value for each row is
-                    # `<v0><sep><v1><sep>...<vn-1><sep>` (note trailing separator,
-                    # preserved for parity with the previous Dataset.map behavior).
-                    parts = source_dataset[columns_to_index].astype(str)
-                    source_dataset[target_column] = parts.apply(
-                        lambda row: separator.join(row) + separator, axis=1
+                if source_dataset.num_rows > 0:
+                    source_dataset = source_dataset.map(
+                        self._concatenate_columns,
+                        fn_kwargs={
+                            "columns_to_index": columns_to_index,
+                            "target_column": target_column,
+                            "separator": separator,
+                        },
                     )
 
                     # transform chunks into keywords
@@ -939,17 +898,23 @@ class FAISSSearcher:
                     ):
                         keywords_for_target_col = (
                             self.keyword_engine.keyword_extraction(
-                                input=list(source_dataset[target_column]),
+                                input=source_dataset[target_column],
                                 insight_id=insight_id,
                                 param_dict=keyword_search_params,
                             )
                         )
-                        source_dataset[target_column] = keywords_for_target_col
+                        # source_dataset = source_dataset.add_column(target_column, keywords_for_target_col)
+                        source_dataset = source_dataset.remove_columns(
+                            column_names=target_column
+                        )
+                        source_dataset = source_dataset.add_column(
+                            target_column, keywords_for_target_col
+                        )
 
                     # get the embeddings for the document
+                    # vectors = self.embeddings_engine.get_embeddings(dataset[target_column])
                     vectors = self.embeddings_engine.embeddings(
-                        strings_to_embed=list(source_dataset[target_column]),
-                        param_dict={EMBEDDING_PURPOSE: EmbeddingPurpose.DOCUMENT.value},
+                        strings_to_embed=source_dataset[target_column],
                         insight_id=insight_id,
                     )
                     vectors = np.array(vectors[0]["response"], dtype=np.float32)
@@ -957,15 +922,16 @@ class FAISSSearcher:
 
                     columns_to_remove.append(target_column)
                     columns_to_drop = list(
-                        set(columns_to_remove).intersection(set(source_dataset.columns))
+                        set(columns_to_remove).intersection(
+                            set(source_dataset.features)
+                        )
                     )
-                    source_dataset = source_dataset.drop(columns=columns_to_drop)
+                    source_dataset = source_dataset.remove_columns(
+                        column_names=columns_to_drop
+                    )
 
-                    # Keep per-source files dtype-consistent so subsequent
-                    # `_validateEmbeddingFiles` concatenations don't produce
-                    # mixed-type columns that fail pyarrow serialization.
-                    self._enforce_canonical_schema(source_dataset)
-                    source_dataset.to_parquet(new_file_path, index=False)
+                    with open(new_file_path, "wb") as file:
+                        pickle.dump(source_dataset, file)
 
                     # add the created source_dataset file path
                     createDocumentsResponse["createdDocuments"].append(new_file_path)
@@ -974,12 +940,14 @@ class FAISSSearcher:
                     if type(self.tokenizer).__name__ == "HuggingfaceTokenizer":
                         faiss.normalize_L2(vectors)
 
-                    # write out the vectors as a .npy file (no pickle)
+                    # write out the vectors with the same file name
+                    # Change the file extension to ".pkl"
                     new_file_path = os.path.join(
                         directory,
-                        source_name + "_vectors" + vector_extension,
+                        source_name + "_vectors" + new_file_extension,
                     )
-                    np.save(new_file_path, vectors, allow_pickle=False)
+                    with open(new_file_path, "wb") as file:
+                        pickle.dump(vectors, file)
 
                     # add the created embeddings file path
                     createDocumentsResponse["createdDocuments"].append(new_file_path)
@@ -1046,12 +1014,8 @@ class FAISSSearcher:
         """
         indexed_files_path = os.path.join(path_to_files, "indexed_files")
 
-        # If any legacy .pkl files remain in this subtree, convert them now so the
-        # globs below find their migrated counterparts.
-        migrate_pickle_to_safe(path_to_files)
-
-        # List all vector files in the directory
-        all_vector_files = glob.glob(os.path.join(indexed_files_path, "*_vectors.npy"))
+        # List all pdfs files in the directory
+        all_vector_files = glob.glob(os.path.join(indexed_files_path, "*_vectors.pkl"))
 
         valid_datasets_and_vectors = []
         corrupted_file_sets: List[Tuple] = []
@@ -1061,8 +1025,8 @@ class FAISSSearcher:
             # get the basename of the file
             # all csvs, datasets and vectors should contain this base name
             vector_filename = os.path.basename(full_vector_path)
-            base_filename = vector_filename.split("_vectors.npy")[0]
-            dataset_filename = base_filename + "_dataset.parquet"
+            base_filename = vector_filename.split("_vectors.pkl")[0]
+            dataset_filename = base_filename + "_dataset.pkl"
 
             full_dataset_path = os.path.join(indexed_files_path, dataset_filename)
             full_vector_path = os.path.join(indexed_files_path, vector_filename)
@@ -1102,30 +1066,31 @@ class FAISSSearcher:
 
         # bind the valid datasets and vectors
         if len(valid_datasets_and_vectors) > 0:
-            dfs = [d for d, _ in valid_datasets_and_vectors]
-            vecs = [v for _, v in valid_datasets_and_vectors]
-
-            self.ds = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
-            self.encoded_vectors = (
-                np.concatenate(vecs, axis=0) if len(vecs) > 1 else vecs[0]
-            )
+            self.ds = valid_datasets_and_vectors[0][0]
+            self.encoded_vectors = valid_datasets_and_vectors[0][1]
             self.vector_dimensions = self.encoded_vectors.shape
 
-            encoded_vectors_location = os.path.join(path_to_files, "vectors.npy")
-            dataset_location = os.path.join(path_to_files, "dataset.parquet")
+            # loop through and concatenate the others if any
+            for dataset, vectors in valid_datasets_and_vectors[1:]:
+                self.ds = self._concatenate_datasets([self.ds, dataset])
+                self.encoded_vectors = np.concatenate(
+                    (self.encoded_vectors, vectors), axis=0
+                )
+
+            encoded_vectors_location = os.path.join(path_to_files, "vectors.pkl")
+            dataset_location = os.path.join(path_to_files, "dataset.pkl")
             self.save_encoded_vectors(encoded_vectors_location=encoded_vectors_location)
             self.save_dataset(dataset_location=dataset_location)
             created_documents.append(encoded_vectors_location)
             created_documents.append(dataset_location)
 
-            if (
-                self.metric_type_is_cosine_similarity
-                and self.vector_dimensions is not None
+            if (self.metric_type_is_cosine_similarity) and (
+                self.vector_dimensions != None
             ):
                 self.index = faiss.index_factory(
                     self.vector_dimensions[1], "Flat", faiss.METRIC_INNER_PRODUCT
                 )
-            elif self.vector_dimensions is not None:
+            elif self.vector_dimensions != None:
                 self.index = faiss.IndexFlatL2(self.vector_dimensions[1])
 
             if self.encoded_vectors is not None:
@@ -1163,7 +1128,12 @@ class FAISSSearcher:
 
         Returns `bool`
         """
-        if self.ds is None or len(self.ds.columns) == 0 or len(self.ds) == 0:
+        if (
+            (self.ds == None)
+            or (list(self.ds.features) == [])
+            or (len(list(self.ds.features)) == 0)
+            or (self.ds.num_rows == 0)
+        ):
             return False
         else:
             return True
@@ -1187,15 +1157,15 @@ class FAISSSearcher:
         for _, row in samples_df.iterrows():
             output = {}
             output.update({"Score": row["distances"]})
-            data_row = self.ds.iloc[int(row["ann"])]
+            data_row = self.ds[int(row["ann"])]
             output.update({col: data_row[col] for col in columns_to_return})
 
             # this is not pythonic but let us try this for now
             try:
-                if "Content" in data_row.index:
+                if "Content" in data_row.keys():
                     content = data_row["Content"]
                 else:
-                    content = " ".join([str(val) for val in data_row.values])
+                    content = " ".join([str(val) for val in data_row.values()])
 
                 score = self.cross_encode([[question, content]])
                 output.update({"Rerank_Score": score})

@@ -27,18 +27,18 @@
  *******************************************************************************/
 package prerna.reactor.algorithms;
 
-import java.util.Map;
-
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+
+import com.google.gson.Gson;
 
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Utility;
 
 /**
  * Evaluates JSON Logic rules against provided data using the base Semoss Python
@@ -48,15 +48,12 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  * serialized as JSON.
  * 
  * Usage: JsonLogic(rule=["{\">=\": [{\"var\": \"age\"}, 21]}"],
- * data=["{\"age\": 25}"]) Returns: true (no additional return)
- *
- * Failed rule: JsonLogic(rule=["{\">=\": [{\"var\": \"age\"}, 21]}"],
- * data=["{\"age\": 18}"]) Returns: false, with additional return "Condition
- * failed for age: 18.0 >= 21.0"
+ * data=["{\"age\": 25}"]) Returns: true
  */
 public class JsonLogicReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(JsonLogicReactor.class);
+	private static final Logger logger = LogManager.getLogger(JsonLogicReactor.class);
+	private static final Gson gson = new Gson();
 
 	public JsonLogicReactor() {
 		this.keysToGet = new String[] { "rule", "data" };
@@ -67,29 +64,29 @@ public class JsonLogicReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 
-		String ruleJson = this.keyValue.get("rule");
+		String ruleJson = Utility.decodeURIComponent(this.keyValue.get("rule"));
 		if (ruleJson == null || ruleJson.trim().isEmpty()) {
 			throw new SemossPixelException("Rule parameter is required and cannot be empty");
 		}
 
-		String dataJson = this.keyValue.get("data");
+		String dataJson = Utility.decodeURIComponent(this.keyValue.get("data"));
 
 		try {
-			classLogger.info("Evaluating JSON Logic rule");
-			Map<?, ?> evaluation = evaluateWithPython(ruleJson, dataJson);
-			Object result = evaluation.get("result");
-			classLogger.info("JSON Logic evaluation completed successfully");
+			logger.info("Evaluating JSON Logic rule");
+
+			Object result = evaluateWithPython(ruleJson, dataJson);
+
+			logger.info("JSON Logic evaluation completed successfully");
+
 			PixelDataType returnType = determineReturnType(result);
-			NounMetadata noun = new NounMetadata(result, returnType);
-			if (evaluation.get("reason") instanceof String) {
-				noun.addAdditionalReturn(new NounMetadata(evaluation.get("reason"), PixelDataType.CONST_STRING));
-			}
-			return noun;
+
+			return new NounMetadata(result, returnType);
+
 		} catch (com.google.gson.JsonSyntaxException e) {
-			classLogger.error("Invalid JSON syntax in rule or data: {}", e.getMessage());
+			logger.error("Invalid JSON syntax in rule or data: {}", e.getMessage());
 			throw new SemossPixelException("Invalid JSON syntax: " + e.getMessage(), e);
 		} catch (Exception e) {
-			classLogger.error("Error evaluating JSON Logic rule", e);
+			logger.error("Error evaluating JSON Logic rule", e);
 			throw new SemossPixelException("Failed to evaluate JSON Logic rule: " + e.getMessage(), e);
 		}
 	}
@@ -102,14 +99,14 @@ public class JsonLogicReactor extends AbstractReactor {
 	 * @param dataJson The data to evaluate against as a JSON string (can be null)
 	 * @return The evaluation result
 	 */
-	private Map<?, ?> evaluateWithPython(String ruleJson, String dataJson) {
+	private Object evaluateWithPython(String ruleJson, String dataJson) {
 		try {
 			PyTranslator pt = this.insight.getPyTranslator();
 
-			// Build Python script to import and call the diagnostic evaluator
+			// Build Python script to import and call evaluate_json
 			StringBuilder script = new StringBuilder();
-			script.append("from utils.json_logic import evaluate_json_with_reason\n");
-			script.append("evaluate_json_with_reason(");
+			script.append("from utils.json_logic import evaluate_json\n");
+			script.append("evaluate_json(");
 			script.append(PyUtils.determineStringType(ruleJson));
 			script.append(", ");
 			script.append(
@@ -121,16 +118,14 @@ public class JsonLogicReactor extends AbstractReactor {
 
 			if (pyResponse instanceof String) {
 				String resultJson = (String) pyResponse;
-				Object parsed = GSON.fromJson(resultJson, Object.class);
-				if (parsed instanceof Map) {
-					return (Map<?, ?>) parsed;
-				}
+				// Parse the result JSON back to a Java object
+				return gson.fromJson(resultJson, Object.class);
 			}
 
-			throw new IllegalStateException("Python JSON Logic evaluator returned an invalid response");
+			return pyResponse;
 
 		} catch (Exception e) {
-			classLogger.error("Error calling Python JSON Logic evaluator", e);
+			logger.error("Error calling Python JSON Logic evaluator", e);
 			throw new SemossPixelException("Python evaluation failed: " + e.getMessage(), e);
 		}
 	}
@@ -157,17 +152,23 @@ public class JsonLogicReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"""
-								Evaluates JSON Logic rules against provided data. \
-								JSON Logic provides a declarative way to express complex conditional logic that can be serialized as JSON. \
-								Supports standard operations (comparisons, arithmetic, logic, arrays) plus Semoss extensions \
-								(regex matching, fuzzy string comparison, date operations, type casting, and collection helpers).\
-								""")
-				.key("rule", "The JSON Logic rule to evaluate (as a JSON string)")
-				.key("data", "The data context to evaluate the rule against (as a JSON string, optional)");
+	public String getReactorDescription() {
+		return """
+				Evaluates JSON Logic rules against provided data. \
+				JSON Logic provides a declarative way to express complex conditional logic that can be serialized as JSON. \
+				Supports standard operations (comparisons, arithmetic, logic, arrays) plus Semoss extensions \
+				(regex matching, fuzzy string comparison, date operations, type casting, and collection helpers).\
+				""";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals("rule")) {
+			return "The JSON Logic rule to evaluate (as a JSON string)";
+		} else if (key.equals("data")) {
+			return "The data context to evaluate the rule against (as a JSON string, optional)";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

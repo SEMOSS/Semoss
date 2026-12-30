@@ -31,8 +31,6 @@ import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.util.Collection;
 
-import org.javatuples.Pair;
-
 import com.google.gson.GsonBuilder;
 
 import prerna.auth.AccessToken;
@@ -40,10 +38,8 @@ import prerna.auth.User;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.AbstractModelEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.engine.impl.model.usage.ModelUsageBilledTo;
 import prerna.engine.impl.vector.AbstractVectorDatabaseEngine;
 import prerna.engine.impl.vector.PGVectorDatabaseEngine;
-import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.util.Utility;
 
@@ -70,25 +66,12 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 	private String response;
 	private Integer responseTokens;
 	private ZonedDateTime responseTime;
-	// per-transaction granular tokens (nullable when provider/cache unavailable)
-	private Integer inputTokens;
-	private Integer outputTokens;
-	private Integer cacheReadTokens;
-	private Integer cacheCreationTokens;
-	// thinking tokens are recorded on the RESPONSE row only (assistant output)
-	private Integer thinkingTokens;
-	// the usage limit source the call was billed to, on both rows
-	private String billedSourceType;
-	private String billedSubjectId;
-	private String billedSubjectType;
-	// the call's cost in millionths of a dollar, on the RESPONSE row only
-	private Long costMicros;
 
 	// @formatter:off
     public ModelEngineInferenceLogsWorker(
-		String messageId,
+		String messageId, 
 		String transactionId,
-		String messageMethod,
+		String messageMethod, 
 		IEngine engine,
 		String insightId,
 	    String projectContextId,
@@ -104,36 +87,6 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 	   	String response,
 	   	Integer responseTokens,
 	   	ZonedDateTime responseTime
-	) {
-    	this(messageId, transactionId, messageMethod, engine, insightId, projectContextId, projectId, user,
-    			sessionId, roomId, context, prompt, fullPrompt, promptTokens, inputTime, response, responseTokens,
-    			responseTime, null, null, null, null, null);
-    }
-
-    public ModelEngineInferenceLogsWorker(
-		String messageId,
-		String transactionId,
-		String messageMethod,
-		IEngine engine,
-		String insightId,
-	    String projectContextId,
-	    String projectId,
-	    User user,
-		String sessionId,
-		String roomId,
-	   	String context,
-	   	String prompt,
-	   	Object fullPrompt,
-	   	Integer promptTokens,
-	   	ZonedDateTime inputTime,
-	   	String response,
-	   	Integer responseTokens,
-	   	ZonedDateTime responseTime,
-	   	Integer inputTokens,
-	   	Integer outputTokens,
-	   	Integer cacheReadTokens,
-	   	Integer cacheCreationTokens,
-	   	Integer thinkingTokens
 	) {
     	this.messageId = messageId;
     	this.transactionId = transactionId;
@@ -156,49 +109,12 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
         this.response = response;
         this.responseTokens = responseTokens;
         this.responseTime = responseTime;
-        this.inputTokens = inputTokens;
-        this.outputTokens = outputTokens;
-        this.cacheReadTokens = cacheReadTokens;
-        this.cacheCreationTokens = cacheCreationTokens;
-        this.thinkingTokens = thinkingTokens;
     }
     // @formatter:on
 
-	/**
-	 * Sets the source the call was billed to and what it cost, which the worker
-	 * writes on the call's {@code MESSAGE} rows.
-	 *
-	 * @param billedTo   the usage limit source the call was billed to, or null when
-	 *                   no limit applied
-	 * @param costMicros the call's cost in millionths of a dollar, or null when the
-	 *                   model has no known prices
-	 * @return this worker
-	 */
-	public ModelEngineInferenceLogsWorker withBilling(ModelUsageBilledTo billedTo, Long costMicros) {
-		this.billedSourceType = billedTo == null ? null : billedTo.sourceType();
-		this.billedSubjectId = billedTo == null ? null : billedTo.subjectId();
-		this.billedSubjectType = billedTo == null ? null : billedTo.subjectType();
-		this.costMicros = costMicros;
-		return this;
-	}
-
 	@Override
 	public void run() {
-		User userOnThread = ThreadStore.getUser();
-		ThreadStore.setUser(this.user);
-		try {
-			recordMessages();
-		} finally {
-			ThreadStore.setUser(userOnThread);
-		}
-	}
-
-	/**
-	 * Writes the call's rows to the inference logs, on a thread that carries the
-	 * user the call was made for.
-	 */
-	private void recordMessages() {
-		String agentType = engine.getCatalogSubType();
+		String agentType = engine.getCatalogSubType(engine.getSmssProp());
 
 		// assumption, if project level, then they will be inferencing through a saved
 		// insight or SetContext
@@ -209,14 +125,13 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 		String projectName = null;
 		if (projectId != null) {
 			IProject project = Utility.getProject(projectId);
-			if (project != null) {
+			if(project != null) {
 				projectName = project.getProjectName();
 			}
 		}
 
-		// usage belongs to the primary login, by its id and type
 		AccessToken userToken = user.getPrimaryLoginToken();
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
+		String userId = userToken.getId();
 		String userName = userToken.getName();
 		String userUsername = userToken.getUsername();
 		String userEmail = userToken.getEmail();
@@ -250,7 +165,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 		// TODO this needs to be moved to wherever we "publish" a new LLM/agent
 		if (!ModelInferenceLogsUtils.doModelIsRegistered(engine.getEngineId())) {
 			ModelInferenceLogsUtils.doCreateNewAgent(engine.getEngineId(), engine.getEngineName(), null, agentType,
-					userIdAndType);
+					user.getPrimaryLoginToken().getId());
 		}
 
 		// @formatter:off
@@ -261,7 +176,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 				roomId,
 				roomName, 
 				null, 
-				userIdAndType,
+				userId,
 				userName,
 				userEmail,
 				agentType,
@@ -276,7 +191,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 
 		if (this.context != null) {
 			// set the context for the room / insight
-			ModelInferenceLogsUtils.setRoomContext(roomId, userIdAndType, context);
+			ModelInferenceLogsUtils.setRoomContext(roomId, userId, context);
 		}
 
 		boolean keepInputOutput = false;
@@ -290,65 +205,77 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 		}
 
 		// @formatter:off
-		// Granular tokens split by row type so SUM(<col>) gives correct totals without
-		// filtering by MESSAGE_TYPE. INPUT row carries prompt-side counts (input + cache),
-		// RESPONSE row carries assistant-side counts (output + thinking), the response
-		// time and the cost, so each call's time and cost count once. Both rows carry
-		// the source billed.
-		String messageBody = keepInputOutput ? this.prompt : null;
-		String responseBody = keepInputOutput ? this.response : null;
-		ModelInferenceLogsUtils.doRecordMessage(
-			this.messageId,
-			this.transactionId,
-			INPUT,
-			messageBody,
-			this.messageMethod,
-			this.promptTokens,
-			this.inputTokens,
-			null, // output tokens belong on the RESPONSE row
-			this.cacheReadTokens,
-			this.cacheCreationTokens,
-			null, // thinking tokens belong on the RESPONSE row
-			null, // response time belongs on the RESPONSE row
-			this.inputTime,
-			this.engine.getEngineId(),
-			insightId,
-			this.sessionId,
-			this.roomId,
-			userIdAndType,
-			userName,
-			userEmail,
-			this.billedSourceType,
-			this.billedSubjectId,
-			this.billedSubjectType,
-			null // cost belongs on the RESPONSE row
-		);
-		ModelInferenceLogsUtils.doRecordMessage(
-			this.transactionId,
-			this.transactionId,
-			RESPONSE,
-			responseBody,
-			this.messageMethod,
-			this.responseTokens,
-			null, // input tokens belong on the INPUT row
-			this.outputTokens,
-			null, // cache_read belongs on the INPUT row
-			null, // cache_creation belongs on the INPUT row
-			this.thinkingTokens,
-			millisecondsDouble,
-			this.responseTime,
-			this.engine.getEngineId(),
-			insightId,
-			this.sessionId,
-			this.roomId,
-			userIdAndType,
-			userName,
-			userEmail,
-			this.billedSourceType,
-			this.billedSubjectId,
-			this.billedSubjectType,
-			this.costMicros
-		);
+		if(keepInputOutput) {
+			ModelInferenceLogsUtils.doRecordMessage(
+				this.messageId,
+				this.transactionId,
+				INPUT,
+				this.prompt,
+				this.messageMethod,
+				this.promptTokens,
+				millisecondsDouble,
+				this.inputTime,
+				this.engine.getEngineId(),
+				insightId,
+				this.sessionId,
+				this.roomId,
+				userId,
+				userName,
+				userEmail
+			);
+			ModelInferenceLogsUtils.doRecordMessage(
+				this.transactionId,
+				this.transactionId,
+				RESPONSE,
+				this.response,
+				this.messageMethod,
+				this.responseTokens,
+				millisecondsDouble,
+				this.responseTime,
+				this.engine.getEngineId(),
+				insightId,
+				this.sessionId,
+				this.roomId,
+				userId,
+				userName,
+				userEmail
+			);
+		} else {
+			ModelInferenceLogsUtils.doRecordMessage(
+				this.messageId,
+				this.transactionId, 
+				INPUT,
+				null,
+				this.messageMethod,
+				this.promptTokens,
+				millisecondsDouble,
+				this.inputTime,
+				this.engine.getEngineId(),
+				insightId,
+				this.sessionId,
+				this.roomId,
+				userId,
+				userName,
+				userEmail
+			);
+			ModelInferenceLogsUtils.doRecordMessage(
+				this.transactionId,
+				this.transactionId,
+				RESPONSE,
+				null,
+				this.messageMethod,
+				this.responseTokens,
+				millisecondsDouble,
+				this.responseTime,
+				this.engine.getEngineId(),
+				insightId,
+				this.sessionId,
+				this.roomId,
+				userId,
+				userName,
+				userEmail
+			);
+		}
 		// @formatter:on
 	}
 }

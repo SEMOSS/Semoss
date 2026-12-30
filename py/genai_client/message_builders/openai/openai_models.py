@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional, Dict, Any, Union
+from typing import List, Optional, Dict, Any, Union
 from pydantic import BaseModel, Field, field_validator
 from ...utils import StringEnum
 import json
@@ -120,8 +120,6 @@ class OpenAIMessage(BaseModel):
     ]
     tool_calls: Optional[List[OpenAIToolCall]] = None
     tool_call_id: Optional[str] = None
-    reasoning_content: Optional[str] = None
-    reasoning: Optional[str] = None
 
 
 # --------RESPONSES API MODELS ---------------

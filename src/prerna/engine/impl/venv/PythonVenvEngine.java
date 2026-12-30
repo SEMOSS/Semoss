@@ -42,6 +42,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -64,7 +65,6 @@ import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.VenvTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
@@ -93,8 +93,8 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 	private File sitePackagesDirectory = null;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		if (this.smssProp.containsKey(Constants.GIT_PROVIDER)) {
 			this.providerName = this.smssProp.getProperty(Constants.GIT_PROVIDER);
@@ -139,7 +139,7 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 				config.save();
 
 			} catch (IOException e) {
-				classLogger.error("Failed to add remote {} to venv engine {}", this.remoteName, this.engineId, e);
+				classLogger.error(Constants.STACKTRACE, e);
 				throw new IllegalArgumentException("Error with adding the remote repository");
 			} finally {
 				if (thisRepo != null) {
@@ -206,7 +206,7 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 
 			classLogger.info("Successfully pulled requirements file from remote branch.");
 		} catch (Exception e) {
-			classLogger.error("Failed to pull {} for venv engine {}", this.requirementsFileName, this.engineId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException("Error pulling requirements file from repo.");
 		}
 	}
@@ -224,7 +224,7 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 
 			FileUtils.moveFileToDirectory(sourceFile, destinationFile, true);
 		} catch (IOException e) {
-			classLogger.error("Failed to move {} into venv engine {}", sourceFile.getName(), this.engineId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException("Unable to move " + sourceFile.getName() + " to virtual environment");
 		}
 	}
@@ -263,7 +263,7 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 			createVenvExitCode = p.waitFor();
 		} catch (InterruptedException ie) {
 			Thread.currentThread().interrupt();
-			classLogger.error("Interrupted while creating the virtual environment of engine {}", this.engineId, ie);
+			classLogger.error(Constants.STACKTRACE, ie);
 		}
 		classLogger.info("Created the virtual enviorment for engine " + this.engineId);
 
@@ -334,8 +334,7 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 			if (exitCode == 0) {
 				classLogger.info("Package installation successful for virtual environment engine " + this.engineId);
 			} else {
-				classLogger.error("Package installation failed with exit code {} for virtual environment engine {}",
-						exitCode, this.engineId);
+				classLogger.error("Package installation failed with exit code: " + exitCode);
 
 				// Get the input stream from the process
 				InputStream inputStream = process.getInputStream();
@@ -368,8 +367,7 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 			if (exitCode == 0) {
 				classLogger.info("Package installation successful for virtual environment engine " + this.engineId);
 			} else {
-				classLogger.error("Package installation failed with exit code {} for virtual environment engine {}",
-						exitCode, this.engineId);
+				classLogger.error("Package installation failed with exit code: " + exitCode);
 
 				// Get the input stream from the process
 				InputStream inputStream = process.getInputStream();
@@ -410,8 +408,7 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 			if (exitCode == 0) {
 				classLogger.info("Package uninstallation successful for virtual environment engine " + this.engineId);
 			} else {
-				classLogger.error("Package uninstallation failed with exit code {} for virtual environment engine {}",
-						exitCode, this.engineId);
+				classLogger.error("Package uninstallation failed with exit code: " + exitCode);
 				// Get the input stream from the process
 				InputStream inputStream = process.getInputStream();
 				// Read the input stream using a BufferedReader and collect lines into a single
@@ -437,8 +434,7 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 			if (exitCode == 0) {
 				classLogger.info("Package uninstallation successful for virtual environment engine " + this.engineId);
 			} else {
-				classLogger.error("Package uninstallation failed with exit code {} for virtual environment engine {}",
-						exitCode, this.engineId);
+				classLogger.error("Package uninstallation failed with exit code: " + exitCode);
 				// Get the input stream from the process
 				InputStream inputStream = process.getInputStream();
 				// Read the input stream using a BufferedReader and collect lines into a single

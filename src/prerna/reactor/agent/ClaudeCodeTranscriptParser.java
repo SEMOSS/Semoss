@@ -29,22 +29,19 @@ package prerna.reactor.agent;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import prerna.reactor.agent.ClaudeCodeTranscriptModels.AssistantText;
-import prerna.reactor.agent.ClaudeCodeTranscriptModels.AssistantThinking;
-import prerna.reactor.agent.ClaudeCodeTranscriptModels.MaxTurnsReached;
 import prerna.reactor.agent.ClaudeCodeTranscriptModels.ToolInvocation;
 import prerna.reactor.agent.ClaudeCodeTranscriptModels.ToolResult;
 import prerna.reactor.agent.ClaudeCodeTranscriptModels.ToolStats;
 import prerna.reactor.agent.ClaudeCodeTranscriptModels.UserPrompt;
 
 /**
- * Parses a single JSONL line from a Claude Code transcript file and returns a
- * JSON representation using the models defined in
+ * Parses a single JSONL line from a Claude Code transcript file and returns
+ * normalized transcript events using the models defined in
  * {@link ClaudeCodeTranscriptModels}.
  *
  * <p>
@@ -52,29 +49,27 @@ import prerna.reactor.agent.ClaudeCodeTranscriptModels.UserPrompt;
  * <ul>
  * <li>"user" either a user prompt or a tool result</li>
  * <li>"assistant" text and/or tool invocations</li>
- * <li>"queue-operation", "last-prompt", "attachment" metadata (skipped)</li>
+ * <li>"queue-operation", "last-prompt" metadata (skipped)</li>
  * </ul>
  */
 public class ClaudeCodeTranscriptParser {
 
 	/**
-	 * Parse a raw JSONL line into a structured event JSONObject.
+	 * Parse a raw JSONL line into one or more structured event JSONObjects.
 	 *
 	 * @param raw the parsed JSONObject from one JSONL line
-	 * @return a structured JSON event, or null to skip this line
+	 * @return structured JSON events, or an empty list to skip this line
 	 */
-	public static JSONObject parse(JSONObject raw) {
+	public static List<JSONObject> parse(JSONObject raw, String roomFolderPath) {
 		String type = raw.optString("type", "");
 
 		switch (type) {
 		case "user":
-			return parseUserLine(raw);
+			return parseUserLine(raw, roomFolderPath);
 		case "assistant":
 			return parseAssistantLine(raw);
-		case "attachment":
-			return parseAttachmentLine(raw);
 		default:
-			return null;
+			return List.of();
 		}
 	}
 
@@ -82,29 +77,73 @@ public class ClaudeCodeTranscriptParser {
 	 * A "user" line is either: 1. A user prompt (message.content is a string) 2. A
 	 * tool result (toolUseResult is present)
 	 */
-	private static JSONObject parseUserLine(JSONObject raw) {
+	private static List<JSONObject> parseUserLine(JSONObject raw, String roomFolderPath) {
+		List<JSONObject> events = new ArrayList<>();
 		// Check if this is a tool result
 		if (raw.has("toolUseResult")) {
-			return parseToolResult(raw);
+			return appendIfPresent(events, parseToolResult(raw));
 		}
 
 		JSONObject message = raw.optJSONObject("message");
 		if (message == null) {
-			return null;
+			return events;
 		}
 
 		Object content = message.opt("content");
 		if (content instanceof String) {
-			UserPrompt prompt = new UserPrompt(raw.optString("promptId", null), (String) content,
+			UserPrompt prompt = new UserPrompt(resolvePromptId(raw), (String) content,
 					raw.optString("timestamp", ""));
-			return toEvent("user_prompt", userPromptToJson(prompt), raw);
+			return appendIfPresent(events, toEvent("user_prompt", userPromptToJson(prompt), raw));
 		}
 
 		if (content instanceof JSONArray) {
-			return parseToolResultFromContent(raw, (JSONArray) content);
+			JSONArray contentArray = (JSONArray) content;
+			if (containsToolResultBlock(contentArray)) {
+				return appendIfPresent(events, parseToolResultFromContent(raw, contentArray));
+			}
+
+			String promptId = resolvePromptId(raw);
+			String timestamp = raw.optString("timestamp", "");
+			for (int i = 0; i < contentArray.length(); i++) {
+				JSONObject block = contentArray.optJSONObject(i);
+				if (block == null || !"image".equals(block.optString("type", ""))) {
+					continue;
+				}
+
+				JSONObject source = block.optJSONObject("source");
+				String mimeType = firstNonBlank(source != null ? source.optString("media_type", null) : null, "image/png");
+				String sourceType = source != null ? source.optString("type", null) : null;
+				String rawData = source != null ? source.optString("data", null) : null;
+				String path = "path".equals(sourceType) ? normalizeAttachmentPath(rawData, roomFolderPath) : null;
+				String attachmentId = firstNonBlank(stemFromPath(path), promptId + ":" + i);
+				String fileName = firstNonBlank(fileNameFromPath(path),
+						attachmentId + "." + extensionFromMimeType(mimeType));
+				if (isBlank(fileName) || isBlank(attachmentId)) {
+					continue;
+				}
+
+				JSONObject attachment = new JSONObject();
+				attachment.put("attachmentId", attachmentId);
+				attachment.put("promptId", promptId);
+				attachment.put("fileName", fileName);
+				attachment.put("mimeType", mimeType);
+				if (!isBlank(path)) {
+					attachment.put("path", path);
+				} else if ("base64".equals(sourceType) && !isBlank(rawData)) {
+					attachment.put("dataUrl", "data:" + mimeType + ";base64," + rawData);
+				}
+				attachment.put("timestamp", timestamp);
+				events.add(toEvent("attachment", attachment, raw));
+			}
+
+			String promptText = extractTextFromContentArray(contentArray);
+			if (!isBlank(promptText)) {
+				UserPrompt prompt = new UserPrompt(promptId, promptText, timestamp);
+				events.add(toEvent("user_prompt", userPromptToJson(prompt), raw));
+			}
 		}
 
-		return null;
+		return events;
 	}
 
 	/**
@@ -116,20 +155,18 @@ public class ClaudeCodeTranscriptParser {
 		// Get tool_use_id and text content from message.content array if present
 		String toolUseId = null;
 		String contentText = null;
-		boolean blockError = false;
 		JSONObject message = raw.optJSONObject("message");
 		if (message != null) {
 			JSONArray content = message.optJSONArray("content");
 			if (content != null && content.length() > 0) {
 				JSONObject firstBlock = content.getJSONObject(0);
 				toolUseId = firstBlock.optString("tool_use_id", null);
-				blockError = firstBlock.optBoolean("is_error", false);
 				// Extract text from nested content blocks inside the tool_result
 				contentText = extractTextFromToolResultBlock(firstBlock);
 			}
 		}
 
-		String status = blockError ? "error" : "completed";
+		String status = "completed";
 		long durationMs = 0;
 		ToolStats stats = null;
 		String filePath = null;
@@ -202,8 +239,7 @@ public class ClaudeCodeTranscriptParser {
 			if ("tool_result".equals(block.optString("type"))) {
 				String contentText = extractTextFromToolResultBlock(block);
 
-				String status = block.optBoolean("is_error", false) ? "error" : "completed";
-				ToolResult result = new ToolResult(block.optString("tool_use_id", null), status, 0, null, null,
+				ToolResult result = new ToolResult(block.optString("tool_use_id", null), "completed", 0, null, null,
 						contentText, raw.optString("timestamp", ""));
 				return toEvent("tool_result", toolResultToJson(result), raw);
 			}
@@ -242,8 +278,8 @@ public class ClaudeCodeTranscriptParser {
 	/**
 	 * Extract and concatenate all meaningful entries from a content array.
 	 *
-	 * Recognized entry types: - type="text" -> appends the text value directly -
-	 * type="tool_reference" -> appends "[Tool: {tool_name}]"
+	 * Recognized entry types: - type="text" → appends the text value directly -
+	 * type="tool_reference" → appends "[Tool: {tool_name}]"
 	 */
 	private static String extractTextFromContentArray(JSONArray contentArray) {
 		if (contentArray == null || contentArray.length() == 0) {
@@ -283,49 +319,25 @@ public class ClaudeCodeTranscriptParser {
 	}
 
 	/**
-	 * An "attachment" line carries metadata. Currently only "max_turns_reached" is
-	 * surfaced; all other attachment subtypes are silently skipped.
-	 */
-	private static JSONObject parseAttachmentLine(JSONObject raw) {
-		JSONObject attachment = raw.optJSONObject("attachment");
-		if (attachment == null) {
-			return null;
-		}
-		if ("max_turns_reached".equals(attachment.optString("type", ""))) {
-			MaxTurnsReached mtr = new MaxTurnsReached(attachment.optInt("maxTurns", 0),
-					attachment.optInt("turnCount", 0), raw.optString("timestamp", ""));
-			return toEvent("max_turns_reached", maxTurnsReachedToJson(mtr), raw);
-		}
-		return null;
-	}
-
-	/**
 	 * An "assistant" line contains message.content[] blocks that can be: -
-	 * type="text" AssistantText - type="tool_use" ToolInvocation - type="thinking"
-	 * / type="redacted_thinking" AssistantThinking
+	 * type="text" AssistantText - type="tool_use" ToolInvocation
 	 *
-	 * We return one event per line, with lists of thinking blocks, texts and tool
-	 * invocations.
+	 * We return one event per line, with lists of texts and tool invocations.
 	 */
-	private static JSONObject parseAssistantLine(JSONObject raw) {
+	private static List<JSONObject> parseAssistantLine(JSONObject raw) {
 		JSONObject message = raw.optJSONObject("message");
 		if (message == null) {
-			return null;
+			return List.of();
 		}
 
 		JSONArray contentBlocks = message.optJSONArray("content");
 		if (contentBlocks == null || contentBlocks.length() == 0) {
-			return null;
+			return List.of();
 		}
 
 		String model = message.optString("model", "");
 		String timestamp = raw.optString("timestamp", "");
-		String stopReason = message.has("stop_reason") && !message.isNull("stop_reason")
-				? message.getString("stop_reason")
-				: null;
-		JSONObject usage = message.optJSONObject("usage");
 
-		List<JSONObject> thinking = new ArrayList<>();
 		List<JSONObject> texts = new ArrayList<>();
 		List<JSONObject> toolInvocations = new ArrayList<>();
 
@@ -337,32 +349,16 @@ public class ClaudeCodeTranscriptParser {
 				AssistantText at = new AssistantText(block.optString("text", ""), model, timestamp);
 				texts.add(assistantTextToJson(at));
 
-			} else if ("thinking".equals(blockType)) {
-				// Extended-thinking reasoning block. The "thinking" field holds the human-readable
-				// text; the "signature" field (opaque) is not surfaced to the frontend.
-				AssistantThinking th = new AssistantThinking(block.optString("thinking", ""), false, model, timestamp);
-				thinking.add(assistantThinkingToJson(th));
-
-			} else if ("redacted_thinking".equals(blockType)) {
-				// Encrypted reasoning the API redacted. The "data" field is not human-readable,
-				// so we emit a marker block with no text and let the frontend render a placeholder.
-				AssistantThinking th = new AssistantThinking(null, true, model, timestamp);
-				thinking.add(assistantThinkingToJson(th));
-
 			} else if ("tool_use".equals(blockType)) {
 				JSONObject input = block.optJSONObject("input");
 				ToolInvocation ti = new ToolInvocation(block.optString("id", ""), block.optString("name", ""),
 						extractDescription(input), input != null ? input.optString("subagent_type", null) : null,
-						input != null ? input.toMap() : Map.of(),
 						timestamp);
 				toolInvocations.add(toolInvocationToJson(ti));
 			}
 		}
 
 		JSONObject data = new JSONObject();
-		if (!thinking.isEmpty()) {
-			data.put("thinking", new JSONArray(thinking));
-		}
 		if (!texts.isEmpty()) {
 			data.put("texts", new JSONArray(texts));
 		}
@@ -370,17 +366,12 @@ public class ClaudeCodeTranscriptParser {
 			data.put("toolInvocations", new JSONArray(toolInvocations));
 		}
 		data.put("model", model);
-		// stopReason marks turn-end: "end_turn" is the JSONL equivalent of a streamed ResultMessage,
-		// "tool_use" means the assistant is waiting on a tool. Frontend keys off this for result-style UI.
-		data.put("stopReason", stopReason != null ? stopReason : JSONObject.NULL);
-		if (usage != null) {
-			data.put("usage", usage);
-		}
 
-		return toEvent("assistant", data, raw);
+		return appendIfPresent(new ArrayList<>(), toEvent("assistant", data, raw));
 	}
 
-	// - Helpers to extract a useful description from tool input
+	// --- Helpers to extract a useful description from tool input ---
+
 	private static String extractDescription(JSONObject input) {
 		if (input == null) {
 			return "";
@@ -408,6 +399,82 @@ public class ClaudeCodeTranscriptParser {
 		return s.length() <= max ? s : s.substring(0, max) + "...";
 	}
 
+	private static boolean containsToolResultBlock(JSONArray contentArray) {
+		for (int i = 0; i < contentArray.length(); i++) {
+			JSONObject block = contentArray.optJSONObject(i);
+			if (block != null && "tool_result".equals(block.optString("type", ""))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static String resolvePromptId(JSONObject raw) {
+		return firstNonBlank(raw.optString("promptId", null), raw.optString("uuid", null), raw.optString("sessionId", null));
+	}
+
+	private static String normalizeAttachmentPath(String value, String roomFolderPath) {
+		if (isBlank(value)) {
+			return null;
+		}
+		String normalized = value.replace("\\", "/");
+		if (!isBlank(roomFolderPath)) {
+			String normalizedRoomFolder = roomFolderPath.replace("\\", "/");
+			String prefix = normalizedRoomFolder.endsWith("/") ? normalizedRoomFolder : normalizedRoomFolder + "/";
+			if (normalized.startsWith(prefix)) {
+				normalized = normalized.substring(prefix.length());
+			}
+		}
+		return normalized;
+	}
+
+	private static String fileNameFromPath(String value) {
+		if (isBlank(value)) {
+			return null;
+		}
+		int slashIndex = value.lastIndexOf('/');
+		return slashIndex >= 0 ? value.substring(slashIndex + 1) : value;
+	}
+
+	private static String stemFromPath(String value) {
+		String fileName = fileNameFromPath(value);
+		if (isBlank(fileName)) {
+			return null;
+		}
+		int dotIndex = fileName.lastIndexOf('.');
+		return dotIndex > 0 ? fileName.substring(0, dotIndex) : fileName;
+	}
+
+	private static String extensionFromMimeType(String mimeType) {
+		if (isBlank(mimeType) || !mimeType.contains("/")) {
+			return "png";
+		}
+		return mimeType.substring(mimeType.indexOf('/') + 1);
+	}
+
+	private static String firstNonBlank(String... values) {
+		if (values == null) {
+			return null;
+		}
+		for (String value : values) {
+			if (!isBlank(value)) {
+				return value;
+			}
+		}
+		return null;
+	}
+
+	private static boolean isBlank(String value) {
+		return value == null || value.trim().isEmpty();
+	}
+
+	private static List<JSONObject> appendIfPresent(List<JSONObject> events, JSONObject event) {
+		if (event != null) {
+			events.add(event);
+		}
+		return events;
+	}
+
 	private static JSONObject userPromptToJson(UserPrompt p) {
 		JSONObject j = new JSONObject();
 		j.put("promptId", p.promptId() != null ? p.promptId() : JSONObject.NULL);
@@ -422,7 +489,6 @@ public class ClaudeCodeTranscriptParser {
 		j.put("toolName", ti.toolName());
 		j.put("description", ti.description());
 		j.put("subagentType", ti.subagentType() != null ? ti.subagentType() : JSONObject.NULL);
-		j.put("arguments", ti.arguments());
 		j.put("timestamp", ti.timestamp());
 		return j;
 	}
@@ -432,15 +498,6 @@ public class ClaudeCodeTranscriptParser {
 		j.put("text", at.text());
 		j.put("model", at.model());
 		j.put("timestamp", at.timestamp());
-		return j;
-	}
-
-	private static JSONObject assistantThinkingToJson(AssistantThinking th) {
-		JSONObject j = new JSONObject();
-		j.put("thinking", th.thinking() != null ? th.thinking() : JSONObject.NULL);
-		j.put("redacted", th.redacted());
-		j.put("model", th.model());
-		j.put("timestamp", th.timestamp());
 		return j;
 	}
 
@@ -462,14 +519,6 @@ public class ClaudeCodeTranscriptParser {
 			s.put("linesRemoved", tr.stats().linesRemoved());
 			j.put("stats", s);
 		}
-		return j;
-	}
-
-	private static JSONObject maxTurnsReachedToJson(MaxTurnsReached mtr) {
-		JSONObject j = new JSONObject();
-		j.put("maxTurns", mtr.maxTurns());
-		j.put("turnCount", mtr.turnCount());
-		j.put("timestamp", mtr.timestamp());
 		return j;
 	}
 

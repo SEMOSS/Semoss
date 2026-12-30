@@ -1,20 +1,7 @@
 from typing import List, Dict, Any, Optional, Tuple, Union
 import json
-import mimetypes
 from pydantic import BaseModel
-from ...utils import string_to_bool
-from ..semoss_base.document_input import attached_file_text
-from ..semoss_base.media_types import (
-    decode_base64_text,
-    is_text_mime_type,
-    normalize_text_mime_type,
-    prepare_base64_media,
-)
-from ..semoss_base.builtin_tools import (
-    built_in_tool_request_fields,
-    normalize_built_in_tools,
-)
-from ..semoss_base.reasoning import normalize_reasoning
+from ...utils import get_image_extension, string_to_bool
 from .openai_models import (
     OpenAIResponsesToolCall,
     OpenAIRoles,
@@ -41,7 +28,6 @@ from ..semoss_base.semoss_models import (
     SEMOSSMediaContent,
     SEMOSSMediaInputType,
     ModelSettings,
-    parse_multimodal_tool_response,
 )
 
 
@@ -76,11 +62,8 @@ class OpenAIMessageBuilder:
             request.update(self.model_settings.global_param_override)
 
         if "built_in_tools" in request:
-            openai_built_in = []
-            for selection in normalize_built_in_tools(request.pop("built_in_tools")):
-                spec = built_in_tool_request_fields(selection)
-                spec.setdefault("type", selection["alias"])
-                openai_built_in.append(spec)
+            built_in_tools = request.pop("built_in_tools")
+            openai_built_in = [{"type": tool} for tool in built_in_tools]
             if openai_built_in:
                 existing_tools = request.get("tools", [])
                 existing_tools.extend(openai_built_in)
@@ -151,9 +134,7 @@ class OpenAIMessageBuilder:
                         if is_assistant:
                             # OpenAI does not allow image blocks in assistant turns;
                             # add a text placeholder and queue the image for a synthetic user message.
-                            file_name = (
-                                getattr(p.media_info, "file_name", None) or "image"
-                            )
+                            file_name = getattr(p.media_info, "file_name", None) or "image"
                             content_parts.append(
                                 self._build_text_content_part(
                                     f"[Generated image: {file_name}]",
@@ -209,21 +190,22 @@ class OpenAIMessageBuilder:
                             )
                             content_parts = []
 
-                        output = p.tool_result.output or "Tool executed successfully."
-                        blocks = parse_multimodal_tool_response(output)
                         openai_messages.append(
                             OpenAIResponsesToolCallOutput(
                                 type="function_call_output",
                                 call_id=p.tool_result.id,
-                                output=self._build_responses_tool_output(
-                                    output, blocks
-                                ),
+                                output=p.tool_result.output,
                             )
                         )
 
                     elif p.type == SEMOSSMessagePartType.THINKING:
-                        # Chat reasoning is not a Responses API input item.
-                        continue
+                        thinking_dict = {
+                            "type": "thinking",
+                            "thinking": p.thinking,
+                        }
+                        if self.thinking_signature:
+                            thinking_dict["signature"] = self.thinking_signature
+                        content_parts.append(thinking_dict)
 
                 # this message might be a tool result with no other content
                 # in that case we don't want to add an additional message with empty content
@@ -272,13 +254,11 @@ class OpenAIMessageBuilder:
                     continue
 
                 if message.type == "INPUT_TOOL_EXEC" and message.tool_call_id:
-                    output = message.content or "Tool executed successfully."
-                    blocks = parse_multimodal_tool_response(output)
                     openai_messages.append(
                         OpenAIResponsesToolCallOutput(
                             type="function_call_output",
                             call_id=message.tool_call_id,
-                            output=self._build_responses_tool_output(output, blocks),
+                            output=message.content,
                         )
                     )
                     if is_last:
@@ -322,7 +302,6 @@ class OpenAIMessageBuilder:
             reasoning = self._resolve_extended_reasoning(param_map)
             if reasoning:
                 param_map["reasoning"] = reasoning
-                param_map.pop("temperature", None)
         except Exception:
             pass
 
@@ -364,7 +343,6 @@ class OpenAIMessageBuilder:
             if message.parts:
                 content_parts = []
                 tool_call_parts = []
-                reasoning_fields = {}
                 is_assistant = message.io != "INPUT"
                 assistant_media_parts = []
                 for p in message.parts:
@@ -375,9 +353,7 @@ class OpenAIMessageBuilder:
                         if is_assistant:
                             # OpenAI does not allow image blocks in assistant turns;
                             # add a text placeholder and queue the image for a synthetic user message.
-                            file_name = (
-                                getattr(p.media_info, "file_name", None) or "image"
-                            )
+                            file_name = getattr(p.media_info, "file_name", None) or "image"
                             content_parts.append(
                                 self._build_text_content_part(
                                     f"[Generated image: {file_name}]"
@@ -444,40 +420,36 @@ class OpenAIMessageBuilder:
                         )
 
                     elif p.type == SEMOSSMessagePartType.THINKING:
-                        if (
-                            is_assistant
-                            and self.model_settings.preserve_reasoning_content
-                            and p.source in {"reasoning_content", "reasoning"}
-                        ):
-                            reasoning_fields[p.source] = (
-                                reasoning_fields.get(p.source, "") + p.thinking
-                            )
+                        thinking_dict = {
+                            "type": "thinking",
+                            "thinking": p.thinking,
+                        }
+                        if self.thinking_signature:
+                            thinking_dict["signature"] = self.thinking_signature
+                        content_parts.append(thinking_dict)
 
-                if (
-                    len(content_parts) == 1
-                    and isinstance(content_parts[0], OpenAITextContentPart)
-                    and self.simplify_messages
-                ):
-                    content = content_parts[0].text
-                else:
-                    content = content_parts
-
+                # openai does not allow text with tool calls
+                # so if tool call we will drop the text portion
                 if tool_call_parts:
                     openai_messages.append(
                         OpenAIMessage(
                             role="assistant",
-                            content=(
-                                content
-                                if self.model_settings.preserve_reasoning_content
-                                else ""
-                            ),
+                            content="",
                             tool_calls=tool_call_parts,
-                            **reasoning_fields,
                         ),
                     )
                 # this message might be a tool result with no other content
                 # in that case we don't want to add an additional message with empty content
-                elif content_parts or reasoning_fields:
+                elif content_parts:
+                    if (
+                        len(content_parts) == 1
+                        and isinstance(content_parts[0], OpenAITextContentPart)
+                        and self.simplify_messages
+                    ):
+                        content = content_parts[0].text
+                    else:
+                        content = content_parts
+
                     openai_messages.append(
                         OpenAIMessage(
                             role=(
@@ -486,7 +458,6 @@ class OpenAIMessageBuilder:
                                 else OpenAIRoles.ASSISTANT.value
                             ),
                             content=content,
-                            **reasoning_fields,
                         )
                     )
 
@@ -578,27 +549,6 @@ class OpenAIMessageBuilder:
 
                 if is_last:
                     param_map.update(message.param_map)
-
-        if self.model_settings.chat_reasoning_mode == "chat_template":
-            # Laguna and similar endpoints use a template switch, not OpenAI effort.
-            reasoning = normalize_reasoning(param_map, self.model_settings)
-            extra_body = dict(param_map.get("extra_body") or {})
-            template_kwargs = dict(extra_body.get("chat_template_kwargs") or {})
-            template_kwargs["enable_thinking"] = reasoning is not None
-            extra_body["chat_template_kwargs"] = template_kwargs
-            param_map["extra_body"] = extra_body
-            param_map.pop("reasoning_effort", None)
-        elif self.model_settings.chat_reasoning_mode == "none":
-            normalize_reasoning(param_map, self.model_settings)
-            param_map.pop("reasoning_effort", None)
-        else:
-            try:
-                reasoning_effort = self._resolve_reasoning_effort(param_map)
-                if reasoning_effort:
-                    param_map["reasoning_effort"] = reasoning_effort
-                    param_map.pop("temperature", None)
-            except Exception:
-                pass
 
         has_schema = param_map.get("schema", False)
         if has_schema:
@@ -927,8 +877,6 @@ class OpenAIMessageBuilder:
             param_map.pop("max_tokens", None)
             or param_map.pop("max_new_tokens", None)
             or param_map.pop("max_completion_tokens", None)
-            or param_map.pop("max_output_tokens", None)
-            or self.model_settings.max_tokens
         )
         if max_tokens:
             param_map["max_output_tokens"] = max_tokens
@@ -960,8 +908,6 @@ class OpenAIMessageBuilder:
         param_map.pop("image_url", None)
         param_map.pop("image_encoded", None)
         param_map.pop("chat_type", None)
-        # Removing client-specific metadata not accepted by the Responses API
-        param_map.pop("client_metadata", None)
         return (openai_messages, param_map)
 
     def _clean_param_map_for_chat_completions(
@@ -988,8 +934,6 @@ class OpenAIMessageBuilder:
             param_map.pop("max_tokens", None)
             or param_map.pop("max_new_tokens", None)
             or param_map.pop("max_output_tokens", None)
-            or param_map.pop("max_completion_tokens", None)
-            or self.model_settings.max_tokens
         )
         if max_tokens:
             param_map["max_completion_tokens"] = max_tokens
@@ -1062,37 +1006,6 @@ class OpenAIMessageBuilder:
         else:
             raise ValueError(f"Unknown message type: {message_type}")
 
-    def _build_responses_tool_output(self, output: str, blocks):
-        """Convert SEMOSS multimodal blocks to Responses API tool content.
-        Images become input_image data-URIs; documents become input_file blocks."""
-        if blocks is None:
-            return output or "Tool executed successfully."
-        result = []
-        for b in blocks:
-            if b.type == "text":
-                result.append({"type": "input_text", "text": b.text})
-            elif not b.data:
-                continue  # unresolved file ref - Java should have inlined this
-            elif b.type == "image":
-                data, mime = prepare_base64_media(b, "image/png")
-                result.append(
-                    {"type": "input_image", "image_url": f"data:{mime};base64,{data}"}
-                )
-            else:
-                data, mime = prepare_base64_media(b, "application/pdf")
-                mime = normalize_text_mime_type(
-                    mime, preserve={"text/csv", "text/tab-separated-values"}
-                )
-                result.append(
-                    {
-                        "type": "input_file",
-                        "filename": "document"
-                        + (mimetypes.guess_extension(mime) or ""),
-                        "file_data": f"data:{mime};base64,{data}",
-                    }
-                )
-        return result if result else (output or "Tool executed successfully.")
-
     def _build_text_content_part(
         self, content: str, type: Optional[str] = "input_text"
     ) -> OpenAITextContentPart:
@@ -1106,7 +1019,6 @@ class OpenAIMessageBuilder:
         self, media_content: List[SEMOSSMediaContent] = []
     ) -> List[
         Union[
-            OpenAITextContentPart,
             OpenAIImageContentPart,
             OpenAIFileContentPart,
             OpenAIResponsesImageContentPart,
@@ -1123,7 +1035,6 @@ class OpenAIMessageBuilder:
     def _build_media_content_single_part(
         self, media: SEMOSSMediaContent = None
     ) -> Union[
-        OpenAITextContentPart,
         OpenAIImageContentPart,
         OpenAIFileContentPart,
         OpenAIResponsesImageContentPart,
@@ -1156,7 +1067,6 @@ class OpenAIMessageBuilder:
             return OpenAIImageContentPart(image_url=image_url)
 
     def _build_base64_media_content(self, media_content: SEMOSSMediaContent) -> Union[
-        OpenAITextContentPart,
         OpenAIImageContentPart,
         OpenAIFileContentPart,
         OpenAIResponsesImageContentPart,
@@ -1168,29 +1078,23 @@ class OpenAIMessageBuilder:
                 "The media type was specified as base64 but no data was provided."
             )
 
-        data, mime_type = prepare_base64_media(media_content)
-        if self.chat_type != "responses" and is_text_mime_type(mime_type):
-            # Chat Completions accepts PDF files only; send textual attachments
-            # as text content while retaining the filename as context.
-            text = decode_base64_text(data)
-            if media_content.file_name:
-                text = attached_file_text(media_content.file_name, text)
-            return self._build_text_content_part(text)
+        if not media_content.mime_type:
+            media_content.mime_type = get_image_extension(media_content.data)
 
-        mime_type = normalize_text_mime_type(
-            mime_type, preserve={"text/csv", "text/tab-separated-values"}
-        )
-        data_uri = f"data:{mime_type};base64,{data}"
+        if media_content.mime_type == "image/jpg":
+            media_content.mime_type = "image/jpeg"
+
+        data_uri = f"data:{media_content.mime_type};base64,{media_content.data}"
 
         if self.chat_type == "responses":
-            if mime_type.startswith("image/"):
+            if media_content.mime_type.startswith("image"):
                 return OpenAIResponsesImageContentPart(image_url=data_uri)
             else:
                 return OpenAIResponsesFileContentPart(
                     filename=media_content.file_name, file_data=data_uri
                 )
         else:
-            if mime_type.startswith("image/"):
+            if media_content.mime_type.startswith("image"):
                 image_url = OpenAIImageURL(
                     url=data_uri, detail=OpenAIImageDetail.AUTO.value
                 )
@@ -1201,33 +1105,166 @@ class OpenAIMessageBuilder:
                 )
                 return OpenAIFileContentPart(file=file_data)
 
-    # Canonical effort -> OpenAI effort. OpenAI has no "max"; clamp it to "high".
-    # "none"/"minimal"/"xhigh" pass through (support varies by model — e.g. only
-    # gpt-5.1+ accepts "none", only gpt-5.5 accepts "xhigh" — so only emit those
-    # when the caller explicitly asked for them).
-    _OPENAI_EFFORT = {
-        "none": "none",
-        "minimal": "minimal",
-        "low": "low",
-        "medium": "medium",
-        "high": "high",
-        "xhigh": "xhigh",
-        "max": "high",
-    }
-
     def _resolve_extended_reasoning(self, param_map: Dict[str, Any]) -> Dict[str, Any]:
-        """Responses API: returns {"effort": ..., "summary": "auto"} or None."""
-        resolved = normalize_reasoning(param_map, self.model_settings)
-        if resolved is None:
-            return None
-        return {
-            "effort": self._OPENAI_EFFORT.get(resolved.effort, "medium"),
-            "summary": "auto",
-        }
+        thinking = param_map.pop("thinking", None)
+        if thinking and isinstance(thinking, str):
+            try:
+                thinking = string_to_bool(thinking)
+            except ValueError:
+                thinking = None
+        thinking_budget = param_map.pop("thinking_budget", None)
 
-    def _resolve_reasoning_effort(self, param_map: Dict[str, Any]) -> str | None:
-        """Chat Completions API: returns the flat reasoning_effort string or None."""
-        resolved = normalize_reasoning(param_map, self.model_settings)
-        if resolved is None:
-            return None
-        return self._OPENAI_EFFORT.get(resolved.effort, "medium")
+        if not thinking and self.model_settings.thinking:
+            thinking = self.model_settings.thinking
+        if not thinking_budget and self.model_settings.thinking_budget:
+            thinking_budget = self.model_settings.thinking_budget
+
+        if thinking:
+            return {
+                "effort": self._budget_to_effort(thinking_budget),
+                "summary": "auto",
+            }
+        return None
+
+    def _budget_to_effort(self, budget_tokens=None) -> str:
+        """
+        Accepts either a string ('low', 'medium', 'high') or an int (tokens), and returns 'low', 'medium', or 'high'.
+        """
+        if budget_tokens is None:
+            return "medium"
+        if isinstance(budget_tokens, str):
+            s = budget_tokens.strip().lower()
+            if s in ("low", "medium", "high"):
+                return s
+            try:  # Try to parse string integer
+                n = int(s)
+                budget_tokens = n
+            except Exception:
+                return "medium"  # fallback
+        # If not string, must be int now
+        try:
+            val = int(budget_tokens)
+        except Exception:
+            return "medium"
+        if val >= 20000:
+            return "high"
+        if val >= 5000:
+            return "medium"
+        return "low"
+
+    # def _truncate_by_tokens(
+    #     self,
+    #     messages: List[dict],
+    #     safe_window: int,
+    #     keep_system: bool = True,
+    # ) -> List[dict]:
+    #     """
+    #     Returns a ChatML history whose **total** token count
+    #     is ≤ safe_window.
+    #     Oldest non-system messages are dropped first; when only
+    #     one message needs trimming we cut tokens from its *start*.
+    #     """
+
+    #     # --- Tokenise *once* ----------------------------------------
+    #     toks_per_msg = []
+    #     total = 0
+    #     for m in messages:
+    #         toks = self.tokenizer._safe_encode(m["content"])
+    #         toks_per_msg.append(toks)
+    #         total += len(toks)
+
+    #     if total <= safe_window:
+    #         return messages  # nothing to do
+
+    #     to_cut = total - safe_window  # exact excess
+    #     keep_flags = [True] * len(messages)
+
+    #     # --- Build truncation order ---------------------------------
+    #     # oldest->newest
+    #     # if keep_system, then we will maintain it up until the last message
+    #     order = list(range(len(messages)))
+    #     if keep_system and messages and messages[0]["role"] == "system":
+    #         # assuming we have [system_prompt, message2, message3, message4]
+    #         # Process order: message2, message3, system_prompt, message4
+    #         order = list(range(1, len(messages) - 1)) + [
+    #             0,
+    #             len(messages) - 1,
+    #         ]
+
+    #     # --- Drop or trim -------------------------------------------
+    #     for idx in order:
+    #         if to_cut == 0:
+    #             break
+    #         toks = toks_per_msg[idx]
+    #         if len(toks) <= to_cut:
+    #             # drop whole message
+    #             keep_flags[idx] = False
+    #             to_cut -= len(toks)
+    #         else:
+    #             # keep tail part of this message
+    #             toks_per_msg[idx] = toks[-(len(toks) - to_cut) :]
+    #             to_cut = 0
+
+    #     # --- Re-build ChatML ----------------------------------------
+    #     new_messages = []
+    #     for keep, m, toks in zip(keep_flags, messages, toks_per_msg):
+    #         if not keep:
+    #             continue
+    #         m = m.copy()
+    #         m["content"] = self.tokenizer._safe_decode(toks)
+    #         new_messages.append(m)
+    #     return new_messages
+
+    # def check_token_limits(
+    #     self,
+    #     messages: List,
+    #     max_tokens: int,
+    #     context_window: int,
+    # ) -> Tuple[List, int, AskModelEngineResponse]:
+    #     """
+    #     Calculate tokens in the prompt and adjust max_completion_tokens to fit within context window.
+    #     Args:
+    #         messages (List): The prompt in the form of chat history
+    #         max_tokens (int): The maximum tokens for completion
+    #         context_window (int): The model's context window size
+    #     Returns:
+    #         Tuple[List, int, AskModelEngineResponse]: The truncated messages, adjusted max_tokens, and response object
+    #     """
+    #     model_engine_response = AskModelEngineResponse()
+    #     warnings = []
+
+    #     # Saving 10% of the context window for completion tokens at minimum
+    #     # We can consider updating this in the future to something more nuanced
+    #     safe_window = int(context_window * 0.9)
+
+    #     # Get token count for all messages
+    #     message_tokens = self.tokenizer.count_tokens(messages)
+
+    #     updated_messages = messages.copy()
+
+    #     # The total tokens we have to remove (if a positive number)
+    #     tokens_over_limit = message_tokens - safe_window
+
+    #     if tokens_over_limit > 0:
+    #         updated_messages = self._truncate_by_tokens(updated_messages, safe_window)
+
+    #         updated_token_count = self.tokenizer.count_tokens(updated_messages)
+
+    #         message_tokens = updated_token_count
+
+    #     # Calculating the max completion tokens we have available from the context window
+    #     # I need a buffer of 5% to be safe due to discrepancies in the tokenization process
+    #     final_max_tokens = math.floor(
+    #         min(context_window - message_tokens, max_tokens) * 0.95
+    #     )  # 5% buffer
+    #     # If the final max tokens is greater than the passed in max tokens, we set it to passed in max tokens
+    #     # This is to ensure we are not exceeding the max tokens set by the user or config
+    #     if final_max_tokens > max_tokens:
+    #         final_max_tokens = max_tokens
+
+    #     model_engine_response.prompt_tokens = message_tokens
+
+    #     if warnings:
+    #         model_engine_response.warning = "\n\n".join(warnings)
+
+    #     return updated_messages, final_max_tokens, model_engine_response

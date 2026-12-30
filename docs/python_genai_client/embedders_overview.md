@@ -15,10 +15,10 @@ This file defines the `AbstractEmbedder` class, an abstract base class (ABC) tha
 *   **Abstract Methods (to be implemented by subclasses)**:
     *   `_get_tokenizer(self, init_args: Dict) -> AbstractTokenizer`: Must be implemented to return an instance of `AbstractTokenizer` suitable for the specific embedding model.
     *   `embeddings_call(self, strings_to_embed: List[str], **kwargs: Any) -> EmbeddingsModelEngineResponse`: The core method that takes a list of strings and returns an `EmbeddingsModelEngineResponse` containing the list of numerical embeddings and token counts.
+    *   `image_embeddings_call(self, images_to_embed: List[str], **kwargs: Any) -> EmbeddingsModelEngineResponse`: Similar to `embeddings_call`, but for generating embeddings from a list of images (e.g., image file paths or base64 encoded strings).
 *   **Public Methods**:
-    *   `embeddings(self, strings_to_embed: List[str], **kwargs: Any) -> Dict`: A public wrapper around `embeddings_call` that returns the response as a dictionary. A call the provider fails returns the provider's error response, which Java logs and shows the user as its status code, what it means and a reference (see [model provider errors](../platform_services/secret_settings.md#model-provider-errors)).
-        *   `embedding_purpose` says what the embeddings are for: `"document"` for text that is stored to be searched, or `"query"` for the question that searches it. The vector databases send it with every call. An embedder whose model has such a setting declares `USES_EMBEDDING_PURPOSE = True` and receives it in `embeddings_call`; for any other model it is left out of the request.
-    *   `multi_modal_embeddings(self, text: List[str] = None, image: List[str] = None, video: List[str] = None, **kwargs: Any) -> Dict`: Embeds text, images and videos, broken out by modality. It refuses input that does not fit the usage ceiling, passes the `embedding_purpose` as `embeddings` does, and returns the provider's error response for a call the provider fails. An embedder that embeds images and videos returns True from `embeds_multi_modal()` and implements `multi_modal_embeddings_call(text, image, video, **kwargs)`, which returns a `MultiModalEmbeddingsResponse`; the others report "not implemented". An input that cannot be read keeps its reason as its `error`, and an input the provider fails on carries the provider's error response, which Java replaces with the message a user sees.
+    *   `embeddings(self, strings_to_embed: List[str], **kwargs: Any) -> Dict`: A public wrapper around `embeddings_call` that returns the response as a dictionary.
+    *   `image_embeddings(self, images_to_embed: List[str], **kwargs: Any) -> Dict`: A public wrapper around `image_embeddings_call`.
     *   `ask(...)`: By default, raises a "model does not support text generation" message, as embedders are specialized for embedding generation, not chat/text generation.
 *   **KeyBERT Integration**:
     *   `to_keybert_embedder(self) -> keybert.backend.BaseEmbedder`: A utility method that wraps the `AbstractEmbedder` instance into a format compatible with the [KeyBERT](https://github.com/MaartenGr/KeyBERT) library for keyword extraction. This allows SEMOSS embedders to be seamlessly used as the embedding backend for KeyBERT.
@@ -30,7 +30,7 @@ Each concrete embedder class in this package implements the `AbstractEmbedder` a
 Common responsibilities include:
 *   Initializing the client for the target service (e.g., OpenAI API client, AWS Bedrock client).
 *   Implementing `_get_tokenizer()` to provide the correct tokenizer for the model.
-*   Implementing `embeddings_call()` by:
+*   Implementing `embeddings_call()` (and `image_embeddings_call()` if applicable) by:
     *   Formatting the input strings/images according to the service's API requirements.
     *   Making the API call to the embedding service.
     *   Parsing the response to extract the numerical embeddings and token information.
@@ -48,28 +48,16 @@ Common responsibilities include:
     *   Uses `OpenAiTokenizer`.
     *   Implements `embeddings_call` by calling the `client.embeddings.create()` method of the OpenAI Python SDK.
     *   Supports batching of input texts if the total token count exceeds the model's limit, splitting the input into multiple API calls.
+    *   Also implements `image_embeddings_call`, using the same `client.embeddings.create()` method, for compatible OpenAI multi-modal embedding models.
 
 ### `bedrock_embedder.py` - `BedrockEmbedder`
-*   **Purpose**: Generates embeddings using models hosted on AWS Bedrock: Amazon Titan Text, Amazon Titan Multimodal, Amazon Nova Multimodal, and Cohere.
-*   **Initialization**: Requires `model_name` (or `modelId` - the Bedrock model identifier), AWS `access_key`, `secret_key`, and `region`. For Cohere models, `cohere_input_type` (e.g., "classification", "clustering") sets the `input_type` of every call.
+*   **Purpose**: Generates embeddings using models hosted on AWS Bedrock (e.g., Amazon Titan embedding models, Cohere embedding models via Bedrock).
+*   **Initialization**: Requires `model_name` (or `modelId` - the Bedrock model identifier), AWS `access_key`, `secret_key`, and `region`. For Cohere models, `cohere_input_type` (e.g., "search_document", "search_query") can be specified.
 *   **Functionality**:
     *   Uses the `boto3` AWS SDK to interact with the "bedrock-runtime" service.
-    *   Each model family is a class in `bedrock_embedding_models.py`, which writes the request body and reads the reply. `find_embedding_model` picks the family from the model ID. To support another family, add a class there.
-    *   `embeddings_call` makes one `client.invoke_model()` call for each input text.
-    *   `multi_modal_embeddings` embeds text and images with Titan Multimodal, and text, images, and video with Nova. An item that cannot be embedded has its own `error`, and the others are still embedded.
-    *   `_get_tokenizer()` returns `None`. The token count comes from the reply or from the response header Bedrock sends with it, and is estimated when neither has it.
-
-| Model family | `embedding_purpose="document"` | `embedding_purpose="query"` |
-|---|---|---|
-| Nova Multimodal | `GENERIC_INDEX` | `TEXT_RETRIEVAL`, or `GENERIC_RETRIEVAL` in `multi_modal_embeddings` |
-| Cohere | `search_document` | `search_query` |
-| Titan | no setting | no setting |
-
-### `nvidia_embedder.py` - `NvidiaEmbedder`
-*   **Purpose**: Generates embeddings with a model NVIDIA hosts, or one served by a self-hosted NIM container.
-*   **Inheritance**: Extends `OpenAiEmbedder`, since the API is OpenAI's with two more fields.
-*   **Initialization**: Requires `model_name` and, for the hosted API, `api_key`. `base_url` is the base URL of a NIM container, including `/v1`, and defaults to the hosted API. `truncate` is "END" (the default) to embed the start of an input that is too long, or "NONE" to refuse it.
-*   **Functionality**: Sends `input_type` as "passage" for documents and "query" for queries, in batches of inputs.
+    *   `embeddings_call` iterates through input texts one by one, constructs a model-specific JSON request body (different for Titan vs. Cohere via `createJsonObjForModel`), and calls `client.invoke_model()`.
+    *   `_get_tokenizer()` returns `None`; token counting often relies on information from the Bedrock API response itself or is managed differently.
+    *   `image_embeddings_call` is not implemented.
 
 ### `azure_openai_embedder.py` - `AzureOpenAiEmbedder`
 *   **Purpose**: Generates embeddings using OpenAI models deployed via the Azure OpenAI service.
@@ -89,6 +77,7 @@ Common responsibilities include:
     *   `_get_tokenizer()`: Returns a `HuggingfaceTokenizer` initialized with `model_name`.
     *   `get_embedder()`: Loads the model using `sentence_transformers.SentenceTransformer(self.model_folder, device=self.device)`. Falls back to `transformers.AutoModel.from_pretrained(...)` if the first attempt fails.
     *   `embeddings_call()`: Uses the loaded model's `encode()` method (standard for sentence-transformers) to generate embeddings.
+    *   `image_embeddings_call()`: Not implemented.
     *   **Keyword Extraction**: Includes methods (`keyword_extraction`, `get_key_bert_model`, `get_text_keywords`) to integrate with the KeyBERT library, using the loaded local embedding model as the backend for KeyBERT to extract keywords from text.
 
 ### `textgen_embedder.py` - `TextEmbeddingsInference`
@@ -105,6 +94,7 @@ Common responsibilities include:
         *   Makes POST requests to the TGI `endpoint` with a JSON payload like `{"inputs": sentences_batch, "truncate": True}`.
         *   Collects and returns the embeddings from the TGI server responses.
     *   `embeddings_call()`: Uses the `TextGenEmbedder.encode()` method.
+    *   `image_embeddings_call()`: Not implemented by `LocalEmbedder` from which it inherits this.
 
 ### `vertex_embedder.py` - `VertexAiEmbedder`
 *   **Purpose**: Generates embeddings using models available on Google Cloud Vertex AI (e.g., "textembedding-gecko").
@@ -120,6 +110,7 @@ Common responsibilities include:
         *   Uses a helper method `_encode_text_to_embedding_batched` to handle batching and API calls.
         *   This helper uses `self.client.get_embeddings(sentences)` from the `vertexai.preview.language_models.TextEmbeddingModel` SDK.
         *   Implements batching (default batch size 5) and rate limiting (default 10 API calls per second using `ThreadPoolExecutor` and `time.sleep`) when calling the Vertex AI API.
+    *   `image_embeddings_call()`: Not implemented.
 
 ---
 

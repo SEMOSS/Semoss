@@ -40,11 +40,11 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 
@@ -89,10 +89,10 @@ public class GitAddTagReactor extends AbstractReactor {
 			ObjectId commitObjectId = thisGit.getRepository().resolve(commitId);
 			thisGit.tag().setName(tag).setObjectId(thisGit.getRepository().parseCommit(commitObjectId)).call();
 		} catch (RefAlreadyExistsException e) {
-			classLogger.error("Tag {} already exists on commit {} in project {}", tag, commitId, projectId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new SemossPixelException("Tag is already present " + tag, e);
 		} catch (Exception e) {
-			classLogger.error("Failed to add tag {} to commit {} in project {}", tag, commitId, projectId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			throw new SemossPixelException("Error occurred adding the tag. Detailed error = " + e.getMessage(), e);
 		}
 
@@ -104,11 +104,20 @@ public class GitAddTagReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("This reactor add tag to a particular commit id")
-				.key(ReactorKeysEnum.PROJECT, "This is a required field containing the project id of a project")
-				.key(COMMIT_ID_KEY, "This is a required field containing the commit id of a project")
-				.key(ReactorKeysEnum.TAGS, "This is a required field containing the tag of a project");
+	public String getReactorDescription() {
+		return "This reactor add tag to a particular commit id";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
+			return "This is a required field containing the project id of a project";
+		} else if (key.equals(COMMIT_ID_KEY)) {
+			return "This is a required field containing the commit id of a project";
+		} else if (key.equals(ReactorKeysEnum.TAGS.getKey())) {
+			return "This is a required field containing the tag of a project";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

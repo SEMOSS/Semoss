@@ -42,11 +42,13 @@ import org.json.JSONObject;
 
 import prerna.engine.impl.model.RoomUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Utility;
+
+
 
 /**
  * One-shot reactor that reads an existing room's GitHub Copilot JSONL
@@ -71,15 +73,17 @@ public class GetGitHubCopilotTranscriptHistoryReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Room id is required");
 		}
 
-		List<Object> events = new ArrayList<>();
-
 		String finalRoomId = roomId.trim();
 		try {
 			RoomUtils.getOrLoadRoom(finalRoomId, this.insight);
 		} catch (Exception e) {
-			return new NounMetadata(events, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
+			classLogger.error("User does not have access to GitHub Copilot room {}", finalRoomId, e);
+			throw new IllegalStateException("User does not have access to this room");
 		}
+		String roomFolderPath = Utility.getBaseFolder() + java.io.File.separator + "room" + java.io.File.separator
+				+ finalRoomId;
 
+		List<Object> events = new ArrayList<>();
 		Set<String> suppressedToolCallIds = new HashSet<>();
 		Path jsonl = GitHubCopilotTranscriptLocator.findJsonlFile(finalRoomId);
 		if (jsonl == null) {
@@ -94,8 +98,8 @@ public class GetGitHubCopilotTranscriptHistoryReactor extends AbstractReactor {
 				}
 
 				try {
-					List<JSONObject> parsedEvents = GitHubCopilotTranscriptParser.parse(new JSONObject(line),
-							finalRoomId, suppressedToolCallIds);
+					List<JSONObject> parsedEvents = GitHubCopilotTranscriptParser.parse(new JSONObject(line), finalRoomId,
+							roomFolderPath, suppressedToolCallIds);
 					for (JSONObject event : parsedEvents) {
 						if (event != null) {
 							events.add(event.toMap());
@@ -114,10 +118,15 @@ public class GetGitHubCopilotTranscriptHistoryReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Reads an existing room's GitHub Copilot JSONL transcript from disk and returns parsed events in the same shape the live stream emits.")
-				.key(ReactorKeysEnum.ROOM_ID,
-						"Room identifier whose GitHub Copilot transcript should be read and parsed.");
+	public String getReactorDescription() {
+		return "Reads an existing room's GitHub Copilot JSONL transcript from disk and returns parsed events in the same shape the live stream emits.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (ReactorKeysEnum.ROOM_ID.getKey().equals(key)) {
+			return "Room identifier whose GitHub Copilot transcript should be read and parsed.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

@@ -33,13 +33,13 @@ import org.apache.logging.log4j.Logger;
 import prerna.algorithm.api.SemossDataType;
 import prerna.ds.OwlTemporalEngineMeta;
 import prerna.ds.rdbms.AbstractRdbmsFrame;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.frame.AbstractFrameReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.sql.RdbmsTypeEnum;
 
 public class ToPercentReactor extends AbstractFrameReactor {
@@ -116,9 +116,7 @@ public class ToPercentReactor extends AbstractFrameReactor {
 				}
 				return retNoun;
 			} catch (Exception e) {
-				classLogger.error(
-						"Failed to convert column {} to percent on table {} (newColumn={}, sigDigits={}, by100={})",
-						srcCol, table, newColName, sigDigits, by100, e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 
@@ -140,13 +138,13 @@ public class ToPercentReactor extends AbstractFrameReactor {
 	///////////////////////// KEYS /////////////////////////////////////
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Rounds the values of a column in the SQL frame to the given number of digits, optionally multiplying by 100 first, and appends a percent sign to each value.")
-				.key(SIG_DIGITS,
-						key -> key.type(Integer.class)
-								.description("Indicates the number of significant digits you'd like to keep"))
-				.key(BY100, key -> key.type(Boolean.class)
-						.description("Indicates if you want to multiply by 100 to get in percent form."));
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(SIG_DIGITS)) {
+			return "Indicates the number of significant digits you'd like to keep";
+		} else if (key.equals(BY100)) {
+			return "Indicates if you want to multiply by 100 to get in percent form.";
+		} else {
+			return super.getDescriptionForKey(key);
+		}
 	}
 }

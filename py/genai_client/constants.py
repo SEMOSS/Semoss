@@ -1,5 +1,4 @@
-from typing import List, Any, Optional, Dict, Union
-from enum import Enum
+from typing import List, Any, Optional, Dict
 import dataclasses
 from pydantic import BaseModel, Field
 
@@ -15,35 +14,6 @@ FULL_PROMPT = "full_prompt"
 IMAGE_ENCODED = "image_encoded"
 IMAGE_URL = "image_url"
 IMAGE_EXTENSION = "jpeg"
-
-# the keyword argument that says what embeddings are for
-EMBEDDING_PURPOSE = "embedding_purpose"
-
-
-class EmbeddingPurpose(str, Enum):
-    """What embeddings are for.
-
-    Some models embed a text to be searched and the question that searches for
-    it differently, and match best when told which one they are given. The
-    vector databases send it with each embeddings call, as
-    ``embedding_purpose="document"`` or ``embedding_purpose="query"``.
-    """
-
-    DOCUMENT = "document"
-    QUERY = "query"
-
-    @classmethod
-    def from_value(cls, value: Any) -> Optional["EmbeddingPurpose"]:
-        """Read the keyword argument, or return None when the call has none."""
-        if value is None or isinstance(value, cls):
-            return value
-        try:
-            return cls(str(value).strip().lower())
-        except ValueError as e:
-            allowed = ", ".join(purpose.value for purpose in cls)
-            raise ValueError(
-                f"{EMBEDDING_PURPOSE} must be one of: {allowed}. Received: {value}"
-            ) from e
 
 
 @dataclasses.dataclass
@@ -89,20 +59,10 @@ class AskModelEngineResponse2(BaseModel):
     cache_creation_tokens: Optional[int] = Field(
         default=None, serialization_alias="numberOfCacheCreationTokens"
     )
-    # Observational only; already included in response_tokens. Do not add to billing math.
-    thinking_tokens: Optional[int] = Field(
-        default=None, serialization_alias="numberOfThinkingTokens"
-    )
-    # True when the response stopped at an output maximum the usage ceiling lowered.
-    usage_capped: Optional[bool] = Field(
-        default=None, serialization_alias="usageCapped"
-    )
     schemaVersion: Optional[int] = None
     io: Optional[str] = None
     parts: Optional[List[Dict[str, Any]]] = None
     messageType: str = "CHAT"
-
-    metadata: Optional[Dict[str, Any]] = None
 
     model_config = {"populate_by_name": True, "serialize_by_alias": True}
 
@@ -162,72 +122,3 @@ class EmbeddingsModelEngineResponse(AbstractModelEngineResponse):
     response: List[float]
     response_tokens: int = 0
     prompt_tokens: int = 0
-
-
-class EmbeddingsModelEngineResponse2(BaseModel):
-    response: List[List[float]]
-    response_tokens: int = Field(
-        default=0, serialization_alias="numberOfTokensInResponse"
-    )
-    prompt_tokens: int = Field(default=0, serialization_alias="numberOfTokensInPrompt")
-    metadata: Optional[Dict[str, Any]] = None
-
-    model_config = {"populate_by_name": True, "serialize_by_alias": True}
-
-
-class RerankResult(BaseModel):
-    """How well one document answers the query.
-
-    ``index`` is the document's 0-based position in the list the caller sent. A
-    higher ``score`` is a better match. Each provider scores on its own scale, so
-    scores compare within one call and not between models.
-    """
-
-    index: int
-    score: float
-
-
-class RerankModelEngineResponse(BaseModel):
-    """The documents that match a query best, best first."""
-
-    response: List[RerankResult] = Field(default_factory=list)
-    prompt_tokens: int = Field(default=0, serialization_alias="numberOfTokensInPrompt")
-    response_tokens: int = Field(
-        default=0, serialization_alias="numberOfTokensInResponse"
-    )
-
-    model_config = {"populate_by_name": True, "serialize_by_alias": True}
-
-
-class MultiModalEmbeddingItem(BaseModel):
-    """A single per-input embedding result kept at its original input index.
-
-    On success ``embedding`` is populated; when the input failed ``error`` is
-    populated instead. An input that could not be read carries the reason as text.
-    An input the provider failed on carries the error response, which Java logs
-    and replaces with the message a user sees. ``position`` is the 0-based index
-    within that modality's input list, so errors line up with the inputs the
-    caller provided.
-    """
-
-    position: int
-    embedding: Optional[List[float]] = None
-    error: Optional[Union[str, Dict[str, Any]]] = None
-    truncated: Optional[bool] = None
-
-
-class MultiModalEmbeddingsResponse(BaseModel):
-    """Embeddings response broken out by modality.
-
-    Each list is aligned 1:1 (by position) with the corresponding input list, so
-    a normalization error for, say, the 2nd image occupies index 1 of ``image``
-    while the successfully embedded images keep their original slots.
-    """
-
-    text: List[MultiModalEmbeddingItem] = Field(default_factory=list)
-    image: List[MultiModalEmbeddingItem] = Field(default_factory=list)
-    video: List[MultiModalEmbeddingItem] = Field(default_factory=list)
-    prompt_tokens: int = Field(default=0, serialization_alias="numberOfTokensInPrompt")
-    metadata: Optional[Dict[str, Any]] = None
-
-    model_config = {"populate_by_name": True, "serialize_by_alias": True}

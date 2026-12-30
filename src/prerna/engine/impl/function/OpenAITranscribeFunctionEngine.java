@@ -27,170 +27,220 @@
  *******************************************************************************/
 package prerna.engine.impl.function;
 
+import java.io.IOException;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.NoSuchFileException;
-import java.util.Map;
+import java.time.Duration;
 import java.util.Properties;
 import java.util.UUID;
-
-import org.apache.hc.core5.http.ContentType;
-import org.apache.hc.core5.http.message.BasicNameValuePair;
-import org.apache.hc.core5.util.Timeout;
-
-import com.google.gson.JsonElement;
-import com.google.gson.JsonParseException;
-import com.google.gson.JsonParser;
+import java.util.Map;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import prerna.engine.api.FunctionTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
-import prerna.security.HttpHelperUtility;
 import prerna.util.Utility;
 
+
 public class OpenAITranscribeFunctionEngine extends AbstractFunctionEngine {
+	private static final ObjectMapper MAPPER = new ObjectMapper();
 
 	public static final String URL = "URL";
 	public static final String API_KEY = "API_KEY";
 	public static final String MODEL = "MODEL";
-
-	private static final Timeout REQUEST_TIMEOUT = Timeout.ofMinutes(5);
-
+	
 	private String url;
 	private String apiKey;
 	private String model;
-
+	private String modelType;
+	
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.apiKey = smssProp.getProperty(API_KEY);
 		this.url = smssProp.getProperty(URL);
 		this.model = smssProp.getProperty(MODEL);
-
-		if (this.apiKey == null || (this.apiKey.isEmpty())) {
+		this.modelType = smssProp.getProperty("MODEL_TYPE");
+		
+		if(this.apiKey == null || (this.apiKey.isEmpty())) {
 			throw new RuntimeException("Must set API key. Use EMPTY if none.");
 		}
-		if (this.url == null || this.url.isEmpty()) {
+		if(this.url == null || this.url.isEmpty()){
 			throw new RuntimeException("Must set URL");
-		}
+		}		
 	}
 
-	@Override
-	public Object execute(Map<String, Object> parameterValues) {
-		Insight insight = (Insight) parameterValues.getOrDefault("INSIGHT", null);
+    @Override
+    public Object execute(Map<String, Object> parameterValues) {
+    	Boolean healthCheck = performHealthCheck();
+    	if (!healthCheck) {
+    		throw new RuntimeException("Model " + this.model + "is offline.");
+    	}
+    	
+    	Insight insight = (Insight) parameterValues.getOrDefault("INSIGHT", null);
+    	String instanceDir = Utility.normalizePath(insight.getInsightFolder());
 
-		String filePath = (String) parameterValues.getOrDefault("filePath", null);
-		if (filePath == null || filePath.isEmpty()) {
-			throw new IllegalArgumentException("Parameter 'filePath' is required.");
-		}
+        String filePath = (String) parameterValues.getOrDefault("filePath", null);
+        if (filePath == null || filePath.isEmpty()) {
+            throw new IllegalArgumentException("Parameter 'filePath' is required.");
+        }
+        
+        String fileLocation = instanceDir + "/" + filePath;
 
-		try {
-			File audioFile = Utility.resolveContainedFile(insight.getInsightFolder(), filePath.replaceFirst("^/+", ""))
-					.toFile();
-			return transcribe(audioFile);
-		} catch (NoSuchFileException e) {
-			throw new IllegalArgumentException("No file exists in the insight folder at: " + filePath, e);
-		} catch (IOException e) {
-			throw new RuntimeException("Transcription failed: " + e.getMessage(), e);
-		}
-	}
+        try {
+            return transcribe(new File(fileLocation));
+        } catch (IOException | InterruptedException e) {
+            throw new RuntimeException("Transcription failed: " + e.getMessage(), e);
+        }
+    }
 
-	private String transcribe(File audioFile) throws IOException {
-		String modelUrl = this.url.endsWith("/") ? this.url + "audio/transcriptions"
-				: this.url + "/audio/transcriptions";
+    private String transcribe(File audioFile) throws IOException, InterruptedException {
+        if (!audioFile.exists()) {
+            throw new IOException("File does not exist: " + audioFile.getAbsolutePath());
+        }
 
-		String boundary = "----JavaBoundary" + UUID.randomUUID();
-		byte[] body = buildMultipartBody(boundary, this.model, audioFile);
-		ContentType contentType = ContentType.create("multipart/form-data",
-				new BasicNameValuePair("boundary", boundary));
+        String modelUrl = this.url.endsWith("/")
+                ? this.url + "audio/transcriptions"
+                : this.url + "/audio/transcriptions";
 
-		String response = HttpHelperUtility.postRequestBytesBody(
-				HttpHelperUtility.getSystemClient(null, null, null, null, REQUEST_TIMEOUT), modelUrl,
-				Map.of("Authorization", "Bearer " + this.apiKey), body, contentType);
-		return extractTextField(response);
-	}
+        String boundary = "----JavaBoundary" + UUID.randomUUID();
+        byte[] body = buildMultipartBody(boundary, this.model, audioFile);
 
-	private static byte[] buildMultipartBody(String boundary, String model, File audioFile) throws IOException {
-		String lineBreak = "\r\n";
-		ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(20))
+                .build();
 
-		bos.write(("--" + boundary + lineBreak).getBytes(StandardCharsets.UTF_8));
-		bos.write(("Content-Disposition: form-data; name=\"model\"" + lineBreak).getBytes(StandardCharsets.UTF_8));
-		bos.write(("Content-Type: text/plain; charset=UTF-8" + lineBreak + lineBreak).getBytes(StandardCharsets.UTF_8));
-		bos.write((model + lineBreak).getBytes(StandardCharsets.UTF_8));
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(modelUrl))
+                .timeout(Duration.ofMinutes(5))
+                .header("Authorization", "Bearer " + this.apiKey)
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body))
+                .build();
 
-		String fileName = audioFile.getName();
-		String contentType = guessAudioContentType(fileName);
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        int status = response.statusCode();
+        String respBody = response.body();
 
-		bos.write(("--" + boundary + lineBreak).getBytes(StandardCharsets.UTF_8));
-		bos.write(("Content-Disposition: form-data; name=\"file\"; filename=\"" + fileName + "\"" + lineBreak)
-				.getBytes(StandardCharsets.UTF_8));
-		bos.write(("Content-Type: " + contentType + lineBreak + lineBreak).getBytes(StandardCharsets.UTF_8));
+        if (status / 100 != 2) {
+            throw new IOException("Non-2xx response (" + status + "): " + respBody);
+        }
+        return extractTextField(respBody);
+    }
 
-		try (FileInputStream fis = new FileInputStream(audioFile)) {
-			fis.transferTo(bos);
-		}
-		bos.write(lineBreak.getBytes(StandardCharsets.UTF_8));
+    private static byte[] buildMultipartBody(String boundary, String model, File audioFile) throws IOException {
+        String lineBreak = "\r\n";
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
 
-		bos.write(("--" + boundary + "--" + lineBreak).getBytes(StandardCharsets.UTF_8));
+        bos.write(("--" + boundary + lineBreak).getBytes(StandardCharsets.UTF_8));
+        bos.write(("Content-Disposition: form-data; name=\"model\"" + lineBreak).getBytes(StandardCharsets.UTF_8));
+        bos.write(("Content-Type: text/plain; charset=UTF-8" + lineBreak + lineBreak).getBytes(StandardCharsets.UTF_8));
+        bos.write((model + lineBreak).getBytes(StandardCharsets.UTF_8));
 
-		return bos.toByteArray();
-	}
+        String fileName = audioFile.getName();
+        String contentType = guessAudioContentType(fileName);
 
-	private static String guessAudioContentType(String fileName) {
-		String lower = fileName.toLowerCase();
-		if (lower.endsWith(".wav")) {
-			return "audio/wav";
-		}
-		if (lower.endsWith(".mp3")) {
-			return "audio/mpeg";
-		}
-		if (lower.endsWith(".m4a")) {
-			return "audio/mp4";
-		}
-		if (lower.endsWith(".flac")) {
-			return "audio/flac";
-		}
-		if (lower.endsWith(".ogg")) {
-			return "audio/ogg";
-		}
-		return "application/octet-stream";
-	}
+        bos.write(("--" + boundary + lineBreak).getBytes(StandardCharsets.UTF_8));
+        bos.write(("Content-Disposition: form-data; name=\"file\"; filename=\"" + fileName + "\"" + lineBreak).getBytes(StandardCharsets.UTF_8));
+        bos.write(("Content-Type: " + contentType + lineBreak + lineBreak).getBytes(StandardCharsets.UTF_8));
 
-	/**
-	 * Reads the transcript from the reply: the {@code text} field of a JSON object.
-	 * A reply that is not JSON or has no {@code text} field is returned as it came.
-	 *
-	 * @param response the reply body, or null when it had none
-	 * @return the transcript, or an empty string for an empty reply
-	 */
-	private static String extractTextField(String response) {
-		if (response == null || response.isBlank()) {
-			return "";
-		}
-		try {
-			JsonElement parsed = JsonParser.parseString(response);
-			if (parsed.isJsonObject()) {
-				JsonElement text = parsed.getAsJsonObject().get("text");
-				if (text != null && text.isJsonPrimitive()) {
-					return text.getAsString();
-				}
-			}
-		} catch (JsonParseException e) {
-			return response;
-		}
-		return response;
-	}
+        try (FileInputStream fis = new FileInputStream(audioFile)) {
+            fis.transferTo(bos);
+        }
+        bos.write(lineBreak.getBytes(StandardCharsets.UTF_8));
 
+        bos.write(("--" + boundary + "--" + lineBreak).getBytes(StandardCharsets.UTF_8));
+
+        return bos.toByteArray();
+    }
+
+    private static String guessAudioContentType(String fileName) {
+        String lower = fileName.toLowerCase();
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".m4a")) return "audio/mp4";
+        if (lower.endsWith(".flac")) return "audio/flac";
+        if (lower.endsWith(".ogg")) return "audio/ogg";
+        return "application/octet-stream";
+    }
+
+    private static String extractTextField(String json) {
+        String key = "\"text\":";
+        int idx = json.indexOf(key);
+        if (idx == -1) return json;
+
+        int start = json.indexOf('"', idx + key.length());
+        int end = json.indexOf('"', start + 1);
+        if (start != -1 && end != -1) {
+            return json.substring(start + 1, end);
+        }
+        return json;
+    }
+    
+    private static String buildHealthUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) {
+            throw new IllegalArgumentException("URL is required for health check");
+        }
+
+        String base = rawUrl.endsWith("/") 
+                ? rawUrl.substring(0, rawUrl.length() - 1) 
+                : rawUrl;
+
+        base = base.replaceFirst("/v1/?$", "");
+
+        return base + "/v2/health/live";
+    }
+
+    
+    private Boolean performHealthCheck() {
+        if (this.modelType == null || !this.modelType.equalsIgnoreCase("kserve")) {
+            return true;
+        }
+
+        try {
+            String healthUrl = buildHealthUrl(this.url);
+
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(10))
+                    .build();
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(healthUrl))
+                    .timeout(Duration.ofSeconds(10))
+                    .GET()
+                    .build();
+
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+            if (response.statusCode() / 100 != 2) {
+                throw new RuntimeException("Health check failed: HTTP " + response.statusCode());
+            }
+
+            JsonNode node = MAPPER.readTree(response.body());
+            if (node.has("live") && node.get("live").asBoolean()) {
+                return true;
+            } else {
+                throw new RuntimeException("Model not online at " + healthUrl + ". Response: " + response.body());
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("Health check failed: " + e.getMessage(), e);
+        }
+    }
+    
 	@Override
 	public void close() throws IOException {
 		// TODO Auto-generated method stub
 	}
-
+	
 	@Override
 	public String getCatalogSubType(Properties smssProp) {
 		return FunctionTypeEnum.OPENAI_TRANSCRIBE.name();

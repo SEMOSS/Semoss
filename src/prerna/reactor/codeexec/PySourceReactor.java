@@ -53,25 +53,29 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 	public NounMetadata execute() {
 		this.organizeKeys();
 
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.DISABLE_TERMINAL))) {
-			throw new IllegalArgumentException("Terminal and user code execution has been disabled.");
+		String disable_terminal = Utility.getDIHelperProperty(Constants.DISABLE_TERMINAL);
+		if (disable_terminal != null && !disable_terminal.isEmpty()) {
+			if (Boolean.parseBoolean(disable_terminal)) {
+				throw new IllegalArgumentException("Terminal and user code execution has been disabled.");
+			}
 		}
 
 		// check if script sourcing terminal is disabled
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.DISABLE_SCRIPT_SOURCE))) {
-			throw new IllegalArgumentException("Script Sourcing has been disabled.");
+		String disable_script_scource = Utility.getDIHelperProperty(Constants.DISABLE_SCRIPT_SOURCE);
+		if (disable_script_scource != null && !disable_script_scource.isEmpty()) {
+			if (Boolean.parseBoolean(disable_script_scource)) {
+				throw new IllegalArgumentException("Script Sourcing has been disabled.");
+			}
 		}
 
 		String relativePath = Utility.normalizePath(this.keyValue.get(this.keysToGet[0]));
-		// strip leading separators so we don't get a double slash after concat with
-		// assetFolder
-		while (relativePath.startsWith("/") || relativePath.startsWith("\\")) {
-			relativePath = relativePath.substring(1);
-		}
+		String path = Utility.getBaseFolder() + "/Py/" + relativePath;
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false);
 
-		String path = assetFolder + "/" + relativePath;
+		// if the file is not there try in the insight
+		// if(!file.exists())
+		path = assetFolder + "/" + relativePath;
 		path = path.replace("\\", "/");
 
 		// strict script source, we will check if its .r/.R or .py/.Py
@@ -85,40 +89,35 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 		}
 
 		// if we have a chroot, mount the project for that user.
-		boolean chrootEnabled = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE));
-		if (chrootEnabled) {
+		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 			// get the app_root folder for the project
-			this.insight.getUser().getSandbox().grantFolder(assetFolder);
+			this.insight.getUser().getUserSymlinkHelper().symlinkFolder(assetFolder);
 		}
 
 		File file = new File(path);
 		String name = file.getName();
-		if (name.endsWith(".py")) {
-			name = name.substring(0, name.length() - ".py".length());
-		}
+		name = name.replaceAll(".py", "");
 
 		String assetOutput = assetFolder + "/" + name + ".output";
-		PyTranslator pyt = this.insight.getPyTranslator();
-		// Resolve after the worker is started so cold-start deposits have been replayed.
-		String pyPath = path;
-		String pyAssetOutput = assetOutput;
-		if (chrootEnabled) {
-			pyPath = this.insight.getUser().getSandbox().resolvePath(path).replace("\\", "/");
-			pyAssetOutput = this.insight.getUser().getSandbox().resolvePath(assetOutput).replace("\\", "/");
-		}
 
-		pyt.runScript("smssutil.runwrapper('" + pyPath + "', '" + pyAssetOutput + "', '" + pyAssetOutput + "', globals())");
+		PyTranslator pyt = this.insight.getPyTranslator();
+
+		System.err.println("Hello");
+		// pyt.runScript("smssutil.runwrapper(" + path + ", " + assetOutput + ", " +
+		// assetOutput + "globals()\")");
+		// pyt.runScript(name + " = smssutil.loadScript('smss', '" + path + "')");
+
+		pyt.runScript("smssutil.runwrapper('" + path + "', '" + assetOutput + "', '" + assetOutput + "', globals())");
 
 		List<NounMetadata> outputs = new Vector<NounMetadata>(1);
 		outputs.add(new NounMetadata(true, PixelDataType.BOOLEAN));
 
-		NounMetadata smartSyncVar = insight.getVarStore().get("SMART_SYNC");
-		boolean smartSync = Boolean.parseBoolean(smartSyncVar != null ? smartSyncVar.getValue().toString()
-				: Utility.getDIHelperProperty("SMART_SYNC"));
+		boolean smartSync = (insight.getProperty("SMART_SYNC") != null)
+				&& insight.getProperty("SMART_SYNC").equalsIgnoreCase("true");
 		if (smartSync) {
 			// if this returns true
 			if (smartSync(pyt)) {
-				outputs.add(new NounMetadata(this.insight.getCurrentFrame(), PixelDataType.FRAME,
+				outputs.add(new NounMetadata(this.insight.getCurFrame(), PixelDataType.FRAME,
 						PixelOperationType.FRAME_HEADERS_CHANGE));
 			}
 		}

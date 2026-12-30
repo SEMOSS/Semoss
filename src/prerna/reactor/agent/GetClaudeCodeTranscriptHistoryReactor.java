@@ -38,21 +38,21 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
 
-import prerna.engine.impl.model.Room;
-import prerna.engine.impl.model.RoomUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.engine.impl.model.Room;
+import prerna.engine.impl.model.RoomUtils;
+import prerna.util.Utility;
 
 /**
  * One-shot reactor that reads an existing room's Claude Code JSONL transcript
  * from disk and returns each line parsed through
- * {@link ClaudeCodeTranscriptParser} - the same parser the live websocket
- * tailer uses - so the frontend can render existing history with the same logic
- * it uses for streamed updates.
+ * {@link ClaudeCodeTranscriptParser} — the same parser the live websocket
+ * tailer uses — so the frontend can render existing history with the same
+ * logic it uses for streamed updates.
  */
 public class GetClaudeCodeTranscriptHistoryReactor extends AbstractReactor {
 
@@ -72,15 +72,18 @@ public class GetClaudeCodeTranscriptHistoryReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Room id is required");
 		}
 		String finalRoomId = roomId.trim();
-
-		List<Object> events = new ArrayList<>();
-
+		
 		Room room;
 		try {
-			room = RoomUtils.getOrLoadRoom(roomId, this.insight);
-		} catch (Exception e) {
-			return new NounMetadata(events, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
+		    room = RoomUtils.getOrLoadRoom(roomId, this.insight);
+		} catch(Exception e) {
+			classLogger.error("User does not have access to this room {}", finalRoomId, e);
+			throw new IllegalStateException("User does not have access to this room");
 		}
+
+		List<Object> events = new ArrayList<>();
+		String roomFolderPath = Utility.getBaseFolder() + java.io.File.separator + "room" + java.io.File.separator
+				+ finalRoomId;
 
 		Path jsonl = ClaudeCodeTranscriptLocator.findJsonlFile(roomId);
 		if (jsonl == null) {
@@ -94,9 +97,11 @@ public class GetClaudeCodeTranscriptHistoryReactor extends AbstractReactor {
 					return;
 				}
 				try {
-					JSONObject parsed = ClaudeCodeTranscriptParser.parse(new JSONObject(line));
-					if (parsed != null) {
-						events.add(parsed.toMap());
+					List<JSONObject> parsedEvents = ClaudeCodeTranscriptParser.parse(new JSONObject(line), roomFolderPath);
+					for (JSONObject parsed : parsedEvents) {
+						if (parsed != null) {
+							events.add(parsed.toMap());
+						}
 					}
 				} catch (Exception e) {
 					classLogger.warn("Skipping malformed JSONL line in room {}", finalRoomId, e);
@@ -111,10 +116,15 @@ public class GetClaudeCodeTranscriptHistoryReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Reads an existing room's Claude Code JSONL transcript from disk and returns the parsed events in the same shape the live websocket emits.")
-				.key(ReactorKeysEnum.ROOM_ID,
-						"Room identifier whose Claude Code transcript should be read and parsed.");
+	public String getReactorDescription() {
+		return "Reads an existing room's Claude Code JSONL transcript from disk and returns the parsed events in the same shape the live websocket emits.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (ReactorKeysEnum.ROOM_ID.getKey().equals(key)) {
+			return "Room identifier whose Claude Code transcript should be read and parsed.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

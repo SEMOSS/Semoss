@@ -515,6 +515,11 @@
 //	protected EmbeddingsModelEngineResponse embeddingsCall(List<String> stringsToEmbed, Insight insight, Map<String, Object> parameters) {
 //		return new EmbeddingsModelEngineResponse(null, null, null);
 //	}
+//	
+//	@Override
+//	public EmbeddingsModelEngineResponse imageEmbeddingsCall(List<String> imagesToEmbed, Insight insight, Map<String, Object> parameters) {
+//		return new EmbeddingsModelEngineResponse(null, null, null);
+//	}
 //
 //	@Override
 //	protected void resetAfterTimeout() {

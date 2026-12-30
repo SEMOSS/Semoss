@@ -33,7 +33,6 @@ import java.util.Vector;
 import prerna.algorithm.api.SemossDataType;
 import prerna.ds.r.RDataTable;
 import prerna.ds.r.RSyntaxHelper;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -45,21 +44,10 @@ import prerna.util.Utility;
 public class PivotReactor extends AbstractRFrameReactor {
 
 	/**
-	 * <p>
 	 * This reactor pivots a column so that the unique values will be transformed
-	 * into new headers
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>the column to pivot</li>
-	 * <li>the column to turn into values for the selected pivot column</li>
-	 * <li>the aggregate function</li>
-	 * <li>the other columns to maintain</li>
-	 * <li>the optional no value replace</li>
-	 * </ul>
+	 * into new headers The inputs to the reactor are: 1) the column to pivot 2) the
+	 * column to turn into values for the selected pivot column 3) the aggregate
+	 * function 4) the other columns to maintain 5) the optional no value replace
 	 */
 
 	private static final String PIVOT_COLUMN_KEY = "pivotCol";
@@ -289,14 +277,18 @@ public class PivotReactor extends AbstractRFrameReactor {
 	///////////////////////// KEYS /////////////////////////////////////
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Pivots the current R frame so each distinct value of the pivot column (with dashes changed to underscores) becomes a new column holding the value column, grouped by the columns to keep. An R function such as sum or mean aggregates a numeric value column.")
-				.key(ReactorKeysEnum.MAINTAIN_COLUMNS, key -> key.list(String.class))
-				.key(PIVOT_COLUMN_KEY, "The column to pivot on")
-				.key(VALUE_COLUMN_KEY, "The column to turn into values for the selected pivot column")
-				.key(AGGREGATE_FUNCTION_KEY, "The function used to aggregate columns")
-				.key(NA_REPLACE_KEY, "The value used to replace n/a in a column");
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(PIVOT_COLUMN_KEY)) {
+			return "The column to pivot on";
+		} else if (key.equals(VALUE_COLUMN_KEY)) {
+			return "The column to turn into values for the selected pivot column";
+		} else if (key.equals(AGGREGATE_FUNCTION_KEY)) {
+			return "The function used to aggregate columns";
+		} else if (key.equals(NA_REPLACE_KEY)) {
+			return "The value used to replace n/a in a column";
+		} else {
+			return super.getDescriptionForKey(key);
+		}
 	}
 
 	////////////////////// HELPER METHODS //////////////////////////////////
