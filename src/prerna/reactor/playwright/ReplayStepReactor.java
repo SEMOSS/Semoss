@@ -37,6 +37,8 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
@@ -44,7 +46,6 @@ import com.microsoft.playwright.options.LoadState;
 
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -53,6 +54,7 @@ public class ReplayStepReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(ReplayStepReactor.class);
 
+	private ObjectMapper json = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 	private Map<String, Object> response = new HashMap<>();
 	private Path recordingsDir = null;
 	private String projectId = null;
@@ -86,9 +88,9 @@ public class ReplayStepReactor extends AbstractReactor {
 		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must input a project id");
 		}
+		projectId = SecurityProjectUtils.testUserProjectIdForAlias(this.insight.getUser(), projectId);
 		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
-			throw new IllegalArgumentException(
-					"Project does not exist or user does not have access to view the project");
+			throw new IllegalArgumentException("Project does not exist or user does not have access to view the project");
 		}
 		recordingsDir = PlaywrightUtility.initRecordingsDir(projectId);
 
@@ -126,7 +128,7 @@ public class ReplayStepReactor extends AbstractReactor {
 		String requestedTabId = (tabId != null && !tabId.isEmpty()) ? tabId : "tab-1";
 		List<List<PlaywrightStep>> allStepsList = allStepsMap.getOrDefault(requestedTabId, new ArrayList<>());
 
-		classLogger.info("Loaded steps: {}", GSON.toJson(steps));
+		classLogger.info("Loaded steps: {}", json.valueToTree(steps).toString());
 
 		// Determine viewport/dpr from the first step if available
 		int width = 1280;
@@ -282,7 +284,7 @@ public class ReplayStepReactor extends AbstractReactor {
 		}
 
 		PlaywrightStep step = currentPage.get(stepIdx);
-		classLogger.info("Executing step: {}", GSON.toJson(step));
+		classLogger.info("Executing step: {}", json.valueToTree(step).toString());
 
 		// Check if step should be executed
 		if (!step.shouldRun()) {
@@ -496,7 +498,7 @@ public class ReplayStepReactor extends AbstractReactor {
 		for (int i = currentStepIndex; i < steps.size(); i++) {
 			Map<String, Object> action = new HashMap<>();
 			PlaywrightStep current = steps.get(i);
-			classLogger.info("Processing step for actions: {}", GSON.toJson(current));
+			classLogger.info("Processing step for actions: {}", json.valueToTree(current).toString());
 			classLogger.info("coords: {}", current.coords());
 			switch (current.type()) {
 			case TYPE:
@@ -556,13 +558,21 @@ public class ReplayStepReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"Reactor that replays step that is in order to run by given , sesionId, tabId, and fileName")
-				.key("sessionId", "The id of the current session of the playwright")
-				.key("fileName", "the name of the recorder file")
-				.key("executeAll", "Boolean that decide if you need to  execute all the remaining steps")
-				.key("tabId", "The id of the current tab of the playwright");
+	public String getReactorDescription() {
+		return "Reactor that replays step that is in order to run by given , sesionId, tabId, and fileName";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals("sessionId")) {
+			return "The id of the current session of the playwright";
+		} else if (key.equals("fileName")) {
+			return "the name of the recorder file";
+		} else if (key.equals("executeAll")) {
+			return "Boolean that decide if you need to  execute all the remaining steps";
+		} else if (key.equals("tabId")) {
+			return "The id of the current tab of the playwright";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

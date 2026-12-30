@@ -33,7 +33,6 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.KeySpec;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -48,66 +47,18 @@ import javax.crypto.spec.SecretKeySpec;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.mindrot.jbcrypt.BCrypt;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.ToNumberPolicy;
-
-import prerna.engine.api.IEngine;
-import prerna.engine.impl.SmssUtilities;
 import prerna.om.Insight;
 import prerna.sablecc2.om.execptions.InsightEncryptionException;
+import prerna.util.Constants;
 
-public final class SecretsUtility {
+public class SecretsUtility {
 
 	private static final Logger classLogger = LogManager.getLogger(SecretsUtility.class);
 
-	private static final int SALT_BYTE_LENGTH = 16;
-	private static final int IV_BYTE_LENGTH = 16;
-
-	private static final SecureRandom RANDOM = new SecureRandom();
-	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
-			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
-
 	private SecretsUtility() {
 
-	}
-
-	/**
-	 * Reads the settings an engine keeps in the secret store, ready to add to the
-	 * ones in its smss file. They come back the way an smss file holds them: keys
-	 * in upper case and values as text, with a list or map as JSON. A setting with
-	 * no value is left out.
-	 *
-	 * @param catalogType the kind of engine
-	 * @param engineId    the engine's id
-	 * @param engineName  the engine's name
-	 * @return the settings by key; empty when there is no secret store or it has
-	 *         none for the engine
-	 */
-	public static Map<String, String> getEngineSettings(IEngine.CATALOG_TYPE catalogType, String engineId,
-			String engineName) {
-		ISecrets secretStore = SecretsFactory.getSecretConnector();
-		if (secretStore == null) {
-			return Map.of();
-		}
-
-		String engineIdAndName = SmssUtilities.getUniqueName(engineName, engineId);
-		Map<String, Object> secrets = secretStore.getEngineSecrets(catalogType, engineId, engineName);
-		if (secrets == null || secrets.isEmpty()) {
-			classLogger.info("No secrets found for {}", engineIdAndName);
-			return Map.of();
-		}
-
-		classLogger.info("Successfully pulled secrets for {}", engineIdAndName);
-		Map<String, String> settings = new HashMap<>();
-		for (Map.Entry<String, Object> secret : secrets.entrySet()) {
-			Object value = secret.getValue();
-			if (value != null) {
-				settings.put(secret.getKey().toUpperCase(), value instanceof String text ? text : GSON.toJson(value));
-			}
-		}
-		return settings;
 	}
 
 	public static Cipher generateCipherForInsight(String projectId, String projectName, String insightId) {
@@ -118,16 +69,12 @@ public final class SecretsUtility {
 		}
 
 		String secret = UUID.randomUUID().toString();
-
-		byte[] saltBytes = new byte[SALT_BYTE_LENGTH];
-		RANDOM.nextBytes(saltBytes);
-		String salt = Base64.getEncoder().encodeToString(saltBytes);
-
-		byte[] iv = new byte[IV_BYTE_LENGTH];
-		RANDOM.nextBytes(iv);
-
+		String salt = BCrypt.gensalt();
+		byte[] iv = new byte[16];
 		Cipher cipher = null;
 		try {
+			SecureRandom randomSecureRandom = new SecureRandom();
+			randomSecureRandom.nextBytes(iv);
 			IvParameterSpec ivspec = new IvParameterSpec(iv);
 
 			SecretKeyFactory factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
@@ -139,8 +86,7 @@ public final class SecretsUtility {
 			cipher.init(Cipher.ENCRYPT_MODE, secretKey, ivspec);
 		} catch (NoSuchAlgorithmException | InvalidKeyException | InvalidAlgorithmParameterException
 				| NoSuchPaddingException | InvalidKeySpecException e1) {
-			classLogger.error("Unable to build the encryption cipher for insight {} in project {}.", insightId,
-					projectId, e1);
+			classLogger.error(Constants.STACKTRACE, e1);
 		}
 		if (cipher == null) {
 			throw new InsightEncryptionException("Unable to generate encryption details for the insight cache");
@@ -182,8 +128,7 @@ public final class SecretsUtility {
 			cipher.init(Cipher.DECRYPT_MODE, secretKey, ivspec);
 		} catch (NoSuchAlgorithmException | InvalidKeyException | InvalidAlgorithmParameterException
 				| NoSuchPaddingException | InvalidKeySpecException e1) {
-			classLogger.error("Unable to build the decryption cipher for insight {} in project {}.", insightId,
-					projectId, e1);
+			classLogger.error(Constants.STACKTRACE, e1);
 		}
 		if (cipher == null) {
 			throw new InsightEncryptionException("Unable to generate encryption details for the insight cache");

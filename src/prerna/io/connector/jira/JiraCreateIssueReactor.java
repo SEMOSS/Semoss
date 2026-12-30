@@ -30,14 +30,12 @@ package prerna.io.connector.jira;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -66,7 +64,8 @@ public class JiraCreateIssueReactor extends AbstractReactor {
 
 			Map<String, Object> fieldMap = getInputFieldMap();
 			if (fieldMap == null || fieldMap.isEmpty()) {
-				throw new SemossPixelException("paramMap is required and must be passed as a JSON object / MAP");
+				throw new SemossPixelException(
+						"paramMap is required and must be passed as a JSON object / MAP");
 			}
 
 			Map<String, Object> result = JiraHelper.createIssueFromMap(accessToken, baseUrl, fieldMap);
@@ -98,18 +97,15 @@ public class JiraCreateIssueReactor extends AbstractReactor {
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// writes to Jira, so an agent asks before running it
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	public String getReactorDescription() {
+		return "Creates a new Jira issue. Only accepts issue creation fields as returned by JiraGetCreateFields. Returns the created issue id and key.";
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Creates a new Jira issue. Only accepts issue creation fields as returned by JiraGetCreateFields. Returns the created issue id and key.")
-				.key(PARAM_MAP, key -> key.type(Map.class).minProperties(1).description(
-						"Required object / MAP of issue creation field key-value pairs as returned by JiraGetCreateFields. Pass paramMap as a raw JSON object / MAP, not as a quoted JSON string."));
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(PARAM_MAP)) {
+			return "Required object / MAP of issue creation field key-value pairs as returned by JiraGetCreateFields. Pass paramMap as a raw JSON object / MAP, not as a quoted JSON string.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

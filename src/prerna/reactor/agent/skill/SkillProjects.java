@@ -36,10 +36,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.cluster.util.ClusterUtil;
 import prerna.project.api.IProject;
 import prerna.util.AssetUtility;
-import prerna.util.Utility;
 
 /**
  * Identity resolution for skill projects. A skill is a Project of type
@@ -47,27 +45,24 @@ import prerna.util.Utility;
  * project's {@code SKILL.md} and are read on demand - there is no separate
  * registry table.
  *
- * <p>
- * The skill content folder is {@code <project>/version/assets/public/} (written
- * by {@code CreateSkillReactor}), matching where the built-in platform skill
- * projects ship their {@code SKILL.md}; skills created before content moved to
- * {@code public/} may still have theirs under the legacy
+ * <p>The skill content folder is {@code <project>/version/assets/public/}
+ * (written by {@code CreateSkillReactor}), matching where the built-in
+ * platform skill projects ship their {@code SKILL.md}; skills created before
+ * content moved to {@code public/} may still have theirs under the legacy
  * {@code version/assets/skill/} folder instead, so resolution probes both.
  *
- * <p>
- * {@link #resolve(String)} is best-effort and never throws: {@code name} and
- * {@code slug} always fall back (frontmatter name, then the securitydb display
- * name, then the project id), and {@code displayName} falls back in the
- * opposite order (securitydb display name, then frontmatter name, then the
- * project id), so callers can safely build responses and staging paths for
- * stale or partially-broken attachments.
+ * <p>{@link #resolve(String)} is best-effort and never throws: {@code name}
+ * and {@code slug} always fall back (frontmatter name, then the securitydb
+ * display name, then the project id), and {@code displayName} falls back in
+ * the opposite order (securitydb display name, then frontmatter name, then
+ * the project id), so callers can safely build responses and staging paths
+ * for stale or partially-broken attachments.
  */
 public final class SkillProjects {
 
-	private static final Logger classLogger = LogManager.getLogger(SkillProjects.class);
+	private static final Logger logger = LogManager.getLogger(SkillProjects.class);
 
-	private SkillProjects() {
-	}
+	private SkillProjects() {}
 
 	/**
 	 * Immutable identity snapshot of one skill project.
@@ -78,8 +73,8 @@ public final class SkillProjects {
 		/**
 		 * Canonical, immutable content identity: frontmatter name, else display name,
 		 * else project id. This is what {@link UpdateSkillReactor} anchors its
-		 * name-immutability guard and frontmatter rewrite to, and what {@link #slug} is
-		 * derived from. Never null.
+		 * name-immutability guard and frontmatter rewrite to, and what {@link #slug}
+		 * is derived from. Never null.
 		 */
 		public final String name;
 		/**
@@ -93,10 +88,7 @@ public final class SkillProjects {
 		public final String description;
 		/** Filesystem-safe folder name derived from {@link #name}. Never null. */
 		public final String slug;
-		/**
-		 * Directory containing SKILL.md, or null when the project/folder is
-		 * unresolvable.
-		 */
+		/** Directory containing SKILL.md, or null when the project/folder is unresolvable. */
 		public final Path skillDir;
 		/** True when the SKILL.md frontmatter was actually read. */
 		public final boolean found;
@@ -121,13 +113,14 @@ public final class SkillProjects {
 		if (projectId == null || projectId.trim().isEmpty()) {
 			return false;
 		}
-		return IProject.PROJECT_TYPE.SKILL.name().equals(SecurityProjectUtils.getProjectTypeForId(projectId.trim()));
+		return IProject.PROJECT_TYPE.SKILL.name()
+				.equals(SecurityProjectUtils.getProjectTypeForId(projectId.trim()));
 	}
 
 	/**
-	 * Resolves the identity of a skill project. Best-effort: never throws and never
-	 * returns null; on failure the returned {@link SkillInfo} carries fallback
-	 * name/slug values, a null description, and {@code found=false}.
+	 * Resolves the identity of a skill project. Best-effort: never throws and
+	 * never returns null; on failure the returned {@link SkillInfo} carries
+	 * fallback name/slug values, a null description, and {@code found=false}.
 	 */
 	public static SkillInfo resolve(String projectId) {
 		Path skillDir = resolveSkillDir(projectId);
@@ -141,8 +134,8 @@ public final class SkillProjects {
 				fm = Skill.parseFrontmatter(content);
 				found = true;
 			} catch (Exception e) {
-				classLogger.warn("SkillProjects: failed to read '{}' for skill project '{}': {}", skillFile, projectId,
-						e.getMessage());
+				logger.warn("SkillProjects: failed to read '{}' for skill project '{}': {}",
+						skillFile, projectId, e.getMessage());
 			}
 		}
 
@@ -169,8 +162,8 @@ public final class SkillProjects {
 			// required for the platform__<id> folder convention
 			assetsFolder = AssetUtility.getProjectAssetsFolder(projectId);
 		} catch (Exception e) {
-			classLogger.warn("SkillProjects: could not resolve assets folder for skill project '{}': {}", projectId,
-					e.getMessage());
+			logger.warn("SkillProjects: could not resolve assets folder for skill project '{}': {}",
+					projectId, e.getMessage());
 			return null;
 		}
 		Path primary = Paths.get(assetsFolder, Skill.SKILL_ASSET_SUBFOLDER);
@@ -184,41 +177,11 @@ public final class SkillProjects {
 		return null;
 	}
 
-	/**
-	 * Returns the assets-relative folder holding the skill's content, with a
-	 * leading slash: {@code /public}, or {@code /skill} for skills created before
-	 * content moved. Derived from {@link #resolveSkillDir(String)}, which probes
-	 * both for a {@code SKILL.md}; defaults to {@code /public} when neither has
-	 * one.
-	 *
-	 * <p>
-	 * This is the form the asset utilities want - {@code FileSystemUtil} and
-	 * {@code EngineUtility.getSpecificEngineAssetsFolder} work in paths relative to
-	 * {@code version/assets} rather than absolute ones.
-	 */
-	public static String contentSubfolder(String projectId) {
-		Path skillDir = resolveSkillDir(projectId);
-		return "/" + (skillDir != null ? skillDir.getFileName().toString() : Skill.SKILL_ASSET_SUBFOLDER);
-	}
-
-	/**
-	 * Copies the skill project's files to cloud storage after its content changes,
-	 * so a pod that pulls the project later, such as a new pod after a rollout, has
-	 * them. The project is pushed once when it is created, before it has any
-	 * content. Does nothing outside a cluster.
-	 */
-	public static void pushContent(String projectId) {
-		if (ClusterUtil.IS_CLUSTER) {
-			ClusterUtil.pushProjectFolder(Utility.getProject(projectId),
-					AssetUtility.getProjectAppRootFolder(projectId));
-		}
-	}
-
 	private static String displayNameQuiet(String projectId) {
 		try {
 			return SecurityProjectUtils.getProjectDisplayNameForId(projectId);
 		} catch (Exception e) {
-			classLogger.warn("SkillProjects: failed display-name lookup for '{}': {}", projectId, e.getMessage());
+			logger.warn("SkillProjects: failed display-name lookup for '{}': {}", projectId, e.getMessage());
 			return null;
 		}
 	}

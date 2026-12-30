@@ -36,10 +36,12 @@ import org.apache.logging.log4j.Logger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -76,6 +78,8 @@ public class MakeRoomPlaywrightMCPReactor extends AbstractReactor {
 	 * that merely share the file.
 	 */
 	private static final String GENERATOR_ID = "MakeRoomPlaywrightMCP";
+
+	private final ObjectMapper json = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
 	public MakeRoomPlaywrightMCPReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ROOM_ID.getKey() };
@@ -122,7 +126,7 @@ public class MakeRoomPlaywrightMCPReactor extends AbstractReactor {
 		JSONArray toolsArray = new JSONArray();
 		for (File file : files) {
 			try {
-				StepsEnvelope envelope = PlaywrightUtility.readStepsEnvelope(file);
+				StepsEnvelope envelope = json.readValue(file, StepsEnvelope.class);
 				toolsArray.put(PlaywrightMCPToolBuilder.buildRoomPlaybackTool(envelope, file.getName()));
 			} catch (Exception e) {
 				classLogger.warn("Skipping recording file {} - could not parse: {}", file.getName(), e.getMessage());
@@ -139,24 +143,23 @@ public class MakeRoomPlaywrightMCPReactor extends AbstractReactor {
 		// Every recording was rebuilt, so a stamped tool that is absent had its
 		// recording deleted.
 		JSONArray mergedTools = MCPUtility.mergeGeneratedTools(
-				MCPUtility.readMcpJson(assetFolder + MCPUtility.PIXEL_MCP_RELATIVE_PATH), toolsArray, GENERATOR_ID,
+				MCPUtility.readMcpJson(assetFolder + PlaywrightMCPToolBuilder.MCP_OUTPUT_REL), toolsArray, GENERATOR_ID,
 				true);
 		JSONObject mcpJson = PlaywrightMCPToolBuilder.wrapMcpJson(mergedTools);
 
 		String prettyJson = mcpJson.toString(4);
-		FileSystemUtil.saveAssetFiles(assetFolder, List.of(MCPUtility.PIXEL_MCP_RELATIVE_PATH), List.of(prettyJson),
-				true);
+		FileSystemUtil.saveAssetFiles(assetFolder, List.of(PlaywrightMCPToolBuilder.MCP_OUTPUT_REL),
+				List.of(prettyJson));
 
 		classLogger.info("Saved room MCP to {}{} ({} playback tool(s) generated, {} other tool(s) preserved)",
-				assetFolder, MCPUtility.PIXEL_MCP_RELATIVE_PATH, toolsArray.length(),
+				assetFolder, PlaywrightMCPToolBuilder.MCP_OUTPUT_REL, toolsArray.length(),
 				mergedTools.length() - toolsArray.length());
 		return new NounMetadata(mcpJson, PixelDataType.JSON_OBJECT);
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Generates mcp/pixel_mcp.json for the current room insight from all playwright/*.json recordings "
-						+ "saved in the same insight assets. Mirrors MakePlaywrightMCPReactor for room-level recordings.");
+	public String getReactorDescription() {
+		return "Generates mcp/pixel_mcp.json for the current room insight from all playwright/*.json recordings "
+				+ "saved in the same insight assets. Mirrors MakePlaywrightMCPReactor for room-level recordings.";
 	}
 }

@@ -28,6 +28,7 @@
 package prerna.query.interpreters;
 
 import java.util.List;
+import java.util.Vector;
 
 import org.apache.logging.log4j.Logger;
 
@@ -180,8 +181,9 @@ public class JsonInterpreter implements IQueryInterpreter{
 		StringBuilder finalVal = new StringBuilder(value2 + "=");
 		String value1String = value1 + "";
 		
-		if(value1 instanceof List<?> vecValue1)
+		if(value1 instanceof Vector)
 		{
+			Vector vecValue1 = (Vector)value1;
 			StringBuffer rightValMaker = new StringBuffer("ARRAY");
 			for(int valIndex = 0; valIndex < vecValue1.size(); valIndex++)
 			{

@@ -43,6 +43,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class SetRoomWorkspaceReactor extends AbstractReactor {
 
+	@SuppressWarnings("unused")
 	private static final Logger classLogger = LogManager.getLogger(SetRoomWorkspaceReactor.class);
 
 	public SetRoomWorkspaceReactor() {
@@ -53,11 +54,14 @@ public class SetRoomWorkspaceReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		User user = requireUser();
+		User user = this.insight.getUser();
+		if (user == null) {
+			throw new IllegalArgumentException("You are not properly logged in");
+		}
 
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 
-		Room room = ModelInferenceLogsUtils.getRoomById(roomId, User.getPrimaryUserIdAndTypePair(user));
+		Room room = ModelInferenceLogsUtils.getRoomById(roomId, user.getPrimaryLoginToken().getId());
 		if (room == null) {
 			throw new IllegalArgumentException("Room not found");
 		}
@@ -82,7 +86,7 @@ public class SetRoomWorkspaceReactor extends AbstractReactor {
 			}
 		}
 
-		ModelInferenceLogsUtils.setRoomWorkspaceId(roomId, User.getPrimaryUserIdAndTypePair(user), workspaceId);
+		ModelInferenceLogsUtils.setRoomWorkspaceId(roomId, user.getPrimaryLoginToken().getId(), workspaceId);
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
 

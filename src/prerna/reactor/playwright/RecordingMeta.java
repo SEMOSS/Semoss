@@ -39,9 +39,8 @@ package prerna.reactor.playwright;
  *                    created.
  * @param updatedAt   The timestamp (epoch milliseconds) when the recording was
  *                    last updated.
- * @param intent      An optional string describing the intent or purpose of the
- *                    recording.
+ * @param intent      An optional string describing the intent or purpose of the recording.
  */
-public record RecordingMeta(String id, String title, String description, Long createdAt, Long updatedAt,
-		String intent) {
+@com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+public record RecordingMeta(String id, String title, String description, Long createdAt, Long updatedAt, String intent) {
 }
