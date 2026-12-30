@@ -27,20 +27,14 @@
  *******************************************************************************/
 package prerna.io.connector.github;
 
-import java.util.List;
-import java.util.Map;
-
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Manages branch listing, creation, and deletion for a GitHub repository.
@@ -56,9 +50,6 @@ public class GitHubBranchReactor extends AbstractReactor {
 	private static final String FROM_BRANCH = "fromBranch";
 	private static final String PAGE = "page";
 	private static final String PER_PAGE = "perPage";
-
-	/** Every action the reactor takes. */
-	private static final List<String> ACTIONS = List.of("list", "create", "delete");
 
 	/**
 	 * Configures supported keys for branch actions.
@@ -103,7 +94,7 @@ public class GitHubBranchReactor extends AbstractReactor {
 				String pageValue = this.keyValue.get(PAGE);
 				if (pageValue != null && !pageValue.trim().isEmpty()) {
 					try {
-						page = ValueUtils.parseWholeNumber(pageValue);
+						page = Integer.parseInt(pageValue.trim());
 					} catch (NumberFormatException e) {
 						throw new SemossPixelException("Invalid number for pagination: '" + pageValue.trim() + "'.", e);
 					}
@@ -112,7 +103,7 @@ public class GitHubBranchReactor extends AbstractReactor {
 				String perPageValue = this.keyValue.get(PER_PAGE);
 				if (perPageValue != null && !perPageValue.trim().isEmpty()) {
 					try {
-						perPage = ValueUtils.parseWholeNumber(perPageValue);
+						perPage = Integer.parseInt(perPageValue.trim());
 					} catch (NumberFormatException e) {
 						throw new SemossPixelException("Invalid number for pagination: '" + perPageValue.trim() + "'.",
 								e);
@@ -143,7 +134,7 @@ public class GitHubBranchReactor extends AbstractReactor {
 				break;
 			default:
 				throw new SemossPixelException(
-						"Invalid action '" + action + "'. Valid values are: " + String.join(", ", ACTIONS) + ".");
+						"Invalid action '" + action + "'. Valid values are: list, create, delete.");
 			}
 
 			return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
@@ -157,25 +148,34 @@ public class GitHubBranchReactor extends AbstractReactor {
 		}
 	}
 
+	/**
+	 * {@inheritDoc}
+	 */
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// some actions write to GitHub and the setting covers the whole
-		// tool, so an agent asks before running it, also to read
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
+	public String getReactorDescription() {
+		return "Lists, creates, or deletes branches in a GitHub repository.";
 	}
 
+	/**
+	 * {@inheritDoc}
+	 */
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Lists, creates, or deletes branches in a GitHub repository.")
-				.key(ACTION, key -> key.allowedValues(ACTIONS).description("Required action: list, create, or delete."))
-				.key(OWNER, "Required repository owner, either a user or organization.")
-				.key(REPO, "Required repository name.").key(BRANCH, "Branch name. Required for create and delete.")
-				.key(FROM_BRANCH, "Optional source branch to branch from. Defaults to the repository's default branch.")
-				.key(PAGE,
-						key -> key.type(Integer.class).description("Pagination page number for list. Defaults to 1."))
-				.key(PER_PAGE, key -> key.type(Integer.class)
-						.description("Pagination size per page for list. Defaults to 30 and is capped at 100."));
+	protected String getDescriptionForKey(String key) {
+		if (ACTION.equals(key)) {
+			return "Required action: list, create, or delete.";
+		} else if (OWNER.equals(key)) {
+			return "Required repository owner, either a user or organization.";
+		} else if (REPO.equals(key)) {
+			return "Required repository name.";
+		} else if (BRANCH.equals(key)) {
+			return "Branch name. Required for create and delete.";
+		} else if (FROM_BRANCH.equals(key)) {
+			return "Optional source branch to branch from. Defaults to the repository's default branch.";
+		} else if (PAGE.equals(key)) {
+			return "Pagination page number for list. Defaults to 1.";
+		} else if (PER_PAGE.equals(key)) {
+			return "Pagination size per page for list. Defaults to 30 and is capped at 100.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

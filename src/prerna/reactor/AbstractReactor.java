@@ -27,13 +27,7 @@
  *******************************************************************************/
 package prerna.reactor;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
 import java.math.BigDecimal;
-import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -42,7 +36,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -63,8 +56,10 @@ import prerna.algorithm.api.ITableDataFrame;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.auth.utils.SecurityQueryUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.om.Insight;
@@ -81,8 +76,6 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.TypeReference;
-import prerna.util.Utility;
-import prerna.util.ValueUtils;
 import prerna.util.gson.LocalDateTimeAdapter;
 import prerna.util.gson.ZonedDateTimeAdapter;
 
@@ -494,18 +487,6 @@ public abstract class AbstractReactor implements IReactor {
 		return this.reactorName;
 	}
 
-	/**
-	 * The name a pixel calls this reactor by: its class name without the
-	 * {@code Reactor} suffix, such as {@code ExportEngine}. A subclass gets its own
-	 * name, not its parent's.
-	 *
-	 * @return the pixel name of this reactor
-	 */
-	protected String getPixelName() {
-		String name = this.getClass().getSimpleName();
-		return name.endsWith("Reactor") ? name.substring(0, name.length() - "Reactor".length()) : name;
-	}
-
 	@Override
 	public void setPixelPlanner(PixelPlanner planner) {
 		this.planner = planner;
@@ -568,120 +549,22 @@ public abstract class AbstractReactor implements IReactor {
 
 	@Override
 	public void modifySignature(String stringToFind, String stringReplacement) {
-		classLogger.debug("Original signature value = {}", this.signature);
+		classLogger.debug("Original signature value = " + this.signature);
 		this.signature = Strings.CS.replaceOnce(this.signature, stringToFind, stringReplacement);
-		classLogger.debug("New signature value = {}", this.signature);
+		classLogger.debug("New signature value = " + this.signature);
 	}
 
-	/**
-	 * The description a reactor sets by overriding this method, or null. A reactor
-	 * that declares its description in {@link #getReactorDefinition()} returns null
-	 * here.
-	 *
-	 * @deprecated Declare the description in {@link #getReactorDefinition()}, and
-	 *             read it with {@code getReactorDefinition().getDescription()}. To
-	 *             migrate an override, move its text into the definition and delete
-	 *             the method:
-	 *
-	 *             <pre>{@code
-	 * // before
-	 * &#64;Override
-	 * public String getReactorDescription() {
-	 * 	return "Stop the current execution of a pixel job";
-	 * }
-	 *
-	 * // after
-	 *             @Override
-	 *             public ReactorDefinition getReactorDefinition() {
-	 *             return super.getReactorDefinition().description("Stop the current execution of a pixel job");
-	 *             }
-	 * }
-	 *             </pre>
-	 *
-	 *             An override is still read through the definition, so a reactor
-	 *             that has not migrated keeps its description.
-	 */
-	@Deprecated
+	@Override
 	public String getReactorDescription() {
 		return null;
 	}
 
 	/**
-	 * The description a reactor sets for a key by overriding this method, or the
-	 * shared {@link ReactorKeysEnum} one. A key described in
-	 * {@link #getReactorDefinition()} is not seen here.
-	 *
-	 * @param key the canonical key
-	 * @return its description, or null when there is none
-	 * @deprecated Describe the key in {@link #getReactorDefinition()}, and read it
-	 *             with {@code getReactorDefinition().getKey(key).getDescription()}.
-	 *             To migrate an override, turn each branch into a {@code key(...)}
-	 *             call and delete the method; {@code super.getReactorDefinition()}
-	 *             already gives every other key its shared description:
-	 *
-	 *             <pre>
-	 *             {@code
-	 * // before
-	 * &#64;Override
-	 * protected String getDescriptionForKey(String key) {
-	 * 	if (key.equals(ReactorKeysEnum.ID.getKey())) {
-	 * 		return "The id for the job";
-	 * 	}
-	 * 	return super.getDescriptionForKey(key);
-	 * }
-	 *
-	 * // after
-	 * @Override
-	 * public ReactorDefinition getReactorDefinition() {
-	 * 	return super.getReactorDefinition().key(ReactorKeysEnum.ID, "The id for the job");
-	 * }
-	 * }
-	 *             </pre>
-	 *
-	 *             An override is still read through the definition, so a reactor
-	 *             that has not migrated keeps its descriptions.
+	 * Override in child reactors to define the output schema. Returns null by
+	 * default, meaning no output schema is defined.
 	 */
-	@Deprecated
-	protected String getDescriptionForKey(String key) {
-		return ReactorKeysEnum.getDescriptionFromKey(key);
-	}
-
-	/**
-	 * Describes this reactor for its MCP tool, its help text and the SDKs. It
-	 * starts from {@code keysToGet} and {@code keyRequired}, with the shared
-	 * {@link ReactorKeysEnum} descriptions, and reads the deprecated methods a
-	 * reactor still overrides. Override it, call super, and add to what it returns;
-	 * a reactor that does not take its parent's keys starts from
-	 * {@link #startDefinition()} instead.
-	 *
-	 * @return a new definition on every call
-	 */
-	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return startDefinition();
-	}
-
-	/**
-	 * The definition every reactor starts from: its keys from {@code keysToGet} and
-	 * {@code keyRequired}, with the shared {@link ReactorKeysEnum} descriptions,
-	 * and whatever it still declares through the deprecated methods. A reactor that
-	 * does not take its parent's keys starts its {@link #getReactorDefinition()}
-	 * from this instead of {@code super}, so the parent's descriptions do not apply
-	 * to it.
-	 *
-	 * @return a new definition on every call
-	 */
-	protected final ReactorDefinition startDefinition() {
-		ReactorDefinition definition = new ReactorDefinition(getClass(), this.keysToGet, this.keyRequired);
-		definition.description(getReactorDescription());
-		for (ReactorDefinition.Key key : definition.getKeys()) {
-			key.description(getDescriptionForKey(key.getName()));
-			MCP_KEY_TYPE type = getKeyTypeForMCP(key.getName());
-			if (type != null && type != defaultKeyType(key.getName())) {
-				key.type(ReactorDefinition.javaType(type));
-			}
-		}
-		return definition;
+	public JSONObject getResponseSchema() {
+		return null;
 	}
 
 	@Override
@@ -689,9 +572,8 @@ public abstract class AbstractReactor implements IReactor {
 		if (keysToGet == null) {
 			return "No help text created for this reactor";
 		}
-		ReactorDefinition definition = getReactorDefinition();
 		StringBuilder help = new StringBuilder();
-		String overallDescription = definition.getDescription();
+		String overallDescription = getReactorDescription();
 		if (overallDescription == null) {
 			overallDescription = "No description present";
 		}
@@ -703,8 +585,7 @@ public abstract class AbstractReactor implements IReactor {
 			String canonicalKey = keyDefinition.split(",")[0];
 			String helpKeyName = keyDefinition.replace(",", "/");
 			help.append("\tinput ").append(i).append(":\t").append(helpKeyName);
-			ReactorDefinition.Key key = definition.getKey(canonicalKey.trim());
-			String description = key == null ? null : key.getDescription();
+			String description = getDescriptionForKey(canonicalKey);
 			if (description == null) {
 				description = "No description present";
 			}
@@ -714,12 +595,25 @@ public abstract class AbstractReactor implements IReactor {
 		help.append("\nMCP Schema:\n");
 		help.append(this.asMcpTool().toString(4));
 
-		if (definition.getOutput() != null) {
+		JSONObject responseSchema = getResponseSchema();
+		if (responseSchema != null) {
 			help.append("\nResponse Schema:\n");
-			help.append(definition.getOutput().toJsonSchema().toString(4));
+			help.append(responseSchema.toString(4));
 		}
 
 		return help.toString();
+	}
+
+	/**
+	 * Default is to grab keys from our standardized set But users can override this
+	 * method to append their own descriptions for keys when they are not-standard /
+	 * are extremely unique for their function
+	 * 
+	 * @param key
+	 * @return
+	 */
+	protected String getDescriptionForKey(String key) {
+		return ReactorKeysEnum.getDescriptionFromKey(key);
 	}
 
 	@Override
@@ -740,6 +634,15 @@ public abstract class AbstractReactor implements IReactor {
 	}
 
 	/**
+	 * Get the session id set in the job
+	 * 
+	 * @return
+	 */
+	protected String getSessionId() {
+		return ThreadStore.getSessionId();
+	}
+
+	/**
 	 * Get the session id for the insight
 	 * 
 	 * @return
@@ -757,20 +660,22 @@ public abstract class AbstractReactor implements IReactor {
 	 * @return
 	 */
 	protected String testDatabaseId(String databaseId, boolean edit) {
+		String testId = databaseId;
+		testId = SecurityQueryUtils.testUserEngineIdForAlias(this.insight.getUser(), testId);
 		if (edit) {
 			// need edit permission
-			if (!SecurityEngineUtils.userCanEditEngine(this.insight.getUser(), databaseId)) {
+			if (!SecurityEngineUtils.userCanEditEngine(this.insight.getUser(), testId)) {
 				throw new IllegalArgumentException(
 						"Database " + databaseId + " does not exist or user does not have access to the database");
 			}
 		} else {
 			// just need read access
-			if (!SecurityEngineUtils.userCanViewEngine(this.insight.getUser(), databaseId)) {
+			if (!SecurityEngineUtils.userCanViewEngine(this.insight.getUser(), testId)) {
 				throw new IllegalArgumentException(
 						"Database " + databaseId + " does not exist or user does not have access to the database");
 			}
 		}
-		return databaseId;
+		return testId;
 	}
 
 	/**
@@ -839,13 +744,17 @@ public abstract class AbstractReactor implements IReactor {
 	 * @return the resolved, trimmed id, or null when there is none
 	 */
 	public static String resolveContextEngineIdOrNull(String engineId, Insight insight) {
-		if (ValueUtils.isBlank(engineId) && insight != null) {
+		if (isBlank(engineId) && insight != null) {
 			engineId = insight.getContextProjectId();
 		}
-		if (ValueUtils.isBlank(engineId) && insight != null) {
+		if (isBlank(engineId) && insight != null) {
 			engineId = insight.getProjectId();
 		}
-		return ValueUtils.isBlank(engineId) ? null : engineId.trim();
+		return isBlank(engineId) ? null : engineId.trim();
+	}
+
+	private static boolean isBlank(String value) {
+		return value == null || value.trim().isEmpty();
 	}
 
 	/**
@@ -857,6 +766,9 @@ public abstract class AbstractReactor implements IReactor {
 	protected void checkEngineEditSecurity(IEngine engine, User user) {
 		if (engine == null) {
 			throw new NullPointerException("Engine/Project is null");
+		}
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
 		}
 
 		if (engine instanceof IProject) {
@@ -968,12 +880,14 @@ public abstract class AbstractReactor implements IReactor {
 
 	@Override
 	public JSONObject asMcpTool() {
-		ReactorDefinition definition = getReactorDefinition();
 		JSONObject tool = new JSONObject();
-		String name = getPixelName();
+		String name = this.getClass().getSimpleName();
+		if (name.endsWith("Reactor")) {
+			name = name.substring(0, name.length() - "Reactor".length());
+		}
 		tool.put("name", name);
 		tool.put("title", MCPUtility.formatToTitleCase(name));
-		String overallDescription = definition.getDescription();
+		String overallDescription = getReactorDescription();
 		if (overallDescription == null) {
 			overallDescription = "No description present";
 		}
@@ -981,20 +895,22 @@ public abstract class AbstractReactor implements IReactor {
 		JSONObject inputSchema = new JSONObject();
 		inputSchema.put("properties", getMcpProperties());
 		JSONArray required = new JSONArray();
-		for (ReactorDefinition.Key key : definition.getKeys()) {
-			// with no keyRequired and nothing set in the definition, MCP treats the key as
-			// required
-			if (key.getRequired() == null || key.getRequired()) {
-				required.put(key.getName());
+		if (this.keyRequired == null) {
+			// assume everything is required ...
+			for (String keyToGet : this.keysToGet) {
+				required.put(keyToGet);
+			}
+		} else {
+			for (int i = 0; i < this.keyRequired.length; i++) {
+				if (this.keyRequired[i] == 1) {
+					required.put(this.keysToGet[i]);
+				}
 			}
 		}
 		inputSchema.put("required", required);
 		inputSchema.put("type", "object");
 		inputSchema.put("title", name + "_Arguments");
 		tool.put("inputSchema", inputSchema);
-		if (definition.getOutput() != null) {
-			tool.put("outputSchema", definition.getOutput().toMcpOutputSchema());
-		}
 
 		// Read MCP tool metadata if present and populate _meta
 		Map<String, String> mcpMeta = getMcpToolMetadata();
@@ -1017,7 +933,6 @@ public abstract class AbstractReactor implements IReactor {
 			if (resourceURI != null && !resourceURI.isEmpty()) {
 				uiJson.put(MCPUtility.UI_RESOURCE_URI, resourceURI);
 			}
-			MCPUtility.copyUiHints(mcpMeta, uiJson);
 			meta.put(MCPUtility.SMSS_MCP_UI, uiJson);
 			tool.put("_meta", meta);
 		}
@@ -1027,9 +942,9 @@ public abstract class AbstractReactor implements IReactor {
 
 	/**
 	 * Returns MCP tool metadata for this reactor, or {@code null} if this reactor
-	 * is not an MCP tool. The default is non-null (auto + sidebar), so package and
-	 * full scans in {@code MakePixelMCPReactor} include every reactor; override and
-	 * return {@code null} to opt out.
+	 * is not an MCP tool. Reactors that should be discoverable by package scanning
+	 * in {@code MakePixelMCPReactor} must override this method and return a
+	 * non-null map.
 	 * <p>
 	 * Supported keys (use {@link MCPUtility} constants):
 	 * <ul>
@@ -1038,10 +953,7 @@ public abstract class AbstractReactor implements IReactor {
 	 * <li>{@code displayLocation} - "sidebar", "inline", or "hidden"</li>
 	 * <li>{@code loadingMessage} - custom loading text shown during execution</li>
 	 * <li>{@code resourceURI} - portal page path for the tool's UI</li>
-	 * <li>{@code component} - native element name for the tool call</li>
-	 * <li>{@code autoOpen} - "true" to open the tool view automatically</li>
 	 * </ul>
-	 * {@code SMSS_MCP_DEFERRED} is not read here; set it through mcpMetadata.
 	 *
 	 * @return a map of MCP metadata key-value pairs, or {@code null} if not an MCP
 	 *         tool
@@ -1060,82 +972,48 @@ public abstract class AbstractReactor implements IReactor {
 	}
 
 	/**
-	 * The MCP input properties, one per key in the reactor's definition.
-	 *
-	 * @return the properties by canonical key
+	 * Get the reactor parameters and properties to display in the MCP JSON.
+	 * 
+	 * @return
 	 */
 	public JSONObject getMcpProperties() {
 		JSONObject properties = new JSONObject();
-		for (ReactorDefinition.Key key : getReactorDefinition().getKeys()) {
-			JSONObject paramMap;
-			if (key.getType() == null || ReactorDefinition.mcpType(key.getType()) == null) {
-				// no declared type, or any value, which MCP has no type for
-				paramMap = new JSONObject().put("type", defaultKeyType(key.getName()).getValue());
-			} else if (key.getItems() != Void.class) {
-				paramMap = ReactorDefinition.listSchema(key.getItems());
-			} else {
-				// an enum brings its values, and a record its fields
-				paramMap = ReactorDefinition.schemaOf(key.getType());
+		for (String keyDefinition : this.keysToGet) {
+			String[] aliases = keyDefinition.split(",");
+			String canonicalKey = aliases[0];
+
+			JSONObject paramMap = new JSONObject();
+			paramMap.put("title", canonicalKey);
+			paramMap.put("type", getKeyTypeForMCP(canonicalKey).getValue());
+
+			String description = getDescriptionForKey(canonicalKey);
+			if (description == null) {
+				description = "No description present";
 			}
-			paramMap.put("title", key.getName());
-			// wrap writes a list or a map as JSON, so the schema reads the same as one
-			// parsed from text
-			key.getSchemaKeywords().forEach((keyword, value) -> paramMap.put(keyword, JSONObject.wrap(value)));
-			String description = key.getDescription();
-			paramMap.put("description", description == null ? "No description present" : description);
-			properties.put(key.getName(), paramMap);
+
+//			// Optionally, add aliases to the description
+//			if (aliases.length > 1) {
+//				description += " (aliases: " + String.join(", ", Arrays.copyOfRange(aliases, 1, aliases.length)) + ")";
+//			}
+
+			paramMap.put("description", description);
+			properties.put(canonicalKey, paramMap);
 		}
 		return properties;
 	}
 
 	/**
-	 * The type a reactor sets for a key by overriding this method, or the default
-	 * type. A key typed in {@link #getReactorDefinition()} is not seen here.
-	 *
-	 * @param key the canonical key
-	 * @return its type
-	 * @deprecated Type the key in {@link #getReactorDefinition()}, and read it with
-	 *             {@code getReactorDefinition().getKey(key).getType()}. To migrate
-	 *             an override, give each key its Java type and delete the method.
-	 *             {@code ARRAY} is {@code key.list(ItemType.class)}, or
-	 *             {@code key.type(List.class)} when the item type is not known;
-	 *             {@code OBJECT} is {@code Map.class}; {@code INTEGER} is
-	 *             {@code Integer.class}; {@code NUMBER} is {@code Double.class};
-	 *             {@code BOOLEAN} is {@code Boolean.class}; {@code STRING} is
-	 *             {@code String.class}.
-	 *
-	 *             <pre>
-	 *             {@code
-	 * // before @Override protected MCP_KEY_TYPE getKeyTypeForMCP(String key) {
-	 * 	if (key.equals(OVERRIDE)) {
-	 * 		return MCP_KEY_TYPE.BOOLEAN;
-	 * 	}
-	 * 	return super.getKeyTypeForMCP(key);
-	 * }
-	 *
-	 * // after
-	 * &#64;Override
-	 * public ReactorDefinition getReactorDefinition() {
-	 * 	return super.getReactorDefinition()
-	 * 			.key(OVERRIDE, key -> key.type(Boolean.class));
-	 * }
-	 * }
-	 *             </pre>
-	 *
-	 *             An override is still read through the definition, so a reactor
-	 *             that has not migrated keeps its types.
+	 * Represents the specific type for a given key that the reactor is expecting
+	 * for MCPs. Reactors should override this to provide more specific information
+	 * about types.
+	 * 
+	 * Default is string, accepted values are: array, boolean, number, integer,
+	 * string, object
+	 * 
+	 * @param key
+	 * @return
 	 */
-	@Deprecated
 	protected MCP_KEY_TYPE getKeyTypeForMCP(String key) {
-		return defaultKeyType(key);
-	}
-
-	/**
-	 * The type a key has when the reactor does not declare one: an object for the
-	 * map and metadata keys, an integer for limit and offset, and a string for the
-	 * rest.
-	 */
-	static MCP_KEY_TYPE defaultKeyType(String key) {
 		if (key.equals(ReactorKeysEnum.MAP.getKey()) || key.equals(ReactorKeysEnum.PARAM_VALUES_MAP.getKey())
 				|| key.equals(ReactorKeysEnum.METADATA.getKey())) {
 			return MCP_KEY_TYPE.OBJECT;
@@ -1149,6 +1027,16 @@ public abstract class AbstractReactor implements IReactor {
 	/*
 	 * Throwing common errors
 	 */
+
+	/**
+	 * Throw error since anonymous user
+	 */
+	public static void throwAnonymousUserError() {
+		SemossPixelException exception = new SemossPixelException(NounMetadata.getErrorNounMessage(
+				"Must be logged in to perform this operation", PixelOperationType.ANONYMOUS_USER_ERROR));
+		exception.setContinueThreadOfExecution(false);
+		throw exception;
+	}
 
 	/**
 	 * Throw error since user doesn't have access to publish
@@ -1178,24 +1066,6 @@ public abstract class AbstractReactor implements IReactor {
 				NounMetadata.getErrorNounMessage("User does not have access to export data"));
 		exception.setContinueThreadOfExecution(false);
 		throw exception;
-	}
-
-	/**
-	 * Requires a signed in user before reactor work starts. Requests reach a
-	 * reactor only with a signed in session, so this guards runs whose insight has
-	 * no user.
-	 *
-	 * @return the insight's user
-	 */
-	protected User requireUser() {
-		User user = this.insight == null ? null : this.insight.getUser();
-		if (user == null) {
-			SemossPixelException exception = new SemossPixelException(NounMetadata.getErrorNounMessage(
-					"Must be logged in to perform this operation", PixelOperationType.LOGGIN_REQUIRED_ERROR));
-			exception.setContinueThreadOfExecution(false);
-			throw exception;
-		}
-		return user;
 	}
 
 	/**
@@ -2435,410 +2305,11 @@ public abstract class AbstractReactor implements IReactor {
 		return value != null ? value : defaultValue;
 	}
 
-	/*
-	 * Reading the keys a reactor declares in keysToGet. These read the values
-	 * organizeKeys collected into keyValue, trimmed, so a key left out or left
-	 * blank reads as null, and a value that cannot be read says which key it was.
-	 */
-
 	/**
-	 * Put keys a reactor takes after the ones a family of reactors shares, for
-	 * keysToGet.
-	 *
-	 * @param standard the keys the family shares
-	 * @param extra    the keys only this reactor takes
-	 * @return the keys, the shared ones first
-	 */
-	protected static String[] withExtraKeys(String[] standard, String... extra) {
-		if (extra == null || extra.length == 0) {
-			return standard.clone();
-		}
-		String[] keys = new String[standard.length + extra.length];
-		System.arraycopy(standard, 0, keys, 0, standard.length);
-		System.arraycopy(extra, 0, keys, standard.length, extra.length);
-		return keys;
-	}
-
-	/**
-	 * Mark which keys have to be passed, for keyRequired.
-	 *
-	 * @param keys     every key the reactor takes
-	 * @param required the keys that have to be passed
-	 * @return the required flags, in the order of the keys
-	 */
-	protected static int[] requiredKeys(String[] keys, String... required) {
-		int[] flags = new int[keys.length];
-		for (int i = 0; i < keys.length; i++) {
-			for (String key : required) {
-				if (key.equals(keys[i])) {
-					flags[i] = 1;
-				}
-			}
-		}
-		return flags;
-	}
-
-	/**
-	 * @param key the key to read
-	 * @return the value, trimmed, or null when the caller left it out
-	 */
-	protected String readString(String key) {
-		return ValueUtils.trimToNull(this.keyValue.get(key));
-	}
-
-	/**
-	 * @param key     the key to read
-	 * @param message what to say when it was left out
-	 * @return the value, trimmed
-	 */
-	protected String requireString(String key, String message) {
-		String value = readString(key);
-		if (value == null) {
-			throw new SemossPixelException(message);
-		}
-		return value;
-	}
-
-	/**
-	 * @param key the key to read
-	 * @return the value, or null when the caller left it out, which lets a change
-	 *         leave a field as it was rather than setting it to false
-	 */
-	protected Boolean readOptionalBoolean(String key) {
-		String value = readString(key);
-		return value == null ? null : Boolean.valueOf(Boolean.parseBoolean(value));
-	}
-
-	/**
-	 * @param key      the key to read
-	 * @param fallback what it is when the caller left it out
-	 * @return the value
-	 */
-	protected boolean readBoolean(String key, boolean fallback) {
-		Boolean value = readOptionalBoolean(key);
-		return value == null ? fallback : value;
-	}
-
-	/**
-	 * Read a key that has to be a whole number when it is there at all.
-	 *
-	 * <p>
-	 * A number can arrive written as a decimal, such as 10.0, when it came through
-	 * JSON, so a decimal with nothing after the point is taken as the whole number
-	 * it is.
-	 * </p>
-	 *
-	 * @param key the key to read
-	 * @return the value, or null when the caller left it out
-	 */
-	protected Integer readOptionalInt(String key) {
-		String value = readString(key);
-		try {
-			return ValueUtils.parseWholeNumber(value);
-		} catch (NumberFormatException e) {
-			throw new SemossPixelException(key + " must be a whole number but received: " + value);
-		}
-	}
-
-	/**
-	 * Read a key that has to be a positive whole number, such as a limit.
-	 *
-	 * @param key      the key to read
-	 * @param fallback what it is when the caller left it out
-	 * @param cap      the largest value allowed, which the value is held down to
-	 * @return the value
-	 */
-	protected int readCount(String key, int fallback, int cap) {
-		Integer value = readOptionalInt(key);
-		if (value == null) {
-			return fallback;
-		}
-		if (value <= 0) {
-			throw new SemossPixelException(key + " must be greater than 0.");
-		}
-		if (value > cap) {
-			classLogger.warn("A {} of {} was asked for, using {} instead", key, value, cap);
-			return cap;
-		}
-		return value;
-	}
-
-	/**
-	 * Read one set of values, which a caller may pass as several values, as a list,
-	 * as one comma separated value, or as any mixture of them.
-	 *
-	 * @param key the key to read
-	 * @return the values, or null when none were passed
-	 */
-	protected List<String> readValues(String key) {
-		return readValues(key, true);
-	}
-
-	/**
-	 * Read one set of values.
-	 *
-	 * @param key         the key to read
-	 * @param splitCommas whether one value can be a comma separated list, which a
-	 *                    file name cannot be, since it can hold a comma
-	 * @return the values, or null when none were passed
-	 */
-	protected List<String> readValues(String key, boolean splitCommas) {
-		GenRowStruct grs = this.store == null ? null : this.store.getGenRowStruct(key);
-		if (grs == null || grs.isEmpty()) {
-			return null;
-		}
-		List<String> values = new ArrayList<>();
-		for (int i = 0; i < grs.size(); i++) {
-			values.addAll(ValueUtils.splitValues(grs.getNoun(i).getValue(), splitCommas));
-		}
-		return values.isEmpty() ? null : values;
-	}
-
-	/**
-	 * Find a file to read that the caller names in the insight folder, such as one
-	 * to upload or to attach.
-	 *
-	 * <p>
-	 * A leading slash is the root of the insight folder rather than of the server,
-	 * so {@code /report.pdf} and {@code report.pdf} name the same file. A path or a
-	 * symbolic link that leads out of the folder is refused.
-	 * </p>
-	 *
-	 * @param path the path the caller sent
-	 * @return the real location of the file
-	 * @throws SemossPixelException when the path does not name a file in the
-	 *                              insight folder
-	 */
-	protected File getInsightFile(String path) {
-		String folder = requireInsightFolder();
-		String relative = toInsightPath(path);
-		try {
-			return Utility.resolveContainedFile(folder, relative).toFile();
-		} catch (IOException | IllegalArgumentException e) {
-			// the reason can name the folder on the server, so it is only logged
-			classLogger.warn("Could not read a file from the insight folder: {}",
-					Utility.cleanLogString(e.getMessage()));
-			throw new SemossPixelException("No file exists in the insight folder at: " + relative);
-		}
-	}
-
-	/**
-	 * Find where to save a file the caller names in the insight folder, such as a
-	 * download. The path is read as {@link #getInsightFile} reads it. A file that
-	 * is already there is returned as it is, and the folders the path names may not
-	 * exist yet.
-	 *
-	 * @param path the path the caller sent, ending in the name to save the file as
-	 * @return the file to write
-	 * @throws SemossPixelException when the path leads out of the insight folder,
-	 *                              names a folder, or uses a file as a folder
-	 */
-	protected File getInsightFileToSave(String path) {
-		return resolveFileToSave(requireInsightFolder(), toInsightPath(path)).toFile();
-	}
-
-	/**
-	 * Find where to save an export, such as a spreadsheet, in a folder the caller
-	 * can ask for. The path is read as {@link #getExportFile(String)} reads it.
-	 *
-	 * @param folder   the folder the caller asked for, or null or blank for the
-	 *                 insight folder itself
-	 * @param fileName the name to save the export as
-	 * @return the file to write, in a folder that exists
-	 * @throws SemossPixelException when the path leads out of the insight folder,
-	 *                              names a folder, or uses a file as a folder
-	 */
-	protected File getExportFile(String folder, String fileName) {
-		return getExportFile(ValueUtils.isBlank(folder) ? fileName : folder.trim() + "/" + fileName);
-	}
-
-	/**
-	 * Find where to save an export. The path is one in the insight folder, read as
-	 * {@link #getInsightFileToSave} reads it. The folders the path names are made
-	 * when they are missing.
-	 *
-	 * @param path the path to save the export at, ending in its name
-	 * @return the file to write, in a folder that exists
-	 * @throws SemossPixelException when the path leads out of the insight folder,
-	 *                              names a folder, or uses a file as a folder
-	 */
-	protected File getExportFile(String path) {
-		String folder = requireInsightFolder();
-		String relative = toInsightPath(path);
-		Path target = resolveFileToSave(folder, relative);
-		try {
-			if (!Files.isDirectory(target.getParent())) {
-				Files.createDirectories(target.getParent());
-			}
-		} catch (IOException e) {
-			classLogger.error("Could not make the folder of the export {}", Utility.cleanLogString(target.toString()),
-					e);
-			throw new SemossPixelException("The folder to save the export in could not be made.");
-		}
-		// the same file below the folder as the insight names it, since a link above
-		// the folder would make its real location look like one outside the insight
-		return Path.of(folder).toAbsolutePath().resolve(relative).normalize().toFile();
-	}
-
-	/**
-	 * Check that a file to save stays inside the insight folder.
-	 *
-	 * @param folder   the insight folder
-	 * @param relative the path below it, ending in the name to save the file as
-	 * @return the real location to save the file at
-	 * @throws SemossPixelException when the path leads out of the folder, names a
-	 *                              folder, or uses a file as a folder
-	 */
-	private static Path resolveFileToSave(String folder, String relative) {
-		Path target;
-		try {
-			target = Utility.resolveWithin(Path.of(folder), relative);
-		} catch (IllegalArgumentException e) {
-			// Utility.resolveWithin logs the refusal
-			throw new SemossPixelException("The file path does not name a file in the insight folder: " + relative);
-		}
-		if (Files.isDirectory(target)) {
-			throw new SemossPixelException(
-					"The file path names a folder, so it has to end in the name to save the file as: " + relative);
-		}
-		// the folders of the path may not exist yet, but what does exist has to be a
-		// folder
-		Path parent = target.getParent();
-		while (parent != null && !Files.exists(parent)) {
-			parent = parent.getParent();
-		}
-		if (parent != null && !Files.isDirectory(parent)) {
-			throw new SemossPixelException("The file path uses a file as a folder: " + relative);
-		}
-		return target;
-	}
-
-	private String requireInsightFolder() {
-		String folder = this.insight == null ? null : this.insight.getInsightFolder();
-		if (folder == null) {
-			throw new SemossPixelException("Files can only be used from within an insight that holds them.");
-		}
-		return folder;
-	}
-
-	// a leading slash is dropped, since a path that keeps it is one on the server
-	private static String toInsightPath(String path) {
-		String relative = path == null ? "" : toSlashes(path).replaceFirst("^/+", "");
-		if (relative.isEmpty()) {
-			throw new SemossPixelException("A path to a file in the insight folder is required.");
-		}
-		return relative;
-	}
-
-	private static String toSlashes(String path) {
-		return path.trim().replace('\\', '/');
-	}
-
-	/**
-	 * Find every file a key names in the insight folder, as {@link #getInsightFile}
-	 * does for one.
-	 *
-	 * @param key the key naming the files
-	 * @return the files, or null when none were named
-	 * @throws SemossPixelException when a path does not name a file in the insight
-	 *                              folder
-	 */
-	protected List<File> readInsightFiles(String key) {
-		List<String> requested = readValues(key, false);
-		if (requested == null) {
-			return null;
-		}
-		return requested.stream().map(this::getInsightFile).toList();
-	}
-
-	/**
-	 * Check whether a page that is being exported may load an address it refers to,
-	 * such as the one of a picture, a style sheet or a frame. A web address and
-	 * data written in the page itself may be loaded. A file on the server may only
-	 * be loaded from the insight folder, and a symbolic link that leads out of the
-	 * folder is refused.
-	 *
-	 * @param address the full address, such as {@code https://...} or
-	 *                {@code file:///...}
-	 * @return whether the page may load it
-	 */
-	protected boolean exportCanLoad(String address) {
-		String trimmed = address == null ? "" : address.trim();
-		String scheme = trimmed.substring(0, Math.max(trimmed.indexOf(':'), 0)).toLowerCase(Locale.ROOT);
-		switch (scheme) {
-		case "http", "https", "data":
-			return true;
-		case "file":
-			try {
-				// what follows ? or # is not part of the name of the file, and a browser
-				// leaves some characters of a name as they are that a URI has to encode
-				String encoded = trimmed.replaceFirst("(?s)[?#].*", "").replaceAll("%(?![0-9A-Fa-f]{2})", "%25")
-						.replace("[", "%5B").replace("]", "%5D").replace("|", "%7C").replace("^", "%5E");
-				Path file = Path.of(URI.create(encoded)).toRealPath();
-				Path folder = Path.of(requireInsightFolder()).toRealPath();
-				Utility.resolveContainedFile(folder.toString(), folder.relativize(file).toString());
-				return true;
-			} catch (IOException | IllegalArgumentException e) {
-				classLogger.warn("Left a file out of an export, since it is not in the insight folder: {}",
-						Utility.cleanLogString(trimmed));
-				return false;
-			}
-		default:
-			// others can also open a file, such as jar:file:/...
-			classLogger.warn("Left an address out of an export, since it is not one of the web: {}",
-					Utility.cleanLogString(trimmed));
-			return false;
-		}
-	}
-
-	/**
-	 * Check that a page to take a picture of for an export, such as the page of an
-	 * insight, is on the web. The browser that takes the picture would show any
-	 * file of the server.
-	 *
-	 * @param address the address of the page
-	 * @throws SemossPixelException when it is not a web address
-	 */
-	protected static void requireScreenshotAddress(String address) {
-		String page = address == null ? "" : address.trim().toLowerCase(Locale.ROOT);
-		if (!page.startsWith("http://") && !page.startsWith("https://")) {
-			throw new SemossPixelException(
-					"The page to take a picture of needs a web address that starts with http:// or https://");
-		}
-	}
-
-	/**
-	 * Write bytes into the insight folder under a base name, so a requested name
-	 * cannot steer the file outside that folder.
-	 *
-	 * @param requestedName the name the caller asked for, or null
-	 * @param fallbackName  the name to use when the caller asked for none
-	 * @param bytes         what to write
-	 * @return the name the file was written as, relative to the insight folder
-	 * @throws IOException when the file cannot be written
-	 */
-	protected String saveToInsightFolder(String requestedName, String fallbackName, byte[] bytes) throws IOException {
-		String name = Utility.baseName(requestedName);
-		if (name == null) {
-			name = Utility.baseName(fallbackName);
-		}
-		if (name == null) {
-			name = "attachment";
-		}
-		try (FileOutputStream out = new FileOutputStream(getInsightFileToSave(name))) {
-			out.write(bytes);
-			out.flush();
-		}
-		return name;
-	}
-
-	/**
-	 * @deprecated no longer required as python already has the necessary details to
-	 *             know its insight id, etc.
+	 * 
 	 * @param input
 	 * @return
 	 */
-	@Deprecated()
 	public String fillVars(String input) {
 		// ${i} - insight id
 		// ${iid} - insight id
@@ -2881,4 +2352,5 @@ public abstract class AbstractReactor implements IReactor {
 		String resolvedString = sub.replace(input);
 		return resolvedString;
 	}
+
 }

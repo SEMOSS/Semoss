@@ -27,29 +27,21 @@
  *******************************************************************************/
 package prerna.reactor.insights;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EmailUtility;
 import prerna.util.Utility;
 
-/**
- * Asks for access to an insight at a level, for its editors to approve or deny.
- */
-// TODO: an insight has no setting that says whether people without access may find
-// it, as a discoverable project or engine does, so access to any insight can be
-// asked for. Add the setting and check it here if insights are shared this way again
 public class RequestInsightReactor extends AbstractReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(RequestInsightReactor.class);
-
 	public RequestInsightReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.ID.getKey(),
 				ReactorKeysEnum.PERMISSION.getKey(), ReactorKeysEnum.COMMENT_KEY.getKey() };
@@ -62,32 +54,45 @@ public class RequestInsightReactor extends AbstractReactor {
 		String insightId = this.keyValue.get(this.keysToGet[1]);
 		String permission = this.keyValue.get(this.keysToGet[2]);
 		String requestComment = this.keyValue.get(this.keysToGet[3]);
-		User user = requireUser();
-		// a level that is not one of the levels is refused, before anything is read or
-		// saved
-		AccessPermissionEnum requestedLevel = AccessPermissionEnum.requireValidLevelByNameOrId(permission);
-		int requestPermission = requestedLevel.getId();
+		User user = this.insight.getUser();
+		if (user == null) {
+			NounMetadata noun = new NounMetadata("User must be signed into an account in order to request a insight",
+					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
+			SemossPixelException err = new SemossPixelException(noun);
+			err.setContinueThreadOfExecution(false);
+			throw err;
+		}
+
+		// throw error if user is anonymous
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
-		String userType = token.getProvider().toString();
 		// check user permission for the insight
-		Integer currentUserPermission = SecurityInsightUtils.getUserInsightPermission(userId, userType, projectId,
-				insightId);
+		Integer currentUserPermission = SecurityInsightUtils.getUserInsightPermission(userId, projectId, insightId);
 		// make sure requesting new level of permission
+		int requestPermission = -1;
+		try {
+			requestPermission = Integer.parseInt(permission);
+		} catch (NumberFormatException ignore) {
+			requestPermission = AccessPermissionEnum.getPermissionByValue(permission).getId();
+		}
 		if (currentUserPermission != null && requestPermission == currentUserPermission) {
 			throw new IllegalArgumentException(
-					"This user already has access to this insight with the given permission level");
+					"This user already has access to this project with the given permission level");
 		}
 
 		// check user pending permission
 		Integer currentPendingUserPermission = SecurityInsightUtils.getUserAccessRequestInsightPermission(userId,
-				userType, projectId, insightId);
+				projectId, insightId);
 		if (currentPendingUserPermission != null && requestPermission == currentPendingUserPermission) {
 			throw new IllegalArgumentException(
 					"This user has already requested access to this insight with the given permission level");
 		}
 
+		String userType = token.getProvider().toString();
 		SecurityInsightUtils.setUserAccessRequest(userId, userType, projectId, requestComment, insightId,
 				requestPermission, user);
 
@@ -98,15 +103,8 @@ public class RequestInsightReactor extends AbstractReactor {
 //					NotificationConstants.Type.USER_REQUEST, NotificationConstants.APP_CATALOG, priority, null,
 //					permission);
 
-			// the request is saved, so failing to tell the owners is logged and does not
-			// fail it
-			try {
-				EmailUtility.sendInsightAccessRequestEmailNotification(user, projectId, insightId,
-						requestedLevel.getLevelName(), requestComment);
-			} catch (Exception e) {
-				classLogger.warn("Could not tell the owners of insight {} in project {} that {} asked for access",
-						insightId, projectId, userId, e);
-			}
+			EmailUtility.sendInsightAccessRequestEmailNotification(user, projectId, insightId, permission,
+					requestComment);
 		}
 		return NounMetadata.getSuccessNounMessage("Successfully requested the insight");
 	}

@@ -37,6 +37,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.SmssUtilities;
@@ -52,8 +53,8 @@ public class AssetUtility {
 
 	private static final String DIR_SEPARATOR = "/";
 
-	public static final String USER_SPACE_KEY = "USER";
-	public static final String INSIGHT_SPACE_KEY = "INSIGHT";
+	public static String USER_SPACE_KEY = "USER";
+	public static String INSIGHT_SPACE_KEY = "INSIGHT";
 
 	/**
 	 * Grab the root folder to work with asset files
@@ -72,6 +73,9 @@ public class AssetUtility {
 		if (space != null && !space.isEmpty()) {
 			if (USER_SPACE_KEY.equalsIgnoreCase(space)) {
 				User user = in.getUser();
+				if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+					throw new IllegalArgumentException("Must be logged in to access user specific assets");
+				}
 				AuthProvider provider = user.getPrimaryLogin();
 				String projectId = user.getAssetProjectId(provider);
 				String projectName = "Asset";
@@ -191,13 +195,31 @@ public class AssetUtility {
 	 * @param projectId
 	 * @return
 	 */
+	public static String getProjectNotebookFolder(String projectName, String projectId) {
+		String assetFolder = getProjectAssetsFolder(projectName, projectId);
+		String notebookFolder = assetFolder + DIR_SEPARATOR + IProject.NOTEBOOK_FOLDER;
+
+		// if this folder does not exist create it
+		File file = new File(notebookFolder);
+		if (!file.exists()) {
+			file.mkdir();
+		}
+		return notebookFolder.replace("\\", "/");
+	}
+
+	/**
+	 * 
+	 * @param projectName
+	 * @param projectId
+	 * @return
+	 */
 	public static String getProjectVersionFolder(String projectName, String projectId) {
 		String projectBaseFolder = getProjectAppRootFolder(projectName, projectId);
 		String gitFolder = projectBaseFolder + DIR_SEPARATOR + Constants.VERSION_FOLDER;
 		// if this folder does not exist create it
 		File file = new File(Utility.normalizePath(gitFolder));
 		if (!file.exists()) {
-			file.mkdirs();
+			file.mkdir();
 		}
 
 		if (!isGit(gitFolder)) {

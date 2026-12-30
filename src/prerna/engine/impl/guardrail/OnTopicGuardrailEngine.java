@@ -32,13 +32,13 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.GuardrailTypeEnum;
 import prerna.engine.api.IVectorDatabaseEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -80,8 +80,8 @@ public class OnTopicGuardrailEngine extends AbstractGuardrailReactorFunctionEngi
 	}
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.vectorEngineId = this.smssProp.getProperty(VECTOR_ENGINE_ID_KEY);
 		if (this.vectorEngineId == null || this.vectorEngineId.trim().isEmpty()) {
@@ -196,15 +196,10 @@ public class OnTopicGuardrailEngine extends AbstractGuardrailReactorFunctionEngi
 		// Results are returned sorted by the vector DB - first result is the best
 		// match.
 		double bestScore = Double.MAX_VALUE;
-		boolean scored = false;
 		if (!results.isEmpty()) {
 			Object scoreObj = results.get(0).get(SCORE_KEY);
 			if (scoreObj instanceof Number) {
 				bestScore = ((Number) scoreObj).doubleValue();
-				scored = true;
-			} else {
-				classLogger.warn("OnTopicGuardrail: the top match has no numeric {}, so the prompt is off topic",
-						SCORE_KEY);
 			}
 			classLogger.info("OnTopicGuardrail: top match - score={}, content={}", bestScore,
 					results.get(0).getOrDefault("Content", results.get(0).getOrDefault("content", "<unknown>")));
@@ -212,7 +207,7 @@ public class OnTopicGuardrailEngine extends AbstractGuardrailReactorFunctionEngi
 			classLogger.info("OnTopicGuardrail: no results returned from vector DB");
 		}
 
-		boolean pass = scored && (scoreIsDistance ? bestScore <= threshold : bestScore >= threshold);
+		boolean pass = !results.isEmpty() && (scoreIsDistance ? bestScore <= threshold : bestScore >= threshold);
 
 		Map<String, Object> details = new HashMap<>();
 		details.put("threshold", threshold);

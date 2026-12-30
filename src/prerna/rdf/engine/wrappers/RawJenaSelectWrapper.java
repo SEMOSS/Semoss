@@ -28,98 +28,188 @@
 package prerna.rdf.engine.wrappers;
 
 import java.io.IOException;
+import java.util.List;
+import java.util.Set;
 
 import org.apache.jena.query.QuerySolution;
 import org.apache.jena.query.ResultSet;
 import org.apache.jena.rdf.model.RDFNode;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.openrdf.query.parser.ParsedQuery;
+import org.openrdf.query.parser.sparql.SPARQLParser;
 
+import prerna.algorithm.api.SemossDataType;
+import prerna.auth.User;
 import prerna.engine.api.IHeadersDataRow;
+import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.HeadersDataRow;
+import prerna.om.ThreadStore;
+import prerna.usertracking.UserQueryTrackingThread;
 import prerna.util.Utility;
 
-/**
- * Reads the rows of a SPARQL select query that a Jena engine runs.
- */
-public class RawJenaSelectWrapper extends AbstractRawSparqlSelectWrapper {
+public class RawJenaSelectWrapper extends AbstractWrapper implements IRawSelectWrapper {
 
-	/** The rows that are left to read. */
-	protected ResultSet rs = null;
+	private static final Logger classLogger = LogManager.getLogger(RawJenaSelectWrapper.class);
+	private ResultSet rs = null;
 
-	/**
-	 * Runs the select query and reads the names of its variables.
-	 */
 	@Override
 	public void execute() throws Exception {
-		this.rs = runQuery(ResultSet.class);
-		setVariables(this.rs.getResultVars());
+		rs = (ResultSet) engine.execQuery(query);
+		// set the variables for future use
+		setVariables();
 	}
 
-	/**
-	 * Checks whether the result has another row.
-	 */
 	@Override
 	public boolean hasNext() {
-		return this.rs.hasNext();
+		return rs.hasNext();
 	}
 
-	/**
-	 * Reads the next row. The raw value is the full text of the node, and the clean
-	 * value is its value or its name. Both are null when the row has no value for
-	 * the variable.
-	 */
 	@Override
 	public IHeadersDataRow next() {
-		QuerySolution row = this.rs.next();
-		Object[] cleanRow = new Object[this.numColumns];
-		Object[] rawRow = new Object[this.numColumns];
-		for (int i = 0; i < this.numColumns; i++) {
-			RDFNode node = row.get(this.rawHeaders[i]);
+		// need to store both the clean and raw values
+		Object[] cleanRow = new Object[numColumns];
+		Object[] rawRow = new Object[numColumns];
+
+		QuerySolution row = rs.next();
+		for (int colIndex = 0; colIndex < numColumns; colIndex++) {
+			RDFNode node = row.get(rawHeaders[colIndex]);
 			if (node != null) {
-				rawRow[i] = node.toString();
-				cleanRow[i] = getRealValue(node);
+				// raw value is the straight return from the binding set
+				rawRow[colIndex] = node.toString();
+				// get the real value of the node
+				cleanRow[colIndex] = getRealValue(node);
 			}
 		}
-		return new HeadersDataRow(this.headers, cleanRow, rawRow);
+
+		return new HeadersDataRow(headers, cleanRow, rawRow);
 	}
 
-	/**
-	 * Converts a node to the value that a frame holds.
-	 *
-	 * @param node the node, never null
-	 * @return the value of a literal as a Java object, or the last part of a URI
-	 */
-	private static Object getRealValue(RDFNode node) {
+	private void setVariables() {
+		// this makes the assumption that the query is constructed
+		// using the logic within the SPARQL Query Builder
+
+		// get the vars from the tuple result
+		List<String> names = rs.getResultVars();
+		numColumns = names.size();
+
+		// what should be in physical names?
+		// we technically need the concept and prop name
+		// this is already what we have via the names binding
+		// when it is created through query builder
+		rawHeaders = names.toArray(new String[names.size()]);
+
+		headers = new String[numColumns];
+		for (int colIndex = 0; colIndex < numColumns; colIndex++) {
+			// for the display, if we encounter a "__", we want to
+			// split and get the second part of the string
+			// that is the display for the column
+			String columnLabel = names.get(colIndex);
+			if (columnLabel.contains("__")) {
+				String[] splitColAndTable = columnLabel.split("__");
+				columnLabel = splitColAndTable[1];
+			}
+			headers[colIndex] = columnLabel;
+		}
+
+	}
+
+	@Override
+	public String[] getHeaders() {
+		return headers;
+	}
+
+	private Object getRealValue(RDFNode node) {
 		if (node.isLiteral()) {
 			return node.asLiteral().getValue();
 		}
-		return Utility.getInstanceName(node.toString());
+		return Utility.getInstanceName(node + "");
 	}
 
-	/**
-	 * Runs the count query and reads the number from its only row.
-	 */
 	@Override
-	protected long runCountQuery(String countQuery) throws Exception {
-		return readCount(runQuery(countQuery, ResultSet.class));
+	public SemossDataType[] getTypes() {
+		if (this.types == null) {
+			try {
+				SPARQLParser parser = new SPARQLParser();
+				ParsedQuery parsedQuery = parser.parseQuery(query, null);
+
+				CustomSparqlAggregationParser aggregationVisitor = new CustomSparqlAggregationParser();
+				parsedQuery.getTupleExpr().visit(aggregationVisitor);
+				Set<String> aggregationValues = aggregationVisitor.getValue();
+
+				this.types = new SemossDataType[this.numColumns];
+				for (int i = 0; i < this.numColumns; i++) {
+					if (aggregationValues.contains(this.rawHeaders[i])) {
+						this.types[i] = SemossDataType.DOUBLE;
+					} else {
+						this.types[i] = SemossDataType.STRING;
+					}
+				}
+			} catch (Exception e) {
+				classLogger.error("Error parsing query to determine column data types; defaulting all columns to STRING", e);
+				this.types = new SemossDataType[this.numColumns];
+				for (int i = 0; i < this.numColumns; i++) {
+					this.types[i] = SemossDataType.STRING;
+				}
+			}
+		}
+		return this.types;
 	}
 
-	/**
-	 * Reads the number of rows from the result of a count query.
-	 *
-	 * @param result the result
-	 * @return the number of rows
-	 */
-	protected static long readCount(ResultSet result) {
-		return result.next().getLiteral(COUNT_VARIABLE).getLong();
-	}
-
-	/**
-	 * Does nothing, because the engine keeps the data in memory and the result
-	 * holds no connection.
-	 */
 	@Override
 	public void close() throws IOException {
-		// nothing to close
+
 	}
 
+	@Override
+	public long getNumRows() {
+		if (this.numRows == 0) {
+			User user = ThreadStore.getUser();
+			UserQueryTrackingThread queryT = new UserQueryTrackingThread(user, this.engine.getEngineId());
+
+			String query = "select count(*) where { " + this.query + "}";
+			ResultSet resultSet = null;
+			try {
+				queryT.setQuery(query);
+				queryT.setStartTimeNow();
+				resultSet = (ResultSet) engine.execQuery(query);
+				queryT.setEndTimeNow();
+				if (resultSet != null && resultSet.hasNext()) {
+					QuerySolution row = resultSet.next();
+					RDFNode node = row.get("count");
+					Object cleanValue = getRealValue(node);
+					if (cleanValue instanceof Number) {
+						this.numRows = ((Number) cleanValue).longValue();
+					}
+				}
+			} catch (Exception e) {
+				queryT.setFailed();
+				classLogger.error("Error executing count query to determine number of rows", e);
+			} finally {
+				Thread.ofVirtual().start(queryT);
+			}
+		}
+		return this.numRows;
+	}
+
+	@Override
+	public long getNumRecords() {
+		return getNumRows() * this.numColumns;
+	}
+
+	@Override
+	public void reset() throws Exception {
+		close();
+		execute();
+	}
+
+	@Override
+	public boolean flushable() {
+		return false;
+	}
+
+	@Override
+	public String flush() {
+		return null;
+	}
 }
