@@ -55,8 +55,6 @@ public final class SandboxFactory {
 		switch (helper.getSandboxMode()) {
 		case OPENSHELL:
 			return new OpenShellSandbox(helper, user);
-		case NONO:
-			return new NonoSandbox(helper);
 		case NAMESPACE:
 			return new NamespaceSandbox(helper);
 		default:

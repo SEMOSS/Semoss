@@ -81,6 +81,25 @@ public class AutomationNodeCatalogUnitTests {
 	}
 
 	@Test
+	void cleanOperationsAdvertiseNativeTableOutputs() {
+		AutomationNodeDefinition definition = find(AutomationConstants.NODE_CLEAN_PROCESS);
+		assertNotNull(definition);
+		assertEquals("clean", definition.toMap().get("category"));
+		assertEquals(false, definition.nodeType().supportsCustomCode());
+		assertEquals("", definition.defaultConfig().get("source"));
+	}
+
+	@Test
+	void genericCleanAdvertisesAllOperationSettings() {
+		Map<String, Object> config = find(AutomationConstants.NODE_CLEAN_PROCESS).defaultConfig();
+		assertEquals("purge", config.get("operation"));
+		assertTrue(config.containsKey("columns"));
+		assertTrue(config.containsKey("filters"));
+		assertEquals(false, config.containsKey("column"));
+		assertEquals(false, config.containsKey("newColumn"));
+	}
+
+	@Test
 	void databaseQueryAdvertisesEditableLimit() {
 		AutomationNodeDefinition definition = find(AutomationConstants.NODE_DATABASE_QUERY);
 		assertNotNull(definition);
@@ -91,6 +110,23 @@ public class AutomationNodeCatalogUnitTests {
 				definition.defaultConfig().get(AutomationConstants.CONFIG_LIMIT));
 		assertEquals(AutomationConstants.DB_QUERY_MAX_LIMIT,
 				fieldsByKey.get(AutomationConstants.CONFIG_LIMIT).get("maximum"));
+	}
+
+	@Test
+	void transformNodeIsInTheDataCategory() {
+		AutomationNodeDefinition definition = find(AutomationConstants.NODE_DATA_TRANSFORM);
+		assertNotNull(definition);
+		assertEquals("data", definition.toMap().get("category"));
+		assertEquals("changeType", definition.defaultConfig().get("operation"));
+		assertTrue(definition.defaultConfig().containsKey("columns"));
+		assertTrue(definition.defaultConfig().containsKey("column"));
+		assertTrue(definition.defaultConfig().containsKey("newColumn"));
+		assertEquals("STRING", definition.defaultConfig().get("dataType"));
+		for (String key : List.of("delimiter", "pivotColumn", "valueColumn", "maintainColumns",
+				"aggregateFunction", "includeTime", "sigDigits", "by100", "rightSource",
+				"rightColumn", "joinType")) {
+			assertTrue(definition.defaultConfig().containsKey(key), key + " is missing from Transform defaults");
+		}
 	}
 
 	@Test
@@ -128,20 +164,6 @@ public class AutomationNodeCatalogUnitTests {
 		assertEquals("textarea", fieldsByKey.get(AutomationConstants.CONFIG_SOURCE).get("type"));
 		assertEquals("string", fieldsByKey.get(AutomationConstants.CONFIG_PATH).get("type"));
 		assertEquals("auto", definition.defaultConfig().get(AutomationConstants.CONFIG_FORMAT));
-		assertEquals(false, definition.nodeType().supportsCustomCode());
-	}
-
-	@Test
-	void templatePptxAdvertisesTemplateAndReplacements() {
-		AutomationNodeDefinition definition = find(AutomationConstants.NODE_EXPORT_TEMPLATE_PPTX);
-		assertNotNull(definition);
-		assertEquals("app", definition.toMap().get("category"));
-		assertEquals("", definition.defaultConfig().get("templateFile"));
-		assertEquals(List.of(), definition.defaultConfig().get("replacements"));
-		// every setting the run reads is in the schema clients are sent
-		assertEquals("", definition.defaultConfig().get("outputFileName"));
-		assertEquals(List.of("templateFile", "replacements", "outputFileName"), definition.configFields().stream()
-				.map(AutomationNodeDefinition.ConfigField::key).toList());
 		assertEquals(false, definition.nodeType().supportsCustomCode());
 	}
 

@@ -70,6 +70,8 @@ public enum AutomationNodeType {
 	STORAGE_DELETE(AutomationConstants.NODE_STORAGE_DELETE, Category.STORAGE, IEngine.CATALOG_TYPE.STORAGE,
 			Permission.EDIT, true, true),
 	DATA_EXTRACT(AutomationConstants.NODE_DATA_EXTRACT, Category.DATA, null, Permission.NONE, true, false),
+	DATA_TRANSFORM(AutomationConstants.NODE_DATA_TRANSFORM, Category.DATA, null, Permission.NONE, true, false),
+	CLEAN_PROCESS(AutomationConstants.NODE_CLEAN_PROCESS, Category.CLEAN, null, Permission.NONE, true, false),
 	VECTOR_SEARCH(AutomationConstants.NODE_VECTOR_SEARCH, Category.VECTOR, IEngine.CATALOG_TYPE.VECTOR, Permission.VIEW,
 			true, true),
 	VECTOR_ADD(AutomationConstants.NODE_VECTOR_ADD, Category.VECTOR, IEngine.CATALOG_TYPE.VECTOR, Permission.EDIT, true,
@@ -79,8 +81,6 @@ public enum AutomationNodeType {
 	FUNCTION_EXECUTE(AutomationConstants.NODE_FUNCTION_EXECUTE, Category.FUNCTION, IEngine.CATALOG_TYPE.FUNCTION,
 			Permission.VIEW, true, true),
 	APP_PIXEL(AutomationConstants.NODE_APP_PIXEL, Category.APP, null, Permission.VIEW, true, true),
-	EXPORT_TEMPLATE_PPTX(AutomationConstants.NODE_EXPORT_TEMPLATE_PPTX, Category.APP, null, Permission.NONE, true,
-			false),
 	AGENT_RUN(AutomationConstants.NODE_AGENT_RUN, Category.AGENT, IEngine.CATALOG_TYPE.MODEL, Permission.VIEW, true,
 			true),
 	CONTROL_WAIT(AutomationConstants.NODE_CONTROL_WAIT, Category.CONTROL, null, Permission.NONE, true, true),
@@ -94,7 +94,7 @@ public enum AutomationNodeType {
 	 * Logical grouping used by clients without parsing the persisted type string.
 	 */
 	public enum Category {
-		TRIGGER, DATABASE, MODEL, STORAGE, DATA, VECTOR, FUNCTION, APP, AGENT, CONTROL, DEVELOPER
+		TRIGGER, DATABASE, MODEL, STORAGE, DATA, CLEAN, VECTOR, FUNCTION, APP, AGENT, CONTROL, DEVELOPER
 	}
 
 	/** Minimum resource permission required by the node when it references one. */

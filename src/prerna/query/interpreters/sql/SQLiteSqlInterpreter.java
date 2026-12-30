@@ -31,7 +31,6 @@ import prerna.algorithm.api.ITableDataFrame;
 import prerna.algorithm.api.SemossDataType;
 import prerna.date.SemossDate;
 import prerna.engine.api.IDatabaseEngine;
-import prerna.util.Utility;
 
 public class SQLiteSqlInterpreter extends H2SqlInterpreter {
 
@@ -49,12 +48,8 @@ public class SQLiteSqlInterpreter extends H2SqlInterpreter {
 	
 	@Override
 	protected String formatDate(Object o, SemossDataType dateType) {
-		if(o instanceof SemossDate date) {
-			// Its date and time, or the start of its day when it has no time, read in
-			// the application's zone whatever zone it is in, as a date given as text
-			// is read below
-			return String.valueOf(date.getQueryDateTime().atZone(Utility.getApplicationZoneIdObj()).toInstant()
-					.toEpochMilli());
+		if(o instanceof SemossDate) {
+			return String.valueOf( ((SemossDate) o).getZonedDateTime().toInstant().toEpochMilli());
 		} else {
 			SemossDate value = SemossDate.genDateObj(o + "");
 			if(value != null) {

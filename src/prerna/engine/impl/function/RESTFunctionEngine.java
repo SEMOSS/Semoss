@@ -42,7 +42,6 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.FunctionTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
 
@@ -57,8 +56,8 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 	private String contentType = "JSON";
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.httpMethod = smssProp.getProperty("HTTP_METHOD");
 		if (this.httpMethod == null || (this.httpMethod = this.httpMethod.trim().toUpperCase()).isEmpty()
@@ -112,10 +111,28 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 		}
 
 		if (httpMethod.equalsIgnoreCase("GET")) {
-			String runTimeUrl = HttpHelperUtility.withQueryParameters(this.url, parameterValues);
+			StringBuffer queryString = new StringBuffer();
+			boolean first = true;
+			for (String k : parameterValues.keySet()) {
+				if (!first) {
+					queryString.append("&");
+				}
+				queryString.append(k).append("=").append(parameterValues.get(k));
+				first = false;
+			}
+			String runTimeUrl = url + "?" + queryString;
 			output = HttpHelperUtility.getRequest(runTimeUrl, this.headers, null, null, null);
 		} else if (httpMethod.equalsIgnoreCase("HEAD")) {
-			String runTimeUrl = HttpHelperUtility.withQueryParameters(this.url, parameterValues);
+			StringBuffer queryString = new StringBuffer();
+			boolean first = true;
+			for (String k : parameterValues.keySet()) {
+				if (!first) {
+					queryString.append("&");
+				}
+				queryString.append(k).append("=").append(parameterValues.get(k));
+				first = false;
+			}
+			String runTimeUrl = url + "?" + queryString;
 			output = HttpHelperUtility.headRequest(runTimeUrl, this.headers, null, null, null);
 		} else if (httpMethod.equalsIgnoreCase("PUT")) {
 			// for PUT, will assume we are constructing a JSON body

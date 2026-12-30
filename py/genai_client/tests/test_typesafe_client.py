@@ -11,8 +11,10 @@ from typesafe_sdk import (
     Choice,
     Noul,
     Score,
+    TypeSafeAPIResponseValidationError,
     TypeSafeClient,
     TypeSafeError,
+    TypeSafeRateLimitError,
 )
 
 from genai_client.typesafe import TypeSafeClientWrapper
@@ -249,9 +251,7 @@ def test_invalid_options_fail_before_http(make_client, questions, parameters):
         )
 
 
-def test_timeout_and_zero_retries_give_the_provider_error_response(
-    make_client, questions
-):
+def test_timeout_and_zero_retries_propagate_provider_error(make_client, questions):
     calls = []
 
     def handle(request):
@@ -259,13 +259,8 @@ def test_timeout_and_zero_retries_give_the_provider_error_response(
         assert request.extensions["timeout"]["read"] == 1.5
         return httpx2.Response(429, json={"error": "rate limited"})
 
-    response = make_client(handle).ask(
-        "ticket", questions, {"timeout": 1.5, "max_retries": 0}
-    )
-
-    # Java logs the message and shows the user only what the status means
-    assert response["messageType"] == "ERROR"
-    assert response["code"] == 429
+    with pytest.raises(TypeSafeRateLimitError):
+        make_client(handle).ask("ticket", questions, {"timeout": 1.5, "max_retries": 0})
     assert len(calls) == 1
 
 
@@ -274,12 +269,8 @@ def test_invalid_known_answer_is_not_silently_returned(
 ):
     response_body["answers"]["is_urgent"]["noul"] = "not a probability"
     client = make_client(lambda request: httpx2.Response(200, json=response_body))
-
-    response = client.ask("ticket", questions)
-
-    # a reply that cannot be read is a failed call, not a success status
-    assert response["messageType"] == "ERROR"
-    assert response["code"] == 500
+    with pytest.raises(TypeSafeAPIResponseValidationError):
+        client.ask("ticket", questions)
 
 
 def test_null_usage_is_preserved(make_client, questions, response_body):

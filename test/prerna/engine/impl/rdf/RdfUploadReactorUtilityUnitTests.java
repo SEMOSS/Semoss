@@ -39,14 +39,15 @@ import java.util.Properties;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.commons.io.FileUtils;
-import org.eclipse.rdf4j.repository.Repository;
-import org.eclipse.rdf4j.repository.RepositoryException;
-import org.eclipse.rdf4j.repository.sail.SailRepository;
-import org.eclipse.rdf4j.sail.memory.MemoryStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.openrdf.repository.Repository;
+import org.openrdf.repository.RepositoryException;
+import org.openrdf.repository.sail.SailRepository;
+import org.openrdf.sail.inferencer.fc.ForwardChainingRDFSInferencer;
+import org.openrdf.sail.memory.MemoryStore;
 
 import prerna.SemossUnitTest;
 import prerna.engine.api.IDatabaseEngine;
@@ -58,31 +59,17 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.MockedDIHelper;
 
-/**
- * Tests how {@link RdfUploadReactorUtility} copies the metadata of an OWL file
- * into an RDF database.
- */
 public class RdfUploadReactorUtilityUnitTests extends SemossUnitTest {
 
-	/**
-	 * Empties the temp folder.
-	 *
-	 * @throws IOException if a file cannot be deleted
-	 */
+	// Have a good start here. Need to get API tests in for this to understand real
+	// data
 	@BeforeEach
 	void setup() throws IOException {
 		FileUtils.cleanDirectory(tempDir.toFile());
 	}
 
-	/**
-	 * Opens an engine on a copy of the file movie-book-title.owl.
-	 *
-	 * @param tempDir the folder for the copy
-	 * @return the open engine
-	 * @throws Exception if the file cannot be copied or opened
-	 */
-	private RDFFileRDF4JEngine setupRdfFileSesameEngine(Path tempDir) throws Exception {
-		RDFFileRDF4JEngine engine = new RDFFileRDF4JEngine();
+	private RDFFileSesameEngine setupRdfFileSesameEngine(Path tempDir) throws Exception {
+		RDFFileSesameEngine engine = new RDFFileSesameEngine();
 		Path rdf = tempDir.resolve("rdf.owl");
 		Files.createDirectories(rdf.getParent());
 		URI uri = rdf.toUri();
@@ -113,8 +100,6 @@ public class RdfUploadReactorUtilityUnitTests extends SemossUnitTest {
 		Path engineAssetFolder = engineFolder.resolve("assets");
 		Path engineVersionFolder = engineFolder.resolve("version");
 
-		// while the engine opens, the base folder and the folders of the engine all
-		// lead to the temp folder
 		try (MockedDIHelper dh = MockedDIHelper.start();) {
 			dh.withProperty(Constants.BASE_FOLDER, engineFolder.toString());
 			try (MockedStatic<EngineUtility> eu = Mockito.mockStatic(EngineUtility.class)) {
@@ -132,40 +117,23 @@ public class RdfUploadReactorUtilityUnitTests extends SemossUnitTest {
 		return engine;
 	}
 
-	/**
-	 * Creates a writer on the engine of the copied OWL file.
-	 *
-	 * @param tempDir the folder for the copy of the OWL file
-	 * @return the writer
-	 * @throws Exception if the OWL file cannot be copied or opened
-	 */
 	private WriteOWLEngine setupWriteOwlEngine(Path tempDir) throws Exception {
 		ReentrantLock writeLock = new ReentrantLock();
-		RDFFileRDF4JEngine rdfFileRDF4JEngine = setupRdfFileSesameEngine(tempDir);
+		RDFFileSesameEngine rdfFileSesameEngine = setupRdfFileSesameEngine(tempDir);
 
-		WriteOWLEngine woe = new WriteOWLEngine(writeLock, rdfFileRDF4JEngine, IDatabaseEngine.DATABASE_TYPE.RDF4J,
+		WriteOWLEngine woe = new WriteOWLEngine(writeLock, rdfFileSesameEngine, IDatabaseEngine.DATABASE_TYPE.SESAME,
 				"engine-01", "ea");
 		return woe;
 	}
 
-	/**
-	 * Creates an empty RDF database in memory that applies the RDF Schema rules.
-	 *
-	 * @return the connected database
-	 * @throws RepositoryException if the connection cannot be opened
-	 */
 	private IRDFDatabase setupDatabaseEngine() throws RepositoryException {
-		InMemoryRDF4JEngine engine = new InMemoryRDF4JEngine();
-		Repository myRepository = new SailRepository(new LiteralTolerantRDFSInferencer(new MemoryStore()));
-		myRepository.init();
+		InMemorySesameEngine engine = new InMemorySesameEngine();
+		Repository myRepository = new SailRepository(new ForwardChainingRDFSInferencer(new MemoryStore()));
+		myRepository.initialize();
 		engine.setRepositoryConnection(myRepository.getConnection());
 		return engine;
 	}
 
-	/**
-	 * The property that the OWL file describes is found in the database after the
-	 * metadata is loaded.
-	 */
 	@Test
 	void testLoadMetadataIntoEngine() throws Exception {
 		IRDFDatabase engine = setupDatabaseEngine();
@@ -177,10 +145,6 @@ public class RdfUploadReactorUtilityUnitTests extends SemossUnitTest {
 		assertTrue(bool);
 	}
 
-	/**
-	 * A query for the URI of a property in the OWL file is true once the metadata
-	 * of the file is in the database.
-	 */
 	@Test
 	void testCreateRelationship() throws Exception {
 		IRDFDatabase engine = setupDatabaseEngine();

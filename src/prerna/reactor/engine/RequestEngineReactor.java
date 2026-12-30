@@ -27,9 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.engine;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
@@ -44,8 +41,6 @@ import prerna.util.Utility;
 
 public class RequestEngineReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(RequestEngineReactor.class);
-
 	public RequestEngineReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.PERMISSION.getKey(),
 				ReactorKeysEnum.COMMENT_KEY.getKey() };
@@ -58,52 +53,49 @@ public class RequestEngineReactor extends AbstractReactor {
 		String permission = this.keyValue.get(this.keysToGet[1]);
 		String requestComment = this.keyValue.get(this.keysToGet[2]);
 		User user = requireUser();
-		// a level that is not one of the levels is refused, before anything is read or
-		// saved
-		AccessPermissionEnum requestedLevel = AccessPermissionEnum.requireValidLevelByNameOrId(permission);
-		int requestPermission = requestedLevel.getId();
+
+		// turn permission into an integer in case it was added as the string version of
+		// the value
+		int requestPermission = -1;
+		try {
+			requestPermission = Integer.parseInt(permission);
+		} catch (NumberFormatException ignore) {
+			requestPermission = AccessPermissionEnum.getPermissionByValue(permission).getId();
+		}
 
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
-		String userType = token.getProvider().toString();
 		// check user permission for the engine
-		Integer currentUserPermission = SecurityEngineUtils.getUserEnginePermission(userId, userType, engineId);
+		Integer currentUserPermission = SecurityEngineUtils.getUserEnginePermission(userId, engineId);
 		if (currentUserPermission != null && requestPermission == currentUserPermission) {
 			throw new IllegalArgumentException(
 					"This user already has access to this engine with the given permission level");
 		}
 		// check user pending permission for engine
 		Integer currentPendingUserPermission = SecurityEngineUtils.getUserAccessRequestEnginePermission(userId,
-				userType, engineId);
+				engineId);
 		if (currentPendingUserPermission != null && requestPermission == currentPendingUserPermission) {
 			throw new IllegalArgumentException(
 					"This user has already requested access to this engine with the given permission level");
 		}
 		// checking to make sure you can request access
 		boolean canRequest = SecurityEngineUtils.engineIsDiscoverable(engineId)
-				|| SecurityEngineUtils.getCurrentUserEngineLevel(user, engineId) != null;
+				|| SecurityEngineUtils.userHasExplicitAccess(user, engineId);
 		String engineType = String.valueOf(SecurityEngineUtils.getEngineType(engineId)).toLowerCase();
 		if (canRequest) {
+			String userType = token.getProvider().toString();
 			SecurityEngineUtils.setUserAccessRequest(userId, userType, engineId, requestComment, requestPermission,
 					user);
 
 			if (Utility.isNotificationDatabaseEnabled()) {
-				// the request is saved, so failing to tell the owners is logged and does
-				// not fail it
-				try {
-					String priority = AccessPermissionEnum.isOwner(requestPermission)
-							? NotificationConstants.Priority.HIGH
-							: NotificationConstants.Priority.MEDIUM;
-					NotificationDbUtils.createNotification(user, userId, userType, engineId,
-							NotificationConstants.Type.USER_REQUEST, engineType, priority, null,
-							requestedLevel.getLevelName(), NotificationConstants.DisplaySurface.BELL);
+				String priority = AccessPermissionEnum.isOwner(requestPermission) ? NotificationConstants.Priority.HIGH
+						: NotificationConstants.Priority.MEDIUM;
+				NotificationDbUtils.createNotification(user, userId, userType, engineId,
+						NotificationConstants.Type.USER_REQUEST, engineType, priority, null, permission,
+						NotificationConstants.DisplaySurface.BELL);
 
-					EmailUtility.sendAccessRequestEmailNotification(user, engineId, requestedLevel.getLevelName(),
-							requestComment, EmailUtility.RESOURCE_TYPE.ENGINE);
-				} catch (Exception e) {
-					classLogger.warn("Could not tell the owners of engine {} that {} asked for access", engineId,
-							userId, e);
-				}
+				EmailUtility.sendAccessRequestEmailNotification(user, engineId, permission, requestComment,
+						EmailUtility.RESOURCE_TYPE.ENGINE);
 			}
 			return NounMetadata.getSuccessNounMessage("Successfully requested access to engine '" + engineId + "'");
 		}

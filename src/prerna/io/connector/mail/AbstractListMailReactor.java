@@ -162,8 +162,7 @@ public abstract class AbstractListMailReactor extends AbstractMailReactor {
 		case FOLDER:
 			return "Optional folder to read: inbox, sentitems, drafts, deleteditems, junkemail or archive, or a "
 					+ "folder id or name as returned by " + reactorName("ListMailFolders") + ". Defaults to "
-					+ DEFAULT_FOLDER + ". In Outlook, archive is the Archive folder; the Online Archive is a mailbox "
-					+ "of its own, read one folder at a time by path, as in Online Archive/Inbox.";
+					+ DEFAULT_FOLDER + ".";
 		case LIMIT:
 			return "Optional number of messages to return. Defaults to " + DEFAULT_LIMIT + " and is capped at "
 					+ MAX_LIMIT + ".";
@@ -183,8 +182,7 @@ public abstract class AbstractListMailReactor extends AbstractMailReactor {
 		case UNREAD_ONLY:
 			return "Optional boolean to return only messages nobody has opened. Defaults to false.";
 		case SINCE_DAYS:
-			return "Optional number of whole days back to read, at least 1. Leave it out to read the folder with no "
-					+ "date cutoff.";
+			return "Optional number of days back to read. Every message in the folder is considered when omitted.";
 		case INCLUDE_BODY:
 			return "Optional boolean for whether each message's body comes back. Defaults to true.";
 		case CONVERSATION_ID:

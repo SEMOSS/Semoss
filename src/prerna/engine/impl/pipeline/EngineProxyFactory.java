@@ -48,7 +48,6 @@ import prerna.engine.api.IRCloneStorage;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRDFDatabase;
 import prerna.engine.api.IReactorFunctionEngine;
-import prerna.engine.api.IRerankEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.ITypeSafeEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
@@ -112,9 +111,6 @@ public class EngineProxyFactory {
 		}
 		if (engine instanceof IOpenAIDecisionsEngine) {
 			classes.add(IOpenAIDecisionsEngine.class);
-		}
-		if (engine instanceof IRerankEngine) {
-			classes.add(IRerankEngine.class);
 		}
 		return (IModelEngine) Proxy.newProxyInstance(IEngine.class.getClassLoader(), classes.toArray(new Class<?>[0]),
 				handler);
@@ -300,15 +296,13 @@ public class EngineProxyFactory {
 		if (pipelineFileName == null) {
 			throw new IllegalArgumentException("Not a valid pipeline file");
 		}
-		// the PIPELINE value is a path inside the assets folder (a leading slash was
-		// always ignored)
+		// the PIPELINE value is a path inside the assets folder (a leading slash was always ignored)
 		String relative = pipelineFileName.trim().replaceFirst("^[/\\\\]+", "");
 		return new File(Utility.pathWithin(assetsFolder, relative, "pipeline file").replace("\\", "/"));
 	}
 
-	// a PIPELINE value that is not a file in the assets folder holds guardrails
-	// that cannot be applied, so the engine is refused, as it is when its pipeline
-	// file cannot be read
+	// a PIPELINE value that is not a file in the assets folder holds guardrails that cannot be applied, so the
+	// engine is refused, as it is when its pipeline file cannot be read
 	private static File checkedPipelineFile(IEngine engine, String pipelineFileName) {
 		try {
 			return pipelineFile(engine, pipelineFileName);

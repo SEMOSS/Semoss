@@ -57,9 +57,8 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  * reactor under this one, and each provider supplies only the call to its own
  * API. What a caller sees is settled here and in those abstracts, and cannot be
  * overridden by a provider: the description, the MCP metadata and the view the
- * tool renders with, the types, lowest values and accepted values of the keys,
- * and how a bad value is reported. That is what keeps an Outlook tool and its
- * Gmail twin interchangeable.
+ * tool renders with, the types of the keys, and how a bad value is reported.
+ * That is what keeps an Outlook tool and its Gmail twin interchangeable.
  * </p>
  */
 public abstract class AbstractConnectorAppReactor extends AbstractConnectorReactor {
@@ -74,14 +73,11 @@ public abstract class AbstractConnectorAppReactor extends AbstractConnectorReact
 			+ "The result shows what was actually done; treat it as the outcome, not as an error.";
 
 	/**
-	 * The type of every key a mail or calendar reactor takes, for its MCP schema. A
-	 * key that is not here takes text.
+	 * The type of every key a mail or calendar reactor takes, for its MCP schema.
 	 */
 	private static final Map<String, Class<?>> KEY_TYPES = Map.ofEntries(Map.entry("unreadOnly", Boolean.class),
 			Map.entry("includeBody", Boolean.class), Map.entry("includeAttachments", Boolean.class),
 			Map.entry("includeDisplayBody", Boolean.class), Map.entry("includeReplyRecipients", Boolean.class),
-			Map.entry("includeInlineImages", Boolean.class), Map.entry("includeText", Boolean.class),
-			Map.entry("includeCancelled", Boolean.class), Map.entry("includeAllAttendees", Boolean.class),
 			Map.entry("html", Boolean.class), Map.entry("replyAll", Boolean.class), Map.entry("asDraft", Boolean.class),
 			Map.entry("overrideRecipients", Boolean.class), Map.entry("read", Boolean.class),
 			Map.entry("saveToSentItems", Boolean.class), Map.entry("isAllDay", Boolean.class),
@@ -93,14 +89,6 @@ public abstract class AbstractConnectorAppReactor extends AbstractConnectorReact
 			Map.entry("attachments", List.class), Map.entry("attendees", List.class),
 			Map.entry("optionalAttendees", List.class), Map.entry("categories", List.class),
 			Map.entry("schedules", List.class));
-
-	/**
-	 * The lowest value of every numeric key a mail or calendar reactor takes, for
-	 * its MCP schema. Each is the lowest value the reactors accept when they read
-	 * the key, so a caller sees the limit before it sends a value.
-	 */
-	private static final Map<String, Integer> KEY_MINIMUMS = Map.of("limit", 1, "offset", 0, "sinceDays", 1,
-			"maxBodyChars", 1, "days", 1, "reminderMinutesBeforeStart", 0);
 
 	/**
 	 * @return the app this reactor works against
@@ -133,24 +121,6 @@ public abstract class AbstractConnectorAppReactor extends AbstractConnectorReact
 	 */
 	protected String describeKey(String key) {
 		return null;
-	}
-
-	/**
-	 * Say in the schema which values of one key this operation accepts, beyond the
-	 * type and the lowest value every reactor shares: the fixed words it takes, or
-	 * how many entries its list holds. An operation abstract overrides this and
-	 * makes it final, so every provider accepts the same values.
-	 *
-	 * <p>
-	 * Only a value the reactor refuses belongs here. One it corrects, such as a
-	 * limit it caps, is said in the description instead, since a caller that checks
-	 * the schema would hold back a call that works.
-	 * </p>
-	 *
-	 * @param key the key to add the accepted values to
-	 */
-	protected void defineAcceptedValues(ReactorDefinition.Key key) {
-		// most keys take any value of their type
 	}
 
 	/**
@@ -191,8 +161,6 @@ public abstract class AbstractConnectorAppReactor extends AbstractConnectorReact
 			} else if (type != null) {
 				key.type(type);
 			}
-			key.minimum(KEY_MINIMUMS.get(key.getName()));
-			defineAcceptedValues(key);
 		}
 		return definition;
 	}

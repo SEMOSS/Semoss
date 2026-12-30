@@ -37,7 +37,6 @@ import org.javatuples.Pair;
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -54,9 +53,6 @@ public class JiraWorklogReactor extends AbstractReactor {
 	private static final String COMMENT = "comment";
 	private static final String STARTED = "started";
 
-	/** Every action the reactor takes. */
-	private static final List<String> ACTIONS = List.of("get", "add", "update", "delete");
-
 	public JiraWorklogReactor() {
 		this.keysToGet = new String[] { ACTION, JIRAID, WORKLOG_ID, TIME_SPENT, COMMENT, STARTED };
 		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0 };
@@ -69,7 +65,7 @@ public class JiraWorklogReactor extends AbstractReactor {
 			String action = this.keyValue.get(ACTION);
 			if (action == null || action.trim().isEmpty()) {
 				throw new SemossPixelException(
-						"The action parameter is required. Valid values are: " + String.join(", ", ACTIONS) + ".");
+						"The action parameter is required. Valid values are: get, add, update, delete.");
 			}
 			action = action.trim().toLowerCase();
 
@@ -114,7 +110,7 @@ public class JiraWorklogReactor extends AbstractReactor {
 			}
 			default:
 				throw new SemossPixelException(
-						"Invalid action '" + action + "'. Valid values are: " + String.join(", ", ACTIONS) + ".");
+						"Invalid action '" + action + "'. Valid values are: get, add, update, delete.");
 			}
 		} catch (SemossPixelException e) {
 			classLogger.error("Error in JiraWorklogReactor", e);
@@ -126,21 +122,12 @@ public class JiraWorklogReactor extends AbstractReactor {
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		// some actions write to Jira and the setting covers the whole
-		// tool, so an agent asks before running it, also to read
-		Map<String, String> meta = super.getMcpToolMetadata();
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		return meta;
-	}
-
-	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description(
 						"Manages worklog entries on a Jira issue. Supports get, add, update, and delete operations.")
-				.key(ACTION, key -> key.allowedValues(ACTIONS).description(
-						"Required operation to perform. Valid values: get - lists all worklogs (jiraid required). add - logs new work (jiraid, timeSpent required; comment, started optional). update - updates a worklog entry (jiraid, worklogId, timeSpent required; comment, started optional). delete - removes a worklog entry (jiraid, worklogId required)."))
+				.key(ACTION,
+						"Required operation to perform. Valid values: get - lists all worklogs (jiraid required). add - logs new work (jiraid, timeSpent required; comment, started optional). update - updates a worklog entry (jiraid, worklogId, timeSpent required; comment, started optional). delete - removes a worklog entry (jiraid, worklogId required).")
 				.key(JIRAID, "Required Jira issue key in KEY-NUMBER format (for example, RTJ-123).")
 				.key(WORKLOG_ID,
 						"Numeric worklog id from a previous get response. Required for update and delete actions.")

@@ -63,7 +63,6 @@ import prerna.sablecc2.om.task.options.TaskOptions;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
-import prerna.util.sandbox.SandboxPaths;
 
 public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecution {
 
@@ -171,8 +170,7 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		String runPlot = command;
 		String seabornFile = Utility.getRandomString(6);
 		String printFile = "print(saveFile)";
-		String workerRoot = SandboxPaths.toWorkerPath(insight.getUser(), ROOT, true);
-		String saveFileName = "saveFile = '" + workerRoot + "/" + seabornFile + "." + format + "'";
+		String saveFileName = "saveFile = '" + ROOT + "/" + seabornFile + "." + format + "'";
 		String savePlot = "plt.savefig(saveFile)";
 		String removeSeaborn = "del(sns)";
 		String removeSaveFile = "del(saveFile)";
@@ -183,8 +181,6 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		// get the insight folder
 		String IF = insight.getInsightFolder();
 		seabornFile = Utility.normalizePath(seabornFile.replace("$IF", IF));
-		// a sandboxed worker leaves the plot in its own copy of the folder
-		SandboxPaths.pullFromWorker(insight.getUser(), seabornFile);
 
 		StringWriter sw = new StringWriter();
 		String bin = null;

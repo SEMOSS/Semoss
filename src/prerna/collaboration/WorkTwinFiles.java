@@ -38,7 +38,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -70,9 +69,7 @@ import prerna.util.git.GitRepoUtils;
 // it, and taking out the placeholder.txt the file explorer leaves in a folder it makes, once that folder holds a
 // file. Copy and the upload endpoint serve every project and know nothing of twins, so the placeholders go here:
 // when a file is added from a chat, and on each pass over the twin's files (WorkTwinIndex), which the twin's
-// pages ask for after every change. How much a twin's files may hold is decided here too (requireRoom), and
-// every way a file gets into one asks: the two adds below, Copy, the upload endpoint, and the file explorer's
-// copy and unzip. A twin's pages show how full it is from the same count (measure).
+// pages ask for after every change.
 public final class WorkTwinFiles {
 
 	private static final Logger classLogger = LogManager.getLogger(WorkTwinFiles.class);
@@ -105,12 +102,12 @@ public final class WorkTwinFiles {
 		// one answer whether the chat has no agent, its agent is not a twin, or the twin is someone else's:
 		// only its owner is told that an agent is a twin
 		if (!canManage(user, twinId)) {
-			throw new IllegalArgumentException("Files can only be added in your own chat with a persona you share");
+			throw new IllegalArgumentException("Files can only be added in your own chat with a twin you share");
 		}
 		Path source = chatFile(Path.of(Room.roomFolderPath(room.getId())), path);
 		IProject project = Utility.getProject(twinId);
 		if (project == null) {
-			throw new IllegalArgumentException("The persona could not be opened");
+			throw new IllegalArgumentException("The Digital Twin could not be opened");
 		}
 		Path folder = filesFolder(project);
 		String requested = FOLDER + "/" + source.getFileName();
@@ -122,7 +119,6 @@ public final class WorkTwinFiles {
 		ReentrantLock lock = ProjectSyncUtility.getProjectLock(twinId);
 		lock.lock();
 		try {
-			requireRoom(folder, source.toFile().length());
 			File written = FileSystemUtil.copyResolvedFile(source.toString(), folder.resolve(requested).toString(),
 					false);
 			saved = FileSystemUtil.siblingPath(requested, written.getName());
@@ -133,7 +129,7 @@ public final class WorkTwinFiles {
 				// the file is in the twin; a placeholder that stays is taken out by the next pass
 				classLogger.warn("A Digital Twin's placeholder files could not be removed: {}", e.toString());
 			}
-			record(user, project, folder, List.of(saved), dropped, "add: " + saved + " from a chat with the persona");
+			record(user, project, folder, List.of(saved), dropped, "add: " + saved + " from a chat with the twin");
 		} finally {
 			lock.unlock();
 		}
@@ -142,213 +138,6 @@ public final class WorkTwinFiles {
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("file", "agent:/" + saved);
 		return out;
-	}
-
-	/**
-	 * Copies selected Markdown pages from the signed-in owner's {@code llm-wiki}
-	 * into a shared Digital Twin's {@code public/files/} folder using the same
-	 * lock, validation, placeholder cleanup, git commit, and cluster push path.
-	 */
-	public static Map<String, Object> addWikiPages(User user, String twinId, List<String> paths) {
-		if (!canManage(user, twinId)) {
-			throw new IllegalArgumentException("Persona " + twinId + " does not exist or is not yours to change");
-		}
-		if (paths == null || paths.isEmpty()) {
-			throw new IllegalArgumentException("Select at least one wiki page");
-		}
-		IProject project = Utility.getProject(twinId);
-		if (project == null) {
-			throw new IllegalArgumentException("The persona could not be opened");
-		}
-		Path folder = filesFolder(project);
-		boolean strict = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE));
-
-		record LoadedPage(String path, String title, String content, String fileName) {
-		}
-
-		List<LoadedPage> toCopy = new ArrayList<>();
-		List<Map<String, Object>> items = new ArrayList<>();
-		Set<String> seenPaths = new LinkedHashSet<>();
-		int skipped = 0;
-
-		for (String rawPath : paths) {
-			if (rawPath == null || rawPath.isBlank()) {
-				continue;
-			}
-			Map<String, Object> page;
-			try {
-				page = CollaborationWikiUtils.readPage(user, rawPath);
-			} catch (IllegalArgumentException e) {
-				skipped++;
-				Map<String, Object> item = new LinkedHashMap<>();
-				item.put("path", rawPath.trim());
-				item.put("status", "skipped");
-				item.put("reason", e.getMessage());
-				items.add(item);
-				continue;
-			}
-			String pagePath = String.valueOf(page.get("path"));
-			if (!seenPaths.add(pagePath)) {
-				skipped++;
-				Map<String, Object> item = new LinkedHashMap<>();
-				item.put("path", pagePath);
-				item.put("status", "skipped");
-				item.put("reason", "duplicate");
-				items.add(item);
-				continue;
-			}
-			String fileName = Path.of(pagePath).getFileName().toString();
-			FileSystemUtil.validateAssetFiles(List.of(FOLDER + "/" + fileName), strict);
-			toCopy.add(new LoadedPage(pagePath, String.valueOf(page.get("title")),
-					String.valueOf(page.get("content")), fileName));
-		}
-
-		if (toCopy.isEmpty()) {
-			Map<String, Object> out = new LinkedHashMap<>();
-			out.put("added", 0);
-			out.put("skipped", skipped);
-			out.put("items", items);
-			return out;
-		}
-
-		int addedCount = 0;
-		List<String> addedRelPaths = new ArrayList<>();
-		Path stagingDir = null;
-		ReentrantLock lock = ProjectSyncUtility.getProjectLock(twinId);
-		lock.lock();
-		try {
-			// all of the pages or none, since the answer names no reason for a page left out; a page the twin
-			// already holds is counted as new
-			requireRoom(folder, toCopy.stream()
-					.mapToLong(page -> page.content().getBytes(StandardCharsets.UTF_8).length).sum());
-			stagingDir = Files.createTempDirectory("wiki-twin-");
-			for (LoadedPage page : toCopy) {
-				String requested = FOLDER + "/" + page.fileName();
-				Path existing = folder.resolve(requested).normalize();
-				if (existing.startsWith(folder) && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)) {
-					String current = Files.readString(existing, StandardCharsets.UTF_8);
-					if (current.equals(page.content())) {
-						skipped++;
-						Map<String, Object> item = new LinkedHashMap<>();
-						item.put("path", page.path());
-						item.put("title", page.title());
-						item.put("file", "agent:/" + requested);
-						item.put("status", "skipped");
-						item.put("reason", "already_present");
-						items.add(item);
-						continue;
-					}
-				}
-				Path stagedFile = stagingDir.resolve(page.fileName());
-				Files.writeString(stagedFile, page.content(), StandardCharsets.UTF_8);
-				File written = FileSystemUtil.copyResolvedFile(stagedFile.toString(),
-						folder.resolve(requested).toString(), false);
-				String saved = FileSystemUtil.siblingPath(requested, written.getName());
-				addedRelPaths.add(saved);
-				addedCount++;
-				Map<String, Object> item = new LinkedHashMap<>();
-				item.put("path", page.path());
-				item.put("title", page.title());
-				item.put("file", "agent:/" + saved);
-				item.put("status", "added");
-				items.add(item);
-			}
-			if (!addedRelPaths.isEmpty()) {
-				List<String> dropped = List.of();
-				try {
-					dropped = dropPlaceholders(folder);
-				} catch (IOException e) {
-					classLogger.warn("A Digital Twin's placeholder files could not be removed: {}", e.toString());
-				}
-				record(user, project, folder, addedRelPaths, dropped,
-						"add: " + addedRelPaths.size() + " wiki page(s)");
-			}
-		} catch (IOException e) {
-			throw new IllegalStateException("Could not copy wiki pages to the persona: " + e.getMessage(), e);
-		} finally {
-			if (stagingDir != null) {
-				FileUtils.deleteQuietly(stagingDir.toFile());
-			}
-			lock.unlock();
-		}
-
-		Map<String, Object> out = new LinkedHashMap<>();
-		out.put("added", addedCount);
-		out.put("skipped", skipped);
-		out.put("items", items);
-		return out;
-	}
-
-	/**
-	 * Refuses files that would take a Digital Twin's own files past
-	 * {@link PersonaLimits#maxStorageBytes()}. Other projects have no cap.
-	 * Hold the project's lock where two adds must not both take the last of the room.
-	 *
-	 * @param project the project the files are going into
-	 * @param adding  how many bytes they add to it
-	 * @throws IllegalArgumentException when the project is a twin without that
-	 *                                  much room
-	 */
-	public static void requireRoom(IProject project, long adding) {
-		if (SecurityProjectUtils.isDigitalTwin(project.getProjectId())) {
-			requireRoom(filesFolder(project), adding);
-		}
-	}
-
-	static void requireRoom(Path folder, long adding) {
-		// nothing that adds no bytes is refused, so a copy in a full twin can still be replaced by a smaller one
-		if (adding <= 0) {
-			return;
-		}
-		long maxBytes = PersonaLimits.maxStorageBytes();
-		if (maxBytes == PersonaLimits.UNLIMITED) {
-			return;
-		}
-		long held = total(counted(folder));
-		if (adding > maxBytes - held) {
-			// the room left is rounded down, so what is refused is always larger than the room this names; and
-			// removing files makes no room for what is larger than the cap itself
-			throw new IllegalArgumentException("A persona can hold up to " + (maxBytes / FileUtils.ONE_MB)
-					+ " MB of files, and " + (adding > maxBytes ? "this is larger than that."
-							: "this one has " + FileUtils.byteCountToDisplaySize(Math.max(0, maxBytes - held))
-									+ " left. Remove files from it to make room."));
-		}
-	}
-
-	/**
-	 * How much a Digital Twin's own files hold and the most they may, for a page
-	 * that shows how full it is and what takes the room: counted as
-	 * {@link #requireRoom} counts. The caller has checked that the project is a
-	 * twin this user may change.
-	 *
-	 * @return {@code used} and {@code max} in bytes (-1 for unlimited), and
-	 *         {@code files}, the bytes of each file by its path inside the twin's files folder
-	 */
-	public static Map<String, Object> measure(String twinId) {
-		IProject project = Utility.getProject(twinId);
-		if (project == null) {
-			throw new IllegalArgumentException("The persona could not be opened");
-		}
-		return measure(filesFolder(project));
-	}
-
-	static Map<String, Object> measure(Path folder) {
-		Map<String, Long> files = counted(folder);
-		return Map.of("used", total(files), "max", PersonaLimits.maxStorageBytes(), "files", files);
-	}
-
-	private static long total(Map<String, Long> files) {
-		return files.values().stream().mapToLong(Long::longValue).sum();
-	}
-
-	// What counts is what a chat is told about (AgentFilesIndex.listFiles): the index and the explorer's
-	// placeholders are not files someone added.
-	private static Map<String, Long> counted(Path folder) {
-		try {
-			return Files.isDirectory(folder) ? AgentFilesIndex.listFiles(folder) : Map.of();
-		} catch (IOException e) {
-			throw new IllegalStateException("The persona's files could not be read", e);
-		}
 	}
 
 	/** Whether this person can change the shared copies belonging to this twin. */
@@ -367,23 +156,11 @@ public final class WorkTwinFiles {
 	public static Map<String, Object> remove(User user, Room room, String path) {
 		String twinId = room == null ? null : agentOf(room);
 		if (!canManage(user, twinId)) {
-			throw new IllegalArgumentException("Files can only be removed in your own chat with a persona you share");
+			throw new IllegalArgumentException("Files can only be removed in your own chat with a twin you share");
 		}
-		return removeDocument(user, twinId, path, "from a chat with the persona");
-	}
-
-	/** Deletes one document selected in the creator's knowledge library without requiring a chat. */
-	public static Map<String, Object> deleteFile(User user, String twinId, String path) {
-		if (!canManage(user, twinId)) {
-			throw new IllegalArgumentException("The persona does not exist or is not yours to change");
-		}
-		return removeDocument(user, twinId, path, "from the persona's knowledge library");
-	}
-
-	private static Map<String, Object> removeDocument(User user, String twinId, String path, String origin) {
 		IProject project = Utility.getProject(twinId);
 		if (project == null) {
-			throw new IllegalArgumentException("The persona could not be opened");
+			throw new IllegalArgumentException("The Digital Twin could not be opened");
 		}
 		Path folder = filesFolder(project);
 		String removed;
@@ -395,7 +172,7 @@ public final class WorkTwinFiles {
 				List<String> changedAssets = new ArrayList<>();
 				removed = removeSharedCopy(folder, path, changedAssets);
 				record(user, project, folder.getParent(), changedAssets, List.of(removed),
-						"remove: " + removed + " " + origin);
+						"remove: " + removed + " from a chat with the twin");
 			} catch (IOException e) {
 				throw new IllegalStateException("The shared copy could not be removed", e);
 			} finally {
@@ -439,20 +216,13 @@ public final class WorkTwinFiles {
 		if (!AgentFilesIndex.listFiles(folder).containsKey(name)
 				|| !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
 				|| !target.toRealPath().equals(folder.toRealPath().resolve(name))) {
-			throw new IllegalArgumentException("No shared document at that path in this persona");
+			throw new IllegalArgumentException("No shared document at that path in this Digital Twin");
 		}
 		Path sources = assets.resolve(WorkTwinUpdates.RECORD);
 		Map<Path, String> replacements = new LinkedHashMap<>();
 		if (Files.isRegularFile(sources, LinkOption.NOFOLLOW_LINKS)) {
 			JSONObject entries = new JSONObject(Files.readString(sources));
-			Object source = entries.remove(asset);
-			if (source != null) {
-				// Multiple copies of one item share a single drive lookup.
-				if (source instanceof String key && entries.has(WorkTwinUpdates.DRIVE_ENTRY + key)
-						&& entries.keySet().stream().noneMatch(other -> other.startsWith(Constants.PUBLIC_ASSETS_FOLDER + "/")
-								&& key.equals(entries.get(other)))) {
-					entries.remove(WorkTwinUpdates.DRIVE_ENTRY + key);
-				}
+			if (entries.remove(asset) != null) {
 				replacements.put(sources, entries.toString());
 			}
 		}
