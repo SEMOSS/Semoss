@@ -223,7 +223,7 @@ Create the ConfigMap `semoss-config`. These keys were used; angle brackets are y
 | `SEMOSS_CAC_ACCESS_KEYS_ALLOWED` | `false` |
 | `SEMOSS_REQUIRE_POSTGRES` | `true` (the container refuses to start on embedded databases) |
 | `CUSTOM_<NAME>_CONNECTION_URL`, `_DATABASE`, `_DRIVER`, `_RDBMS_TYPE`, `_SCHEMA` | for each of the eight system databases: `SECURITY`, `LM`, `SCHEDULER`, `THEMES`, `USER_TRACKING`, `AUDITLOGS`, `MODEL_INFERENCE_LOGS`, `PROMPT`. URL: `jdbc:postgresql://<aurora-writer-endpoint>:5432/<db>?currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120`; driver `org.postgresql.Driver`; type `POSTGRES`; schema `public`. |
-| `SESSION_STORE`, `SESSION_STORE_URL` | `jdbc`, and the security database's URL without the extra options. **Measured on EKS with Aurora: this did not make a session visible to another pod, nor to a replacement pod** (step 13). Keep the load balancer's stickiness (step 10). |
+| `SESSION_STORE`, `SESSION_STORE_URL` | `jdbc`, and the security database's URL without the extra options. **Measured on EKS with Aurora: the first run (2026-12-12) saw a session refused by the other pod and by a replacement pod; two later runs (2026-12-13 and 2026-12-14) saw it accepted by both** (step 13). The cause of the difference was not found. Keep the load balancer's stickiness (step 10). |
 | `SEMOSS_STORAGE_PROVIDER`, `S3_BUCKET`, `S3_REGION` | `AWS`, the bucket, the region |
 | `SEMOSS_IS_CLUSTER`, `SEMOSS_IS_CLUSTER_ZK`, `ZK`, `ZK_SERVER` | `true`, `true`, and the three ZooKeeper client addresses `zookeeper-N.zookeeper.semoss.svc.cluster.local:2181`, comma-separated |
 | `AWS_REGION`, `AWS_DEFAULT_REGION`, `BEDROCK_REGION`, `AWS_USE_FIPS_ENDPOINT` | the region (all three), `true` |
@@ -465,7 +465,7 @@ spec:
   ports: [{name: https, port: 443, targetPort: 8443, protocol: TCP}]
 ```
 
-Source-IP stickiness matters once there is more than one pod, because **the pods do not share sessions** (step 13).
+Source-IP stickiness matters once there is more than one pod, because **session sharing between pods was seen to fail once and to work on two later runs, with no cause found** (step 13).
 **Cross-zone load balancing must be on for the stickiness to work.** An NLB has one node per zone. With cross-zone
 off, a node sends traffic only to pods in its own zone, so a client whose DNS lookups return different NLB nodes
 alternates between the two pods. Measured from one client with cross-zone off: 20 requests split 8 and 13 between
@@ -557,16 +557,21 @@ On the second run these were also done and passed:
 
 What did **not** work, and is a known limit rather than a step to repeat:
 
-5. **Sessions are not shared between pods, and do not survive a pod replacement.** Measured with one cookie jar and a
-   valid CSRF token: the same cookie and token sent to the other pod gave `403` (immediately and 20 seconds later), and
-   that pod answered with a **new** session cookie and a different token, so it had not found the first pod's session.
-   After deleting the pod that held the session, the same cookie and token gave `403` on its replacement. This is with
-   `SESSION_STORE=jdbc`, `maxIdleBackup="0"` and the `tomcat_sessions` table present, and no error logged by either pod;
-   the README describes the opposite and records it as checked in a local lab with PostgreSQL 16 and two containers, so
-   the difference between that lab and EKS with Aurora has not been found. Plan on this: keep source-IP stickiness
-   with cross-zone on (step 10), and expect a request to be refused with `403` once after a pod is replaced or a
-   target changes state, until the page fetches a new CSRF token (reloading the page does it). With a card the user does
-   not log in again, because the card is presented on every request.
+5. **Sessions across pods: one failure, two passes, cause not found.** With `SESSION_STORE=jdbc`,
+   `maxIdleBackup="0"` and the `tomcat_sessions` table present:
+   - *First run, 2026-12-12 (failed).* One cookie jar and a valid CSRF token: the same cookie and token sent to the
+     other pod gave `403` (immediately and 20 seconds later), and that pod answered with a **new** session cookie and a
+     different token. After deleting the pod that held the session, the same cookie and token gave `403` on its
+     replacement. No error was logged by either pod.
+   - *Later runs, 2026-12-13 (il4fx) and 2026-12-14 (il4cr, a fresh environment) (passed).* The pod serving the client
+     was identified from the access log and force-deleted. The old cookie and CSRF token then returned `200` on the other
+     pod, within about 3 seconds on the second run; on the first of these runs it also worked in the other direction.
+   The difference between the first run and the later ones has not been found; the `tomcat_sessions` table was not
+   inspected in the first run, so a timing or test-method difference cannot be ruled out. Until it is understood, do not
+   rely on it: keep source-IP stickiness with cross-zone on (step 10), and if a request is refused with `403` once after
+   a pod is replaced or a target changes state, reloading the page fetches a new CSRF token. With a card the user does
+   not log in again, because the card is presented on every request. Repeat this test on every new environment; the
+   forced-deletion form above is the check to use.
 
 ## Step 14. Deploy a new image later
 
@@ -592,7 +597,7 @@ files arrive with the new pod. Apps and project data are in S3 and PostgreSQL an
 | Pod crash-loops with a CAC message | Trust store or password file missing or unreadable by 10001, or the password has a disallowed character. |
 | Container exits at start naming `render_system_smss` | A system database is only partly configured, or the password has a backslash or newline. |
 | Pod `Running` but never `Ready`, the access log shows `/health/ready 503` | Search the pod log for `duplicate key value violates unique constraint "pg_type_typname_nsp_index"` and `STARTUP CHECK FAILED`: two pods raced on creating the schema (step 9). `kubectl -n semoss delete pod <pod>` restarts it at once instead of waiting for the startup probe; the second start finds the schema. Also check the pod log for its own `Server startup` line. |
-| An intermittent `403` on a POST that worked a moment ago (including `bootstrap.sh`) | Requests from one client reached two different pods and the pods do not share sessions. Check the NLB has cross-zone load balancing on (step 10): `aws elbv2 describe-load-balancer-attributes`. |
+| An intermittent `403` on a POST that worked a moment ago (including `bootstrap.sh`) | Requests from one client reached two different pods and the second pod did not have the session (seen on the first run only; see step 13). Check the NLB has cross-zone load balancing on (step 10): `aws elbv2 describe-load-balancer-attributes`. |
 | Target group unhealthy | The cluster security group blocks 8443 from the load balancer subnets. |
 | Card gives HTTP 500 right after login | The image's Monolith is older than `623a1320` (email-SAN card, optional form builder database). |
 | `setInitialAdmins` answers 404 | A user already exists (see step 12). |
@@ -618,11 +623,11 @@ On the test deployment, from a commit pinned to Monolith `623a1320`:
 | Card with an email subject-alternative-name | passed (first run, 200 on both pods) |
 | ZooKeeper leader failover | passed (first run) |
 | Rolling restart, platform apps found in S3 | passed (about 2.5 minutes, both runs) |
-| First start of two pods on an empty database | **failed**: schema-creation race, one pod 503 for 10 minutes; manifest changed to start pods in order, **not yet re-proven** |
-| First administrator registered on an empty database | passed by hand (200, `"success":true`); **the script's own admin step has not been seen to succeed** |
+| First start of two pods on an empty database | **failed** on the first run (schema-creation race, one pod 503 for 10 minutes); manifest changed to start pods in order. **Re-proven 2026-12-14** on a fresh environment built from IL4-dev plus the open pull requests: the first pod was Ready in 69 s and the second started only after it |
+| First administrator registered on an empty database | passed by hand (200, `"success":true`) on the first run; **the script's own admin step and models step both succeeded on 2026-12-14** (same fresh environment) |
 | Bedrock models made public and called through the app | passed (Claude Sonnet 5-5 chat, Titan Embed Text V2 embeddings) |
 | An administrator-created app and the administrator role surviving a rotation | passed |
-| Session shared between pods, or surviving a pod replacement | **failed** (403, new session); cause not found; stickiness with cross-zone on is the mitigation |
+| Session shared between pods, or surviving a pod replacement | **failed on 2026-12-12** (403, new session); **passed on 2026-12-13 and 2026-12-14** (old cookie and CSRF token accepted by the other pod after the serving pod was force-deleted); cause of the difference not found; stickiness with cross-zone on stays as the mitigation |
 | Image scan | one critical (Tomcat 11.0.29, fixed only in the unreleased 11.0.30), three medium (`css-what`), four untriaged (`orjson`); unchanged between the runs |
 
 ## Evidence to keep with the change
