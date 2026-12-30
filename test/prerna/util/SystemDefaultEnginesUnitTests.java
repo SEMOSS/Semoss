@@ -160,20 +160,15 @@ class SystemDefaultEnginesUnitTests {
 		try {
 			rdfMap.remove(Constants.WEB_SEARCH_ENABLED);
 			assertFalse(SystemDefaultEngines.getSystemMCPs().contains(Constants.MCP_WEB_SEARCH));
-			assertFalse(SystemDefaultEngines.getMainTwinMCPs().contains(Constants.MCP_WEB_SEARCH));
 			rdfMap.setProperty(Constants.WEB_SEARCH_ENABLED, "false");
 			assertFalse(SystemDefaultEngines.getSystemMCPs().contains(Constants.MCP_WEB_SEARCH));
-			assertFalse(SystemDefaultEngines.getMainTwinMCPs().contains(Constants.MCP_WEB_SEARCH));
 
 			rdfMap.setProperty(Constants.WEB_SEARCH_ENABLED, "true ");
 			List<String> enabled = SystemDefaultEngines.getSystemMCPs();
 			assertTrue(enabled.contains(Constants.MCP_WEB_SEARCH));
 			assertTrue(enabled.contains(Constants.MCP_PIXABAY), "turning web search on keeps the other platform MCPs");
-			assertTrue(SystemDefaultEngines.getMainTwinMCPs().contains(Constants.MCP_WEB_SEARCH));
 			assertFalse(SystemDefaultEngines.getCollaborationMCPs().contains(Constants.MCP_WEB_SEARCH),
-					"shared twins and other agents do not inherit the private twin's web search");
-			assertFalse(SystemDefaultEngines.getSystemAgentMCPs(Constants.AGENT_COLLABORATION)
-					.contains(Constants.MCP_WEB_SEARCH), "unattended routines must still opt in");
+					"collaboration does not get web search yet");
 		} finally {
 			if (before == null) {
 				rdfMap.remove(Constants.WEB_SEARCH_ENABLED);

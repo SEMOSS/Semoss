@@ -72,7 +72,7 @@ import prerna.reactor.agent.IToolHook;
 import prerna.reactor.agent.hooks.AgentHookRegistry;
 import prerna.reactor.agent.runtime.AgentsMdLoader;
 import prerna.reactor.agent.skill.SkillProjects;
-import prerna.reactor.agent.skill.SkillStager;
+import prerna.reactor.agent.subagent.AgentSubAgentRegistry;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.SystemDefaultEngines;
@@ -223,9 +223,14 @@ public final class AgentConfigLoader {
 			// off for this twin
 			b.digitalTwinPersona(WorkTwinPersona.promptBlock(workspaceId, twinOwner));
 		}
-		// Only the owner's own Digital Twin gets its identity and chat defaults.
-		boolean mainTwin = runUser != null && CollaborationUtils.isMainTwinChat(room, workspaceId);
-		if (mainTwin) {
+		// The Collaboration Agent in a person's own chat is their own Digital Twin: it
+		// is told its name and how they think. Not in a routine's unattended run, and
+		// not for any other agent in the chat. A sub-agent it starts runs the same
+		// agent in a room with the same options, so its room is left out by its mark:
+		// the harness's depth check alone reads as the root for a sub-agent resumed
+		// after a restart.
+		if (runUser != null && Constants.AGENT_COLLABORATION.equals(workspaceId) && CollaborationRunMode.isChat(room)
+				&& room.getOptionsMap().get(AgentSubAgentRegistry.ROOM_OPTION_PARENT_ROOM_ID) == null) {
 			b.mainTwinPrompt(WorkMainTwin.promptBlock(runUser));
 		}
 
@@ -234,7 +239,8 @@ public final class AgentConfigLoader {
 		b.budgets(resolveBudgets(cfgJson, paramMap, maxTurns, maxReflections));
 		b.spawnPolicy(resolveSpawnPolicy(cfgJson));
 
-		b.mcps(resolveMcps(workspaceId, room, cfgJson, mainTwin ? runUser : null));
+		// MCP refs come from workspace resources, CONFIG_JSON, and room options.
+		b.mcps(resolveMcps(workspaceId, room, cfgJson));
 
 		// Skills follow the same layered merge and are staged later by AgentRunner.
 		b.skills(resolveSkills(workspaceId, room, cfgJson, runUser, digitalTwin));
@@ -382,13 +388,12 @@ public final class AgentConfigLoader {
 	}
 
 	/**
-	 * Builds the MCP project-ref list from workspace resources, CONFIG_JSON,
-	 * room options and private Digital Twin defaults, deduped by UUID portion.
+	 * Builds the MCP project-ref list from workspace resources, CONFIG_JSON, and
+	 * room options, deduped by UUID portion.
 	 */
-	private static List<Map<String, String>> resolveMcps(String workspaceId, Room room, JSONObject cfgJson,
-			User mainTwinOwner) {
+	private static List<Map<String, String>> resolveMcps(String workspaceId, Room room, JSONObject cfgJson) {
 		List<Map<String, String>> out = new ArrayList<>();
-		Set<String> seenUuids = new LinkedHashSet<>(SystemDefaultEngines.getDisabledMCPs());
+		Set<String> seenUuids = new LinkedHashSet<>();
 
 		// Legacy WORKSPACE_RESOURCE rows.
 		if (workspaceId != null) {
@@ -460,48 +465,7 @@ public final class AgentConfigLoader {
 			out.add(entry);
 		}
 
-		if (mainTwinOwner != null) {
-			for (String id : SystemDefaultEngines.getMainTwinMCPs()) {
-				if (seenUuids.add(id)) {
-					out.add(Map.of("id", id, "name", id));
-				}
-			}
-			for (Map<String, String> app : CollaborationUtils.mainTwinMcpApps(mainTwinOwner)) {
-				String id = app.get("id");
-				if (seenUuids.add(extractUuidPortion(id))) {
-					out.add(Map.of("id", id, "name", app.get("name")));
-				}
-			}
-		}
-
 		return out;
-	}
-
-	/**
-	 * The skills a run of an agent in this room would load now, for a caller that
-	 * needs nothing else of the run's config.
-	 *
-	 * @param room        the room, holding its latest options
-	 * @param workspaceId the agent the run would use, or null for none
-	 * @param user        the person the run would be for, or null
-	 * @return the skill refs, the agent's own first, as
-	 *         {@link AgentConfig#getSkills} returns them
-	 */
-	public static List<Map<String, String>> loadSkills(Room room, String workspaceId, User user) {
-		boolean digitalTwin = workspaceId != null && user != null && SecurityProjectUtils.isDigitalTwin(workspaceId);
-		return resolveSkills(workspaceId, room, loadWorkspaceConfigJson(workspaceId), user, digitalTwin);
-	}
-
-	/**
-	 * The ids of the skills attached to a room, without its agent's own.
-	 *
-	 * @param room the room
-	 * @return the ids, in the order they were attached
-	 */
-	public static Set<String> attachedSkillIds(Room room) {
-		Set<String> skillIds = new LinkedHashSet<>();
-		extractRoomSkills(room).forEach(ref -> skillIds.add(ref.get("skill_id")));
-		return skillIds;
 	}
 
 	/**
@@ -608,10 +572,7 @@ public final class AgentConfigLoader {
 		return out;
 	}
 
-	/**
-	 * Parse {@code room.options.skills[]} into a list of skill refs, each marked as
-	 * attached by the room so its staged copy can go when the room detaches it.
-	 */
+	/** Parse {@code room.options.skills[]} into a list of skill refs. */
 	private static List<Map<String, String>> extractRoomSkills(Room room) {
 		List<Map<String, String>> result = new ArrayList<>();
 		String opts = room.getOptions();
@@ -643,9 +604,7 @@ public final class AgentConfigLoader {
 				if (pinEl != null && pinEl.isJsonPrimitive()) {
 					pinned = StringUtils.trimToNull(pinEl.getAsString());
 				}
-				Map<String, String> ref = skillRef(skillId, pinned);
-				ref.put(SkillStager.ATTACHED_BY, SkillStager.ATTACHED_BY_ROOM);
-				result.add(ref);
+				result.add(skillRef(skillId, pinned));
 			}
 		} catch (Exception ignore) {
 			// best-effort parse; bad options blob -> no room skills

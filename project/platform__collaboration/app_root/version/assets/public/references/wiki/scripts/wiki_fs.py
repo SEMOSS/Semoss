@@ -37,8 +37,9 @@ SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 LOG_DATE_HEADING = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\s*$")
 ARCHIVE_LOG = re.compile(r"^log-\d{4}\.md$")
 SYSTEM_FILES = {"index.md", "log.md", "schema.md"}
+DEFAULT_MAX_ACTIVE_PAGES = 40
 
-# Default page templates (folder, canonical H2 headings, line count to aim for).
+# Default page templates (folder, canonical H2 headings, max line cap).
 # Users can add or override templates in schema.md under `## Custom Templates`.
 TEMPLATES: dict[str, dict] = {
     "workstream": {
@@ -73,8 +74,6 @@ CUSTOM_TEMPLATE_LINE = re.compile(
     r"^\s*-\s*`([a-z0-9][a-z0-9-]*)`\s*(?:\(([^)]*)\))?\s*:\s*(.+?)\s*$"
 )
 SCHEMA_CAP_LINE = re.compile(r"Active page cap\s*:\s*(\d+)", re.IGNORECASE)
-# Written into every schema.md while 40 was the default, so it is not a limit the owner chose.
-OLD_DEFAULT_CAP_LINE = "- Active page cap: 40 compiled pages."
 EMPTY_PLACEHOLDERS = {
     "_none recorded yet._",
     "none recorded yet.",
@@ -95,10 +94,10 @@ def parse_schema_config(schema_text: str | None) -> tuple[dict[str, dict], int |
         return {}, None
     custom: dict[str, dict] = {}
     cap_override: int | None = None
-    m_cap = SCHEMA_CAP_LINE.search(schema_text.replace(OLD_DEFAULT_CAP_LINE, ""))
+    m_cap = SCHEMA_CAP_LINE.search(schema_text)
     if m_cap:
         try:
-            cap_override = max(5, int(m_cap.group(1)))
+            cap_override = max(5, min(200, int(m_cap.group(1))))
         except ValueError:
             cap_override = None
     in_custom = False
@@ -142,14 +141,14 @@ STOP_WORDS = {
 }
 
 
-def max_active_pages() -> int | None:
+def max_active_pages() -> int:
     raw = os.environ.get("COLLAB_WIKI_MAX_PAGES", "").strip()
     if raw:
         try:
             return max(5, int(raw))
         except ValueError:
             pass
-    return None
+    return DEFAULT_MAX_ACTIVE_PAGES
 
 
 def _normalize_section_value(val) -> str:
@@ -258,7 +257,7 @@ class Wiki:
                 pass
         return merged
 
-    def effective_max_active_pages(self) -> int | None:
+    def effective_max_active_pages(self) -> int:
         schema_path = self.root / "schema.md"
         if schema_path.is_file():
             try:
@@ -409,7 +408,7 @@ class Wiki:
     # ---- writes ----
 
     def write(self, rel: str, text: str, allow_over_cap: bool = False) -> str:
-        """Create or replace a page. Existing source captures are immutable; an active page cap, when one is set, applies to new pages."""
+        """Create or replace a page. Existing source captures are immutable; active page cap applies to new pages."""
         p = self.path(rel)
         if p == self.root.resolve():
             raise ValueError("cannot write the wiki root itself")
@@ -419,7 +418,7 @@ class Wiki:
         if not p.exists() and not allow_over_cap and self._is_active_compiled(rel_norm):
             cap = self.effective_max_active_pages()
             active = self.active_pages()
-            if cap is not None and len(active) >= cap:
+            if len(active) >= cap:
                 raise ValueError(
                     f"active page cap reached ({len(active)}/{cap}); update an existing page with patch_section() "
                     f"or archive an inactive page with archive_page() first"
@@ -441,7 +440,7 @@ class Wiki:
     ) -> dict:
         """Create a new compiled page from a default or schema.md custom template (or fallback `note`).
 
-        Enforces frontmatter, near-duplicate collision checks and an administrator's page cap when one is set, and omits empty sections.
+        Enforces active page cap, line cap, frontmatter, and near-duplicate collision checks, and omits empty sections.
         """
         templates = self.templates()
         kind = (page_type or "").strip().lower()
@@ -465,7 +464,7 @@ class Wiki:
                 )
         cap = self.effective_max_active_pages()
         active = self.active_pages()
-        if cap is not None and len(active) >= cap:
+        if len(active) >= cap:
             raise ValueError(
                 f"active page cap reached ({len(active)}/{cap}); archive an inactive page or patch an existing one"
             )
@@ -526,6 +525,10 @@ class Wiki:
             body_lines.append("")
         full_text = "\n".join(front_lines + body_lines).rstrip() + "\n"
         line_count = len(full_text.splitlines())
+        if line_count > tmpl["max_lines"]:
+            raise ValueError(
+                f"{kind} page exceeds max line cap ({line_count} > {tmpl['max_lines']} lines); keep sections concise"
+            )
         self.write(rel, full_text)
         self._ensure_index_entry(rel, title.strip(), (description or "").strip())
         self.prepend_log(f"- **Create**: Added `{rel}` (`{kind}`): {title.strip()}")
@@ -610,6 +613,17 @@ class Wiki:
                     lines[i] = re.sub(r"\bat\s*:\s*[^,}\r\n]+", "at: " + now, lines[i])
                     break
         updated_text = "\n".join(lines).rstrip() + "\n"
+        # Enforce template line cap when type is a default or schema.md custom template
+        m_type = re.search(r"^type\s*:\s*(\S+)", updated_text, re.M)
+        kind = m_type.group(1).strip().lower() if m_type else ""
+        templates = self.templates()
+        if kind in templates:
+            cap = templates[kind]["max_lines"]
+            n_lines = len(updated_text.splitlines())
+            if n_lines > cap:
+                raise ValueError(
+                    f"patch exceeds {kind} line cap ({n_lines} > {cap} lines); compact the section before saving"
+                )
         p.write_text(updated_text, encoding="utf-8")
         rel_norm = self._rel(p)
         note = (log_entry or f"**Update**: Patched `## {target_heading}` in `{rel_norm}` ({mode}).").strip()
@@ -845,6 +859,7 @@ class Wiki:
             "",
             "## Governance",
             "",
+            f"- Active page cap: {max_active_pages()} compiled pages.",
             "- Always prefer `wiki.create_from_template(...)` for new pages and `wiki.patch_section(...)` for updates instead of rewriting whole files.",
             "- Omit empty sections rather than writing placeholder filler.",
             "- Check `wiki.find_collisions(title, slug)` before creating a new page; patch existing pages rather than duplicating.",

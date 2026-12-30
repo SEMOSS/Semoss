@@ -39,11 +39,10 @@ import java.util.stream.Collectors;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.User;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -108,6 +107,7 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 		String workspaceName = this.keyValue.get(NAME);
 		String workspaceDescription = this.keyValue.get(DESCRIPTION);
 		String workspaceSystemPrompt = this.keyValue.get(SYSTEM_PROMPT);
+		boolean isActive = !"false".equalsIgnoreCase(this.keyValue.get(IS_ACTIVE));
 
 		if (SystemDefaultEngines.getSystemAgents().contains(workspaceId)) {
 			throw new IllegalArgumentException(
@@ -126,19 +126,11 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 					"Workspace " + workspaceId + " does not exist or user does not have access to the workspace");
 		}
 
-		// Persona profile forms can echo the current state. Only WorkSetPersonaActive
-		// may change it, since activation has to check the creator's limit.
-		boolean persona = SecurityProjectUtils.isDigitalTwin(workspaceId);
-		boolean isActive = persona && getGenRowStruct(IS_ACTIVE) == null ? currentlyActive
-				: !"false".equalsIgnoreCase(this.keyValue.get(IS_ACTIVE));
-		if (currentlyActive != isActive) {
-			if (persona) {
-				throw new IllegalArgumentException("Use WorkSetPersonaActive to activate or deactivate a persona");
-			}
-			if (!SecurityProjectUtils.userIsOwner(user, workspaceId)) {
-				throw new IllegalArgumentException(
-						"User must be an owner to set the workspace to " + (isActive ? "active" : "inactive"));
-			}
+		// only an owner can turn the workspace on or off; the new state is saved
+		// with the rest of the edit in updateWorkspaceEntry
+		if (currentlyActive != isActive && !SecurityProjectUtils.userIsOwner(user, workspaceId)) {
+			throw new IllegalArgumentException(
+					"User must be an owner to set the workspace to " + (isActive ? "active" : "inactive"));
 		}
 
 		Set<String> curDepList = SecurityCatalogDependencyUtils.getDependencies(workspaceId).stream()
@@ -218,7 +210,7 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 		// does not name) are saved in one write
 		try {
 			ModelInferenceLogsUtils.updateWorkspaceEntry(workspaceId, workspaceName, workspaceDescription,
-					workspaceSystemPrompt, persona ? null : isActive, workspaceResources,
+					workspaceSystemPrompt, isActive, workspaceResources,
 					configJsonWithCoreFields(workspaceSystemPrompt, engines, projectDependencies, skillIds,
 							modelIdProvided, workspaceModelId, budgetUpdates, spawnPolicyUpdates, subagentsProvided,
 							subagentUpdates, hooksProvided, hookUpdates, useDefaultToolsProvided, useDefaultTools,
@@ -234,14 +226,6 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 				Map.of("isActive", isActive, "resourceCount", workspaceResources.size(), "dependencyCount",
 						engines.size() + projectDependencies.size() + skillIds.size()));
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
-	}
-
-	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Update a workspace's configuration and resources")
-				.key(IS_ACTIVE, key -> key.type(Boolean.class).description(
-						"Whether the workspace is active. To change a persona's state, use WorkSetPersonaActive."))
-				.output(Boolean.class, "Whether the workspace was saved");
 	}
 
 }

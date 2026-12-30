@@ -3,6 +3,7 @@
 # ------------------------------------------------------------
 BaseFolder	C:\\workspace\\Semoss
 INSIGHT_CACHE_DIR C:\\workspace\\Semoss\\InsightCache
+CSV_INSIGHT_CACHE_FOLDER CSV_Insights
 SOCIAL	C:\\workspace\\Semoss\\social.properties
 EMAIL_TEMPLATES	C:\\workspace\\Semoss\\emailTemplates\\
 ADDITIONAL_REACTORS C:\\workspace\\Semoss\\reactors.json
@@ -307,56 +308,32 @@ USER_TRACKING_ENABLED	false
 USER_TRACKING_METHOD	GEOIP2
 
 # ------------------------------------------------------------
-# Collaboration (Teamwork)
+# Collaboration (Brain/Work)
 # ------------------------------------------------------------
-# each key is set from the env var of the same name by setCollaborationProperties.sh; blank uses the default in brackets
-#text model: an engine id users can view; blank turns the text features off
+#COLLABORATION (Brain/Work) classifier engine id and optional per-engine cutoffs JSON
+COLLAB_CLASSIFIER_ENGINE_ID
+COLLAB_CLASSIFIER_CUTOFFS
+#COLLABORATION (Brain/Work) text model: an engine id users can view; blank turns Brain's text features off
 COLLAB_LLM_ENGINE_ID
-#reasoning effort sent with Work's model calls (low, medium, high) [none]
-COLLAB_WORK_REASONING_EFFORT
+# Brain pre-ingestion, Topics, and background auto-built Work (true default; false = live mode)
+COLLAB_BRAIN	true
+#COLLABORATION tuning; blank uses the default in brackets
 #minutes a routine's agent step may run [10]
 COLLAB_ROUTINE_TIMEOUT_MINUTES
 #characters of recalled memory added to a prompt [4000]
 COLLAB_MEMORY_PROMPT_CHARS
-#size limit for one email attachment the agent downloads, in MB [10]
+#size limit for one email attachment Brain handles, in MB [10]
 COLLAB_ATTACHMENT_MAX_MB
-#active compiled pages in an owner's llm-wiki notes bundle [40]
-COLLAB_WIKI_MAX_PAGES
-#Active personas per creator [5] and total file storage per persona in MB [100].
-#Set either to -1 for unlimited. Leave blank to use the same environment variable or the default.
-COLLAB_PERSONA_MAX_ACTIVE
-COLLAB_PERSONA_MAX_STORAGE_MB
 #files sent with a delegation to a person: how many [10], MB each [25], MB in total [100]
 COLLAB_DELEGATION_MAX_FILES
 COLLAB_DELEGATION_MAX_FILE_MB
 COLLAB_DELEGATION_MAX_TOTAL_MB
-#Digital Twin avatars: true shows the options [false], made by this image model's engine id
-COLLAB_AVATAR_GENERATION_ENABLED
-COLLAB_AVATAR_ENGINE_ID
-#id of the sensitivity label put on every Outlook draft [none]; the tenant comes from the sign-in token
-OUTLOOK_DRAFT_LABEL
-
-# ------------------------------------------------------------
-# Collaboration Brain mode (DEPRECATED)
-# ------------------------------------------------------------
-# Brain pre-ingestion, Topics and auto-built Work are off by default and are being retired. Live mode, the
-# default, never reads a key in this section.
-#true turns Brain mode on; false (default) is live mode
-COLLAB_BRAIN	false
-#classifier engine id and optional per-engine cutoffs JSON
-COLLAB_CLASSIFIER_ENGINE_ID
-COLLAB_CLASSIFIER_CUTOFFS
 #classifier context window per engine as JSON, {"<engine id>": <tokens>} [built-in]
 COLLAB_CLASSIFIER_WINDOW
-#how many thread classifier runs at once [8, max 32]
+#how many run at once: thread classifier [8, max 32], work items [3, max 16], work extraction [5, max 16]
 COLLAB_CLASSIFY_PARALLEL
-#hours between looks for new topics in incoming mail [24, 0 turns it off]
-COLLAB_TOPIC_WATCH_HOURS
-#topic search: words, judged or classified [words]; messages read per question [200], from each conversation [25], and threads reading at once [6]
-COLLAB_TOPIC_SEARCH_MODE
-COLLAB_TOPIC_SEARCH_MAX_MESSAGES
-COLLAB_TOPIC_SEARCH_PER_CONVERSATION
-COLLAB_TOPIC_SEARCH_THREADS
+COLLAB_WORK_ITEMS_PARALLEL
+COLLAB_WORK_EXTRACT_PARALLEL
 
 # ------------------------------------------------------------
 # Agents
@@ -379,10 +356,6 @@ AGENT_SANDBOX_LOOPBACK_NETWORK	true
 # Absolute paths to the agent CLI binaries. Leave blank to probe common install locations.
 CLAUDE_CODE_CLI_PATH
 GITHUB_COPILOT_CLI_PATH
-CODEX_CLI_PATH
-# DESKTOP_CLI models: true has this server run the claude or codex command itself. Only for a server on the computer
-# of the one person who uses it, as every answer is given with the account the command is signed in to here
-DESKTOP_CLI_RUN_LOCALLY	false
 
 # A2A server adapter
 A2A_ENABLED=false
@@ -620,4 +593,5 @@ PROBHIBITED_HEADERS	ALL,CHECK,CONSTRAINT,CROSS,CURRENT_DATE,CURRENT_TIME,CURRENT
 # ------------------------------------------------------------
 PIPELINE_LANDING_FILTER
 PIPELINE_SOURCE_FILTER
+SHARED_FILE_PATH
 WIDGET_TAB_SHARE_EXPORT_LIST

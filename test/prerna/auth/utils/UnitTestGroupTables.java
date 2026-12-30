@@ -27,15 +27,16 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.IntStream;
 
 import prerna.engine.api.IRDBMSEngine;
-import prerna.util.QueryExecutionUtility;
 
 /**
  * Reads and seeds the custom group tables (GROUPMANAGERS, CUSTOMGROUPASSIGNMENT
@@ -58,15 +59,15 @@ final class UnitTestGroupTables {
 	}
 
 	static void insertManager(IRDBMSEngine securityDb, String groupId, String userId, String type, Timestamp dateAdded)
-			throws Exception {
+			throws SQLException {
 		update(securityDb, INSERT_MANAGER, groupId, userId, type, dateAdded, "seed", "NATIVE");
 	}
 
-	static void insertManager(IRDBMSEngine securityDb, String groupId, String userId, String type) throws Exception {
+	static void insertManager(IRDBMSEngine securityDb, String groupId, String userId, String type) throws SQLException {
 		insertManager(securityDb, groupId, userId, type, Timestamp.valueOf(LocalDateTime.now()));
 	}
 
-	static void insertMember(IRDBMSEngine securityDb, String groupId, String userId, String type) throws Exception {
+	static void insertMember(IRDBMSEngine securityDb, String groupId, String userId, String type) throws SQLException {
 		update(securityDb, INSERT_MEMBER, groupId, userId, type, Timestamp.valueOf(LocalDateTime.now()));
 	}
 
@@ -74,7 +75,7 @@ final class UnitTestGroupTables {
 	 * Adds a user row directly, which allows the same id under more than one login
 	 * type.
 	 */
-	static void insertUser(IRDBMSEngine securityDb, String id, String type) throws Exception {
+	static void insertUser(IRDBMSEngine securityDb, String id, String type) throws SQLException {
 		update(securityDb, INSERT_USER, id, id + "name", id, id + "@test.com", type);
 	}
 
@@ -83,43 +84,87 @@ final class UnitTestGroupTables {
 	 * group id is not null.
 	 */
 	static void insertUsers(IRDBMSEngine securityDb, String idPrefix, int count, String type, String memberOfGroupId)
-			throws Exception {
+			throws SQLException {
 		Timestamp now = Timestamp.valueOf(LocalDateTime.now());
-		List<String> ids = IntStream.range(0, count).mapToObj(i -> String.format("%s%03d", idPrefix, i)).toList();
-		QueryExecutionUtility.executeBatch(securityDb, INSERT_USER, ids,
-				(ps, id) -> bind(ps, id, id + "name", id, id + "@test.com", type));
-		if (memberOfGroupId != null) {
-			QueryExecutionUtility.executeBatch(securityDb, INSERT_MEMBER, ids,
-					(ps, id) -> bind(ps, memberOfGroupId, id, type, now));
+		try (Connection connection = securityDb.getConnection();
+				PreparedStatement users = connection.prepareStatement(INSERT_USER);
+				PreparedStatement members = connection.prepareStatement(INSERT_MEMBER)) {
+			for (int i = 0; i < count; i++) {
+				String id = String.format("%s%03d", idPrefix, i);
+				bind(users, id, id + "name", id, id + "@test.com", type);
+				users.addBatch();
+				if (memberOfGroupId != null) {
+					bind(members, memberOfGroupId, id, type, now);
+					members.addBatch();
+				}
+			}
+			users.executeBatch();
+			if (memberOfGroupId != null) {
+				members.executeBatch();
+			}
+			commit(connection);
 		}
 	}
 
 	/**
 	 * @return the group's managers as {@code userid:type}, sorted
 	 */
-	static List<String> managers(IRDBMSEngine securityDb, String groupId) throws Exception {
+	static List<String> managers(IRDBMSEngine securityDb, String groupId) throws SQLException {
 		return idAndTypes(securityDb, SELECT_MANAGERS, groupId);
 	}
 
 	/**
 	 * @return the group's members as {@code userid:type}, sorted
 	 */
-	static List<String> members(IRDBMSEngine securityDb, String groupId) throws Exception {
+	static List<String> members(IRDBMSEngine securityDb, String groupId) throws SQLException {
 		return idAndTypes(securityDb, SELECT_MEMBERS, groupId);
 	}
 
-	private static List<String> idAndTypes(IRDBMSEngine securityDb, String sql, String groupId) throws Exception {
-		return QueryExecutionUtility.queryList(securityDb, sql, ps -> bind(ps, groupId),
-				rs -> rs.getString(1) + ":" + rs.getString(2));
+	/**
+	 * @return the first column of the first row, or null when there are no rows
+	 */
+	static Object queryValue(IRDBMSEngine securityDb, String sql, Object... params) throws SQLException {
+		try (Connection connection = securityDb.getConnection();
+				PreparedStatement statement = connection.prepareStatement(sql)) {
+			bind(statement, params);
+			try (ResultSet rs = statement.executeQuery()) {
+				return rs.next() ? rs.getObject(1) : null;
+			}
+		}
 	}
 
-	private static void update(IRDBMSEngine securityDb, String sql, Object... params) throws Exception {
-		QueryExecutionUtility.executeUpdate(securityDb, sql, ps -> bind(ps, params));
+	private static List<String> idAndTypes(IRDBMSEngine securityDb, String sql, String groupId) throws SQLException {
+		List<String> rows = new ArrayList<>();
+		try (Connection connection = securityDb.getConnection();
+				PreparedStatement statement = connection.prepareStatement(sql)) {
+			bind(statement, groupId);
+			try (ResultSet rs = statement.executeQuery()) {
+				while (rs.next()) {
+					rows.add(rs.getString(1) + ":" + rs.getString(2));
+				}
+			}
+		}
+		return rows;
+	}
+
+	private static void update(IRDBMSEngine securityDb, String sql, Object... params) throws SQLException {
+		try (Connection connection = securityDb.getConnection();
+				PreparedStatement statement = connection.prepareStatement(sql)) {
+			bind(statement, params);
+			statement.executeUpdate();
+			commit(connection);
+		}
 	}
 
 	private static void bind(PreparedStatement statement, Object... params) throws SQLException {
 		for (int i = 0; i < params.length; i++) {
 			statement.setObject(i + 1, params[i]);
+		}
+	}
+
+	private static void commit(Connection connection) throws SQLException {
+		if (!connection.getAutoCommit()) {
+			connection.commit();
 		}
 	}
 }

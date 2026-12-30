@@ -154,10 +154,8 @@ class ServedModelEngineLinksUnitTests {
 		String mixed = "ENGINE\te-1\r\nMODEL\tx\nENDPOINT\ty";
 
 		assertEquals(mixed, ServedModelEngineLinks.withLink(mixed, null, null));
-		assertEquals(
-				"ENGINE\te-1\r\nMODEL\tx\nENDPOINT\ty\r\nKSERVE_NAMESPACE\tsemoss\r\n"
-						+ "KSERVE_SERVED_MODEL\tolmo-2-1b-instruct\r\n",
-				ServedModelEngineLinks.withLink(mixed, "semoss", SAMPLE));
+		assertEquals("ENGINE\te-1\r\nMODEL\tx\r\nENDPOINT\ty\r\nKSERVE_NAMESPACE\tsemoss\r\n"
+				+ "KSERVE_SERVED_MODEL\tolmo-2-1b-instruct\r\n", ServedModelEngineLinks.withLink(mixed, "semoss", SAMPLE));
 	}
 
 	@Test

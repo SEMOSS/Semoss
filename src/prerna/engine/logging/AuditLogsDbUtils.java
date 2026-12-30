@@ -171,7 +171,7 @@ public class AuditLogsDbUtils {
 		qs.addSelector(new QueryColumnSelector("AUDIT_LOGS__ACCESS_REASON"));
 		qs.addSelector(new QueryColumnSelector("AUDIT_LOGS__ACCESS_DETAILS"));
 
-		addStartDateEndDateFilter(qs, "AUDIT_LOGS__LOG_TIMESTAMP", startDate, endDate);
+		addStartDateEndDateFitler(qs, "AUDIT_LOGS__LOG_TIMESTAMP", startDate, endDate);
 		addUserFilter(qs, userId, userType);
 		addFilter(qs, "AUDIT_LOGS__PROJECT_ID", "==", projectId);
 		addFilter(qs, "AUDIT_LOGS__ENGINE_ID", "==", engineId);
@@ -262,15 +262,11 @@ public class AuditLogsDbUtils {
 	// Helper Methods
 
 	/**
-	 * Adds a date range filter on a column to a query: on or after the start date
-	 * when there is one, and on or before the end date when there is one.
-	 *
-	 * @param qs        the query to add the filter to
-	 * @param column    the date column to filter on
-	 * @param startDate the earliest date to keep, or null for no start
-	 * @param endDate   the latest date to keep, or null for no end
+	 * @param qs
+	 * @param startDate
+	 * @param endDate
 	 */
-	private static void addStartDateEndDateFilter(SelectQueryStruct qs, String column, SemossDate startDate,
+	private static void addStartDateEndDateFitler(SelectQueryStruct qs, String column, SemossDate startDate,
 			SemossDate endDate) {
 		if (startDate != null) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(column, ">=", startDate));
@@ -427,7 +423,7 @@ public class AuditLogsDbUtils {
 		fSelector.addInnerSelector(new QueryColumnSelector("AUDIT_LOGS__LOG_ID"));
 		qs.addSelector(fSelector);
 		// Apply filters dynamically
-		addStartDateEndDateFilter(qs, "AUDIT_LOGS__LOG_TIMESTAMP", startDate, endDate);
+		addStartDateEndDateFitler(qs, "AUDIT_LOGS__LOG_TIMESTAMP", startDate, endDate);
 		addUserFilter(qs, userId, userType);
 		addFilter(qs, "AUDIT_LOGS__PROJECT_ID", "==", projectId);
 		addFilter(qs, "AUDIT_LOGS__ENGINE_ID", "==", engineId);
@@ -515,7 +511,7 @@ public class AuditLogsDbUtils {
 		}
 
 		// scope to the same date range as the table so options match the visible rows
-		addStartDateEndDateFilter(qs, "AUDIT_LOGS__LOG_TIMESTAMP", startDate, endDate);
+		addStartDateEndDateFitler(qs, "AUDIT_LOGS__LOG_TIMESTAMP", startDate, endDate);
 		addUserFilter(qs, userId, userType);
 		addFilter(qs, "AUDIT_LOGS__PROJECT_ID", "==", projectId);
 		addFilter(qs, "AUDIT_LOGS__ENGINE_ID", "==", engineId);

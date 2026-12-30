@@ -101,4 +101,7 @@ public final class SpawnRequest {
 
     /** Caller's live insight - used for user, projectId, base URL inheritance. Required. */
     public Insight callerInsight;
+
+    /** Short task label shown for this child run; optional. */
+    public String label;
 }

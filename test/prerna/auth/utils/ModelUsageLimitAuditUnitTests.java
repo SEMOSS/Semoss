@@ -33,7 +33,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mockStatic;
-import static prerna.auth.utils.UnitTestUsageLimits.costADay;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -45,6 +44,10 @@ import com.google.gson.JsonObject;
 
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
+import prerna.auth.access.ModelUsageLimitRule;
+import prerna.auth.access.ModelUsageLimitRule.Counts;
+import prerna.auth.access.ModelUsageLimitRule.Metric;
+import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Utility;
 
@@ -53,6 +56,11 @@ import prerna.util.Utility;
  * {@link ModelUsageLimitAudit}.
  */
 class ModelUsageLimitAuditUnitTests {
+
+	private static ModelUsageLimit costADay(long micros) {
+		return ModelUsageLimit
+				.of(List.of(new ModelUsageLimitRule(Metric.COST, micros, Window.DAY, Counts.EACH_PERSON)));
+	}
 
 	private static List<JsonObject> record(ModelUsageLimitKey key, ModelUsageLimit before, ModelUsageLimit after) {
 		List<JsonObject> events = new ArrayList<>();

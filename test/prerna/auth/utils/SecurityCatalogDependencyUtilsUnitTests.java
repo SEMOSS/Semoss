@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -43,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -51,21 +53,27 @@ import org.mockito.Mockito;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 /**
  * Dependencies of engines and projects, each kept with its own engine type or
  * project type.
  */
-class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 	private User owner;
 
 	@BeforeEach
 	void setup() {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		UnitTestSecurityAuthUtils.createEngine("function1", "Function", IEngine.CATALOG_TYPE.FUNCTION, owner);
 		UnitTestSecurityAuthUtils.createEngine("model1", "Model", IEngine.CATALOG_TYPE.MODEL, owner);
@@ -73,6 +81,12 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 		UnitTestSecurityAuthUtils.createProjectOfType("skill1", "Skill", "SKILL", owner);
 		UnitTestSecurityAuthUtils.createProjectOfType("notebook1", "Notebook", "NOTEBOOK", owner);
 		UnitTestSecurityAuthUtils.createProjectOfType("automation1", "Automation", "AUTOMATION", owner);
+	}
+
+	@AfterEach
+	void cleanup() throws SQLException {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -109,7 +123,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void setManualDependencies_replacesAndSkipsTheItemItselfAndRepeats() {
+	void setDependencies_replacesAndSkipsTheItemItselfAndRepeats() {
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
 				List.of(new Dependency("model1", "MODEL")));
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
@@ -161,7 +175,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void syncAutomaticDependencies_keepsOtherRolesAndRefusesALinkOutsideItsRoles() {
+	void syncAutomaticDependencies_replacesOnlyItsOwnRoles() {
 		UnitTestSecurityAuthUtils.createEngine("guardrail1", "Guardrail", IEngine.CATALOG_TYPE.GUARDRAIL, owner);
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(owner, "model1", "MODEL",
 				List.of(CatalogDependencyRole.GUARDRAIL),
@@ -396,14 +410,14 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 
 	@Test
 	void aDelegatedPermissionIsNoneWhenATypeIsNotACatalogType() {
-		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermissionForLink("skill1", "RETIRED", "database1",
-				"DATABASE", CatalogDependencyRole.MANUAL));
-		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermissionForLink("skill1", "SKILL", "database1",
-				"RETIRED", CatalogDependencyRole.MANUAL));
-		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermissionForLink("skill1", null, "database1", null,
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("skill1", "RETIRED", "database1", "DATABASE",
 				CatalogDependencyRole.MANUAL));
-		assertNull(SecurityCatalogDependencyUtils.getGranteeForLink("function1", "FUNCTION", "database1", "RETIRED",
-				CatalogDependencyRole.MANUAL, "skill1"));
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("skill1", "SKILL", "database1", "RETIRED",
+				CatalogDependencyRole.MANUAL));
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("skill1", null, "database1", null,
+				CatalogDependencyRole.MANUAL));
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermissionHolder("function1", "FUNCTION", "database1",
+				"RETIRED", CatalogDependencyRole.MANUAL, "skill1"));
 	}
 
 	@Test
@@ -574,7 +588,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void giveAccessToDependencies_leavesADependencyDelegatedToTheProject() throws Exception {
+	void givingAccess_leavesADependencyThatGivesTheProjectADelegatedPermission() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("reader", false);
 		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
@@ -591,7 +605,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void giveAccessToDependencies_givesAccessWhereTheLinkRunsAsThePerson() throws Exception {
+	void givingAccess_givesAccessWhereTheLinkRunsAsThePerson() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("reader", false);
 		UnitTestSecurityAuthUtils.createProjectOfType("blocks1", "Blocks", "BLOCKS", owner);
 		SecurityCatalogDependencyUtils.addAutomaticDependencies(owner, "blocks1", "BLOCKS",
@@ -607,7 +621,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void giveAccessToDependencies_givesOnlyALevelAboveTheOneATeamGives() throws Exception {
+	void givingAccess_leavesADependencyATeamGivesAtThatLevelAndGivesAHigherOne() throws Exception {
 		User admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("reader", false);
 		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
@@ -631,7 +645,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void giveAccessToDependencies_keepsAHigherLevelThePersonAlreadyHas() throws Exception {
+	void givingAccess_reportsALevelThePersonAlreadyHoldsOrExceeds() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("reader", false);
 		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
@@ -646,7 +660,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void giveAccessToDependencies_countsTheTeamsOfThePersonWhoGives() throws Exception {
+	void givingAccess_countsTheTeamsOfThePersonWhoGives() throws Exception {
 		User admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User sharer = UnitTestSecurityAuthUtils.createUser("sharer", false);
 		UnitTestSecurityAuthUtils.createUser("reader", false);
@@ -669,7 +683,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	 * again reports the request that waits.
 	 */
 	@Test
-	void giveAccessToDependencies_reportsARequestThatAlreadyWaitsOnAnEngine() throws Exception {
+	void givingAccess_reportsARequestThatAlreadyWaitsOnAnEngine() throws Exception {
 		User sharer = UnitTestSecurityAuthUtils.createUser("sharer", false);
 		UnitTestSecurityAuthUtils.createUser("reader", false);
 		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
@@ -687,7 +701,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void giveAccessToDependencies_asksTheOwnersWhenThePersonWhoGivesIsReadOnly() throws Exception {
+	void givingAccess_asksTheOwnersWhenThePersonWhoGivesIsReadOnlyThere() throws Exception {
 		User sharer = UnitTestSecurityAuthUtils.createUser("sharer", false);
 		UnitTestSecurityAuthUtils.createUser("reader", false);
 		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
@@ -704,7 +718,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	@Test
-	void giveAccessToDependencies_givesAccessToAnEngineStoredWithARetiredType() throws Exception {
+	void givingAccess_readsAStoredTypeThatIsNoLongerACatalogTypeAsAnEngines() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("reader", false);
 		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
 		QueryExecutionUtility
@@ -731,7 +745,7 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 		try (MockedStatic<ModelUsageCost> prices = Mockito.mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineDelegatedPermission(owner, appId, "PROJECT", engineId, "READ_ONLY", null);
+			SecurityEngineUtils.setEngineGranteePermission(owner, appId, "PROJECT", engineId, "READ_ONLY", null);
 		}
 	}
 
@@ -750,7 +764,11 @@ class SecurityCatalogDependencyUtilsUnitTests extends AbstractClearedSecurityDbU
 	}
 
 	private static List<String> ids(List<Map<String, Object>> rows) {
-		return rows.stream().map(row -> (String) row.get("catalog_id")).toList();
+		List<String> ids = new ArrayList<>();
+		for (Map<String, Object> row : rows) {
+			ids.add((String) row.get("catalog_id"));
+		}
+		return ids;
 	}
 
 	private String queryString(String sql) {

@@ -179,19 +179,15 @@ class WorkComposeEmailReactorUnitTests {
 		http.verifyNoInteractions();
 	}
 
-	@ParameterizedTest
-	@ValueSource(booleans = { true, false })
-	void topicAssistantCannotComposeAnUnavailableBrainEmail(boolean brainEnabled) {
+	@Test
+	void topicAssistantCannotComposeAnUnavailableBrainEmail() {
 		when(room.getProjectId()).thenReturn(CollaborationUtils.COLLABORATION_PROJECT_ID);
 		when(room.getOptionsMap()).thenReturn(Map.of());
-		try (MockedStatic<BrainThreadMessages> brain = mockStatic(BrainThreadMessages.class);
-				MockedStatic<CollaborationUtils> mode = mockStatic(CollaborationUtils.class, CALLS_REAL_METHODS)) {
-			mode.when(CollaborationUtils::brainEnabled).thenReturn(brainEnabled);
+		try (MockedStatic<BrainThreadMessages> brain = mockStatic(BrainThreadMessages.class)) {
 			brain.when(() -> BrainThreadMessages.composeSource(user, "unavailable")).thenReturn(null);
 			IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
 					() -> reactor(Map.of("replyTo", "unavailable", "message", "Keep this draft")).execute());
-			assertTrue(error.getMessage()
-					.contains(brainEnabled ? "available in your Brain" : "available under your mail rules"));
+			assertTrue(error.getMessage().contains("available in your Brain"));
 			assertTrue(error.getMessage().contains("Do not remove replyTo"));
 			brain.verify(() -> BrainThreadMessages.composeSource(user, "unavailable"));
 		}

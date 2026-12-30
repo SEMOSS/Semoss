@@ -77,11 +77,11 @@ public class SnowflakeRemoveFilesReactor extends AbstractReactor {
 
 		IDatabaseEngine snowflake = Utility.getDatabase(databaseId);
 		if (!(snowflake instanceof IRDBMSEngine)) {
-			throw new IllegalArgumentException("Database is not a Snowflake database");
+			throw new IllegalArgumentException("Database is not a snowlfake db");
 		}
 		IRDBMSEngine snowflakeRdbms = (IRDBMSEngine) snowflake;
 		if (snowflakeRdbms.getDbType() != RdbmsTypeEnum.SNOWFLAKE) {
-			throw new IllegalArgumentException("Database is not a Snowflake database");
+			throw new IllegalArgumentException("Database is not a snowlfake db");
 		}
 		HardSelectQueryStruct qs = new HardSelectQueryStruct();
 		qs.setQuery(sql);

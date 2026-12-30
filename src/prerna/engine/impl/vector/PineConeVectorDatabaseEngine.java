@@ -54,7 +54,6 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -148,7 +147,7 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			metadataJson.addProperty(VectorDatabaseCSVTable.TOKENS, row.getTokens());
 			metadataJson.addProperty(VectorDatabaseCSVTable.CONTENT, row.getContent());
 
-			List<Double> vector = getEmbeddingsDouble(row.getContent(), insight, EmbeddingPurposeEnum.DOCUMENT);
+			List<Double> vector = getEmbeddingsDouble(row.getContent(), insight);
 			if (row.getSource().equals(previousFileName)) {
 				fileCounter = 0;
 			}
@@ -218,7 +217,10 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -330,7 +332,7 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		String url = this.hostname + API_QUERY;
 
 		JsonObject queryJson = new JsonObject();
-		List<Double> vector = getEmbeddingsDouble(searchStatement, insight, EmbeddingPurposeEnum.QUERY);
+		List<Double> vector = getEmbeddingsDouble(searchStatement, insight);
 		JsonArray embeddingsJsonArr = new JsonArray();
 		for (int i = 0; i < vector.size(); i++) {
 			embeddingsJsonArr.add(vector.get(i));
@@ -384,7 +386,10 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		 * 
 		 */
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey(INDEX_CLASS)) {
+			indexClass = (String) parameters.get(INDEX_CLASS);
+		}
 
 		Map<String, String> headersMap = new HashMap<>();
 		headersMap.put(API_KY, this.apiKey);
