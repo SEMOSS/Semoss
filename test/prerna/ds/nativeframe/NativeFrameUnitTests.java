@@ -76,6 +76,7 @@ import prerna.query.querystruct.selectors.IQuerySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.transform.QSAliasToPhysicalConverter;
 import prerna.rdf.engine.wrappers.WrapperManager;
+import prerna.ui.components.playsheets.datamakers.DataMakerComponent;
 
 public class NativeFrameUnitTests {
 
@@ -110,6 +111,17 @@ public class NativeFrameUnitTests {
 	}
 
 	// -- Simple Getters --
+
+	@Test
+	void testGetDataMakerName() {
+		NativeFrame frame = new NativeFrame("test");
+		assertEquals("NativeFrame", frame.getDataMakerName());
+	}
+
+	@Test
+	void testDataMakerNameConstant() {
+		assertEquals("NativeFrame", NativeFrame.DATA_MAKER_NAME);
+	}
 
 	@Test
 	void testGetFrameType() {
@@ -321,6 +333,15 @@ public class NativeFrameUnitTests {
 		}
 
 		@Test
+		void testCacheable_neo4j() {
+			NativeFrame frame = new NativeFrame("test");
+			IDatabaseEngine mockEngine = mock(IDatabaseEngine.class);
+			when(mockEngine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.NEO4J);
+			frame.getQueryStruct().setEngine(mockEngine);
+			assertTrue(frame.engineQueryCacheable());
+		}
+
+		@Test
 		void testCacheable_jena() {
 			NativeFrame frame = new NativeFrame("test");
 			IDatabaseEngine mockEngine = mock(IDatabaseEngine.class);
@@ -339,10 +360,19 @@ public class NativeFrameUnitTests {
 		}
 
 		@Test
-		void testNotCacheable_tinker() {
+		void testCacheable_impala() {
 			NativeFrame frame = new NativeFrame("test");
 			IDatabaseEngine mockEngine = mock(IDatabaseEngine.class);
-			when(mockEngine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.TINKER);
+			when(mockEngine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.IMPALA);
+			frame.getQueryStruct().setEngine(mockEngine);
+			assertTrue(frame.engineQueryCacheable());
+		}
+
+		@Test
+		void testNotCacheable_datastax() {
+			NativeFrame frame = new NativeFrame("test");
+			IDatabaseEngine mockEngine = mock(IDatabaseEngine.class);
+			when(mockEngine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.DATASTAX_GRAPH);
 			frame.getQueryStruct().setEngine(mockEngine);
 			assertFalse(frame.engineQueryCacheable());
 		}
@@ -1295,6 +1325,7 @@ public class NativeFrameUnitTests {
 	void testDeprecatedMethods_noOp() {
 		NativeFrame frame = new NativeFrame("test");
 		// These should not throw
+		frame.processDataMakerComponent(mock(DataMakerComponent.class));
 		frame.removeColumn("col");
 		frame.addRow(new Object[] { "a" }, new String[] { "h" });
 	}

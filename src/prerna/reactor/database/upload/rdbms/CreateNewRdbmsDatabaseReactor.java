@@ -42,11 +42,9 @@ import org.apache.logging.log4j.Logger;
 
 import com.google.common.io.Files;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -97,21 +95,33 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 
 	protected NounMetadata doExecute() {
 		this.logger = getLogger(CLASS_NAME);
-		User user = requireUser();
+		User user = this.insight.getUser();
+		if (user == null) {
+			NounMetadata noun = new NounMetadata("User must be signed into an account in order to create a database",
+					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
+			SemossPixelException err = new SemossPixelException(noun);
+			err.setContinueThreadOfExecution(false);
+			throw err;
+		}
+
+		if (AbstractSecurityUtils.anonymousUsersEnabled()) {
+			if (this.insight.getUser().isAnonymous()) {
+				throwAnonymousUserError();
+			}
+		}
 
 		// throw error is user doesn't have rights to publish new databases
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(this.insight.getUser())) {
 			throwUserNotPublisherError();
 		}
 
-		// When adding databases is kept for admins, a user who is not an admin is
-		// refused
-		if (CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyDatabaseAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
 		organizeKeys();
-		this.databaseName = this.keyValue.get(UploadInputUtility.CATALOG_NAME);
+		this.databaseName = UploadInputUtility.getEngineNameOrId(this.store,
+				this.keyValue.get(ReactorKeysEnum.DATABASE.getKey()));
 		try {
 			// make a new id
 			this.databaseId = UUID.randomUUID().toString();
@@ -133,11 +143,10 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 			UploadUtilities.addEngineToDIHelper(this.databaseId, this.databaseName, this.database, this.smssFile);
 			// sync metadata
 			this.logger.info("Process database metadata to allow for traversing across databases");
-			// Also adds the database to the security database as private
 			UploadUtilities.updateMetadata(this.databaseId, user);
 			this.logger.info("Complete");
 		} catch (Exception e) {
-			classLogger.error("Failed to create database {} ({})", this.databaseName, this.databaseId, e);
+			classLogger.error(Constants.STACKTRACE, e);
 			this.error = true;
 			if (e instanceof SemossPixelException) {
 				throw (SemossPixelException) e;
@@ -156,9 +165,10 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 			}
 		}
 
-		// Reached only when the create succeeded, since a failure rethrows above
-		// after the cleanup
-		SecurityEngineUtils.addEngineOwner(user, this.databaseId);
+		List<AuthProvider> logins = user.getLogins();
+		for (AuthProvider ap : logins) {
+			SecurityEngineUtils.addEngineOwner(this.databaseId, user.getAccessToken(ap).getId());
+		}
 
 		ClusterUtil.pushEngine(this.databaseId);
 
@@ -170,8 +180,6 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 		Map<String, Object> connectionDetails = getConDetails();
 		if (connectionDetails != null) {
 			String host = (String) connectionDetails.get(AbstractSqlQueryUtil.HOSTNAME);
-			// When the host names a file in the insight folder, the file is moved
-			// into the new database folder and the host points at its new path
 			if (host != null) {
 				String testUpdatedHost = this.insight.getAbsoluteInsightFolderPath(host);
 				File f = new File(testUpdatedHost);
@@ -191,8 +199,6 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 			}
 		}
 
-		// The driver comes from the RDBMS type key, or the driver name key when
-		// the type is missing
 		String driver = (String) connectionDetails.get(Constants.RDBMS_TYPE);
 		if (driver == null) {
 			driver = (String) connectionDetails.get(AbstractSqlQueryUtil.DRIVER_NAME);
@@ -250,11 +256,11 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 
 		this.logger.info(stepCounter + ". Start generating database tables...");
 
-		DatabaseUpdateMetadata dbUpdateMeta = AbstractSqlQueryUtil.performDatabaseAdditions((IRDBMSEngine) database,
-				newMetamodel, logger);
-		try (WriteOWLEngine owlEngine = dbUpdateMeta.getOwlEngine()) {
-			// Any table the additions could not create or alter fails the whole
-			// create, which then cleans up the new database
+		DatabaseUpdateMetadata dbUpdateMeta = null;
+		WriteOWLEngine owlEngine = null;
+		try {
+			dbUpdateMeta = AbstractSqlQueryUtil.performDatabaseAdditions((IRDBMSEngine) database, newMetamodel, logger);
+			owlEngine = dbUpdateMeta.getOwlEngine();
 			String errorMessages = dbUpdateMeta.getCombinedErrors();
 			if (!errorMessages.isEmpty()) {
 				throw new IllegalArgumentException(errorMessages);
@@ -264,8 +270,12 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 			try {
 				owlEngine.export();
 			} catch (IOException e) {
-				classLogger.error("Failed to export the OWL of new database {}", this.databaseId, e);
+				classLogger.error(Constants.STACKTRACE, e);
 				throw new IllegalArgumentException("Error occurred savig the metadata file with the executed changes");
+			}
+		} finally {
+			if (owlEngine != null) {
+				owlEngine.close();
 			}
 		}
 

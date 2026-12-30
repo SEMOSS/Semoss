@@ -31,7 +31,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import prerna.auth.User;
-import prerna.io.connector.ConnectorOutput;
 import prerna.io.connector.ConnectorPage;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -42,16 +41,13 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  */
 public abstract class AbstractListMailFoldersReactor extends AbstractMailReactor {
 
-	/** Optional folder whose immediate children are the only ones listed. */
-	protected static final String PARENT_ID = "parentId";
-
 	/** How many folders come back when a caller does not say. */
 	private static final int DEFAULT_LIMIT = 100;
 
 	/** The most a caller can ask for at once. */
 	private static final int MAX_LIMIT = 500;
 
-	private static final String[] KEYS = { LIMIT, OFFSET, PARENT_ID };
+	private static final String[] KEYS = { LIMIT, OFFSET };
 
 	protected AbstractListMailFoldersReactor(String... extraKeys) {
 		this.keysToGet = withExtraKeys(KEYS, extraKeys);
@@ -78,7 +74,6 @@ public abstract class AbstractListMailFoldersReactor extends AbstractMailReactor
 					readCount(LIMIT, DEFAULT_LIMIT, MAX_LIMIT));
 
 			Map<String, Object> output = new LinkedHashMap<>();
-			ConnectorOutput.putIfPresent(output, PARENT_ID, readString(PARENT_ID));
 			output.put(OFFSET, offset);
 			output.put("count", page.items().size());
 			output.put("hasMore", page.hasMore());
@@ -100,16 +95,11 @@ public abstract class AbstractListMailFoldersReactor extends AbstractMailReactor
 	@Override
 	protected final String describe() {
 		return "List the folders the signed in user's own " + mailbox()
-				+ " files mail in, which in Gmail are its labels. Folders nested inside others are included, each"
-				+ " right after the one it sits in, with its parentId, its path from the top of the mailbox, and its depth.";
+				+ " files mail in, which in Gmail are its labels.";
 	}
 
 	@Override
 	protected final String describeKey(String key) {
-		if (PARENT_ID.equals(key)) {
-			return "Optional folder id or well known name such as inbox. Return only its immediate children, with "
-					+ "depth relative to it. The page and each child carry the requested parentId.";
-		}
 		if (LIMIT.equals(key)) {
 			return "Optional number of folders to return. Defaults to " + DEFAULT_LIMIT + " and is capped at "
 					+ MAX_LIMIT + ".";

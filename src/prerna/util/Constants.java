@@ -39,6 +39,7 @@ public class Constants {
 	public static final String TECH_ERROR_MESSAGE = "techErrorMessage";
 
 	public static final String DIHELPER_PROP_FILE_LOCATION = "DIHELPER_PROP_FILE_LOCATION";
+	public static final String PLAYSHEETS_DEFINED = "PLAYSHEETS_DEFINED";
 	public static final String SUBJECT = "SUBJECT";
 	public static final String OBJECT = "OBJECT";
 	public static final String TRANSPARENT = "TRANSPARENT";
@@ -92,10 +93,22 @@ public class Constants {
 	public static final String PROCESS_CURRENT_USER = "PROCESS_CURRENT_USER";
 	public static final String CURRENT_PLAYSHEET = "layoutValue";
 	public static final String BASE_FOLDER = "BaseFolder";
+	public static final String SHARED_FILE_PATH = "SHARED_FILE_PATH";
 
 	public static final String LOCAL_MASTER_DB = "LocalMasterDatabase";
 
 	public static final String OWL_TEMPORAL_ENGINE_META = "OWL_TEMPORAL_ENGINE_META";
+
+	// graphplaysheet option constants
+	// layouts
+	public static final String GPSSudowl = "GPS_SUDOWL_DEFAULT";
+	public static final String GPSSearch = "GPS_SEARCH_DEFAULT";
+	public static final String GPSProp = "GPS_PROPERTIES_DEFAULT";
+	public static final String highQualityExport = "GPSHighQualityExport";
+	public static final String sudowlCheck = "sudowlCheck";
+	public static final String searchCheck = "searchCheck";
+	public static final String propertyCheck = "propertyCheck";
+	public static final String highQualityExportCheck = "highQualityExportCheck";
 
 	// Used by POIReader
 	public static final String RELATION_URI_CONCATENATOR = ":"; // used in
@@ -115,6 +128,12 @@ public class Constants {
 	public static final String CLASS = "_CLASS";
 	public static final String TYPE_URI = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 	public static final String DEFAULT_PROPERTY_CLASS = "Relation/Contains";
+
+	// public static final String DISPLAY_NAME = "DISPLAY_NAME";
+	// public static final String DEFAULT_DISPLAY_CLASS = "DisplayName";
+	// public static final String DEFAULT_DISPLAY_NAME = "DisplayName";
+	// public static String DISPLAY_URI = Constants.BASE_URI +
+	// Constants.DEFAULT_DISPLAY_CLASS + "/";
 
 	public static final String DEFAULT_PHYSICAL_NAME = "PhysicalName";
 
@@ -218,6 +237,7 @@ public class Constants {
 	public static final String URI = "URI";
 	public static final String CALC_NAMES_LIST = "_Names";
 	public static final String CALC_NAMES_TECH_STD_LIST = "_Names_Tech_Std";
+	public static final String GRID_VIEW = "prerna.ui.components.playsheets.GridPlaySheet";
 	public static final String PROP_HASH = "_PropHash";
 	public static final String TRAVERSE_JENA_MODEL = "traverseJenaModel";
 	public static final String UNDO_BOOLEAN = "undoBoolean";
@@ -267,6 +287,7 @@ public class Constants {
 	public static final String TRAVERSE_FREELY_QUERY_MULTI_TYPE = "TRAVERSE_FREELY_QUERY_MULTI_TYPE";
 	public static final String TRAVERSE_FREELY_QUERY_JENA = "TRAVERSE_FREELY_QUERY_JENA";
 	public static final String TRAVERSE_INSTANCE_FREELY_QUERY = "TRAVERSE_INSTANCE_FREELY_QUERY";
+	public static final String SUBJECT_TYPE_QUERY = "SUBJECT_TYPE_QUERY";
 	public static final String PREDICATE = "PREDICATE";
 	public static final String IGNORE_URI = "IGNORE_URI";
 
@@ -386,6 +407,7 @@ public class Constants {
 
 	public static final String URL_PARAM = "URL_PARAM";
 	public static final String PROPS = "PROPS";
+	// public static final String TYPE_URI = "TYPE_URI";
 	public static final String INSIGHT = "INSIGHT";
 	public static final String LABEL = "LABEL";
 	public static final String OUTPUT = "OUTPUT";
@@ -402,6 +424,7 @@ public class Constants {
 	public static final String URI_BASE = "URI_BASE";
 
 	public static final String INSIGHT_CACHE_DIR = "INSIGHT_CACHE_DIR";
+	public static final String CSV_INSIGHT_CACHE_FOLDER = "CSV_INSIGHT_CACHE_FOLDER";
 	public static final String USER_ASSETS = "user_assets";
 
 	// question modification
@@ -539,11 +562,6 @@ public class Constants {
 	public static final String TRANSACTION_SERIALIZABLE = "TRANSACTION_SERIALIZABLE";
 
 	public static final String SENSITIVE_INFO_MASK = "********";
-	/**
-	 * RDF_Map setting with a comma separated list of more key names whose values
-	 * are secret, on top of the names {@link prerna.security.SensitiveKeys} knows.
-	 */
-	public static final String SENSITIVE_KEYS = "SENSITIVE_KEYS";
 
 	// Auto generate queries
 	public static final String AUTO_GENERATE_INSIGHTS_FOR_ENGINE_COMBOBOX = "autoGenerateQueriesForEngineSelector";
@@ -553,6 +571,8 @@ public class Constants {
 
 	// Security
 	public static final String SECURITY_DB = "security";
+	public static final String ANONYMOUS_USER_ALLOWED = "anonymous-users-allowed";
+	public static final String ANONYMOUS_USER_UPLOAD_DATA = "anonymous-users-upload-data";
 	public static final String USE_LOGOUT_PAGE = "use-logout-page";
 	public static final String CUSTOM_LOGOUT_URL = "custom-logout-url";
 	public static final String SESSION_USER = "semoss_user";
@@ -561,11 +581,6 @@ public class Constants {
 	// userid by adding: %{log_semoss_user_id}
 	@Deprecated
 	public static final String SESSION_USER_ID_LOG = "log_semoss_user_id";
-	/**
-	 * The session attribute that holds the hash of the session id. The access log
-	 * in Tomcat's server.xml writes it as {@code %{log_semoss_session_hash}s}.
-	 */
-	public static final String SESSION_HASH_LOG = "log_semoss_session_hash";
 	public static final String IS_ASSET_APP = "IS_ASSET_APP";
 	public static final String IS_TEMPLATE = "IS_TEMPLATE";
 	public static final String USER_ASSET_IDS = "USER_ASSET_IDS";
@@ -575,8 +590,59 @@ public class Constants {
 	public static final String ADMIN_SET_PUBLISHER = "admin-set-publisher";
 	public static final String ADMIN_SET_EXPORTER = "admin-set-exporter";
 	public static final String PLAYWRIGHT_EXPORT = "PLAYWRIGHT_EXPORT";
-	// reduce insight operations to only admins; the project and engine settings
-	// are named by prerna.auth.utils.CatalogAdminSettings.Resource.setting
+	// reduce operations to only admins
+	public static final String ADMIN_ONLY_PROJECT_ADD = "ADMIN_ONLY_PROJECT_ADD";
+	public static final String ADMIN_ONLY_PROJECT_DELETE = "ADMIN_ONLY_PROJECT_DELETE";
+	public static final String ADMIN_ONLY_PROJECT_ADD_ACCESS = "ADMIN_ONLY_PROJECT_ADD_ACCESS";
+	public static final String ADMIN_ONLY_PROJECT_SET_PUBLIC = "ADMIN_ONLY_PROJECT_SET_PUBLIC";
+	public static final String ADMIN_ONLY_PROJECT_SET_DISCOVERABLE = "ADMIN_ONLY_PROJECT_SET_DISCOVERABLE";
+	public static final String ADMIN_ONLY_WORKSPACE_ADD = "ADMIN_ONLY_WORKSPACE_ADD";
+	public static final String ADMIN_ONLY_WORKSPACE_DELETE = "ADMIN_ONLY_WORKSPACE_DELETE";
+	public static final String ADMIN_ONLY_WORKSPACE_ADD_ACCESS = "ADMIN_ONLY_WORKSPACE_ADD_ACCESS";
+	public static final String ADMIN_ONLY_WORKSPACE_SET_PUBLIC = "ADMIN_ONLY_WORKSPACE_SET_PUBLIC";
+	public static final String ADMIN_ONLY_WORKSPACE_SET_DISCOVERABLE = "ADMIN_ONLY_WORKSPACE_SET_DISCOVERABLE";
+	public static final String ADMIN_ONLY_SKILL_ADD = "ADMIN_ONLY_SKILL_ADD";
+	public static final String ADMIN_ONLY_SKILL_DELETE = "ADMIN_ONLY_SKILL_DELETE";
+	public static final String ADMIN_ONLY_SKILL_ADD_ACCESS = "ADMIN_ONLY_SKILL_ADD_ACCESS";
+	public static final String ADMIN_ONLY_SKILL_SET_PUBLIC = "ADMIN_ONLY_SKILL_SET_PUBLIC";
+	public static final String ADMIN_ONLY_SKILL_SET_DISCOVERABLE = "ADMIN_ONLY_SKILL_SET_DISCOVERABLE";
+
+	public static final String ADMIN_ONLY_DB_ADD = "ADMIN_ONLY_DB_ADD";
+	public static final String ADMIN_ONLY_DB_DELETE = "ADMIN_ONLY_DB_DELETE";
+	public static final String ADMIN_ONLY_DB_ADD_ACCESS = "ADMIN_ONLY_DB_ADD_ACCESS";
+	public static final String ADMIN_ONLY_DB_SET_PUBLIC = "ADMIN_ONLY_DB_SET_PUBLIC";
+	public static final String ADMIN_ONLY_DB_SET_DISCOVERABLE = "ADMIN_ONLY_DB_SET_DISCOVERABLE";
+
+	public static final String ADMIN_ONLY_MODEL_ADD = "ADMIN_ONLY_MODEL_ADD";
+	public static final String ADMIN_ONLY_MODEL_DELETE = "ADMIN_ONLY_MODEL_DELETE";
+	public static final String ADMIN_ONLY_MODEL_ADD_ACCESS = "ADMIN_ONLY_MODEL_ADD_ACCESS";
+	public static final String ADMIN_ONLY_MODEL_SET_PUBLIC = "ADMIN_ONLY_MODEL_SET_PUBLIC";
+	public static final String ADMIN_ONLY_MODEL_SET_DISCOVERABLE = "ADMIN_ONLY_MODEL_SET_DISCOVERABLE";
+
+	public static final String ADMIN_ONLY_STORAGE_ADD = "ADMIN_ONLY_STORAGE_ADD";
+	public static final String ADMIN_ONLY_STORAGE_DELETE = "ADMIN_ONLY_STORAGE_DELETE";
+	public static final String ADMIN_ONLY_STORAGE_ADD_ACCESS = "ADMIN_ONLY_STORAGE_ADD_ACCESS";
+	public static final String ADMIN_ONLY_STORAGE_SET_PUBLIC = "ADMIN_ONLY_STORAGE_SET_PUBLIC";
+	public static final String ADMIN_ONLY_STORAGE_SET_DISCOVERABLE = "ADMIN_ONLY_STORAGE_SET_DISCOVERABLE";
+
+	public static final String ADMIN_ONLY_VECTOR_ADD = "ADMIN_ONLY_VECTOR_ADD";
+	public static final String ADMIN_ONLY_VECTOR_DELETE = "ADMIN_ONLY_VECTOR_DELETE";
+	public static final String ADMIN_ONLY_VECTOR_ADD_ACCESS = "ADMIN_ONLY_VECTOR_ADD_ACCESS";
+	public static final String ADMIN_ONLY_VECTOR_SET_PUBLIC = "ADMIN_ONLY_VECTOR_SET_PUBLIC";
+	public static final String ADMIN_ONLY_VECTOR_SET_DISCOVERABLE = "ADMIN_ONLY_VECTOR_SET_DISCOVERABLE";
+
+	public static final String ADMIN_ONLY_FUNCTION_ADD = "ADMIN_ONLY_FUNCTION_ADD";
+	public static final String ADMIN_ONLY_FUNCTION_DELETE = "ADMIN_ONLY_FUNCTION_DELETE";
+	public static final String ADMIN_ONLY_FUNCTION_ADD_ACCESS = "ADMIN_ONLY_FUNCTION_ADD_ACCESS";
+	public static final String ADMIN_ONLY_FUNCTION_SET_PUBLIC = "ADMIN_ONLY_FUNCTION_SET_PUBLIC";
+	public static final String ADMIN_ONLY_FUNCTION_SET_DISCOVERABLE = "ADMIN_ONLY_FUNCTION_SET_DISCOVERABLE";
+
+	public static final String ADMIN_ONLY_GUARDRAIL_ADD = "ADMIN_ONLY_GUARDRAIL_ADD";
+	public static final String ADMIN_ONLY_GUARDRAIL_DELETE = "ADMIN_ONLY_GUARDRAIL_DELETE";
+	public static final String ADMIN_ONLY_GUARDRAIL_ADD_ACCESS = "ADMIN_ONLY_GUARDRAIL_ADD_ACCESS";
+	public static final String ADMIN_ONLY_GUARDRAIL_SET_PUBLIC = "ADMIN_ONLY_GUARDRAIL_SET_PUBLIC";
+	public static final String ADMIN_ONLY_GUARDRAIL_SET_DISCOVERABLE = "ADMIN_ONLY_GUARDRAIL_SET_DISCOVERABLE";
+
 	public static final String ADMIN_ONLY_INSIGHT_SET_PUBLIC = "ADMIN_ONLY_INSIGHT_SET_PUBLIC";
 	public static final String ADMIN_ONLY_INSIGHT_ADD_ACCESS = "ADMIN_ONLY_INSIGHT_ADD_ACCESS";
 	public static final String ADMIN_ONLY_INSIGHT_SHARE = "ADMIN_ONLY_INSIGHT_SHARE";
@@ -590,6 +656,9 @@ public class Constants {
 	public static final String PIPELINE_SOURCE_FILTER = "PIPELINE_SOURCE_FILTER";
 	@Deprecated
 	public static final String WIDGET_TAB_SHARE_EXPORT_LIST = "WIDGET_TAB_SHARE_EXPORT_LIST";
+	// @Deprecated
+	// public static final String WIDGET_TAB_EXPORT_DASHBOARD =
+	// "WIDGET_TAB_EXPORT_DASHBOARD";
 
 	public static final String SESSION_ID_KEY = "SESSION_ID_KEY";
 	public static final String AUTH_WHITELIST_FILE = "whitelist";
@@ -610,12 +679,13 @@ public class Constants {
 	public static final String SCHEDULER_FORCE_DISABLE = "SCHEDULER_FORCE_DISABLE";
 
 	// RDBMS specific
-	// if present and true use outer joins instead of inner joins
-	public static final String USE_OUTER_JOINS = "USE_OUTER_JOINS";
+	public static final String USE_OUTER_JOINS = "USE_OUTER_JOINS";// if present and true use outer joins instead of
+																	// inner joins
 	public static final String USE_CONNECTION_POOLING = "USE_CONNECTION_POOLING";
 	public static final String H2_BASE_CONNECTION_URL = "jdbc:h2:@" + Constants.BASE_FOLDER + "@"
 			+ System.getProperty("file.separator") + "@ENGINE" + Constants.ENGINE + "@"
-			+ System.getProperty("file.separator") + "database;query_timeout=180000;cache_size=32768";
+			+ System.getProperty("file.separator")
+			+ "database;query_timeout=180000;early_filter=true;query_cache_size=24;cache_size=32768";
 
 	// default rdbms insights type
 	public static final String RDBMS_INSIGHTS = "RDBMS_INSIGHTS";
@@ -626,6 +696,13 @@ public class Constants {
 
 	// SOLR specific
 	public static final String RELOAD_INSIGHTS = "RELOAD_INSIGHTS";
+	// public static final String SOLR_RELOAD = "SOLR_RELOAD";
+	// public static final String SOLR_EXPORT = "SOLR_EXPORT";
+	// public static final String SOLR_SYSTEM_VAR_KEY = "solr.solr.home";
+	// public static final String SOLR_HOME_DIR = "Solr";
+	// this is used for both the index engine and solr enigne
+	// public static final String SOLR_URL = "SOLR_BASE_URL";
+	// public static final String SOLR_CORE_NAME = "SOLR_CORE_NAME";
 
 	@Deprecated
 	public static final String VALUE = "VALUE";
@@ -668,6 +745,8 @@ public class Constants {
 	// max file transfer size
 	public static final String FILE_TRANSFER_LIMIT = "FILE_TRANSFER_LIMIT";
 
+	// is this server running locally
+	public static final String LOCAL_DEPLOYMENT = "LOCAL_DEPLOYMENT";
 	public static final String SAMESITE_COOKIE = "SAMESITE_COOKIE";
 
 	// moose configurations
@@ -678,32 +757,20 @@ public class Constants {
 
 	// if python is installed
 	public static final String USE_PYTHON = "USE_PYTHON";
+	public static final String NETTY_PYTHON = "NETTY_PYTHON";
 	public static final String PY_LOG_CAPTURE_ENABLED = "PY_LOG_CAPTURE_ENABLED";
 	public static final String PY_LOGGER_NAME = "py.native";
 
 	// if chroot is enabled
 	public static final String CHROOT_ENABLE = "CHROOT_ENABLE";
-	public static final String PROJECT_REACTOR_SHARED_PACKAGES = "PROJECT_REACTOR_SHARED_PACKAGES";
+	public static final String CHROOT_READ_ONLY_COPY = "CHROOT_READ_ONLY_COPY";
 	public static final String CHROOT_DIR = "CHROOT_DIR";
 
-	// FAKECHROOT (the default) / NAMESPACE (legacy NSJAIL is accepted) /
-	// NONO / OPENSHELL. Any other value, including OFF and SECCOMP_ONLY,
-	// means FAKECHROOT: only CHROOT_ENABLE=false turns jailing off. Parsed
-	// in prerna.util.sandbox.SandboxSettings. OPENSHELL runs the worker as
-	// the main process of an OpenShell sandbox instead of a child process
-	// of Tomcat. See prerna.util.openshell.OpenShellTransport.
+	// OFF / FAKECHROOT / NAMESPACE / SECCOMP_ONLY (legacy NSJAIL is accepted)
 	public static final String SANDBOX_MODE = "SANDBOX_MODE";
-	public static final String SANDBOX_MODE_NONO = "NONO";
-	public static final String SANDBOX_MODE_OPENSHELL = "OPENSHELL";
 	public static final String SANDBOX_IO_DIR = "SANDBOX_IO_DIR";
 	// Colon/semicolon-separated executable directories exposed inside sandboxes
 	public static final String SANDBOX_PATH = "SANDBOX_PATH";
-	// When true, user Python workers share the host network namespace so they
-	// can reach external services (APIs, databases, etc.). The namespace sandbox
-	// still applies filesystem isolation, capability drop, and seccomp; only the
-	// CLONE_NEWNET isolation and the AF_UNIX-only socket restriction are lifted.
-	// Default false (empty netns, no outbound network).
-	public static final String SANDBOX_ALLOW_NETWORK = "SANDBOX_ALLOW_NETWORK";
 
 	// which type of R connection to use
 	public static final String USE_R = "USE_R";
@@ -757,6 +824,9 @@ public class Constants {
 	public static final String TINKER_FILE = "TINKER_FILE";
 	public static final String TINKER_DRIVER = "TINKER_DRIVER";
 	public static final String TINKER_USE_LABEL = "TINKER_USE_LABEL";
+	public static final String NEO4J_FILE = "NEO4J_FILE";
+	// Janus Engine
+	public static final String JANUS_CONF = "JANUS_CONF";
 
 	// R Engine
 	public static final String SMSS_DATA_TYPES = "DATA_TYPES";
@@ -912,7 +982,6 @@ public class Constants {
 	public static final String DISTANCE_METHOD = "DISTANCE_METHOD";
 	public static final String DEFAULT_CHUNK_UNIT = "DEFAULT_CHUNK_UNIT";
 	public static final String DEFAULT_CHUNKING_METHOD = "DEFAULT_CHUNKING_METHOD";
-	public static final String CHUNKING_STRATEGY = "CHUNKING_STRATEGY";
 	public static final String EMBEDDER_ENGINE_ID = "EMBEDDER_ENGINE_ID";
 	public static final String KEYWORD_ENGINE_ID = "KEYWORD_ENGINE_ID";
 	public static final String EMBEDDER_ENGINE_NAME = "EMBEDDER_ENGINE_NAME";
@@ -929,10 +998,10 @@ public class Constants {
 
 	// starting process for r/py
 	public static final String JAVA_HOME = "JAVA_HOME";
+	public static final String TCP_WORKER = "TCP_WORKER";
 	public static final String ULIMIT_PROCESS = "ULIMIT_PROCESS";
 
 	public static final String WHITE_LIST_DOMAINS = "WHITE_LIST_DOMAINS";
-	public static final String BLACK_LIST_DOMAINS = "BLACK_LIST_DOMAINS";
 
 	public static final String SMSS_USER_NAME = "name";
 	public static final String SMSS_USER_EMAIL = "email";
@@ -951,7 +1020,6 @@ public class Constants {
 	public static final String USER_MAP_USERNAME = "username";
 	// MAP user
 	public static final String MAP_USERID = "userid";
-	public static final String MAP_USER_TYPE = "type";
 	public static final String MAP_EMAIL = "email";
 	public static final String MAP_NAME = "name";
 	public static final String MAP_USERNAME = "username";
@@ -996,29 +1064,6 @@ public class Constants {
 	// MCP
 	public static final String MCP_ENABLED = "MCP_ENABLED";
 
-	// Remote MCP client/transport tuning
-	/**
-	 * How long (seconds) the client waits for a tool-call or list response.
-	 * Default: 60.
-	 */
-	public static final String MCP_CLIENT_REQUEST_TIMEOUT_SECONDS = "MCP_CLIENT_REQUEST_TIMEOUT_SECONDS";
-	/**
-	 * How long (seconds) the client waits for the MCP initialize handshake.
-	 * Default: 20.
-	 */
-	public static final String MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS = "MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS";
-	/**
-	 * How long (seconds) the transport waits to establish a TCP/TLS connection.
-	 * Default: 10.
-	 */
-	public static final String MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS = "MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS";
-	/** Maximum inbound message size in MiB. Default: 16. */
-	public static final String MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB = "MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB";
-
-	// web search platform MCP; it needs a SearXNG service, so each instance turns
-	// it on in RDF_Map
-	public static final String WEB_SEARCH_ENABLED = "WEB_SEARCH_ENABLED";
-
 	// notification db
 	public static final String NOTIFICATION_DATABASE_ENABLED = "NOTIFICATION_DATABASE_ENABLED";
 	public static final String NOTIFICATION_DB = "Notification";
@@ -1026,53 +1071,24 @@ public class Constants {
 	// collaboration db (Brain and Work)
 	public static final String COLLABORATION_DATABASE_ENABLED = "COLLABORATION_DATABASE_ENABLED";
 	public static final String COLLABORATION_DB = "Collaboration";
-	// true = legacy Brain ingestion,
-	// Topics, and auto-built Work; false (default) = live mode
-	public static final String COLLAB_BRAIN = "COLLAB_BRAIN";
-	// true = after a chat goes quiet, the assistant learns skills and notes from
-	// what the owner asked for in it; false (default) = it learns memories only
-	public static final String COLLAB_LEARNING = "COLLAB_LEARNING";
-	// max active compiled pages in the owner's llm-wiki notes; no limit when unset
-	public static final String COLLAB_WIKI_MAX_PAGES = "COLLAB_WIKI_MAX_PAGES";
-	public static final String COLLAB_PERSONA_MAX_ACTIVE = "COLLAB_PERSONA_MAX_ACTIVE";
-	public static final String COLLAB_PERSONA_MAX_STORAGE_MB = "COLLAB_PERSONA_MAX_STORAGE_MB";
 	// one brain classifier model for the whole platform, and its cutoffs per engine
 	// id
 	public static final String COLLAB_CLASSIFIER_ENGINE_ID = "COLLAB_CLASSIFIER_ENGINE_ID";
 	public static final String COLLAB_CLASSIFIER_CUTOFFS = "COLLAB_CLASSIFIER_CUTOFFS";
 	public static final String COLLAB_CLASSIFIER_WINDOW = "COLLAB_CLASSIFIER_WINDOW";
-	// a general text model for topic grouping and naming, thread summaries and work
-	// items
+	// a general text model for topic grouping and naming, and thread summaries and
+	// action items
 	public static final String COLLAB_LLM_ENGINE_ID = "COLLAB_LLM_ENGINE_ID";
-	// true shows Digital Twin avatar options (default false), made by this image
-	// model; both are also read from an environment variable of the same name
-	public static final String COLLAB_AVATAR_GENERATION_ENABLED = "COLLAB_AVATAR_GENERATION_ENABLED";
-	public static final String COLLAB_AVATAR_ENGINE_ID = "COLLAB_AVATAR_ENGINE_ID";
-	// reasoning effort sent with Work's model
-	// calls (low, medium, high); unset sends none
-	public static final String COLLAB_WORK_REASONING_EFFORT = "COLLAB_WORK_REASONING_EFFORT";
-	// hours between looks for new topics in incoming
-	// mail (default 24; 0 turns the look off)
-	public static final String COLLAB_TOPIC_WATCH_HOURS = "COLLAB_TOPIC_WATCH_HOURS";
 	// threads the classifier sorts at once (default 8)
 	public static final String COLLAB_CLASSIFY_PARALLEL = "COLLAB_CLASSIFY_PARALLEL";
+	// the platform agent (workspace id) that powers a Work thread's assistant
+	public static final String COLLAB_THREAD_AGENT_ID = "COLLAB_THREAD_AGENT_ID";
 	// characters of memories a thread's assistant gets in its prompt (default 4000)
 	public static final String COLLAB_MEMORY_PROMPT_CHARS = "COLLAB_MEMORY_PROMPT_CHARS";
-	// minutes a routine's agent step may run before the routine stops (default 10)
-	public static final String COLLAB_ROUTINE_TIMEOUT_MINUTES = "COLLAB_ROUTINE_TIMEOUT_MINUTES";
-
-	// largest file in MB the agents' ReadFile tool extracts as a document: pdf,
-	// docx, pptx, xlsx (default 100)
-	public static final String DOCUMENT_READ_MAX_FILE_MB = "DOCUMENT_READ_MAX_FILE_MB";
 
 	// default model key
 	public static final String DEFAULT_TEXT_GENERATION_MODEL_KEY = "text-generation-model";
 	public static final String DEFAULT_CODE_GENERATION_MODEL_KEY = "code-generation-model";
-
-	// playground user preference keys
-	public static final String PLAYGROUND_DEFAULT_INPUT_TEXT_MODEL_KEY = "playground--default-input-text-model";
-	public static final String PLAYGROUND_DEFAULT_CHAT_MODE_KEY = "playground--default-chat-mode";
-	public static final String PLAYGROUND_DEFAULT_CHAT_AGENT_KEY = "playground--default-chat-agent";
 
 	// system (platform) app names
 	public static final String APP_REACT_TEMPLATE = "react-template";
@@ -1084,7 +1100,6 @@ public class Constants {
 	public static final String SKILL_BUILD_AND_PUBLISH = "build-and-publish";
 	public static final String SKILL_COLLABORATION = "collaboration";
 	public static final String SKILL_DATABASE = "database";
-	public static final String SKILL_DOCX = "docx";
 	public static final String SKILL_EXPORTS = "exports";
 	public static final String SKILL_FILE_UPLOADS = "file-uploads";
 	public static final String SKILL_FRONTEND_DESIGN = "frontend-design";
@@ -1100,7 +1115,6 @@ public class Constants {
 	public static final String SKILL_USER = "user";
 	public static final String SKILL_VECTOR = "vector";
 	public static final String SKILL_WORKFLOW_AUTOMATION = "workflow-automation";
-	public static final String SKILL_XLSX = "xlsx";
 
 	// system (platform) mcp names
 	public static final String MCP_APP_FILESYSTEM = "app-filesystem";
@@ -1110,19 +1124,12 @@ public class Constants {
 	public static final String MCP_PIXABAY = "pixabay";
 	public static final String MCP_REACTOR_HELP = "reactor-help";
 	public static final String MCP_ROOM_FILESYSTEM = "room-filesystem";
-	public static final String MCP_WEB_SEARCH = "web-search";
 
 	// system (platform) agent (workspace) names
 	public static final String AGENT_APP_BUILDER = "app-builder";
-	public static final String AGENT_COLLABORATION = "collaboration-agent";
 	public static final String AGENT_DATABASE_EXPLORER = "database-explorer";
 	public static final String AGENT_NOTEBOOK_ANALYST = "notebook-analyst";
-	public static final String AGENT_OFFICE = "office-agent";
 	public static final String AGENT_PPTX = "pptx-agent";
 	public static final String AGENT_PPTX_REVIEWER = "pptx-reviewer";
 	public static final String AGENT_WORKFLOW_AUTOMATION_BUILDER = "workflow-automation-builder";
-
-	// follows the source's name in the name a clone gets when none is given
-	// (Utility.defaultCloneName)
-	public static final String CLONE_NAME_SUFFIX = "Copy";
 }

@@ -46,7 +46,7 @@ import prerna.engine.impl.model.responses.MultiModalEmbeddingsModelEngineRespons
 import prerna.engine.impl.model.responses.TypeSafeModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.model.usage.ModelUsageRequest;
-import prerna.engine.impl.model.usage.AdmittedModelCall;
+import prerna.engine.impl.model.usage.ModelUsageTicket;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
@@ -57,8 +57,8 @@ public class TypeSafeEngine extends AbstractPythonModelEngine implements ITypeSa
 	private static final Gson GSON = new GsonBuilder().serializeNulls().create();
 
 	@Override
-	public TypeSafeModelEngineResponse evaluate(Object state, Map<String, Object> questions, Map<String, String> images,
-			Insight insight, Map<String, Object> parameters) {
+	public TypeSafeModelEngineResponse evaluate(Object state, Map<String, Object> questions, Insight insight,
+			Map<String, Object> parameters) {
 		if (!(state instanceof String || state instanceof Map || state instanceof List)) {
 			throw new IllegalArgumentException("state must be text, a map, or a list");
 		}
@@ -71,7 +71,7 @@ public class TypeSafeEngine extends AbstractPythonModelEngine implements ITypeSa
 
 		// usage limits: refuse the evaluation, or reserve its ceiling, before it runs;
 		// the request is estimated only when a token or cost rule applies
-		AdmittedModelCall admittedCall = orNoLimits(ModelUsageRestrictionUtility.admit(insight.getUser(), this,
+		ModelUsageTicket usageTicket = orNoLimits(ModelUsageRestrictionUtility.admit(insight.getUser(), this,
 				usageRequestFor(
 						ModelUsageRequest.ask(() -> ModelUsageRequest.estimateTokens(state, questions, parameters),
 								ModelUsageRestrictionUtility.requestedMaxTokens(parameters, getMaxTokens())))));
@@ -79,13 +79,10 @@ public class TypeSafeEngine extends AbstractPythonModelEngine implements ITypeSa
 		request.put("state", state);
 		request.put("questions", questions);
 		request.put("parameters", parameters == null ? Map.of() : parameters);
-		if (images != null && !images.isEmpty()) {
-			request.put("assets", images);
-		}
 		// the ceiling goes beside the parameters, which take only evaluation settings
-		Map<String, Object> usageCeiling = admittedCall.pythonCeiling();
+		Map<String, Object> usageCeiling = usageTicket.pythonCeiling();
 		if (usageCeiling != null) {
-			request.put(AdmittedModelCall.USAGE_CEILING, usageCeiling);
+			request.put(ModelUsageTicket.USAGE_CEILING, usageCeiling);
 		}
 		// Encode all caller input as JSON data, including null criteria descriptions.
 		// In particular, parameter names must never be interpolated as Python code.
@@ -95,25 +92,25 @@ public class TypeSafeEngine extends AbstractPythonModelEngine implements ITypeSa
 		Object output;
 		try {
 			checkSocketStatus();
-			output = runClientCall(insight, call);
-		} catch (ModelUsageLimitException e) {
-			// the call is not billed: give back the reservation, and turn a client's
-			// does-not-fit refusal into one that names the limit
-			admittedCall.release();
-			throw e.callDoesNotFit() ? admittedCall.doesNotFit(e) : e;
+			output = this.pyTranslator.runDirectPyNoCancelTrace(insight, call);
 		} catch (RuntimeException e) {
-			admittedCall.release();
+			usageTicket.release();
 			throw e;
+		}
+		if (ModelUsageTicket.callDoesNotFit(output)) {
+			usageTicket.release();
+			throw usageTicket
+					.doesNotFit(ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output)));
 		}
 		TypeSafeModelEngineResponse response;
 		try {
 			response = TypeSafeModelEngineResponse.fromObject(output);
 		} catch (RuntimeException e) {
-			admittedCall.release();
+			usageTicket.release();
 			throw e;
 		}
 		ZonedDateTime outputTime = ZonedDateTime.now();
-		Long costMicros = ModelUsageRestrictionUtility.bill(admittedCall, response, inputTime, outputTime);
+		Long costMicros = ModelUsageRestrictionUtility.bill(usageTicket, response, inputTime, outputTime);
 
 		if (this.inferenceLogsEnbaled) {
 			String messageId = UUID.randomUUID().toString();
@@ -124,7 +121,7 @@ public class TypeSafeEngine extends AbstractPythonModelEngine implements ITypeSa
 							response.getNumberOfTokensInPrompt(), inputTime, GSON.toJson(response.getResponse()),
 							response.getNumberOfTokensInResponse(), outputTime, response.getNumberOfTokensInPrompt(),
 							response.getNumberOfTokensInResponse(), null, null, null)
-							.withBilling(admittedCall.billedTo(), costMicros));
+							.withBilling(usageTicket.billedTo(), costMicros));
 			recorder.start();
 		}
 		return response;
@@ -159,12 +156,6 @@ public class TypeSafeEngine extends AbstractPythonModelEngine implements ITypeSa
 		throw unsupportedOperation();
 	}
 
-	/**
-	 * The refusal every chat and embeddings call gets, since this engine only
-	 * evaluates a state against questions.
-	 *
-	 * @return the exception for the caller to throw
-	 */
 	private UnsupportedOperationException unsupportedOperation() {
 		return new UnsupportedOperationException(
 				"TypeSafe models require the TypeSafe reactor with state and questions");

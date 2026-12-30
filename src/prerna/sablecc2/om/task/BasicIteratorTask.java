@@ -73,20 +73,8 @@ public class BasicIteratorTask extends AbstractTask {
 	private long startLimit = -1;
 	private long startOffset = -1;
 	private transient IRawSelectWrapper iterator;
-
-	/**
-	 * Whether the column list comes from the iterator instead of the query struct.
-	 * A raw query names no columns, so the first {@link #getHeaderInfo()} builds
-	 * the list from the query's results.
-	 */
-	private boolean headerInfoFromIterator = false;
-
-	/**
-	 * Whether the types in {@link #headerInfo} still need reading from the current
-	 * iterator. Set when the task is created and each time the iterator is built,
-	 * and cleared once {@link #getHeaderInfo()} has read them.
-	 */
-	private boolean headerTypesNeedReading = false;
+	private boolean grabFromWrapper = false;
+	private boolean grabTypesFromWrapper = false;
 
 	private long collectLimit = -1;
 	private long collectCounter = 0;
@@ -192,13 +180,12 @@ public class BasicIteratorTask extends AbstractTask {
 		// TODO: bad :(
 		// need to create a proper iterate object that will get this info
 		// instead of how it is set up which takes it from the QS
-		if (this.headerInfo != null && this.headerTypesNeedReading) {
+		if (this.headerInfo != null && this.grabTypesFromWrapper) {
 			if (this.iterator == null) {
 				try {
 					generateIterator();
 				} catch (Exception e) {
-					classLogger.error("Failed to generate the iterator while resolving header types from the wrapper",
-							e);
+					classLogger.error("Failed to generate the iterator while resolving header types from the wrapper", e);
 					throw new SemossPixelException(e.getMessage());
 				}
 			}
@@ -214,13 +201,12 @@ public class BasicIteratorTask extends AbstractTask {
 					headerInfo.get(i).put("dataType", sTypes[i].toString());
 				}
 			}
-		} else if (this.headerInfoFromIterator && (this.headerInfo == null || this.headerInfo.isEmpty())) {
+		} else if (this.grabFromWrapper && (this.headerInfo == null || this.headerInfo.isEmpty())) {
 			if (this.iterator == null) {
 				try {
 					generateIterator();
 				} catch (Exception e) {
-					classLogger.error("Failed to generate the iterator while resolving header info from the wrapper",
-							e);
+					classLogger.error("Failed to generate the iterator while resolving header info from the wrapper", e);
 					throw new SemossPixelException(e.getMessage());
 				}
 			}
@@ -256,6 +242,21 @@ public class BasicIteratorTask extends AbstractTask {
 			IEngineWrapper x = (this.iterator);
 			x.close();
 		}
+
+//		// help java gc
+//		this.taskOptions = null;
+//		if(this.headerInfo != null) {
+//			this.headerInfo.clear();
+//			this.headerInfo = null;
+//		}
+//		if(this.sortInfo != null) {
+//			this.sortInfo.clear();
+//			this.sortInfo = null;
+//		}
+//		if(this.filterInfo != null) {
+//			this.filterInfo.clear();
+//			this.filterInfo = null;
+//		}
 	}
 
 	@Override
@@ -417,7 +418,7 @@ public class BasicIteratorTask extends AbstractTask {
 	private void setQsMetadata(SelectQueryStruct qs) {
 		if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY
 				|| qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_FRAME_QUERY) {
-			this.headerInfoFromIterator = true;
+			this.grabFromWrapper = true;
 			setSortInfo(new ArrayList<Map<String, Object>>());
 			setFilterInfo(new GenRowFilters());
 		} else {
@@ -427,17 +428,17 @@ public class BasicIteratorTask extends AbstractTask {
 			// set this at the end because i dont want to
 			// get the iterator in the constructor
 			// of this class
-			this.headerTypesNeedReading = true;
+			this.grabTypesFromWrapper = true;
 		}
 	}
 
 	@Override
 	public List<Map<String, Object>> getHeaderInfo() {
-		if (this.headerInfoFromIterator && (this.headerInfo == null || this.headerInfo.isEmpty())) {
+		if (this.grabFromWrapper && (this.headerInfo == null || this.headerInfo.isEmpty())) {
 			setHeaderInfo(null);
-		} else if (this.headerTypesNeedReading) {
+		} else if (this.grabTypesFromWrapper) {
 			setHeaderInfo(this.headerInfo);
-			this.headerTypesNeedReading = false;
+			this.grabTypesFromWrapper = false;
 		}
 		return this.headerInfo;
 	}

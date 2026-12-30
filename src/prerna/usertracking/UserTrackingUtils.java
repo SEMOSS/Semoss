@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.usertracking;
 
+import java.sql.Connection;
 import java.sql.Timestamp;
 import java.util.Set;
 import java.util.UUID;
@@ -37,12 +38,10 @@ import org.javatuples.Pair;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
-import prerna.security.SessionIds;
+import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
@@ -78,14 +77,12 @@ public class UserTrackingUtils {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
-		EngineUsageUtils.update(queriedDatabaseIds, insightId, projectId);
+		EngineUsageUtils.update(queriedDatabaseIds, insightId, insightId);
 	}
 
 	/**
 	 * Removes all user-tracking rows for an engine (usage, views, and votes). No-op
-	 * when user tracking is disabled. The three tables are cleared in one write on
-	 * the shared executor, so the rows are removed from all of them or from none; a
-	 * failure is logged and not thrown.
+	 * when user tracking is disabled.
 	 *
 	 * @param engineId the id of the engine being deleted
 	 */
@@ -93,21 +90,11 @@ public class UserTrackingUtils {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
-		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
 		String[] queries = { "DELETE FROM ENGINE_USES where ENGINEID = ?",
 				"DELETE FROM ENGINE_VIEWS where ENGINEID = ?", "DELETE FROM USER_CATALOG_VOTES WHERE ENGINEID = ?" };
-		try {
-			QueryExecutionUtility.write(userTrackingDb, connection -> {
-				for (String query : queries) {
-					QueryExecutionUtility.executeUpdate(connection, query, ps -> {
-						int index = 1;
-						ps.setString(index++, engineId);
-					});
-				}
-				return null;
-			});
-		} catch (Exception e) {
-			classLogger.error("Failed to delete user-tracking rows for engine {}", engineId, e);
+
+		for (String query : queries) {
+			doDeleteEngine(query, engineId);
 		}
 	}
 
@@ -214,30 +201,47 @@ public class UserTrackingUtils {
 	 * Records that a user opened an insight. No-op when user tracking is disabled.
 	 *
 	 * @param insightId the id of the opened insight
-	 * @param opener    the id and login type of the user who opened it; the type is
-	 *                  null when it is not known
+	 * @param userId    the id of the user who opened it
 	 * @param origin    where the open originated from
 	 */
-	public static void trackInsightOpen(String insightId, Pair<String, String> opener, String origin) {
+	public static void trackInsightOpen(String insightId, String userId, String origin) {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-		String query = "INSERT INTO INSIGHT_OPENS (INSIGHTID, USERID, TYPE, OPENED_ON, ORIGIN) VALUES (?, ?, ?, ?, ?)";
+		String query = "INSERT INTO INSIGHT_OPENS (INSIGHTID, USERID, OPENED_ON, ORIGIN) " + "VALUES (?, ?, ?, ?)";
 		try {
 			QueryExecutionUtility.executeUpdate(userTrackingDb, query, ps -> {
 				int index = 1;
 				ps.setString(index++, insightId);
-				ps.setString(index++, opener.getValue0());
-				userTrackingDb.getQueryUtil().setNullableString(ps, index++, opener.getValue1());
+				ps.setString(index++, userId);
 				ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
 				ps.setString(index++, origin);
 
 				// execute
 			});
 		} catch (Exception e) {
-			classLogger.error("Failed to track insight open for insight {} by user {} of type {} (origin {})",
-					insightId, opener.getValue0(), opener.getValue1(), origin, e);
+			classLogger.error("Failed to track insight open for insight {} by user {} (origin {})", insightId, userId,
+					origin, e);
+		}
+	}
+
+	/**
+	 * Executes a single engine-scoped delete statement, binding the engine id as
+	 * the sole parameter.
+	 *
+	 * @param query    the parameterized delete statement to run
+	 * @param engineId the engine id to bind
+	 */
+	private static void doDeleteEngine(String query, String engineId) {
+		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
+		try {
+			QueryExecutionUtility.executeUpdate(userTrackingDb, query, ps -> {
+				int index = 1;
+				ps.setString(index++, engineId);
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to delete user-tracking rows for engine {} [query: {}]", engineId, query, e);
 		}
 	}
 
@@ -302,10 +306,8 @@ public class UserTrackingUtils {
 	}
 
 	/**
-	 * Registers a user login/session with the configured user tracker, which keeps
-	 * the session's hash ({@link SessionIds#hash(String)}), never the session id.
-	 * No-op when user tracking is disabled; logs and skips if no tracker is
-	 * available.
+	 * Registers a user login/session with the configured user tracker. No-op when
+	 * user tracking is disabled; logs and skips if no tracker is available.
 	 *
 	 * @param sessionId the HTTP session id
 	 * @param ip        the originating client IP
@@ -322,11 +324,10 @@ public class UserTrackingUtils {
 		if (ut == null) {
 			classLogger.error("Could not find user tracker. User Session/IP Data will not be saved.");
 		} else {
-			String sessionHash = SessionIds.hash(sessionId);
 			try {
-				ut.registerLogin(sessionHash, ip, user, ap);
+				ut.registerLogin(sessionId, ip, user, ap);
 			} catch (Exception e) {
-				classLogger.error("Failed to register login user tracking for session {}", sessionHash, e);
+				classLogger.error("Failed to register login user tracking for session {}", sessionId, e);
 			}
 		}
 
@@ -335,9 +336,8 @@ public class UserTrackingUtils {
 	}
 
 	/**
-	 * Marks the given session as ended with the configured user tracker, found by
-	 * the session's hash, as it was registered. No-op when user tracking is
-	 * disabled.
+	 * Marks the given session as ended with the configured user tracker. No-op when
+	 * user tracking is disabled.
 	 *
 	 * @param sessionId the HTTP session id that ended
 	 */
@@ -349,7 +349,7 @@ public class UserTrackingUtils {
 		if (ut == null) {
 			throw new IllegalArgumentException("Could not find user tracker.");
 		}
-		ut.registerLogout(SessionIds.hash(sessionId));
+		ut.registerLogout(sessionId);
 	}
 
 	// End of User tracking methods
@@ -370,53 +370,46 @@ public class UserTrackingUtils {
 			utoc.remakeOwl(userTrackingDb);
 		}
 
-		QueryExecutionUtility.writeInStages(userTrackingDb,
-				new JdbcStage("tables", "Creating the user tracking tables and columns",
-						conn -> AbstractOwlCreator.syncSchema(userTrackingDb, conn, utoc.getDBSchema())));
-		syncIndexes(userTrackingDb, utoc);
+		Connection conn = null;
+		try {
+			conn = userTrackingDb.getConnection();
+			AbstractOwlCreator.syncSchema(userTrackingDb, conn, utoc.getDBSchema());
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, conn, null, null);
+		}
+		syncAuditIndexes(userTrackingDb);
 		AuditChainStore.initialize(userTrackingDb);
+		UserAuditTrailUtils.clearLegacyRawSessionIds(userTrackingDb);
 	}
 
 	/**
-	 * Gives the INSIGHT_OPENS rows stored with no login type the type of their user
-	 * id's oldest login, on a thread of its own so startup does not wait for it.
-	 * Each server types the users in its own random order, one commit per user
-	 * ({@link RowsWithNoLoginTypeMigration#fillInBackground}). Call it after
-	 * {@link #initUserTrackerDatabase()}.
-	 */
-	public static void fillInsightOpenLoginTypesInBackground() {
-		RowsWithNoLoginTypeMigration.fillInBackground(SystemEngineRegistry.getUserTrackingDb(), "INSIGHT_OPENS",
-				"USERID", "TYPE", null, null);
-	}
-
-	/**
-	 * Creates the indexes the OWL creator declares: the audit trail and insight
-	 * open indexes, ENGINE_VIEWS_ENGINE_DATE_UNIQUE, which keeps one ENGINE_VIEWS
-	 * row per engine and day, and USER_CATALOG_VOTES_USER_ENGINE_UNIQUE, which
-	 * keeps one vote per login and engine. The stages run on one connection, each
-	 * committed before the next: the plain indexes first, so nothing after them
-	 * holds them back, then the rows the unique keys refuse are cleared, as
-	 * {@link EngineViewsUniqueKeyMigration} and
-	 * {@link CatalogVotesUniqueKeyMigration} describe, then the unique keys are
-	 * created. A failure stops the stages after it, is logged and never blocks
-	 * startup; the next start runs the stages again.
+	 * Creates the audit trail indexes in their own transaction. Indexes only speed
+	 * up the admin audit query, so a failure is logged and never blocks startup.
 	 *
 	 * @param userTrackingDb the user tracking database
-	 * @param owlCreator     the creator that declares the indexes
 	 */
-	static void syncIndexes(IRDBMSEngine userTrackingDb, UserTrackingOwlCreator owlCreator) {
+	private static void syncAuditIndexes(IRDBMSEngine userTrackingDb) {
+		Connection conn = null;
 		try {
-			QueryExecutionUtility.writeInStages(userTrackingDb,
-					new JdbcStage("indexes", "Creating the user tracking indexes",
-							conn -> owlCreator.syncPlainIndexes(userTrackingDb, conn)),
-					EngineViewsUniqueKeyMigration.removeKeylessRows(),
-					EngineViewsUniqueKeyMigration.mergeDuplicateDays(),
-					CatalogVotesUniqueKeyMigration.removeKeylessRows(),
-					CatalogVotesUniqueKeyMigration.removeDuplicates(),
-					new JdbcStage("unique keys", "Creating the user tracking unique keys",
-							conn -> owlCreator.syncUniqueIndexes(userTrackingDb, conn)));
+			conn = userTrackingDb.getConnection();
+			AbstractOwlCreator.syncIndexes(userTrackingDb, conn, UserTrackingOwlCreator.getIndexes());
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
 		} catch (Exception e) {
-			classLogger.warn("Unable to create the user tracking indexes", e);
+			classLogger.warn("Unable to create the audit trail indexes", e);
+			try {
+				if (conn != null && !conn.getAutoCommit()) {
+					conn.rollback();
+				}
+			} catch (Exception rollbackException) {
+				classLogger.warn("Unable to roll back the audit trail index creation", rollbackException);
+			}
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, conn, null, null);
 		}
 	}
 

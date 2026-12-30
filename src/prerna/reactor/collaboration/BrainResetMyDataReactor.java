@@ -28,8 +28,6 @@
 package prerna.reactor.collaboration;
 
 import prerna.collaboration.BrainResetUtils;
-import prerna.collaboration.CollaborationBrand;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 // BrainResetMyData(confirm=["reset"]);
@@ -46,16 +44,22 @@ public class BrainResetMyDataReactor extends AbstractCollaborationReactor {
 	public NounMetadata execute() {
 		// the word itself, so a stray call never wipes anything
 		if (!"reset".equals(getString(CONFIRM))) {
-			throw new IllegalArgumentException("Pass confirm=[\"reset\"] to delete all of your " + CollaborationBrand.name() + " data");
+			throw new IllegalArgumentException("Pass confirm=[\"reset\"] to delete all of your Collaboration data");
 		}
 		return mapResult(BrainResetUtils.resetMyData(getUser()));
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Deletes all of the caller's Collaboration data (profile, people, topics, threads, rules, work items, "
-						+ "jobs) so onboarding starts fresh; keeps the Microsoft link")
-				.key(CONFIRM, "Must be \"reset\"");
+	public String getReactorDescription() {
+		return "Deletes all of the caller's Collaboration data (profile, people, topics, threads, rules, work items, "
+				+ "jobs) so onboarding starts fresh; keeps the Microsoft link";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (CONFIRM.equals(key)) {
+			return "Must be \"reset\"";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

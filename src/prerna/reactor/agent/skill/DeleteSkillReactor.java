@@ -34,16 +34,12 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteProjectRunner;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.AuditEventType;
@@ -103,31 +99,10 @@ public class DeleteSkillReactor extends AbstractReactor {
 			throw new IllegalArgumentException("skillId is required");
 		}
 
-		// When skill deletes are kept for admins, this reactor refuses every caller,
-		// admins included; admins delete through AdminDeleteSkillReactor
-		if (CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.DELETE)) {
+		if (AbstractSecurityUtils.adminOnlySkillDelete()) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
-		// A refused delete throws an IllegalArgumentException; only a delete that
-		// failed part way comes back as an error result
-		try {
-			delete(user, skillId);
-		} catch (IllegalStateException e) {
-			return getError(e.getMessage());
-		}
-		return new NounMetadata(true, PixelDataType.BOOLEAN);
-	}
-
-	/**
-	 * Deletes a skill the user owns, with its workspace refs, after the same checks
-	 * the reactor makes. Admin-only deletion is the caller's to check.
-	 *
-	 * @throws IllegalArgumentException when the skill is built in, not the user's,
-	 *                                  or not a skill
-	 * @throws IllegalStateException    when the delete itself fails
-	 */
-	public static void delete(User user, String skillId) {
 		// built-in platform skills ship with the distribution and reload at boot;
 		// deleting one would remove its folder + smss with no way to restore it
 		if (SystemDefaultEngines.getSystemSkills().contains(skillId)) {
@@ -153,22 +128,23 @@ public class DeleteSkillReactor extends AbstractReactor {
 
 		try {
 			ModelInferenceLogsUtils.detachSkillFromAllWorkspaces(skillId);
-			deleteProject(user, project);
+			deleteProject(project);
 			if (ClusterUtil.IS_CLUSTER) {
 				Thread.ofVirtual().start(new DeleteProjectRunner(skillId));
 			}
 		} catch (Exception e) {
 			classLogger.error("Failed to delete skill '{}'.", skillId, e);
-			throw new IllegalStateException("Error during skill delete: " + e.getMessage(), e);
+			return getError("Error during skill delete: " + e.getMessage());
 		}
 		UserAuditTrailUtils.recordResourceEvent(user, AuditEventType.SKILL_DELETE, AuditTargetType.SKILL, skillId,
 				project.getProjectName(), skillId, null, null, null);
+		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
 
-	private static boolean deleteProject(User user, IProject project) {
+	private boolean deleteProject(IProject project) {
 		String projectId = project.getProjectId();
 		UploadUtilities.removeProjectFromDIHelper(projectId);
-		SecurityProjectUtils.deleteProject(user, projectId);
+		SecurityProjectUtils.deleteProject(projectId);
 		UserTrackingUtils.deleteProject(projectId);
 		try {
 			project.delete();
@@ -179,10 +155,16 @@ public class DeleteSkillReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Deletes a skill: WORKSPACE_RESOURCE__ refs, CONFIG_JSON mirrors, and the underlying skill-project. "
-						+ "Built-in platform skills cannot be deleted")
-				.key(SKILL_ID, "Identifier of the skill to delete (== underlying project id)");
+	public String getReactorDescription() {
+		return "Deletes a skill: WORKSPACE_RESOURCE__ refs, CONFIG_JSON mirrors, and the underlying skill-project. "
+				+ "Built-in platform skills cannot be deleted";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (SKILL_ID.equals(key)) {
+			return "Identifier of the skill to delete (== underlying project id)";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }
