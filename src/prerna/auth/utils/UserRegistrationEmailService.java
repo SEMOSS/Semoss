@@ -34,8 +34,9 @@ import java.nio.file.Paths;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import jakarta.mail.Session;
 import prerna.auth.PasswordRequirements;
-import prerna.engine.impl.function.mail.engine.SMTPFunctionEngine;
+import prerna.util.EmailUtility;
 import prerna.util.SocialPropertiesUtil;
 import prerna.util.Utility;
 
@@ -63,8 +64,6 @@ public final class UserRegistrationEmailService {
 
 				instance = new UserRegistrationEmailService();
 				String baseFolder = Utility.getBaseFolder();
-				// The templates are in emailTemplates under the base folder, joined with
-				// one separator whether or not the base folder ends in one
 				if (baseFolder.endsWith("/") || baseFolder.endsWith("\\")) {
 					instance.emailTemplatesFolder = baseFolder + instance.EMAIL_TEMPLATES_FOLDER + "/";
 				} else {
@@ -78,11 +77,7 @@ public final class UserRegistrationEmailService {
 
 	public boolean sendPasswordResetRequestEmail(String recipient, String customUrl, String customEmailSubject) {
 		SocialPropertiesUtil socialProps = SocialPropertiesUtil.getInstance();
-		SMTPFunctionEngine mailEngine = socialProps.getSmtpEngine();
-		if (mailEngine == null) {
-			classLogger.error("Cannot send the password reset request email, no mail server is configured");
-			return false;
-		}
+		Session emailSession = socialProps.getEmailSession();
 		String sender = socialProps.getSmtpSender();
 		String subject = customEmailSubject;
 		if (subject == null || (subject = subject.trim()).isEmpty()) {
@@ -108,18 +103,14 @@ public final class UserRegistrationEmailService {
 		}
 
 		// send email
-		boolean success = mailEngine.sendEmail(recipients, ccRecipients, bccRecipients, sender, subject, message,
-				isHtml, attachments);
+		boolean success = EmailUtility.sendEmail(emailSession, recipients, ccRecipients, bccRecipients, sender, subject,
+				message, isHtml, attachments);
 		return success;
 	}
 
 	public boolean sendPasswordResetSuccessEmail(String recipient, String customEmailSubject) {
 		SocialPropertiesUtil socialProps = SocialPropertiesUtil.getInstance();
-		SMTPFunctionEngine mailEngine = socialProps.getSmtpEngine();
-		if (mailEngine == null) {
-			classLogger.error("Cannot send the password reset success email, no mail server is configured");
-			return false;
-		}
+		Session emailSession = socialProps.getEmailSession();
 		String sender = socialProps.getSmtpSender();
 		String subject = customEmailSubject;
 		if (subject == null || (subject = subject.trim()).isEmpty()) {
@@ -144,9 +135,17 @@ public final class UserRegistrationEmailService {
 		}
 
 		// send email
-		boolean success = mailEngine.sendEmail(recipients, ccRecipients, bccRecipients, sender, subject, message,
-				isHtml, attachments);
+		boolean success = EmailUtility.sendEmail(emailSession, recipients, ccRecipients, bccRecipients, sender, subject,
+				message, isHtml, attachments);
 		return success;
 	}
+
+//	public static void main(String[] args) {
+//		TestUtilityMethods.loadDIHelper("/Users/mahkhalil/development/workspace/Semoss_Dev/RDF_Map.prop");
+//		UserRegistrationEmailService emailInstance = UserRegistrationEmailService.getInstance();
+//		emailInstance.sendPasswordResetRequestEmail("***REMOVED***", 
+//				"http://localhost:8080/Monolith_Dev/resetPassword/index.html?token=***REMOVED***", 
+//				null);
+//	}
 
 }

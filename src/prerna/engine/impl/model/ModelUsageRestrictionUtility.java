@@ -27,277 +27,862 @@
  *******************************************************************************/
 package prerna.engine.impl.model;
 
+import java.time.DayOfWeek;
+import java.time.LocalTime;
+import java.time.Duration;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
-import com.google.gson.Gson;
-
 import prerna.auth.User;
-import prerna.engine.api.IModelEngine;
+import prerna.auth.utils.SecurityEntityDefaultTokenUtils;
+import prerna.auth.utils.SecurityModelTokenUtils;
+import prerna.auth.utils.SecurityPrincipalTokenLimitUtils;
+import prerna.auth.utils.SecurityRoomTokenUtils;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.responses.AbstractModelEngineResponse;
-import prerna.engine.impl.model.usage.ModelUsageGuard;
-import prerna.engine.impl.model.usage.ModelUsageReport;
-import prerna.engine.impl.model.usage.ModelUsageRequest;
-import prerna.engine.impl.model.usage.AdmittedModelCall;
-import prerna.util.ValueUtils;
+import prerna.util.Constants;
+import prerna.util.Utility;
 
-/**
- * Where the model engines enter usage limit enforcement: admit a call before it
- * runs, pass its ceiling to the Python call, and bill it when it ends. The
- * rules live in {@link ModelUsageGuard}.
- *
- * <ol>
- * <li>{@link #admit}: refuses the call or reserves for it, and returns its
- * {@link AdmittedModelCall}.</li>
- * <li>{@link #withUsageCeiling}: adds the usage the call has left to the call's
- * parameters as {@code usage_ceiling}, for an engine whose Python client fits
- * the call in it; a router model passes its own on, and the lesser of the two
- * is sent.</li>
- * <li>{@link #bill} or {@link #billEmbeddings} when the call ends, or
- * {@code admittedCall.release()} when it fails, then the call's usage goes on
- * the response.</li>
- * </ol>
- */
 public final class ModelUsageRestrictionUtility {
 
-	private static final Gson GSON = new Gson();
+	// exception Message for throttle limit
+	public static final String USER_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Token limit exceeded for user level : You have used %d tokens, but the limit is %d";
+	public static final String USER_RESPONSE_TIME_LIMIT_EXCEEDED_MESSAGE = "Response time limit exceeded for user level : You have reached %.2f seconds, but the limit is %.2f seconds.";
+	public static final String ENGINE_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Token limit exceeded for engine level: You have used %d tokens, but the limit is %d";
+	public static final String ENGINE_RESPONSE_TIME_LIMIT_EXCEEDED_MESSAGE = "Response time limit exceeded for engine level : You have reached %.2f seconds, but the limit is %.2f seconds.";
+	public static final String ENGINE_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Input token limit exceeded for engine level: You have used %d input tokens, but the limit is %d";
+	public static final String ENGINE_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Output token limit exceeded for engine level: You have used %d output tokens, but the limit is %d";
+	public static final String PROJECT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Token limit exceeded for project level: You have used %d tokens, but the limit is %d";
+	public static final String PROJECT_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Input token limit exceeded for project level: You have used %d input tokens, but the limit is %d";
+	public static final String PROJECT_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Output token limit exceeded for project level: You have used %d output tokens, but the limit is %d";
+	public static final String PROJECT_RESPONSE_TIME_LIMIT_EXCEEDED_MESSAGE = "Response time limit exceeded for project level : You have reached %.2f seconds, but the limit is %.2f seconds.";
+	public static final String PLATFORM_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Token limit exceeded for model platform level: This model has used %d tokens, but the limit is %d";
+	public static final String PLATFORM_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Input token limit exceeded for model platform level: This model has used %d input tokens, but the limit is %d";
+	public static final String PLATFORM_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Output token limit exceeded for model platform level: This model has used %d output tokens, but the limit is %d";
+	public static final String PLATFORM_RESPONSE_TIME_LIMIT_EXCEEDED_MESSAGE = "Response time limit exceeded for model platform level: This model has reached %.2f seconds, but the limit is %.2f seconds.";
+	public static final String TEAM_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Token limit exceeded for team level: You have used %d tokens, but the limit is %d";
+	public static final String TEAM_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Input token limit exceeded for team level: You have used %d input tokens, but the limit is %d";
+	public static final String TEAM_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Output token limit exceeded for team level: You have used %d output tokens, but the limit is %d";
+	public static final String TEAM_RESPONSE_TIME_LIMIT_EXCEEDED_MESSAGE = "Response time limit exceeded for team level: You have reached %.2f seconds, but the limit is %.2f seconds.";
+	private static final String LIMIT_SCOPE_KEY = "__limitScope";
+	private static final String LIMIT_SCOPE_USER = "USER";
+	private static final String LIMIT_SCOPE_TEAM = "TEAM";
 
-	private static final String[] MAX_TOKENS_PARAMS = { AbstractModelEngine.MAX_TOKENS, "max_completion_tokens",
-			"max_output_tokens", "max_new_tokens" };
+	// Room-level token limit messages
+	public static final String ROOM_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Token limit exceeded for room level: This room has used %d tokens, but the limit is %d";
+	public static final String ROOM_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Input token limit exceeded for room level: This room has used %d input tokens, but the limit is %d";
+	public static final String ROOM_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE = "Output token limit exceeded for room level: This room has used %d output tokens, but the limit is %d";
 
-	private ModelUsageRestrictionUtility() {
-
+	/**
+	 * 
+	 * @param user
+	 * @param engineId
+	 * @return
+	 */
+	public static Map<String, Object> getModelUsageRestriction(User user, String engineId) {
+		return getModelUsageRestriction(user, engineId, null, null);
 	}
 
 	/**
-	 * Admits a call under the usage limits that apply to the person calling,
-	 * through {@link ModelUsageGuard}: it reserves what the call may use, or
-	 * refuses it.
-	 *
-	 * @param user    the person calling, or null for a call SEMOSS makes itself
-	 * @param engine  the model
-	 * @param request what the call asks for
-	 * @return the admitted call
-	 * @throws prerna.engine.impl.model.usage.ModelUsageLimitException when a limit
-	 *                                                                 refuses the
-	 *                                                                 call
+	 * 
+	 * @param user
+	 * @param engineId
+	 * @param projectId
+	 * @return
 	 */
-	public static AdmittedModelCall admit(User user, IModelEngine engine, ModelUsageRequest request) {
-		AdmittedModelCall admittedCall = ModelUsageGuard.admit(user, engine, request);
-		return admittedCall == null ? AdmittedModelCall.none() : admittedCall;
+	public static Map<String, Object> getModelUsageRestriction(User user, String engineId, String projectId) {
+		return getModelUsageRestriction(user, engineId, projectId, null);
 	}
 
 	/**
-	 * Takes the {@code usage_ceiling} a router model passes on out of the
-	 * parameters. It is taken out, rather than left in, so the engine sends one
-	 * ceiling: the lesser of the one passed on and its own.
+	 * Check all applicable usage restrictions for a user on a model engine in
+	 * priority order of room policy, engine, project, user.
 	 *
-	 * @param parameters the call's parameters, or null
-	 * @return the ceiling passed on, or null
+	 *
+	 * @param user      the requesting user
+	 * @param engineId  the model engine id
+	 * @param projectId optional project id for project-level checks
+	 * @param roomId    optional room id for room-usage checks against the platform
+	 *                  room policy
+	 * @return map with restriction mode and current/max values for the response payload
 	 */
-	public static Object takeUsageCeiling(Map<String, Object> parameters) {
-		return parameters == null ? null : parameters.remove(AdmittedModelCall.USAGE_CEILING);
+	public static Map<String, Object> getModelUsageRestriction(User user, String engineId, String projectId, String roomId) {
+		Map<String, Object> userRestrictionMap = new HashMap<>();
+		ZonedDateTime currentDateTime = Utility.getCurrentZonedDateTimeUTC();
+
+		// platform room-policy check against this room's usage
+		if (roomId != null && !roomId.trim().isEmpty()) {
+			checkRoomLevelRestriction(user, roomId, userRestrictionMap);
+		}
+
+		checkModelPlatformRestriction(engineId, currentDateTime);
+		checkEngineLevelRestriction(user, engineId, currentDateTime, userRestrictionMap);
+
+		if (projectId != null && !projectId.trim().isEmpty()) {
+			checkProjectLevelRestriction(user, engineId, projectId, currentDateTime, userRestrictionMap);
+		}
+
+		return userRestrictionMap;
 	}
 
-	/**
-	 * Adds the call's ceiling to its parameters as {@code usage_ceiling}, for an
-	 * engine whose Python client fits the call's output in it.
-	 *
-	 * @param parameters   the call's parameters, or null
-	 * @param admittedCall the admitted call
-	 * @param passedOn     a ceiling a router model passed on, or null
-	 * @return a copy of the parameters with {@code usage_ceiling}, the lesser of
-	 *         the admitted call's and the one passed on; the parameters themselves
-	 *         when there is no ceiling
-	 */
-	public static Map<String, Object> withUsageCeiling(Map<String, Object> parameters, AdmittedModelCall admittedCall,
-			Object passedOn) {
-		Map<String, Object> ceiling = mergeCeilings(admittedCall == null ? null : admittedCall.pythonCeiling(),
-				ceilingMap(passedOn));
-		if (ceiling == null) {
-			return parameters;
-		}
-		// a copy, so the ceiling of one call never stays on parameters a caller
-		// reuses
-		Map<String, Object> withCeiling = parameters == null ? new HashMap<>() : new HashMap<>(parameters);
-		withCeiling.put(AdmittedModelCall.USAGE_CEILING, ceiling);
-		return withCeiling;
-	}
-
-	/**
-	 * Combines this model's ceiling with one a router model passed on, so a routed
-	 * call fits within both. Each safety setting takes the stricter value.
-	 *
-	 * @param ours     this model's ceiling, or null
-	 * @param passedOn a router's ceiling, or null
-	 * @return the lesser of the two for tokens and for cost, with this model's
-	 *         rates, or null when neither has a ceiling
-	 */
-	static Map<String, Object> mergeCeilings(Map<String, Object> ours, Map<String, Object> passedOn) {
-		if (ours == null) {
-			return passedOn;
-		}
-		if (passedOn == null) {
-			return ours;
-		}
-		// the routed call must fit in what both the router and its own model have left,
-		// so each
-		// amount is the lesser and each safety setting the stricter
-		Map<String, Object> merged = new LinkedHashMap<>(ours);
-		merged.put("tokens", lesser(ours.get("tokens"), passedOn.get("tokens")));
-		Object cost = lesser(ours.get("cost_micros"), passedOn.get("cost_micros"));
-		merged.put("cost_micros", cost);
-		// this model's rates price its own call; the router's are used only when
-		// this model has no cost limit of its own
-		if (cost != null && merged.get("rates") == null) {
-			merged.put("rates", passedOn.get("rates"));
-		}
-		merged.put("min_output_tokens", greater(ours.get("min_output_tokens"), passedOn.get("min_output_tokens")));
-		merged.put("margin", greater(ours.get("margin"), passedOn.get("margin")));
-		return merged;
-	}
-
-	/**
-	 * Reads the {@code usage_ceiling} a router model passed on into a map.
-	 *
-	 * @param ceiling the {@code usage_ceiling} argument, or null
-	 * @return the ceiling passed on, as a map, whether it came as a map or as JSON
-	 *         text; null when there is none or it cannot be read
-	 */
-	@SuppressWarnings("unchecked")
-	private static Map<String, Object> ceilingMap(Object ceiling) {
-		if (ceiling instanceof Map) {
-			return (Map<String, Object>) ceiling;
-		}
-		if (ceiling instanceof String && !((String) ceiling).isBlank()) {
-			try {
-				return GSON.fromJson((String) ceiling, Map.class);
-			} catch (RuntimeException e) {
-				return null;
-			}
-		}
-		return null;
-	}
-
-	/**
-	 * Picks the lesser of two amounts left. One that is missing does not count.
-	 *
-	 * @param a an amount, or null
-	 * @param b another amount, or null
-	 * @return the lesser one as a whole number, or null when both are missing
-	 */
-	private static Object lesser(Object a, Object b) {
-		if (!(a instanceof Number)) {
-			return b instanceof Number ? ((Number) b).longValue() : null;
-		}
-		if (!(b instanceof Number)) {
-			return ((Number) a).longValue();
-		}
-		return Math.min(((Number) a).longValue(), ((Number) b).longValue());
-	}
-
-	/**
-	 * Picks the greater of two values the output or the margin must keep to. One
-	 * that is missing does not count.
-	 *
-	 * @param a a value, or null
-	 * @param b another value, or null
-	 * @return the greater one, or null when both are missing
-	 */
-	private static Object greater(Object a, Object b) {
-		if (!(a instanceof Number)) {
-			return b;
-		}
-		if (!(b instanceof Number)) {
-			return a;
-		}
-		return ((Number) a).doubleValue() >= ((Number) b).doubleValue() ? a : b;
-	}
-
-	/**
-	 * Bills a call that ended and puts its {@code usageRestriction} and
-	 * {@code usageLimits} on the response.
-	 *
-	 * @param admittedCall the admitted call, or null
-	 * @param response     the model's response, or null when it reported nothing
-	 * @param inputTime    when the call started
-	 * @param outputTime   when it ended
-	 * @return the call's cost in millionths of a dollar, or null when the model has
-	 *         no known prices
-	 */
-	public static Long bill(AdmittedModelCall admittedCall, AbstractModelEngineResponse<?> response,
-			ZonedDateTime inputTime, ZonedDateTime outputTime) {
-		if (admittedCall == null) {
-			return null;
-		}
-		Long cost = admittedCall.bill(ModelUsageReport.of(response, inputTime, outputTime));
-		attach(admittedCall, response);
-		return cost;
-	}
-
-	/**
-	 * Bills an embeddings call that ended, priced per input token, and puts its
-	 * usage on the response.
-	 *
-	 * @param admittedCall the admitted call, or null
-	 * @param response     the model's response
-	 * @param inputTime    when the call started
-	 * @param outputTime   when it ended
-	 * @return the call's cost in millionths of a dollar, or null when the model has
-	 *         no known prices
-	 */
-	public static Long billEmbeddings(AdmittedModelCall admittedCall, AbstractModelEngineResponse<?> response,
-			ZonedDateTime inputTime, ZonedDateTime outputTime) {
-		if (admittedCall == null) {
-			return null;
-		}
-		Long cost = admittedCall.bill(ModelUsageReport.of(response, inputTime, outputTime).asEmbeddings());
-		attach(admittedCall, response);
-		return cost;
-	}
-
-	/**
-	 * Puts a billed call's {@code usageRestriction} and {@code usageLimits} on its
-	 * response, when the admitted call has them.
-	 *
-	 * @param admittedCall an admitted call that has been billed
-	 * @param response     the response to put its usage on, or null
-	 */
-	public static void attach(AdmittedModelCall admittedCall, AbstractModelEngineResponse<?> response) {
-		if (admittedCall == null || response == null) {
+	private static void checkModelPlatformRestriction(String engineId, ZonedDateTime currentDateTime) {
+		List<Map<String, Object>> platformLimits = SecurityModelTokenUtils.getModelTokenLimits(engineId);
+		if (platformLimits == null || platformLimits.isEmpty()) {
 			return;
 		}
-		Map<String, Object> restriction = admittedCall.responseUsageRestriction();
-		if (restriction != null) {
-			response.setUsageRestriction(restriction);
-		}
-		Map<String, Object> limits = admittedCall.responseUsageLimits(response.isUsageCapped());
-		if (limits != null) {
-			response.setUsageLimits(limits);
-		}
-	}
 
-	/**
-	 * Reads the most output a call asks for from its parameters, which bounds the
-	 * estimate the call is reserved for.
-	 *
-	 * @param parameters      the call's parameters, or null
-	 * @param engineMaxTokens the model's maximum output tokens, or 0 when unknown
-	 * @return the most output the call asks for: the caller's maximum, under any of
-	 *         the names the Python clients accept, or else the model's; null when
-	 *         neither is known
-	 */
-	public static Long requestedMaxTokens(Map<String, Object> parameters, long engineMaxTokens) {
-		if (parameters != null) {
-			for (String key : MAX_TOKENS_PARAMS) {
-				Long value = ValueUtils.toPositiveLongOrNull(parameters.get(key));
-				if (value != null) {
-					return value;
+		for (Map<String, Object> limit : platformLimits) {
+			if (!isActive(limit.get("isActive"))) {
+				continue;
+			}
+
+			String frequency = (String) limit.get("usageFrequency");
+			Number maxTokens = (Number) limit.get("maxTokens");
+			Number maxInputTokens = (Number) limit.get("maxInputTokens");
+			Number maxOutputTokens = (Number) limit.get("maxOutputTokens");
+			Number maxResponseTime = (Number) limit.get("maxResponseTime");
+
+			if (!hasConfiguredLimit(Constants.MODEL_TOKEN_RESTRICTION_VALUE, maxTokens, maxInputTokens, maxOutputTokens,
+					maxResponseTime)) {
+				continue;
+			}
+
+			if (!Utility.isModelInferenceLogsEnabled()) {
+				throw new IllegalArgumentException(
+						"Model restrictions have been enabled but not properly configured on the platform. Please reach out to a system administrator");
+			}
+
+			if (maxTokens != null && maxTokens.longValue() >= 0) {
+				Number combinedUsage = ModelInferenceLogsUtils.getTotalTokensForEngine(
+						Constants.MODEL_TOKEN_RESTRICTION_VALUE, engineId, currentDateTime, frequency, null);
+				if (combinedUsage.longValue() > maxTokens.longValue()) {
+					throw new IllegalArgumentException(String.format(PLATFORM_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+							combinedUsage.longValue(), maxTokens.longValue()));
+				}
+			}
+			if (maxInputTokens != null && maxInputTokens.longValue() >= 0) {
+				Number inputUsage = ModelInferenceLogsUtils.getTotalTokensForEngine(
+						Constants.MODEL_TOKEN_RESTRICTION_VALUE, engineId, currentDateTime, frequency, "INPUT");
+				if (inputUsage.longValue() > maxInputTokens.longValue()) {
+					throw new IllegalArgumentException(String.format(PLATFORM_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+							inputUsage.longValue(), maxInputTokens.longValue()));
+				}
+			}
+			if (maxOutputTokens != null && maxOutputTokens.longValue() >= 0) {
+				Number outputUsage = ModelInferenceLogsUtils.getTotalTokensForEngine(
+						Constants.MODEL_TOKEN_RESTRICTION_VALUE, engineId, currentDateTime, frequency, "RESPONSE");
+				if (outputUsage.longValue() > maxOutputTokens.longValue()) {
+					throw new IllegalArgumentException(String.format(PLATFORM_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+							outputUsage.longValue(), maxOutputTokens.longValue()));
+				}
+			}
+			if (maxResponseTime != null && maxResponseTime.doubleValue() >= 0) {
+				Number computeUsage = ModelInferenceLogsUtils.getTotalTokensForEngine(
+						Constants.MODEL_COMPUTE_TIME_RESTRICTION_VALUE, engineId, currentDateTime, frequency, null);
+				if (computeUsage.doubleValue() > maxResponseTime.doubleValue()) {
+					throw new IllegalArgumentException(String.format(PLATFORM_RESPONSE_TIME_LIMIT_EXCEEDED_MESSAGE,
+							computeUsage.doubleValue(), maxResponseTime.doubleValue()));
 				}
 			}
 		}
-		return engineMaxTokens > 0 ? engineMaxTokens : null;
+	}
+
+	private static void checkEngineLevelRestriction(User user, String engineId, ZonedDateTime currentDateTime,
+			Map<String, Object> userRestrictionMap) {
+		List<Map<String, Object>> engineUserTokenLimits = SecurityPrincipalTokenLimitUtils
+				.getApplicableEngineUserTokenLimits(user, engineId);
+		List<Map<String, Object>> specificUserCandidates = new java.util.ArrayList<>();
+		for (Map<String, Object> limit : engineUserTokenLimits) {
+			if (!hasActiveConfiguredPrincipalLimit(limit)) {
+				continue;
+			}
+			specificUserCandidates.add(markLimitScope(limit, LIMIT_SCOPE_USER));
+		}
+
+		List<Map<String, Object>> engineTeamTokenLimits = SecurityPrincipalTokenLimitUtils
+				.getApplicableEngineTeamTokenLimits(user, engineId);
+		List<Map<String, Object>> specificTeamCandidates = new java.util.ArrayList<>();
+		for (Map<String, Object> limit : engineTeamTokenLimits) {
+			if (!hasActiveConfiguredPrincipalLimit(limit)) {
+				continue;
+			}
+			specificTeamCandidates.add(markLimitScope(limit, LIMIT_SCOPE_TEAM));
+		}
+
+		List<Map<String, Object>> defaultUserLimits = SecurityEntityDefaultTokenUtils.getEngineDefaultTokenLimits(engineId);
+		List<Map<String, Object>> defaultUserCandidates = new java.util.ArrayList<>();
+		for (Map<String, Object> defaultUserLimit : defaultUserLimits) {
+			if (!hasActiveConfiguredDefaultLimit(defaultUserLimit)) {
+				continue;
+			}
+			defaultUserCandidates.add(markLimitScope(defaultUserLimit, LIMIT_SCOPE_USER));
+		}
+
+		List<Map<String, Object>> defaultTeamLimits = SecurityEntityDefaultTokenUtils.getEngineDefaultTeamTokenLimits(engineId);
+		List<Map<String, Object>> defaultTeamCandidates = new java.util.ArrayList<>();
+		for (Map<String, Object> defaultTeamLimit : defaultTeamLimits) {
+			if (!hasActiveConfiguredDefaultLimit(defaultTeamLimit)) {
+				continue;
+			}
+			defaultTeamCandidates.add(markLimitScope(defaultTeamLimit, LIMIT_SCOPE_TEAM));
+		}
+
+		Map<String, Map<String, Object>> selectedByFrequency = selectEffectiveLimitsByFrequency(
+				specificUserCandidates, specificTeamCandidates, defaultUserCandidates, defaultTeamCandidates);
+		for (Map<String, Object> selectedLimit : selectedByFrequency.values()) {
+			boolean fromTeam = isTeamScopedLimit(selectedLimit);
+			applyEngineRestriction(user, engineId, currentDateTime, (String) selectedLimit.get("usageRestriction"),
+					(String) selectedLimit.get("usageFrequency"), (Number) selectedLimit.get("maxTokens"),
+					(Number) selectedLimit.get("maxInputTokens"), (Number) selectedLimit.get("maxOutputTokens"),
+					(Number) selectedLimit.get("maxResponseTime"), userRestrictionMap,
+					fromTeam ? TEAM_TOKEN_LIMIT_EXCEEDED_MESSAGE : ENGINE_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+					fromTeam ? TEAM_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE : ENGINE_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+					fromTeam ? TEAM_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE : ENGINE_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+					fromTeam ? TEAM_RESPONSE_TIME_LIMIT_EXCEEDED_MESSAGE : ENGINE_RESPONSE_TIME_LIMIT_EXCEEDED_MESSAGE);
+		}
+	}
+
+	private static void applyEngineRestriction(User user, String engineId, ZonedDateTime currentDateTime,
+			String restriction, String frequency, Number maxTokens, Number maxInputTokens, Number maxOutputTokens,
+			Number maxResponseTime, Map<String, Object> userRestrictionMap, String tokenExceededMessage,
+			String inputExceededMessage, String outputExceededMessage, String responseTimeExceededMessage) {
+		if (!Utility.isModelInferenceLogsEnabled()) {
+			throw new IllegalArgumentException(
+					"Model restrictions have been enabled but not properly configured on the platform. Please reach out to a system administrator");
+		}
+
+		if (maxResponseTime != null && maxResponseTime.doubleValue() >= 0) {
+			Number currentUsage = ModelInferenceLogsUtils.getTotalTokensOrTotalResponseTime(
+					Constants.MODEL_COMPUTE_TIME_RESTRICTION_VALUE, user, engineId, currentDateTime, frequency);
+			if (maxResponseTime != null && currentUsage.doubleValue() > maxResponseTime.doubleValue()) {
+				throw new IllegalArgumentException(String.format(responseTimeExceededMessage, currentUsage.doubleValue(),
+						maxResponseTime.doubleValue()));
+			}
+
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_MODE,
+					Constants.MODEL_COMPUTE_TIME_RESTRICTION_VALUE);
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_CURRENT_VALUE,
+					currentUsage.intValue());
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_MAX_VALUE,
+					maxResponseTime != null ? maxResponseTime.intValue() : 0);
+		}
+
+		checkEngineLevelTokenLimits(user, engineId, currentDateTime, frequency, maxTokens, maxInputTokens,
+				maxOutputTokens, userRestrictionMap, tokenExceededMessage, inputExceededMessage,
+				outputExceededMessage);
+	}
+
+	private static void checkEngineLevelTokenLimits(User user, String engineId, ZonedDateTime currentDateTime,
+			String frequency, Number maxTokens, Number maxInputTokens, Number maxOutputTokens,
+			Map<String, Object> userRestrictionMap, String tokenExceededMessage, String inputExceededMessage,
+			String outputExceededMessage) {
+		Number normalizedMaxInputTokens = maxTokens != null && maxTokens.longValue() >= 0 ? null : maxInputTokens;
+		Number normalizedMaxOutputTokens = maxTokens != null && maxTokens.longValue() >= 0 ? null : maxOutputTokens;
+
+		boolean hasAnyLimit = (maxTokens != null && maxTokens.longValue() >= 0)
+				|| (normalizedMaxInputTokens != null && normalizedMaxInputTokens.longValue() >= 0)
+				|| (normalizedMaxOutputTokens != null && normalizedMaxOutputTokens.longValue() >= 0);
+		if (!hasAnyLimit) {
+			return;
+		}
+
+		if (!Utility.isModelInferenceLogsEnabled()) {
+			throw new IllegalArgumentException(
+					"Model restrictions have been enabled but not properly configured on the platform. Please reach out to a system administrator");
+		}
+
+		userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_MODE,
+				Constants.MODEL_TOKEN_RESTRICTION_VALUE);
+
+		if (maxTokens != null && maxTokens.longValue() >= 0) {
+			Number combinedUsage = ModelInferenceLogsUtils.getTotalTokensOrTotalResponseTime(
+					Constants.MODEL_TOKEN_RESTRICTION_VALUE, user, engineId, currentDateTime, frequency);
+			if (combinedUsage.longValue() > maxTokens.longValue()) {
+				throw new IllegalArgumentException(
+						String.format(tokenExceededMessage, combinedUsage.longValue(), maxTokens.longValue()));
+			}
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_CURRENT_VALUE,
+					combinedUsage.intValue());
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_MAX_VALUE, maxTokens.intValue());
+		}
+
+		if (normalizedMaxInputTokens != null && normalizedMaxInputTokens.longValue() >= 0) {
+			Number inputUsage = ModelInferenceLogsUtils.getTotalTokensOrTotalResponseTime(
+					Constants.MODEL_TOKEN_RESTRICTION_VALUE, user, engineId, currentDateTime, frequency, "INPUT");
+			if (inputUsage.longValue() > normalizedMaxInputTokens.longValue()) {
+				throw new IllegalArgumentException(
+						String.format(inputExceededMessage, inputUsage.longValue(),
+								normalizedMaxInputTokens.longValue()));
+			}
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_INPUT_CURRENT, inputUsage.intValue());
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_INPUT_MAX,
+					normalizedMaxInputTokens.intValue());
+		}
+
+		if (normalizedMaxOutputTokens != null && normalizedMaxOutputTokens.longValue() >= 0) {
+			Number outputUsage = ModelInferenceLogsUtils.getTotalTokensOrTotalResponseTime(
+					Constants.MODEL_TOKEN_RESTRICTION_VALUE, user, engineId, currentDateTime, frequency, "RESPONSE");
+			if (outputUsage.longValue() > normalizedMaxOutputTokens.longValue()) {
+				throw new IllegalArgumentException(
+						String.format(outputExceededMessage, outputUsage.longValue(),
+								normalizedMaxOutputTokens.longValue()));
+			}
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_OUTPUT_CURRENT,
+					outputUsage.intValue());
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_OUTPUT_MAX,
+					normalizedMaxOutputTokens.intValue());
+		}
+	}
+
+	private static void checkProjectLevelRestriction(User user, String engineId, String projectId,
+			ZonedDateTime currentDateTime, Map<String, Object> userRestrictionMap) {
+		List<Map<String, Object>> projectUserTokenLimits = SecurityPrincipalTokenLimitUtils
+				.getApplicableProjectUserTokenLimits(user, projectId, engineId);
+		List<Map<String, Object>> specificUserCandidates = new java.util.ArrayList<>();
+		for (Map<String, Object> limit : projectUserTokenLimits) {
+			if (!hasActiveConfiguredPrincipalLimit(limit)) {
+				continue;
+			}
+			specificUserCandidates.add(markLimitScope(limit, LIMIT_SCOPE_USER));
+		}
+
+		List<Map<String, Object>> projectTeamTokenLimits = SecurityPrincipalTokenLimitUtils
+				.getApplicableProjectTeamTokenLimits(user, projectId, engineId);
+		List<Map<String, Object>> specificTeamCandidates = new java.util.ArrayList<>();
+		for (Map<String, Object> limit : projectTeamTokenLimits) {
+			if (!hasActiveConfiguredPrincipalLimit(limit)) {
+				continue;
+			}
+			specificTeamCandidates.add(markLimitScope(limit, LIMIT_SCOPE_TEAM));
+		}
+
+		List<Map<String, Object>> defaultUserLimits = SecurityEntityDefaultTokenUtils.getProjectDefaultTokenLimits(projectId);
+		List<Map<String, Object>> defaultUserCandidates = new java.util.ArrayList<>();
+		for (Map<String, Object> defaultUserLimit : defaultUserLimits) {
+			if (!hasActiveConfiguredDefaultLimit(defaultUserLimit)) {
+				continue;
+			}
+			defaultUserCandidates.add(markLimitScope(defaultUserLimit, LIMIT_SCOPE_USER));
+		}
+
+		List<Map<String, Object>> defaultTeamLimits = SecurityEntityDefaultTokenUtils.getProjectDefaultTeamTokenLimits(projectId);
+		List<Map<String, Object>> defaultTeamCandidates = new java.util.ArrayList<>();
+		for (Map<String, Object> defaultTeamLimit : defaultTeamLimits) {
+			if (!hasActiveConfiguredDefaultLimit(defaultTeamLimit)) {
+				continue;
+			}
+			defaultTeamCandidates.add(markLimitScope(defaultTeamLimit, LIMIT_SCOPE_TEAM));
+		}
+
+		Map<String, Map<String, Object>> selectedByFrequency = selectEffectiveLimitsByFrequency(
+				specificUserCandidates, specificTeamCandidates, defaultUserCandidates, defaultTeamCandidates);
+		for (Map<String, Object> selectedLimit : selectedByFrequency.values()) {
+			boolean fromTeam = isTeamScopedLimit(selectedLimit);
+			applyProjectRestriction(user, engineId, projectId, currentDateTime,
+					(String) selectedLimit.get("usageRestriction"), (String) selectedLimit.get("usageFrequency"),
+					(Number) selectedLimit.get("maxTokens"), (Number) selectedLimit.get("maxInputTokens"),
+					(Number) selectedLimit.get("maxOutputTokens"), (Number) selectedLimit.get("maxResponseTime"),
+					isRestrictPerModel(selectedLimit, engineId), userRestrictionMap,
+					fromTeam ? TEAM_TOKEN_LIMIT_EXCEEDED_MESSAGE : PROJECT_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+					fromTeam ? TEAM_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE : PROJECT_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+					fromTeam ? TEAM_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE : PROJECT_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+					fromTeam ? TEAM_RESPONSE_TIME_LIMIT_EXCEEDED_MESSAGE : PROJECT_RESPONSE_TIME_LIMIT_EXCEEDED_MESSAGE);
+		}
+	}
+
+	private static void applyProjectRestriction(User user, String engineId, String projectId,
+			ZonedDateTime currentDateTime, String restriction, String frequency, Number maxTokens,
+			Number maxInputTokens, Number maxOutputTokens, Number maxResponseTime, boolean restrictPerModel,
+			Map<String, Object> userRestrictionMap, String tokenExceededMessage, String inputExceededMessage,
+			String outputExceededMessage, String responseTimeExceededMessage) {
+		if (!Utility.isModelInferenceLogsEnabled()) {
+			throw new IllegalArgumentException(
+					"Project model restrictions have been enabled but not properly configured on the platform. Please reach out to a system administrator");
+		}
+
+		String scopedEngineId = restrictPerModel ? engineId : null;
+		if (maxResponseTime != null && maxResponseTime.doubleValue() >= 0) {
+			Number computeUsage = ModelInferenceLogsUtils.getTotalTokensForProject(
+					Constants.MODEL_COMPUTE_TIME_RESTRICTION_VALUE, user, projectId, scopedEngineId, currentDateTime,
+					frequency, null);
+			if (maxResponseTime != null && computeUsage.doubleValue() > maxResponseTime.doubleValue()) {
+				throw new IllegalArgumentException(String.format(responseTimeExceededMessage, computeUsage.doubleValue(),
+						maxResponseTime.doubleValue()));
+			}
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_PROJECT_CURRENT,
+					computeUsage.intValue());
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_PROJECT_MAX,
+					maxResponseTime != null ? maxResponseTime.intValue() : 0);
+		}
+
+		checkProjectTokenLimits(user, projectId, scopedEngineId, currentDateTime, frequency, maxTokens,
+				maxInputTokens, maxOutputTokens, userRestrictionMap, tokenExceededMessage, inputExceededMessage,
+				outputExceededMessage);
+	}
+
+	private static void checkProjectTokenLimits(User user, String projectId, String scopedEngineId,
+			ZonedDateTime currentDateTime, String frequency, Number maxTokens, Number maxInputTokens,
+			Number maxOutputTokens, Map<String, Object> userRestrictionMap, String tokenExceededMessage,
+			String inputExceededMessage, String outputExceededMessage) {
+		Number normalizedMaxInputTokens = maxTokens != null && maxTokens.longValue() >= 0 ? null : maxInputTokens;
+		Number normalizedMaxOutputTokens = maxTokens != null && maxTokens.longValue() >= 0 ? null : maxOutputTokens;
+		boolean hasAnyLimit = (maxTokens != null && maxTokens.longValue() >= 0)
+				|| (normalizedMaxInputTokens != null && normalizedMaxInputTokens.longValue() >= 0)
+				|| (normalizedMaxOutputTokens != null && normalizedMaxOutputTokens.longValue() >= 0);
+		if (!hasAnyLimit) {
+			return;
+		}
+
+		if (maxTokens != null && maxTokens.longValue() >= 0) {
+			Number combinedUsage = ModelInferenceLogsUtils.getTotalTokensForProject(
+					Constants.MODEL_TOKEN_RESTRICTION_VALUE, user, projectId, scopedEngineId, currentDateTime,
+					frequency, null);
+			if (combinedUsage.longValue() > maxTokens.longValue()) {
+				throw new IllegalArgumentException(
+						String.format(tokenExceededMessage, combinedUsage.longValue(), maxTokens.longValue()));
+			}
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_PROJECT_CURRENT,
+					combinedUsage.intValue());
+			userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_PROJECT_MAX, maxTokens.intValue());
+		}
+
+		if (normalizedMaxInputTokens != null && normalizedMaxInputTokens.longValue() >= 0) {
+			Number inputUsage = ModelInferenceLogsUtils.getTotalTokensForProject(
+					Constants.MODEL_TOKEN_RESTRICTION_VALUE, user, projectId, scopedEngineId, currentDateTime,
+					frequency, "INPUT");
+			if (inputUsage.longValue() > normalizedMaxInputTokens.longValue()) {
+				throw new IllegalArgumentException(
+						String.format(inputExceededMessage, inputUsage.longValue(),
+								normalizedMaxInputTokens.longValue()));
+			}
+		}
+
+		if (normalizedMaxOutputTokens != null && normalizedMaxOutputTokens.longValue() >= 0) {
+			Number outputUsage = ModelInferenceLogsUtils.getTotalTokensForProject(
+					Constants.MODEL_TOKEN_RESTRICTION_VALUE, user, projectId, scopedEngineId, currentDateTime,
+					frequency, "RESPONSE");
+			if (outputUsage.longValue() > normalizedMaxOutputTokens.longValue()) {
+				throw new IllegalArgumentException(
+						String.format(outputExceededMessage, outputUsage.longValue(),
+								normalizedMaxOutputTokens.longValue()));
+			}
+		}
+	}
+
+	private static Map<String, Map<String, Object>> selectEffectiveLimitsByFrequency(
+			List<Map<String, Object>> specificUserCandidates, List<Map<String, Object>> specificTeamCandidates,
+			List<Map<String, Object>> defaultUserCandidates, List<Map<String, Object>> defaultTeamCandidates) {
+		Map<String, Map<String, Object>> selectedByFrequency = new HashMap<>();
+		Map<String, Map<String, Object>> specificUserByFrequency = selectBestTokenRowsPerFrequency(specificUserCandidates);
+		Map<String, Map<String, Object>> specificTeamByFrequency = selectBestTokenRowsPerFrequency(specificTeamCandidates);
+		Map<String, Map<String, Object>> defaultUserByFrequency = selectBestTokenRowsPerFrequency(defaultUserCandidates);
+		Map<String, Map<String, Object>> defaultTeamByFrequency = selectBestTokenRowsPerFrequency(defaultTeamCandidates);
+
+		java.util.Set<String> frequencies = new java.util.HashSet<>();
+		frequencies.addAll(specificUserByFrequency.keySet());
+		frequencies.addAll(specificTeamByFrequency.keySet());
+		frequencies.addAll(defaultUserByFrequency.keySet());
+		frequencies.addAll(defaultTeamByFrequency.keySet());
+
+		for (String frequency : frequencies) {
+			Map<String, Object> userLimit = specificUserByFrequency.containsKey(frequency)
+					? specificUserByFrequency.get(frequency)
+					: defaultUserByFrequency.get(frequency);
+			Map<String, Object> teamLimit = specificTeamByFrequency.containsKey(frequency)
+					? specificTeamByFrequency.get(frequency)
+					: defaultTeamByFrequency.get(frequency);
+			Map<String, Object> selectedLimit = pickMorePermissiveTokenRow(userLimit, teamLimit);
+			if (selectedLimit != null) {
+				selectedByFrequency.put(frequency, selectedLimit);
+			}
+		}
+		return selectedByFrequency;
+	}
+
+	private static Map<String, Map<String, Object>> selectBestTokenRowsPerFrequency(List<Map<String, Object>> limits) {
+		Map<String, Map<String, Object>> bestByFrequency = new HashMap<>();
+		for (Map<String, Object> limit : limits) {
+			String frequency = (String) limit.get("usageFrequency");
+			if (frequency == null || frequency.trim().isEmpty()) {
+				continue;
+			}
+			Map<String, Object> currentBest = bestByFrequency.get(frequency);
+			if (currentBest == null) {
+				bestByFrequency.put(frequency, limit);
+			} else {
+				bestByFrequency.put(frequency, pickMorePermissiveTokenRow(currentBest, limit));
+			}
+		}
+		return bestByFrequency;
+	}
+
+	private static Map<String, Object> pickMorePermissiveTokenRow(Map<String, Object> left, Map<String, Object> right) {
+		if (left == null) {
+			return right;
+		}
+		if (right == null) {
+			return left;
+		}
+		int comparison = compareNullableLimitNumbers((Number) left.get("maxTokens"), (Number) right.get("maxTokens"));
+		if (comparison != 0) {
+			return comparison >= 0 ? left : right;
+		}
+		comparison = compareNullableLimitNumbers((Number) left.get("maxInputTokens"),
+				(Number) right.get("maxInputTokens"));
+		if (comparison != 0) {
+			return comparison >= 0 ? left : right;
+		}
+		comparison = compareNullableLimitNumbers((Number) left.get("maxOutputTokens"),
+				(Number) right.get("maxOutputTokens"));
+		if (comparison != 0) {
+			return comparison >= 0 ? left : right;
+		}
+		comparison = compareNullableLimitNumbers((Number) left.get("maxResponseTime"),
+				(Number) right.get("maxResponseTime"));
+		if (comparison != 0) {
+			return comparison >= 0 ? left : right;
+		}
+		return left;
+	}
+
+	private static int compareNullableLimitNumbers(Number left, Number right) {
+		boolean leftConfigured = left != null && left.doubleValue() >= 0;
+		boolean rightConfigured = right != null && right.doubleValue() >= 0;
+		if (leftConfigured && rightConfigured) {
+			return Double.compare(left.doubleValue(), right.doubleValue());
+		}
+		if (leftConfigured) {
+			return 1;
+		}
+		if (rightConfigured) {
+			return -1;
+		}
+		return 0;
+	}
+
+	private static boolean isTeamScopedLimit(Map<String, Object> limit) {
+		return LIMIT_SCOPE_TEAM.equals(limit.get(LIMIT_SCOPE_KEY))
+				|| limit.get("groupId") != null || limit.get("groupType") != null;
+	}
+
+	private static Map<String, Object> markLimitScope(Map<String, Object> limit, String scope) {
+		Map<String, Object> scopedLimit = new HashMap<>(limit);
+		scopedLimit.put(LIMIT_SCOPE_KEY, scope);
+		return scopedLimit;
+	}
+
+	private static boolean hasActiveConfiguredDefaultLimit(Map<String, Object> limitMap) {
+		if (limitMap == null || !isActive(limitMap.get("isActive"))) {
+			return false;
+		}
+		return hasConfiguredLimit((String) limitMap.get("usageRestriction"), (Number) limitMap.get("maxTokens"),
+				(Number) limitMap.get("maxInputTokens"), (Number) limitMap.get("maxOutputTokens"),
+				(Number) limitMap.get("maxResponseTime"));
+	}
+
+	private static boolean hasActiveConfiguredPrincipalLimit(Map<String, Object> limitMap) {
+		if (limitMap == null || !isActive(limitMap.get("isActive"))) {
+			return false;
+		}
+		return hasConfiguredLimit((String) limitMap.get("usageRestriction"), (Number) limitMap.get("maxTokens"),
+				(Number) limitMap.get("maxInputTokens"), (Number) limitMap.get("maxOutputTokens"),
+				(Number) limitMap.get("maxResponseTime"));
+	}
+
+	private static boolean isRestrictPerModel(Map<String, Object> limitMap, String engineId) {
+		Object scopedEngineId = limitMap.get("engineId");
+		if (scopedEngineId != null && engineId != null && engineId.equals(scopedEngineId.toString())) {
+			return true;
+		}
+		return Boolean.TRUE.equals(limitMap.get("restrictPerModel"));
+	}
+
+	private static boolean hasConfiguredLimit(String restriction, Number maxTokens, Number maxInputTokens,
+			Number maxOutputTokens, Number maxResponseTime) {
+		if (restriction == null || restriction.trim().isEmpty()) {
+			return false;
+		}
+		return (maxTokens != null && maxTokens.longValue() >= 0)
+				|| (maxInputTokens != null && maxInputTokens.longValue() >= 0)
+				|| (maxOutputTokens != null && maxOutputTokens.longValue() >= 0)
+				|| (maxResponseTime != null && maxResponseTime.doubleValue() >= 0);
+	}
+
+	private static boolean isActive(Object isActiveObj) {
+		return isActiveObj == null || Boolean.TRUE.equals(isActiveObj);
+	}
+
+	/**
+	 * Check the platform room-token policy for this room.
+	 * Retrieves the effective limit for the user (user-specific override or
+	 * platform default) from ROOMTOKENLIMIT, then checks combined, input, and
+	 * output token counts for this room.
+	 */
+	private static void checkRoomLevelRestriction(User user, String roomId,
+			Map<String, Object> userRestrictionMap) {
+		String userId = user.getAccessToken(user.getLogins().get(0)).getId();
+
+		Map<String, Object> roomLimit = SecurityRoomTokenUtils.getEffectiveRoomTokenLimit(userId);
+		if (roomLimit == null) {
+			return;
+		}
+		Object isActiveObj = roomLimit.get("isActive");
+		if (isActiveObj != null && !Boolean.TRUE.equals(isActiveObj)) {
+			return;
+		}
+
+		Number maxTokens = (Number) roomLimit.get("maxTokens");
+		Number maxInputTokens = (Number) roomLimit.get("maxInputTokens");
+		Number maxOutputTokens = (Number) roomLimit.get("maxOutputTokens");
+
+		boolean hasAnyLimit = (maxTokens != null && maxTokens.longValue() > 0)
+				|| (maxInputTokens != null && maxInputTokens.longValue() > 0)
+				|| (maxOutputTokens != null && maxOutputTokens.longValue() > 0);
+		if (!hasAnyLimit) {
+			return;
+		}
+
+		if (!Utility.isModelInferenceLogsEnabled()) {
+			throw new IllegalArgumentException(
+					"Room token restrictions have been enabled but inference logs are not configured on the platform. Please reach out to a system administrator");
+		}
+
+		// combined token limit
+		if (maxTokens != null && maxTokens.longValue() > 0) {
+			Number combinedUsage = ModelInferenceLogsUtils.getTotalTokensForRoom(roomId, null);
+			if (combinedUsage.longValue() > maxTokens.longValue()) {
+				throw new IllegalArgumentException(String.format(
+						ROOM_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+						combinedUsage.longValue(), maxTokens.longValue()));
+			}
+			userRestrictionMap.put("roomTokensCurrent", combinedUsage.longValue());
+			userRestrictionMap.put("roomTokensMax", maxTokens.longValue());
+		}
+
+		// input token limit
+		if (maxInputTokens != null && maxInputTokens.longValue() > 0) {
+			Number inputUsage = ModelInferenceLogsUtils.getTotalTokensForRoom(roomId, "INPUT");
+			if (inputUsage.longValue() > maxInputTokens.longValue()) {
+				throw new IllegalArgumentException(String.format(
+						ROOM_INPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+						inputUsage.longValue(), maxInputTokens.longValue()));
+			}
+			userRestrictionMap.put("roomInputTokensCurrent", inputUsage.longValue());
+			userRestrictionMap.put("roomInputTokensMax", maxInputTokens.longValue());
+		}
+
+		// output token limit
+		if (maxOutputTokens != null && maxOutputTokens.longValue() > 0) {
+			Number outputUsage = ModelInferenceLogsUtils.getTotalTokensForRoom(roomId, "RESPONSE");
+			if (outputUsage.longValue() > maxOutputTokens.longValue()) {
+				throw new IllegalArgumentException(String.format(
+						ROOM_OUTPUT_TOKEN_LIMIT_EXCEEDED_MESSAGE,
+						outputUsage.longValue(), maxOutputTokens.longValue()));
+			}
+			userRestrictionMap.put("roomOutputTokensCurrent", outputUsage.longValue());
+			userRestrictionMap.put("roomOutputTokensMax", maxOutputTokens.longValue());
+		}
+	}
+
+	/**
+	 * 
+	 * @param userRestrictionMap
+	 * @param modelResponse
+	 * @param inputTime
+	 * @param outputTime
+	 */
+	public static void updateRestrictionMapCurrentUsage(Map<String, Object> userRestrictionMap,
+			AbstractModelEngineResponse<?> modelResponse, ZonedDateTime inputTime, ZonedDateTime outputTime) {
+		if (userRestrictionMap != null && !userRestrictionMap.isEmpty()) {
+			String restrictionMode = (String) userRestrictionMap
+					.get(AbstractModelEngineResponse.USAGE_RESTRICTION_MODE);
+
+			if (Constants.MODEL_TOKEN_RESTRICTION_VALUE.equalsIgnoreCase(restrictionMode)) {
+				Number currentValue = (Number) userRestrictionMap
+						.get(AbstractModelEngineResponse.USAGE_RESTRICTION_CURRENT_VALUE);
+				if (currentValue != null) {
+					userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_CURRENT_VALUE,
+							currentValue.intValue() + safeTokenCount(modelResponse.getNumberOfTokensInPrompt())
+									+ safeTokenCount(modelResponse.getNumberOfTokensInResponse()));
+				}
+
+				Number inputCurrentValue = (Number) userRestrictionMap
+						.get(AbstractModelEngineResponse.USAGE_RESTRICTION_INPUT_CURRENT);
+				if (inputCurrentValue != null) {
+					userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_INPUT_CURRENT,
+							inputCurrentValue.intValue() + safeTokenCount(modelResponse.getNumberOfTokensInPrompt()));
+				}
+
+				Number outputCurrentValue = (Number) userRestrictionMap
+						.get(AbstractModelEngineResponse.USAGE_RESTRICTION_OUTPUT_CURRENT);
+				if (outputCurrentValue != null) {
+					userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_OUTPUT_CURRENT,
+							outputCurrentValue.intValue() + safeTokenCount(modelResponse.getNumberOfTokensInResponse()));
+				}
+
+			} else if (Constants.MODEL_COMPUTE_TIME_RESTRICTION_VALUE.equals(restrictionMode)) {
+
+				Duration duration = Duration.between(inputTime, outputTime);
+				long millisecondsDifference = duration.toMillis();
+				Double millisecondsDouble = (double) millisecondsDifference;
+
+				Number currentValue = (Number) userRestrictionMap
+						.get(AbstractModelEngineResponse.USAGE_RESTRICTION_CURRENT_VALUE);
+				userRestrictionMap.put(AbstractModelEngineResponse.USAGE_RESTRICTION_CURRENT_VALUE,
+						// put in the new value of the current usage we calculated + the time for this
+						// new response
+						(currentValue == null ? 0.0 : currentValue.doubleValue()) + millisecondsDouble);
+			}
+
+			// now add this to the model response
+			modelResponse.setUsageRestriction(userRestrictionMap);
+		}
+	}
+
+	private static int safeTokenCount(Integer tokenCount) {
+		return tokenCount == null ? 0 : tokenCount.intValue();
+	}
+
+	/**
+	 * Parse a frequency string and return the appropriate date range. Supports
+	 * complex frequency specifications: - Simple: WEEK, MONTH, YEAR, ALL_TIME, DAY
+	 *
+	 * @param frequency       The frequency string
+	 * @param currentDateTime The current date/time
+	 * @return Map containing "start" and "end" ZonedDateTime values
+	 */
+	public static Map<String, ZonedDateTime> getDateRangeFromFrequency(String frequency,
+			ZonedDateTime currentDateTime) {
+		if (frequency == null || frequency.isEmpty()) {
+			// Default to daily
+			return getDayStartEndDate(currentDateTime);
+		}
+
+		String freq = frequency.toUpperCase().trim();
+
+		// Handle simple calendar-based cases
+		if (freq.equals("HOUR")) {
+			return getHourStartEndDate(currentDateTime);
+		} else if (freq.equals("DAY")) {
+			return getDayStartEndDate(currentDateTime);
+		} else if (freq.equals("WEEK")) {
+			return getWeekStartEndDate(currentDateTime);
+		} else if (freq.equals("MONTH")) {
+			return getMonthStartEndDate(currentDateTime);
+		} else if (freq.equals("YEAR")) {
+			return getYearStartEndDate(currentDateTime);
+		} else if (freq.equals("ALL_TIME")) {
+			return getEpochStartEndDate(currentDateTime);
+		}
+
+		// Default to daily
+		return getDayStartEndDate(currentDateTime);
+	}
+
+	/**
+	 * 
+	 * @param utcDateTime
+	 * @return the map containing start and end of the week.
+	 */
+	private static Map<String, ZonedDateTime> getWeekStartEndDate(ZonedDateTime utcDateTime) {
+		Map<String, ZonedDateTime> weekDates = new HashMap<>();
+
+		// Find the start of the week (Sunday)
+		ZonedDateTime start = utcDateTime;
+		while (start.getDayOfWeek() != DayOfWeek.SUNDAY) {
+			start = start.minusDays(1);
+		}
+
+		// Find the end of the week (Saturday)
+		ZonedDateTime end = utcDateTime;
+		while (end.getDayOfWeek() != DayOfWeek.SATURDAY) {
+			end = end.plusDays(1);
+		}
+		// Convert ZonedDateTime to LocalDateTime
+		weekDates.put("start", start.toLocalDate().atStartOfDay(utcDateTime.getZone()));
+		weekDates.put("end", end.toLocalDate().atTime(LocalTime.MAX).atZone(utcDateTime.getZone()));
+
+		return weekDates;
+	}
+
+	/**
+	 * Get start and end of the current hour in UTC.
+	 *
+	 * @param utcDateTime The current date/time
+	 * @return Map with start and end of the current hour
+	 */
+	private static Map<String, ZonedDateTime> getHourStartEndDate(ZonedDateTime utcDateTime) {
+		Map<String, ZonedDateTime> dates = new HashMap<>();
+		ZonedDateTime startOfHour = utcDateTime.withMinute(0).withSecond(0).withNano(0);
+		ZonedDateTime endOfHour = startOfHour.plusHours(1).minusNanos(1);
+		dates.put("start", startOfHour);
+		dates.put("end", endOfHour);
+		return dates;
+	}
+
+	/**
+	 * 
+	 * @param utcDateTime
+	 * @return the map containing start and end of the month.
+	 */
+	private static Map<String, ZonedDateTime> getMonthStartEndDate(ZonedDateTime utcDateTime) {
+		Map<String, ZonedDateTime> dates = new HashMap<>();
+		// Find the start of the month by setting the day to 1.
+		dates.put("start", utcDateTime.withDayOfMonth(1).toLocalDate().atStartOfDay(utcDateTime.getZone()));
+		// Find the end of the month by setting the day to the last day of the month.
+		dates.put("end", utcDateTime.withDayOfMonth(utcDateTime.toLocalDate().lengthOfMonth()).toLocalDate()
+				.atTime(LocalTime.MAX).atZone(utcDateTime.getZone()));
+
+		return dates;
+	}
+
+	/**
+	 *
+	 * @param utcDateTime
+	 * @return the map containing start and end of the year.
+	 */
+	private static Map<String, ZonedDateTime> getYearStartEndDate(ZonedDateTime utcDateTime) {
+		Map<String, ZonedDateTime> dates = new HashMap<>();
+		// Find the start of the year by setting the day to January 1.
+		dates.put("start", utcDateTime.withDayOfYear(1).toLocalDate().atStartOfDay(utcDateTime.getZone()));
+		// Find the end of the year by setting the day to the last day of the year.
+		dates.put("end", utcDateTime.withDayOfYear(utcDateTime.toLocalDate().lengthOfYear()).toLocalDate()
+				.atTime(LocalTime.MAX).atZone(utcDateTime.getZone()));
+
+		return dates;
+	}
+
+	/**
+	 *
+	 * @param utcDateTime
+	 * @return the map containing start of epoch and current datetime.
+	 */
+	private static Map<String, ZonedDateTime> getEpochStartEndDate(ZonedDateTime utcDateTime) {
+		Map<String, ZonedDateTime> dates = new HashMap<>();
+		dates.put("start", ZonedDateTime.of(1970, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC));
+		dates.put("end", utcDateTime);
+		return dates;
+	}
+
+	/**
+	 * Get start and end of the current day in UTC.
+	 *
+	 * @param utcDateTime The current date/time
+	 * @return Map with start (00:00:00) and end (23:59:59.999999999) of the day
+	 */
+	private static Map<String, ZonedDateTime> getDayStartEndDate(ZonedDateTime utcDateTime) {
+		Map<String, ZonedDateTime> dates = new HashMap<>();
+		ZonedDateTime startOfDay = utcDateTime.toLocalDate().atStartOfDay(ZoneOffset.UTC);
+		ZonedDateTime endOfDay = startOfDay.plusDays(1).minusNanos(1);
+		dates.put("start", startOfDay);
+		dates.put("end", endOfDay);
+		return dates;
+	}
+
+	private ModelUsageRestrictionUtility() {
+
 	}
 }

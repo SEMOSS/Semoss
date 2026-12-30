@@ -32,39 +32,32 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class StepReactor extends AbstractReactor {
 
-	/**
-	 * Use Gson instead of Jackson ObjectMapper to avoid Jackson version conflicts
-	 * (NoSuchMethodError on ParserMinimalBase with StreamReadConstraints).
-	 */
-	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+	private ObjectMapper json = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 	private Map<String, Object> response = new HashMap<>();
 
 	/**
 	 * Default constructor for StepReactor. Initializes the keys this reactor
-	 * expects: sessionId, tabId, shouldStore, paramValues, pageIndex, and
-	 * stepIndex.
+	 * expects: sessionId, tabId, shouldStore, paramValues, pageIndex, and stepIndex.
 	 */
 	public StepReactor() {
-		this.keysToGet = new String[] { "sessionId", "tabId", "shouldStore", ReactorKeysEnum.PARAM_VALUES_MAP.getKey(),
-				"pageIndex", "stepIndex" };
+		this.keysToGet = new String[] { "sessionId", "tabId", "shouldStore",
+				ReactorKeysEnum.PARAM_VALUES_MAP.getKey(), "pageIndex", "stepIndex" };
 		this.keyRequired = new int[] { 1, 1, 0, 1, 0, 0 };
 	}
 
 	/**
-	 * Executes a single Playwright step within an active session and records it. If
-	 * pageIndex and stepIndex are provided, the step is inserted at that position
+	 * Executes a single Playwright step within an active session and records it.
+	 * If pageIndex and stepIndex are provided, the step is inserted at that position
 	 * in the history instead of being appended.
 	 *
 	 * @return A NounMetadata object containing a screenshot of the page after the
@@ -79,33 +72,7 @@ public class StepReactor extends AbstractReactor {
 		String tabId = this.keyValue.get(this.keysToGet[1]);
 
 		Map<String, Object> paramValues = getMap(this.keysToGet[3]);
-		if (paramValues == null) {
-			// Try to read as a list (the Pixel syntax [ {...} ] can land as a list item)
-			GenRowStruct grs = getGenRowStruct(this.keysToGet[3]);
-			if (grs != null && !grs.isEmpty()) {
-				Object val = grs.get(0);
-				if (val instanceof java.util.List) {
-					java.util.List<?> list = (java.util.List<?>) val;
-					if (!list.isEmpty() && list.get(0) instanceof Map) {
-						@SuppressWarnings("unchecked")
-						Map<String, Object> m = (Map<String, Object>) list.get(0);
-						paramValues = m;
-					}
-				}
-			}
-		}
-		if (paramValues == null) {
-			throw new IllegalArgumentException(
-					"Step reactor requires 'paramValues' to be a non-null map of step parameters.");
-		}
-		// Convert Map → JSON string → PlaywrightStep using Gson (avoids Jackson
-		// version conflicts with StreamReadConstraints in Jackson 2.15+)
-		PlaywrightStep step = GSON.fromJson(GSON.toJson(paramValues), PlaywrightStep.class);
-		if (step == null || step.type() == null) {
-			throw new IllegalArgumentException(
-					"Could not deserialize paramValues into a PlaywrightStep. Ensure 'type' is set to a valid value: "
-							+ "NAVIGATE, CLICK, TYPE, SCROLL, WAIT, HOVER, CONTEXT.");
-		}
+		PlaywrightStep step = json.convertValue(paramValues, PlaywrightStep.class);
 
 		ScreenshotResponse screenshotResponse = step.type() == PlaywrightStepType.CONTEXT
 				? executeContextStep(sessionId, step, tabId)
@@ -129,10 +96,6 @@ public class StepReactor extends AbstractReactor {
 	 */
 	public ScreenshotResponse executeContextStep(String sessionId, PlaywrightStep step, String tabId) {
 		PlaywrightSession playwrightSession = this.insight.getUser().getPlaywrightSession(sessionId);
-		if (playwrightSession == null) {
-			throw new IllegalArgumentException(
-					"Playwright session '" + sessionId + "' not found. Please start a new session.");
-		}
 
 		int stepId = ++playwrightSession.lastStepId;
 		PlaywrightStep newStep = new PlaywrightStep(step, stepId);
@@ -163,10 +126,6 @@ public class StepReactor extends AbstractReactor {
 	 */
 	public ScreenshotResponse executeStep(String sessionId, PlaywrightStep step, String tabId) {
 		PlaywrightSession playwrightSession = this.insight.getUser().getPlaywrightSession(sessionId);
-		if (playwrightSession == null) {
-			throw new IllegalArgumentException("Playwright session '" + sessionId
-					+ "' not found. The session may have expired or the server was restarted. Please start a new session.");
-		}
 		Map<String, Object> stepResult = PlaywrightSessionUtility.applyStep(playwrightSession, step, tabId);
 		boolean isPageChanged = (Boolean) stepResult.get("isPageChanged");
 		boolean isNewTab = (Boolean) stepResult.get("isNewTab");
@@ -252,8 +211,8 @@ public class StepReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Inserts a step at a specific position in the history. If stepIndex is out of
-	 * bounds, appends as a new page at the end.
+	 * Inserts a step at a specific position in the history.
+	 * If stepIndex is out of bounds, appends as a new page at the end.
 	 *
 	 * @param playwrightSession The active {@link PlaywrightSession}.
 	 * @param tabId             The ID of the tab.
@@ -280,19 +239,24 @@ public class StepReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Execute a step in the current page of the playwright session")
-				.key(ReactorKeysEnum.PARAM_VALUES_MAP, key -> key.type(Map.class))
-				.key("tabId", "The id of the browser tab to run the step in.")
-				.key("sessionId",
-						"Playwright session ID that stores information about the history of actions done during that session")
-				.key("shouldStore", key -> key.type(Boolean.class).description(
-						"Boolean flag to indicate whether to store the value of TYPE actions in the session history. If false, the value will be replaced with an empty string."))
-				.key("paramValues",
-						"Map of step parameters. Required keys: type (NAVIGATE, CLICK, TYPE, SCROLL, WAIT), url (for NAVIGATE), coords (for CLICK and TYPE), text (for TYPE), pressEnter (for TYPE), deltaY (for SCROLL), waitAfterMs (optional for all types)")
-				.key("pageIndex",
-						"Optional. Zero-based index of the page within the tab where the step should be inserted after execution. If not provided, step is appended based on page change detection.")
-				.key("stepIndex", key -> key.type(Integer.class).description(
-						"Optional. Zero-based index position where the step should be inserted within the page after execution. Required if pageIndex is provided. Use 0 to insert at the beginning, or any value up to the current number of steps to append."));
+	public String getReactorDescription() {
+		return "Execute a step in the current page of the playwright session";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals("sessionId")) {
+			return "Playwright session ID that stores information about the history of actions done during that session";
+		} else if (key.equals("shouldStore")) {
+			return "Boolean flag to indicate whether to store the value of TYPE actions in the session history. If false, the value will be replaced with an empty string.";
+		} else if (key.equals("paramValues")) {
+			return "Map of step parameters. Required keys: type (NAVIGATE, CLICK, TYPE, SCROLL, WAIT), url (for NAVIGATE), coords (for CLICK and TYPE), text (for TYPE), pressEnter (for TYPE), deltaY (for SCROLL), waitAfterMs (optional for all types)";
+		} else if (key.equals("pageIndex")) {
+			return "Optional. Zero-based index of the page within the tab where the step should be inserted after execution. If not provided, step is appended based on page change detection.";
+		} else if (key.equals("stepIndex")) {
+			return "Optional. Zero-based index position where the step should be inserted within the page after execution. Required if pageIndex is provided. Use 0 to insert at the beginning, or any value up to the current number of steps to append.";
+		}
+
+		return super.getDescriptionForKey(key);
 	}
 }

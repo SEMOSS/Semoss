@@ -37,18 +37,10 @@ package prerna.reactor.agent;
 public interface IAgentHarness {
 
     /**
-     * Unique registry key for this harness (e.g. {@code "semoss"}, {@code "claude_code"}).
+     * Unique registry key for this harness (e.g. {@code "room_loop"}, {@code "claude_code"}).
      * Must be stable across JVM restarts.
      */
     String getName();
-
-    /**
-     * @return true when this harness can attach current-turn media to the initial
-     *         user message.
-     */
-    default boolean supportsMediaInput() {
-        return false;
-    }
 
     /**
      * Execute the agentic loop and return a rich result.

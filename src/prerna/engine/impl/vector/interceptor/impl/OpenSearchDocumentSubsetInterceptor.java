@@ -28,14 +28,13 @@
 package prerna.engine.impl.vector.interceptor.impl;
 
 import java.io.File;
+import java.io.FileWriter;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 
 import org.apache.commons.io.FilenameUtils;
@@ -50,7 +49,6 @@ import net.sf.cglib.proxy.MethodProxy;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.impl.AbstractEngine;
-import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.vector.AbstractVectorDatabaseEngine;
 import prerna.engine.impl.vector.interceptor.AbstractDocumentSubsetInterceptor;
 import prerna.query.querystruct.filters.AndQueryFilter;
@@ -79,6 +77,7 @@ public class OpenSearchDocumentSubsetInterceptor extends AbstractDocumentSubsetI
 		super(proxyEngine, targetEngine, constructorArgs);
 	}
 	
+	@SuppressWarnings("unchecked")
     @Override
     public Object intercept(Object obj, Method method, Object[] args, MethodProxy proxyMethod) throws Throwable {
         String methodName = method.getName();
@@ -87,25 +86,25 @@ public class OpenSearchDocumentSubsetInterceptor extends AbstractDocumentSubsetI
         	// Customized interceptor logic!
             if ("removeDocument".equals(methodName)) {
                 // Customized interceptor logic!
-                List<?> toRemove = (List<?>) args[0];
+                List<String> toRemove = (List<String>) args[0];
                 // TODO: support removing from * to get a not in condition
                 boolean changed = documents != null && documents.removeAll(toRemove);
                 if (changed) {
                     // Also remove from the persistent config file (TARGET_PARAMETERS) for the proxy
                     writeBackDocumentSubset((AbstractEngine) proxyEngine, documents);
-                    classLogger.info("[OpenSearch Proxy] Removed from subset: {}", toRemove);
+                    classLogger.info("[OpenSearch Proxy] Removed from subset: " + toRemove);
                 }
                 return null;
             } else if ("addDocument".equals(methodName)) {
-                List<?> toAdd = (List<?>) args[0];
+                List<String> toAdd = (List<String>) args[0];
                 boolean changed = false;
-                for(Object file : toAdd) {
-                	changed = documents != null && documents.add(FilenameUtils.getName((String) file)) || changed;
+                for(String s : toAdd) {
+                	changed = documents != null && documents.add(FilenameUtils.getName(s)) || changed;
                 }
                 if (changed) {
                     // Also add to the persistent config file (TARGET_PARAMETERS) for the proxy
                     writeBackDocumentSubset((AbstractEngine) proxyEngine, documents);
-                    classLogger.info("[OpenSearch Proxy] Added to subset: {}", toAdd);
+                    classLogger.info("[OpenSearch Proxy] Added to subset: " + toAdd);
                 }
                 return null;
             } else if ("getDocumentsFilesPath".equals(methodName)) {
@@ -120,47 +119,53 @@ public class OpenSearchDocumentSubsetInterceptor extends AbstractDocumentSubsetI
         return result;
     }
 	
+	@SuppressWarnings("unchecked")
 	public Object doIntercept(Object obj, Method method, Object[] args, MethodProxy proxy) throws Throwable {
 		// null documents means no filter needed
 		// empty documents means no files visible
-		if (documents != null) {
-			// The call gets its own copy of the parameters, with the document filter added,
-			// so the caller's parameters stay as they were
-			Map<Object, Object> parameters = new HashMap<>((Map<?, ?>) args[args.length - 1]);
-			args[args.length - 1] = parameters;
-			IQueryFilter documentFilter = SimpleQueryFilter.makeColToValFilter("Source", "==", documents,
-					PixelDataType.FORMATTED_DATA_SET);
-			List<?> givenFilters = (List<?>) parameters.get("filters");
-			if (givenFilters == null) {
+		if(documents != null) {
+			Map<String, Object> parameters = (Map<String, Object>) args[args.length-1];
+			IQueryFilter documentFilter = SimpleQueryFilter.makeColToValFilter("Source", "==", documents, PixelDataType.FORMATTED_DATA_SET);
+			List<IQueryFilter> filters = (List<IQueryFilter>) parameters.remove("filters");
+			if(filters == null) {
 				parameters.put("filters", Lists.newArrayList(documentFilter));
 			} else {
-				List<IQueryFilter> filters = new ArrayList<>();
-				for (Object givenFilter : givenFilters) {
-					filters.add((IQueryFilter) givenFilter);
-				}
 				filters.add(documentFilter);
 				parameters.put("filters", Lists.newArrayList(new AndQueryFilter(filters)));
 			}
 		}
 		return proxy.invokeSuper(obj, args);
 	}
+	
+	
+    /**
+     * Persist the filtered documents subset to disk, in the proxy's .smss
+     * Updates the TARGET_PARAMETERS field, which is a JSON array
+     */
+    private void writeBackDocumentSubset(AbstractEngine proxyEngine, Set<String> subset) throws IOException {
+        // Step 1: Load .smss properties file
+        String smssFilePath = proxyEngine.getSmssFilePath();
+        File smssFile = new File(smssFilePath);
+        if (!smssFile.exists())
+            throw new IOException("Cannot find .smss config file for proxy engine at " + smssFilePath);
+        Properties props = new Properties();
+        try (var is = Files.newInputStream(smssFile.toPath())) {
+            props.load(is);
+        }
 
-	/**
-	 * Saves the documents this proxy shows in its smss file, as the JSON array its
-	 * TARGET_PARAMETERS hold.
-	 *
-	 * @param proxyEngine the proxy engine
-	 * @param subset      the documents it shows
-	 * @throws IOException when the smss file is missing or cannot be written
-	 */
-	private void writeBackDocumentSubset(AbstractEngine proxyEngine, Set<String> subset) throws IOException {
-		Path smssFile = Path.of(proxyEngine.getSmssFilePath());
-		if (!Files.exists(smssFile)) {
-			throw new IOException("Cannot find .smss config file for proxy engine at " + smssFile);
-		}
-		SmssFile.update(smssFile, "TARGET_PARAMETERS", new Gson().toJson(subset));
-	}
+        // Step 2: Convert the current subset to a pretty JSON array string for the field
+        Gson gson = new Gson();
+        String newVal = gson.toJson(subset);
 
+        // Step 3: Update the TARGET_PARAMETERS property
+        props.setProperty("TARGET_PARAMETERS", newVal);
+
+        // Step 4: Write back to file (overwrite)
+        try (FileWriter fw = new FileWriter(smssFile, false)) {
+            props.store(fw, null);
+        }
+    }
+    
 	public String getDocumentsFilesPath(AbstractVectorDatabaseEngine proxyEngine, String indexClass) {
 		
 		// highest directory (first layer inside vector db base folder)

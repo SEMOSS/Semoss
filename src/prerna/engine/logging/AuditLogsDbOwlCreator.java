@@ -29,93 +29,163 @@ package prerna.engine.logging;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import org.javatuples.Pair;
 
-import prerna.engine.impl.owl.AbstractOwlCreator;
+import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.owl.WriteOWLEngine;
+import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
-public class AuditLogsDbOwlCreator extends AbstractOwlCreator {
+public class AuditLogsDbOwlCreator {
 
-	public AuditLogsDbOwlCreator(AbstractSqlQueryUtil queryUtil) {
-		super(queryUtil);
+	// each column name paired to its type in a var
+	private List<Pair<String, String>> auditLogsColumns = null;
+	private List<Pair<String, String>> serverLogsColumns = null;
+
+	// Pairs table name with its respective columns
+	private List<Pair<String, List<Pair<String, String>>>> allSchemas = null;
+
+	// concepts are tables within db
+	// props are cols w/i concepts
+	private static List<String> conceptsRequired = new ArrayList<>();
+	static {
+		conceptsRequired.add("AUDIT_LOGS");
+		conceptsRequired.add("SERVER_LOGS");
 	}
 
-	@Override
-	public void createColumnsAndTypes(AbstractSqlQueryUtil queryUtil) {
+	private IRDBMSEngine auditLogsDb;
+
+	public AuditLogsDbOwlCreator(IRDBMSEngine auditLogsDb) {
+		this.auditLogsDb = auditLogsDb;
+		createColumnsAndTypes(this.auditLogsDb.getQueryUtil());
+	}
+
+	private void createColumnsAndTypes(AbstractSqlQueryUtil queryUtil) {
+//		final String BLOB_DATATYPE_NAME = queryUtil.getBlobDataTypeName();
 		final String CLOB_DATATYPE_NAME = queryUtil.getClobDataTypeName();
 		final String BOOLEAN_DATATYPE_NAME = queryUtil.getBooleanDataTypeName();
 		final String TIMESTAMP_DATATYPE_NAME = queryUtil.getDateWithTimeDataType();
 		final String INTEGER_DATATYPE_NAME = queryUtil.getIntegerDataTypeName();
-		final String VARCHAR_255 = "VARCHAR(255)";
+//		final String DOUBLE_DATATYPE_NAME = queryUtil.getDoubleDataTypeName();
 
-		this.allSchemas = new ArrayList<>();
-
-		// @formatter:off
-		// one row per log entry of an engine call, written in the background by
-		// AuditLogsJDBCAppender from the logging context PipelineInvocationHandler sets: who called
-		// which engine method, in which session, insight, project and room, whether it succeeded,
-		// the request and response when the engine keeps them, token counts, start and end times,
-		// the input and output reactors, any GUARDRAIL_ACTION, and the usage limit source billed.
-		// REQUEST_ID groups the rows of one request and SPAN_ID those of one engine call, such as
-		// its guardrail, input and output rows. The table also lives in any engine configured as
-		// the audit database. AuditLogsDbUtils and EnterpriseUsageUtils read it for activity
-		// timelines and usage reports
-		addTable("AUDIT_LOGS", Arrays.asList( 
-				Pair.with("LOG_ID", VARCHAR_255),
-				Pair.with("REQUEST_ID", VARCHAR_255),
-				Pair.with("IS_SUCCESS", BOOLEAN_DATATYPE_NAME),
-				Pair.with("SESSION_ID", VARCHAR_255),
-				Pair.with("USER_ID", VARCHAR_255),
-				Pair.with("USER_NAME", VARCHAR_255),
-				Pair.with("USER_TYPE", VARCHAR_255),
-				Pair.with("SPAN_ID", VARCHAR_255),
-				Pair.with("INSIGHT_ID", VARCHAR_255),
-				Pair.with("PROJECT_ID", VARCHAR_255),
-				Pair.with("PROJECT_NAME", VARCHAR_255),
-				Pair.with("ROOM_ID", VARCHAR_255),
-				Pair.with("ENGINE_ID", VARCHAR_255),
-				Pair.with("ENGINE_NAME", VARCHAR_255),
-				Pair.with("ENGINE_TYPE", VARCHAR_255),
-				Pair.with("METHOD_NAME", VARCHAR_255),
-				Pair.with("ENGINE_SUBTYPE", VARCHAR_255),
-				Pair.with("INPUT_REACTOR_NAME", VARCHAR_255),
-				Pair.with("OUTPUT_REACTOR_NAME", VARCHAR_255),
-				Pair.with("GUARDRAIL_ACTION", VARCHAR_255),
-				Pair.with("BILLED_SOURCE_TYPE", VARCHAR_255),
-				Pair.with("BILLED_SUBJECT_ID", VARCHAR_255),
-				Pair.with("BILLED_SUBJECT_TYPE", VARCHAR_255),
-				Pair.with("ACCESS_REASON", VARCHAR_255),
-				Pair.with("ACCESS_DETAILS", CLOB_DATATYPE_NAME),
-				Pair.with("MESSAGE", CLOB_DATATYPE_NAME),
-				Pair.with("REQUEST", CLOB_DATATYPE_NAME),
-				Pair.with("RESPONSE", CLOB_DATATYPE_NAME),
+		this.auditLogsColumns = Arrays.asList(Pair.with("LOG_ID", "VARCHAR(255)"),
+				Pair.with("REQUEST_ID", "VARCHAR(255)"), Pair.with("IS_SUCCESS", BOOLEAN_DATATYPE_NAME),
+				Pair.with("SESSION_ID", "VARCHAR(255)"), Pair.with("USER_ID", "VARCHAR(255)"),
+				Pair.with("USER_TYPE", "VARCHAR(255)"), Pair.with("SPAN_ID", "VARCHAR(255)"),
+				Pair.with("INSIGHT_ID", "VARCHAR(255)"), Pair.with("PROJECT_ID", "VARCHAR(255)"),
+				Pair.with("PROJECT_NAME", "VARCHAR(255)"), Pair.with("ROOM_ID", "VARCHAR(255)"),
+				Pair.with("ENGINE_ID", "VARCHAR(255)"), Pair.with("ENGINE_NAME", "VARCHAR(255)"),
+				Pair.with("ENGINE_TYPE", "VARCHAR(255)"), Pair.with("METHOD_NAME", "VARCHAR(255)"),
+				Pair.with("ENGINE_SUBTYPE", "VARCHAR(255)"), Pair.with("INPUT_REACTOR_NAME", "VARCHAR(255)"),
+				Pair.with("OUTPUT_REACTOR_NAME", "VARCHAR(255)"), Pair.with("MESSAGE", CLOB_DATATYPE_NAME),
+				Pair.with("REQUEST", CLOB_DATATYPE_NAME), Pair.with("RESPONSE", CLOB_DATATYPE_NAME),
 				Pair.with("NUMBER_OF_TOKENS_IN_PROMPT", INTEGER_DATATYPE_NAME),
 				Pair.with("NUMBER_OF_TOKENS_IN_RESPONSE", INTEGER_DATATYPE_NAME),
-				Pair.with("NUMBER_OF_CACHE_READ_TOKENS", INTEGER_DATATYPE_NAME),
-				Pair.with("NUMBER_OF_CACHE_CREATION_TOKENS", INTEGER_DATATYPE_NAME),
 				Pair.with("REQUEST_START_TIME", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("RESPONSE_END_TIME", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("LOG_LEVEL", VARCHAR_255),
-				Pair.with("LOG_TIMESTAMP", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("LOGGER_NAME", VARCHAR_255),
-				Pair.with("LOGGER_LOCATION", VARCHAR_255)));
+				Pair.with("RESPONSE_END_TIME", TIMESTAMP_DATATYPE_NAME), Pair.with("LOG_LEVEL", "VARCHAR(255)"),
+				Pair.with("LOG_TIMESTAMP", TIMESTAMP_DATATYPE_NAME), Pair.with("LOGGER_NAME", "VARCHAR(255)"),
+				Pair.with("LOGGER_LOCATION", "VARCHAR(255)"));
 
-		// one row per server log line, written in the background by ServerLogsJDBCAppender: its
-		// LEVEL, logger and source location, thread, time and MESSAGE, with the request, session
-		// and user it was logged for
-		addTable("SERVER_LOGS", Arrays.asList(
-				Pair.with("LOG_ID", VARCHAR_255),
-				Pair.with("SESSION_ID", VARCHAR_255),
-				Pair.with("REQUEST_ID", VARCHAR_255),
-				Pair.with("USER_ID", VARCHAR_255),
-				Pair.with("USER_TYPE", VARCHAR_255),
-				Pair.with("LEVEL", "VARCHAR(50)"),
-				Pair.with("LOGGER_NAME", VARCHAR_255),
-				Pair.with("LOGGER_LOCATION", VARCHAR_255),
-				Pair.with("THREAD_NAME", VARCHAR_255),
-				Pair.with("LOG_TIMESTAMP", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("MESSAGE", CLOB_DATATYPE_NAME)));
-		// @formatter:on
+		this.serverLogsColumns = Arrays.asList(Pair.with("LOG_ID", "VARCHAR(255)"),
+				Pair.with("SESSION_ID", "VARCHAR(255)"), Pair.with("REQUEST_ID", "VARCHAR(255)"),
+				Pair.with("USER_ID", "VARCHAR(255)"), Pair.with("USER_TYPE", "VARCHAR(255)"),
+				Pair.with("LEVEL", "VARCHAR(50)"), Pair.with("LOGGER_NAME", "VARCHAR(255)"),
+				Pair.with("LOGGER_LOCATION", "VARCHAR(255)"), Pair.with("THREAD_NAME", "VARCHAR(255)"),
+				Pair.with("LOG_TIMESTAMP", TIMESTAMP_DATATYPE_NAME), Pair.with("MESSAGE", CLOB_DATATYPE_NAME));
+
+		this.allSchemas = Arrays.asList(Pair.with("AUDIT_LOGS", auditLogsColumns),
+				Pair.with("SERVER_LOGS", serverLogsColumns));
 	}
+
+	/**
+	 * Determine if we need to remake the OWL
+	 * 
+	 * @return
+	 */
+	public boolean needsRemake() {
+		/*
+		 * This is a very simple check Just looking at the tables Not doing anything
+		 * with columns but should eventually do that
+		 */
+
+		List<String> cleanConcepts = new ArrayList<>();
+		List<String> concepts = auditLogsDb.getPhysicalConcepts();
+		for (String concept : concepts) {
+			if (concept.equals("http://semoss.org/ontologies/Concept")) {
+				continue;
+			}
+			String cTable = Utility.getInstanceName(concept);
+			cleanConcepts.add(cTable);
+		}
+
+		if (!cleanConcepts.containsAll(conceptsRequired)) {
+			return true;
+		}
+
+		// check all columns
+		for (Pair<String, List<Pair<String, String>>> tableWithColumns : allSchemas) {
+			String tableName = tableWithColumns.getValue0();
+			String[] columnNames = tableWithColumns.getValue1().stream().map(Pair::getValue0).toArray(String[]::new);
+
+			for (String columnName : columnNames) {
+				if (columnChecks(tableName, columnName)) {
+					return true;
+				}
+			}
+		}
+
+		// does not need to be remade
+		return false;
+	}
+
+	private boolean columnChecks(String tableName, String columnName) {
+		String propsURI = "http://semoss.org/ontologies/Concept/" + tableName;
+		String relationURI = "http://semoss.org/ontologies/Relation/Contains/" + columnName + "/" + tableName;
+
+		List<String> props = auditLogsDb.getPropertyUris4PhysicalUri(propsURI);
+		if (!props.contains(relationURI)) {
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
+	 * Remake the OWL
+	 * 
+	 * @throws Exception
+	 */
+	public void remakeOwl() throws Exception {
+		try (WriteOWLEngine owlEngine = auditLogsDb.getOWLEngineFactory().getWriteOWL()) {
+			owlEngine.createEmptyOWLFile();
+			// write the new OWL
+			writeNewOwl(owlEngine);
+		}
+	}
+
+	/**
+	 * Method that uses the OWLER to generate a new OWL structure
+	 * 
+	 * @param owlLocation
+	 * @throws Exception
+	 */
+	private void writeNewOwl(WriteOWLEngine owler) throws Exception {
+		for (Pair<String, List<Pair<String, String>>> columns : allSchemas) {
+			String tableName = columns.getValue0();
+			owler.addConcept(tableName, null, null);
+			for (Pair<String, String> x : columns.getValue1()) {
+				owler.addProp(tableName, x.getValue0(), x.getValue1());
+			}
+		}
+
+		owler.commit();
+		owler.export();
+	}
+
+	public List<Pair<String, List<Pair<String, String>>>> getDBSchema() {
+		return this.allSchemas;
+	}
+
 }

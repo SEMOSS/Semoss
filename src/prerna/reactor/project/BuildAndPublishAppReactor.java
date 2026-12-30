@@ -32,49 +32,38 @@ import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URL;
 import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
-import org.apache.hc.client5.http.classic.methods.HttpPost;
-import org.apache.hc.client5.http.config.RequestConfig;
-import org.apache.hc.client5.http.entity.mime.HttpMultipartMode;
-import org.apache.hc.client5.http.entity.mime.MultipartEntityBuilder;
-import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
-import org.apache.hc.core5.http.ContentType;
-import org.apache.hc.core5.http.HttpEntity;
-import org.apache.hc.core5.util.Timeout;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.project.api.IProject;
-import prerna.project.impl.ProjectPortalsHelper;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.security.HttpHelperUtility;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 /**
  * Pixel call: BuildAndPublishApp( project=['<projectId>'] );
@@ -83,34 +72,10 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(BuildAndPublishAppReactor.class);
 
-	/** Key in RDF_Map.prop that holds the base URL of the build service. */
-	public static final String NODE_SERVER_ENDPOINT = "NODE_SERVER_ENDPOINT";
-
 	private static final String PROJECT_ID = ReactorKeysEnum.PROJECT.getKey();
 	private static final String CLIENT_DIR = "client";
+	private static final String NODE_SERVER_ENDPOINT = "NODE_SERVER_ENDPOINT";
 	private static final String BUILD_CMD = "pnpm install --no-frozen-lockfile && pnpm run build";
-	private static final String INDEX_HTML = "index.html";
-
-	/**
-	 * Longest wait to open a connection to the build service, and to get a
-	 * connection from the client.
-	 */
-	private static final Timeout CONNECT_TIMEOUT = Timeout.ofSeconds(15);
-
-	/**
-	 * Longest wait for the build service's answer. The service builds before it
-	 * answers, so this covers the whole build.
-	 */
-	private static final Timeout BUILD_TIMEOUT = Timeout.ofMinutes(10);
-
-	/**
-	 * Matches a {@code src="/..."} or {@code href="/..."} pointing at a script or
-	 * stylesheet. Requiring a non-slash after the leading one excludes
-	 * protocol-relative {@code //host/...} URLs. Only double-quoted attributes are
-	 * considered, which is what every bundler emits.
-	 */
-	private static final Pattern ABSOLUTE_ASSET_URL = Pattern
-			.compile("(?:src|href)=\"(/[^/\"][^\"]*\\.(?:js|mjs|css))\"", Pattern.CASE_INSENSITIVE);
 
 	public BuildAndPublishAppReactor() {
 		this.keysToGet = new String[] { PROJECT_ID };
@@ -120,7 +85,11 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
+
 		User user = this.insight.getUser();
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		String projectId = normalizeProjectId(user, this.keyValue.get(PROJECT_ID));
 
@@ -134,17 +103,8 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Could not find or load project = " + projectId);
 		}
 
-		return buildAndPublish(project);
-	}
-
-	/**
-	 * Builds and publishes an already-authorized project. Package visibility allows
-	 * project restore to refresh generated portal assets after restoring source.
-	 */
-	NounMetadata buildAndPublish(IProject project) {
-		String projectId = project.getProjectId();
-
-		String endpointBase = normalizeBuildServiceUrl(findConfiguredUrl());
+		String buildSvcUrl = Utility.getDIHelperProperty(NODE_SERVER_ENDPOINT);
+		String endpointBase = normalizeBuildServiceUrl(buildSvcUrl);
 
 		Path projectAssetsDir = Paths
 				.get(AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId()))
@@ -154,9 +114,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 		Path clientDir = projectAssetsDir.resolve(CLIENT_DIR).normalize();
 
 		if (!Files.isDirectory(clientDir)) {
-			return getWarning("No client folder found at " + clientDir
-					+ ". BuildAndPublishApp compiles client source from assets/client. For a project whose portal assets already run as-is, such as a plain index.html app, use PublishProject(project=['"
-					+ projectId + "'], release=true).");
+			return error("Client folder not found: " + clientDir);
 		}
 
 		Path tempZip = null;
@@ -183,27 +141,10 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 			unzip(portalsZip, portalsDir, Constants.PORTALS_FOLDER);
 			classLogger.info("Extracted portals -> {}", portalsDir);
 
-			// 4 - Refuse to publish a build whose asset URLs are absolute. Serving would
-			// 404 every asset and leave a blank page, so stop while the last good portal
-			// is still the published one.
-			String absoluteAsset = findAbsoluteAssetUrl(portalsDir);
-			if (absoluteAsset != null) {
-				classLogger.warn(
-						"BuildAndPublishApp: absolute asset url '{}' in {}/{} for project {}; skipping publish",
-						absoluteAsset, Constants.PORTALS_FOLDER, INDEX_HTML, projectId);
-				return getWarning("""
-						Build completed but was not published: it produced absolute asset urls. \
-						%s/%s references "%s", and a portal is served from a project-scoped path, \
-						not from the server root, so that url 404s and the app renders a blank page. \
-						Set base: "./" in client/vite.config.ts and build again. The portal currently \
-						published for [%s] is unchanged.\
-						""".formatted(Constants.PORTALS_FOLDER, INDEX_HTML, absoluteAsset, projectId));
-			}
+			// 4 - Re-publish the project so SEMOSS picks up the new assets
+			this.insight.runPixel("PublishProject(project=['" + projectId + "']);");
 
-			// 5 - Re-publish and release the portal so every container refreshes it.
-			ProjectPortalsHelper.releasePortal(this.insight.getUser(), project);
-
-			// 6 - Push project to central storage so other pods see the changes
+			// 5 - Push project to central storage so other pods see the changes
 			try {
 				ClusterUtil.pushProject(projectId);
 			} catch (Exception e) {
@@ -215,55 +156,42 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 
 		} catch (Exception e) {
 			classLogger.error("BuildAndPublishApp failed for project {}", projectId, e);
-			return getError(e.getMessage());
+			return error(e.getMessage());
 		} finally {
 			quietDelete(tempZip);
 			quietDelete(portalsZip);
 		}
 	}
 
-	/**
-	 * Sends the zipped client source to the build service as the {@code source}
-	 * part of a multipart request, and saves the zip of built files the service
-	 * answers with. The request goes through
-	 * {@link HttpHelperUtility#getPlatformClient}, so the build service set in
-	 * {@code NODE_SERVER_ENDPOINT} is reached whatever the admin's request lists,
-	 * {@code BLACK_LIST_DOMAINS} and {@code WHITE_LIST_DOMAINS}, say.
-	 *
-	 * @param url      the build service's build URL, with its query
-	 * @param zipFile  the zipped client source to send
-	 * @param destFile where the zip the service answers with is saved
-	 * @throws IOException when the service cannot be reached, or answers with
-	 *                     anything other than HTTP 200 and a body
-	 */
-	static void postMultipart(String url, Path zipFile, Path destFile) throws IOException {
-		HttpPost request = new HttpPost(url);
-		// The limit on opening a connection belongs to the client; the request
-		// carries the wait for the answer, which is as long as the build takes
-		request.setConfig(RequestConfig.custom().setConnectionRequestTimeout(CONNECT_TIMEOUT)
-				.setResponseTimeout(BUILD_TIMEOUT).build());
-		request.setEntity(MultipartEntityBuilder.create().setMode(HttpMultipartMode.EXTENDED)
-				.addBinaryBody("source", zipFile.toFile(), ContentType.create("application/zip"), "client.zip")
-				.build());
+	private void postMultipart(String url, Path zipFile, Path destFile) throws IOException {
+		String boundary = "----SemossBuild" + Long.toHexString(System.currentTimeMillis());
+		HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+		conn.setRequestMethod("POST");
+		conn.setDoOutput(true);
+		conn.setConnectTimeout(15_000);
+		conn.setReadTimeout(600_000); // up to 10 min for slow builds
+		conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
 
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getPlatformClient(null, null, null, null,
-				CONNECT_TIMEOUT)) {
-			httpClient.execute(request, response -> {
-				int status = response.getCode();
-				HttpEntity entity = response.getEntity();
-				if (status != 200) {
-					String body = entity == null ? "(no body)"
-							: new String(entity.getContent().readAllBytes(), StandardCharsets.UTF_8);
-					throw new IOException("Build service returned HTTP " + status + ": " + body);
-				}
-				if (entity == null) {
-					throw new IOException("Build service returned HTTP 200 with no body");
-				}
-				try (InputStream in = entity.getContent()) {
-					Files.copy(in, destFile, StandardCopyOption.REPLACE_EXISTING);
-				}
-				return null;
-			});
+		try (OutputStream out = new BufferedOutputStream(conn.getOutputStream())) {
+			String partHeader = "--" + boundary + "\r\n"
+					+ "Content-Disposition: form-data; name=\"source\"; filename=\"client.zip\"\r\n"
+					+ "Content-Type: application/zip\r\n\r\n";
+			out.write(partHeader.getBytes("UTF-8"));
+			Files.copy(zipFile, out);
+			out.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
+		}
+
+		int status = conn.getResponseCode();
+		if (status != 200) {
+			String body;
+			try (InputStream es = conn.getErrorStream()) {
+				body = (es == null) ? "(no body)" : new String(es.readAllBytes(), "UTF-8");
+			}
+			throw new IOException("Build service returned HTTP " + status + ": " + body);
+		}
+
+		try (InputStream in = conn.getInputStream()) {
+			Files.copy(in, destFile, StandardCopyOption.REPLACE_EXISTING);
 		}
 	}
 
@@ -339,25 +267,8 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 		if (projectId.isEmpty()) {
 			throw new IllegalArgumentException("Must input a project id");
 		}
+		projectId = SecurityProjectUtils.testUserProjectIdForAlias(user, projectId);
 		return projectId;
-	}
-
-	/**
-	 * Returns the build service's base URL, {@code NODE_SERVER_ENDPOINT} in
-	 * RDF_Map.prop, without a trailing slash.
-	 *
-	 * @return the base URL, or null when it is not set
-	 */
-	public static String findConfiguredUrl() {
-		String url = ValueUtils.trimToNull(Utility.getDIHelperProperty(NODE_SERVER_ENDPOINT));
-		if (url == null) {
-			return null;
-		}
-		// drop any trailing slash so the build path can be appended
-		while (url.endsWith("/")) {
-			url = url.substring(0, url.length() - 1);
-		}
-		return url;
 	}
 
 	private String normalizeBuildServiceUrl(String rawUrl) {
@@ -375,40 +286,20 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 		return rawUrl.trim().replaceAll("/$", "");
 	}
 
-	/**
-	 * Look for an absolute script or stylesheet url in the built index.html.
-	 *
-	 * A portal is served from a project-scoped path, so a reference such as
-	 * {@code src="/assets/index-abc123.js"} resolves against the server root and
-	 * always 404s, leaving a page that paints whatever index.html inlines and
-	 * nothing else. Vite emits absolute urls unless {@code base} is set to
-	 * {@code "./"}, and the build itself succeeds either way, which is what makes
-	 * this worth catching here rather than at runtime.
-	 *
-	 * @param portalsDir the extracted build output
-	 * @return the offending attribute value, or null when there is no index.html,
-	 *         it cannot be read, or all of its asset urls are relative
-	 */
-	private String findAbsoluteAssetUrl(Path portalsDir) {
-		Path indexHtml = portalsDir.resolve(INDEX_HTML).normalize();
-		if (!Files.isRegularFile(indexHtml)) {
-			return null;
-		}
-		try {
-			Matcher matcher = ABSOLUTE_ASSET_URL.matcher(Files.readString(indexHtml, StandardCharsets.UTF_8));
-			if (matcher.find()) {
-				return matcher.group(1);
-			}
-		} catch (IOException e) {
-			classLogger.warn("BuildAndPublishApp: could not read {} to check asset urls", indexHtml, e);
-		}
-		return null;
+	private NounMetadata error(String msg) {
+		return new NounMetadata(msg, PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Build the app from assets/client using the configured builder service, write output to assets/portals, and publish the project. Output that could not be served, such as absolute asset urls from a missing base setting, is reported instead of published.")
-				.key(PROJECT_ID, "The unique id of the project to build and publish.");
+	public String getReactorDescription() {
+		return "Build the app from assets/client using the configured builder service, write output to assets/portals, and publish the project.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (PROJECT_ID.equals(key)) {
+			return "The unique id (or alias) of the project to build and publish.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

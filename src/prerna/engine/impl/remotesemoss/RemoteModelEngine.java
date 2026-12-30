@@ -34,30 +34,27 @@ import java.util.Properties;
 
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
-import prerna.engine.impl.model.ModelTokenLimits;
 import prerna.engine.impl.model.Room;
-import prerna.engine.impl.model.message.InputMessage;
+import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.om.Insight;
-import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
 public class RemoteModelEngine implements IModelEngine {
 
 	String smssFilePath = null;
-	CaseInsensitiveProperties smssProp = null;
+	Properties smssProp = null;
 
 	@Override
 	public void setEngineId(String engineId) {
 		// TODO Auto-generated method stub
 		smssProp.put(Constants.ENGINE, engineId);
+
 	}
 
 	@Override
@@ -87,8 +84,9 @@ public class RemoteModelEngine implements IModelEngine {
 
 	@Override
 	public void open(Properties smssProp) throws Exception {
-		setSmssProp(smssProp);
-		SecretRedactor.recordSecrets(getEngineId(), this.smssProp);
+		// TODO Auto-generated method stub
+		this.smssProp = smssProp;
+
 	}
 
 	@Override
@@ -106,7 +104,9 @@ public class RemoteModelEngine implements IModelEngine {
 
 	@Override
 	public void setSmssProp(Properties smssProp) {
-		this.smssProp = CaseInsensitiveProperties.of(smssProp);
+		// TODO Auto-generated method stub
+		this.smssProp = smssProp;
+
 	}
 
 	@Override
@@ -183,7 +183,15 @@ public class RemoteModelEngine implements IModelEngine {
 	}
 
 	@Override
-	public AskModelEngineResponse askRoom(InputMessage inputMessage, Room room, Map<String, Object> parameters) {
+	public EmbeddingsModelEngineResponse imageEmbeddings(List<String> imagesToEmbed, Insight insight,
+			Map<String, Object> parameters) {
+		// TODO Auto-generated method stub
+		return null;
+	}
+
+	@Override
+	public AskModelEngineResponse askRoom(String question, Room room, AbstractMessage inputMessage,
+			Map<String, Object> parameters) {
 		// TODO Auto-generated method stub
 		return null;
 	}
@@ -213,10 +221,7 @@ public class RemoteModelEngine implements IModelEngine {
 
 	@Override
 	public int getContextWindow() {
-		String engineId = smssProp == null ? null : getEngineId();
-		Map<String, Object> metadata = engineId == null || engineId.isBlank() ? null
-				: SecurityModelMetadataUtils.getModelMetadata(engineId);
-		return ModelTokenLimits.resolve(metadata, smssProp).contextWindow();
+		return this.getContextWindow();
 	}
 
 	@Override

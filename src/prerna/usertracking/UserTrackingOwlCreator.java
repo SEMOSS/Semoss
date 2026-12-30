@@ -29,214 +29,219 @@ package prerna.usertracking;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import org.javatuples.Pair;
 
-import prerna.engine.impl.owl.AbstractOwlCreator;
+import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.owl.WriteOWLEngine;
+import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
-/**
- * Declares the tables of the user tracking database, with the data types of
- * their columns and with their indexes. The base class uses this declaration to
- * create the tables and to write the OWL of the database.
- */
-public class UserTrackingOwlCreator extends AbstractOwlCreator {
-
-	/**
-	 * Creates the declaration for one kind of SQL database. The base class calls
-	 * {@link #createColumnsAndTypes(AbstractSqlQueryUtil)} right away.
-	 *
-	 * @param queryUtil the query utility of the database, which knows the names of
-	 *                  its data types
-	 */
-	public UserTrackingOwlCreator(AbstractSqlQueryUtil queryUtil) {
-		super(queryUtil);
+public class UserTrackingOwlCreator {
+	
+	// each column name paired to its type in a var
+	private List<Pair<String, String>> userTrackingColumns = null;
+	private List<Pair<String, String>> engineViewsColumns = null;
+	private List<Pair<String, String>> engineUsesColumns = null;
+	private List<Pair<String, String>> userCatalogVotes = null;
+	private List<Pair<String, String>> emailTracking = null;
+	private List<Pair<String, String>> insightOpens = null;
+	private List<Pair<String, String>> queryTrackingColumns = null;
+	// Pairs table name with its respective columns
+	private List<Pair<String, List<Pair<String, String>>>> allSchemas = null;
+	
+	// concepts are tables within db
+	// props are cols w/i concepts
+	private static List<String> conceptsRequired = new ArrayList<>();
+	static {
+		conceptsRequired.add("USER_TRACKING");
+		conceptsRequired.add("ENGINE_VIEWS");
+		conceptsRequired.add("ENGINE_USES");
+		conceptsRequired.add("USER_CATALOG_VOTES");
+		conceptsRequired.add("EMAIL_TRACKING");
+		conceptsRequired.add("INSIGHT_OPENS");
+		conceptsRequired.add("QUERY_TRACKING");
 	}
-
-	/**
-	 * Declares each table with its columns, and the indexes of the tables.
-	 */
-	@Override
-	public void createColumnsAndTypes(AbstractSqlQueryUtil queryUtil) {
+	
+	private IRDBMSEngine userTrackingDb;
+	
+	public UserTrackingOwlCreator(IRDBMSEngine userTrackingDb) {
+		this.userTrackingDb = userTrackingDb;
+		createColumnsAndTypes(this.userTrackingDb.getQueryUtil());
+	}
+	
+	private void createColumnsAndTypes(AbstractSqlQueryUtil queryUtil) {
 		final String CLOB_DATATYPE_NAME = queryUtil.getClobDataTypeName();
 		final String BOOLEAN_DATATYPE_NAME = queryUtil.getBooleanDataTypeName();
 		final String TIMESTAMP_DATATYPE_NAME = queryUtil.getDateWithTimeDataType();
-		final String INTEGER_DATATYPE_NAME = queryUtil.getIntegerDataTypeName();
-		final String VARCHAR_255 = "VARCHAR(255)";
-
-		// Start with an empty list, so that the list holds only the tables declared
-		// below
-		this.allSchemas = new ArrayList<>();
-
-		// @formatter:off
-		// the user tracking database: activity records, written only when user tracking is turned
-		// on (Utility.isUserTrackingEnabled), and the security audit trail
-
-		// one row per login session: the HTTP SESSIONID, the login's USERID and TYPE (its
-		// provider), CREATED_ON at login and ENDED_ON at logout, and the client's IP address with
-		// its location (latitude, longitude, country, state and city). UserActivityReactor counts
-		// logins per day from it
-		addTable("USER_TRACKING", Arrays.asList(
-				Pair.with("SESSIONID", VARCHAR_255),
-				Pair.with("USERID", VARCHAR_255),
-				Pair.with("TYPE", VARCHAR_255),
+		this.userTrackingColumns = Arrays.asList(
+				Pair.with("SESSIONID", "VARCHAR(255)"),
+				Pair.with("USERID", "VARCHAR(255)"),
+				Pair.with("TYPE", "VARCHAR(255)"),
 				Pair.with("CREATED_ON", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("ENDED_ON", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("IP_ADDR", VARCHAR_255),
-				Pair.with("IP_LAT", VARCHAR_255),
-				Pair.with("IP_LONG", VARCHAR_255),
-				Pair.with("IP_COUNTRY", VARCHAR_255),
-				Pair.with("IP_STATE", VARCHAR_255),
-				Pair.with("IP_CITY", VARCHAR_255))); 
-
-		// the views of an engine per day: one row per ENGINEID and DATE with that day's VIEWS,
-		// which ENGINE_VIEWS_ENGINE_DATE_UNIQUE keeps when two first views of a day are saved at
-		// once. EngineViewsUtils adds to the day's count and sums the counts, and an engine's rows
-		// go when the engine is deleted
-		addTable("ENGINE_VIEWS", Arrays.asList(
-				Pair.with("ENGINEID", VARCHAR_255),
+				Pair.with("IP_ADDR", "VARCHAR(255)"),
+				Pair.with("IP_LAT", "VARCHAR(255)"),
+				Pair.with("IP_LONG", "VARCHAR(255)"),
+				Pair.with("IP_COUNTRY", "VARCHAR(255)"),
+				Pair.with("IP_STATE", "VARCHAR(255)"),
+				Pair.with("IP_CITY", "VARCHAR(255)")            
+			);
+		
+		this.engineViewsColumns = Arrays.asList(
+				Pair.with("ENGINEID", "VARCHAR(255)"),
 				Pair.with("DATE", "DATE"),
-				Pair.with("VIEWS", INTEGER_DATATYPE_NAME)));
-		addIndex(OwlIndex.unique("ENGINE_VIEWS_ENGINE_DATE_UNIQUE", "ENGINE_VIEWS", "ENGINEID", "DATE"));
-
-		// the engines a saved insight queries: one row per ENGINEID, INSIGHTID and PROJECTID, with
-		// the DATE it was last saved. SaveInsightReactor adds the rows and UpdateInsightReactor
-		// reconciles them, and they go with the engine, the project or the insight
-		addTable("ENGINE_USES", Arrays.asList(
-				Pair.with("ENGINEID", VARCHAR_255),
-				Pair.with("INSIGHTID", VARCHAR_255),
-				Pair.with("PROJECTID", VARCHAR_255),
-				Pair.with("DATE", "DATE")));
-
-		// a user's vote on an engine in the catalog: one row per USERID, TYPE (login type) and
-		// ENGINEID, which USER_CATALOG_VOTES_USER_ENGINE_UNIQUE keeps when two first votes of a
-		// login are saved at once, with VOTE 1 for up or -1 for down and when it last changed.
-		// VoteEngineReactor and UnvoteEngineReactor change it, and the engine lists show each
-		// engine's total
-		addTable("USER_CATALOG_VOTES", Arrays.asList(
-				Pair.with("USERID", VARCHAR_255),
-				Pair.with("TYPE", VARCHAR_255),
-				Pair.with("ENGINEID", VARCHAR_255),
-				Pair.with("VOTE", INTEGER_DATATYPE_NAME),
-				Pair.with("LAST_MODIFIED", TIMESTAMP_DATATYPE_NAME)));
-		addIndex(OwlIndex.unique("USER_CATALOG_VOTES_USER_ENGINE_UNIQUE", "USER_CATALOG_VOTES", "USERID", "TYPE",
-				"ENGINEID"));
-
-		// one row per email the platform sends through EmailUtility: when, whether the send
-		// succeeded, the sender, the to, cc and bcc recipients, the subject, the body, the
-		// attachments and whether the body is HTML
-		addTable("EMAIL_TRACKING", Arrays.asList(
-				Pair.with("ID", VARCHAR_255),
+				Pair.with("VIEWS", "INT")
+			);
+		
+		this.engineUsesColumns = Arrays.asList(
+				Pair.with("ENGINEID", "VARCHAR(255)"),
+				Pair.with("INSIGHTID", "VARCHAR(255)"),
+				Pair.with("PROJECTID", "VARCHAR(255)"),
+				Pair.with("DATE", "DATE")
+			);
+		
+		this.userCatalogVotes = Arrays.asList(
+				Pair.with("USERID", "VARCHAR(255)"),
+				Pair.with("TYPE", "VARCHAR(255)"),
+				Pair.with("ENGINEID", "VARCHAR(255)"),
+				Pair.with("VOTE", "INT"),
+				Pair.with("LAST_MODIFIED", TIMESTAMP_DATATYPE_NAME)
+			);
+		
+		this.emailTracking = Arrays.asList(
+				Pair.with("ID", "VARCHAR(255)"),
 				Pair.with("SENT_TIME", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("SUCCESSFUL", BOOLEAN_DATATYPE_NAME),
-				Pair.with("E_FROM", VARCHAR_255),
+				Pair.with("E_FROM", "VARCHAR(255)"),
 				Pair.with("E_TO", CLOB_DATATYPE_NAME),
 				Pair.with("E_CC", CLOB_DATATYPE_NAME),
 				Pair.with("E_BCC", CLOB_DATATYPE_NAME),
 				Pair.with("E_SUBJECT", "VARCHAR(1000)"),
 				Pair.with("BODY", CLOB_DATATYPE_NAME),
 				Pair.with("ATTACHMENTS", CLOB_DATATYPE_NAME),
-				Pair.with("IS_HTML", BOOLEAN_DATATYPE_NAME)));
-
-		// one row each time a user opens an insight (OpenInsightReactor): the insight, the user
-		// (USERID and TYPE, their id and login type), when and the ORIGIN the open came from
-		addTable("INSIGHT_OPENS", Arrays.asList(
-				Pair.with("INSIGHTID", VARCHAR_255),
-				Pair.with("USERID", VARCHAR_255),
-				Pair.with("TYPE", VARCHAR_255),
+				Pair.with("IS_HTML", BOOLEAN_DATATYPE_NAME)
+			);
+		
+		this.insightOpens = Arrays.asList(
+				Pair.with("INSIGHTID", "VARCHAR(255)"),
+				Pair.with("USERID", "VARCHAR(255)"),
 				Pair.with("OPENED_ON", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("ORIGIN", "VARCHAR(2000)")));
-
-		// one row per query run on a database through the raw select wrappers
-		// (RawRDBMSSelectWrapper, RawRDF4JSelectWrapper): the user's id and login type, the
-		// database, the query text, its start and end, TOTAL_EXECUTION_TIME in milliseconds and
-		// whether it failed. UserQueryTrackingThread writes it off the query's thread
-		addTable("QUERY_TRACKING", Arrays.asList(
-				Pair.with("ID", VARCHAR_255),
-				Pair.with("USERID", VARCHAR_255),
-				Pair.with("USERTYPE", VARCHAR_255),
-				Pair.with("DATABASEID", VARCHAR_255),
+				Pair.with("ORIGIN", "VARCHAR(2000)")
+				);
+		
+		this.queryTrackingColumns = Arrays.asList(
+				Pair.with("ID", "VARCHAR(255)"),
+				Pair.with("USERID", "VARCHAR(255)"),
+				Pair.with("USERTYPE", "VARCHAR(255)"),
+				Pair.with("DATABASEID", "VARCHAR(255)"),
 				Pair.with("QUERY_EXECUTED", CLOB_DATATYPE_NAME),
 				Pair.with("START_TIME", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("END_TIME", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("TOTAL_EXECUTION_TIME", "BIGINT"),
-				Pair.with("FAILED_EXECUTION", BOOLEAN_DATATYPE_NAME)));
+				Pair.with("FAILED_EXECUTION", BOOLEAN_DATATYPE_NAME)
+				);
+		
+		this.allSchemas = Arrays.asList(
+				Pair.with("USER_TRACKING", userTrackingColumns),
+				Pair.with("ENGINE_VIEWS", engineViewsColumns),
+				Pair.with("ENGINE_USES", engineUsesColumns),
+				Pair.with("USER_CATALOG_VOTES", userCatalogVotes),
+				Pair.with("EMAIL_TRACKING", emailTracking),
+				Pair.with("INSIGHT_OPENS", insightOpens),
+				Pair.with("QUERY_TRACKING", queryTrackingColumns)
+			);
+	}
+	
+	/**
+	 * Determine if we need to remake the OWL
+	 * @return
+	 */
+	public boolean needsRemake() {
+		/*
+		 * This is a very simple check
+		 * Just looking at the tables
+		 * Not doing anything with columns but should eventually do that
+		 */
+		
+		List<String> cleanConcepts = new ArrayList<>();
+		List<String> concepts = userTrackingDb.getPhysicalConcepts();
+		for(String concept : concepts) {
+			if(concept.equals("http://semoss.org/ontologies/Concept")) {
+				continue;
+			}
+			String cTable = Utility.getInstanceName(concept);
+			cleanConcepts.add(cTable);
+		}
+		
+		if (!cleanConcepts.containsAll(conceptsRequired)) {
+			return true;
+		}
+		
+		// check all columns
+		for (Pair<String, List<Pair<String, String>>> tableWithColumns : allSchemas) {
+			String tableName = tableWithColumns.getValue0();
+			String[] columnNames = tableWithColumns.getValue1().stream()
+					.map(Pair::getValue0).toArray(String[]::new);
 
-		// the security audit trail, USER_AUDIT_EVENTS: one row per audited event
-		// (UserAuditTrailUtils), such as a login, a permission change, a scheduled job change or an
-		// Automation run. It records the event and its outcome, the actor (a user's id and login
-		// type, an agent or the system) and the user affected, the request, with a hash of the
-		// session id and never the id itself, the target and the project, engine, insight or room
-		// it concerns, the values before and after, any error, and the code that recorded it.
-		// AUDIT_SEQUENCE orders the rows; each row's HASH_CURRENT is the hash of the row, and its
-		// HASH_PREVIOUS the HASH_CURRENT of the row before it, which chains the rows together, and
-		// AuditChainStore keeps the chain's head in USER_AUDIT_CHAIN_STATE. AdminAuditEventsReactor
-		// and the resource audit reactors read it
-		addTable(UserAuditTrailUtils.TABLE, Arrays.asList(
-				// event
-				Pair.with("EVENT_ID", VARCHAR_255),
-				Pair.with("AUDIT_SEQUENCE", "BIGINT"),
-				Pair.with("EVENT_TIME", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("EVENT_OCCURRED_TIME", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("EVENT_TYPE", VARCHAR_255),
-				Pair.with("ACTION", VARCHAR_255),
-				Pair.with("STATUS", "VARCHAR(50)"),
-				Pair.with("CATEGORY", "VARCHAR(100)"),
-				Pair.with("SEVERITY", "VARCHAR(50)"),
-				// actor
-				Pair.with("ACTOR_USER_ID", VARCHAR_255),
-				Pair.with("ACTOR_USER_TYPE", VARCHAR_255),
-				Pair.with("ACTOR_USER_NAME", VARCHAR_255),
-				Pair.with("ACTOR_IS_ADMIN", BOOLEAN_DATATYPE_NAME),
-				// affected user
-				Pair.with("SUBJECT_USER_ID", VARCHAR_255),
-				Pair.with("SUBJECT_USER_TYPE", VARCHAR_255),
-				Pair.with("SUBJECT_USER_NAME", VARCHAR_255),
-				// request
-				Pair.with("SESSION_ID_HASH", VARCHAR_255),
-				Pair.with("REQUEST_ID", VARCHAR_255),
-				Pair.with("IP_ADDR", VARCHAR_255),
-				Pair.with("USER_AGENT", "VARCHAR(1000)"),
-				Pair.with("HTTP_METHOD", "VARCHAR(20)"),
-				Pair.with("REQUEST_PATH", "VARCHAR(2000)"),
-				Pair.with("HTTP_STATUS", INTEGER_DATATYPE_NAME),
-				// target
-				Pair.with("TARGET_TYPE", VARCHAR_255),
-				Pair.with("TARGET_ID", VARCHAR_255),
-				Pair.with("TARGET_NAME", "VARCHAR(1000)"),
-				// resource context
-				Pair.with("PROJECT_ID", VARCHAR_255),
-				Pair.with("ENGINE_ID", VARCHAR_255),
-				Pair.with("INSIGHT_ID", VARCHAR_255),
-				Pair.with("ROOM_ID", VARCHAR_255),
-				// change
-				Pair.with("OLD_VALUE", CLOB_DATATYPE_NAME),
-				Pair.with("NEW_VALUE", CLOB_DATATYPE_NAME),
-				Pair.with("DETAILS", CLOB_DATATYPE_NAME),
-				// failure
-				Pair.with("ERROR_CODE", VARCHAR_255),
-				Pair.with("ERROR_MESSAGE", CLOB_DATATYPE_NAME),
-				// source
-				Pair.with("SOURCE_APP", "VARCHAR(100)"),
-				Pair.with("SOURCE_MODULE", VARCHAR_255),
-				Pair.with("SOURCE_CLASS", VARCHAR_255),
-				// integrity: the hash chain
-				Pair.with("HASH_PREVIOUS", "VARCHAR(100)"),
-				Pair.with("HASH_CURRENT", "VARCHAR(100)")));
-		// @formatter:on
+			for (String columnName : columnNames) {
+				if (columnChecks(tableName, columnName)) {
+					return true;
+				}
+			}
+		}
+		
+		// does not need to be remade
+		return false;
+	}
+	
+	
+	private boolean columnChecks(String tableName, String columnName) {
+		String propsURI = "http://semoss.org/ontologies/Concept/" + tableName;
+		String relationURI = "http://semoss.org/ontologies/Relation/Contains/" 
+				+ columnName + "/" + tableName; 
 
-		// the admin audit queries (newest first, filtered by actor, target, or
-		// resource) and the login type fill of a user's insight opens read through
-		// these rather than the whole table
-		String auditTable = UserAuditTrailUtils.TABLE;
-		addIndex(OwlIndex.of("INSIGHT_OPENS_USER_INDEX", "INSIGHT_OPENS", "USERID", "TYPE"));
-		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_SEQUENCE_INDEX", auditTable, "AUDIT_SEQUENCE"));
-		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_TIME_INDEX", auditTable, "EVENT_TIME", "EVENT_ID"));
-		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_TYPE_INDEX", auditTable, "EVENT_TYPE"));
-		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_ACTOR_INDEX", auditTable, "ACTOR_USER_ID"));
-		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_SUBJECT_INDEX", auditTable, "SUBJECT_USER_ID"));
-		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_TARGET_INDEX", auditTable, "TARGET_ID"));
-		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_PROJECT_INDEX", auditTable, "PROJECT_ID"));
-		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_ENGINE_INDEX", auditTable, "ENGINE_ID"));
+		List<String> props = userTrackingDb.getPropertyUris4PhysicalUri(propsURI);	
+		if(!props.contains(relationURI)) {
+			return true;
+		}
+		
+		return false;
+	}
+		
+	
+	/**
+	 * Remake the OWL 
+	 * @throws Exception 
+	 */
+	public void remakeOwl() throws Exception {
+		try(WriteOWLEngine owlEngine = userTrackingDb.getOWLEngineFactory().getWriteOWL()) {
+			owlEngine.createEmptyOWLFile();
+			// write the new OWL
+			writeNewOwl(owlEngine);
+		}
+	}
+	
+	/**
+	 * Method that uses the OWLER to generate a new OWL structure
+	 * @param owlLocation
+	 * @throws Exception 
+	 */
+	private void writeNewOwl(WriteOWLEngine owler) throws Exception {
+		for (Pair<String, List<Pair<String, String>>> columns : allSchemas) {
+			String tableName = columns.getValue0();
+			owler.addConcept(tableName, null, null);
+			for (Pair<String, String> x : columns.getValue1()) {	
+				owler.addProp(tableName, x.getValue0(), x.getValue1());
+			}
+		}
+		
+		owler.commit();
+		owler.export();
+	}
+	
+	public List<Pair<String, List<Pair<String, String>>>> getDBSchema() {
+		return this.allSchemas;
 	}
 }
